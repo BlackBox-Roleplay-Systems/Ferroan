@@ -126,7 +126,7 @@ use uuid::Uuid;
 use crate::animation::{
     Anim, AnimationOverrides, AnimationTransfer, animation_name, get_default_animation,
 };
-use crate::avatars::{AvatarFull, AvatarLook, AvatarPacket, block_rotation};
+use crate::avatars::{AvatarFull, AvatarLook, AvatarPacket, TriggeredSound, block_rotation};
 use crate::client_flags::{LinksetPermissions, PermissionMode};
 use crate::coarse::{self, COARSE_EVERY_FRAMES, CoarseState};
 use crate::compress::{self, TerrainLayer};
@@ -1544,6 +1544,14 @@ enum Request {
         settings: CullSettings,
         reply: oneshot::Sender<()>,
     },
+    /// `[Sounds] MaxDistance` and `RegionInfo.RegionHandle`, the two
+    /// `SoundModule` values the frame does not own. [`crate::sound::DEFAULT_MAX_DISTANCE`]
+    /// and 0 until the region installs them.
+    Sound {
+        max_distance: f32,
+        region_handle: u64,
+        reply: oneshot::Sender<()>,
+    },
     /// `RegionSettings.WaterHeight` for later rez placement. A missing row
     /// leaves [`rez::DEFAULT_WATER_HEIGHT`].
     WaterHeight {
@@ -2212,6 +2220,15 @@ enum Inbound {
     AgentSit {
         agent: Uuid,
     },
+    /// `ISoundModule.TriggerSound` (`SoundModule.cs` 163–209) with its own
+    /// seven arguments. A viewer's `SoundTrigger` reaches this through
+    /// `HandleSoundTrigger` (`LLClientView.cs` 9516–9525), which replaces the
+    /// packet's owner, object and parent with the circuit's agent id, so the
+    /// circuit posts the agent for all three.
+    SoundTrigger(crate::sound::TriggerSound),
+    /// `ISoundModule.TriggerSoundLimited` (`SoundModule.cs` 427–454). The
+    /// script rows that call it are P4.G10.2 (Q488) and P4.G20.2 (Q539).
+    SoundTriggerLimited(crate::sound::TriggerSoundLimited),
 }
 
 /// `m_reprioritizationBusy` and the last position, draw and tick
@@ -2719,6 +2736,16 @@ struct Scene {
     /// Crossings in transit, by root local id: the root uuid and every part's
     /// local id. At most [`crate::crossing::CROSS_JOBS`].
     crossings: HashMap<u32, (Uuid, Vec<u32>)>,
+    /// `SoundModule.MaxDistance`, `[Sounds] MaxDistance`. A triggered sound
+    /// with no part, or a part whose `SoundRadius` is 0, uses this and the
+    /// part keeps what it was given (`SoundModule.cs` 175, 191–196).
+    /// [`crate::sound::DEFAULT_MAX_DISTANCE`] until the region installs the
+    /// ini value.
+    sound_max_distance: f32,
+    /// `RegionInfo.RegionHandle`, which `TriggerSoundLimited` writes into the
+    /// packet's `Handle` (`SoundModule.cs` 451). Zero until the region
+    /// installs it, as a scene with no region info has none.
+    region_handle: u64,
     /// The reporter's frame sums and the script thread they reach.
     script_clock: FrameScriptClock,
     /// The script thread's run-time state (Q510): the shared clock
@@ -3333,6 +3360,8 @@ impl TerrainFrame {
             cross_tx,
             _cross_hold: None,
             crossings: HashMap::new(),
+            sound_max_distance: crate::sound::DEFAULT_MAX_DISTANCE,
+            region_handle: 0,
             script_clock: FrameScriptClock::idle(),
             script_runtime: None,
             wallclock_zone,
@@ -3749,6 +3778,24 @@ impl TerrainFrame {
                 interval_ms,
                 distance,
             ),
+            reply,
+        })?;
+        Ok(answer)
+    }
+
+    /// `[Sounds] MaxDistance` and `RegionInfo.RegionHandle`, which
+    /// `SoundModule` reads for a triggered sound. The region calls this at
+    /// startup. Until then a triggered sound uses
+    /// [`crate::sound::DEFAULT_MAX_DISTANCE`] and a handle of 0.
+    pub fn set_sound(
+        &self,
+        max_distance: f32,
+        region_handle: u64,
+    ) -> Result<Pending<()>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::Sound {
+            max_distance,
+            region_handle,
             reply,
         })?;
         Ok(answer)
@@ -4598,6 +4645,26 @@ impl TerrainFrame {
         edits: Vec<crate::PrimFlagEdit>,
     ) -> Result<(), TerrainError> {
         self.push(Inbound::PrimPermissions { agent, edits })
+    }
+
+    /// `ISoundModule.TriggerSound` (`SoundModule.cs` 163–209). One inbound
+    /// slot, no answer: `HandleSoundTrigger` replies to nothing, so a refused
+    /// post is lost. `owner_id`, `object_id` and `parent_id` are the pin's own
+    /// three arguments; a viewer's trigger reaches this with the agent for all
+    /// three, because `HandleSoundTrigger` (`LLClientView.cs` 9516–9525)
+    /// substitutes it for them.
+    pub fn trigger_sound(&self, sound: crate::sound::TriggerSound) -> Result<(), TerrainError> {
+        self.push(Inbound::SoundTrigger(sound))
+    }
+
+    /// `ISoundModule.TriggerSoundLimited` (`SoundModule.cs` 427–454). One
+    /// inbound slot, no answer. Nothing calls it yet: the rows that do are
+    /// P4.G10.2 (Q488) and P4.G20.2 (Q539), which reach the script engine.
+    pub fn trigger_sound_limited(
+        &self,
+        limited: crate::sound::TriggerSoundLimited,
+    ) -> Result<(), TerrainError> {
+        self.push(Inbound::SoundTriggerLimited(limited))
     }
 
     /// `ObjectLink`. One inbound slot, no answer. A refused post is lost.
@@ -6013,6 +6080,8 @@ fn apply(post: Inbound, scene: &mut Scene) {
                 ));
             }
         }
+        Inbound::SoundTrigger(sound) => scene.trigger_sound(&sound),
+        Inbound::SoundTriggerLimited(limited) => scene.trigger_sound_limited(&limited),
         Inbound::ObjectLink {
             agent,
             parent,
@@ -6791,6 +6860,15 @@ fn answer(
         }
         Request::Interest { settings, reply } => {
             scene.interest = settings;
+            let _ = reply.send(());
+        }
+        Request::Sound {
+            max_distance,
+            region_handle,
+            reply,
+        } => {
+            scene.sound_max_distance = max_distance;
+            scene.region_handle = region_handle;
             let _ = reply.send(());
         }
         Request::WaterHeight { height, reply } => {
@@ -8923,6 +9001,185 @@ impl Scene {
         }
         crate::sim_stats::lock(&self.script_clock.stats)
             .add_agent_updates(i32::try_from(recipients).unwrap_or(i32::MAX));
+    }
+
+    /// The presences `ForEachRootScenePresence` reaches, in the order their
+    /// viewers attached. A root whose viewer is gone drops out, as
+    /// [`Self::send`] would drop it.
+    fn root_recipients(&self) -> Vec<Uuid> {
+        self.viewer_order()
+            .into_iter()
+            .filter(|(agent, _)| self.is_root(agent))
+            .map(|(agent, _)| agent)
+            .collect()
+    }
+
+    /// `ScenePresence.ParcelAllowThisAvatarSounds` (`ScenePresence.cs`
+    /// 250–273): no land at all allows, `AnyAVSounds` allows, and otherwise
+    /// `GroupAVSounds` must hold and the avatar must be a member of the
+    /// parcel's group, which `IsGroupMember` answers from the login
+    /// membership cache (`LLClientView.cs` 421). The pin wraps the whole
+    /// thing in a `try` that answers true; nothing here throws.
+    ///
+    /// The property belongs to a presence, and its caller has already found
+    /// one: `TriggerSound` 170–171 returns when `TryGetScenePresence` fails.
+    /// A missing presence answers true here only so the borrow resolves.
+    fn parcel_allows_avatar_sounds(&self, agent: Uuid) -> bool {
+        let Some(position) = self
+            .presences
+            .get(&agent)
+            .map(|avatar| avatar.pose.position)
+        else {
+            return true;
+        };
+        let Some(parcel) = self
+            .parcels
+            .as_ref()
+            .and_then(|parcels| parcels.at_metres(position[0], position[1]))
+        else {
+            return true;
+        };
+        if parcel.any_av_sounds {
+            return true;
+        }
+        if !parcel.group_av_sounds {
+            return false;
+        }
+        self.login_groups(agent).contains_key(&parcel.group)
+    }
+
+    /// `SoundModule.TriggerSound` (`SoundModule.cs` 163–209).
+    ///
+    /// The part branch is the pin's own: a part holding `object_id` gives the
+    /// radius, and a radius of 0 becomes `MaxDistance` and is written back
+    /// onto the part (192–196). A viewer's `SoundTrigger` does not reach it,
+    /// because `HandleSoundTrigger` passes the agent as the object id and an
+    /// agent is not a part; the script rows that pass a prim do.
+    fn trigger_sound(&self, request: &crate::sound::TriggerSound) {
+        let crate::sound::TriggerSound {
+            sound_id,
+            owner_id,
+            object_id,
+            parent_id,
+            gain,
+            position,
+            handle,
+        } = *request;
+        let max_distance = self.sound_max_distance;
+        let radius_squared = match self.objects.sound_target(object_id) {
+            None => {
+                // `TryGetScenePresence(ownerID)` (170–171): an owner who is not in
+                // the region sends nothing at all, before the parcel is read.
+                // A viewer's owner is the agent the handler substituted.
+                if !self.presences.contains_key(&owner_id) {
+                    return;
+                }
+                if !self.parcel_allows_avatar_sounds(owner_id) {
+                    return;
+                }
+                max_distance * max_distance
+            }
+            Some(target) => {
+                if target.attachment {
+                    // `SceneObjectGroup.AttachedAvatar` is not modelled, so
+                    // there is no wearer to look up. The pin's
+                    // `TryGetScenePresence` on the zero uuid fails and the
+                    // method returns without sending (183–184). Recorded in
+                    // docs/found/Q610.md.
+                    return;
+                }
+                let (squared, written) =
+                    crate::sound::trigger_radius(target.sound_radius, max_distance);
+                if let Some(radius) = written {
+                    // `part.SoundRadius = MaxDistance` (195). The pin schedules
+                    // no update for it and neither does this.
+                    let _ = self
+                        .objects
+                        .set_sound_radius(target.local_id, f64::from(radius));
+                }
+                squared
+            }
+        };
+        for agent in self.root_recipients() {
+            let Some(pose) = self
+                .presences
+                .get(&agent)
+                .map(|avatar| avatar.pose.position)
+            else {
+                continue;
+            };
+            if crate::sound::beyond_squared(
+                crate::sound::distance_squared(pose, position),
+                radius_squared,
+            ) {
+                continue;
+            }
+            self.send(
+                &agent,
+                AvatarPacket::TriggeredSound(TriggeredSound {
+                    sound_id,
+                    owner_id,
+                    object_id,
+                    parent_id,
+                    handle,
+                    position,
+                    gain: gain as f32,
+                }),
+            );
+        }
+    }
+
+    /// `SoundModule.TriggerSoundLimited` (`SoundModule.cs` 427–454).
+    ///
+    /// The pin has no parcel test and no attachment test here, and neither
+    /// does this. The box is inclusive on all six faces and the distance
+    /// limit is not: a presence exactly at `MaxDistance` is served and its
+    /// gain scales to 0.
+    fn trigger_sound_limited(&self, request: &crate::sound::TriggerSoundLimited) {
+        let crate::sound::TriggerSoundLimited {
+            object_id,
+            sound,
+            volume,
+            min,
+            max,
+        } = *request;
+        // `sound.IsZero()` (430).
+        if sound.is_nil() {
+            return;
+        }
+        let Some(target) = self.objects.sound_target(object_id) else {
+            return;
+        };
+        let max_distance = self.sound_max_distance;
+        for agent in self.root_recipients() {
+            let Some(pose) = self
+                .presences
+                .get(&agent)
+                .map(|avatar| avatar.pose.position)
+            else {
+                continue;
+            };
+            // `Util.GetDistanceTo(sp.AbsolutePosition, part.AbsolutePosition)`.
+            let dis = crate::sound::get_distance_to(pose, target.position);
+            if crate::sound::beyond_max(dis, max_distance) {
+                continue;
+            }
+            if !crate::sound::is_inside_box(pose, min, max) {
+                continue;
+            }
+            self.send(
+                &agent,
+                AvatarPacket::TriggeredSound(TriggeredSound {
+                    sound_id: sound,
+                    owner_id: target.owner_id,
+                    object_id: target.uuid,
+                    parent_id: target.parent_id,
+                    handle: self.region_handle,
+                    position: target.position,
+                    gain: crate::sound::limited_gain(volume, dis, max_distance),
+                }),
+            );
+        }
     }
 
     fn is_root(&self, agent: &Uuid) -> bool {
@@ -18335,6 +18592,8 @@ mod tests {
             // An empty ini leaves the module inert: no `[Wind]` section, as
             // the pin's `Initialise` leaves `m_enabled` false.
             wind: crate::wind::WindModule::new(&Config::default(), "", None),
+            sound_max_distance: crate::sound::DEFAULT_MAX_DISTANCE,
+            region_handle: 0,
         }
     }
 
@@ -33280,6 +33539,7 @@ mod tests {
                 AvatarPacket::CreateUpdate(packet) => {
                     Some(('C', packet.agent_data.agent_id.as_u128()))
                 }
+                AvatarPacket::TriggeredSound(sound) => Some(('S', sound.object_id.as_u128())),
                 AvatarPacket::RegionInfo(packet) => {
                     Some(('R', packet.agent_data.agent_id.as_u128()))
                 }
@@ -33890,6 +34150,8 @@ mod tests {
             // An empty ini leaves the module inert: no `[Wind]` section, as
             // the pin's `Initialise` leaves `m_enabled` false.
             wind: crate::wind::WindModule::new(&Config::default(), "", None),
+            sound_max_distance: crate::sound::DEFAULT_MAX_DISTANCE,
+            region_handle: 0,
         }
     }
 
@@ -50415,5 +50677,1051 @@ mod tests {
         assert_eq!(scene.add_attachment(agent, 4242, 4), None);
         assert_eq!(scene.attachments_count(agent), 0);
         assert!(!scene.objects.is_attachment(root_id));
+    }
+
+    /// The triggered sounds one feed received, and nothing else it received.
+    fn sounds_in(feed: &ViewerFeed) -> Vec<crate::avatars::TriggeredSound> {
+        feed.take_avatar_packets(usize::MAX)
+            .into_iter()
+            .filter_map(|packet| match packet {
+                AvatarPacket::TriggeredSound(sound) => Some(sound),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// `SoundModule.TriggerSound` end to end: a `SoundTrigger` the circuit posts
+    /// reaches the frame, and every root presence within `MaxDistance` gets one
+    /// packet carrying the seven fields `SendTriggeredSound` writes
+    /// (`LLClientView.cs` 3327–3339). `HandleSoundTrigger` substitutes the
+    /// sender's own agent id for the owner, object and parent, so `nearer` is
+    /// all three; an agent is not a part, so `TryGetSceneObjectPart` fails and
+    /// the radius is `MaxDistance` (`SoundModule.cs` 168–176), squared at 199
+    /// and compared at 202.
+    /// A presence exactly at the radius is served and one past it is not; a
+    /// child is not a root and is never served, however close. The region handle
+    /// installed here is a different number from the one the request carries, so
+    /// `packet.handle` says which of the two `TriggerSound` sent: the request's
+    /// own (206), as the pin does, and not `m_scene.RegionInfo.RegionHandle`,
+    /// which only `TriggerSoundLimited` sends (451).
+    #[test]
+    fn a_viewer_sound_trigger_reaches_the_roots_within_the_max_distance() {
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let sound = Uuid::from_u128(0x510);
+        let at = [128.0, 128.0, 30.0];
+        let inside = Uuid::from_u128(1);
+        let edge = Uuid::from_u128(2);
+        let nearer = Uuid::from_u128(3);
+        let beyond = Uuid::from_u128(4);
+        let child = Uuid::from_u128(5);
+        let feeds = [
+            (inside, attach(&frame, inside).1),
+            (edge, attach(&frame, edge).1),
+            (nearer, attach(&frame, nearer).1),
+            (beyond, attach(&frame, beyond).1),
+            (child, attach(&frame, child).1),
+        ];
+        // 50 m in, exactly 100 m, 50 m out the other side, 101.5 m out, and a
+        // child standing on the sound itself. `reuse` is the arrival that gives
+        // a login pose its actor, and only an avatar with one is a root.
+        for (agent, x) in [
+            (inside, 178.0),
+            (edge, 228.0),
+            (nearer, 78.0),
+            (beyond, 229.5),
+            (child, 128.0),
+        ] {
+            login(&frame, agent, pose_at([x, 128.0, 30.0]));
+            reuse(&frame, agent);
+        }
+        frame.set_child(child, true).unwrap();
+        frame
+            .set_sound(100.0, 0x202_0000_0007)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        let placed = places(&frame, &[inside, edge, nearer, beyond, child]);
+        for agent in [inside, edge, nearer, beyond, child] {
+            let found = *placed.get(&agent).expect("a logged-in presence");
+            assert_eq!(
+                found[2], 30.0,
+                "{agent}: the height moved, so the gap is not the distance"
+            );
+            assert_eq!(found[1], 128.0, "{agent}: the row moved");
+        }
+        frame
+            .trigger_sound(crate::sound::TriggerSound {
+                sound_id: sound,
+                owner_id: nearer,
+                object_id: nearer,
+                parent_id: nearer,
+                gain: 0.75,
+                position: at,
+                handle: 0x101_0000_0003,
+            })
+            .unwrap();
+        wait_frames(&frame, 2);
+
+        let mut served = Vec::new();
+        let mut heard = None;
+        for (agent, feed) in &feeds {
+            let sounds = sounds_in(feed);
+            if sounds.is_empty() {
+                continue;
+            }
+            served.push(*agent);
+            assert_eq!(sounds.len(), 1, "{agent}: one packet each");
+            heard = Some(sounds.into_iter().next().expect("one packet"));
+        }
+        assert_eq!(
+            served,
+            [inside, edge, nearer],
+            "the child at the sound itself is not a root, and 101.5 m is past 100 m"
+        );
+        let packet = heard.expect("a sound was delivered");
+        assert_eq!(packet.sound_id, sound);
+        assert_eq!(packet.owner_id, nearer);
+        assert_eq!(packet.object_id, nearer);
+        assert_eq!(packet.parent_id, nearer);
+        assert_eq!(
+            packet.handle, 0x101_0000_0003,
+            "the request's own handle, not the region's 0x202_0000_0007"
+        );
+        assert_eq!(packet.position, at);
+        assert_eq!(packet.gain, 0.75);
+    }
+
+    /// A viewer with a feed whose login membership map carries `groups`.
+    /// `IsGroupMember` (`LLClientView.cs` 421) reads that map.
+    fn attach_member(
+        frame: &TerrainFrame,
+        agent: Uuid,
+        groups: HashMap<Uuid, u64>,
+    ) -> Arc<ViewerFeed> {
+        let feed = frame.new_feed();
+        let link = ViewerLink {
+            feed: Arc::clone(&feed),
+            seeds_sent: Arc::new(AtomicBool::new(false)),
+            circuit_open: Arc::new(AtomicBool::new(true)),
+            look: look_of(&agent.as_u128().to_string()),
+            teleport_flags: 1 << 7,
+            rights: DeleteRights {
+                groups,
+                ..DeleteRights::default()
+            },
+            viewer_god: false,
+        };
+        frame.attach(agent, link).unwrap().blocking_wait().unwrap();
+        feed
+    }
+
+    /// The no-part branch of `TriggerSound` (`SoundModule.cs` 168–176). An
+    /// owner who is not in the region sends nothing at all: the pin's
+    /// `TryGetScenePresence(ownerID)` fails and it returns before the parcel is
+    /// read. An owner on land with `GroupAVSounds` off is refused by
+    /// `ParcelAllowThisAvatarSounds` (`ScenePresence.cs` 250–273); one whose
+    /// login membership map carries the parcel's group is allowed. The parcel
+    /// covers the whole region, so every position below is on it.
+    #[test]
+    fn a_sound_owner_is_refused_off_region_and_by_the_parcel_group() {
+        let _limits = crate::parcels::limits_lock();
+        let holder = Uuid::from_u128(0x900);
+        let group = Uuid::from_u128(0x901);
+        let mut parcels = crate::parcels::ParcelMap::test_cover(
+            holder,
+            1 | 2 | 8 | (1 << 13) | (1 << 27) | (1 << 29),
+        );
+        parcels.set_group(group);
+        parcels.set_avatar_sounds(false, true);
+        let frame = TerrainFrame::with_object_settings(
+            None,
+            Some(parcels),
+            Arc::new(vec![]),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            String::new(),
+            default_jolt_config().unwrap(),
+        )
+        .unwrap();
+        let member = Uuid::from_u128(1);
+        let outsider = Uuid::from_u128(2);
+        let listener = Uuid::from_u128(3);
+        let stranger = Uuid::from_u128(0xabc);
+        let member_feed = attach_member(&frame, member, HashMap::from([(group, 0)]));
+        let outsider_feed = attach_member(&frame, outsider, HashMap::new());
+        let listener_feed = attach(&frame, listener).1;
+        for agent in [member, outsider, listener] {
+            login(&frame, agent, pose_at([128.0, 128.0, 30.0]));
+            reuse(&frame, agent);
+        }
+        frame
+            .set_sound(100.0, 0x101_0000_0003)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+
+        let trigger = |owner: Uuid| crate::sound::TriggerSound {
+            sound_id: Uuid::from_u128(0x510),
+            owner_id: owner,
+            object_id: owner,
+            parent_id: owner,
+            gain: 1.0,
+            position: [128.0, 128.0, 30.0],
+            handle: 0x101_0000_0003,
+        };
+        // The parcel's group is in the owner's login membership map.
+        frame.trigger_sound(trigger(member)).unwrap();
+        wait_frames(&frame, 2);
+        assert_eq!(sounds_in(&member_feed).len(), 1, "the sender hears itself");
+        assert_eq!(sounds_in(&listener_feed).len(), 1);
+        assert_eq!(
+            sounds_in(&outsider_feed).len(),
+            1,
+            "the parcel test is the owner's, not the recipient's"
+        );
+
+        // `GroupAVSounds` is on and the owner is not a member: refused.
+        frame.trigger_sound(trigger(outsider)).unwrap();
+        wait_frames(&frame, 2);
+        assert!(sounds_in(&member_feed).is_empty());
+        assert!(sounds_in(&listener_feed).is_empty());
+        assert!(sounds_in(&outsider_feed).is_empty());
+
+        // An owner who is not in the region: refused before the parcel.
+        frame.trigger_sound(trigger(stranger)).unwrap();
+        wait_frames(&frame, 2);
+        assert!(sounds_in(&member_feed).is_empty());
+        assert!(sounds_in(&listener_feed).is_empty());
+    }
+
+    /// The part branch of `TriggerSound` (`SoundModule.cs` 177–197), including
+    /// the write-back at 195: a part whose `SoundRadius` is 0 is served by
+    /// `MaxDistance` and the part is left holding that number. The second half
+    /// is what makes the write-back observable — with `MaxDistance` lowered to
+    /// 10 m, the 72 m presence is still served only because the part stored
+    /// 100 m the first time. Without the write-back the part would still hold 0
+    /// and the second trigger would use 10 m.
+    #[test]
+    fn a_part_sound_radius_of_zero_becomes_max_distance_and_is_written_back() {
+        let prim = Uuid::from_u128(0x710);
+        let owner = Uuid::from_u128(0x810);
+        let at = [128.0, 128.0, 30.0];
+        let mut part = crate::xml::blank_part();
+        part.uuid = prim;
+        part.owner_id = owner;
+        part.group_position = at;
+        part.shape.pcode = 9;
+        part.shape.scale = [1.0, 1.0, 1.0];
+        // Every loader leaves `SoundRadius` at 0 (`objects.rs` 978, 1867, 2610).
+        assert_eq!(part.sound_radius, 0.0);
+        let groups = vec![crate::ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        }];
+        let frame = TerrainFrame::with_objects(None, Arc::new(groups), None).unwrap();
+        let near = Uuid::from_u128(1);
+        let middle = Uuid::from_u128(2);
+        let beyond = Uuid::from_u128(3);
+        let near_feed = attach(&frame, near).1;
+        let middle_feed = attach(&frame, middle).1;
+        let beyond_feed = attach(&frame, beyond).1;
+        // 10 m, 72 m and 101 m from the part. `reuse` gives each login pose the
+        // actor that makes it a root.
+        for (agent, x) in [(near, 138.0), (middle, 200.0), (beyond, 229.0)] {
+            login(&frame, agent, pose_at([x, 128.0, 30.0]));
+            reuse(&frame, agent);
+        }
+        frame
+            .set_sound(100.0, 0x101_0000_0003)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+
+        let trigger = || crate::sound::TriggerSound {
+            sound_id: Uuid::from_u128(0x510),
+            owner_id: owner,
+            object_id: prim,
+            parent_id: prim,
+            gain: 1.0,
+            position: at,
+            handle: 0x101_0000_0003,
+        };
+        frame.trigger_sound(trigger()).unwrap();
+        wait_frames(&frame, 2);
+        assert_eq!(sounds_in(&near_feed).len(), 1, "10 m is inside 100 m");
+        assert_eq!(sounds_in(&middle_feed).len(), 1, "72 m is inside 100 m");
+        assert!(sounds_in(&beyond_feed).is_empty(), "101 m is outside 100 m");
+
+        let target = frame.objects.sound_target(prim).expect("the prim");
+        assert_eq!(target.sound_radius, 100.0, "MaxDistance was written back");
+        assert_eq!(target.owner_id, owner);
+        assert_eq!(target.uuid, prim);
+        assert_eq!(target.parent_id, prim, "a single-prim linkset roots itself");
+        assert_eq!(target.position, at);
+        assert!(!target.attachment);
+
+        frame
+            .set_sound(10.0, 0x101_0000_0003)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        frame.trigger_sound(trigger()).unwrap();
+        wait_frames(&frame, 2);
+        assert_eq!(sounds_in(&near_feed).len(), 1);
+        assert_eq!(
+            sounds_in(&middle_feed).len(),
+            1,
+            "the part still holds 100 m, so 72 m is served under a 10 m MaxDistance"
+        );
+        assert!(
+            sounds_in(&beyond_feed).is_empty(),
+            "101 m is outside the stored 100 m too"
+        );
+    }
+
+    /// The runtime layer of the part branch, walked end to end for a prim
+    /// rezzed this session. Such a uuid exists only in `runtime.parts` — the
+    /// stored `by_uuid` map is written at admit alone, and `reset_ids`
+    /// (`SceneObjectGroup.ResetIDs` 3971–3983) gives the rezzed part a random
+    /// v4 uuid — so `local_of_uuid`'s stored map misses and the scan of the
+    /// runtime parts answers. D241 records that every viewer `SoundTrigger`
+    /// walks this scan, because `HandleSoundTrigger` substitutes the agent for
+    /// the three ids and an agent is never a part uuid; this is the branch
+    /// that resolves a part the scan actually holds, the composition
+    /// `local_of_uuid` → `parts_of` → `describe` on a runtime-only uuid. No
+    /// earlier sound test walked it: each admits its part through
+    /// `with_objects`, and `a_runtime_part_takes_the_radius_in_place` shadows
+    /// an admitted uuid whose `by_uuid` entry still hits.
+    ///
+    /// The prim arrives through the production rez path —
+    /// `rez_from_inventory`, the call the region's rez worker makes once it
+    /// has read the item and its asset, which lands the group through
+    /// `insert_runtime` — and the trigger drives `TerrainFrame::trigger_sound`
+    /// with that prim's uuid as the object id. The assertions are the four
+    /// reads of `sound_target` (owner, root uuid, absolute position,
+    /// attachment) and the write-back: MaxDistance lands on the runtime part
+    /// in place, and the part still holds it under a lowered MaxDistance.
+    ///
+    /// The mutation this kills: dropping the scan makes `sound_target` answer
+    /// `None` for this uuid, so the pre-trigger resolution assertion fails.
+    /// The first delivery half alone would stay green — the no-part branch
+    /// serves the same 100 m `MaxDistance` to a logged-in owner — which is why
+    /// the test reads the target and not only the feed; and the second half's
+    /// "the part still holds 100 m" fails too, because the no-part branch
+    /// reads only the lowered 10 m.
+    #[test]
+    fn a_rezzed_prim_answers_the_sound_trigger_from_the_runtime_layer() {
+        use crate::inventory_rez::{RezAsset, RezFromInventory, RezItem};
+        use crate::xml::{blank_part, to_original_xml};
+        use ferroan_types::{PERM_ALL_AND_EXPORT, PERM_MOVE, PERM_TRANSFER};
+
+        let owner = Uuid::from_u128(0x816);
+        let frame = TerrainFrame::with_object_settings(
+            None,
+            Some(estate(owner)),
+            Arc::default(),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            String::new(),
+            default_jolt_config().unwrap(),
+        )
+        .unwrap();
+        // The owner stands 10 m from the placement, `middle` 72 m and
+        // `beyond` 101 m; all three share the part's height, so the gaps are
+        // pure x. `reuse` gives each login pose the actor that makes it a
+        // root.
+        let owner_feed = attach(&frame, owner).1;
+        let middle = Uuid::from_u128(2);
+        let beyond = Uuid::from_u128(3);
+        let middle_feed = attach(&frame, middle).1;
+        let beyond_feed = attach(&frame, beyond).1;
+        login(&frame, owner, pose_at([138.0, 128.0, 25.25]));
+        login(&frame, middle, pose_at([200.0, 128.0, 25.25]));
+        login(&frame, beyond, pose_at([229.0, 128.0, 25.25]));
+        reuse(&frame, owner);
+        reuse(&frame, middle);
+        reuse(&frame, beyond);
+        frame
+            .set_sound(100.0, 0x101_0000_0003)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+
+        // The production rez: the worker's completion call, with the item and
+        // its asset as the worker's read would hand them. A copyable item
+        // stays and the answer is false.
+        let mut stored = blank_part();
+        stored.uuid = Uuid::from_u128(0x716);
+        stored.name = "Rez Box".into();
+        stored.owner_id = owner;
+        stored.owner_mask = PERM_ALL_AND_EXPORT;
+        stored.base_mask = PERM_ALL_AND_EXPORT;
+        stored.next_owner_mask = PERM_MOVE | PERM_TRANSFER;
+        stored.shape.pcode = 9;
+        stored.shape.scale = [0.5; 3];
+        let asset = to_original_xml(&ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![stored],
+        })
+        .into_bytes();
+        let consumed = frame
+            .rez_from_inventory(
+                owner,
+                RezFromInventory {
+                    item: RezItem {
+                        id: Uuid::from_u128(0x516),
+                        asset_id: Uuid::from_u128(0x517),
+                        folder: Uuid::from_u128(0x518),
+                        owner,
+                        name: "Rez Box".into(),
+                        description: "from the inventory".into(),
+                        current_permissions: PERM_ALL_AND_EXPORT,
+                        base_permissions: PERM_ALL_AND_EXPORT,
+                        next_permissions: PERM_MOVE | PERM_TRANSFER,
+                        everyone_permissions: 0,
+                        group_permissions: 0,
+                        flags: 0,
+                        sale_type: 0,
+                        sale_price: 0,
+                    },
+                    asset: RezAsset::Data(asset),
+                    ray_start: [128.0, 128.0, 40.0],
+                    ray_end: [128.0, 128.0, 25.0],
+                    ray_target: Uuid::nil(),
+                    ray_end_is_intersection: false,
+                    rez_selected: false,
+                    group: Uuid::nil(),
+                    propagate: true,
+                    bypass: false,
+                    region_name: "Fixture".into(),
+                },
+            )
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert!(!consumed, "a copyable item stays in the folder");
+        wait_until(&frame, |frame| frame.objects.runtime_ids().len() == 1);
+
+        let local_id = frame.objects.runtime_ids()[0];
+        let part = frame.objects.view(local_id).expect("the runtime part").part;
+        let prim = part.uuid;
+        let at = part.group_position;
+        assert_eq!(
+            at,
+            [128.0, 128.0, 25.25],
+            "the placement lifts the ray end by half the box"
+        );
+
+        // The two resolvers part company on this uuid, and the test needs
+        // both answers. `local_id_of_uuid` is the admitted index's accessor —
+        // the `by_uuid` map only, written at admit alone, and its own doc
+        // says a runtime-only part answers through its local id instead — so
+        // it misses a uuid this frame's rez issued. `sound_target` resolves
+        // through the sibling `local_of_uuid`, whose runtime scan is the only
+        // thing that can answer it; the assertion below is that scan's answer.
+        assert!(
+            frame.objects.local_id_of_uuid(prim).is_none(),
+            "the admitted index misses the rezzed uuid"
+        );
+        let target = frame
+            .objects
+            .sound_target(prim)
+            .expect("the runtime layer resolves the rezzed uuid");
+        assert_eq!(target.owner_id, owner);
+        assert_eq!(target.uuid, prim);
+        assert_eq!(
+            target.parent_id, prim,
+            "a solo runtime prim is its own root"
+        );
+        assert_eq!(target.position, at, "the part's absolute position");
+        assert!(!target.attachment, "nothing marked it an attachment");
+        assert_eq!(target.sound_radius, 0.0, "no loader left a radius on it");
+
+        let trigger = || crate::sound::TriggerSound {
+            sound_id: Uuid::from_u128(0x519),
+            owner_id: owner,
+            object_id: prim,
+            parent_id: prim,
+            gain: 1.0,
+            position: at,
+            handle: 0x101_0000_0003,
+        };
+        frame.trigger_sound(trigger()).unwrap();
+        wait_frames(&frame, 2);
+        let served = sounds_in(&owner_feed);
+        assert_eq!(served.len(), 1, "10 m is inside 100 m");
+        assert_eq!(
+            served.into_iter().next().expect("one packet").object_id,
+            prim,
+            "the request's object id travels intact"
+        );
+        assert_eq!(sounds_in(&middle_feed).len(), 1, "72 m is inside 100 m");
+        assert!(sounds_in(&beyond_feed).is_empty(), "101 m is outside 100 m");
+
+        // The write-back at SoundModule.cs 195 lands on the runtime part: the
+        // scan reads the number back, and the live part holds it in place.
+        assert_eq!(
+            frame
+                .objects
+                .sound_target(prim)
+                .expect("the runtime layer")
+                .sound_radius,
+            100.0,
+            "MaxDistance was written back"
+        );
+        assert_eq!(
+            frame
+                .objects
+                .view(local_id)
+                .expect("the runtime part")
+                .part
+                .sound_radius,
+            100.0,
+            "the runtime part holds the radius in place"
+        );
+
+        // The second half is what makes the write-back observable through the
+        // same scan: with `MaxDistance` lowered to 10 m, the 72 m presence is
+        // still served only because the runtime part stored 100 m the first
+        // time. Without the write-back the part would still hold 0 and the
+        // second trigger would use 10 m.
+        frame
+            .set_sound(10.0, 0x101_0000_0003)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        frame.trigger_sound(trigger()).unwrap();
+        wait_frames(&frame, 2);
+        assert_eq!(sounds_in(&owner_feed).len(), 1);
+        assert_eq!(
+            sounds_in(&middle_feed).len(),
+            1,
+            "the part still holds 100 m, so 72 m is served under a 10 m MaxDistance"
+        );
+        assert!(
+            sounds_in(&beyond_feed).is_empty(),
+            "101 m is outside the stored 100 m too"
+        );
+    }
+
+    /// `SoundModule.TriggerSound` 179–189: an attachment is served only through
+    /// its wearer, and Ferroan tracks no wearer (`SceneObjectGroup.AttachedAvatar`
+    /// is not modelled), so the port returns without sending — the pin's own
+    /// answer for a zero `AttachedAvatar`, whose `TryGetScenePresence` fails at
+    /// 184. The registry that makes the branch reachable is Q571a's: its
+    /// `Scene::add_attachment` writes it through `StoredScene::set_attachment`,
+    /// the writer this test drives directly, because the production attach path
+    /// (P2.13c) is the caller that will one day reach it. The refusal happens
+    /// before the radius is read, so the part keeps its 0; clearing the mark
+    /// and firing the same trigger again delivers it and writes MaxDistance
+    /// back, so the refusal is the guard's and not the distance's. A mutant
+    /// that dropped the guard turns the first half red, and one that moved
+    /// the guard after the radius handling turns the kept-zero assertion red.
+    ///
+    /// The part is non-primitive on purpose: PCode 0 is not Primitive, so the
+    /// shape half of `IsAttachmentCheckFull` (816–820) is false before and
+    /// after the mark, and only the registry can answer for this part — the
+    /// writer's state byte moves in lockstep with the registry on a primitive
+    /// part (`set_attachment` writes both, `clear_attachment` lifts both), so
+    /// a primitive part here could not tell the two sources apart. A mutant
+    /// that reads the physics size rule instead of the registry serves the
+    /// marked part and turns the first half red; the pin refuses it too,
+    /// because `TriggerSound` reads `IsAttachment` — the flag — and not
+    /// `IsAttachmentCheckFull` (SoundModule.cs 181). The served half below is
+    /// the same trigger one mark later, so what flips the answer is the
+    /// registry and nothing else. (docs/found/Q610.md F1.)
+    #[test]
+    fn an_attached_part_sends_no_sound_because_no_wearer_is_tracked() {
+        let prim = Uuid::from_u128(0x712);
+        let owner = Uuid::from_u128(0x812);
+        let at = [128.0, 128.0, 30.0];
+        let mut part = crate::xml::blank_part();
+        part.uuid = prim;
+        part.owner_id = owner;
+        part.group_position = at;
+        // Not Primitive: the shape half of `IsAttachmentCheckFull` cannot see
+        // this part, so only the registry's mark can make the guard refuse.
+        part.shape.pcode = 0;
+        part.shape.scale = [1.0, 1.0, 1.0];
+        let groups = vec![crate::ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        }];
+        let frame = TerrainFrame::with_objects(None, Arc::new(groups), None).unwrap();
+        let near = Uuid::from_u128(1);
+        let near_feed = attach(&frame, near).1;
+        // 10 m from the part; `reuse` gives the login pose the actor that
+        // makes it a root.
+        login(&frame, near, pose_at([138.0, 128.0, 30.0]));
+        reuse(&frame, near);
+        frame
+            .set_sound(100.0, 0x101_0000_0003)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+
+        let trigger = || crate::sound::TriggerSound {
+            sound_id: Uuid::from_u128(0x512),
+            owner_id: owner,
+            object_id: prim,
+            parent_id: prim,
+            gain: 1.0,
+            position: at,
+            handle: 0x101_0000_0003,
+        };
+        let local_id = frame.objects.sound_target(prim).expect("the prim").local_id;
+
+        // Q571a's registry writer marks the group the way the C# attach path
+        // does, and the guard at 179–189 then refuses: nothing is sent, and
+        // the radius write-back at 192–196 does not happen either, because
+        // the pin returns at 184 before it reads the radius at 191.
+        frame.objects.set_attachment(local_id, 4);
+        let target = frame.objects.sound_target(prim).expect("the prim");
+        assert!(target.attachment, "the registry mark is read back");
+        assert_eq!(target.sound_radius, 0.0, "unmarked until now");
+        frame.trigger_sound(trigger()).unwrap();
+        wait_frames(&frame, 2);
+        assert!(
+            sounds_in(&near_feed).is_empty(),
+            "an attachment with no tracked wearer sends nothing"
+        );
+        assert_eq!(
+            frame
+                .objects
+                .sound_target(prim)
+                .expect("the prim")
+                .sound_radius,
+            0.0,
+            "the refusal happens before the radius is read"
+        );
+
+        // The control half: unmarked, the very same trigger is delivered to
+        // the 10 m presence and writes MaxDistance back. A mutant that
+        // dropped the guard above turns the first half red; a mutant that
+        // moved it after the radius handling turns the second assertion red.
+        frame.objects.clear_attachment(local_id);
+        assert!(
+            !frame
+                .objects
+                .sound_target(prim)
+                .expect("the prim")
+                .attachment
+        );
+        frame.trigger_sound(trigger()).unwrap();
+        wait_frames(&frame, 2);
+        assert_eq!(sounds_in(&near_feed).len(), 1, "10 m is inside 100 m");
+        assert_eq!(
+            frame
+                .objects
+                .sound_target(prim)
+                .expect("the prim")
+                .sound_radius,
+            100.0,
+            "MaxDistance was written back on the served trigger"
+        );
+    }
+
+    /// The guard reads the registry, not the state byte. `TriggerSound` asks
+    /// `grp.IsAttachment` — the `m_isAttachment` flag (SoundModule.cs 181,
+    /// SceneObjectGroup.cs 319–331) — and a world prim carrying a nonzero
+    /// `Shape.State` byte without the mark is not an attachment to the pin:
+    /// `IsAttachmentCheckFull` (816–820) would call it one, and the pin's own
+    /// FIXME above that method says it should not. The byte without the mark is
+    /// reachable: the ObjectAdd circuit carries `State` off the viewer's packet
+    /// (`RezRequest::state`, `rez.rs` 328 writes it onto the part), and admitted
+    /// XML parses a `<State>` element (`xml_read.rs` 573). This part is a
+    /// primitive with the byte set and never marked, so a guard that reads
+    /// `IsAttachmentCheckFull`, or the shape half alone, refuses the trigger and
+    /// turns the served assertion red; the port serves it as the pin does, and
+    /// writes MaxDistance back the way every served trigger does. Together with
+    /// the sibling test — a marked non-primitive the shape half cannot see —
+    /// the two directions of the divergence are each pinned to the registry.
+    /// (docs/found/Q610.md F1, self-review round.)
+    #[test]
+    fn the_sound_guard_reads_the_registry_not_the_state_byte() {
+        let prim = Uuid::from_u128(0x713);
+        let owner = Uuid::from_u128(0x813);
+        let at = [128.0, 128.0, 30.0];
+        let mut part = crate::xml::blank_part();
+        part.uuid = prim;
+        part.owner_id = owner;
+        part.group_position = at;
+        // A primitive with the seat byte set and no registry mark: the shape
+        // half of `IsAttachmentCheckFull` answers true, the flag answers false.
+        part.shape.pcode = 9;
+        part.shape.state = 4;
+        part.shape.scale = [1.0, 1.0, 1.0];
+        let groups = vec![crate::ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        }];
+        let frame = TerrainFrame::with_objects(None, Arc::new(groups), None).unwrap();
+        let near = Uuid::from_u128(1);
+        let near_feed = attach(&frame, near).1;
+        // 10 m from the part; `reuse` gives the login pose the actor that
+        // makes it a root.
+        login(&frame, near, pose_at([138.0, 128.0, 30.0]));
+        reuse(&frame, near);
+        frame
+            .set_sound(100.0, 0x101_0000_0003)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+
+        let local_id = frame.objects.sound_target(prim).expect("the prim").local_id;
+        assert!(
+            !frame.objects.is_attachment(local_id),
+            "never marked: the flag the pin reads is false"
+        );
+        assert!(
+            frame.objects.attachment_check_full(local_id),
+            "the shape half alone would call this part an attachment"
+        );
+
+        frame
+            .trigger_sound(crate::sound::TriggerSound {
+                sound_id: Uuid::from_u128(0x513),
+                owner_id: owner,
+                object_id: prim,
+                parent_id: prim,
+                gain: 1.0,
+                position: at,
+                handle: 0x101_0000_0003,
+            })
+            .unwrap();
+        wait_frames(&frame, 2);
+        let served = sounds_in(&near_feed);
+        assert_eq!(served.len(), 1, "the flag is false, so the pin serves it");
+        assert_eq!(
+            served.into_iter().next().expect("one packet").object_id,
+            prim,
+            "the served packet names the prim"
+        );
+        assert_eq!(
+            frame
+                .objects
+                .sound_target(prim)
+                .expect("the prim")
+                .sound_radius,
+            100.0,
+            "the served path wrote MaxDistance back"
+        );
+        assert!(
+            !frame.objects.is_attachment(local_id),
+            "serving did not mark the part"
+        );
+    }
+
+    /// `SoundModule.TriggerSoundLimited` (`SoundModule.cs` 427–454) end to end.
+    /// The distance limit is `MaxDistance` and refuses what is past it (440); the
+    /// box is inclusive on all six faces (`Util.IsInsideBox`, `Util.cs`
+    /// 1622–1626); the gain scales in `double` and narrows once (447, 452). The
+    /// box reaches 300 m past the part in x and z, wider than the 200 m limit, so
+    /// the two refusals are isolated: `past_limit` stands inside the box and only
+    /// 440 refuses it, and `out_box` stands inside the limit and only 443 does.
+    /// A zero sound is refused before the part is looked up (430), and an
+    /// unknown part sends nothing.
+    #[test]
+    fn a_limited_sound_reaches_the_roots_in_the_box_within_the_limit() {
+        let prim = Uuid::from_u128(0x711);
+        let owner = Uuid::from_u128(0x811);
+        let sound = Uuid::from_u128(0x511);
+        let at = [128.0, 128.0, 30.0];
+        let mut part = crate::xml::blank_part();
+        part.uuid = prim;
+        part.owner_id = owner;
+        part.group_position = at;
+        part.shape.pcode = 9;
+        part.shape.scale = [1.0, 1.0, 1.0];
+        let groups = vec![crate::ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        }];
+        let frame = TerrainFrame::with_objects(None, Arc::new(groups), None).unwrap();
+        // 10 m in on the minimum x face, on the part, 20 m out, 10 m out on the
+        // maximum y face, exactly at the 200 m limit, 310 m out but still inside
+        // the box, and 62 m out but outside the box in y.
+        let on_min = Uuid::from_u128(1);
+        let at_part = Uuid::from_u128(2);
+        let near = Uuid::from_u128(3);
+        let on_max_y = Uuid::from_u128(4);
+        let at_limit = Uuid::from_u128(5);
+        let past_limit = Uuid::from_u128(6);
+        let out_box = Uuid::from_u128(7);
+        let feeds = [
+            (on_min, attach(&frame, on_min).1),
+            (at_part, attach(&frame, at_part).1),
+            (near, attach(&frame, near).1),
+            (on_max_y, attach(&frame, on_max_y).1),
+            (at_limit, attach(&frame, at_limit).1),
+            (past_limit, attach(&frame, past_limit).1),
+            (out_box, attach(&frame, out_box).1),
+        ];
+        for (agent, position) in [
+            (on_min, [118.0, 128.0, 30.0]),
+            (at_part, [128.0, 128.0, 30.0]),
+            (near, [148.0, 128.0, 30.0]),
+            (on_max_y, [128.0, 138.0, 30.0]),
+            (at_limit, [328.0, 128.0, 30.0]),
+            (past_limit, [128.0, 128.0, 340.0]),
+            (out_box, [128.0, 190.0, 30.0]),
+        ] {
+            login(&frame, agent, pose_at(position));
+            // `reuse` gives each login pose the actor that makes it a root.
+            reuse(&frame, agent);
+        }
+        let handle = 0x101_0000_0003u64;
+        frame
+            .set_sound(200.0, handle)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+
+        let limited = || crate::sound::TriggerSoundLimited {
+            object_id: prim,
+            sound,
+            volume: 0.8,
+            min: [118.0, 118.0, 20.0],
+            max: [428.0, 138.0, 400.0],
+        };
+        frame.trigger_sound_limited(limited()).unwrap();
+        wait_frames(&frame, 2);
+
+        // `volume * ((MaxDistance - dis) / MaxDistance)`, all in `double` and
+        // narrowed once at 452.
+        let expected: [(Uuid, f32); 5] = [
+            (on_min, 0.76),   // 10 m: 0.8 * 190 / 200
+            (at_part, 0.8),   // 0 m: 0.8 * 200 / 200
+            (near, 0.72),     // 20 m: 0.8 * 180 / 200
+            (on_max_y, 0.76), // 10 m: the same scale as the minimum face
+            (at_limit, 0.0),  // 200 m: 0.8 * 0 / 200
+        ];
+        let mut carried = None;
+        for (agent, feed) in &feeds {
+            let sounds = sounds_in(feed);
+            let want = expected.iter().find(|(served, _)| served == agent);
+            match (want, sounds.len()) {
+                (Some((_, gain)), 1) => {
+                    assert_eq!(
+                        sounds[0].gain, *gain,
+                        "{agent}: the gain scale is not the pin's"
+                    );
+                    carried = Some(sounds[0]);
+                }
+                (None, 0) => {}
+                (Some(_), got) => panic!("{agent}: {got} packets, wanted one"),
+                (None, got) => panic!("{agent}: {got} packets, wanted none"),
+            }
+        }
+        // The served packet carries the part and not the caller: `part.OwnerID`,
+        // `part.UUID`, `part.ParentGroup.UUID`, the region's own handle and the
+        // part's own `AbsolutePosition` (449–452).
+        let packet = carried.expect("a presence was served");
+        assert_eq!(packet.sound_id, sound);
+        assert_eq!(packet.owner_id, owner);
+        assert_eq!(packet.object_id, prim);
+        assert_eq!(packet.parent_id, prim);
+        assert_eq!(packet.handle, handle);
+        assert_eq!(packet.position, at);
+
+        // A zero sound is refused before the part is looked up (430).
+        frame
+            .trigger_sound_limited(crate::sound::TriggerSoundLimited {
+                sound: Uuid::nil(),
+                ..limited()
+            })
+            .unwrap();
+        // An unknown part sends nothing (433–434).
+        frame
+            .trigger_sound_limited(crate::sound::TriggerSoundLimited {
+                object_id: Uuid::from_u128(0x999),
+                ..limited()
+            })
+            .unwrap();
+        wait_frames(&frame, 2);
+        for (agent, feed) in &feeds {
+            assert!(
+                sounds_in(feed).is_empty(),
+                "{agent}: the nil sound or the unknown part sent a packet"
+            );
+        }
+    }
+
+    /// The pin's `return` at 202-203 and at 440 and 444 is the delegate's, not
+    /// the method's: it sits inside the `delegate(ScenePresence sp)` handed to
+    /// `m_scene.ForEachRootScenePresence` (200 and 436), so it skips one
+    /// presence and the loop goes on to the next. Every other sound test serves
+    /// the in-range presences first and the refused ones last, so none of them
+    /// could tell that `continue` from `break`. These two attach a refused
+    /// presence first, which puts it first in `viewer_order`, and check that
+    /// both methods still reach the one standing behind it.
+    ///
+    /// Neither asserts a height. The frame's gravity takes a login pose down
+    /// while the test works, so the geometry here leaves the vertical alone:
+    /// every refusal is decided by a horizontal distance or a horizontal face,
+    /// and every served presence is tens of metres inside a 100 m limit.
+    #[test]
+    fn a_refused_presence_first_does_not_stop_trigger_sound() {
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let sound = Uuid::from_u128(0x512);
+        let at = [128.0, 128.0, 30.0];
+        // 122 m out and 10 m out, both roots, and `past` attached first so the
+        // loop meets the refusal before the sound. The local ids are asserted
+        // rather than assumed, because the order is what the test is about.
+        let past = Uuid::from_u128(1);
+        let near = Uuid::from_u128(2);
+        let (past_id, past_feed, _past_seeds) = attach(&frame, past);
+        let (near_id, near_feed, _near_seeds) = attach(&frame, near);
+        assert!(past_id < near_id, "the refused presence is not first");
+        for (agent, x) in [(past, 250.0), (near, 138.0)] {
+            login(&frame, agent, pose_at([x, 128.0, 30.0]));
+            // `reuse` gives each login pose the actor that makes it a root.
+            reuse(&frame, agent);
+        }
+        let handle = 0x101_0000_0003u64;
+        frame
+            .set_sound(100.0, handle)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        // A round trip through the frame thread, so both poses are settled.
+        // Only the row is asserted: gravity owns the height.
+        let placed = places(&frame, &[past, near]);
+        for (agent, x) in [(past, 250.0), (near, 138.0)] {
+            let found = *placed.get(&agent).expect("a logged-in presence");
+            assert_eq!(found[0], x, "{agent}: the row moved");
+            assert_eq!(found[1], 128.0, "{agent}: the row moved");
+        }
+
+        // The no-part branch: an agent is not a part, so the owner is the
+        // radius's source and 170-171 lets an owner in the region through.
+        frame
+            .trigger_sound(crate::sound::TriggerSound {
+                sound_id: sound,
+                owner_id: near,
+                object_id: near,
+                parent_id: near,
+                gain: 0.75,
+                position: at,
+                handle,
+            })
+            .unwrap();
+        wait_frames(&frame, 2);
+        assert!(
+            sounds_in(&past_feed).is_empty(),
+            "122 m is past the 100 m radius"
+        );
+        let heard = sounds_in(&near_feed);
+        assert_eq!(
+            heard.len(),
+            1,
+            "the refusal came first and the loop stopped at it"
+        );
+        assert_eq!(heard[0].sound_id, sound);
+        assert_eq!(heard[0].gain, 0.75);
+    }
+
+    /// The same question for `TriggerSoundLimited`, where the two refusals are
+    /// different tests of the same loop. `out_box` is inside the 100 m limit and
+    /// outside the box in y, so only 443 refuses it; `past_limit` is inside the
+    /// box and 310 m out, so only 440 refuses it. Both are attached before
+    /// `near`, so a `break` at either one leaves `near` unheard, and dropping
+    /// either test lets the presence in front of it be served.
+    #[test]
+    fn a_refused_presence_first_does_not_stop_trigger_sound_limited() {
+        let prim = Uuid::from_u128(0x712);
+        let owner = Uuid::from_u128(0x812);
+        let sound = Uuid::from_u128(0x512);
+        let at = [128.0, 128.0, 30.0];
+        let mut part = crate::xml::blank_part();
+        part.uuid = prim;
+        part.owner_id = owner;
+        part.group_position = at;
+        part.shape.pcode = 9;
+        part.shape.scale = [1.0, 1.0, 1.0];
+        let groups = vec![crate::ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        }];
+        let frame = TerrainFrame::with_objects(None, Arc::new(groups), None).unwrap();
+
+        let out_box = Uuid::from_u128(1);
+        let past_limit = Uuid::from_u128(2);
+        let near = Uuid::from_u128(3);
+        let (first_id, out_box_feed, _first_seeds) = attach(&frame, out_box);
+        let (second_id, past_limit_feed, _second_seeds) = attach(&frame, past_limit);
+        let (third_id, near_feed, _third_seeds) = attach(&frame, near);
+        assert!(
+            first_id < second_id && second_id < third_id,
+            "a refused presence is not first"
+        );
+        for (agent, position) in [
+            (out_box, [128.0, 190.0, 30.0]),
+            (past_limit, [128.0, 128.0, 340.0]),
+            (near, [138.0, 128.0, 30.0]),
+        ] {
+            login(&frame, agent, pose_at(position));
+            reuse(&frame, agent);
+        }
+        let handle = 0x101_0000_0003u64;
+        frame
+            .set_sound(100.0, handle)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        let placed = places(&frame, &[out_box, past_limit, near]);
+        for (agent, position) in [
+            (out_box, [128.0, 190.0, 30.0]),
+            (past_limit, [128.0, 128.0, 340.0]),
+            (near, [138.0, 128.0, 30.0]),
+        ] {
+            let found = *placed.get(&agent).expect("a logged-in presence");
+            assert_eq!(found[0], position[0], "{agent}: the row moved");
+            assert_eq!(found[1], position[1], "{agent}: the row moved");
+        }
+
+        // The box is open in z on both ends, so gravity cannot put a presence
+        // through a face the test did not mean to use.
+        frame
+            .trigger_sound_limited(crate::sound::TriggerSoundLimited {
+                object_id: prim,
+                sound,
+                volume: 0.8,
+                min: [118.0, 118.0, -1000.0],
+                max: [428.0, 138.0, 1000.0],
+            })
+            .unwrap();
+        wait_frames(&frame, 2);
+        assert!(
+            sounds_in(&out_box_feed).is_empty(),
+            "62 m out in y is outside the box, so only 443 refuses it"
+        );
+        assert!(
+            sounds_in(&past_limit_feed).is_empty(),
+            "310 m out is past the 100 m limit, so only 440 refuses it"
+        );
+        let heard = sounds_in(&near_feed);
+        assert_eq!(
+            heard.len(),
+            1,
+            "two refusals came first and the loop stopped at one of them"
+        );
+        // The gain is not asserted: it scales with the distance, and the height
+        // is the frame's to move. The other three fields are the part's and the
+        // owner's, and do not depend on it.
+        assert_eq!(heard[0].sound_id, sound);
+        assert_eq!(heard[0].owner_id, owner);
+        assert_eq!(heard[0].object_id, prim);
+        assert_eq!(heard[0].parent_id, prim);
     }
 }
