@@ -55,6 +55,12 @@ pub const UDP_UNACKED: &str = "udp.unacked";
 pub const UDP_RETRIES: &str = "udp.retries";
 pub const CLIENT_CHAT_QUEUE: &str = "client.chat-queue";
 pub const CLIENT_GROUP_UPDATES: &str = "client.group-updates";
+/// A server-initiated teleport command dropped for an agent whose circuit
+/// seat queue is full (Q482c). The pin's `EntityTransferModule.Teleport` and
+/// `TeleportHome` run synchronously and have no queue; Ferroan's frame-to-
+/// circuit seat does, and `SetInTransit`'s per-agent refusal is its nearest
+/// bound.
+pub const CLIENT_SERVER_TELEPORT_QUEUE: &str = "client.server-teleport-queue";
 pub const EVENT_BYTES: &str = "event.bytes";
 pub const EVENT_QUEUE: &str = "event.queue";
 pub const EVENT_QUEUE_BYTES: &str = "event.queue-bytes";

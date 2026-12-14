@@ -79,6 +79,9 @@ use crate::entity_feed::{
     kill_packets, terse_packets,
 };
 use crate::names::{CircuitNames, RegionNames, Requested, UserName};
+use crate::server_teleport::{
+    HomeOutcome, HomeSource, ServerTeleportCommand, ServerTeleportHub, ServerTeleportSeat,
+};
 use crate::source_hop::{HopCommand, HopOut, HopPose, HopRequest, SourceHop};
 use crate::teleport::{self, FAIL_INCOMPLETE, FAIL_PROCESS, GODLIKE, IS_FLYING, VIA_LOCATION};
 use crate::throttle::{
@@ -1020,6 +1023,15 @@ struct State {
     /// Accepted logins acquire their chat queue only once the viewer connects.
     pending_chat: Option<(RegionChat, String)>,
     chat: Option<ChatSeat>,
+    /// The region's server-teleport hub (Q482c). The serve seats the agent on
+    /// it once the viewer connects, the way [`Self::pending_chat`] seats chat.
+    pending_hub: Option<ServerTeleportHub>,
+    /// The agent's server-teleport seat, held for the serve. Its guard removes
+    /// the registration when the serve ends, as a chat seat's does.
+    teleport_seat: Option<ServerTeleportSeat>,
+    /// The region's home read for `ServerTeleport::Home` (Q482c). Absent in
+    /// tests and on a circuit the region has not armed.
+    home_source: Option<Arc<dyn HomeSource>>,
     /// Set before the source hop is spawned. Cleared when that task settles.
     in_transit: bool,
     /// A far hop asked this circuit to stop without a viewer kick.
@@ -1167,6 +1179,9 @@ impl State {
             pending_teleports: 0,
             pending_chat: None,
             chat: None,
+            pending_hub: None,
+            teleport_seat: None,
+            home_source: None,
             in_transit: false,
             leave: false,
             hop_agent: Uuid::nil(),
@@ -2207,6 +2222,15 @@ impl State {
             self.seat_bake(expect);
             if let Some((hub, name)) = self.pending_chat.take() {
                 self.chat = Some(hub.seat(expect.agent_id, name));
+            }
+            // A server-initiated teleport needs the opened peer to send on,
+            // so the seat takes here too, the way the chat seat does. A
+            // command the frame queued before this instant finds no seat and
+            // the hub's deliver answers false; C#'s equivalent window — a
+            // presence with no `ControllingClient` — answers silently as well
+            // (`EntityTransferModule.TeleportHome` 1702-1709).
+            if let Some(hub) = self.pending_hub.take() {
+                self.teleport_seat = Some(hub.seat(expect.agent_id));
             }
             self.last_received = Instant::now();
             if let Some(connected) = self.connection_opened.take() {
@@ -3269,12 +3293,217 @@ impl State {
     /// behind avatar terse updates already queued (`f6cc9597ad`).
     /// A second request while a source hop is running is refused here, before
     /// the same-region check, and the hop itself runs on another task.
+    ///
+    /// The viewer's request and the region's server-initiated teleport (Q482c)
+    /// ride one core: `EntityTransferModule.Teleport` runs the same checks and
+    /// sends for the script's `RequestTeleportLocation` as for the viewer's
+    /// packet, and the flags differ only where the caller's differ — the LSL
+    /// and OSSL bodies read at Pin10 all pass `ViaLocation`, which this
+    /// handler asks for too.
     async fn local_teleport(
         &mut self,
         sock: &impl DatagramIo,
         to: SocketAddr,
         expect: &CircuitExpect,
         request: &TeleportLocationRequest,
+    ) -> Result<(), CircuitError> {
+        self.teleport_to(
+            sock,
+            to,
+            expect,
+            request.info.region_handle,
+            request.info.position.to_array(),
+            request.info.look_at.to_array(),
+            VIA_LOCATION,
+        )
+        .await
+    }
+
+    /// One command from the agent's server-teleport seat (Q482c): the spec the
+    /// frame queued, or the home resolution the seat's task pushed back.
+    /// `Home` is the one command with an async leg of its own — the pin's
+    /// `TeleportHome` reads `GridUserInfo` before it calls `Teleport`
+    /// (`EntityTransferModule.cs` 1722-1753) — and that read runs off this
+    /// loop, as the source hop's transfer does, with the answer pushed back
+    /// onto the same queue.
+    async fn server_teleport_command(
+        &mut self,
+        sock: &impl DatagramIo,
+        to: SocketAddr,
+        expect: &CircuitExpect,
+        command: ServerTeleportCommand,
+    ) -> Result<(), CircuitError> {
+        match command {
+            ServerTeleportCommand::Request(ferroan_scene::ServerTeleport::WithinRegion {
+                position,
+                look_at,
+                flags,
+            }) => {
+                // The pin's caller passes this region's own handle
+                // (`World.RegionInfo.RegionHandle`, `LSLSystemAPI.cs` 4611-4612),
+                // and the module's `CompareRegionHandles` decides the rest.
+                // The circuit answers the handle from its arrival, so the
+                // frame never names one.
+                let handle = self.arrival.region_handle;
+                self.teleport_to(sock, to, expect, handle, position, look_at, flags)
+                    .await
+            }
+            ServerTeleportCommand::Request(ferroan_scene::ServerTeleport::Region {
+                handle,
+                position,
+                look_at,
+                flags,
+            }) => {
+                self.teleport_to(sock, to, expect, handle, position, look_at, flags)
+                    .await
+            }
+            ServerTeleportCommand::Request(ferroan_scene::ServerTeleport::Home) => {
+                self.teleport_home(sock, to, expect).await
+            }
+            ServerTeleportCommand::Resolved(outcome) => {
+                self.teleport_home_resolved(sock, to, expect, outcome).await
+            }
+        }
+    }
+
+    /// `EntityTransferModule.TeleportHome` ahead of its `Teleport` call
+    /// (1679-1757): the child and in-transit refusals are the circuit's, and
+    /// the `GridUserInfo` and `GetRegionByUUID` reads run on a spawned task
+    /// whose answer returns on this seat. The pin runs them synchronously on
+    /// the script thread; Ferroan's script thread must not block on HTTP, and
+    /// the loop must not stall on it either, so the read leaves the loop and
+    /// comes back — one task per command, bounded by the seat queue and ended
+    /// by its answer, the shape `begin_hop`'s transfer task has.
+    async fn teleport_home(
+        &mut self,
+        sock: &impl DatagramIo,
+        to: SocketAddr,
+        expect: &CircuitExpect,
+    ) -> Result<(), CircuitError> {
+        // `TeleportHome` answers a child agent `false` with no packet for the
+        // agent's own client (1702-1709); the notsame alert belongs to another
+        // client's call, which this door is not.
+        if self
+            .return_slot
+            .as_ref()
+            .is_some_and(|slot| slot.is_child())
+        {
+            return Ok(());
+        }
+        if self.in_transit {
+            // TeleportHome's own sentence (1716), not the
+            // `RequestTeleportLocation` one the module answers later.
+            let failed = teleport::failed_packet(expect.agent_id, teleport::HOME_IN_TRANSIT);
+            return self.send_message(sock, to, &failed, true).await;
+        }
+        let (Some(home), Some(tx)) = (
+            self.home_source.clone(),
+            self.teleport_seat.as_ref().map(ServerTeleportSeat::sender),
+        ) else {
+            // The region installs the seat and the source together; without
+            // either the call has nowhere to resolve. C#'s connector throwing
+            // kills the script and sends no packet (1722); this drops the same
+            // way, and the frame's caller already carries its answer.
+            return Ok(());
+        };
+        let agent = expect.agent_id;
+        tokio::spawn(async move {
+            let outcome = home.home(agent).await;
+            if tx
+                .try_send(ServerTeleportCommand::Resolved(outcome))
+                .is_err()
+            {
+                // The seat ended while the read ran: the serve is over, and
+                // with it the agent's place here. C#'s answer would land on a
+                // scene that dropped the presence; this drops the same way.
+                ferroan_diag::drop_bound(
+                    ferroan_diag::CLIENT_SERVER_TELEPORT_QUEUE,
+                    Kind::Hard,
+                    crate::server_teleport::SERVER_TELEPORT_QUEUE as u64,
+                    crate::server_teleport::SERVER_TELEPORT_QUEUE as u64 + 1,
+                    "server teleport",
+                );
+            }
+        });
+        Ok(())
+    }
+
+    /// The home resolution's answer: the pin's three refusals carry its own
+    /// `SendTeleportFailed` sentences (1728, 1738, 1749 — "Home set not" is
+    /// the pin's own missing-object wording, kept and recorded in
+    /// `docs/TRANQUILLITY_BUGS.md`), and a failed read sends nothing, as
+    /// C#'s exception does. What remains is `Teleport(sp, regionInfo
+    /// .RegionHandle, uinfo.HomePosition, uinfo.HomeLookAt, SetLastToTarget |
+    /// ViaHome)` (1753-1754), which is the core with those flags — its own
+    /// child and in-transit checks included, since the read may have taken
+    /// long enough for a viewer request to start a hop meanwhile.
+    async fn teleport_home_resolved(
+        &mut self,
+        sock: &impl DatagramIo,
+        to: SocketAddr,
+        expect: &CircuitExpect,
+        outcome: HomeOutcome,
+    ) -> Result<(), CircuitError> {
+        let (handle, position, look_at) = match outcome {
+            HomeOutcome::Found(info) => (info.handle, info.position, info.look_at),
+            HomeOutcome::NoUser => {
+                return self
+                    .send_teleport_failed(sock, to, expect, teleport::HOME_NO_USER)
+                    .await;
+            }
+            HomeOutcome::NoHomeSet => {
+                return self
+                    .send_teleport_failed(sock, to, expect, teleport::HOME_NO_HOME_SET)
+                    .await;
+            }
+            HomeOutcome::NoRegion => {
+                return self
+                    .send_teleport_failed(sock, to, expect, teleport::HOME_NO_REGION)
+                    .await;
+            }
+            HomeOutcome::Failed => return Ok(()),
+        };
+        self.teleport_to(
+            sock,
+            to,
+            expect,
+            handle,
+            position,
+            look_at,
+            teleport::SET_LAST_TO_TARGET | teleport::VIA_HOME,
+        )
+        .await
+    }
+
+    /// One `TeleportFailed` for the viewer this circuit serves.
+    async fn send_teleport_failed(
+        &mut self,
+        sock: &impl DatagramIo,
+        to: SocketAddr,
+        expect: &CircuitExpect,
+        reason: &str,
+    ) -> Result<(), CircuitError> {
+        let failed = teleport::failed_packet(expect.agent_id, reason);
+        self.send_message(sock, to, &failed, true).await
+    }
+
+    /// The checks and sends both teleport doors share: the viewer's
+    /// `TeleportLocationRequest` and the region's server-initiated spec.
+    /// `EntityTransferModule.Teleport` (612-695) runs them for every caller —
+    /// the child and in-transit refusals, the frozen region, the same-region
+    /// landing or the far hop — and `Teleport`'s `Godlike` fold applies here
+    /// too, off the region's cached godlike flag as it does for the viewer's
+    /// request.
+    #[allow(clippy::too_many_arguments)]
+    async fn teleport_to(
+        &mut self,
+        sock: &impl DatagramIo,
+        to: SocketAddr,
+        expect: &CircuitExpect,
+        handle: u64,
+        position: [f32; 3],
+        look_at: [f32; 3],
+        flags: u32,
     ) -> Result<(), CircuitError> {
         let Some(region) = self.arrival.teleport.clone() else {
             let failed = teleport::failed_packet(expect.agent_id, FAIL_PROCESS);
@@ -3292,16 +3521,13 @@ impl State {
             let failed = teleport::failed_packet(expect.agent_id, teleport::FAIL_CHILD);
             return self.send_message(sock, to, &failed, true).await;
         }
-        let position = request.info.position.to_array();
-        let look_at = request.info.look_at.to_array();
         // The circuit only decides whether this request stays here, and then
         // forwards it. The frame owns the landing and the IsFlying flag. The
         // source hop does not write the local pose: the destination
         // coordinates stay on the request.
-        let Some(offset) = teleport::region_offset(request.info.region_handle, position, &region)
-        else {
+        let Some(offset) = teleport::region_offset(handle, position, &region) else {
             if self.source_hop.is_some() {
-                self.begin_hop(expect, request, to, &region);
+                self.begin_hop_for(expect, handle, position, look_at, flags, to, &region);
             } else {
                 let failed = teleport::failed_packet(expect.agent_id, FAIL_PROCESS);
                 self.send_message(sock, to, &failed, true).await?;
@@ -3327,7 +3553,7 @@ impl State {
             self.send_message(sock, to, &failed, true).await?;
             return Ok(());
         }
-        let mut flags = VIA_LOCATION;
+        let mut flags = flags;
         if region.godlike {
             flags |= GODLIKE;
         }
@@ -3368,17 +3594,27 @@ impl State {
         Ok(())
     }
 
-    fn begin_hop(
+    /// The far half of [`Self::teleport_to`]: the transfer task the source hop
+    /// runs, for the viewer's request and the region's server-initiated spec
+    /// alike. `DoTeleportInternal` sends its `TeleportStart` from the same
+    /// place for both callers (`EntityTransferModule.cs` 1013-1015); the
+    /// flags carry whatever the caller passed, folded with `Godlike` here as
+    /// `Teleport` folds it (628-633).
+    #[allow(clippy::too_many_arguments)]
+    fn begin_hop_for(
         &mut self,
         expect: &CircuitExpect,
-        request: &TeleportLocationRequest,
+        handle: u64,
+        position: [f32; 3],
+        look_at: [f32; 3],
+        flags: u32,
         to: SocketAddr,
         region: &crate::teleport::TeleportRegion,
     ) {
         let (Some(hop), Some(tx)) = (self.source_hop.clone(), self.hop_tx.clone()) else {
             return;
         };
-        let mut flags = VIA_LOCATION;
+        let mut flags = flags;
         if region.godlike {
             flags |= GODLIKE;
         }
@@ -3392,9 +3628,9 @@ impl State {
         let mut hop_request = HopRequest {
             agent_id: expect.agent_id,
             session_id: expect.session_id,
-            region_handle: request.info.region_handle,
-            position: request.info.position.to_array(),
-            look_at: request.info.look_at.to_array(),
+            region_handle: handle,
+            position,
+            look_at,
             flags,
             client_ip: to.ip().to_string(),
             pose: HopPose::default(),
@@ -3984,6 +4220,11 @@ struct CircuitInner {
     names: Mutex<Option<RegionNames>>,
     /// World-map blocks for `MapBlockRequest`. Empty until the region installs it.
     world_map: Mutex<Option<WorldMap>>,
+    /// Seats for server-initiated teleports (Q482c), one per served agent.
+    /// Empty until the region installs its hub together with the home source.
+    teleport_hub: Mutex<Option<ServerTeleportHub>>,
+    /// The region's home read for `ServerTeleport::Home`. Empty with the hub.
+    home_source: Mutex<Option<Arc<dyn HomeSource>>>,
 }
 
 impl Drop for CircuitInner {
@@ -4307,6 +4548,8 @@ impl CircuitServer {
                 login_scene: Mutex::new(None),
                 names: Mutex::new(None),
                 world_map: Mutex::new(None),
+                teleport_hub: Mutex::new(None),
+                home_source: Mutex::new(None),
             }),
         })
     }
@@ -4443,6 +4686,32 @@ impl CircuitServer {
     /// running.
     pub fn enable_world_map(&self, source: Arc<dyn crate::world_map::MapBlockSource>, scope: Uuid) {
         self.install_world_map(WorldMap::start(source, scope));
+    }
+
+    /// Seat server-initiated teleports on every later serve (Q482c): `hub` is
+    /// the region's seat map, whose deliver function the frame's teleport sink
+    /// points at, and `home` resolves `ServerTeleport::Home`'s `GridUserInfo`
+    /// read (`EntityTransferModule.TeleportHome` 1722, 1742). The region
+    /// installs both before logins are enabled, the way it installs the chat
+    /// hub; a hub installed later seats only the serves that start after it.
+    /// An installed hub or source is left as it was.
+    pub fn install_server_teleport(&self, hub: ServerTeleportHub, home: Arc<dyn HomeSource>) {
+        let mut slot = self
+            .inner
+            .teleport_hub
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if slot.is_none() {
+            *slot = Some(hub);
+        }
+        let mut home_slot = self
+            .inner
+            .home_source
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if home_slot.is_none() {
+            *home_slot = Some(home);
+        }
     }
 
     /// `Scene.CacheUserName` for a resident of this grid: the arrival's names.
@@ -4739,6 +5008,18 @@ impl CircuitServer {
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
             .clone();
+        let teleport_hub = self
+            .inner
+            .teleport_hub
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone();
+        let home = self
+            .inner
+            .home_source
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone();
         serve_socket_reporting(
             &session,
             expect,
@@ -4757,6 +5038,8 @@ impl CircuitServer {
                 login_scene,
                 names,
                 world_map,
+                teleport_hub,
+                home,
                 throttles: Some(Arc::clone(&self.inner.throttles)),
                 #[cfg(test)]
                 seated: None,
@@ -4776,6 +5059,11 @@ struct ServeExtra<'a> {
     login_scene: Option<LoginScene>,
     names: Option<(CircuitNames, mpsc::Receiver<(Uuid, UserName)>)>,
     world_map: Option<WorldMap>,
+    /// The region's server-teleport hub and home read (Q482c). The serve seats
+    /// the agent on the hub when the viewer opens, the way it takes the chat
+    /// seat. Absent in tests and on a circuit the region has not armed.
+    teleport_hub: Option<ServerTeleportHub>,
+    home: Option<Arc<dyn HomeSource>>,
     throttles: Option<Arc<ThrottleBoard>>,
     /// A viewer already seated, so the first reliable send can be its chat.
     #[cfg(test)]
@@ -4813,6 +5101,8 @@ async fn serve_socket(
             login_scene: None,
             names: None,
             world_map: None,
+            teleport_hub: None,
+            home: None,
             throttles: None,
             #[cfg(test)]
             seated: None,
@@ -4883,6 +5173,8 @@ async fn serve_socket_reporting(
     let mut hop_rx = state.hop_rx.take();
     let entity_wake = state.feed.as_ref().map(|feed| Arc::clone(&feed.wake));
     state.pending_chat = extra.chat;
+    state.pending_hub = extra.teleport_hub;
+    state.home_source = extra.home;
     #[cfg(test)]
     if let Some(seated) = extra.seated {
         state.peer = Some(seated.peer);
@@ -4977,6 +5269,23 @@ async fn serve_socket_reporting(
                     }
                 } else {
                     state.chat = None;
+                }
+                continue;
+            }
+            server_command = async {
+                match state.teleport_seat.as_mut() {
+                    Some(seat) => seat.rx.recv().await,
+                    None => std::future::pending().await,
+                }
+            }, if state.teleport_seat.is_some() => {
+                if let Some(command) = server_command
+                    && let Some(peer) = state.peer
+                {
+                    state
+                        .server_teleport_command(sock, peer, &expect, command)
+                        .await?;
+                } else {
+                    state.teleport_seat = None;
                 }
                 continue;
             }
@@ -5455,6 +5764,8 @@ impl SeatedSend {
                     login_scene: None,
                     names: None,
                     world_map: None,
+                    teleport_hub: None,
+                    home: None,
                     throttles: None,
                     seated: Some(SeatedViewer { peer, seat }),
                 },

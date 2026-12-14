@@ -26,6 +26,7 @@ mod handshake;
 mod json_rpc_root;
 mod names;
 mod return_hop;
+mod server_teleport;
 mod source_hop;
 mod teleport;
 mod throttle;
@@ -64,6 +65,10 @@ pub use names::{
     UserName,
 };
 pub use return_hop::{ROOT_WAIT, ReturnPose, ReturnSlot, UPDATE_WAIT};
+pub use server_teleport::{
+    SERVER_TELEPORT_QUEUE, HomeInfo, HomeOutcome, HomeSource, ServerTeleportCommand,
+    ServerTeleportHub,
+};
 pub use source_hop::{
     CONNECT_INNER, FinishEvent, HopOut, HopPose, HopRequest, INTERNAL, NOT_FOUND, RESOLVE_FAILED,
     SourceHop, caps_seed, connect_reason, offline_map_block, teleport_finish_event,

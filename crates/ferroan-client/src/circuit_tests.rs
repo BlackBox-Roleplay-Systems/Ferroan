@@ -2759,6 +2759,341 @@ async fn a_source_hop_takes_flight_and_pose_from_the_scene_departure() {
     }
 }
 
+// ---- Q482c: the server-initiated teleport, the seat door ----
+
+/// A home source that answers with whatever the test queued, in order.
+#[derive(Clone)]
+struct StubHome {
+    outcomes: Arc<Mutex<VecDeque<HomeOutcome>>>,
+}
+
+impl StubHome {
+    fn new(outcomes: Vec<HomeOutcome>) -> Self {
+        Self {
+            outcomes: Arc::new(Mutex::new(outcomes.into())),
+        }
+    }
+}
+
+impl HomeSource for StubHome {
+    fn home(
+        &self,
+        _agent: Uuid,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = HomeOutcome> + Send + '_>> {
+        let outcome = self
+            .outcomes
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .pop_front()
+            .unwrap_or(HomeOutcome::Failed);
+        Box::pin(std::future::ready(outcome))
+    }
+}
+
+/// The open seats the agent on the hub, the way the chat seat does: the
+/// pending hub becomes the seat when the circuit code opens, a delivered
+/// command comes back off the seat's queue, and a stranger's finds no seat.
+#[tokio::test]
+async fn the_open_seats_the_agent_on_the_teleport_hub() {
+    // Not `seated_teleport`: that helper presets the peer, and the seat
+    // opens on the circuit code's own arrival.
+    let expect = identity(Uuid::from_u128(1));
+    let config = ArrivalConfig {
+        teleport: Some(crate::teleport::TeleportRegion::flat([128.0, 128.0, 25.0])),
+        ..ArrivalConfig::default()
+    };
+    let mut state = State::new(captured_config(), config);
+    let io = FakeIo::default();
+    let hub = ServerTeleportHub::new();
+    state.pending_hub = Some(hub.clone());
+    open_viewer(&mut state, &io, expect).await;
+    assert!(state.pending_hub.is_none(), "the open took the hub");
+    let seat = state
+        .teleport_seat
+        .as_mut()
+        .expect("the open seated the agent");
+    assert!(hub.deliver(expect.agent_id, ferroan_scene::ServerTeleport::Home));
+    assert!(
+        !hub.deliver(Uuid::from_u128(4242), ferroan_scene::ServerTeleport::Home),
+        "a stranger's command finds no seat"
+    );
+    let command = seat.rx.try_recv().unwrap();
+    assert!(matches!(
+        command,
+        ServerTeleportCommand::Request(ferroan_scene::ServerTeleport::Home)
+    ));
+}
+
+/// A `WithinRegion` spec lands through the same core the viewer's request
+/// runs: `TeleportStart`, then the task-queued `TeleportLocal` with the
+/// flags the caller passed, and the arrival and the region's pose moved.
+#[tokio::test]
+async fn a_server_within_region_spec_lands_like_the_viewer_s() {
+    use ferroan_protocol::msgs::{TeleportLocal, TeleportStart};
+    let region = crate::teleport::TeleportRegion::flat([128.0, 128.0, 25.0]);
+    let shared = region.position.clone();
+    let (mut state, expect, io) = seated_teleport(region);
+    let places = Arc::new(Mutex::new(HashMap::new()));
+    state.login_scene = Some(recording_scene(Arc::clone(&places)));
+    let command = ServerTeleportCommand::Request(ferroan_scene::ServerTeleport::WithinRegion {
+        position: [40.0, 200.0, 30.0],
+        look_at: [1.0, 0.0, 0.0],
+        flags: crate::teleport::VIA_LOCATION,
+    });
+    state
+        .server_teleport_command(&io, peer(), &expect, command)
+        .await
+        .unwrap();
+    release_throttled(&mut state, &io).await;
+    assert_eq!(message_ids(&io), vec![TeleportStart::ID, TeleportLocal::ID]);
+    let bytes = io.sent.lock().unwrap().last().unwrap().clone();
+    let packet = parse_packet(&bytes).unwrap();
+    let local = packet.decode::<TeleportLocal>().unwrap();
+    assert_eq!(local.info.agent_id, expect.agent_id);
+    assert_eq!(local.info.location_id, crate::teleport::LOCATION_ID);
+    assert_eq!(local.info.position.to_array(), [40.0, 200.0, 30.0]);
+    assert_eq!(local.info.look_at.to_array(), [1.0, 0.0, 0.0]);
+    assert_eq!(local.info.teleport_flags, crate::teleport::VIA_LOCATION);
+    assert_eq!(state.arrival.position, [40.0, 200.0, 30.0]);
+    assert_eq!(*shared.lock().unwrap(), [40.0, 200.0, 30.0]);
+}
+
+/// A `Region` spec to a far handle starts the source hop with the handle,
+/// the pose and the flags the caller passed — the `DoTeleportInternal` leg,
+/// flags folded with `Godlike` here as `Teleport` folds them — and the loop
+/// carries its in-transit state while the hop runs. No packet goes out: the
+/// viewer's own `TeleportStart` for a far teleport belongs to the hop.
+#[tokio::test]
+async fn a_server_region_spec_starts_the_hop_with_its_own_flags() {
+    let seen = Arc::new(Mutex::new(None));
+    let captured = Arc::clone(&seen);
+    let hop = crate::source_hop::SourceHop::new(move |request, _out| {
+        *captured.lock().unwrap() = Some((
+            request.region_handle,
+            request.position,
+            request.look_at,
+            request.flags,
+        ));
+        Box::pin(async {})
+    });
+    let config = ArrivalConfig {
+        teleport: Some(crate::teleport::TeleportRegion::flat([128.0, 128.0, 25.0])),
+        source_hop: Some(hop),
+        ..ArrivalConfig::default()
+    };
+    let expect = identity(Uuid::from_u128(1));
+    let mut state = State::new(captured_config(), config);
+    state.peer = Some(peer());
+    let io = FakeIo::default();
+    let command = ServerTeleportCommand::Request(ferroan_scene::ServerTeleport::Region {
+        handle: (256u64 << 32) | 512,
+        position: [10.0, 20.0, 30.0],
+        look_at: [1.0, 0.0, 0.0],
+        flags: crate::teleport::VIA_LOCATION | crate::teleport::SET_LAST_TO_TARGET,
+    });
+    state
+        .server_teleport_command(&io, peer(), &expect, command)
+        .await
+        .unwrap();
+    for _ in 0..50 {
+        if seen.lock().unwrap().is_some() {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    let captured = seen.lock().unwrap();
+    let Some((handle, position, look_at, flags)) = *captured else {
+        panic!("the hop started");
+    };
+    assert_eq!(handle, (256u64 << 32) | 512);
+    assert_eq!(position, [10.0, 20.0, 30.0]);
+    assert_eq!(look_at, [1.0, 0.0, 0.0]);
+    assert_eq!(
+        flags,
+        crate::teleport::VIA_LOCATION | crate::teleport::SET_LAST_TO_TARGET
+    );
+    assert!(state.in_transit, "the loop carries the hop");
+    assert!(message_ids(&io).is_empty());
+}
+
+/// The home door's four outcomes off the spawned read: the pin's three
+/// refusal sentences (1728, 1738, 1749) go out as `TeleportFailed`, and the
+/// failed read sends nothing, as C#'s exception does. The read runs on the
+/// task the loop spawns and its answer comes back on the seat's queue — the
+/// test drives that push-back for real.
+#[tokio::test]
+async fn the_home_door_sends_the_pins_three_refusal_sentences() {
+    use ferroan_protocol::msgs::TeleportFailed;
+    let region = crate::teleport::TeleportRegion::flat([128.0, 128.0, 25.0]);
+    let cases: Vec<(HomeOutcome, Option<&str>)> = vec![
+        (HomeOutcome::NoUser, Some(crate::teleport::HOME_NO_USER)),
+        (
+            HomeOutcome::NoHomeSet,
+            Some(crate::teleport::HOME_NO_HOME_SET),
+        ),
+        (HomeOutcome::NoRegion, Some(crate::teleport::HOME_NO_REGION)),
+        (HomeOutcome::Failed, None),
+    ];
+    for (outcome, reason) in cases {
+        let (mut state, expect, io) = seated_teleport(region.clone());
+        let hub = ServerTeleportHub::new();
+        state.teleport_seat = Some(hub.seat(expect.agent_id));
+        state.home_source = Some(Arc::new(StubHome::new(vec![outcome])));
+        state
+            .server_teleport_command(
+                &io,
+                peer(),
+                &expect,
+                ServerTeleportCommand::Request(ferroan_scene::ServerTeleport::Home),
+            )
+            .await
+            .unwrap();
+        let command = tokio::time::timeout(Duration::from_secs(5), async {
+            state
+                .teleport_seat
+                .as_mut()
+                .expect("the seat")
+                .rx
+                .recv()
+                .await
+        })
+        .await
+        .expect("the spawned read answered")
+        .expect("the seat is open");
+        assert!(
+            matches!(command, ServerTeleportCommand::Resolved(resolved) if resolved == outcome),
+            "the seat carries the read's answer: {command:?}"
+        );
+        state
+            .server_teleport_command(&io, peer(), &expect, command)
+            .await
+            .unwrap();
+        match reason {
+            Some(reason) => {
+                assert_eq!(message_ids(&io).last(), Some(&TeleportFailed::ID));
+                let bytes = io.sent.lock().unwrap().last().unwrap().clone();
+                let failed = parse_packet(&bytes)
+                    .unwrap()
+                    .decode::<TeleportFailed>()
+                    .unwrap();
+                assert_eq!(failed.info.agent_id, expect.agent_id);
+                assert_eq!(ferroan_protocol::field_str(&failed.info.reason), reason);
+            }
+            None => assert!(message_ids(&io).is_empty(), "the failed read is silent"),
+        }
+    }
+}
+
+/// The home door's found answer: the stored home's handle and pose ride the
+/// core with `SetLastToTarget | ViaHome` (1753-1754), and the landing moves
+/// the arrival like the viewer's own.
+#[tokio::test]
+async fn the_home_door_lands_its_found_with_the_pins_flags() {
+    use ferroan_protocol::msgs::{TeleportLocal, TeleportStart};
+    let region = crate::teleport::TeleportRegion::flat([128.0, 128.0, 25.0]);
+    let shared = region.position.clone();
+    let (mut state, expect, io) = seated_teleport(region);
+    let places = Arc::new(Mutex::new(HashMap::new()));
+    state.login_scene = Some(recording_scene(Arc::clone(&places)));
+    let hub = ServerTeleportHub::new();
+    state.teleport_seat = Some(hub.seat(expect.agent_id));
+    let home = HomeOutcome::Found(crate::server_teleport::HomeInfo {
+        // The stored home's own handle: this region.
+        handle: 0,
+        position: [40.0, 200.0, 30.0],
+        look_at: [1.0, 0.0, 0.0],
+    });
+    state.home_source = Some(Arc::new(StubHome::new(vec![home])));
+    state
+        .server_teleport_command(
+            &io,
+            peer(),
+            &expect,
+            ServerTeleportCommand::Request(ferroan_scene::ServerTeleport::Home),
+        )
+        .await
+        .unwrap();
+    let command = tokio::time::timeout(Duration::from_secs(5), async {
+        state
+            .teleport_seat
+            .as_mut()
+            .expect("the seat")
+            .rx
+            .recv()
+            .await
+    })
+    .await
+    .expect("the spawned read answered")
+    .expect("the seat is open");
+    state
+        .server_teleport_command(&io, peer(), &expect, command)
+        .await
+        .unwrap();
+    release_throttled(&mut state, &io).await;
+    assert_eq!(message_ids(&io), vec![TeleportStart::ID, TeleportLocal::ID]);
+    let bytes = io.sent.lock().unwrap().last().unwrap().clone();
+    let packet = parse_packet(&bytes).unwrap();
+    let local = packet.decode::<TeleportLocal>().unwrap();
+    assert_eq!(local.info.position.to_array(), [40.0, 200.0, 30.0]);
+    let flags = crate::teleport::SET_LAST_TO_TARGET | crate::teleport::VIA_HOME;
+    assert_eq!(local.info.teleport_flags, flags);
+    assert_eq!(state.arrival.position, [40.0, 200.0, 30.0]);
+    assert_eq!(*shared.lock().unwrap(), [40.0, 200.0, 30.0]);
+}
+
+/// The home door's two pre-reads refusals, both before the `GridUserInfo`
+/// read: the in-transit agent gets the pin's own sentence (1716), and the
+/// child agent gets nothing at all (1702-1709).
+#[tokio::test]
+async fn the_home_door_refuses_in_transit_and_child_before_the_read() {
+    use ferroan_protocol::msgs::TeleportFailed;
+    let region = crate::teleport::TeleportRegion::flat([128.0, 128.0, 25.0]);
+    let (mut state, expect, io) = seated_teleport(region.clone());
+    state.in_transit = true;
+    // No home source and no seat: the refusal must come before either is
+    // read, so a wiring that skipped the check would answer differently.
+    state
+        .server_teleport_command(
+            &io,
+            peer(),
+            &expect,
+            ServerTeleportCommand::Request(ferroan_scene::ServerTeleport::Home),
+        )
+        .await
+        .unwrap();
+    assert_eq!(message_ids(&io).last(), Some(&TeleportFailed::ID));
+    let bytes = io.sent.lock().unwrap().last().unwrap().clone();
+    let failed = parse_packet(&bytes)
+        .unwrap()
+        .decode::<TeleportFailed>()
+        .unwrap();
+    assert_eq!(
+        ferroan_protocol::field_str(&failed.info.reason),
+        crate::teleport::HOME_IN_TRANSIT
+    );
+
+    let slot = crate::return_hop::ReturnSlot::new(true);
+    let config = ArrivalConfig {
+        teleport: Some(region),
+        return_slot: Some(slot),
+        ..ArrivalConfig::default()
+    };
+    let expect = identity(Uuid::from_u128(1));
+    let mut state = State::new(captured_config(), config);
+    state.peer = Some(peer());
+    let io = FakeIo::default();
+    state
+        .server_teleport_command(
+            &io,
+            peer(),
+            &expect,
+            ServerTeleportCommand::Request(ferroan_scene::ServerTeleport::Home),
+        )
+        .await
+        .unwrap();
+    assert!(message_ids(&io).is_empty(), "the child is silent");
+}
+
 #[tokio::test]
 async fn a_return_forwards_the_whole_agent_data_to_the_scene() {
     let expect = identity(Uuid::from_u128(4));
@@ -3767,6 +4102,8 @@ async fn a_full_inbox_does_not_starve_a_stop() {
                 login_scene: None,
                 names: None,
                 world_map: None,
+                teleport_hub: None,
+                home: None,
                 throttles: None,
                 seated: None,
             },
@@ -6955,12 +7292,15 @@ async fn a_far_hop_drops_the_wearables_reply_and_settle_does_not_restore_it() {
     handle_packet(&mut state, &io, &expect, &wearables_request(expect, 2)).await;
     assert_eq!(state.wearables_due.len(), 1);
     let region = state.arrival.teleport.clone().unwrap();
-    let bytes = teleport_request(expect, 256, [10.0, 10.0, 30.0], 3);
-    let request = parse_packet(&bytes)
-        .unwrap()
-        .decode::<TeleportLocationRequest>()
-        .unwrap();
-    state.begin_hop(&expect, &request, peer(), &region);
+    state.begin_hop_for(
+        &expect,
+        256,
+        [10.0, 10.0, 30.0],
+        [1.0, 0.0, 0.0],
+        crate::teleport::VIA_LOCATION,
+        peer(),
+        &region,
+    );
     assert!(state.bake.is_none());
     assert_eq!(state.wearables_due.len(), 1);
     tokio::time::advance(crate::viewer_bakes::WEARABLES_DELAY).await;
