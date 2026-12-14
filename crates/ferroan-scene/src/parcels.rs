@@ -41,6 +41,7 @@
 //! Pin9 `41f18f983bb2bfc82e033fed410d361ba57d5aa4`.
 
 pub mod edit;
+pub mod god;
 pub mod oar;
 mod overlay;
 mod properties;

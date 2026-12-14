@@ -1862,6 +1862,82 @@ fn queued(posted: Result<(), ferroan_scene::TerrainError>) -> SceneAnswer {
     )
 }
 
+/// Resolutions of a god mark's two existence tests in flight for one region.
+/// Each carries an account lookup and, when a group is configured, a group
+/// lookup; the pin makes the same two calls inside the handler
+/// (`LandManagementModule.cs` 2417, 2422) on the client's async job queue, and
+/// a flood of marks would otherwise start a task per packet. Past the cap the
+/// post is dropped with a readout, as the pin's job queue drops one past 5000
+/// (`LLClientView.cs` 786 and 801 over the engine 555 builds, bounded by
+/// `JobEngine.QueueJob` 182-216) and the circuit drops one past
+/// `client.group-updates`.
+const MAX_GOD_MARKS: usize = 8;
+
+/// The region-side half of a god mark's config gate: the configuration, the
+/// two service endpoints and the cap on what is in flight. One struct because
+/// the login-scene closure captures all of it and [`god_mark_post`] takes it as
+/// one argument; every field is read together and none apart, so the split
+/// eight parameters would want is not one.
+#[derive(Clone)]
+struct GodMarkServices {
+    land: ferroan_scene::parcels::god::LandManagementConfig,
+    account_uri: String,
+    scope: Uuid,
+    groups: GroupsClient,
+    marks: Arc<AtomicUsize>,
+}
+
+/// `ParcelGodMarkAsContent` (Q706): resolve the configured owner's account and
+/// the configured group's record, then post the mark.
+///
+/// 2417 and 2422 both short-circuit on `IsNotZero()`, so a region whose two
+/// configured ids are zero — every stock region, whose shipped `[LandManagement]`
+/// section carries neither key — makes no service call and posts straight away.
+/// Only an operator who configured an id reaches the lookup, and that runs on a
+/// spawned task because the frame thread does not block on the account service.
+fn god_mark_post(
+    frame: Arc<TerrainFrame>,
+    services: &GodMarkServices,
+    agent: Uuid,
+    local_id: i32,
+) -> SceneAnswer {
+    if services.land.god_parcel_owner.is_nil() && services.land.god_parcel_group.is_nil() {
+        return queued(frame.parcel_god_mark(agent, local_id, services.land.clone(), false, false));
+    }
+    let waiting = services.marks.fetch_add(1, Ordering::AcqRel);
+    if waiting >= MAX_GOD_MARKS {
+        services.marks.fetch_sub(1, Ordering::AcqRel);
+        ferroan_diag::drop_bound(
+            ferroan_diag::PARCEL_GOD_MARKS,
+            ferroan_diag::Kind::Hard,
+            MAX_GOD_MARKS as u64,
+            waiting as u64 + 1,
+            "god marks",
+        );
+        return SceneAnswer::Ready(Ok(SceneReply::Applied));
+    }
+    let owner = services.land.god_parcel_owner;
+    let group = services.land.god_parcel_group;
+    let land = services.land.clone();
+    let account_uri = services.account_uri.clone();
+    let scope = services.scope;
+    let groups = services.groups.clone();
+    let marks = Arc::clone(&services.marks);
+    tokio::spawn(async move {
+        // A nil id answers false without a call, which is the `IsNotZero()`
+        // half of 2417 and 2422; the frame applies that half again.
+        let owner_exists =
+            !owner.is_nil() && ferroan_region::grid::user_exists(&account_uri, scope, owner).await;
+        let group_exists = !group.is_nil() && groups.group_exists(group).await;
+        marks.fetch_sub(1, Ordering::AcqRel);
+        // The post is the circuit's own fire-and-forget one: a full inbound
+        // queue drops the mark as it drops any other, and there is no answer
+        // left to carry.
+        let _ = frame.parcel_god_mark(agent, local_id, land, owner_exists, group_exists);
+    });
+    SceneAnswer::Ready(Ok(SceneReply::Applied))
+}
+
 /// The (260) `setregioninfo` write: the gate, the conversion and the queue
 /// (`LLClientView.cs` 11030-11039). A gate failure is the pin's silent
 /// return (11031): no alert, no write, and the connection lives. A full
@@ -2093,6 +2169,24 @@ fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> SceneAnswer
         SceneCall::ParcelPropertiesUpdate { local_id, args } => {
             queued(frame.parcel_properties_update(agent, local_id, args))
         }
+        SceneCall::ParcelGodForceOwner { local_id, owner } => {
+            queued(frame.parcel_god_force_owner(agent, local_id, owner))
+        }
+        SceneCall::ParcelGodMark { local_id } => {
+            // The login-scene closure routes this call to [`god_mark_post`],
+            // which resolves the two existence tests before the frame; the arm
+            // keeps the match exhaustive and answers the shipped region's —
+            // neither id configured, so the ini alert — if it is reached
+            // directly, as [`SceneCall::AgentDataUpdateRequest`] does for the
+            // groups bridge.
+            queued(frame.parcel_god_mark(
+                agent,
+                local_id,
+                ferroan_scene::parcels::god::LandManagementConfig::default(),
+                false,
+                false,
+            ))
+        }
         SceneCall::ParcelSetOtherCleanTime { local_id, seconds } => {
             queued(frame.parcel_clean_time(agent, local_id, seconds))
         }
@@ -2300,9 +2394,22 @@ async fn dispatch_circuits(
         // `config` move into the dispatch context below.
         let estate_gate = staff.clone();
         let capacity = config.agent_capacity;
+        // The god mark's two existence tests (Q706): the account service and
+        // the groups connector, neither of which the frame thread can reach,
+        // and the cap on the resolutions in flight.
+        let mark_services = GodMarkServices {
+            land: config.land_management.clone(),
+            account_uri: config.user_account_server_uri.clone(),
+            scope: config.scope_id,
+            groups: groups.clone(),
+            marks: Arc::new(AtomicUsize::new(0)),
+        };
         circuit.set_login_scene(Arc::new(move |agent, call| {
             if let SceneCall::AgentDataUpdateRequest = call {
                 return agent_data_update(groups.clone(), Arc::clone(&grid_names), agent);
+            }
+            if let SceneCall::ParcelGodMark { local_id } = call {
+                return god_mark_post(Arc::clone(&frame), &mark_services, agent, local_id);
             }
             if let SceneCall::SetRegionInfo(write) = call {
                 return set_region_info_write(
@@ -10265,5 +10372,214 @@ mod tests {
         let packet = model.packet(Uuid::nil(), Uuid::nil());
         assert_eq!(packet.region_info2.hard_max_agents, 44);
         assert_eq!(packet.region_info2.hard_max_objects, 15_000);
+    }
+
+    /// The god mark's bound (Q706): with the counter at the cap the resolution
+    /// is refused and reported, and the slot comes back. The pin's job queue
+    /// drops a job past its 5000 (`LLClientView.cs` 786 over the engine 555
+    /// builds); this is the same refusal at Ferroan's eight, and a bound no
+    /// test reads is a bound nobody sees fail.
+    #[tokio::test]
+    async fn the_god_mark_bound_refuses_past_the_cap_and_reports_it() {
+        let groups = GroupsClient::from_config(
+            &ferroan_config::Config::parse("[Modules]\nSetup_GroupsModule=disabled\n").unwrap(),
+        )
+        .unwrap();
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        // One id configured, so the fast path does not take and the two lookups
+        // would run. The counter is already at the cap, so neither starts and no
+        // account service is reached: the refusal is synchronous.
+        let land = ferroan_scene::parcels::god::LandManagementConfig {
+            god_parcel_owner: Uuid::from_u128(0xc0),
+            ..Default::default()
+        };
+        let services = GodMarkServices {
+            land,
+            account_uri: "http://127.0.0.1:9".to_owned(),
+            scope: Uuid::nil(),
+            groups,
+            marks: Arc::new(AtomicUsize::new(MAX_GOD_MARKS)),
+        };
+        let before = limit_hits(ferroan_diag::PARCEL_GOD_MARKS, "drop");
+        let answer = god_mark_post(frame, &services, Uuid::from_u128(1), 1);
+        assert!(
+            matches!(answer, SceneAnswer::Ready(Ok(SceneReply::Applied))),
+            "a dropped mark answers as applied, as the circuit's own drop does"
+        );
+        assert_eq!(
+            limit_hits(ferroan_diag::PARCEL_GOD_MARKS, "drop"),
+            before + 1,
+            "the refusal leaves a readout"
+        );
+        assert_eq!(
+            services.marks.load(Ordering::Acquire),
+            MAX_GOD_MARKS,
+            "the refusal gives its slot back, so it is not spent twice over"
+        );
+    }
+
+    /// The region's bound readouts are Prometheus counters, read the way
+    /// `tests/currency_endpoints.rs` reads its own. The action is a parameter and
+    /// not a default, because this bound calls [`ferroan_diag::drop_bound`] and so
+    /// reports `drop` where most bounds in this crate report `refuse`; a helper
+    /// that assumed one of the two reads a count of zero for the other.
+    fn limit_hits(limit: &str, action: &str) -> u64 {
+        let prefix = format!("ferroan_limit_hits_total{{limit=\"{limit}\",action=\"{action}\"}} ");
+        ferroan_diag::metrics()
+            .lines()
+            .find_map(|line| line.strip_prefix(&prefix)?.parse().ok())
+            .unwrap_or(0)
+    }
+
+    /// The region's door to both handlers, end to end in the crate that folds
+    /// the permissions. `the_installed_mode_admits_the_stranger_s_stored_edit`
+    /// is the same shape for Q647's edit, and it reads the store the way this
+    /// one does: `frame.parcels()` is the map the frame *started* with, and a
+    /// handler's write replaces the frame thread's copy — `ParcelMap::replaced`
+    /// answers a new map — so the observable is the arrival overlay, which the
+    /// frame builds on its own thread from the map it holds now.
+    ///
+    /// One parcel covers the whole 256 m region, so all four chunks' 4096 cells
+    /// carry the same ownership byte and the assertions are over every cell
+    /// rather than over a position. The byte's low nibble is `parcel_byte`'s
+    /// ownership (`crates/ferroan-scene/src/parcels/overlay.rs` 126-146): 3 the
+    /// parcel is the requester's, 2 it is group-owned and the requester a
+    /// member, 1 another agent's. The two bits above the nibble are SoundLocal
+    /// and not-SeeAVs, and neither the seed nor either handler's writes move
+    /// them over this parcel: the seed holds SoundLocal off and SeeAVs on, and
+    /// the reset stores SeeAVs on and a flag word without SoundLocal.
+    ///
+    /// The force owner goes through [`scene_call`], so this covers the region's
+    /// arm and not only the frame's entry method. The mark goes through
+    /// [`TerrainFrame::parcel_god_mark`] with the two service answers supplied:
+    /// resolving them needs an account service, and
+    /// `the_god_mark_bound_refuses_past_the_cap_and_reports_it` covers the
+    /// resolution and the cap. A third post goes through [`scene_call`] with no
+    /// configuration, which is the shipped region's answer and the fallback arm
+    /// the login-scene closure bypasses.
+    #[tokio::test]
+    async fn a_region_post_reaches_the_frame_s_store() {
+        let god = Uuid::from_u128(61);
+        let forced = Uuid::from_u128(0xa2);
+        let group = Uuid::from_u128(0xf0);
+        let frame = TerrainFrame::start_region(
+            None,
+            Some(ferroan_scene::parcels::test_parcel_cover(
+                god,
+                ferroan_scene::parcels::god::SALE_AND_DIRECTORY
+                    | ferroan_scene::parcels::edit::flags::CREATE_OBJECTS,
+            )),
+        )
+        .unwrap();
+        // The rule 1731 and 2398 both read, installed on the map the frame's
+        // own gate reads rather than folded from a config: this test is about
+        // the post reaching the store, not about the mode.
+        frame
+            .parcels()
+            .unwrap()
+            .set_administrator(Arc::new(move |agent| agent == god));
+        let local_id = frame.parcels().unwrap().by_local_id(1).unwrap().local_id;
+        let none = std::collections::BTreeSet::new();
+        let mut members = std::collections::BTreeSet::new();
+        members.insert(group);
+
+        // The parcel is the god's, so the god's own arrival reads 3.
+        assert_eq!(owners(&frame, god, &none).await, vec![3; 4096]);
+
+        // 1729-1747: the owner moves to the packet's and ForSale comes off with
+        // the other three, so no branch of `parcel_byte` but the last is left.
+        post_and_round_trip(
+            &frame,
+            god,
+            SceneCall::ParcelGodForceOwner {
+                local_id,
+                owner: forced,
+            },
+        )
+        .await;
+        assert_eq!(
+            owners(&frame, god, &none).await,
+            vec![1; 4096],
+            "1741 moved the parcel off the god and 1744 took ForSale off"
+        );
+
+        // 2392-2488 with only the group valid: 2473-2474 make the configured
+        // group the owner and the group ownership, which is what the second
+        // branch of `parcel_byte` reads for a member of it.
+        scene_call(
+            &frame,
+            god,
+            SceneCall::Arrive(login_pose(), [1.0, 0.0, 0.0]),
+        )
+        .reply()
+        .await
+        .unwrap();
+        let land = ferroan_scene::parcels::god::LandManagementConfig {
+            god_parcel_group: group,
+            god_parcel_name: "Admin Parcel".into(),
+            ..Default::default()
+        };
+        frame
+            .parcel_god_mark(god, local_id, land, false, true)
+            .unwrap();
+        round_trip(&frame, god).await;
+        assert_eq!(
+            owners(&frame, god, &members).await,
+            vec![2; 4096],
+            "2473-2474 made the configured group the owner and the group owner"
+        );
+
+        // The shipped region: neither id configured, so the fallback arm posts
+        // with both answers false and 2426-2430 stores nothing.
+        post_and_round_trip(&frame, god, SceneCall::ParcelGodMark { local_id }).await;
+        assert_eq!(
+            owners(&frame, god, &members).await,
+            vec![2; 4096],
+            "2429 returned before the reset, so the mark left the parcel alone"
+        );
+    }
+
+    /// Every cell's ownership byte, from an arrival overlay the frame builds on
+    /// its own thread from the map it holds now.
+    async fn owners(
+        frame: &TerrainFrame,
+        requester: Uuid,
+        members: &std::collections::BTreeSet<Uuid>,
+    ) -> Vec<u8> {
+        let chunks = frame
+            .arrival_overlay(requester, [128.0, 128.0, 25.0], false, members)
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        chunks
+            .iter()
+            .flat_map(|chunk| chunk.data.iter().map(|byte| byte & 0x0f))
+            .collect()
+    }
+
+    /// A parcel post carries no answer of its own, so it is followed by a
+    /// round trip: `drain_inbound` runs on every request receipt, and the reply
+    /// is what says the drain ran before the read below.
+    async fn post_and_round_trip(frame: &TerrainFrame, agent: Uuid, call: SceneCall) {
+        scene_call(frame, agent, call).reply().await.unwrap();
+        round_trip(frame, agent).await;
+    }
+
+    async fn round_trip(frame: &TerrainFrame, agent: Uuid) {
+        scene_call(frame, agent, SceneCall::AlwaysRun(true))
+            .reply()
+            .await
+            .unwrap();
+    }
+
+    fn login_pose() -> ferroan_client::LoginPose {
+        ferroan_client::LoginPose {
+            position: [128.0, 128.0, 25.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            velocity: [0.0; 3],
+            control_flags: 0,
+            draw_distance: 255.0,
+        }
     }
 }

@@ -379,6 +379,10 @@ pub const PARCEL_TEXT: &str = "parcel.text";
 /// Bytes one `Variable` string of an inbound `ParcelPropertiesUpdate` may
 /// carry before the update is refused (Q647).
 pub const PARCEL_UPDATE_TEXT: &str = "parcel.update-text";
+/// God-mark resolutions in flight for one region: each carries the account and
+/// group lookups `LandManagementModule.cs` 2417 and 2422 make, which only the
+/// region can answer (Q706).
+pub const PARCEL_GOD_MARKS: &str = "parcel.god-marks";
 pub const OAR_OWNER_LOOKUPS: &str = "oar.owner-lookups";
 pub const OAR_PARCELS: &str = "oar.parcels";
 pub const OAR_PARCEL_XML_BYTES: &str = "oar.parcel-xml-bytes";

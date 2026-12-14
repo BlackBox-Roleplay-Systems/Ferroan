@@ -102,8 +102,8 @@ use ferroan_protocol::msgs::{
     MultipleObjectUpdate, ObjectAdd, ObjectBuy, ObjectClickAction, ObjectDelink, ObjectDescription,
     ObjectDeselect, ObjectDuplicate, ObjectExtraParams, ObjectFlagUpdate, ObjectImage, ObjectLink,
     ObjectMaterial, ObjectName, ObjectPermissions, ObjectSaleInfo, ObjectSelect, ObjectShape,
-    PacketAck, ParcelOverlay, ParcelPropertiesRequest, ParcelPropertiesUpdate,
-    ParcelSetOtherCleanTime, RegionHandshakeReply, RequestMultipleObjects,
+    PacketAck, ParcelGodForceOwner, ParcelGodMarkAsContent, ParcelOverlay, ParcelPropertiesRequest,
+    ParcelPropertiesUpdate, ParcelSetOtherCleanTime, RegionHandshakeReply, RequestMultipleObjects,
     RequestObjectPropertiesFamily, RequestPayPrice, RezObject, SetAlwaysRun, StartPingCheck,
     TeleportLocal, TeleportLocationRequest, UUIDNameRequest, UseCircuitCode, logout_reply,
     packet_ack, start_ping_check,
@@ -451,6 +451,16 @@ pub enum SceneCall {
     /// `ParcelSetOtherCleanTime` (Q647). One post, no answer. The general id
     /// check already covered the agent and the session.
     ParcelSetOtherCleanTime { local_id: i32, seconds: i32 },
+    /// `ParcelGodForceOwner` (Q706). The parcel's local id and the packet's new
+    /// owner, which `LLClientView.HandleParcelGodForceOwner` (10957-10961) reads
+    /// from `Data`. One post, no answer.
+    ParcelGodForceOwner { local_id: i32, owner: Uuid },
+    /// `ParcelGodMarkAsContent` (Q706). The parcel's local id, the one field
+    /// `LLClientView.HandleParcelGodMarkAsContent` (8911-8920) reads. One post,
+    /// no answer: the region resolves the mark's two existence tests before the
+    /// frame sees it, because the account service and the groups connector are
+    /// not the frame's to call.
+    ParcelGodMark { local_id: i32 },
     /// `ObjectDeselect`. One post, no answer. A still prim sends no terse update.
     ObjectDeselect(Vec<u32>),
     /// `MultipleObjectUpdate`. One post, no answer. The general id check already covered the agent and the session.
@@ -2393,6 +2403,41 @@ impl State {
                     SceneCall::ParcelSetOtherCleanTime {
                         local_id: request.parcel_data.local_id,
                         seconds: request.parcel_data.other_clean_time,
+                    },
+                );
+            }
+        } else if packet.id == ParcelGodForceOwner::ID {
+            // HandleParcelGodForceOwner (LLClientView.cs 10957-10961) reads
+            // `Data.LocalID` and `Data.OwnerID` and passes the client itself;
+            // the module's gate is `Permissions.IsGod(remote_client.AgentId)`
+            // (1731), so the arm checks the packet's own ids the way
+            // HandleParcelPropertiesUpdate does. Neither field is text, so the
+            // `parcel.update-text` bound does not apply.
+            if let Ok(request) = packet.decode::<ParcelGodForceOwner>()
+                && same_agent(
+                    request.agent_data.agent_id,
+                    request.agent_data.session_id,
+                    expect,
+                )
+            {
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::ParcelGodForceOwner {
+                        local_id: request.data.local_id,
+                        owner: request.data.owner_id,
+                    },
+                );
+            }
+        } else if packet.id == ParcelGodMarkAsContent::ID {
+            // HandleParcelGodMarkAsContent (LLClientView.cs 8911-8920) reads no
+            // id of its own: it invokes the handler with `c.m_agentId` and the
+            // packet's `ParcelData.LocalID`. NeedValidateIDs already dropped a
+            // packet whose agent or session mismatched the circuit.
+            if let Ok(request) = packet.decode::<ParcelGodMarkAsContent>() {
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::ParcelGodMark {
+                        local_id: request.parcel_data.local_id,
                     },
                 );
             }
@@ -5770,6 +5815,8 @@ mod tests {
                 | SceneCall::ObjectBuy { .. }
                 | SceneCall::ParcelPropertiesUpdate { .. }
                 | SceneCall::ParcelSetOtherCleanTime { .. }
+                | SceneCall::ParcelGodForceOwner { .. }
+                | SceneCall::ParcelGodMark { .. }
                 | SceneCall::ObjectDeselect(_)
                 | SceneCall::MultipleObjectUpdate(_)
                 | SceneCall::PrimAppearance(_)

@@ -2064,6 +2064,27 @@ enum Inbound {
         local_id: i32,
         seconds: i32,
     },
+    /// `ParcelGodForceOwner` (Q706). The frame checks
+    /// `Permissions.IsGod`, stores the new owner and sends the overlay to every
+    /// client and the properties to the god
+    /// (`LandManagementModule.cs` 1729-1747).
+    ParcelGodForceOwner {
+        agent: Uuid,
+        local_id: i32,
+        owner: Uuid,
+    },
+    /// `ParcelGodMarkAsContent` (Q706). `config` is the region's resolved
+    /// `[LandManagement]` section and the two booleans are the region's answers
+    /// to `GetUserAccount` (2417) and `GetGroupRecord` (2422), which only the
+    /// region can make: the account service is an HTTP call and the frame thread
+    /// does not block on one (`LandManagementModule.cs` 2392-2488).
+    ParcelGodMark {
+        agent: Uuid,
+        local_id: i32,
+        config: crate::parcels::god::LandManagementConfig,
+        owner_exists: bool,
+        group_exists: bool,
+    },
     /// `ObjectDescription`. A later properties reply carries the text.
     ObjectDescription {
         agent: Uuid,
@@ -4517,6 +4538,42 @@ impl TerrainFrame {
         })
     }
 
+    /// `ParcelGodForceOwner`. One inbound slot, no answer.
+    pub fn parcel_god_force_owner(
+        &self,
+        agent: Uuid,
+        local_id: i32,
+        owner: Uuid,
+    ) -> Result<(), TerrainError> {
+        self.push(Inbound::ParcelGodForceOwner {
+            agent,
+            local_id,
+            owner,
+        })
+    }
+
+    /// `ParcelGodMarkAsContent`. One inbound slot, no answer. `owner_exists`
+    /// and `group_exists` are the region's answers to the two existence tests
+    /// at 2417 and 2422; a region whose configured ids are both zero answers
+    /// false for either without a service call, which is what the pin's
+    /// `IsNotZero() &&` short-circuit answers too.
+    pub fn parcel_god_mark(
+        &self,
+        agent: Uuid,
+        local_id: i32,
+        config: crate::parcels::god::LandManagementConfig,
+        owner_exists: bool,
+        group_exists: bool,
+    ) -> Result<(), TerrainError> {
+        self.push(Inbound::ParcelGodMark {
+            agent,
+            local_id,
+            config,
+            owner_exists,
+            group_exists,
+        })
+    }
+
     /// `ObjectDeselect`. One inbound slot, no answer.
     pub fn object_deselect(&self, local_ids: Vec<u32>) -> Result<(), TerrainError> {
         self.push(Inbound::ObjectDeselect { local_ids })
@@ -5931,6 +5988,18 @@ fn apply(post: Inbound, scene: &mut Scene) {
             local_id,
             seconds,
         } => scene.apply_parcel_clean_time(agent, local_id, seconds),
+        Inbound::ParcelGodForceOwner {
+            agent,
+            local_id,
+            owner,
+        } => scene.apply_god_force_owner(agent, local_id, owner),
+        Inbound::ParcelGodMark {
+            agent,
+            local_id,
+            config,
+            owner_exists,
+            group_exists,
+        } => scene.apply_god_mark(agent, local_id, &config, owner_exists, group_exists),
         Inbound::ObjectDeselect { local_ids } => scene.deselect_prims(&local_ids),
         Inbound::ObjectChange { agent, edits } => scene.change_objects(agent, &edits),
         Inbound::PrimAppearance { agent, edits } => scene.apply_appearances(agent, &edits),
@@ -11219,6 +11288,138 @@ impl Scene {
         updated.other_clean_time = seconds;
         if let Some(next) = map.replaced(local_id, updated) {
             self.parcels = Some(Arc::new(next));
+        }
+    }
+
+    /// `ClientOnParcelGodForceOwner` (LandManagementModule.cs 1729-1747): the
+    /// god gate, the parcel, the four writes, the land object update, the
+    /// overlay to every client and the properties to the god alone.
+    ///
+    /// 1731 reads `Permissions.IsGod`, the rule `Scene.Permissions` folds from
+    /// `DefaultPermissionsModule.IsAdministrator` (PermissionsModule.cs 257,
+    /// 617-631) and that this frame already installs from `StaffGate`
+    /// ([`Self::is_administrator`]), so the gate is the pin's own test.
+    fn apply_god_force_owner(&mut self, agent: Uuid, local_id: i32, owner: Uuid) {
+        if !self.is_administrator(agent) {
+            return;
+        }
+        let Some(map) = self.parcels.clone() else {
+            return;
+        };
+        // 1734-1739: `m_landList.TryGetValue`. An unknown local id stores
+        // nothing and sends nothing.
+        let Some(current) = map.by_local_id(local_id) else {
+            return;
+        };
+        let updated = crate::parcels::god::force_owner(current, owner);
+        // 1745: `UpdateLandObject` (252-275) replaces the land object's data
+        // with a copy and keeps its local id.
+        let Some(next) = map.replaced(local_id, updated) else {
+            return;
+        };
+        self.parcels = Some(Arc::new(next));
+        // 1746: `m_scene.ForEachClient(SendParcelOverlay)`.
+        self.send_parcel_overlay_to_clients();
+        // 1747: `land.SendLandUpdateToClient(true, remote_client)` is
+        // `SendLandProperties(0, true, 0, client)` (LandObject.cs 995-999), so
+        // the sequence the parcel holds and the pin's hardcoded snap.
+        self.send_parcel_to(agent, local_id, 0, true);
+    }
+
+    /// `ClientOnParcelGodMark` (LandManagementModule.cs 2392-2488): the four
+    /// presence tests, the god test, the parcel, the configured owner or group,
+    /// the reset, the store, the overlay to every client and the properties to
+    /// the god alone (2487, as 1747 does).
+    ///
+    /// 2396-2397 reads `IsChildAgent`, `IsDeleted`, `IsInTransit` and `IsNPC`.
+    /// A departure removes the presence and the viewer together, so a deleted
+    /// presence is this map's missing entry; `is_child` is `IsChildAgent` or
+    /// not a root, which is the same test for an agent the frame has not seated
+    /// and covers `IsInTransit` for one on its way out; and an NPC (Q627) seats
+    /// a presence with no viewer circuit, so its kind is the presence field.
+    ///
+    /// 2398 reads `sp.IsGod`, the `GodController` flag
+    /// (`GodController.cs` 128: `m_godlevel >= 200`). Ferroan has no
+    /// GodController — the runtime viewer toggle, the child `GodData` sync and
+    /// `IsGod` itself are recorded as unported on [`ViewerLink`], where
+    /// `viewer_god` carries `IsViewerUIGod` — so this reads the region's
+    /// administrator rule, the same one 1731 reads and every other Ferroan god
+    /// gate reads. [docs/found/Q706.md](../../../../docs/found/Q706.md) records
+    /// the difference: under the shipped `[Permissions]` section
+    /// (`implicit_gods` and `automatic_gods` both false) the pin's flag stays
+    /// false until the viewer turns god mode on, while the administrator rule
+    /// is true for a grid god throughout.
+    fn apply_god_mark(
+        &mut self,
+        agent: Uuid,
+        local_id: i32,
+        config: &crate::parcels::god::LandManagementConfig,
+        owner_exists: bool,
+        group_exists: bool,
+    ) {
+        let Some(avatar) = self.presences.get(&agent) else {
+            return;
+        };
+        let child = avatar.body.is_child();
+        let npc = avatar.presence == crate::npc::PresenceType::Npc;
+        if child || npc {
+            return;
+        }
+        if !self.is_administrator(agent) {
+            self.send(
+                &agent,
+                AvatarPacket::Alert(crate::parcels::god::NOT_PRIVILEGED.to_owned()),
+            );
+            return;
+        }
+        let Some(map) = self.parcels.clone() else {
+            return;
+        };
+        // 2404-2415: the parcel, found by its local id among every parcel.
+        let Some(current) = map.by_local_id(local_id) else {
+            return;
+        };
+        // 2417-2430: the configured owner or group. Both service answers come
+        // from the region; the `IsNotZero` half of each test is the frame's.
+        let reset = match crate::parcels::god::god_mark(current, config, owner_exists, group_exists)
+        {
+            crate::parcels::god::Mark::IniAlert => {
+                self.send(
+                    &agent,
+                    AvatarPacket::Alert(crate::parcels::god::CHECK_INI_FILES.to_owned()),
+                );
+                return;
+            }
+            crate::parcels::god::Mark::Reset(parcel) => *parcel,
+        };
+        // 2483: `UpdateLandObject`.
+        let Some(next) = map.replaced(local_id, reset) else {
+            return;
+        };
+        self.parcels = Some(Arc::new(next));
+        // 2486-2487, in the pin's order.
+        self.send_parcel_overlay_to_clients();
+        self.send_parcel_to(agent, local_id, 0, true);
+    }
+
+    /// `m_scene.ForEachClient(SendParcelOverlay)` (1746, 2486): every client in
+    /// the client manager, root and child. `SendParcelOverlay` answers nothing
+    /// for an NPC presence (1431-1432), and the viewer walk needs no such test
+    /// for the reason [`Self::send_land_update`] gives: an NPC seats a presence
+    /// with no viewer circuit. The walk is by local id so a replay is
+    /// deterministic; the pin walks a client manager whose order is unspecified.
+    fn send_parcel_overlay_to_clients(&mut self) {
+        for (agent, _local) in self.viewer_order() {
+            self.send_parcel_overlay(agent);
+        }
+    }
+
+    /// One viewer's `SendLandProperties` at a sequence and a snap flag: the
+    /// sequence clock, then the element, then the send.
+    fn send_parcel_to(&mut self, agent: Uuid, local_id: i32, sequence: i32, snap: bool) {
+        let seq = self.land_sequence(local_id, sequence, snap);
+        if let Some(element) = self.parcel_element_with(local_id, seq, snap) {
+            self.emit_parcel(agent, &element);
         }
     }
 
@@ -34418,6 +34619,451 @@ mod tests {
     /// parcel's owner.
     fn default_parcel_owner() -> Uuid {
         uuid::uuid!("4f0c8d2e-7a51-4b8e-9c3d-2e6f1a0b7c55")
+    }
+
+    /// The overlay chunks and the alerts one feed holds, in arrival order, from
+    /// a single drain. `take_avatar_packets` empties the feed, so a test that
+    /// reads both kinds through [`overlays`] and [`alerts`] gives the second an
+    /// empty one and its assertions pass without proving anything.
+    fn drain(feed: &ViewerFeed) -> (Vec<(i32, [u8; 1024])>, Vec<String>) {
+        let mut chunks = Vec::new();
+        let mut texts = Vec::new();
+        for packet in feed.take_avatar_packets(usize::MAX) {
+            match packet {
+                AvatarPacket::ParcelOverlay { sequence_id, data } => {
+                    chunks.push((sequence_id, *data))
+                }
+                AvatarPacket::Alert(text) => texts.push(text),
+                _ => {}
+            }
+        }
+        (chunks, texts)
+    }
+
+    /// A parcel map whose administrator rule names `agent`, which is what
+    /// `Permissions.IsGod` (1731) reads through the rule the region installs.
+    fn god_map(
+        parcels: &Arc<crate::parcels::ParcelMap>,
+        agent: Uuid,
+    ) -> Arc<crate::parcels::ParcelMap> {
+        let map = Arc::clone(parcels);
+        map.set_administrator(Arc::new(move |asked| asked == agent));
+        map
+    }
+
+    /// The shipped `[LandManagement]` section: neither id configured, so the
+    /// mark's ini alert is its only outcome (2426-2430).
+    fn stock_land_config() -> crate::parcels::god::LandManagementConfig {
+        crate::parcels::god::LandManagementConfig::default()
+    }
+
+    /// A god force-owners a parcel (1729-1747): the owner becomes the packet's,
+    /// the group and the group ownership clear, the four sale and directory bits
+    /// clear, the overlay reaches every client and the properties reach the god
+    /// alone at the sequence the parcel holds with the pin's hardcoded snap.
+    #[tokio::test]
+    async fn a_god_force_owner_clears_the_group_and_sends_to_the_pin_s_way() {
+        let parcels = loaded_region_parcels().await;
+        let god = Uuid::from_u128(61);
+        let stranger = Uuid::from_u128(62);
+        let child = Uuid::from_u128(63);
+        let map = god_map(&parcels, god);
+        let mut scene = scene_with(&map);
+        let sent = record_parcels_by_agent(&mut scene);
+        let (god_feed, _) = open_viewer_flags(&mut scene, god, true, 1 << 7);
+        let (stranger_feed, _) = open_viewer_flags(&mut scene, stranger, true, 1 << 7);
+        let (child_feed, _) = open_viewer_flags(&mut scene, child, true, 0);
+        arrive_in(&mut scene, god, [128.0, 128.0, 25.0]);
+        arrive_in(&mut scene, stranger, [6.0, 2.0, 30.0]);
+        let (reply, _answer) = oneshot::channel();
+        assert!(answer(
+            Request::ViewChild {
+                agent: child,
+                pose: pose_at([128.0, 128.0, 25.0]),
+                owner: god,
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        let local_id = map.at_metres(128.0, 128.0).unwrap().local_id;
+        let current = map.by_local_id(local_id).cloned().unwrap();
+        // Seed the parcel with the bits the handler clears, so each clear is
+        // observable and the rest of the mask stays.
+        let mut seeded = current.clone();
+        seeded.flags = current.flags | crate::parcels::god::SALE_AND_DIRECTORY;
+        seeded.group = Uuid::from_u128(0xf0);
+        seeded.group_owned = true;
+        seeded.owner = Uuid::from_u128(0xf0);
+        let seeded_flags = seeded.flags;
+        let seeded_name = seeded.name.clone();
+        let next = map.replaced(local_id, seeded).unwrap();
+        scene.parcels = Some(Arc::new(next));
+
+        let forced = Uuid::from_u128(0xa2);
+        apply(
+            Inbound::ParcelGodForceOwner {
+                agent: god,
+                local_id,
+                owner: forced,
+            },
+            &mut scene,
+        );
+
+        let stored = scene
+            .parcels
+            .as_ref()
+            .unwrap()
+            .by_local_id(local_id)
+            .cloned()
+            .unwrap();
+        assert_eq!(stored.owner, forced, "1741");
+        assert_eq!(stored.group, Uuid::nil(), "1742");
+        assert!(!stored.group_owned, "1743");
+        assert_eq!(
+            stored.flags,
+            seeded_flags & !crate::parcels::god::SALE_AND_DIRECTORY,
+            "1744 clears the four bits and keeps every other bit"
+        );
+        assert_eq!(stored.name, seeded_name, "the reset's fields stay");
+
+        // 1746: the overlay to every client, root and child.
+        for (name, feed) in [
+            ("god", &god_feed),
+            ("stranger", &stranger_feed),
+            ("child", &child_feed),
+        ] {
+            assert_eq!(
+                chunk_sequences(&overlays(feed)),
+                (0..4).collect::<Vec<_>>(),
+                "the overlay reaches the {name}"
+            );
+        }
+        // 1747: the properties to the god alone, at the parcel's sequence with
+        // the pin's hardcoded snap flag.
+        let queued = sent.lock().unwrap();
+        let to_god: Vec<_> = queued
+            .iter()
+            .filter(|(to, _)| *to == god)
+            .map(|(_, element)| String::from_utf8_lossy(element).into_owned())
+            .collect();
+        assert_eq!(to_god.len(), 1, "the god hears one send");
+        assert!(
+            to_god[0].contains("<key>SnapSelection</key><boolean>1</boolean>"),
+            "{}",
+            to_god[0]
+        );
+        // 1747 sends at sequence 0 with the pin's hardcoded snap, and
+        // `LandObject.SendLandProperties` 511-513 reuses the parcel's stored
+        // sequence for a snap send at 0 — which a region that has sent nothing
+        // holds at 0, and which the LLSD encoder writes as an empty element.
+        assert!(
+            to_god[0].contains("<key>SequenceID</key><integer />"),
+            "{}",
+            to_god[0]
+        );
+        assert!(
+            to_god[0].contains("<key>Name</key><string>"),
+            "{}",
+            to_god[0]
+        );
+        assert!(
+            queued.iter().all(|(to, _)| *to == god),
+            "no one else is sent properties"
+        );
+    }
+
+    /// `Permissions.IsGod` refuses (1731-1732): nothing is stored and nothing
+    /// is sent, not even the overlay.
+    #[tokio::test]
+    async fn a_nongod_force_owner_stores_and_sends_nothing() {
+        let parcels = loaded_region_parcels().await;
+        let god = Uuid::from_u128(64);
+        let stranger = Uuid::from_u128(65);
+        let map = god_map(&parcels, god);
+        let mut scene = scene_with(&map);
+        let sent = record_parcels_by_agent(&mut scene);
+        let (stranger_feed, _) = open_viewer_flags(&mut scene, stranger, true, 1 << 7);
+        arrive_in(&mut scene, stranger, [128.0, 128.0, 25.0]);
+        let local_id = map.at_metres(128.0, 128.0).unwrap().local_id;
+        let before = map.by_local_id(local_id).cloned().unwrap();
+
+        apply(
+            Inbound::ParcelGodForceOwner {
+                agent: stranger,
+                local_id,
+                owner: Uuid::from_u128(0xa2),
+            },
+            &mut scene,
+        );
+
+        let after = scene
+            .parcels
+            .as_ref()
+            .unwrap()
+            .by_local_id(local_id)
+            .cloned()
+            .unwrap();
+        assert_eq!(after, before, "the parcel is untouched");
+        assert!(sent.lock().unwrap().is_empty(), "no properties go out");
+        let (chunks, texts) = drain(&stranger_feed);
+        assert!(chunks.is_empty(), "no overlay goes out");
+        assert!(texts.is_empty(), "and no alert: 1732 is silent");
+    }
+
+    /// The mark's god test (2398-2402): anyone else gets the misspelled alert
+    /// and nothing else.
+    #[tokio::test]
+    async fn the_mark_alerts_a_nongod_with_the_pin_s_spelling() {
+        let parcels = loaded_region_parcels().await;
+        let god = Uuid::from_u128(66);
+        let stranger = Uuid::from_u128(67);
+        let map = god_map(&parcels, god);
+        let mut scene = scene_with(&map);
+        let sent = record_parcels_by_agent(&mut scene);
+        let (feed, _) = open_viewer_flags(&mut scene, stranger, true, 1 << 7);
+        arrive_in(&mut scene, stranger, [128.0, 128.0, 25.0]);
+        let local_id = map.at_metres(128.0, 128.0).unwrap().local_id;
+        let before = map.by_local_id(local_id).cloned().unwrap();
+
+        apply(
+            Inbound::ParcelGodMark {
+                agent: stranger,
+                local_id,
+                config: stock_land_config(),
+                owner_exists: true,
+                group_exists: true,
+            },
+            &mut scene,
+        );
+
+        let (chunks, texts) = drain(&feed);
+        assert_eq!(
+            texts,
+            vec![crate::parcels::god::NOT_PRIVILEGED.to_owned()],
+            "the alert is the pin's text, misspelling and all"
+        );
+        let after = scene
+            .parcels
+            .as_ref()
+            .unwrap()
+            .by_local_id(local_id)
+            .cloned()
+            .unwrap();
+        assert_eq!(after, before, "the parcel is untouched");
+        assert!(sent.lock().unwrap().is_empty());
+        assert!(
+            chunks.is_empty(),
+            "2401 returns before the parcel and before either send"
+        );
+    }
+
+    /// A god, a parcel that exists, and neither configured id (2426-2430): the
+    /// ini alert, whose `\n` is the pin's own. The two existence answers are
+    /// true here so the alert can only come from the zero ids.
+    #[tokio::test]
+    async fn the_mark_alerts_a_god_with_no_configured_owner_or_group() {
+        let parcels = loaded_region_parcels().await;
+        let god = Uuid::from_u128(68);
+        let map = god_map(&parcels, god);
+        let mut scene = scene_with(&map);
+        let sent = record_parcels_by_agent(&mut scene);
+        let (feed, _) = open_viewer_flags(&mut scene, god, true, 1 << 7);
+        arrive_in(&mut scene, god, [128.0, 128.0, 25.0]);
+        let local_id = map.at_metres(128.0, 128.0).unwrap().local_id;
+        let before = map.by_local_id(local_id).cloned().unwrap();
+
+        apply(
+            Inbound::ParcelGodMark {
+                agent: god,
+                local_id,
+                config: stock_land_config(),
+                owner_exists: true,
+                group_exists: true,
+            },
+            &mut scene,
+        );
+
+        let (chunks, texts) = drain(&feed);
+        assert_eq!(texts, vec![crate::parcels::god::CHECK_INI_FILES.to_owned()]);
+        assert!(
+            crate::parcels::god::CHECK_INI_FILES.contains('\n'),
+            "the pin's alert carries a line break"
+        );
+        let after = scene
+            .parcels
+            .as_ref()
+            .unwrap()
+            .by_local_id(local_id)
+            .cloned()
+            .unwrap();
+        assert_eq!(after, before);
+        assert!(sent.lock().unwrap().is_empty());
+        assert!(
+            chunks.is_empty(),
+            "2429 returns before the parcel and before either send"
+        );
+    }
+
+    /// A passing mark (2432-2488): the reset stores, the overlay reaches every
+    /// client and the properties reach the god.
+    #[tokio::test]
+    async fn a_passing_mark_resets_the_parcel_and_sends_to_the_pin_s_way() {
+        let parcels = loaded_region_parcels().await;
+        let god = Uuid::from_u128(69);
+        let stranger = Uuid::from_u128(70);
+        let map = god_map(&parcels, god);
+        let mut scene = scene_with(&map);
+        let sent = record_parcels_by_agent(&mut scene);
+        let (god_feed, _) = open_viewer_flags(&mut scene, god, true, 1 << 7);
+        let (stranger_feed, _) = open_viewer_flags(&mut scene, stranger, true, 1 << 7);
+        arrive_in(&mut scene, god, [128.0, 128.0, 25.0]);
+        arrive_in(&mut scene, stranger, [6.0, 2.0, 30.0]);
+        let local_id = map.at_metres(128.0, 128.0).unwrap().local_id;
+        let config = crate::parcels::god::LandManagementConfig {
+            god_parcel_owner: Uuid::from_u128(0xc0),
+            god_parcel_group: Uuid::nil(),
+            god_parcel_name: "Admin Parcel".into(),
+        };
+
+        apply(
+            Inbound::ParcelGodMark {
+                agent: god,
+                local_id,
+                config: config.clone(),
+                owner_exists: true,
+                group_exists: false,
+            },
+            &mut scene,
+        );
+
+        let (god_chunks, god_alerts) = drain(&god_feed);
+        let (stranger_chunks, stranger_alerts) = drain(&stranger_feed);
+        assert!(god_alerts.is_empty(), "a passing mark sends no alert");
+        assert!(stranger_alerts.is_empty(), "and none to anyone else");
+        assert_eq!(
+            chunk_sequences(&god_chunks),
+            (0..4).collect::<Vec<_>>(),
+            "the overlay reaches the god"
+        );
+        assert_eq!(
+            chunk_sequences(&stranger_chunks),
+            (0..4).collect::<Vec<_>>(),
+            "2486 reaches every client"
+        );
+        let stored = scene
+            .parcels
+            .as_ref()
+            .unwrap()
+            .by_local_id(local_id)
+            .cloned()
+            .unwrap();
+        assert_eq!(stored.owner, config.god_parcel_owner, "2468");
+        assert!(!stored.group_owned, "2469");
+        assert_eq!(stored.group, Uuid::nil(), "2480");
+        assert_eq!(stored.name, "Admin Parcel", "2482");
+        assert_eq!(
+            stored.flags,
+            crate::parcels::god::GOD_MARK_FLAGS,
+            "2440-2444"
+        );
+        assert_eq!(
+            stored.status,
+            crate::parcels::god::PARCEL_STATUS_LEASED,
+            "2464"
+        );
+        assert_eq!(
+            stored.landing_type,
+            crate::parcels::god::LANDING_TYPE_DIRECT,
+            "2445"
+        );
+        assert_eq!(
+            stored.category,
+            crate::parcels::god::PARCEL_CATEGORY_NONE,
+            "2436"
+        );
+        assert!(stored.access.is_empty(), "2459");
+        assert_eq!(stored.sale_price, 0, "2462");
+
+        let queued = sent.lock().unwrap();
+        assert!(
+            queued.iter().all(|(to, _)| *to == god),
+            "the properties go to the god alone"
+        );
+        assert_eq!(queued.len(), 1);
+    }
+
+    /// 2396-2397: a child agent and an NPC take the silent return, so neither
+    /// the alert nor the reset runs even for a god.
+    #[tokio::test]
+    async fn the_mark_is_silent_for_a_child_and_an_npc() {
+        let parcels = loaded_region_parcels().await;
+        let god = Uuid::from_u128(71);
+        let child = Uuid::from_u128(72);
+        let npc = Uuid::from_u128(73);
+        let map = god_map(&parcels, god);
+        let mut scene = scene_with(&map);
+        let sent = record_parcels_by_agent(&mut scene);
+        let (child_feed, _) = open_viewer_flags(&mut scene, child, true, 0);
+        let (npc_feed, _) = open_viewer_flags(&mut scene, npc, true, 1 << 7);
+        let (god_feed, _) = open_viewer_flags(&mut scene, god, true, 1 << 7);
+        let (reply, _answer) = oneshot::channel();
+        assert!(answer(
+            Request::ViewChild {
+                agent: child,
+                pose: pose_at([128.0, 128.0, 25.0]),
+                owner: god,
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        arrive_in(&mut scene, npc, [128.0, 128.0, 25.0]);
+        scene.presences.get_mut(&npc).unwrap().presence = crate::npc::PresenceType::Npc;
+        arrive_in(&mut scene, god, [128.0, 128.0, 25.0]);
+        let local_id = map.at_metres(128.0, 128.0).unwrap().local_id;
+        let before = map.by_local_id(local_id).cloned().unwrap();
+        let config = crate::parcels::god::LandManagementConfig {
+            god_parcel_owner: Uuid::from_u128(0xc0),
+            god_parcel_group: Uuid::nil(),
+            god_parcel_name: "Admin Parcel".into(),
+        };
+
+        for agent in [child, npc] {
+            apply(
+                Inbound::ParcelGodMark {
+                    agent,
+                    local_id,
+                    config: config.clone(),
+                    owner_exists: true,
+                    group_exists: false,
+                },
+                &mut scene,
+            );
+        }
+
+        let after = scene
+            .parcels
+            .as_ref()
+            .unwrap()
+            .by_local_id(local_id)
+            .cloned()
+            .unwrap();
+        assert_eq!(after, before, "2396-2397 store nothing");
+        assert!(sent.lock().unwrap().is_empty());
+        for feed in [&child_feed, &npc_feed, &god_feed] {
+            let (chunks, texts) = drain(feed);
+            assert!(texts.is_empty(), "a silent return sends no alert");
+            assert!(chunks.is_empty(), "and nothing else goes out");
+        }
     }
 
     /// An owner's edit over UDP stores the parcel and sends it the way the
