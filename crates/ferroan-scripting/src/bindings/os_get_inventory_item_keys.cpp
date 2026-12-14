@@ -12,9 +12,9 @@
 // with no comparer and no ordering of its own
 // (TaskInventoryDictionary.cs 45), so the answer's order is the inventory's
 // insertion order — the order the rows were added, which is the order Ferroan's
-// stored scene keeps them in). This is the first scene binding of a row to
-// carry a list answer (D181 names the list marshalling's untested shim half),
-// so the recording drives it through a script.
+// stored scene keeps them in). The list answer crosses the shim's list
+// marshalling — the half D181 names untested — so the recording drives it
+// through a script.
 //
 // The permission test is the one `osGetInventoryItemKey` applies and
 // `osGetInventoryNames` does not, so over one prim the two list getters answer
