@@ -54,7 +54,7 @@ pub use circuit::{
 pub use entity_feed::{
     AVATAR_TERSE_LEN, AvatarPacket, EntityFeed, EntityUpdates, PropertySend, agent_alert,
     agent_alert_message, alert_message, avatar_animation, blue_box_message, coarse_update,
-    kill_packets,
+    kill_packets, triggered_sound,
 };
 pub use estate_owner_message::{
     SetRegionInfoMessage, TerrainHeightsMessage, TerrainTextureMessage,

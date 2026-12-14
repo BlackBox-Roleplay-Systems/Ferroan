@@ -1,0 +1,1626 @@
+{
+  "geometry": {
+    "distance_squared": [
+      {
+        "name": "at-the-radius",
+        "a": [
+          0,
+          0,
+          0
+        ],
+        "b": [
+          100,
+          0,
+          0
+        ],
+        "bits": "461c4000"
+      },
+      {
+        "name": "just-inside",
+        "a": [
+          0,
+          0,
+          0
+        ],
+        "b": [
+          99.99999,
+          0,
+          0
+        ],
+        "bits": "461c3ffe"
+      },
+      {
+        "name": "just-outside",
+        "a": [
+          0,
+          0,
+          0
+        ],
+        "b": [
+          100.00001,
+          0,
+          0
+        ],
+        "bits": "461c4002"
+      },
+      {
+        "name": "diagonal-100",
+        "a": [
+          0,
+          0,
+          0
+        ],
+        "b": [
+          50,
+          86.60254,
+          0
+        ],
+        "bits": "461c4000"
+      },
+      {
+        "name": "zero",
+        "a": [
+          12.5,
+          -3.25,
+          7
+        ],
+        "b": [
+          12.5,
+          -3.25,
+          7
+        ],
+        "bits": "00000000"
+      },
+      {
+        "name": "axis-y",
+        "a": [
+          1,
+          2,
+          3
+        ],
+        "b": [
+          1,
+          42.5,
+          3
+        ],
+        "bits": "44cd0800"
+      },
+      {
+        "name": "axis-z",
+        "a": [
+          1,
+          2,
+          3
+        ],
+        "b": [
+          1,
+          2,
+          -9.75
+        ],
+        "bits": "43229000"
+      },
+      {
+        "name": "all-axes",
+        "a": [
+          -4.5,
+          6.25,
+          -0.125
+        ],
+        "b": [
+          4.5,
+          -6.25,
+          0.125
+        ],
+        "bits": "436d5000"
+      },
+      {
+        "name": "mixed-sign",
+        "a": [
+          -100,
+          0,
+          0
+        ],
+        "b": [
+          0,
+          0,
+          100
+        ],
+        "bits": "469c4000"
+      },
+      {
+        "name": "float-square-differs",
+        "a": [
+          0,
+          0,
+          0
+        ],
+        "b": [
+          33.3,
+          0,
+          0
+        ],
+        "bits": "448a9c7a"
+      },
+      {
+        "name": "small-square-differs",
+        "a": [
+          0,
+          0,
+          0
+        ],
+        "b": [
+          0.1,
+          0,
+          0
+        ],
+        "bits": "3c23d70b"
+      },
+      {
+        "name": "large-square",
+        "a": [
+          0,
+          0,
+          0
+        ],
+        "b": [
+          16777216,
+          0,
+          0
+        ],
+        "bits": "57800000"
+      },
+      {
+        "name": "beyond-float-precision",
+        "a": [
+          0,
+          0,
+          0
+        ],
+        "b": [
+          10000000,
+          0,
+          0
+        ],
+        "bits": "56b5e621"
+      },
+      {
+        "name": "sqrt-boundary",
+        "a": [
+          0,
+          0,
+          0
+        ],
+        "b": [
+          3,
+          4,
+          0
+        ],
+        "bits": "41c80000"
+      },
+      {
+        "name": "sqrt-not-exact",
+        "a": [
+          0,
+          0,
+          0
+        ],
+        "b": [
+          2,
+          0,
+          0
+        ],
+        "bits": "40800000"
+      },
+      {
+        "name": "sqrt-cube-root",
+        "a": [
+          0,
+          0,
+          0
+        ],
+        "b": [
+          7,
+          7,
+          7
+        ],
+        "bits": "43130000"
+      },
+      {
+        "name": "tiny",
+        "a": [
+          0,
+          0,
+          0
+        ],
+        "b": [
+          1.0000000116860974E-07,
+          0,
+          0
+        ],
+        "bits": "283424dc"
+      },
+      {
+        "name": "region-scale",
+        "a": [
+          128,
+          256,
+          30
+        ],
+        "b": [
+          128.5,
+          256.5,
+          30.25
+        ],
+        "bits": "3f100000"
+      },
+      {
+        "name": "negative-radius-side",
+        "a": [
+          -100,
+          -100,
+          -100
+        ],
+        "b": [
+          0,
+          0,
+          0
+        ],
+        "bits": "46ea6000"
+      },
+      {
+        "name": "float-difference",
+        "a": [
+          32.4142951965332,
+          134.27330017089844,
+          -143.88449096679688
+        ],
+        "b": [
+          -86.89260864257812,
+          -175.3514862060547,
+          180.71063232421875
+        ],
+        "bits": "485269e8"
+      },
+      {
+        "name": "double-rounded-square",
+        "a": [
+          72.98295593261719,
+          142.63467407226562,
+          -140.15687561035156
+        ],
+        "b": [
+          137.8548126220703,
+          123.4599838256836,
+          -88.55558013916016
+        ],
+        "bits": "45e235c4"
+      }
+    ],
+    "distance": [
+      {
+        "name": "at-the-radius",
+        "a": [
+          0,
+          0,
+          0
+        ],
+        "b": [
+          100,
+          0,
+          0
+        ],
+        "bits": "42c80000"
+      },
+      {
+        "name": "just-inside",
+        "a": [
+          0,
+          0,
+          0
+        ],
+        "b": [
+          99.99999,
+          0,
+          0
+        ],
+        "bits": "42c7ffff"
+      },
+      {
+        "name": "just-outside",
+        "a": [
+          0,
+          0,
+          0
+        ],
+        "b": [
+          100.00001,
+          0,
+          0
+        ],
+        "bits": "42c80001"
+      },
+      {
+        "name": "diagonal-100",
+        "a": [
+          0,
+          0,
+          0
+        ],
+        "b": [
+          50,
+          86.60254,
+          0
+        ],
+        "bits": "42c80000"
+      },
+      {
+        "name": "zero",
+        "a": [
+          12.5,
+          -3.25,
+          7
+        ],
+        "b": [
+          12.5,
+          -3.25,
+          7
+        ],
+        "bits": "00000000"
+      },
+      {
+        "name": "axis-y",
+        "a": [
+          1,
+          2,
+          3
+        ],
+        "b": [
+          1,
+          42.5,
+          3
+        ],
+        "bits": "42220000"
+      },
+      {
+        "name": "axis-z",
+        "a": [
+          1,
+          2,
+          3
+        ],
+        "b": [
+          1,
+          2,
+          -9.75
+        ],
+        "bits": "414c0000"
+      },
+      {
+        "name": "all-axes",
+        "a": [
+          -4.5,
+          6.25,
+          -0.125
+        ],
+        "b": [
+          4.5,
+          -6.25,
+          0.125
+        ],
+        "bits": "41767aad"
+      },
+      {
+        "name": "mixed-sign",
+        "a": [
+          -100,
+          0,
+          0
+        ],
+        "b": [
+          0,
+          0,
+          100
+        ],
+        "bits": "430d6bde"
+      },
+      {
+        "name": "float-square-differs",
+        "a": [
+          0,
+          0,
+          0
+        ],
+        "b": [
+          33.3,
+          0,
+          0
+        ],
+        "bits": "42053333"
+      },
+      {
+        "name": "small-square-differs",
+        "a": [
+          0,
+          0,
+          0
+        ],
+        "b": [
+          0.1,
+          0,
+          0
+        ],
+        "bits": "3dcccccd"
+      },
+      {
+        "name": "large-square",
+        "a": [
+          0,
+          0,
+          0
+        ],
+        "b": [
+          16777216,
+          0,
+          0
+        ],
+        "bits": "4b800000"
+      },
+      {
+        "name": "beyond-float-precision",
+        "a": [
+          0,
+          0,
+          0
+        ],
+        "b": [
+          10000000,
+          0,
+          0
+        ],
+        "bits": "4b189680"
+      },
+      {
+        "name": "sqrt-boundary",
+        "a": [
+          0,
+          0,
+          0
+        ],
+        "b": [
+          3,
+          4,
+          0
+        ],
+        "bits": "40a00000"
+      },
+      {
+        "name": "sqrt-not-exact",
+        "a": [
+          0,
+          0,
+          0
+        ],
+        "b": [
+          2,
+          0,
+          0
+        ],
+        "bits": "40000000"
+      },
+      {
+        "name": "sqrt-cube-root",
+        "a": [
+          0,
+          0,
+          0
+        ],
+        "b": [
+          7,
+          7,
+          7
+        ],
+        "bits": "4141fd5c"
+      },
+      {
+        "name": "tiny",
+        "a": [
+          0,
+          0,
+          0
+        ],
+        "b": [
+          1.0000000116860974E-07,
+          0,
+          0
+        ],
+        "bits": "33d6bf95"
+      },
+      {
+        "name": "region-scale",
+        "a": [
+          128,
+          256,
+          30
+        ],
+        "b": [
+          128.5,
+          256.5,
+          30.25
+        ],
+        "bits": "3f400000"
+      },
+      {
+        "name": "negative-radius-side",
+        "a": [
+          -100,
+          -100,
+          -100
+        ],
+        "b": [
+          0,
+          0,
+          0
+        ],
+        "bits": "432d3480"
+      },
+      {
+        "name": "float-difference",
+        "a": [
+          32.4142951965332,
+          134.27330017089844,
+          -143.88449096679688
+        ],
+        "b": [
+          -86.89260864257812,
+          -175.3514862060547,
+          180.71063232421875
+        ],
+        "bits": "43e8171e"
+      },
+      {
+        "name": "double-rounded-square",
+        "a": [
+          72.98295593261719,
+          142.63467407226562,
+          -140.15687561035156
+        ],
+        "b": [
+          137.8548126220703,
+          123.4599838256836,
+          -88.55558013916016
+        ],
+        "bits": "42aa294e"
+      }
+    ],
+    "get_distance_to": [
+      {
+        "name": "at-the-radius",
+        "a": [
+          0,
+          0,
+          0
+        ],
+        "b": [
+          100,
+          0,
+          0
+        ],
+        "bits": "42c80000"
+      },
+      {
+        "name": "just-inside",
+        "a": [
+          0,
+          0,
+          0
+        ],
+        "b": [
+          99.99999,
+          0,
+          0
+        ],
+        "bits": "42c7ffff"
+      },
+      {
+        "name": "just-outside",
+        "a": [
+          0,
+          0,
+          0
+        ],
+        "b": [
+          100.00001,
+          0,
+          0
+        ],
+        "bits": "42c80001"
+      },
+      {
+        "name": "diagonal-100",
+        "a": [
+          0,
+          0,
+          0
+        ],
+        "b": [
+          50,
+          86.60254,
+          0
+        ],
+        "bits": "42c80000"
+      },
+      {
+        "name": "zero",
+        "a": [
+          12.5,
+          -3.25,
+          7
+        ],
+        "b": [
+          12.5,
+          -3.25,
+          7
+        ],
+        "bits": "00000000"
+      },
+      {
+        "name": "axis-y",
+        "a": [
+          1,
+          2,
+          3
+        ],
+        "b": [
+          1,
+          42.5,
+          3
+        ],
+        "bits": "42220000"
+      },
+      {
+        "name": "axis-z",
+        "a": [
+          1,
+          2,
+          3
+        ],
+        "b": [
+          1,
+          2,
+          -9.75
+        ],
+        "bits": "414c0000"
+      },
+      {
+        "name": "all-axes",
+        "a": [
+          -4.5,
+          6.25,
+          -0.125
+        ],
+        "b": [
+          4.5,
+          -6.25,
+          0.125
+        ],
+        "bits": "41767aad"
+      },
+      {
+        "name": "mixed-sign",
+        "a": [
+          -100,
+          0,
+          0
+        ],
+        "b": [
+          0,
+          0,
+          100
+        ],
+        "bits": "430d6bde"
+      },
+      {
+        "name": "float-square-differs",
+        "a": [
+          0,
+          0,
+          0
+        ],
+        "b": [
+          33.3,
+          0,
+          0
+        ],
+        "bits": "42053333"
+      },
+      {
+        "name": "small-square-differs",
+        "a": [
+          0,
+          0,
+          0
+        ],
+        "b": [
+          0.1,
+          0,
+          0
+        ],
+        "bits": "3dcccccd"
+      },
+      {
+        "name": "large-square",
+        "a": [
+          0,
+          0,
+          0
+        ],
+        "b": [
+          16777216,
+          0,
+          0
+        ],
+        "bits": "4b800000"
+      },
+      {
+        "name": "beyond-float-precision",
+        "a": [
+          0,
+          0,
+          0
+        ],
+        "b": [
+          10000000,
+          0,
+          0
+        ],
+        "bits": "4b189680"
+      },
+      {
+        "name": "sqrt-boundary",
+        "a": [
+          0,
+          0,
+          0
+        ],
+        "b": [
+          3,
+          4,
+          0
+        ],
+        "bits": "40a00000"
+      },
+      {
+        "name": "sqrt-not-exact",
+        "a": [
+          0,
+          0,
+          0
+        ],
+        "b": [
+          2,
+          0,
+          0
+        ],
+        "bits": "40000000"
+      },
+      {
+        "name": "sqrt-cube-root",
+        "a": [
+          0,
+          0,
+          0
+        ],
+        "b": [
+          7,
+          7,
+          7
+        ],
+        "bits": "4141fd5c"
+      },
+      {
+        "name": "tiny",
+        "a": [
+          0,
+          0,
+          0
+        ],
+        "b": [
+          1.0000000116860974E-07,
+          0,
+          0
+        ],
+        "bits": "33d6bf95"
+      },
+      {
+        "name": "region-scale",
+        "a": [
+          128,
+          256,
+          30
+        ],
+        "b": [
+          128.5,
+          256.5,
+          30.25
+        ],
+        "bits": "3f400000"
+      },
+      {
+        "name": "negative-radius-side",
+        "a": [
+          -100,
+          -100,
+          -100
+        ],
+        "b": [
+          0,
+          0,
+          0
+        ],
+        "bits": "432d3480"
+      },
+      {
+        "name": "float-difference",
+        "a": [
+          32.4142951965332,
+          134.27330017089844,
+          -143.88449096679688
+        ],
+        "b": [
+          -86.89260864257812,
+          -175.3514862060547,
+          180.71063232421875
+        ],
+        "bits": "43e8171e"
+      },
+      {
+        "name": "double-rounded-square",
+        "a": [
+          72.98295593261719,
+          142.63467407226562,
+          -140.15687561035156
+        ],
+        "b": [
+          137.8548126220703,
+          123.4599838256836,
+          -88.55558013916016
+        ],
+        "bits": "42aa294e"
+      }
+    ],
+    "is_inside_box": [
+      {
+        "name": "centre",
+        "v": [
+          0,
+          0,
+          0
+        ],
+        "min": [
+          -10,
+          -20.5,
+          -0.5
+        ],
+        "max": [
+          10,
+          20.5,
+          0.5
+        ],
+        "value": true
+      },
+      {
+        "name": "on-min-x",
+        "v": [
+          -10,
+          0,
+          0
+        ],
+        "min": [
+          -10,
+          -20.5,
+          -0.5
+        ],
+        "max": [
+          10,
+          20.5,
+          0.5
+        ],
+        "value": true
+      },
+      {
+        "name": "on-min-y",
+        "v": [
+          0,
+          -20.5,
+          0
+        ],
+        "min": [
+          -10,
+          -20.5,
+          -0.5
+        ],
+        "max": [
+          10,
+          20.5,
+          0.5
+        ],
+        "value": true
+      },
+      {
+        "name": "on-min-z",
+        "v": [
+          0,
+          0,
+          -0.5
+        ],
+        "min": [
+          -10,
+          -20.5,
+          -0.5
+        ],
+        "max": [
+          10,
+          20.5,
+          0.5
+        ],
+        "value": true
+      },
+      {
+        "name": "on-max-x",
+        "v": [
+          10,
+          0,
+          0
+        ],
+        "min": [
+          -10,
+          -20.5,
+          -0.5
+        ],
+        "max": [
+          10,
+          20.5,
+          0.5
+        ],
+        "value": true
+      },
+      {
+        "name": "on-max-y",
+        "v": [
+          0,
+          20.5,
+          0
+        ],
+        "min": [
+          -10,
+          -20.5,
+          -0.5
+        ],
+        "max": [
+          10,
+          20.5,
+          0.5
+        ],
+        "value": true
+      },
+      {
+        "name": "on-max-z",
+        "v": [
+          0,
+          0,
+          0.5
+        ],
+        "min": [
+          -10,
+          -20.5,
+          -0.5
+        ],
+        "max": [
+          10,
+          20.5,
+          0.5
+        ],
+        "value": true
+      },
+      {
+        "name": "on-every-min",
+        "v": [
+          -10,
+          -20.5,
+          -0.5
+        ],
+        "min": [
+          -10,
+          -20.5,
+          -0.5
+        ],
+        "max": [
+          10,
+          20.5,
+          0.5
+        ],
+        "value": true
+      },
+      {
+        "name": "on-every-max",
+        "v": [
+          10,
+          20.5,
+          0.5
+        ],
+        "min": [
+          -10,
+          -20.5,
+          -0.5
+        ],
+        "max": [
+          10,
+          20.5,
+          0.5
+        ],
+        "value": true
+      },
+      {
+        "name": "inside",
+        "v": [
+          9.999999,
+          20.499999,
+          0.499999
+        ],
+        "min": [
+          -10,
+          -20.5,
+          -0.5
+        ],
+        "max": [
+          10,
+          20.5,
+          0.5
+        ],
+        "value": true
+      },
+      {
+        "name": "below-min-x",
+        "v": [
+          -10.000001,
+          0,
+          0
+        ],
+        "min": [
+          -10,
+          -20.5,
+          -0.5
+        ],
+        "max": [
+          10,
+          20.5,
+          0.5
+        ],
+        "value": false
+      },
+      {
+        "name": "below-min-y",
+        "v": [
+          0,
+          -20.500001,
+          0
+        ],
+        "min": [
+          -10,
+          -20.5,
+          -0.5
+        ],
+        "max": [
+          10,
+          20.5,
+          0.5
+        ],
+        "value": false
+      },
+      {
+        "name": "below-min-z",
+        "v": [
+          0,
+          0,
+          -0.500001
+        ],
+        "min": [
+          -10,
+          -20.5,
+          -0.5
+        ],
+        "max": [
+          10,
+          20.5,
+          0.5
+        ],
+        "value": false
+      },
+      {
+        "name": "above-max-x",
+        "v": [
+          10.000001,
+          0,
+          0
+        ],
+        "min": [
+          -10,
+          -20.5,
+          -0.5
+        ],
+        "max": [
+          10,
+          20.5,
+          0.5
+        ],
+        "value": false
+      },
+      {
+        "name": "above-max-y",
+        "v": [
+          0,
+          20.500001,
+          0
+        ],
+        "min": [
+          -10,
+          -20.5,
+          -0.5
+        ],
+        "max": [
+          10,
+          20.5,
+          0.5
+        ],
+        "value": false
+      },
+      {
+        "name": "above-max-z",
+        "v": [
+          0,
+          0,
+          0.500001
+        ],
+        "min": [
+          -10,
+          -20.5,
+          -0.5
+        ],
+        "max": [
+          10,
+          20.5,
+          0.5
+        ],
+        "value": false
+      },
+      {
+        "name": "far-outside",
+        "v": [
+          1000,
+          -1000,
+          1000
+        ],
+        "min": [
+          -10,
+          -20.5,
+          -0.5
+        ],
+        "max": [
+          10,
+          20.5,
+          0.5
+        ],
+        "value": false
+      },
+      {
+        "name": "degenerate-point",
+        "v": [
+          5,
+          5,
+          5
+        ],
+        "min": [
+          5,
+          5,
+          5
+        ],
+        "max": [
+          5,
+          5,
+          5
+        ],
+        "value": true
+      },
+      {
+        "name": "degenerate-near",
+        "v": [
+          5,
+          5,
+          5.0000001
+        ],
+        "min": [
+          5,
+          5,
+          5
+        ],
+        "max": [
+          5,
+          5,
+          5
+        ],
+        "value": true
+      },
+      {
+        "name": "reversed",
+        "v": [
+          0,
+          0,
+          0
+        ],
+        "min": [
+          10,
+          10,
+          10
+        ],
+        "max": [
+          -10,
+          -10,
+          -10
+        ],
+        "value": false
+      }
+    ]
+  },
+  "gain_scale": [
+    {
+      "name": "none-of-the-limit",
+      "volume": "0.8",
+      "dis": "0",
+      "max_distance": "100",
+      "max_distance_bits": "42c80000",
+      "gain": "0.8",
+      "gain_bits": "3f4ccccd",
+      "all_float_bits": "3f4ccccd"
+    },
+    {
+      "name": "a-fifth-of-the-limit",
+      "volume": "0.8",
+      "dis": "20",
+      "max_distance": "100",
+      "max_distance_bits": "42c80000",
+      "gain": "0.6400000000000001",
+      "gain_bits": "3f23d70a",
+      "all_float_bits": "3f23d70b"
+    },
+    {
+      "name": "half-the-limit",
+      "volume": "0.8",
+      "dis": "50",
+      "max_distance": "100",
+      "max_distance_bits": "42c80000",
+      "gain": "0.4",
+      "gain_bits": "3ecccccd",
+      "all_float_bits": "3ecccccd"
+    },
+    {
+      "name": "at-the-limit",
+      "volume": "0.8",
+      "dis": "100",
+      "max_distance": "100",
+      "max_distance_bits": "42c80000",
+      "gain": "0",
+      "gain_bits": "00000000",
+      "all_float_bits": "00000000"
+    },
+    {
+      "name": "just-inside-the-limit",
+      "volume": "0.8",
+      "dis": "99.99999",
+      "max_distance": "100",
+      "max_distance_bits": "42c80000",
+      "gain": "8.00000000253931E-08",
+      "gain_bits": "33abcc77",
+      "all_float_bits": "3383126f"
+    },
+    {
+      "name": "volume-of-one",
+      "volume": "1",
+      "dis": "0.1",
+      "max_distance": "100",
+      "max_distance_bits": "42c80000",
+      "gain": "0.9990000000000001",
+      "gain_bits": "3f7fbe77",
+      "all_float_bits": "3f7fbe77"
+    },
+    {
+      "name": "volume-of-zero",
+      "volume": "0",
+      "dis": "10",
+      "max_distance": "100",
+      "max_distance_bits": "42c80000",
+      "gain": "0",
+      "gain_bits": "00000000",
+      "all_float_bits": "00000000"
+    },
+    {
+      "name": "shipped-default",
+      "volume": "0.5",
+      "dis": "33.3",
+      "max_distance": "100",
+      "max_distance_bits": "42c80000",
+      "gain": "0.3335",
+      "gain_bits": "3eaac083",
+      "all_float_bits": "3eaac083"
+    },
+    {
+      "name": "distance-a-float-cannot-hold",
+      "volume": "0.6",
+      "dis": "72.98295593261719",
+      "max_distance": "100",
+      "max_distance_bits": "42c80000",
+      "gain": "0.16210226440429687",
+      "gain_bits": "3e25fe23",
+      "all_float_bits": "3e25fe24"
+    },
+    {
+      "name": "custom-ini-limit",
+      "volume": "0.9",
+      "dis": "10",
+      "max_distance": "42.5",
+      "max_distance_bits": "422a0000",
+      "gain": "0.6882352941176471",
+      "gain_bits": "3f303030",
+      "all_float_bits": "3f303030"
+    },
+    {
+      "name": "fractional-limit",
+      "volume": "0.85",
+      "dis": "180.71063232421875",
+      "max_distance": "200",
+      "max_distance_bits": "43480000",
+      "gain": "0.08197981262207031",
+      "gain_bits": "3da7e508",
+      "all_float_bits": "3da7e509"
+    },
+    {
+      "name": "wide-limit",
+      "volume": "0.75",
+      "dis": "182.6251625737574",
+      "max_distance": "256",
+      "max_distance_bits": "43800000",
+      "gain": "0.21496534402219514",
+      "gain_bits": "3e5c1fe0",
+      "all_float_bits": "3e5c1fdf"
+    },
+    {
+      "name": "tiny-distance",
+      "volume": "0.33",
+      "dis": "1E-07",
+      "max_distance": "200",
+      "max_distance_bits": "43480000",
+      "gain": "0.32999999983500006",
+      "gain_bits": "3ea8f5c3",
+      "all_float_bits": "3ea8f5c3"
+    }
+  ],
+  "max_distance": {
+    "module_name": "OpenSim.Region.CoreModules.dll:SoundModule",
+    "no_section": {
+      "threw": false,
+      "enabled": true,
+      "max_distance": "100",
+      "max_distance_bits": "42c80000",
+      "compared_with": "OpenSim.Region.CoreModules.dll:SoundModule"
+    },
+    "shipped_shape": {
+      "threw": false,
+      "enabled": true,
+      "max_distance": "100",
+      "max_distance_bits": "42c80000",
+      "compared_with": "OpenSim.Region.CoreModules.dll:SoundModule"
+    },
+    "custom_distance": {
+      "threw": false,
+      "enabled": true,
+      "max_distance": "42.5",
+      "max_distance_bits": "422a0000",
+      "compared_with": "OpenSim.Region.CoreModules.dll:SoundModule"
+    },
+    "no_max_distance_key": {
+      "threw": false,
+      "enabled": true,
+      "max_distance": "100",
+      "max_distance_bits": "42c80000",
+      "compared_with": "OpenSim.Region.CoreModules.dll:SoundModule"
+    },
+    "other_module": {
+      "threw": false,
+      "enabled": false,
+      "max_distance": "25",
+      "max_distance_bits": "41c80000",
+      "compared_with": "OpenSim.Region.CoreModules.dll:SoundModule"
+    },
+    "default_module_name": {
+      "threw": false,
+      "enabled": true,
+      "max_distance": "100",
+      "max_distance_bits": "42c80000",
+      "compared_with": "OpenSim.Region.CoreModules.dll:SoundModule"
+    },
+    "garbage": {
+      "threw": true,
+      "exception": "System.FormatException",
+      "message": "The input string \u0027abc\u0027 was not in a correct format.",
+      "compared_with": "OpenSim.Region.CoreModules.dll:SoundModule",
+      "value": "abc"
+    },
+    "infinity": {
+      "threw": false,
+      "enabled": true,
+      "max_distance": "Infinity",
+      "max_distance_bits": "7f800000",
+      "compared_with": "OpenSim.Region.CoreModules.dll:SoundModule",
+      "value": "Infinity"
+    },
+    "negative_infinity": {
+      "threw": false,
+      "enabled": true,
+      "max_distance": "-Infinity",
+      "max_distance_bits": "ff800000",
+      "compared_with": "OpenSim.Region.CoreModules.dll:SoundModule",
+      "value": "-Infinity"
+    },
+    "nan": {
+      "threw": false,
+      "enabled": true,
+      "max_distance": "NaN",
+      "max_distance_bits": "ffc00000",
+      "compared_with": "OpenSim.Region.CoreModules.dll:SoundModule",
+      "value": "NaN"
+    },
+    "lowercase_nan": {
+      "threw": false,
+      "enabled": true,
+      "max_distance": "NaN",
+      "max_distance_bits": "ffc00000",
+      "compared_with": "OpenSim.Region.CoreModules.dll:SoundModule",
+      "value": "nan"
+    },
+    "out_of_range": {
+      "threw": false,
+      "enabled": true,
+      "max_distance": "Infinity",
+      "max_distance_bits": "7f800000",
+      "compared_with": "OpenSim.Region.CoreModules.dll:SoundModule",
+      "value": "1E\u002B40"
+    },
+    "lowercase_exponent": {
+      "threw": false,
+      "enabled": true,
+      "max_distance": "Infinity",
+      "max_distance_bits": "7f800000",
+      "compared_with": "OpenSim.Region.CoreModules.dll:SoundModule",
+      "value": "1e40"
+    },
+    "lowercase_infinity": {
+      "threw": false,
+      "enabled": true,
+      "max_distance": "Infinity",
+      "max_distance_bits": "7f800000",
+      "compared_with": "OpenSim.Region.CoreModules.dll:SoundModule",
+      "value": "infinity"
+    },
+    "bare_inf": {
+      "threw": true,
+      "exception": "System.FormatException",
+      "message": "The input string \u0027inf\u0027 was not in a correct format.",
+      "compared_with": "OpenSim.Region.CoreModules.dll:SoundModule",
+      "value": "inf"
+    },
+    "plus_inf": {
+      "threw": true,
+      "exception": "System.FormatException",
+      "message": "The input string \u0027\u002Binf\u0027 was not in a correct format.",
+      "compared_with": "OpenSim.Region.CoreModules.dll:SoundModule",
+      "value": "\u002Binf"
+    },
+    "minus_inf": {
+      "threw": true,
+      "exception": "System.FormatException",
+      "message": "The input string \u0027-inf\u0027 was not in a correct format.",
+      "compared_with": "OpenSim.Region.CoreModules.dll:SoundModule",
+      "value": "-inf"
+    },
+    "upper_inf": {
+      "threw": true,
+      "exception": "System.FormatException",
+      "message": "The input string \u0027INF\u0027 was not in a correct format.",
+      "compared_with": "OpenSim.Region.CoreModules.dll:SoundModule",
+      "value": "INF"
+    },
+    "empty": {
+      "threw": true,
+      "exception": "System.FormatException",
+      "message": "The input string \u0027\u0027 was not in a correct format.",
+      "compared_with": "OpenSim.Region.CoreModules.dll:SoundModule",
+      "value": ""
+    },
+    "whitespace": {
+      "threw": true,
+      "exception": "System.FormatException",
+      "message": "The input string \u0027\u0027 was not in a correct format.",
+      "compared_with": "OpenSim.Region.CoreModules.dll:SoundModule",
+      "value": "   "
+    },
+    "double_formatted": {
+      "threw": true,
+      "exception": "System.FormatException",
+      "message": "The input string \u0027100.0d\u0027 was not in a correct format.",
+      "compared_with": "OpenSim.Region.CoreModules.dll:SoundModule",
+      "value": "100.0d"
+    }
+  },
+  "sound_trigger_packet": [
+    {
+      "name": "trigger-sound",
+      "sound_id": "11111111-2222-3333-4444-555555555555",
+      "owner_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+      "object_id": "12345678-9abc-def0-1234-56789abcdeff",
+      "parent_id": "ffffffff-eeee-dddd-cccc-bbbbbbbbbbbb",
+      "handle": "1108101562371",
+      "position": [
+        1.25,
+        -2.5,
+        130.0625
+      ],
+      "gain": "0.75",
+      "gain_bits": "3f400000",
+      "length": 95,
+      "flags": 64,
+      "reliable": true,
+      "zerocoded": false,
+      "payload_hex": "1d11111111222233334444555555555555aaaaaaaabbbbccccddddeeeeeeeeeeee123456789abcdef0123456789abcdeffffffffffeeeeddddccccbbbbbbbbbbbb03000000020100000000a03f000020c0001002430000403f"
+    },
+    {
+      "name": "limited-sound",
+      "sound_id": "00000000-0000-0000-0000-000000000000",
+      "owner_id": "00000000-0000-0000-0000-000000000000",
+      "object_id": "00000000-0000-0000-0000-000000000001",
+      "parent_id": "00000000-0000-0000-0000-000000000002",
+      "handle": "1099511628032256",
+      "position": [
+        -0,
+        0,
+        -0
+      ],
+      "gain": "0",
+      "gain_bits": "00000000",
+      "length": 95,
+      "flags": 64,
+      "reliable": true,
+      "zerocoded": false,
+      "payload_hex": "1d0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000010000000000000000000000000000000200e9030000e8030000000080000000000000008000000000"
+    },
+    {
+      "name": "gain-one",
+      "sound_id": "deadbeef-dead-beef-dead-beefdeadbeef",
+      "owner_id": "cafe0000-0000-0000-0000-000000000000",
+      "object_id": "00000000-0000-0000-0000-000000000003",
+      "parent_id": "00000000-0000-0000-0000-000000000004",
+      "handle": "18446744073709551615",
+      "position": [
+        3.4028234663852886E+38,
+        -3.4028234663852886E+38,
+        3.3999999521443642E+38
+      ],
+      "gain": "1",
+      "gain_bits": "3f800000",
+      "length": 95,
+      "flags": 64,
+      "reliable": true,
+      "zerocoded": false,
+      "payload_hex": "1ddeadbeefdeadbeefdeadbeefdeadbeefcafe00000000000000000000000000000000000000000000000000000000000300000000000000000000000000000004ffffffffffffffffffff7f7fffff7fff9ec97f7f0000803f"
+    }
+  ],
+  "revision": "7dbaf74dd6d4c520d31875b7e37a31fade29323a"
+}
