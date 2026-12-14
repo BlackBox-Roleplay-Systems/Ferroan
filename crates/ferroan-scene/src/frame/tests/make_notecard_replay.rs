@@ -1376,3 +1376,130 @@ fn a_notecard_write_schedules_no_full_update() {
     let job = inbox.try_recv().expect("no asset job was queued");
     assert_eq!(job.id, item.asset_id, "the queued asset is not the item's");
 }
+
+/// One direct `SCENE_MAKE_NOTECARD` call through the frame's request loop,
+/// the way the bridge drives it (D181), with the frame's answer.
+fn drive_make_notecard_call(frame: &TerrainFrame, name: &[u8], contents: &[u8]) -> SceneAnswer {
+    let (tx, rx) = mpsc::channel();
+    frame
+        .request(Request::ScriptScene {
+            call: SceneCall {
+                func: SCENE_MAKE_NOTECARD,
+                owner: SceneOwner::Part(Uuid::from_u128(MAKE_NOTECARD_PART)),
+                session: ferroan_scripting::SessionId::Item(Uuid::nil()),
+                item: None,
+                args: SceneArgs {
+                    texts: vec![name.to_vec(), contents.to_vec()],
+                    ..SceneArgs::default()
+                },
+            },
+            reply: tx,
+        })
+        .expect("the frame is running");
+    rx.recv_timeout(MAKE_NOTECARD_WAIT)
+        .expect("the frame did not answer")
+}
+
+/// The bound this row adds: the frame hands each admitted notecard to the
+/// region's worker over a channel of [`NOTECARD_ASSET_JOBS`], and a full
+/// queue refuses the hand-off — reports the bound through ferroan-diag and
+/// drops the job — while the item still lands, the pin's ignored store
+/// failure's own outcome (`OSSL_Api.cs` 2286). Sixteen calls fill the
+/// channel and the seventeenth refuses; the mutation that skipped the item
+/// write or the report on the refused call reddens here.
+#[test]
+fn a_full_notecard_queue_refuses_the_hand_off_and_the_item_still_lands() {
+    let _limits = crate::parcels::limits_lock();
+    let frame = make_notecard_frame(MAKE_NOTECARD_HIGH_INI);
+    let mut inbox = frame
+        .notecard_inbox()
+        .expect("the frame holds the notecard asset queue");
+    let before = crate::parcels::limit_hits("region.notecard-assets", "refuse");
+    for _ in 0..NOTECARD_ASSET_JOBS {
+        assert_eq!(
+            drive_make_notecard_call(&frame, b"made", b"hello"),
+            SceneAnswer::Value(SceneValue::Void),
+            "an admitted notecard call did not answer void"
+        );
+    }
+    assert_eq!(
+        drive_make_notecard_call(&frame, b"made", b"hello"),
+        SceneAnswer::Value(SceneValue::Void),
+        "the refused call did not answer void: the pin ignores its store's answer"
+    );
+    assert!(
+        crate::parcels::limit_hits("region.notecard-assets", "refuse") > before,
+        "the full queue did not report the bound"
+    );
+    let mut queued = 0;
+    while inbox.try_recv().is_ok() {
+        queued += 1;
+    }
+    assert_eq!(
+        queued, NOTECARD_ASSET_JOBS,
+        "the channel did not hold exactly the admitted jobs"
+    );
+    let local = frame
+        .objects
+        .local_id_of_uuid(Uuid::from_u128(MAKE_NOTECARD_PART))
+        .expect("no live part carries the replay's part");
+    let part = frame
+        .objects
+        .script_part(local)
+        .expect("the replay's part is live");
+    let cards: Vec<&str> = part
+        .items
+        .iter()
+        .filter(|item| item.inv_type == crate::notecard::INV_TYPE_NOTECARD)
+        .map(|item| item.name.as_str())
+        .collect();
+    assert_eq!(
+        cards.len(),
+        NOTECARD_ASSET_JOBS + 1,
+        "the refused call's item did not land"
+    );
+    assert_eq!(cards[0], "made");
+    assert_eq!(cards[1], "made 1");
+    assert_eq!(cards[NOTECARD_ASSET_JOBS], "made 16");
+}
+
+/// A closed queue is not the bound: with no asset worker holding the receiver
+/// — the region having no asset service URI — the job is dropped with its own
+/// log line and the item still lands, and no limit is reported. The mutation
+/// that turned this drop into a refusal reddens here.
+#[test]
+fn a_closed_notecard_queue_drops_the_job_and_the_item_still_lands() {
+    let _limits = crate::parcels::limits_lock();
+    let frame = make_notecard_frame(MAKE_NOTECARD_HIGH_INI);
+    let inbox = frame
+        .notecard_inbox()
+        .expect("the frame holds the notecard asset queue");
+    drop(inbox);
+    let before = crate::parcels::limit_hits("region.notecard-assets", "refuse");
+    assert_eq!(
+        drive_make_notecard_call(&frame, b"made", b"hello"),
+        SceneAnswer::Value(SceneValue::Void),
+        "the call against a closed queue did not answer void"
+    );
+    assert_eq!(
+        crate::parcels::limit_hits("region.notecard-assets", "refuse"),
+        before,
+        "a closed queue reported the bound it is not"
+    );
+    let local = frame
+        .objects
+        .local_id_of_uuid(Uuid::from_u128(MAKE_NOTECARD_PART))
+        .expect("no live part carries the replay's part");
+    let part = frame
+        .objects
+        .script_part(local)
+        .expect("the replay's part is live");
+    assert_eq!(
+        part.items
+            .iter()
+            .filter(|item| item.inv_type == crate::notecard::INV_TYPE_NOTECARD)
+            .count(),
+        1,
+        "the item did not land against the closed queue"
+    );
+}
