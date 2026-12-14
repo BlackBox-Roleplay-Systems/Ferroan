@@ -334,13 +334,16 @@ const MAX_GIVE_ITEMS: usize = 65_536;
 /// `GetFolderContent` reads `SendBulkUpdateInventoryFolderRecursive` makes
 /// over the copies it walks (`LLClientView.cs` 2738). The same value as
 /// `iar.walk-folders`; one row in `docs/LIMITS.md`
-/// (`region.give-walk-folders`).
+/// (`region.give-walk-folders`). [`walk_copies`] takes the ceilings as
+/// parameters, so its test injects a small one; the production call above
+/// passes this value, which the real-path ceiling test pins on the wire.
 const MAX_WALK_FOLDERS: usize = 65_536;
 
 /// The most item rows one folder-give job's bulk walk collects into its
 /// packets: the walk accumulates them before the frame delivers, as
 /// `iar.walk-items` bounds the same accumulation for the IAR drive. The same
-/// value; one row in `docs/LIMITS.md` (`region.give-walk-items`).
+/// value; one row in `docs/LIMITS.md` (`region.give-walk-items`). Injected in
+/// the test the same way [`MAX_WALK_FOLDERS`] is.
 const MAX_WALK_ITEMS: usize = 65_536;
 
 /// The folder branch's service half (1525-1590 for the folder the module
@@ -562,7 +565,15 @@ async fn give_folder_service(
     let packets = if !present {
         Vec::new()
     } else {
-        match walk_copies(recipient, &folder, inventory).await {
+        match walk_copies(
+            recipient,
+            &folder,
+            inventory,
+            MAX_WALK_FOLDERS,
+            MAX_WALK_ITEMS,
+        )
+        .await
+        {
             Ok(packets) => packets,
             Err(()) => return FolderResult::Halted,
         }
@@ -597,6 +608,8 @@ async fn walk_copies(
     recipient: Uuid,
     root: &FolderCopy,
     inventory: &InventoryClient,
+    max_folders: usize,
+    max_items: usize,
 ) -> Result<Vec<ferroan_protocol::msgs::BulkUpdateInventory>, ()> {
     // 2696: `transationID ?? UUID.Random()` — one transaction per call, and
     // the module passes none.
@@ -609,11 +622,11 @@ async fn walk_copies(
         if !visited.insert(id) {
             continue;
         }
-        if visited.len() > MAX_WALK_FOLDERS {
+        if visited.len() > max_folders {
             refuse(
                 REGION_GIVE_WALK_FOLDERS,
                 Kind::Hard,
-                MAX_WALK_FOLDERS as u64,
+                max_folders as u64,
                 visited.len() as u64,
                 "give",
             );
@@ -635,11 +648,11 @@ async fn walk_copies(
             }
         };
         items_total = items_total.saturating_add(items.len());
-        if items_total > MAX_WALK_ITEMS {
+        if items_total > max_items {
             refuse(
                 REGION_GIVE_WALK_ITEMS,
                 Kind::Hard,
-                MAX_WALK_ITEMS as u64,
+                max_items as u64,
                 items_total as u64,
                 "give",
             );
@@ -854,7 +867,10 @@ mod tests {
     use ferroan_types::PERM_TRANSFER;
     use uuid::Uuid;
 
-    use super::{FolderResult, InventoryClient, give_folder_service, give_service};
+    use super::{
+        FolderCopy, FolderResult, InventoryClient, REGION_GIVE_WALK_FOLDERS,
+        REGION_GIVE_WALK_ITEMS, give_folder_service, give_service, walk_copies,
+    };
 
     const SENDER: Uuid = Uuid::from_u128(1);
     const RECIPIENT: Uuid = Uuid::from_u128(2);
@@ -875,6 +891,14 @@ mod tests {
     /// filter (1567) skips it, and the test that serves it fails if the filter
     /// ever stops.
     const ITEM_X: Uuid = Uuid::from_u128(0x626_0086);
+    /// The walk tests' served ids: the child folder below a copy, the items it
+    /// and its siblings hold, and the fixed root id the ceiling test's copy
+    /// walks from. The production-ceiling test's seven children start at
+    /// `0x626_0090` and its rows at `0x626_1000`, clear of every one.
+    const NESTED_FOLDER: Uuid = Uuid::from_u128(0x626_0088);
+    const ITEM_D: Uuid = Uuid::from_u128(0x626_0084);
+    const ITEM_E: Uuid = Uuid::from_u128(0x626_0085);
+    const ROOT_COPY: Uuid = Uuid::from_u128(0x626_0089);
     /// `Mask.AllEffective`, the fixture's `FullPerm`.
     const FULL: u32 = 0x0009_e000;
     /// The fixture's `NoCopy`: `Mask.Move | Modify | Transfer | Export`, and so
@@ -1434,6 +1458,66 @@ mod tests {
         TerrainFrame::start_without_map().unwrap()
     }
 
+    /// A frame with the given agent attached and logged in — the presence the
+    /// walk's gate answers true for.
+    async fn seated_frame(agent: Uuid) -> TerrainFrame {
+        let frame = TerrainFrame::start_without_map().unwrap();
+        frame
+            .attach(
+                agent,
+                ViewerLink {
+                    feed: frame.new_feed(),
+                    seeds_sent: Arc::new(AtomicBool::new(false)),
+                    circuit_open: Arc::new(AtomicBool::new(true)),
+                    look: Arc::new(AvatarLook {
+                        first_name: "Rita".into(),
+                        last_name: "Receiver".into(),
+                        title: String::new(),
+                        visual_params: vec![1],
+                        texture: vec![2],
+                        height: 1.8,
+                        hover: 0.0,
+                    }),
+                    teleport_flags: 1 << 7,
+                    rights: DeleteRights::default(),
+                    viewer_god: false,
+                },
+            )
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        let pose = Presence {
+            position: [96.0, 96.0, 20.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            velocity: [0.0, 0.0, 0.0],
+            control_flags: 0,
+            draw_distance: 255.0,
+        };
+        frame
+            .post_login(agent, pose, Uuid::nil())
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        frame
+    }
+
+    /// One refusal counter's value from a metrics snapshot, the way the
+    /// inventory client's row-cap test reads it.
+    fn refuse_count(snapshot: &str, limit: &str) -> u64 {
+        let prefix = format!("ferroan_limit_hits_total{{limit=\"{limit}\",action=\"refuse\"}} ");
+        snapshot
+            .lines()
+            .find_map(|line| line.strip_prefix(&prefix)?.parse().ok())
+            .unwrap_or(0)
+    }
+
+    /// The two ceiling tests read the process-global refusal counters and must
+    /// not interleave; the IAR drive's ceiling tests take the same shape of
+    /// lock.
+    static WALK_METRICS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
     fn folder_target(folder_id: Uuid, ids: &[Uuid]) -> FolderTarget {
         FolderTarget {
             folder_id,
@@ -1947,10 +2031,12 @@ mod tests {
     }
 
     /// The walk's gate is the pin's single presence read (167): a recipient the
-    /// frame can see gets the folder copy's walk — one packet over the
-    /// collection the mock serves for the fresh copy, its folder block and its
-    /// item's — carrying the recipient's own agent id, a transaction the walk
-    /// drew (2696), and the item's two type fields unmapped.
+    /// frame can see gets the folder copy's walk — one transaction the walk
+    /// drew (2696), the copies' blocks and items in the walk's order, and the
+    /// item's two type fields unmapped. The served tree also carries the cycle
+    /// the pin's recursion stack-overflows: the child names itself, the fetch's
+    /// visited guard closes the second visit, and the walk's read-once provider
+    /// answers the repeat visit empty, leaving the flush its block makes.
     #[tokio::test]
     async fn the_walk_runs_for_a_recipient_the_frame_can_see() {
         let give = MockGive::new();
@@ -1959,53 +2045,37 @@ mod tests {
             getfolder_reply(GIVEN_FOLDER, OBJECT_FOLDER, 6, 1, "GivenFolder", SENDER),
         );
         *lock(&give.root) = Some(folder_reply(ROOT_FOLDER));
+        // The child below the copy, serving an item and naming itself.
+        lock(&give.contents).insert(
+            NESTED_FOLDER,
+            content_reply(
+                &[folder_row(
+                    NESTED_FOLDER,
+                    NESTED_FOLDER,
+                    6,
+                    1,
+                    "Nested",
+                    SENDER,
+                )],
+                &[item_row(ITEM_D, "ItemD", FULL)],
+            ),
+        );
         let (_base, client) = mock_service(give.clone()).await;
-        let frame = TerrainFrame::start_without_map().unwrap();
-        frame
-            .attach(
-                RECIPIENT,
-                ViewerLink {
-                    feed: frame.new_feed(),
-                    seeds_sent: Arc::new(AtomicBool::new(false)),
-                    circuit_open: Arc::new(AtomicBool::new(true)),
-                    look: Arc::new(AvatarLook {
-                        first_name: "Rita".into(),
-                        last_name: "Receiver".into(),
-                        title: String::new(),
-                        visual_params: vec![1],
-                        texture: vec![2],
-                        height: 1.8,
-                        hover: 0.0,
-                    }),
-                    teleport_flags: 1 << 7,
-                    rights: DeleteRights::default(),
-                    viewer_god: false,
-                },
-            )
-            .unwrap()
-            .wait()
-            .await
-            .unwrap();
-        let pose = Presence {
-            position: [96.0, 96.0, 20.0],
-            rotation: [0.0, 0.0, 0.0, 1.0],
-            velocity: [0.0, 0.0, 0.0],
-            control_flags: 0,
-            draw_distance: 255.0,
-        };
-        frame
-            .post_login(RECIPIENT, pose, Uuid::nil())
-            .unwrap()
-            .wait()
-            .await
-            .unwrap();
+        let frame = seated_frame(RECIPIENT).await;
         // The copy's own collection: the walk reads it back over the id the
         // store drew, which the test cannot know beforehand, so the mock
         // registers this reply for every folder an `ADDFOLDER` carries in. The
         // item's two type fields differ, so a mapping that swaps them reads
         // the block's fields back swapped.
         *lock(&give.adds_serve) = Some(content_reply(
-            &[],
+            &[folder_row(
+                NESTED_FOLDER,
+                GIVEN_FOLDER,
+                6,
+                1,
+                "Nested",
+                SENDER,
+            )],
             &[item_row_typed(ITEM_C, "ItemC", FULL, 6, 8)],
         ));
         let outcome = give_folder_service(
@@ -2023,35 +2093,211 @@ mod tests {
         };
         assert_eq!(
             given.packets.len(),
-            1,
-            "the walk of the fresh copy: its folder block and its item's"
+            3,
+            "the top's packet, the child's, and the flush the cycle's repeat visit leaves"
         );
-        let packet = &given.packets[0];
-        assert_eq!(packet.agent_data.agent_id, RECIPIENT);
+        let (first, child, flush) = (&given.packets[0], &given.packets[1], &given.packets[2]);
+        assert_eq!(first.agent_data.agent_id, RECIPIENT);
         assert_ne!(
-            packet.agent_data.transaction_id,
+            first.agent_data.transaction_id,
             Uuid::nil(),
             "the walk drew its own transaction (2696)"
         );
-        assert_eq!(packet.folder_data.len(), 1, "the copy's folder block");
         assert_eq!(
-            packet.folder_data[0].folder_id, given.folder.id,
+            child.agent_data.transaction_id, first.agent_data.transaction_id,
+            "one transaction for the whole walk"
+        );
+        assert_eq!(
+            flush.agent_data.transaction_id,
+            first.agent_data.transaction_id
+        );
+        assert_eq!(first.folder_data.len(), 1, "the top copy's block");
+        assert_eq!(
+            first.folder_data[0].folder_id, given.folder.id,
             "the block names the copy, whose id the store drew"
         );
-        assert_eq!(packet.folder_data[0].parent_id, given.folder.parent);
+        assert_eq!(first.folder_data[0].parent_id, given.folder.parent);
+        assert_eq!(first.item_data.len(), 1, "the copy's collection, as served");
+        assert_eq!(first.item_data[0].item_id, ITEM_C);
         assert_eq!(
-            packet.item_data.len(),
-            1,
-            "the copy's collection, as served"
-        );
-        assert_eq!(packet.item_data[0].item_id, ITEM_C);
-        assert_eq!(
-            packet.item_data[0].type_, 6,
+            first.item_data[0].type_, 6,
             "the asset type, and not the inventory type"
         );
         assert_eq!(
-            packet.item_data[0].inv_type, 8,
+            first.item_data[0].inv_type, 8,
             "the inventory type, and not the asset type"
+        );
+        assert_eq!(
+            child.folder_data[0].folder_id, NESTED_FOLDER,
+            "the child's block, in the walk's order"
+        );
+        assert_eq!(child.item_data.len(), 1);
+        assert_eq!(
+            child.item_data[0].item_id, ITEM_D,
+            "the child's item, given unfiltered as the recursion gives it"
+        );
+        assert_eq!(flush.folder_data.len(), 1);
+        assert_eq!(
+            flush.folder_data[0].folder_id, NESTED_FOLDER,
+            "the repeat visit's block, flushed empty"
+        );
+        assert!(flush.item_data.is_empty());
+    }
+
+    /// The walk's two ceilings, injected: [`walk_copies`] takes them as
+    /// parameters, as the IAR drive's tree fetch does, so a test drives the
+    /// refusal without serving sixty-five thousand rows. Each ceiling stops the
+    /// walk with its own readout reported once, and under the ceilings the same
+    /// tree walks into its packets — the root's with its two items taken from
+    /// the end of the list, as the pin does, then the child's with its one.
+    #[tokio::test]
+    async fn the_walk_ceiling_stops_the_walk_and_reports_the_bound() {
+        let _guard = WALK_METRICS.lock().await;
+        let give = MockGive::new();
+        lock(&give.contents).insert(
+            ROOT_COPY,
+            content_reply(
+                &[folder_row(
+                    NESTED_FOLDER,
+                    ROOT_COPY,
+                    6,
+                    1,
+                    "Nested",
+                    RECIPIENT,
+                )],
+                &[
+                    item_row(ITEM_C, "ItemC", FULL),
+                    item_row(ITEM_D, "ItemD", FULL),
+                ],
+            ),
+        );
+        lock(&give.contents).insert(
+            NESTED_FOLDER,
+            content_reply(&[], &[item_row(ITEM_E, "ItemE", FULL)]),
+        );
+        let (_base, client) = mock_service(give.clone()).await;
+        let root = FolderCopy {
+            id: ROOT_COPY,
+            parent: ROOT_FOLDER,
+            type_: 6,
+            name: "RootCopy".into(),
+            version: 1,
+        };
+
+        let packets = walk_copies(RECIPIENT, &root, &client, 10, 10)
+            .await
+            .expect("under both ceilings the tree walks");
+        assert_eq!(packets.len(), 2);
+        assert_eq!(packets[0].folder_data[0].folder_id, ROOT_COPY);
+        assert_eq!(packets[0].item_data.len(), 2);
+        assert_eq!(
+            packets[0].item_data[0].item_id, ITEM_D,
+            "the pin takes the items from the end of the list"
+        );
+        assert_eq!(packets[0].item_data[1].item_id, ITEM_C);
+        assert_eq!(packets[1].folder_data[0].folder_id, NESTED_FOLDER);
+        assert_eq!(packets[1].item_data.len(), 1);
+        assert_eq!(packets[1].item_data[0].item_id, ITEM_E);
+
+        // The item ceiling: the root's two items are past one.
+        let items_before = refuse_count(&ferroan_diag::metrics(), REGION_GIVE_WALK_ITEMS);
+        let tree = walk_copies(RECIPIENT, &root, &client, 10, 1).await;
+        assert!(
+            matches!(tree, Err(())),
+            "a walk past the item ceiling fails instead of collecting it whole: {tree:?}"
+        );
+        assert_eq!(
+            refuse_count(&ferroan_diag::metrics(), REGION_GIVE_WALK_ITEMS),
+            items_before + 1,
+            "the refusal reports `region.give-walk-items` once"
+        );
+
+        // The folder ceiling: the root plus the child are past one folder.
+        let folders_before = refuse_count(&ferroan_diag::metrics(), REGION_GIVE_WALK_FOLDERS);
+        let tree = walk_copies(RECIPIENT, &root, &client, 1, 10).await;
+        assert!(
+            matches!(tree, Err(())),
+            "a walk past the folder ceiling fails instead of collecting it whole: {tree:?}"
+        );
+        assert_eq!(
+            refuse_count(&ferroan_diag::metrics(), REGION_GIVE_WALK_FOLDERS),
+            folders_before + 1,
+            "the refusal reports `region.give-walk-folders` once"
+        );
+    }
+
+    /// The production item ceiling on the real path: the walk's own call passes
+    /// [`MAX_WALK_FOLDERS`] and [`MAX_WALK_ITEMS`], and a copy tree whose seven
+    /// children hold 9,999 items each — 69,993, past the production 65,536 and
+    /// under every per-reply bound — halts the give the way the injected test
+    /// shows the walk failing: no packets, the refusal reported once under
+    /// `region.give-walk-items`, and the folder copy stored before the stop
+    /// staying with the recipient.
+    #[tokio::test]
+    async fn a_walk_past_the_production_item_ceiling_halts_the_give() {
+        let _guard = WALK_METRICS.lock().await;
+        let count = || refuse_count(&ferroan_diag::metrics(), REGION_GIVE_WALK_ITEMS);
+        let give = MockGive::new();
+        lock(&give.folders).insert(
+            GIVEN_FOLDER,
+            getfolder_reply(GIVEN_FOLDER, OBJECT_FOLDER, 6, 1, "GivenFolder", SENDER),
+        );
+        *lock(&give.root) = Some(folder_reply(ROOT_FOLDER));
+        // The top copy names seven children, each holding 9,999 minimal rows —
+        // under `inventory.content-rows`'s 10,000 and the reply's 8 MiB, so the
+        // per-reply bounds do not stop the walk before the total does.
+        let children: Vec<String> = (0..7u128)
+            .map(|step| {
+                folder_row(
+                    Uuid::from_u128(0x626_0090 + step),
+                    Uuid::nil(),
+                    6,
+                    1,
+                    "Fat",
+                    SENDER,
+                )
+            })
+            .collect();
+        *lock(&give.adds_serve) = Some(content_reply(&children, &[]));
+        for step in 0..7u128 {
+            let rows: Vec<String> = (0..9_999u128)
+                .map(|row| {
+                    format!(
+                        "<ID>{}</ID>",
+                        Uuid::from_u128(0x626_1000 + step * 10_000 + row)
+                    )
+                })
+                .collect();
+            lock(&give.contents).insert(
+                Uuid::from_u128(0x626_0090 + step),
+                content_reply(&[], &rows),
+            );
+        }
+        let (_base, client) = mock_service(give.clone()).await;
+        let frame = seated_frame(RECIPIENT).await;
+        let before = count();
+        let outcome = give_folder_service(
+            &frame,
+            &folder_target(GIVEN_FOLDER, &[GIVEN_FOLDER]),
+            SENDER,
+            RECIPIENT,
+            &client,
+            true,
+            false,
+        )
+        .await;
+        assert!(matches!(outcome, FolderResult::Halted), "{outcome:?}");
+        assert_eq!(
+            count(),
+            before + 1,
+            "the refusal reports `region.give-walk-items` once"
+        );
+        let recorded = lock(&give.recorded).clone();
+        assert!(
+            recorded
+                .iter()
+                .any(|body| body.contains("METHOD=ADDFOLDER")),
+            "the folder copy stored before the walk stands"
         );
     }
 }
