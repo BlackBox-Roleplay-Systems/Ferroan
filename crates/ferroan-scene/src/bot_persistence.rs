@@ -1072,6 +1072,103 @@ mod tests {
             })
     }
 
+    /// The ids one cap walk uses, arranged so that only the cap under test can
+    /// answer. The pin runs its three tests in the order region, owner and parcel
+    /// (611, 624, 636), so a walk that left two rows on one parcel would let the
+    /// parcel cap answer for the owner cap and hide which test fired.
+    fn walk_ids(cap: &str, index: u128, base: u128) -> (Uuid, Uuid, Uuid) {
+        match cap {
+            "region" => (
+                id(base + index),
+                id(0x20_0000 + index),
+                id(0x30_0000 + index),
+            ),
+            "owner" => (id(base + index), id(0x20_0000), id(0x30_0000 + index)),
+            "parcel" => (id(base + index), id(0x40_0000 + index), id(0x30_0000)),
+            other => panic!("no cap named {other:?}"),
+        }
+    }
+
+    /// The error the pin answers for one of its three caps.
+    fn cap_error(cap: &str) -> BotPersistError {
+        match cap {
+            "region" => BotPersistError::RegionCap,
+            "owner" => BotPersistError::OwnerCap,
+            "parcel" => BotPersistError::ParcelCap,
+            other => panic!("no cap named {other:?}"),
+        }
+    }
+
+    /// The bot-id floor the cap walks use. Each walk builds its store over its own
+    /// temporary directory, so two walks sharing this floor cannot collide.
+    const WALK_BASE: u128 = 0x50_0000;
+
+    /// Drive one cap to the boundary the fixture recorded, in a store of its own,
+    /// and compare the walk against every key that cap carries.
+    ///
+    /// The oracle ran each cap on its own with the other two left at their
+    /// defaults, and this does the same: with all three configured at one value
+    /// the region test fires first and the other two boundaries could not be
+    /// observed at all. The two boundary keys are rebuilt from the driven `limit`
+    /// rather than written out, so a fixture whose limit moved would name a key
+    /// this walk never drove and fail, instead of passing against a number nothing
+    /// compared.
+    async fn drive_cap_to_its_recorded_boundary(
+        config: &BotPersistenceConfig,
+        table: &Fixture,
+        scenario: &str,
+        prefix: &str,
+        cap: &str,
+        limit: i32,
+        code_key: &str,
+    ) {
+        let dir =
+            ferroan_testkit::TempDir::new(&format!("ferroan-bot-persistence-walk-{prefix}{cap}"));
+        let store = BotPersistenceStore::initialize(config, dir.path(), region())
+            .await
+            .expect("open");
+        assert_eq!(store.config().max_per_region, config.max_per_region);
+        assert_eq!(store.config().max_per_owner, config.max_per_owner);
+        assert_eq!(store.config().max_per_parcel, config.max_per_parcel);
+        let mut admitted = 0;
+        let mut refusal = None;
+        for index in 0..=(limit.max(0) as u128 * 2) {
+            let (bot, owner, parcel) = walk_ids(cap, index, WALK_BASE);
+            match store.set_persistent(&write(bot, owner, parcel)).await {
+                BotPersistError::Ok => admitted += 1,
+                other => {
+                    refusal = Some(other);
+                    break;
+                }
+            }
+        }
+        assert_eq!(admitted, limit, "the {cap} cap admitted past its limit");
+        assert_eq!(
+            refusal,
+            Some(cap_error(cap)),
+            "the {cap} cap did not refuse at its limit"
+        );
+        assert_eq!(
+            refusal
+                .map(|code| code.code().to_string())
+                .unwrap_or_default(),
+            recorded(table, scenario, code_key),
+            "the {cap} cap's refusal code is not the one the pin answered"
+        );
+        let admitted_at = format!("{prefix}{cap}_admitted_at_{}_existing", limit - 1);
+        let refused_at = format!("{prefix}{cap}_refused_at_{}_existing", limit);
+        assert!(
+            recorded_bool(table, scenario, &admitted_at),
+            "the fixture records no admission one row below the {cap} limit"
+        );
+        assert!(
+            recorded_bool(table, scenario, &refused_at),
+            "the fixture records no refusal at the {cap} limit"
+        );
+        store.close().await;
+        dir.assert_removed();
+    }
+
     #[test]
     fn the_eight_error_codes_are_the_pins_literals() {
         // BotPersistError 33–43. The eight literals are the pin's own and the
@@ -2760,88 +2857,85 @@ mod tests {
         store.close().await;
         dir.assert_removed();
 
-        // `caps-configured`: the configured values drive the same `>=` test.
-        let dir = ferroan_testkit::TempDir::new("ferroan-bot-persistence-oracle-configured");
-        let mut config = enabled();
-        let configured: i32 = recorded(&table, "caps-configured", "configured_region_limit")
-            .parse()
-            .expect("a number");
-        config.max_per_region = configured;
-        config.max_per_owner = recorded(&table, "caps-configured", "configured_owner_limit")
-            .parse()
-            .expect("a number");
-        config.max_per_parcel = recorded(&table, "caps-configured", "configured_parcel_limit")
-            .parse()
-            .expect("a number");
-        let store = BotPersistenceStore::initialize(&config, dir.path(), region)
-            .await
-            .expect("open");
+        // The owner and parcel caps at their defaults, each driven in a store of
+        // its own. The region walk above gives every row its own owner and its own
+        // parcel, so it cannot answer for either of these two, and neither of them
+        // can answer for it.
+        for cap in ["owner", "parcel"] {
+            let limit = recorded_code(&table, "caps-defaults", &format!("{cap}_limit"));
+            drive_cap_to_its_recorded_boundary(
+                &enabled(),
+                &table,
+                "caps-defaults",
+                "",
+                cap,
+                limit,
+                &format!("{cap}_refusal_code"),
+            )
+            .await;
+        }
+
+        // `caps-configured`: the oracle ran each cap on its own, with the other
+        // two left at their defaults, because with all three at 2 the region test
+        // fires first and the other two boundaries could not be observed at all.
+        // This does the same and drives each one's own boundary, so a configured
+        // owner or parcel cap reaches `set_persistent` instead of being compared as
+        // a constant against its own error code.
         assert!(recorded_bool(
             &table,
             "caps-configured",
             "configured_values_read_back"
         ));
-        assert_eq!(store.config().max_per_region, configured);
-        assert_eq!(store.config().max_per_owner, config.max_per_owner);
-        assert_eq!(store.config().max_per_parcel, config.max_per_parcel);
-        // Admitted at one existing, refused at the configured two: with a limit
-        // of 2 the second row is admitted and the third is not, which is the
-        // `>=` the fixture's two boundary keys record.
-        assert_eq!(
-            store
-                .set_persistent(&write(
-                    Uuid::from_u128(1),
-                    Uuid::from_u128(2),
-                    Uuid::from_u128(3)
-                ))
-                .await,
-            BotPersistError::Ok
-        );
-        assert!(recorded_bool(
-            &table,
-            "caps-configured",
-            "configured_region_admitted_at_1_existing"
-        ));
-        assert_eq!(
-            store
-                .set_persistent(&write(
-                    Uuid::from_u128(4),
-                    Uuid::from_u128(5),
-                    Uuid::from_u128(6)
-                ))
-                .await,
-            BotPersistError::Ok,
-            "the second row is admitted at a limit of 2"
-        );
-        assert_eq!(
-            store
-                .set_persistent(&write(
-                    Uuid::from_u128(7),
-                    Uuid::from_u128(8),
-                    Uuid::from_u128(9)
-                ))
-                .await,
-            BotPersistError::RegionCap
-        );
-        assert!(recorded_bool(
-            &table,
-            "caps-configured",
-            "configured_region_refused_at_2_existing"
-        ));
-        assert_eq!(
-            recorded(&table, "caps-configured", "configured_region_refusal_code"),
-            BotPersistError::RegionCap.code().to_string()
-        );
-        assert_eq!(
-            recorded(&table, "caps-configured", "configured_owner_refusal_code"),
-            BotPersistError::OwnerCap.code().to_string()
-        );
-        assert_eq!(
-            recorded(&table, "caps-configured", "configured_parcel_refusal_code"),
-            BotPersistError::ParcelCap.code().to_string()
-        );
-        store.close().await;
-        dir.assert_removed();
+        let default_region = recorded_code(&table, "caps-defaults", "region_limit");
+        let default_owner = recorded_code(&table, "caps-defaults", "owner_limit");
+        let default_parcel = recorded_code(&table, "caps-defaults", "parcel_limit");
+        for cap in ["region", "owner", "parcel"] {
+            let limit = recorded_code(
+                &table,
+                "caps-configured",
+                &format!("configured_{cap}_limit"),
+            );
+            let mut config = enabled();
+            match cap {
+                "region" => config.max_per_region = limit,
+                "owner" => config.max_per_owner = limit,
+                "parcel" => config.max_per_parcel = limit,
+                other => panic!("no cap named {other:?}"),
+            }
+            // The configured value lands on its own cap and leaves the other two
+            // at the pin's defaults, which is what `configured_values_read_back`
+            // records for the pin's own reflection read.
+            assert_eq!(
+                config.max_per_region,
+                if cap == "region" {
+                    limit
+                } else {
+                    default_region
+                }
+            );
+            assert_eq!(
+                config.max_per_owner,
+                if cap == "owner" { limit } else { default_owner }
+            );
+            assert_eq!(
+                config.max_per_parcel,
+                if cap == "parcel" {
+                    limit
+                } else {
+                    default_parcel
+                }
+            );
+            drive_cap_to_its_recorded_boundary(
+                &config,
+                &table,
+                "caps-configured",
+                "configured_",
+                cap,
+                limit,
+                &format!("configured_{cap}_refusal_code"),
+            )
+            .await;
+        }
     }
 
     /// Q632's closing comparison, part three: the TTL arithmetic at 287–292 and
