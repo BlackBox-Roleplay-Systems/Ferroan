@@ -503,4 +503,66 @@ mod tests {
             "{error}"
         );
     }
+
+    /// The LLUDP wire order of a uuid: the first three groups little-endian
+    /// and the last eight big-endian, the order the protocol's LLUUID codec
+    /// writes.
+    fn wire_order(uuid: Uuid) -> [u8; 16] {
+        let b = uuid.as_bytes();
+        let mut wire = [0u8; 16];
+        wire[0] = b[3];
+        wire[1] = b[2];
+        wire[2] = b[1];
+        wire[3] = b[0];
+        wire[4] = b[5];
+        wire[5] = b[4];
+        wire[6] = b[7];
+        wire[7] = b[6];
+        wire[8..].copy_from_slice(&b[8..]);
+        wire
+    }
+
+    /// Whether `bytes` carries `uuid` in either the wire or the big-endian
+    /// order. The kept terse and kill payloads pass through the extractor
+    /// byte-for-byte, so the published fixture is scanned whole and not only
+    /// on the decoded fields.
+    fn carries(bytes: &[u8], uuid: Uuid) -> bool {
+        let big: &[u8] = uuid.as_bytes();
+        let wire = wire_order(uuid);
+        let wire: &[u8] = &wire;
+        bytes
+            .windows(16)
+            .any(|window| window == big || window == wire)
+    }
+
+    #[test]
+    fn the_published_fixture_carries_no_real_identifier() {
+        let owner: Uuid = ESTATE_OWNER.parse().unwrap();
+        // The scan is not vacuous: it finds the owner's uuid in either order
+        // when a buffer carries it. The seeded prim's own uuid is not a raw
+        // anchor — its long zero runs are zero-coded out of the datagram — so
+        // the proof is a buffer the test fills itself.
+        let mut big = vec![0xa5u8; 20];
+        big[2..18].copy_from_slice(owner.as_bytes());
+        assert!(carries(&big, owner), "the scan misses the big-endian owner");
+        let mut wire = vec![0xa5u8; 20];
+        wire[2..18].copy_from_slice(&wire_order(owner));
+        assert!(
+            carries(&wire, owner),
+            "the scan misses the wire-order owner"
+        );
+
+        // The published fixture carries the owner's uuid in no record's raw
+        // bytes, the terse and kill payloads the extractor passes through
+        // included. The owner has no zero byte, so zero-coding leaves it whole
+        // and a leak would show up here.
+        let records = read(&crate::repo_root().join("fixtures/seeded-sit/rider-sit.cap")).unwrap();
+        assert!(!records.is_empty(), "the fixture is empty");
+        for record in &records {
+            assert!(
+                !carries(&record.bytes, owner),
+                "the estate owner's uuid survives in the published fixture"
+            );
+        }
+    }
 }
