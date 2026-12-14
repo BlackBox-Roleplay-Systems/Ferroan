@@ -15851,7 +15851,7 @@ impl Scene {
         // Sized from the incoming list, which the scene boundary has already
         // charged before it copies: a 64-byte block per element against
         // `script.scene-list-bytes` (`crates/ferroan-scripting/src/scene.rs`
-        // 40 and 62, the walk at `executor.cpp` 2143), so the count cannot
+        // 40 and 62, the walk at `executor.cpp` 2499), so the count cannot
         // pass 16,384 and no new bound is owed here.
         let mut out: Vec<ListValue> = Vec::with_capacity(indices.len());
         for index in indices {
