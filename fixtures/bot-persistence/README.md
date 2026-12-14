@@ -11,11 +11,11 @@ engine; the first lines of `store.txt` record the pin, those packages, the two p
 files compiled in, the doubles and the pinned methods the run drove.
 
 `store.txt` holds one block per scenario, each a list of `key value` lines in the
-format `fixtures/npc` uses. Fourteen scenarios, in this order: `error-codes`,
+format `fixtures/npc` uses. Sixteen scenarios, in this order: `error-codes`,
 `section-missing`, `enabled-false`, `enabled-key-missing`, `section-lower-miss`,
 `defaults`, `explicit-values`, `dotfile-database`, `remove-persistent`,
-`schema-columns`, `caps-defaults`, `caps-configured`, `ttl` and
-`appearance-data`.
+`row-columns`, `file-name-split`, `schema-columns`, `caps-defaults`,
+`caps-configured`, `ttl` and `appearance-data`.
 
 **Every value the run draws at runtime is recorded as a relation, never as a
 literal.** The born instants behind `created_at`, `updated_at` and `expires_at`
@@ -99,6 +99,30 @@ region's persistent set. That last pair is the half of `SetPersistent`'s
 `ALREADY`-before-permission gap this door does not leak, and it is recorded for
 Q550 rather than compared: Ferroan's `remove_persistent` takes no owner, because
 the pin's permission test reads the scene through `BotManager.CheckPermission`.
+
+`row-columns` dumps every column of one row with `SELECT *`, so the column list
+comes from the table the pin created rather than from a list kept in step with it,
+and `columns_dumped` names the nineteen that are not the run's four drawn
+timestamps and appearance. The insert at 322–364 binds nineteen values in a fixed
+order and nine of them come from the presence — the two creator keys, the two
+names, the three position components and the four rotation components — so this
+scenario's bot sits at an explicit position under explicit names, every value
+distinct from every other and every one exactly representable in a float. That is
+what makes the comparison a transposition test rather than a count: `the_row_columns_match_the_persistence_oracle`
+writes the same values and asserts each column holds the one the pin held, and
+swapping `.bind(write.creator_script)` with `.bind(write.creator_object)` or
+`.bind(write.position.x)` with `.bind(write.rotation.x)` each turn it red on the
+one column that moved.
+
+`file-name-split` is the 149–150 stem and extension split for the three names
+`dotfile-database` does not cover, each read off the file that run created:
+`trailing.` gives `trailing_<region id>` with no extension, `a..b` gives
+`a._<region id>.b`, and `..` gives `._<region id>`. The first two are names where
+Ferroan and the pin agree, so `the_last_dot_wins_and_a_leading_one_is_an_extension`
+compares them directly; the third is one of [D247](../../docs/DECISIONS.md)'s three
+divergences, so `three_configured_names_build_a_different_file_than_the_pin`
+asserts that the two sides *disagree* about it and holds this value as the pin's
+column.
 
 `schema-columns` dumps the created file from SQLite itself rather than from the
 `CREATE TABLE` text at 186–221: one `column_<name> <type> <notnull>

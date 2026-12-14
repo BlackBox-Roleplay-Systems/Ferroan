@@ -299,8 +299,13 @@ pub fn region_database_file(
 /// `Path.GetFileNameWithoutExtension` and `Path.GetExtension` over one file
 /// name (149–150).
 ///
-/// Measured against .NET 10, not read off a comment: there is no dotfile case.
-/// The extension is everything from the last `.`, so `.hidden` has the stem
+/// Measured against .NET 10, and then recorded by the oracle, which creates a
+/// file for four of these names and reads its base name back: `.hidden` is
+/// `dotfile-database`'s and `trailing.`, `a..b` and `..` are `file-name-split`'s,
+/// compared by `the_last_dot_wins_and_a_leading_one_is_an_extension` and
+/// `three_configured_names_build_a_different_file_than_the_pin`. There is no
+/// dotfile case. The extension is everything from the last `.`, so `.hidden` has
+/// the stem
 /// empty and the extension `.hidden`, and the pin's join at 151–152 then writes
 /// `_REGIONID.hidden`. A `.` in the last position is not an extension —
 /// `trailing.` keeps the whole name as its stem and gains nothing — which is
@@ -1165,27 +1170,32 @@ mod tests {
 
     #[test]
     fn the_last_dot_wins_and_a_leading_one_is_an_extension() {
-        // Measured against .NET 10: `Path.GetExtension` scans back to the last
-        // `.` with no dotfile case, so `.hidden` has an empty stem and the
-        // region's file starts with the underscore (151–152). A `.` in the last
-        // position is not an extension, so `trailing.` gains none. `a..b` takes
-        // the dot at index 2 and keeps `a.` as the stem.
+        // 149–152 against the three base names the pinned `Initialize` really
+        // produced: `dotfile-database`'s `.hidden` and `file-name-split`'s
+        // `trailing.` and `a..b`. Each recorded value is `Path.GetFileName` of the
+        // file that run created, so neither column is transcribed: `Path.GetExtension`
+        // scans back to the last `.` with no dotfile case, so `.hidden` has an
+        // empty stem and the region's file starts with the underscore; a `.` in the
+        // last position is not an extension, so `trailing.` gains none; and `a..b`
+        // takes the dot at index 2 and keeps `a.` as the stem.
+        let table = oracle();
+        let created = oracle_region_id(&table);
         let base = Path::new("/opt/regionserver");
-        let suffix = "11111111-2222-3333-4444-555555555555";
-        assert_eq!(
-            region_database_file(base, ".hidden", region()),
-            PathBuf::from(format!("/opt/regionserver/_{suffix}.hidden"))
-        );
-        assert_eq!(
-            region_database_file(base, "trailing.", region()),
-            PathBuf::from(format!("/opt/regionserver/trailing_{suffix}"))
-        );
-        assert_eq!(
-            region_database_file(base, "a..b", region()),
-            PathBuf::from(format!("/opt/regionserver/a._{suffix}.b"))
-        );
-        // `..` has no file name in Rust's own terms, so it is checked where the
-        // split happens here and where the two runtimes part company below.
+        for (name, scenario, key) in [
+            (".hidden", "dotfile-database", "db_basename"),
+            ("trailing.", "file-name-split", "trailing_basename"),
+            ("a..b", "file-name-split", "dots_basename"),
+        ] {
+            let basename = recorded(&table, scenario, key);
+            assert_eq!(
+                region_database_file(base, name, created),
+                base.join(basename.as_str()),
+                "{name}: the pin created {basename}"
+            );
+        }
+        // The split itself, for the two names no file is created from here: `..` is
+        // a divergence, which the test below holds, and an empty value builds a
+        // path beside the base directory on both sides for different reasons.
         assert_eq!(
             split_stem_and_extension(".."),
             (String::from("."), String::new())
@@ -1204,9 +1214,11 @@ mod tests {
     /// | *(empty)* | `/opt/_REGION` | `/opt/regionserver_REGION` |
     /// | `data/` | `/opt/regionserver/data/_REGION` | `/opt/regionserver/data_REGION` |
     ///
-    /// The other nine names the measurement covers agree, `.hidden`,
-    /// `trailing.`, `a..b`, `data/bot.db`, `/var/db/bot.db` and `/` among them,
-    /// and the oracle covers `.hidden` from the file the pin created. The
+    /// The other nine names the measurement covers agree, `data/bot.db`,
+    /// `/var/db/bot.db` and `/` among them, and the oracle covers four of them
+    /// from the file the pin created: `.hidden` and `trailing.` and `a..b`, which
+    /// agree, in `the_last_dot_wins_and_a_leading_one_is_an_extension`, and `..`,
+    /// which does not, in this test. The
     /// difference is where each side reads the name from: 149–150 take the stem
     /// and the extension off the *configured string* and 147–148 take the
     /// directory off the combined path's last separator, while this port takes
@@ -1230,8 +1242,7 @@ mod tests {
     fn three_configured_names_build_a_different_file_than_the_pin() {
         let base = Path::new("/opt/regionserver");
         let suffix = "11111111-2222-3333-4444-555555555555";
-        // This port's column. The pin's is in the table above, and neither is
-        // derived from the other.
+        // This port's column for all three.
         assert_eq!(
             (
                 region_database_file(base, "..", region()),
@@ -1244,6 +1255,24 @@ mod tests {
                 PathBuf::from(format!("/opt/regionserver/data_{suffix}")),
             ),
             "the three recorded divergences from the pin's 147–152 join"
+        );
+        // The pin's column for `..`, which the oracle read off the file the pinned
+        // `Initialize` created. The other two are not in the fixture: an empty
+        // value makes the pin build a path above its own base directory, and `data/`
+        // makes it build one inside a directory SQLite cannot create, so neither
+        // produces a file to read a base name off. Both rest on the .NET 10
+        // measurement in the table above and in D247.
+        let table = oracle();
+        let pin = recorded(&table, "file-name-split", "parent_basename");
+        assert!(
+            recorded_bool(&table, "file-name-split", "parent_created"),
+            "the oracle did not create the pin's file for `..`"
+        );
+        assert_eq!(pin, format!("._{}", oracle_region_id(&table)));
+        assert_ne!(
+            region_database_file(base, "..", oracle_region_id(&table)),
+            base.join(pin.as_str()),
+            "the two sides agree on `..`, so D247 no longer records a divergence"
         );
     }
 
@@ -2155,6 +2184,157 @@ mod tests {
         );
         store.close().await;
         off.close().await;
+        dir.assert_removed();
+    }
+
+    /// One column's stored value, in the shape its declared type gives it. The
+    /// fixture records every column as text, so a REAL is compared as a number and
+    /// never as a formatting of one.
+    #[derive(Debug, PartialEq)]
+    enum Stored {
+        Null,
+        Text(String),
+        Real(f64),
+        Int(i64),
+    }
+
+    /// The four columns the run draws at runtime, which `row-columns` excludes and
+    /// `ttl` and `appearance-data` record as relations instead.
+    const DRAWN: [&str; 4] = ["created_at", "updated_at", "expires_at", "appearance_data"];
+
+    /// The row the pinned `SetPersistent` wrote, column by column.
+    ///
+    /// The insert at 322–364 binds nineteen values in a fixed order, and nine of
+    /// them — the two creator keys, the two names, the three position components
+    /// and the four rotation components — are read from the presence and written
+    /// to columns no other test in this file reads back. A transposed bind would
+    /// leave every one of those tests green while writing rows the cleanup pass
+    /// and Q633's respawn read.
+    ///
+    /// Both columns come from the fixture: `schema-columns` says what type each is
+    /// and `row-columns` says what the pin put in it, for a bot the oracle placed
+    /// at an explicit position under explicit names. This test writes those same
+    /// values and asserts each column holds the one the pin held, so the comparison
+    /// is position by position and not a count. The store is built over the
+    /// oracle's region id because `region_id` is one of the compared columns.
+    #[tokio::test]
+    async fn the_row_columns_match_the_persistence_oracle() {
+        let table = oracle();
+        let region = oracle_region_id(&table);
+        let dir = ferroan_testkit::TempDir::new("ferroan-bot-persistence-row");
+        let store = BotPersistenceStore::initialize(&enabled(), dir.path(), region)
+            .await
+            .expect("open");
+        let pool = store.pool.as_ref().expect("open");
+        let uuid = |key: &str| {
+            Uuid::parse_str(&recorded(&table, "row-columns", key))
+                .unwrap_or_else(|error| panic!("{key}: {error}"))
+        };
+        let number = |key: &str| {
+            recorded(&table, "row-columns", key)
+                .parse::<f32>()
+                .unwrap_or_else(|error| panic!("{key}: {error}"))
+        };
+        let written = PersistentBotWrite {
+            bot_id: uuid("column_bot_id"),
+            owner_id: uuid("column_owner_id"),
+            creator_script: uuid("column_creator_script"),
+            creator_object: uuid("column_creator_object"),
+            parcel_id: uuid("column_parcel_id"),
+            first_name: recorded(&table, "row-columns", "column_bot_first_name"),
+            last_name: recorded(&table, "row-columns", "column_bot_last_name"),
+            position: Vec3::new(
+                number("column_position_x"),
+                number("column_position_y"),
+                number("column_position_z"),
+            ),
+            rotation: Quat::from_xyzw(
+                number("column_rotation_x"),
+                number("column_rotation_y"),
+                number("column_rotation_z"),
+                number("column_rotation_w"),
+            ),
+            appearance: Some(b"<osd/>".to_vec()),
+            ttl_seconds: 0,
+        };
+        assert_eq!(store.set_persistent(&written).await, BotPersistError::Ok);
+
+        // The dump is every column the table has except the four the run draws, so
+        // a column added to the table shows up here as a name with no value.
+        let listed = recorded(&table, "row-columns", "columns_dumped");
+        let mut dumped: Vec<&str> = listed.split(' ').collect();
+        dumped.sort_unstable();
+        let declared: Vec<String> = table
+            .get("schema-columns")
+            .expect("the fixture has a schema-columns scenario")
+            .keys()
+            .filter(|key| key.starts_with("column_") && *key != "column_count")
+            .map(|key| key["column_".len()..].to_owned())
+            .filter(|name| !DRAWN.contains(&name.as_str()))
+            .collect();
+        let mut declared = declared;
+        declared.sort();
+        assert_eq!(
+            dumped,
+            declared.iter().map(String::as_str).collect::<Vec<_>>(),
+            "the columns this test read are not the table's columns minus the drawn four"
+        );
+        assert_eq!(
+            dumped.len(),
+            recorded(&table, "row-columns", "column_count_dumped")
+                .parse::<usize>()
+                .expect("a number"),
+            "the recorded count and the recorded names disagree"
+        );
+
+        for column in &dumped {
+            let kind = recorded(&table, "schema-columns", &format!("column_{column}"))
+                .split(' ')
+                .next()
+                .unwrap_or("TEXT")
+                .to_owned();
+            let sql = format!("SELECT {column} FROM persistent_bots WHERE bot_id = ?");
+            let stored = match kind.as_str() {
+                "TEXT" => sqlx::query_scalar::<_, Option<String>>(&sql)
+                    .bind(written.bot_id.to_string())
+                    .fetch_one(pool)
+                    .await
+                    .expect("the column reads")
+                    .map_or(Stored::Null, Stored::Text),
+                "REAL" => sqlx::query_scalar::<_, Option<f64>>(&sql)
+                    .bind(written.bot_id.to_string())
+                    .fetch_one(pool)
+                    .await
+                    .expect("the column reads")
+                    .map_or(Stored::Null, Stored::Real),
+                "INTEGER" => sqlx::query_scalar::<_, Option<i64>>(&sql)
+                    .bind(written.bot_id.to_string())
+                    .fetch_one(pool)
+                    .await
+                    .expect("the column reads")
+                    .map_or(Stored::Null, Stored::Int),
+                other => panic!("schema-columns declares {other} for {column}"),
+            };
+            let want = recorded(&table, "row-columns", &format!("column_{column}"));
+            match (&stored, kind.as_str()) {
+                (Stored::Null, _) => {
+                    assert_eq!(want, "<null>", "{column} is not null in the pin's row")
+                }
+                (Stored::Text(got), "TEXT") => assert_eq!(got, &want, "{column}"),
+                (Stored::Real(got), "REAL") => assert_eq!(
+                    *got,
+                    want.parse::<f64>().expect("a number"),
+                    "{column} holds a different number from the pin's row"
+                ),
+                (Stored::Int(got), "INTEGER") => assert_eq!(
+                    *got,
+                    want.parse::<i64>().expect("a number"),
+                    "{column} holds a different number from the pin's row"
+                ),
+                (other, kind) => panic!("{column} is declared {kind} and stored {other:?}"),
+            }
+        }
+        store.close().await;
         dir.assert_removed();
     }
 

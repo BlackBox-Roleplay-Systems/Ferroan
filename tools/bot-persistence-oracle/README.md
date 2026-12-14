@@ -123,7 +123,7 @@ namespace, with a note at the type about what it leaves out:
   real file, and compiling it would drag in the NPC module, the outfit store and
   the scene's rez path for members this row never reaches.
 
-## The fourteen scenarios
+## The sixteen scenarios
 
 - `error-codes` — the eight `BotPersistError` constants (33–43) read out of the
   compiled pin by reflection, not transcribed.
@@ -160,6 +160,20 @@ namespace, with a note at the type about what it leaves out:
   `NOT_FOUND` with its row still there (`wrong_owner_code`, `wrong_owner_bot_rows`),
   which is the half of the `ALREADY`-before-permission gap `SetPersistent` has
   that this door does not leak.
+- `row-columns` — every column of one row, dumped with `SELECT *` and read back
+  through `IDataReader.GetName`, so the column list comes from the table the pin
+  created and not from a list this file keeps in step with it. The insert at
+  322–364 binds nineteen values in a fixed order and nine of them — the two
+  creator keys, the two names, the three position components and the four rotation
+  components — are read from the presence, so this scenario seats its bot at an
+  explicit position under explicit names, all distinct and all exactly representable
+  in a float, and records which column each landed in. The four columns the run
+  draws are skipped and `columns_dumped` shows the skip.
+- `file-name-split` — the 149–150 split for the three names `dotfile-database` does
+  not cover: `trailing.`, `a..b` and `..`. Each is the `Path.GetFileName` of the
+  file that run created. The first two are names where Ferroan and the pin agree;
+  `..` is the one [D247](../../docs/DECISIONS.md) records as a divergence, and its
+  recorded base name is the pin's column.
 - `schema-columns` — the created file's real schema, dumped from SQLite. See
   "Two counts that differ from the brief" below.
 - `caps-defaults` — the three boundary pairs at the field defaults 10/15/50, each

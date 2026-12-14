@@ -89,6 +89,38 @@ repeat_removed_bot_rows 0
 wrong_owner_code -1
 wrong_owner_bot_rows 1
 disabled_code -6
+scenario row-columns
+columns_dumped bot_id owner_id creator_script creator_object region_id parcel_id bot_first_name bot_last_name position_x position_y position_z rotation_x rotation_y rotation_z rotation_w tags custom_data active deactivation_reason
+column_count_dumped 19
+column_bot_id 00000632-0000-4000-8000-000000b00001
+column_owner_id 00000632-0000-4000-8000-000000c00001
+column_creator_script 00000632-0000-4000-8000-000000e00001
+column_creator_object 00000632-0000-4000-8000-000000f00001
+column_region_id 00000632-0000-4000-8000-000000a00001
+column_parcel_id 00000632-0000-4000-8000-000000d00001
+column_bot_first_name Q632-First
+column_bot_last_name Q632-Last
+column_position_x 12.5
+column_position_y 25.25
+column_position_z 300.75
+column_rotation_x 0.5
+column_rotation_y 0.25
+column_rotation_z 0.125
+column_rotation_w 0.0625
+column_tags <null>
+column_custom_data <null>
+column_active 1
+column_deactivation_reason <null>
+scenario file-name-split
+trailing_file trailing.
+trailing_created true
+trailing_basename trailing_00000632-0000-4000-8000-000000a00001
+dots_file a..b
+dots_created true
+dots_basename a._00000632-0000-4000-8000-000000a00001.b
+parent_file ..
+parent_created true
+parent_basename ._00000632-0000-4000-8000-000000a00001
 scenario schema-columns
 column_bot_id TEXT 0 none 1
 column_owner_id TEXT 1 none 0

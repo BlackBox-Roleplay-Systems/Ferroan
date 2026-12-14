@@ -91,6 +91,39 @@ static class BotPersistenceOracle
     const string MarkerAlfa = "q632-alfa-look";
     const string MarkerBeta = "q632-beta-look";
     const string MarkerOwner = "q632-owner-look";
+    const string MarkerRow = "q632-row-look";
+
+    // The `row-columns` scenario's values. Every one is distinct from every other
+    // and from the values the other scenarios use, so a bind that lands in the
+    // wrong column cannot be read back as the right one, and every one is exactly
+    // representable in a float, so what SQLite stores is what this file asked for.
+    const string RowFirst = "Q632-First";
+    const string RowLast = "Q632-Last";
+    const float RowOffsetX = 12.5f;
+    const float RowPositionY = 25.25f;
+    const float RowPositionZ = 300.75f;
+    const float RowRotationX = 0.5f;
+    const float RowRotationY = 0.25f;
+    const float RowRotationZ = 0.125f;
+    const float RowRotationW = 0.0625f;
+
+    // The three configured file names `dotfile-database` does not cover.
+    const string TrailingDatabaseFile = "trailing.";
+    const string DotsDatabaseFile = "a..b";
+    const string ParentDatabaseFile = "..";
+
+    /// <summary>
+    /// The four columns the run draws at runtime. They are recorded as relations by
+    /// `ttl` and `appearance-data` and never as literals, so `row-columns` skips
+    /// them and `columns_dumped` shows the skip.
+    /// </summary>
+    static readonly string[] DrawnColumns = { "created_at", "updated_at", "expires_at", "appearance_data" };
+
+    /// <summary>The columns `persistent_bots` has at this pin: 22 in the insert's list plus `deactivation_reason`.</summary>
+    const int ColumnCount = 23;
+
+    /// <summary>What a NULL column reads as in the fixture.</summary>
+    const string NullText = "<null>";
 
     // The difference between two "o" timestamps is compared in ticks, not seconds,
     // so the comparison is exact rather than a float tolerance.
@@ -268,6 +301,8 @@ static class BotPersistenceOracle
         ExplicitValues(lines);
         DotfileDatabase(lines);
         Removal(lines);
+        RowColumns(lines);
+        FileNameSplit(lines);
         SchemaColumns(lines);
         CapsDefaults(lines);
         CapsConfigured(lines);
@@ -512,6 +547,183 @@ static class BotPersistenceOracle
         lines.Value("wrong_owner_bot_rows", wrongOwnerBotRows);
         lines.Value("disabled_code", disabledCode);
     }
+
+    /// <summary>
+    /// Scenario 7d: every column of one row, dumped from the row the pinned
+    /// `SetPersistent` wrote. The insert at 322-364 binds nineteen values in a
+    /// fixed order, and nine of them — the two creator keys, the two names, the
+    /// three position components and the four rotation components — are read from
+    /// the presence and written to columns no other scenario here reads back. A
+    /// transposed bind keeps every one of those scenarios green while writing rows
+    /// the cleanup pass and Q633's respawn read, so this scenario gives each of
+    /// them a value this tool chose and distinct from every other, and records
+    /// which column each landed in.
+    /// <para>
+    /// The four columns the run draws — `created_at`, `updated_at`, `expires_at`
+    /// and `appearance_data` — are excluded from the dump and recorded as
+    /// relations by `ttl` and `appearance-data`. `columns_dumped` carries the
+    /// names that were, so a column added to the table shows up as a name this
+    /// scenario does not have a value for rather than going unmentioned.
+    /// </para>
+    /// <para>
+    /// Rows inserted: bot 1 under owner 1 on parcel 1, at an explicit position
+    /// inside that parcel's band and an explicit non-identity rotation, named
+    /// <see cref="RowFirst"/> and <see cref="RowLast"/>.
+    /// </para>
+    /// </summary>
+    static void RowColumns(Lines lines)
+    {
+        using Rig rig = NewRig(Defaults);
+        Require(rig.Enabled && rig.Initialized, "the row-column sub-run did not initialise the manager");
+        int code = AddBotWith(
+            rig, 1, 1, 1, 600,
+            RowFirst, RowLast,
+            RowOffsetX, RowPositionY, RowPositionZ,
+            new Quaternion(RowRotationX, RowRotationY, RowRotationZ, RowRotationW));
+        Require(code == BotPersistError.OK, "the row-column sub-run did not persist its bot");
+
+        (string[] names, string[] values) = ReadRow(rig, BotId(1));
+        string[] keptNames = new string[names.Length];
+        string[] keptValues = new string[names.Length];
+        int kept = 0;
+        int drawn = 0;
+        for (int index = 0; index < names.Length; index++)
+        {
+            if (Array.IndexOf(DrawnColumns, names[index]) >= 0)
+            {
+                drawn++;
+                continue;
+            }
+            keptNames[kept] = names[index];
+            keptValues[kept] = values[index];
+            kept++;
+        }
+        Require(
+            names.Length == ColumnCount && drawn == DrawnColumns.Length,
+            $"the row has {names.Length} columns and {drawn} drawn ones, expected {ColumnCount} and {DrawnColumns.Length}");
+
+        lines.Scenario("row-columns");
+        lines.Value("columns_dumped", string.Join(' ', keptNames, 0, kept));
+        lines.Value("column_count_dumped", kept);
+        for (int index = 0; index < kept; index++)
+            lines.Value("column_" + keptNames[index], keptValues[index]);
+    }
+
+    /// <summary>
+    /// Scenario 7e: the 149-150 stem and extension split for the three names
+    /// `dotfile-database` does not cover, each read off the file the pinned
+    /// `Initialize` really created rather than from a measurement of .NET's
+    /// `Path` API taken apart. `trailing.` and `a..b` are names where Ferroan and
+    /// the pin agree, so the recorded base name is the value
+    /// `region_database_file` has to produce; `..` is one of the three D247
+    /// records as a divergence, and its base name here is the pin's column.
+    /// </summary>
+    static void FileNameSplit(Lines lines)
+    {
+        bool trailingCreated;
+        string trailing;
+        bool dotsCreated;
+        string dots;
+        bool parentCreated;
+        string parent;
+        using (Rig rig = NewRig(SectionFor(TrailingDatabaseFile), TrailingDatabaseFile))
+        {
+            Require(rig.Enabled && rig.Initialized, "the trailing-dot sub-run did not initialise");
+            trailingCreated = rig.FileCreated;
+            trailing = rig.CreatedBaseName;
+        }
+        using (Rig rig = NewRig(SectionFor(DotsDatabaseFile), DotsDatabaseFile))
+        {
+            Require(rig.Enabled && rig.Initialized, "the double-dot sub-run did not initialise");
+            dotsCreated = rig.FileCreated;
+            dots = rig.CreatedBaseName;
+        }
+        using (Rig rig = NewRig(SectionFor(ParentDatabaseFile), ParentDatabaseFile))
+        {
+            Require(rig.Enabled && rig.Initialized, "the parent-reference sub-run did not initialise");
+            parentCreated = rig.FileCreated;
+            parent = rig.CreatedBaseName;
+        }
+
+        lines.Scenario("file-name-split");
+        lines.Value("trailing_file", TrailingDatabaseFile);
+        lines.Flag("trailing_created", trailingCreated);
+        lines.Value("trailing_basename", trailing);
+        lines.Value("dots_file", DotsDatabaseFile);
+        lines.Flag("dots_created", dotsCreated);
+        lines.Value("dots_basename", dots);
+        lines.Value("parent_file", ParentDatabaseFile);
+        lines.Flag("parent_created", parentCreated);
+        lines.Value("parent_basename", parent);
+    }
+
+    /// <summary>
+    /// Seats one bot at an explicit position, rotation and pair of names and runs
+    /// the pinned `SetPersistent` over it, so the row's value columns carry values
+    /// this tool chose. The X the bot is placed at is an offset inside the parcel
+    /// band the doubled land channel puts under it, because the pin resolves the
+    /// parcel from the absolute X at 271-272 and answers NO_PERMISSION for a
+    /// position no parcel covers.
+    /// </summary>
+    static int AddBotWith(
+        Rig rig,
+        int bot,
+        int owner,
+        int parcel,
+        int ttlSeconds,
+        string first,
+        string last,
+        float offsetX,
+        float y,
+        float z,
+        Quaternion rotation)
+    {
+        UUID botID = BotId(bot);
+        UUID ownerID = OwnerId(owner);
+        StubParcel parcelSpec = rig.Land.Parcel(ParcelId(parcel), CreateObjectsFlag);
+        ScenePresence presence = new()
+        {
+            AbsolutePosition = new Vector3(parcelSpec.MinX + offsetX, y, z),
+            Rotation = rotation,
+            Firstname = first,
+            Lastname = last,
+            ControllingClient = new StubClient(),
+            Appearance = new AvatarAppearance { Marker = MarkerRow },
+        };
+        rig.Scene.AddPresence(botID, presence);
+        rig.Bots.SetOwner(botID, ownerID);
+        return rig.Manager.SetPersistent(botID, ownerID, ScriptId(bot), ObjectId(bot), ttlSeconds);
+    }
+
+    /// <summary>
+    /// Every column of one row in `SELECT *` order, read through
+    /// <c>IDataReader.GetName</c> so the column list comes from the table the pin
+    /// created and not from a list this file keeps in step with it. A NULL reads
+    /// as <see cref="NullText"/>.
+    /// </summary>
+    static (string[] Names, string[] Values) ReadRow(Rig rig, UUID botID)
+    {
+        using SQLiteConnection connection = OpenRead(rig.DbPath);
+        using SQLiteCommand command = connection.CreateCommand();
+        command.CommandText = "SELECT * FROM persistent_bots WHERE bot_id = @id";
+        command.Parameters.AddWithValue("@id", botID.ToString());
+        using SQLiteDataReader reader = command.ExecuteReader();
+        if (!reader.Read())
+            throw new InvalidOperationException($"bot {botID} has no row to read");
+        int count = reader.FieldCount;
+        string[] names = new string[count];
+        string[] values = new string[count];
+        for (int index = 0; index < count; index++)
+        {
+            names[index] = reader.GetName(index);
+            values[index] = reader.IsDBNull(index) ? NullText : Text(reader.GetValue(index));
+        }
+        return (names, values);
+    }
+
+    /// <summary>The `[BotPersistence]` section text asking for one file name.</summary>
+    static string SectionFor(string databaseFile) =>
+        "[BotPersistence]\n    Enabled = true\n    DatabaseFile = " + databaseFile + "\n";
 
     /// <summary>The nine resolved configuration values, in the order 136-144 reads them.</summary>
     static void WriteNine(Lines lines, Rig rig)
