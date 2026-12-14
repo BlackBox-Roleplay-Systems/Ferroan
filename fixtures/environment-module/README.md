@@ -121,5 +121,8 @@ The 38 cases, in file order:
   `getter-blend` (the blend arm, checked by membership),
   `getter-default-rejection` (the four `out` defaults a refused `getPositions`
   leaves: `Vector3.Zero` directions and the identity rotation) and
-  `getter-region-forms` (the region and position forms composing the lookup
-  with the geometry).
+  `getter-region-forms` (every getter form: the seven region forms over the
+  stored single-frame cell, the two environment scalar forms over a cell whose
+  two numbers differ so a swapped answer fails, and the six position forms at
+  (5, 0, 500) — the moon pair on a cell whose sun and moon rotations differ,
+  so the recording tells the moon paths from the sun paths).

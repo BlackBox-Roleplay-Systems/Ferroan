@@ -1435,10 +1435,10 @@ mod tests {
         let moon_dir = module
             .get_region_moon_dir(500.0, 0.0)
             .expect("the region environment");
-        assert_eq!(
-            moon_dir, sun_dir,
-            "the two rotations coincide, so the two directions do"
-        );
+        // The two rotations coincide in this cell, so an equality between
+        // the two directions is trivial and proves nothing; the recording's
+        // moon rows — region-moondir and pos-moondir on a cell whose sun and
+        // moon rotations differ — are what pin the moon paths.
         // The position forms: an empty map has no parcel, so the lookup
         // falls to the region environment, and Z is the altitude.
         let map = ParcelMap::empty([256, 256]).unwrap();
@@ -1492,11 +1492,14 @@ mod tests {
 /// The pin's recorded observations replayed: `fixtures/environment-module/
 /// module.json`, written by `cargo xtask environment-module generate` from
 /// the pinned `EnvironmentModule.cs` (the tool's README records the rig), is
-/// the evidence Q569c closes against. Every case runs the port through the
-/// same script the pin ran and compares the recorded answers: the cap gate,
-/// the stored row and its WindLight migration (down to the notation bytes the
-/// pin's own writer produced), `StoreOnRegion`'s counter and cell, the
-/// resets, the lookups and the getters.
+/// the evidence Q569c closes against. The head's three default-asset ids are
+/// the pin's own statics (64-69), read through the oracle's reflection, and
+/// are compared against the port's constants before the cases run. Every
+/// case runs the port through the same script the pin ran and compares the
+/// recorded answers: the cap gate, the stored row and its WindLight
+/// migration (down to the notation bytes the pin's own writer produced),
+/// `StoreOnRegion`'s counter and cell, the resets, the lookups and the
+/// getters — every region, environment and position form.
 ///
 /// The getter probes carry the wall-clock window the pin recorded around
 /// each call, because `GetDayFractionTime` reads the clock inside the method
@@ -1509,12 +1512,12 @@ mod tests {
 /// so their cases assert the recording the port's gate comments cite.
 #[cfg(test)]
 mod pin_replay {
-    use crate::{DEFAULT_DAY_ASSET, DEFAULT_SKY_ASSET, DEFAULT_WATER_ASSET, EnvironmentModule};
     use crate::environment::{load_region_environment, store_region_environment};
     use crate::objects::ObjectStoreKind;
     use crate::parcels::open_stored_parcels_at;
     use crate::test_store::CopiedStore;
     use crate::viewer_environment::{TrackEntry, ViewerEnvironment};
+    use crate::{DEFAULT_DAY_ASSET, DEFAULT_SKY_ASSET, DEFAULT_WATER_ASSET, EnvironmentModule};
     use ferroan_db::{Backend, Pool};
     use serde_json::Value;
     use std::future::Future;
@@ -2446,6 +2449,14 @@ mod pin_replay {
                                 assert_dayfrac_in_window(got, first, second, &probe_name);
                             }
                         }
+                        "daylength" | "dayoffset" => {
+                            let got = if kind == "daylength" {
+                                module.get_day_length(env)
+                            } else {
+                                module.get_day_offset(env)
+                            };
+                            assert_eq!(recorded.as_f64(), Some(f64::from(got)), "{probe_name}");
+                        }
                         "sundir" | "sunrot" | "moondir" | "moonrot" => {
                             let geometry = |t: f64| -> Vec<f32> {
                                 match kind {
@@ -2530,6 +2541,15 @@ mod pin_replay {
                             let got = recorded.as_f64().unwrap() as f32;
                             assert_dayfrac_in_window(got, first, second, &probe_name);
                         }
+                        "region-daylength" | "region-dayoffset" => {
+                            let got = if kind == "region-daylength" {
+                                module.get_region_day_length()
+                            } else {
+                                module.get_region_day_offset()
+                            }
+                            .expect("the region environment");
+                            assert_eq!(recorded.as_f64(), Some(f64::from(got)), "{probe_name}");
+                        }
                         "region-sundir" | "region-sunrot" | "region-moondir" | "region-moonrot" => {
                             let geometry = |t: f64| -> Vec<f32> {
                                 match kind {
@@ -2579,7 +2599,7 @@ mod pin_replay {
                             };
                             assert_eq!(recorded.as_f64(), Some(f64::from(got)), "{probe_name}");
                         }
-                        "pos-sundir" | "pos-sunrot" => {
+                        "pos-sundir" | "pos-sunrot" | "pos-moondir" | "pos-moonrot" => {
                             let position = [
                                 probe_spec["x"].as_f64().unwrap() as f32,
                                 probe_spec["y"].as_f64().unwrap() as f32,
@@ -2591,8 +2611,16 @@ mod pin_replay {
                                         .get_sun_dir_at(&map, position, t)
                                         .expect("the looked-up environment")
                                         .to_vec(),
-                                    _ => module
+                                    "pos-sunrot" => module
                                         .get_sun_rot_at(&map, position, t)
+                                        .expect("the looked-up environment")
+                                        .to_vec(),
+                                    "pos-moondir" => module
+                                        .get_moon_dir_at(&map, position, t)
+                                        .expect("the looked-up environment")
+                                        .to_vec(),
+                                    _ => module
+                                        .get_moon_rot_at(&map, position, t)
                                         .expect("the looked-up environment")
                                         .to_vec(),
                                 }

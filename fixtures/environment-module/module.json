@@ -3510,8 +3510,8 @@
             "y": 0,
             "z": 0,
             "deterministic": true,
-            "t_before": 1797271178.2001903,
-            "t_after": 1797271178.2006547,
+            "t_before": 1797271353.0989895,
+            "t_after": 1797271353.0993545,
             "output": 1,
             "composition_ok": null
           }
@@ -3627,8 +3627,8 @@
             "y": 0,
             "z": 0,
             "deterministic": true,
-            "t_before": 1797271178.2013907,
-            "t_after": 1797271178.2013917,
+            "t_before": 1797271353.100114,
+            "t_after": 1797271353.1001184,
             "output": 0,
             "composition_ok": null
           }
@@ -3784,9 +3784,9 @@
             "y": 0,
             "z": 0,
             "deterministic": false,
-            "t_before": 1797271178.20224,
-            "t_after": 1797271178.202242,
-            "output": 0.4984862804412842,
+            "t_before": 1797271353.1010132,
+            "t_after": 1797271353.1010144,
+            "output": 0.5106320381164551,
             "composition_ok": null
           },
           {
@@ -3798,8 +3798,8 @@
             "y": 0,
             "z": 0,
             "deterministic": true,
-            "t_before": 1797271178.2022953,
-            "t_after": 1797271178.203354,
+            "t_before": 1797271353.1010723,
+            "t_after": 1797271353.1022289,
             "output": [
               1.1920928955078125E-07,
               1.0000001192092896,
@@ -3816,8 +3816,8 @@
             "y": 0,
             "z": 0,
             "deterministic": true,
-            "t_before": 1797271178.2035067,
-            "t_after": 1797271178.2036965,
+            "t_before": 1797271353.1023626,
+            "t_after": 1797271353.1025262,
             "output": [
               0,
               0,
@@ -3835,8 +3835,8 @@
             "y": 0,
             "z": 0,
             "deterministic": true,
-            "t_before": 1797271178.2038004,
-            "t_after": 1797271178.2039087,
+            "t_before": 1797271353.1026125,
+            "t_after": 1797271353.1027167,
             "output": [
               1,
               0,
@@ -3853,8 +3853,8 @@
             "y": 0,
             "z": 0,
             "deterministic": true,
-            "t_before": 1797271178.203961,
-            "t_after": 1797271178.204046,
+            "t_before": 1797271353.1027615,
+            "t_after": 1797271353.1028433,
             "output": [
               0,
               0,
@@ -3985,8 +3985,8 @@
             "y": 0,
             "z": 0,
             "deterministic": true,
-            "t_before": 1797271178.2050853,
-            "t_after": 1797271178.205091,
+            "t_before": 1797271353.1037593,
+            "t_after": 1797271353.1037679,
             "output": [
               1.1920928955078125E-07,
               1.0000001192092896,
@@ -4003,8 +4003,8 @@
             "y": 0,
             "z": 0,
             "deterministic": true,
-            "t_before": 1797271178.20519,
-            "t_after": 1797271178.2051916,
+            "t_before": 1797271353.103858,
+            "t_after": 1797271353.1038592,
             "output": [
               0,
               0,
@@ -4135,12 +4135,12 @@
             "y": 0,
             "z": 0,
             "deterministic": false,
-            "t_before": 1797271178.2054417,
-            "t_after": 1797271178.205756,
+            "t_before": 1797271353.104005,
+            "t_after": 1797271353.10421,
             "output": [
-              0.0036537647247314453,
-              0.0036669480614364147,
-              -0.9999867677688599
+              0.02537405490875244,
+              0.026034971699118614,
+              -0.9993390440940857
             ],
             "composition_ok": true
           },
@@ -4153,13 +4153,13 @@
             "y": 0,
             "z": 0,
             "deterministic": false,
-            "t_before": 1797271178.2058296,
-            "t_after": 1797271178.2058313,
+            "t_before": 1797271353.104262,
+            "t_after": 1797271353.1042628,
             "output": [
               0,
-              0.7058091759681702,
-              0.0025881489273160696,
-              0.7083973288536072
+              0.6978413462638855,
+              0.018180295825004578,
+              0.7160216569900513
             ],
             "composition_ok": true
           }
@@ -4305,8 +4305,8 @@
             "y": 0,
             "z": 0,
             "deterministic": true,
-            "t_before": 1797271178.2059488,
-            "t_after": 1797271178.2059503,
+            "t_before": 1797271353.104349,
+            "t_after": 1797271353.1043496,
             "output": [
               0,
               0,
@@ -4323,8 +4323,8 @@
             "y": 0,
             "z": 0,
             "deterministic": true,
-            "t_before": 1797271178.205952,
-            "t_after": 1797271178.205953,
+            "t_before": 1797271353.1043515,
+            "t_after": 1797271353.1043525,
             "output": [
               0,
               0,
@@ -4342,8 +4342,8 @@
             "y": 0,
             "z": 0,
             "deterministic": true,
-            "t_before": 1797271178.2059538,
-            "t_after": 1797271178.2059548,
+            "t_before": 1797271353.1043527,
+            "t_after": 1797271353.1043534,
             "output": [
               0,
               0,
@@ -4360,8 +4360,8 @@
             "y": 0,
             "z": 0,
             "deterministic": true,
-            "t_before": 1797271178.205961,
-            "t_after": 1797271178.205962,
+            "t_before": 1797271353.104354,
+            "t_after": 1797271353.1043546,
             "output": [
               0,
               0,
@@ -4404,6 +4404,26 @@
             "deterministic": false
           },
           {
+            "probe": "region-daylength",
+            "env": "default",
+            "cell": null,
+            "altitude": 500,
+            "x": 0,
+            "y": 0,
+            "z": 0,
+            "deterministic": true
+          },
+          {
+            "probe": "region-dayoffset",
+            "env": "default",
+            "cell": null,
+            "altitude": 500,
+            "x": 0,
+            "y": 0,
+            "z": 0,
+            "deterministic": true
+          },
+          {
             "probe": "region-sundir",
             "env": "default",
             "cell": null,
@@ -4444,6 +4464,26 @@
             "deterministic": true
           },
           {
+            "probe": "daylength",
+            "env": "cell",
+            "cell": "{\u0022day_length\u0022:111,\u0022day_offset\u0022:222,\u0022env_version\u0022:5}",
+            "altitude": 500,
+            "x": 0,
+            "y": 0,
+            "z": 0,
+            "deterministic": true
+          },
+          {
+            "probe": "dayoffset",
+            "env": "cell",
+            "cell": "{\u0022day_length\u0022:111,\u0022day_offset\u0022:222,\u0022env_version\u0022:5}",
+            "altitude": 500,
+            "x": 0,
+            "y": 0,
+            "z": 0,
+            "deterministic": true
+          },
+          {
             "probe": "pos-daylength",
             "env": "default",
             "cell": null,
@@ -4475,6 +4515,26 @@
           },
           {
             "probe": "pos-sunrot",
+            "env": "default",
+            "cell": null,
+            "altitude": 500,
+            "x": 5,
+            "y": 0,
+            "z": 500,
+            "deterministic": true
+          },
+          {
+            "probe": "pos-moondir",
+            "env": "default",
+            "cell": null,
+            "altitude": 500,
+            "x": 5,
+            "y": 0,
+            "z": 500,
+            "deterministic": true
+          },
+          {
+            "probe": "pos-moonrot",
             "env": "default",
             "cell": null,
             "altitude": 500,
@@ -4589,9 +4649,37 @@
             "y": 0,
             "z": 0,
             "deterministic": false,
-            "t_before": 1797271178.2061408,
-            "t_after": 1797271178.2061877,
-            "output": 0.49848654866218567,
+            "t_before": 1797271353.1044488,
+            "t_after": 1797271353.104486,
+            "output": 0.5106322765350342,
+            "composition_ok": null
+          },
+          {
+            "probe": "region-daylength",
+            "env": "default",
+            "cell": null,
+            "altitude": 500,
+            "x": 0,
+            "y": 0,
+            "z": 0,
+            "deterministic": true,
+            "t_before": 1797271353.1044872,
+            "t_after": 1797271353.1044993,
+            "output": 14400,
+            "composition_ok": null
+          },
+          {
+            "probe": "region-dayoffset",
+            "env": "default",
+            "cell": null,
+            "altitude": 500,
+            "x": 0,
+            "y": 0,
+            "z": 0,
+            "deterministic": true,
+            "t_before": 1797271353.1045,
+            "t_after": 1797271353.1045067,
+            "output": 0,
             "composition_ok": null
           },
           {
@@ -4603,8 +4691,8 @@
             "y": 0,
             "z": 0,
             "deterministic": true,
-            "t_before": 1797271178.206195,
-            "t_after": 1797271178.2062232,
+            "t_before": 1797271353.104509,
+            "t_after": 1797271353.10453,
             "output": [
               1.1920928955078125E-07,
               1.0000001192092896,
@@ -4621,8 +4709,8 @@
             "y": 0,
             "z": 0,
             "deterministic": true,
-            "t_before": 1797271178.2062247,
-            "t_after": 1797271178.2062435,
+            "t_before": 1797271353.1045315,
+            "t_after": 1797271353.1045475,
             "output": [
               0,
               0,
@@ -4640,8 +4728,8 @@
             "y": 0,
             "z": 0,
             "deterministic": true,
-            "t_before": 1797271178.2062447,
-            "t_after": 1797271178.2062607,
+            "t_before": 1797271353.1045485,
+            "t_after": 1797271353.104558,
             "output": [
               1,
               0,
@@ -4658,14 +4746,42 @@
             "y": 0,
             "z": 0,
             "deterministic": true,
-            "t_before": 1797271178.206262,
-            "t_after": 1797271178.2062795,
+            "t_before": 1797271353.1045587,
+            "t_after": 1797271353.1045744,
             "output": [
               0,
               0,
               0,
               1
             ],
+            "composition_ok": null
+          },
+          {
+            "probe": "daylength",
+            "env": "cell",
+            "cell": "{\u0022day_length\u0022:111,\u0022day_offset\u0022:222,\u0022env_version\u0022:5}",
+            "altitude": 500,
+            "x": 0,
+            "y": 0,
+            "z": 0,
+            "deterministic": true,
+            "t_before": 1797271353.1045892,
+            "t_after": 1797271353.104604,
+            "output": 111,
+            "composition_ok": null
+          },
+          {
+            "probe": "dayoffset",
+            "env": "cell",
+            "cell": "{\u0022day_length\u0022:111,\u0022day_offset\u0022:222,\u0022env_version\u0022:5}",
+            "altitude": 500,
+            "x": 0,
+            "y": 0,
+            "z": 0,
+            "deterministic": true,
+            "t_before": 1797271353.104613,
+            "t_after": 1797271353.1046233,
+            "output": 222,
             "composition_ok": null
           },
           {
@@ -4677,8 +4793,8 @@
             "y": 0,
             "z": 500,
             "deterministic": true,
-            "t_before": 1797271178.2062855,
-            "t_after": 1797271178.206358,
+            "t_before": 1797271353.1046247,
+            "t_after": 1797271353.1046903,
             "output": 14400,
             "composition_ok": null
           },
@@ -4691,8 +4807,8 @@
             "y": 0,
             "z": 500,
             "deterministic": true,
-            "t_before": 1797271178.2063596,
-            "t_after": 1797271178.206374,
+            "t_before": 1797271353.1046925,
+            "t_after": 1797271353.1047022,
             "output": 0,
             "composition_ok": null
           },
@@ -4705,8 +4821,8 @@
             "y": 0,
             "z": 500,
             "deterministic": true,
-            "t_before": 1797271178.2063756,
-            "t_after": 1797271178.2063959,
+            "t_before": 1797271353.1047027,
+            "t_after": 1797271353.104718,
             "output": [
               1.1920928955078125E-07,
               1.0000001192092896,
@@ -4723,13 +4839,50 @@
             "y": 0,
             "z": 500,
             "deterministic": true,
-            "t_before": 1797271178.2063975,
-            "t_after": 1797271178.2064164,
+            "t_before": 1797271353.1047213,
+            "t_after": 1797271353.1047337,
             "output": [
               0,
               0,
               0.7071067690849304,
               0.7071067690849304
+            ],
+            "composition_ok": null
+          },
+          {
+            "probe": "pos-moondir",
+            "env": "default",
+            "cell": null,
+            "altitude": 500,
+            "x": 5,
+            "y": 0,
+            "z": 500,
+            "deterministic": true,
+            "t_before": 1797271353.104734,
+            "t_after": 1797271353.1047447,
+            "output": [
+              1,
+              0,
+              0
+            ],
+            "composition_ok": null
+          },
+          {
+            "probe": "pos-moonrot",
+            "env": "default",
+            "cell": null,
+            "altitude": 500,
+            "x": 5,
+            "y": 0,
+            "z": 500,
+            "deterministic": true,
+            "t_before": 1797271353.1047451,
+            "t_after": 1797271353.104756,
+            "output": [
+              0,
+              0,
+              0,
+              1
             ],
             "composition_ok": null
           }

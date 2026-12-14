@@ -300,10 +300,10 @@ static class Program
         // The getters (1013-1133). Deterministic probes answer the same at
         // any clock: the clamp's NaN arm (a zero day length) and floor arm
         // (a hugely negative offset), the single-frame and static-track
-        // arms, the refusal defaults, and the scalar region and position
-        // forms. The blend arm's answer is the slerp at whatever fraction
-        // the wall clock produced, so it is recorded with its window and
-        // checked by composition on re-run instead.
+        // arms, the refusal defaults, and the scalar environment, region
+        // and position forms. The blend arm's answer is the slerp at
+        // whatever fraction the wall clock produced, so it is recorded with
+        // its window and checked by composition on re-run instead.
         new() { Name = "getter-clamp-zero-length", PresetFramets = true, Getters =
             [
                 new() { Probe = "dayfrac", Env = "cell", Cell = ZeroLengthCell, Deterministic = true },
@@ -337,17 +337,32 @@ static class Program
                 new() { Probe = "moondir", Env = "default", Altitude = 500, Deterministic = true },
                 new() { Probe = "moonrot", Env = "default", Altitude = 500, Deterministic = true },
             ] },
+        // Every getter form against the pin: the seven region forms over the
+        // stored single-frame cell, the two environment scalars over a cell
+        // whose two numbers differ (so a swapped answer fails), and the six
+        // position forms at (5, 0, 500), where the absent land object falls
+        // through to the region row. The moon pair rides on the single-frame
+        // cell, whose sun and moon rotations differ, so the recording tells
+        // the moon paths from the sun paths; the port-side unit test's moon
+        // equality — derived from the port's own sun_dir answer in a cell
+        // whose two rotations coincide — proved nothing and is gone.
         new() { Name = "getter-region-forms", Stored = SingleFrameCell, PresetFramets = true, Getters =
             [
                 new() { Probe = "region-dayfrac", Deterministic = false },
+                new() { Probe = "region-daylength", Deterministic = true },
+                new() { Probe = "region-dayoffset", Deterministic = true },
                 new() { Probe = "region-sundir", Altitude = 500, Deterministic = true },
                 new() { Probe = "region-sunrot", Altitude = 500, Deterministic = true },
                 new() { Probe = "region-moondir", Altitude = 500, Deterministic = true },
                 new() { Probe = "region-moonrot", Altitude = 500, Deterministic = true },
+                new() { Probe = "daylength", Env = "cell", Cell = CellA, Deterministic = true },
+                new() { Probe = "dayoffset", Env = "cell", Cell = CellA, Deterministic = true },
                 new() { Probe = "pos-daylength", X = 5, Y = 0, Z = 500, Deterministic = true },
                 new() { Probe = "pos-dayoffset", X = 5, Y = 0, Z = 500, Deterministic = true },
                 new() { Probe = "pos-sundir", X = 5, Y = 0, Z = 500, Deterministic = true },
                 new() { Probe = "pos-sunrot", X = 5, Y = 0, Z = 500, Deterministic = true },
+                new() { Probe = "pos-moondir", X = 5, Y = 0, Z = 500, Deterministic = true },
+                new() { Probe = "pos-moonrot", X = 5, Y = 0, Z = 500, Deterministic = true },
             ] },
     ];
 
@@ -682,6 +697,10 @@ static class Program
         {
             case "dayfrac":
                 return Num(module.GetDayFractionTime(environment));
+            case "daylength":
+                return Num(module.GetDayLength(environment));
+            case "dayoffset":
+                return Num(module.GetDayOffset(environment));
             case "sundir":
                 return Vec(module.GetSunDir(environment, getter.Altitude));
             case "sunrot":
@@ -692,6 +711,10 @@ static class Program
                 return Quat(module.GetMoonRot(environment, getter.Altitude));
             case "region-dayfrac":
                 return Num(module.GetRegionDayFractionTime());
+            case "region-daylength":
+                return Num(module.GetRegionDayLength());
+            case "region-dayoffset":
+                return Num(module.GetRegionDayOffset());
             case "region-sundir":
                 return Vec(module.GetRegionSunDir(getter.Altitude));
             case "region-sunrot":
