@@ -82,8 +82,10 @@
 //!   row it re-keys that row, and over two or more the shared key trips the
 //!   table's own constraint and the method answers false with nothing written.
 //!   Both shapes are measured in
-//!   [docs/found/Q34c.md](../../../../docs/found/Q34c.md), which also records why
-//!   this lane adds no row of its own for the defect.
+//!   [docs/found/Q34c.md](../../../../docs/found/Q34c.md), and the defect has a
+//!   row of its own: [TB340](../../../../docs/TRANQUILLITY_BUGS.md) names the
+//!   three writes and their three `WHERE`-less upsert UPDATEs, as the crate
+//!   README does.
 //! * **`toppick` and `enabled` are real booleans.** The migration declares them
 //!   `boolean` (36 and 46) and the plugin binds C# `bool`s (433, 443), so this
 //!   backend has none of SQLite's TB311: a stored pick answers the flag it was
