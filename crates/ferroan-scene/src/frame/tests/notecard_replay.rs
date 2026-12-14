@@ -55,6 +55,8 @@ const NC_ROOT_UUID: u128 = 0x375_0001;
 const NC_CHILD_UUID: u128 = 0x375_0002;
 const NC_ITEM_MAIN: u128 = 0x375_0011;
 const NC_ITEM_SECOND: u128 = 0x375_0012;
+const NC_ITEM_EMOJI: u128 = 0x375_0013;
+const NC_ITEM_PUA: u128 = 0x375_0014;
 const NC_ITEM_LINK: u128 = 0x375_0021;
 const NC_ITEM_CARD: u128 = 0x375_0041;
 const NC_ASSET_CARD: u128 = 0x375_0031;
@@ -114,6 +116,19 @@ const SCRIPT_COUNT_MISS: &[u8] = br#"default {
 const SCRIPT_SECOND: &[u8] = br#"default {
     state_entry() { llSay(0, "second-entered"); }
     dataserver(key query_id, string data) { llSay(0, "second-heard: " + data); }
+}"#;
+
+/// The astral-named script of the fan-out order test: the same shape as the
+/// second script's, its own entry line and its own heard line.
+const SCRIPT_EMOJI: &[u8] = br#"default {
+    state_entry() { llSay(0, "emoji-entered"); }
+    dataserver(key query_id, string data) { llSay(0, "emoji-heard: " + data); }
+}"#;
+
+/// The private-use-named script of the fan-out order test: the same shape.
+const SCRIPT_PUA: &[u8] = br#"default {
+    state_entry() { llSay(0, "private-entered"); }
+    dataserver(key query_id, string data) { llSay(0, "private-heard: " + data); }
 }"#;
 
 /// The link reader on the root: the child's card through `LINK_SET`, the
@@ -832,6 +847,97 @@ fn the_answer_fans_out_to_every_script_of_the_prim() {
     run.wait_say("line: line one");
     run.wait_say("second-heard: line one");
     run.assert_quiet();
+}
+
+/// The fan-out's name order is the pin's `string.CompareOrdinal` — the
+/// UTF-16 code-unit order of `PostDataserverToPrim`'s comparator
+/// (`PhloxEngine.cs` 2149-2153 at Pin10) — not Rust's byte-wise `str` order,
+/// which is code-point order. The two disagree exactly where an astral name
+/// meets a BMP name above U+E000: the captured reference (the review round's
+/// dotnet probe, quoted in docs/found/Q375.md) gives
+/// `CompareOrdinal(U+1F600, U+F000) = -6083`, so the astral name (UTF-16
+/// `D83D DE00`) sorts before the private-use name (UTF-16 `F000`), while
+/// their UTF-8 bytes (`F0 9F 98 80` against `EF 80 80`) reverse them. The
+/// test drives the real fan-out on the disagreeing trio — "main" (`006D`),
+/// the astral, the private-use — and holds the pin's order in the says'
+/// arrival: the asker first by name, then the astral, then the private-use.
+#[test]
+fn the_fanout_answers_in_the_pins_utf16_ordinal_name_order() {
+    // The names built from their code points, so the test carries no escape
+    // ambiguity: U+1F600 and U+F000, the pair the two comparators disagree on.
+    let emoji = char::from_u32(0x1F600).expect("a code point");
+    let pua = char::from_u32(0xF000).expect("a code point");
+    let mut part = notecard_part();
+    part.items
+        .push(script_row(NC_ITEM_EMOJI, &emoji.to_string()));
+    part.items
+        .push(script_row(NC_ITEM_PUA, &pua.to_string()));
+    let frame = notecard_frame(notecard_config(""), vec![part]);
+    let (thread, notes, tx) = Run::open(&frame);
+    let mut run = Run::at(Arc::clone(&thread), notes, NC_ITEM_MAIN);
+    // Both listeners first, so every session is held before the answer
+    // posts, as the fan-out test above holds its two.
+    run.start(
+        &frame,
+        script_item(NC_ITEM_EMOJI, Uuid::from_u128(NC_ROOT_UUID)),
+        SCRIPT_EMOJI,
+        tx.clone(),
+    );
+    run.start(
+        &frame,
+        script_item(NC_ITEM_PUA, Uuid::from_u128(NC_ROOT_UUID)),
+        SCRIPT_PUA,
+        tx.clone(),
+    );
+    run.start(
+        &frame,
+        script_item(NC_ITEM_MAIN, Uuid::from_u128(NC_ROOT_UUID)),
+        SCRIPT_LINE,
+        tx,
+    );
+    run.drain();
+    assert!(
+        run.says.contains(&(0, "emoji-entered".to_string())),
+        "the astral-named script did not enter: {:?}",
+        run.says
+    );
+    assert!(
+        run.says.contains(&(0, "private-entered".to_string())),
+        "the private-use-named script did not enter: {:?}",
+        run.says
+    );
+
+    let mut inbox = frame.notecard_inbox().expect("the inbox is there");
+    let job = inbox.try_recv().expect("the read queued its fetch");
+    frame
+        .notecard_fetched(job, NotecardFetch::Card(Arc::new(Card::new(CARD_TEXT))))
+        .expect("the answer posts");
+
+    run.step_to(T0 + 100);
+    run.wait_say("line: line one");
+    run.wait_say("emoji-heard: line one");
+    run.wait_say("private-heard: line one");
+    run.assert_quiet();
+
+    let says = run.says_on(0);
+    let at = |needle: &str| {
+        says.iter()
+            .position(|s| *s == needle)
+            .unwrap_or_else(|| panic!("{needle:?} is not among the says: {says:?}"))
+    };
+    let (asker, emoji_at, pua_at) = (
+        at("line: line one"),
+        at("emoji-heard: line one"),
+        at("private-heard: line one"),
+    );
+    assert!(
+        asker < emoji_at && emoji_at < pua_at,
+        "the fan-out did not answer in the pin's name order ({}): {}",
+        says.join(" / "),
+        format!(
+            "positions: asker {asker}, astral {emoji_at}, private-use {pua_at}"
+        )
+    );
 }
 
 /// The link read: the notecard lives in the child's inventory, the asker in

@@ -13211,7 +13211,8 @@ impl Scene {
     // after a thread-pool fetch whose answer fans out through
     // `PostDataserverToPrim` (`PhloxEngine.cs` 2137-2163): every script item
     // of the asker's prim — `m_host`, whatever prim held the notecard
-    // (`PostDataserverEvent` 19538-19546) — sorted by Name ordinal then
+    // (`PostDataserverEvent` 19538-19546) — sorted by Name in the pin's
+    // `CompareOrdinal` order (UTF-16 code units, not UTF-8 bytes) then
     // ItemID, the asker's own copy unmarked and the others' marked
     // `answersOtherScript`. The frame's half of the split (D39): the lookup,
     // the cache and the queue run inside the call; the fetch runs on the
@@ -13616,7 +13617,8 @@ impl Scene {
 
     /// `PostDataserverToPrim` (`PhloxEngine.cs` 2137-2163 at Pin10) on the
     /// asker's prim: every script item of it, in the pin's order — Name
-    /// ordinal, then ItemID — each hearing the answer; the asker's own copy
+    /// under `string.CompareOrdinal`'s UTF-16 code-unit order (2148-2152),
+    /// then ItemID — each hearing the answer; the asker's own copy
     /// unmarked and the others' marked `answersOtherScript` (2160), which
     /// the thread's posted queue admits under the half-depth pre-check as
     /// the pin's scheduler does (`PhloxExecutionScheduler.cs` 1787, 1822).
@@ -13638,7 +13640,21 @@ impl Scene {
             .iter()
             .filter(|item| item.asset_type == ASSET_TYPE_LSL_TEXT)
             .collect();
-        scripts.sort_by_key(|item| (item.name.as_str(), item.item_id.as_u128()));
+        // The pin's comparator (`PhloxEngine.cs` 2148-2152): Name under
+        // `string.CompareOrdinal`, then ItemID. CompareOrdinal is the
+        // UTF-16 code-unit order, and `str`'s own order is its UTF-8
+        // bytes' — code-point order — and the two part company wherever an
+        // astral name meets a BMP name above U+E000: U+1F600 (UTF-16
+        // `D83D DE00`) sorts before U+F000 (UTF-16 `F000`) by code unit and
+        // after it by byte (`F0 9F 98 80` against `EF 80 80`). The UTF-16
+        // iterator's order is the pin's, code unit by code unit, the shorter
+        // name first when one is a prefix of the other.
+        scripts.sort_by(|a, b| {
+            a.name
+                .encode_utf16()
+                .cmp(b.name.encode_utf16())
+                .then_with(|| a.item_id.as_u128().cmp(&b.item_id.as_u128()))
+        });
         // The cap lands before the copies, not after them: the thread's own
         // check would refuse an over-bound answer once per script — the
         // allocation it bounds made as many times as the prim holds scripts,
