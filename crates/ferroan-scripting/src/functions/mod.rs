@@ -90,8 +90,10 @@
 //! [`the_parse_string2list_cases_match_the_phlox_recording`] compares every
 //! case against it.
 
+mod dotnet_sort;
 mod dotnet_tables;
 mod formatstrings;
+mod list_sort;
 mod lists;
 mod local_time;
 mod net;
@@ -179,6 +181,10 @@ pub(crate) use local_time::{format_time, get_local_time, get_local_time_offset};
 // frame's scene handler relays it and this crate's own tests fix its instants.
 pub use wallclock::{pst_wallclock_at, pst_wallclock_now};
 
+// The list sort of P4.F2.4 (Q357), reached from the shim's two sort entries.
+pub use list_sort::{
+    ListSortError, ll_list_sort, ll_list_sort_strided, ll_sort_list_strided, sort_items_ok,
+};
 use std::collections::HashSet;
 
 use ferroan_diag::{

@@ -44,6 +44,12 @@ pub enum TerrainError {
     /// and the region does not start (Q460).
     #[error("simulator configuration: {0}")]
     SimulatorConfig(String),
+    /// The region ini's `[Startup] UpdateTerrainEveryNFrames` could not be
+    /// read: it is not a signed integer, or outside 1..=1000000. The frame's
+    /// terrain tick divides by it (`Scene.cs` 1775), so the region does not
+    /// start, as the backup interval does not (`region.backup-frames`, Q382).
+    #[error("terrain tick configuration: {0}")]
+    TerrainConfig(String),
 }
 
 #[derive(Debug, Error)]
