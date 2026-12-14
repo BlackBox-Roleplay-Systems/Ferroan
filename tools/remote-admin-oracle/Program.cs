@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using System.Collections;
+using System.Diagnostics;
 using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
@@ -20,7 +21,10 @@ using OpenSim.Framework.Servers.HttpServer;
 /// The remote-admin listener and auth fixtures for P5.74 (Q688), recorded from
 /// the pinned C# and not from any Ferroan code.
 ///
-/// Four recordings, all from the checkout <c>FerroanRef</c> names:
+/// Four recordings, all from the pin's checkout: the compiled assemblies from
+/// the root the <c>FerroanRef</c> property names, the source readings from the
+/// root the environment names, which <c>Main</c> verifies is a clean checkout
+/// at the revision the fixtures record before any reading is lifted:
 ///
 /// <c>auth.json</c> runs the plugin's own <c>InvokeXmlRpcMethod</c>
 /// (<c>RemoteAdminPlugin.cs</c> 215-242), which is the only place the password
@@ -92,6 +96,37 @@ static class Program
             return 2;
         }
 
+        // One revision for both halves of the fixture. The build compiles the
+        // pin from the root the FerroanRef property names — the xtask passes
+        // the scratch clone it prepared — while the name table and the shipped
+        // ini below are lifted from the root the environment names. The two
+        // need not be the same directory, but they must be at the same
+        // revision, or a fixture would carry one revision's readings under
+        // another revision's name with nothing to show it; this check is what
+        // makes that mismatch impossible to record silently (Q688's
+        // self-review, the root-resolution family ObjectSayOracle already
+        // closed).
+        var checkout = Path.Combine(root, "OpenSim-Tranquillity");
+        var head = Git(checkout, "rev-parse", "HEAD");
+        if (head is null)
+        {
+            Console.Error.WriteLine($"remote-admin: {checkout} is not a readable git checkout");
+            return 1;
+        }
+        if (!string.Equals(head, revision, StringComparison.Ordinal))
+        {
+            Console.Error.WriteLine(
+                $"remote-admin: {checkout} is at {head}, the fixtures record {revision} — point FERROAN_REMOTE_ADMIN_REF or FERROAN_REF at the pin the build used");
+            return 1;
+        }
+        var status = Git(checkout, "status", "--porcelain");
+        if (status is not null && status.Length != 0)
+        {
+            Console.Error.WriteLine(
+                $"remote-admin: {checkout} is dirty, and the name table and the ini reading come from its files as they are");
+            return 1;
+        }
+
         var outputs = new SortedDictionary<string, byte[]>(StringComparer.Ordinal)
         {
             ["auth.json"] = Json(AuthCases(revision)),
@@ -118,8 +153,12 @@ static class Program
     }
 
     /// <summary>
-    /// Where the pinned checkout is. <c>xtask</c> passes the scratch clone root
-    /// through <c>FerroanRef</c>; a hand run sets the variable itself.
+    /// Where the pinned checkout is for the source readings: the environment
+    /// variable, first <c>FERROAN_REMOTE_ADMIN_REF</c> then <c>FERROAN_REF</c>,
+    /// naming a directory that holds <c>OpenSim-Tranquillity</c>. The build's
+    /// root is the <c>FerroanRef</c> property, which the xtask sets to the
+    /// scratch clone it prepared; <c>Main</c> requires the two roots to be at
+    /// the same revision before any reading is recorded.
     /// </summary>
     static string ReferenceRoot()
     {
@@ -130,6 +169,36 @@ static class Program
                 return Path.GetFullPath(value);
         }
         return "";
+    }
+
+    /// <summary>
+    /// Runs git in the checkout and returns its trimmed stdout, or null when
+    /// git failed — the failure's stderr reaches the console. The shape is
+    /// <c>tools/event-queue-oracle</c>'s helper minus its exit: the caller
+    /// decides the message and the code.
+    /// </summary>
+    static string Git(string checkout, params string[] gitArgs)
+    {
+        var start = new ProcessStartInfo("git")
+        {
+            WorkingDirectory = checkout,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+        };
+        start.ArgumentList.Add("-C");
+        start.ArgumentList.Add(checkout);
+        foreach (string arg in gitArgs)
+            start.ArgumentList.Add(arg);
+        using Process process = Process.Start(start);
+        string output = process.StandardOutput.ReadToEnd().Trim();
+        process.WaitForExit();
+        if (process.ExitCode != 0)
+        {
+            Console.Error.WriteLine(process.StandardError.ReadToEnd());
+            return null;
+        }
+        return output;
     }
 
     static byte[] Json(JsonNode node) => Encoding.UTF8.GetBytes(node.ToJsonString(new System.Text.Json.JsonSerializerOptions { WriteIndented = true }) + "\n");

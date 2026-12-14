@@ -15,15 +15,23 @@
   </PropertyGroup>
 
   <PropertyGroup>
+    <!-- One root for the build and the readings: the same variables
+         Program.cs reads, in the same order, so a hand run cannot build one
+         checkout and lift the name table from another. The xtask passes the
+         scratch clone it prepared as the FerroanRef property, which wins. -->
+    <FerroanRef Condition="'$(FerroanRef)' == '' AND '$(FERROAN_REMOTE_ADMIN_REF)' != ''">$(FERROAN_REMOTE_ADMIN_REF)</FerroanRef>
+    <FerroanRef Condition="'$(FerroanRef)' == '' AND '$(FERROAN_REF)' != ''">$(FERROAN_REF)</FerroanRef>
     <FerroanRef Condition="'$(FerroanRef)' == '' AND '$(HOME)' != ''">$(HOME)/Git/reference</FerroanRef>
     <FerroanRef Condition="'$(FerroanRef)' == '' AND '$(USERPROFILE)' != ''">$(USERPROFILE)/Git/reference</FerroanRef>
   </PropertyGroup>
 
   <Target Name="RequireFerroanRef" BeforeTargets="Restore;Build">
+    <Error Condition="'$(FerroanRef)' != '' AND !$([System.IO.Path]::IsPathFullyQualified('$(FerroanRef)'))"
+           Text="The remote-admin reference root must be an absolute path; pass -p:FerroanRef=/abs/path or set FERROAN_REMOTE_ADMIN_REF or FERROAN_REF. Got $(FerroanRef)." />
     <Error Condition="!Exists('$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.ApplicationPlugins.RemoteController/OpenSim.ApplicationPlugins.RemoteController.csproj')"
-           Text="Set FerroanRef (or FERROAN_REF) to the scratch clone from oracle_reference::prepare. Missing OpenSim.ApplicationPlugins.RemoteController." />
+           Text="Set FerroanRef (or FERROAN_REMOTE_ADMIN_REF / FERROAN_REF) to the scratch clone from oracle_reference::prepare. Missing OpenSim.ApplicationPlugins.RemoteController." />
     <Error Condition="!Exists('$(FerroanRef)/OpenSim-Tranquillity/Library/xmlrpc.dll')"
-           Text="Set FerroanRef (or FERROAN_REF) to the scratch clone from oracle_reference::prepare. Missing Library/xmlrpc.dll." />
+           Text="Set FerroanRef (or FERROAN_REMOTE_ADMIN_REF / FERROAN_REF) to the scratch clone from oracle_reference::prepare. Missing Library/xmlrpc.dll." />
   </Target>
 
   <ItemGroup>
