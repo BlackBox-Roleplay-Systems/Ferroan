@@ -1367,19 +1367,32 @@ mod tests {
         let (says_b, trace_b) = collect(&notes_b, 0);
         assert_eq!([says_a, says_b].concat(), facts.says);
 
-        // Each session's trace, tagged with its script's name as the
-        // recording's lines are.
+        // Each session's trace against the recording's own lines, tagged with
+        // its script's name as the recording's lines are: the section drives
+        // two scripts in one prim, so a session's expected lines are the
+        // recording's event lines carrying that script's name — read from the
+        // digest-checked file at runtime, never transcribed into the test.
+        let tagged_lines = |tag: &str| -> Vec<String> {
+            let prefix = format!("{tag} ");
+            facts
+                .events
+                .iter()
+                .map(|event| event.line.as_str())
+                .filter(|line| line.starts_with(prefix.as_str()))
+                .map(str::to_owned)
+                .collect()
+        };
         let run_a = run_trace(&trace_a, &entries_a, Some("collide"));
         assert_eq!(
             run_a,
-            ["collide STATE_ENTRY ran", "collide COLLISION_START ran"],
-            "the handled script's trace"
+            tagged_lines("collide"),
+            "the handled script's trace is not the recording's"
         );
         let run_b = run_trace(&trace_b, &entries_b, Some("idle"));
         assert_eq!(
             run_b,
-            ["idle STATE_ENTRY ran", "idle COLLISION_START dropped"],
-            "the handler-less script's trace"
+            tagged_lines("idle"),
+            "the handler-less script's trace is not the recording's"
         );
 
         // The two collision events against their lines: the run and the
