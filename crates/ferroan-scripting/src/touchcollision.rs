@@ -16,12 +16,13 @@
 //! side, and the full Rust match against the file — the same source run on
 //! Ferroan's bound engine with the run compared to the recording — is the pass
 //! rule of P4.20 (Q272), the row that implements the touch and collision
-//! posts. Ferroan's engine environment has no touch or collision delivery yet
-//! (`crates/ferroan-scripting/src/executor.cpp` registers the memory
-//! functions, Say, the region stats, the pure string functions and the integer
-//! conversions, and none of them delivers a touch or a collision), so the
-//! recording has no run to match here.
-//! The test below is the recording side: the digest covers the file, the six
+//! posts. Q272 shipped both halves of that match: the engine delivers the
+//! nine object events through the posted head (`executor.cpp`'s
+//! `FERROAN_HEAD_OBJECT_EVENT`), the script thread keeps the pin's touch
+//! sequence — the activation gate, the grab update's fold, the 100 ms repeat
+//! and `touch_end`'s stop — and the run compares below replays the five
+//! sections on the frozen clock.
+//! The recording-side test: the digest covers the file, the six
 //! script hashes tie it to `touchcollision.lsl`, the recorded revision is the
 //! project's Pin10 (docs/REFERENCES.md), the engine is the pin's Phlox, every
 //! line is one the recorder writes, and the facts the row names are the facts
@@ -31,8 +32,13 @@
 //! script's drop with the same detect record the handled script ran, and the
 //! land collision's empty detect array and ground argument.
 //!
-//! Q272 adds the run compare against this file; its expected values are the
-//! recording, not the C# lines the plan cites.
+//! The run compares (Q272) replay the same five sections: each section's
+//! scripts start on the script thread, the harness's posts go through the
+//! public post seam, the frozen clock steps the way the harness moved its
+//! engine clock, and every recorded line is matched — the event trace with
+//! the detect records and arguments each event carried, the says, the queue
+//! counts, the fold count and the repeat's touch counts. The expected values
+//! are the recording, not the C# lines the plan cites.
 
 #![cfg(test)]
 
@@ -191,6 +197,32 @@ mod tests {
         facts
     }
 
+    /// The scripts `touchcollision.lsl` holds, each behind a
+    /// `// == <name> ==` marker line, in file order.
+    fn lsl_scripts(lsl: &str) -> Vec<(String, String)> {
+        let mut parts: Vec<(String, String)> = Vec::new();
+        let mut name = String::new();
+        let mut body = String::new();
+        for line in lsl.lines() {
+            if let Some(rest) = line.strip_prefix("// == ") {
+                if !name.is_empty() {
+                    parts.push((std::mem::take(&mut name), std::mem::take(&mut body)));
+                }
+                name = rest
+                    .strip_suffix(" ==")
+                    .expect("a marker ends with the name")
+                    .to_owned();
+                continue;
+            }
+            if !name.is_empty() {
+                body.push_str(line);
+                body.push('\n');
+            }
+        }
+        parts.push((name, body));
+        parts
+    }
+
     fn split_sections(text: &str) -> Vec<(String, Vec<String>)> {
         let mut sections: Vec<(String, Vec<String>)> = Vec::new();
         let mut current: Option<(String, Vec<String>)> = None;
@@ -268,26 +300,7 @@ mod tests {
 
         // The six scripts behind the touchcollision.lsl markers are the six the
         // recording hashes.
-        let mut parts: Vec<(String, String)> = Vec::new();
-        let mut name = String::new();
-        let mut body = String::new();
-        for line in lsl.lines() {
-            if let Some(rest) = line.strip_prefix("// == ") {
-                if !name.is_empty() {
-                    parts.push((std::mem::take(&mut name), std::mem::take(&mut body)));
-                }
-                name = rest
-                    .strip_suffix(" ==")
-                    .expect("a marker ends with the name")
-                    .to_owned();
-                continue;
-            }
-            if !name.is_empty() {
-                body.push_str(line);
-                body.push('\n');
-            }
-        }
-        parts.push((name, body));
+        let parts = lsl_scripts(lsl);
         assert_eq!(parts.len(), scripts.len());
         for ((lsl_name, lsl_body), (script_name, sha)) in parts.iter().zip(&scripts) {
             assert_eq!(lsl_name, script_name);
@@ -540,5 +553,898 @@ mod tests {
         );
         assert_eq!(land.says, ["entry", "land"]);
         assert_eq!(land.queues, ["after 0"]);
+    }
+
+    // ── Q272's run compares: the recording replayed on the script thread ─────
+
+    use std::sync::mpsc::{self, Receiver};
+    use std::time::Duration;
+    use uuid::Uuid;
+
+    use crate::detect::{
+        DETECT_TYPE_AGENT, DetectRecord, DetectVars, NIL_KEY, TOUCH_INVALID_FACE,
+        TOUCH_INVALID_TEXCOORD,
+    };
+    use crate::events::ObjectEvent;
+    use crate::routing::EngineLayout;
+    use crate::{
+        CHANGED_REGION_START, ObjectPost, POSTED_EVENTS, PostedObjectEvent, PostedOutcome,
+        RanEvent, RegionNote, RegionSink, ScriptThread, StartRouting,
+    };
+
+    /// The recording's digest-checked file, its five sections and its six
+    /// scripts, in the recording's order.
+    fn recording() -> (Vec<(String, Vec<String>)>, Vec<(String, String)>) {
+        let text = include_str!("../../../fixtures/script-oracle/touchcollision.txt");
+        let digest = include_str!("../../../fixtures/script-oracle/touchcollision.sha256");
+        let lsl = include_str!("../../../fixtures/script-oracle/touchcollision.lsl");
+        assert_eq!(sha256(text.as_bytes()), digest.trim());
+        let sections = split_sections(text);
+        assert_eq!(
+            sections
+                .iter()
+                .map(|(name, _)| name.as_str())
+                .collect::<Vec<_>>(),
+            ["touch", "fold", "repeat", "no-handler", "land"]
+        );
+        (sections, lsl_scripts(lsl))
+    }
+
+    /// One of the recording's scripts by name.
+    fn script(sources: &[(String, String)], name: &str) -> String {
+        sources
+            .iter()
+            .find(|(script_name, _)| script_name == name)
+            .map(|(_, source)| source.clone())
+            .unwrap_or_else(|| panic!("the recording holds no {name} script"))
+    }
+
+    /// One run's session item ids: the row's own host-binding block
+    /// (27200-27299), one per session the run holds.
+    fn item(id: u128) -> Uuid {
+        Uuid::from_u128(id)
+    }
+
+    fn asset(id: u128) -> Uuid {
+        Uuid::from_u128(0x9000_0000_0000_0000_0000_0000_0000_0000 + id)
+    }
+
+    /// The routing the thread's own start tests hand the script thread: no
+    /// stored choice, on a region with the shipped ini's layout (Phlox the
+    /// default, both engines loaded, no saved state).
+    fn test_routing() -> StartRouting {
+        StartRouting {
+            object: Uuid::nil(),
+            flags: 0,
+            layout: EngineLayout::from_region("InWorldz.Phlox", true, true),
+        }
+    }
+
+    fn channel_sink() -> (RegionSink, Receiver<RegionNote>) {
+        let (tx, rx) = mpsc::channel();
+        let sink: RegionSink = Box::new(move |note| {
+            let _ = tx.send(note);
+        });
+        (sink, rx)
+    }
+
+    /// The longest a run waits for the scheduler to hand a note over.
+    const NOTE_WAIT: Duration = Duration::from_secs(20);
+
+    fn push_trace(ran: &[RanEvent], trace: &mut Vec<String>) {
+        for event in ran {
+            if event.object_event().is_none() {
+                trace.push(format!("{event} ran"));
+            }
+        }
+    }
+
+    /// The phase's notes: the first `says` says (their texts, in order) and
+    /// the ran-event lines that are not object events. The object events'
+    /// own Ran notes are filtered out: the recording's trace is the tap's,
+    /// and the posted log carries what the tap saw — including the detect
+    /// data a note does not carry.
+    fn collect(notes: &Receiver<RegionNote>, says: usize) -> (Vec<String>, Vec<String>) {
+        let mut got = Vec::new();
+        let mut trace = Vec::new();
+        while got.len() < says {
+            match notes.recv_timeout(NOTE_WAIT) {
+                Ok(RegionNote::Says(more)) => {
+                    for say in more {
+                        assert_eq!(say.channel, 0, "a say left channel 0");
+                        got.push(String::from_utf8(say.message).expect("a say's text"));
+                    }
+                }
+                Ok(RegionNote::Ran(ran)) => push_trace(&ran, &mut trace),
+                Ok(RegionNote::Fault(fault)) => panic!("the session faulted: {fault}"),
+                Ok(RegionNote::Killed { message }) => panic!("the script was killed: {message}"),
+                Err(error) => panic!("only {} says arrived: {error}", got.len()),
+            }
+        }
+        // Nothing more arrives: the command the caller ran last returns after
+        // the final drive, and the sink is handed every note inside a drive.
+        while let Ok(note) = notes.try_recv() {
+            match note {
+                RegionNote::Ran(ran) => push_trace(&ran, &mut trace),
+                note => panic!("an extra note reached the sink: {note:?}"),
+            }
+        }
+        (got, trace)
+    }
+
+    /// The session's posted-object-event log, drained: the entries since the
+    /// last readout, with the assertion that the bound cut nothing and the
+    /// readout carries the bound.
+    fn read_log(thread: &ScriptThread, item: Uuid) -> Vec<PostedObjectEvent> {
+        let log = thread
+            .posted_events(item)
+            .unwrap()
+            .expect("the session is held");
+        assert_eq!(log.dropped, 0, "the log's bound cut an entry");
+        assert_eq!(log.bound, POSTED_EVENTS as u64);
+        log.events
+    }
+
+    /// One reading of the repeat section's touch count, in the recording's
+    /// line order: a clock step (`touches at <ms> <count>`) or the count
+    /// read after the degrab (`touches after end <count>`). The order is the
+    /// harness's sequence — the degrab happens between the last step before
+    /// it and the step after — so the run replays the lines as written.
+    enum TouchStep {
+        At(u64, usize),
+        AfterEnd(usize),
+    }
+
+    /// A section's header facts: the setup the recording names and the run
+    /// reproduces — the toucher and its position, the grab offset, the
+    /// collider, the land prim's position, the repeat's touch readings and
+    /// the fold count.
+    struct Setup {
+        toucher: Option<(String, [f32; 3])>,
+        grab_offset: Option<[f32; 3]>,
+        collider: Option<(String, String, [f32; 3])>,
+        prim_at: Option<[f32; 3]>,
+        touches: Vec<TouchStep>,
+        folded: Option<usize>,
+    }
+
+    fn parse_setup(header: &[String]) -> Setup {
+        let mut setup = Setup {
+            toucher: None,
+            grab_offset: None,
+            collider: None,
+            prim_at: None,
+            touches: Vec::new(),
+            folded: None,
+        };
+        for line in header {
+            let words: Vec<&str> = line.split(' ').collect();
+            match words.as_slice() {
+                ["toucher", key, "at", x, y, z] => {
+                    setup.toucher = Some(((*key).to_owned(), floats(&[x, y, z])))
+                }
+                ["grab-offset", x, y, z] => setup.grab_offset = Some(floats(&[x, y, z])),
+                ["collider", key, "name", name, "at", x, y, z] => {
+                    setup.collider =
+                        Some(((*key).to_owned(), (*name).to_owned(), floats(&[x, y, z])))
+                }
+                ["prim", "at", x, y, z] => setup.prim_at = Some(floats(&[x, y, z])),
+                ["touches", "at", offset, count] => setup.touches.push(TouchStep::At(
+                    offset.parse().expect("an offset"),
+                    count.parse().expect("a count"),
+                )),
+                ["touches", "after", "end", count] => setup
+                    .touches
+                    .push(TouchStep::AfterEnd(count.parse().expect("a count"))),
+                ["folded", count] => setup.folded = Some(count.parse().expect("a count")),
+                _ => panic!("unknown header line in touchcollision.txt: {line}"),
+            }
+        }
+        setup
+    }
+
+    /// Three floats from a recording line's tokens.
+    fn floats(words: &[impl AsRef<str>]) -> [f32; 3] {
+        assert_eq!(words.len(), 3, "a position is three floats");
+        let mut parsed = [0f32; 3];
+        for (slot, word) in parsed.iter_mut().zip(words) {
+            *slot = word
+                .as_ref()
+                .parse()
+                .unwrap_or_else(|_| panic!("not a float: {}", word.as_ref()));
+        }
+        parsed
+    }
+
+    /// The section 4 float rule as the detect compare applies it: a position
+    /// float is compared as a named ulp count. The recording's floats are the
+    /// harness's own dumped with "R", which round-trips an f32 exactly, and
+    /// they are parsed back here from the same text, so the named count is
+    /// zero and the compare is equality.
+    fn position_matches(got: [f32; 3], want: [f32; 3]) -> bool {
+        got.iter()
+            .copied()
+            .zip(want)
+            .all(|(g, w)| ulps_between(g, w) == 0)
+    }
+
+    /// The distance in representable f32 steps between two floats, across the
+    /// sign boundary (the detect compare's own helper, `detect.rs`).
+    fn ulps_between(got: f32, want: f32) -> u32 {
+        fn ordered(bits: u32) -> i64 {
+            if bits & 0x8000_0000 != 0 {
+                i64::from(!bits)
+            } else {
+                i64::from(bits) + (1_i64 << 31)
+            }
+        }
+        let difference = ordered(got.to_bits()) - ordered(want.to_bits());
+        difference.unsigned_abs() as u32
+    }
+
+    /// The toucher's name, as the harness's `SceneHelpers.GenerateAgentData`
+    /// names its avatar and the recording's record lines pin it
+    /// (`tools/script-oracle/Sets/TouchCollision.cs`'s `Toucher`).
+    const TOUCHER_NAME: &str = "testfirstname testlastname";
+
+    /// One detect record of the run's touch posts: the grabbing avatar as
+    /// the harness's grab path built it (`BuildTouchDetectParams`,
+    /// `PhloxEngine.cs` 1168-1187) — the agent's key and name, the agent
+    /// type, the presence's position, the touched prim's link number and the
+    /// grab offset the post named; no surface data, so the face and the ST
+    /// and UV are the invalid defaults. The key, position, offset and link
+    /// come from the recording's own header and the harness's constants; the
+    /// record lines are the judge of what the engine delivered.
+    fn toucher_record(key: &str, pos: [f32; 3], grab: [f32; 3]) -> DetectRecord {
+        DetectRecord {
+            key: key.to_owned(),
+            owner: key.to_owned(),
+            group: NIL_KEY.to_owned(),
+            name: TOUCHER_NAME.to_owned(),
+            kind: DETECT_TYPE_AGENT,
+            pos,
+            grab,
+            link_number: 0,
+            touch_face: TOUCH_INVALID_FACE,
+            touch_st: TOUCH_INVALID_TEXCOORD,
+            touch_uv: TOUCH_INVALID_TEXCOORD,
+            touch_pos: [0.0; 3],
+        }
+    }
+
+    /// The collider's detect record: what physics saw of a detected object
+    /// that is not in the scene (`FromDetectedObject`, `PhloxEngine.cs`
+    /// 1278-1290) — the harness's `BoxCollider` fields, the zero offset and
+    /// the zero link the recording's line pins.
+    fn collider_record(key: &str, name: &str, pos: [f32; 3]) -> DetectRecord {
+        DetectRecord {
+            key: key.to_owned(),
+            owner: NIL_KEY.to_owned(),
+            group: NIL_KEY.to_owned(),
+            name: name.to_owned(),
+            kind: 0,
+            pos,
+            grab: [0.0; 3],
+            link_number: 0,
+            ..DetectRecord::default()
+        }
+    }
+
+    /// The outcome the recording's trace line spells: a fold is the drop the
+    /// tap reads (`FoldGrabUpdate` completes the post without an event of
+    /// its own, `PhloxExecutionScheduler.cs` 1809).
+    fn outcome_word(outcome: PostedOutcome) -> &'static str {
+        match outcome {
+            PostedOutcome::Ran => "ran",
+            PostedOutcome::Dropped | PostedOutcome::Folded => "dropped",
+        }
+    }
+
+    /// The touches that ran: the repeat section's count at each reading.
+    fn touch_runs(entries: &[PostedObjectEvent]) -> usize {
+        entries
+            .iter()
+            .filter(|entry| {
+                entry.event == ObjectEvent::Touch && entry.outcome == PostedOutcome::Ran
+            })
+            .count()
+    }
+
+    /// One object event against its recorded lines: the trace line, the
+    /// detect count, every record field the recorder writes, and the
+    /// arguments the post carried. `tag` is the script's name for the
+    /// section that drives two scripts in one prim.
+    fn compare_event(event: &EventFacts, entry: &PostedObjectEvent, tag: Option<&str>) {
+        let name = entry.event.name();
+        let prefix = match tag {
+            Some(tag) => format!("{tag} "),
+            None => String::new(),
+        };
+        assert_eq!(
+            event.line,
+            format!("{prefix}{name} {}", outcome_word(entry.outcome)),
+            "the trace line"
+        );
+        // Every object event carries a detect count: the recording writes the
+        // detect line for every post that carried detect data, and all nine
+        // kinds do — the land kinds with the empty array. The parse strips
+        // the tag off the detect and record lines, so the kind is bare.
+        assert_eq!(
+            event.detect,
+            Some((name.to_owned(), entry.detect.len())),
+            "the detect count"
+        );
+        assert_eq!(event.records.len(), entry.detect.len(), "the record count");
+        for (index, record) in event.records.iter().enumerate() {
+            let got = entry
+                .detect
+                .get(index as i32)
+                .expect("the recording's record is within the count");
+            assert_eq!(record.index, index.to_string(), "record {index}'s index");
+            assert_eq!(record.key, got.key, "record {index}'s key");
+            assert_eq!(record.name, got.name.as_bytes(), "record {index}'s name");
+            assert_eq!(
+                record.kind.parse::<i32>().expect("a type flag"),
+                got.kind,
+                "record {index}'s type"
+            );
+            assert!(
+                position_matches(got.pos, floats(&record.pos)),
+                "record {index}'s position {:?} is not the recording's {:?}",
+                got.pos,
+                record.pos
+            );
+            assert!(
+                position_matches(got.grab, floats(&record.grab)),
+                "record {index}'s grab {:?} is not the recording's {:?}",
+                got.grab,
+                record.grab
+            );
+            assert_eq!(
+                record.link.parse::<i32>().expect("a link number"),
+                got.link_number,
+                "record {index}'s link"
+            );
+        }
+        // The argument line — which keeps the tag — is the record count for
+        // the six kinds that post one, and the ground position for the three
+        // land kinds.
+        assert_eq!(event.args.len(), 1, "one argument line");
+        let rest = event.args[0]
+            .strip_prefix(prefix.as_str())
+            .unwrap_or_else(|| {
+                panic!(
+                    "the argument line carries the script's tag: {}",
+                    event.args[0]
+                )
+            });
+        let (arg_name, values) = rest
+            .split_once(' ')
+            .unwrap_or_else(|| panic!("an argument line carries its argument: {}", event.args[0]));
+        assert_eq!(arg_name, entry.event.name(), "the argument's event");
+        if entry.event.is_land() {
+            let words: Vec<String> = values.split(' ').map(|word| word.to_owned()).collect();
+            assert_eq!(words.len(), 3, "a land argument is the ground position");
+            assert!(
+                position_matches(entry.pos, floats(&words)),
+                "the ground position {:?} is not the recording's {:?}",
+                entry.pos,
+                words
+            );
+        } else {
+            assert_eq!(
+                values,
+                entry.count.to_string(),
+                "the argument is the detect count"
+            );
+        }
+    }
+
+    /// The run's trace: the non-object ran-event lines from the notes, then
+    /// the log's object events in completion order — the tap's list, which
+    /// the recording's event lines are. `tag` prefixes every line for the
+    /// section that drives two scripts in one prim.
+    fn run_trace(
+        note_trace: &[String],
+        entries: &[PostedObjectEvent],
+        tag: Option<&str>,
+    ) -> Vec<String> {
+        let prefix = match tag {
+            Some(tag) => format!("{tag} "),
+            None => String::new(),
+        };
+        let mut lines = Vec::new();
+        for line in note_trace {
+            lines.push(format!("{prefix}{line}"));
+        }
+        for entry in entries {
+            lines.push(format!(
+                "{prefix}{} {}",
+                entry.event.name(),
+                outcome_word(entry.outcome)
+            ));
+        }
+        lines
+    }
+
+    /// The queue counts against the recording's queue lines: each line's
+    /// last word is the count the session's queue reads after the section.
+    fn compare_queues(thread: &ScriptThread, facts: &Facts, items: &[Uuid]) {
+        assert_eq!(
+            facts.queues.len(),
+            items.len(),
+            "one queue line per session the section drives"
+        );
+        for (line, id) in facts.queues.iter().zip(items) {
+            let count: usize = line
+                .rsplit(' ')
+                .next()
+                .and_then(|word| word.parse().ok())
+                .unwrap_or_else(|| panic!("a queue line counts: {line}"));
+            let state = thread
+                .session_state(*id)
+                .unwrap()
+                .expect("the session is held");
+            assert_eq!(
+                state.queue.len(),
+                count,
+                "the queue line {line} reads the queue at {:?}",
+                state.queue
+            );
+        }
+    }
+
+    /// Q272's run of the touch section: one touch event from the region's
+    /// grab path, the toucher's detect record delivered to the handler with
+    /// its count and arguments, and the control the recording names — a
+    /// script without a `touch()` handler arms no repeat, so nothing comes
+    /// when the interval elapses and the window passes.
+    #[test]
+    fn the_touch_run_matches_the_p4_19m_recording() {
+        let (sections, sources) = recording();
+        let source = script(&sources, "touch");
+        let facts = parse_section(&sections[0].1, false);
+        let setup = parse_setup(&facts.header);
+        let (toucher_key, toucher_at) = setup.toucher.expect("the toucher line");
+        assert!(setup.folded.is_none() && setup.touches.is_empty());
+
+        let t0 = 5_000u64;
+        let mut thread = ScriptThread::start().unwrap();
+        thread.set_region_clock(Some(t0)).unwrap();
+        let (sink, notes) = channel_sink();
+        let start = thread
+            .region_start(
+                item(27201),
+                asset(27201),
+                source.as_bytes(),
+                CHANGED_REGION_START,
+                true,
+                sink,
+                test_routing(),
+                None,
+            )
+            .unwrap();
+        assert!(start.finished && start.ran_state_entry);
+
+        // The grab path's post: `touch_start` with the toucher's one record
+        // and the zero offset the grab carries.
+        thread
+            .post_object(
+                item(27201),
+                ObjectPost {
+                    event: ObjectEvent::TouchStart,
+                    grab_update: false,
+                    pos: [0.0; 3],
+                    detect: DetectVars::one(toucher_record(&toucher_key, toucher_at, [0.0; 3])),
+                },
+            )
+            .unwrap();
+        thread.set_region_clock(Some(t0)).unwrap();
+
+        // The control: the repeat's interval elapses and a window passes.
+        // A script without a `touch()` handler arms no repeat, so nothing
+        // else may come — an implementation that arms for a handler-less
+        // script posts the TOUCH this window would deliver.
+        thread.set_region_clock(Some(t0 + 100)).unwrap();
+
+        let entries = read_log(&thread, item(27201));
+        let (says, trace) = collect(&notes, facts.says.len());
+        assert_eq!(says, facts.says);
+        let run = run_trace(&trace, &entries, None);
+        assert_eq!(
+            run.len(),
+            facts.events.len(),
+            "the trace is not the recording's: {run:?}"
+        );
+        for (event, line) in facts.events.iter().zip(&run) {
+            assert_eq!(&event.line, line);
+        }
+        let object_facts: Vec<&EventFacts> = facts
+            .events
+            .iter()
+            .filter(|event| event.detect.is_some())
+            .collect();
+        assert_eq!(object_facts.len(), entries.len());
+        for (event, entry) in object_facts.iter().zip(&entries) {
+            compare_event(event, entry, None);
+        }
+        compare_queues(&thread, &facts, &[item(27201)]);
+        thread.stop().unwrap();
+    }
+
+    /// Q272's run of the fold section: the grab update folds onto the repeat
+    /// already waiting — it completes without becoming an event of its own
+    /// (`folded 1`), its offset rides the next repeat, and the repeats keep
+    /// the 100 ms cadence the fold must not move.
+    #[test]
+    fn the_fold_run_matches_the_p4_19m_recording() {
+        let (sections, sources) = recording();
+        let source = script(&sources, "fold");
+        let facts = parse_section(&sections[1].1, false);
+        let setup = parse_setup(&facts.header);
+        let (toucher_key, toucher_at) = setup.toucher.expect("the toucher line");
+        let offset = setup.grab_offset.expect("the grab-offset line");
+        let folded = setup.folded.expect("the folded line");
+
+        let t0 = 5_000u64;
+        let mut thread = ScriptThread::start().unwrap();
+        thread.set_region_clock(Some(t0)).unwrap();
+        let (sink, notes) = channel_sink();
+        let start = thread
+            .region_start(
+                item(27202),
+                asset(27202),
+                source.as_bytes(),
+                CHANGED_REGION_START,
+                true,
+                sink,
+                test_routing(),
+                None,
+            )
+            .unwrap();
+        assert!(start.finished && start.ran_state_entry);
+
+        // The grab: `touch_start` with the zero offset opens the sequence
+        // and arms the first repeat.
+        thread
+            .post_object(
+                item(27202),
+                ObjectPost {
+                    event: ObjectEvent::TouchStart,
+                    grab_update: false,
+                    pos: [0.0; 3],
+                    detect: DetectVars::one(toucher_record(&toucher_key, toucher_at, [0.0; 3])),
+                },
+            )
+            .unwrap();
+        thread.set_region_clock(Some(t0)).unwrap();
+
+        // The first repeat, with the touch's own zero offset.
+        thread.set_region_clock(Some(t0 + 100)).unwrap();
+
+        // The grab update: folded onto the repeat waiting for +200. Nothing
+        // runs and nothing says — the post completes without an event. The
+        // three says so far (the start, `tstart`, the first repeat) are all
+        // this fold phase may carry: a fourth would be the update's.
+        thread
+            .post_object(
+                item(27202),
+                ObjectPost {
+                    event: ObjectEvent::Touch,
+                    grab_update: true,
+                    pos: [0.0; 3],
+                    detect: DetectVars::one(toucher_record(&toucher_key, toucher_at, offset)),
+                },
+            )
+            .unwrap();
+        thread.set_region_clock(Some(t0 + 100)).unwrap();
+        let (says, trace) = collect(&notes, 3);
+
+        // The second repeat, carrying the folded offset.
+        thread.set_region_clock(Some(t0 + 200)).unwrap();
+
+        let entries = read_log(&thread, item(27202));
+        let fold_count = entries
+            .iter()
+            .filter(|entry| entry.outcome == PostedOutcome::Folded)
+            .count();
+        assert_eq!(fold_count, folded, "the fold count");
+        let (more_says, more_trace) = collect(&notes, 1);
+        assert_eq!([says, more_says].concat(), facts.says);
+        let run = run_trace(&[trace, more_trace].concat(), &entries, None);
+        assert_eq!(
+            run.len(),
+            facts.events.len(),
+            "the trace is not the recording's: {run:?}"
+        );
+        for (event, line) in facts.events.iter().zip(&run) {
+            assert_eq!(&event.line, line);
+        }
+        let object_facts: Vec<&EventFacts> = facts
+            .events
+            .iter()
+            .filter(|event| event.detect.is_some())
+            .collect();
+        assert_eq!(object_facts.len(), entries.len());
+        for (event, entry) in object_facts.iter().zip(&entries) {
+            compare_event(event, entry, None);
+        }
+        compare_queues(&thread, &facts, &[item(27202)]);
+        thread.stop().unwrap();
+    }
+
+    /// Q272's run of the repeat section: with the frozen clock the held
+    /// touch repeats once per 100 ms — nothing at 99, one at 100, one at
+    /// 199, two at 200 — and `touch_end` stops it, so nothing repeats after
+    /// the end and none at 400.
+    #[test]
+    fn the_repeat_run_matches_the_p4_19m_recording() {
+        let (sections, sources) = recording();
+        let source = script(&sources, "repeat");
+        let facts = parse_section(&sections[2].1, false);
+        let setup = parse_setup(&facts.header);
+        let (toucher_key, toucher_at) = setup.toucher.expect("the toucher line");
+        assert!(!setup.touches.is_empty());
+
+        let t0 = 5_000u64;
+        let mut thread = ScriptThread::start().unwrap();
+        thread.set_region_clock(Some(t0)).unwrap();
+        let (sink, notes) = channel_sink();
+        let start = thread
+            .region_start(
+                item(27203),
+                asset(27203),
+                source.as_bytes(),
+                CHANGED_REGION_START,
+                true,
+                sink,
+                test_routing(),
+                None,
+            )
+            .unwrap();
+        assert!(start.finished && start.ran_state_entry);
+
+        thread
+            .post_object(
+                item(27203),
+                ObjectPost {
+                    event: ObjectEvent::TouchStart,
+                    grab_update: false,
+                    pos: [0.0; 3],
+                    detect: DetectVars::one(toucher_record(&toucher_key, toucher_at, [0.0; 3])),
+                },
+            )
+            .unwrap();
+        thread.set_region_clock(Some(t0)).unwrap();
+
+        // The recording's readings, in its line order: each clock step moves
+        // the frozen clock and reads the touches that ran so far, and the
+        // after-end reading is the degrab — the harness's `ProcessObjectDeGrab`
+        // at the last step's reading — posted here, which closes the
+        // sequence and takes the wake off the heap. The step past the end
+        // then reads the same count: nothing repeats.
+        let mut entries: Vec<PostedObjectEvent> = Vec::new();
+        let mut now = t0;
+        for step in &setup.touches {
+            match step {
+                TouchStep::At(offset, expected) => {
+                    now = t0 + offset;
+                    thread.set_region_clock(Some(now)).unwrap();
+                    entries.extend(read_log(&thread, item(27203)));
+                    assert_eq!(touch_runs(&entries), *expected, "the touches at {offset}");
+                }
+                TouchStep::AfterEnd(expected) => {
+                    thread
+                        .post_object(
+                            item(27203),
+                            ObjectPost {
+                                event: ObjectEvent::TouchEnd,
+                                grab_update: false,
+                                pos: [0.0; 3],
+                                detect: DetectVars::one(toucher_record(
+                                    &toucher_key,
+                                    toucher_at,
+                                    [0.0; 3],
+                                )),
+                            },
+                        )
+                        .unwrap();
+                    thread.set_region_clock(Some(now)).unwrap();
+                    entries.extend(read_log(&thread, item(27203)));
+                    assert_eq!(touch_runs(&entries), *expected, "the touches after end");
+                }
+            }
+        }
+
+        let (says, trace) = collect(&notes, facts.says.len());
+        assert_eq!(says, facts.says);
+        let run = run_trace(&trace, &entries, None);
+        assert_eq!(
+            run.len(),
+            facts.events.len(),
+            "the trace is not the recording's: {run:?}"
+        );
+        for (event, line) in facts.events.iter().zip(&run) {
+            assert_eq!(&event.line, line);
+        }
+        let object_facts: Vec<&EventFacts> = facts
+            .events
+            .iter()
+            .filter(|event| event.detect.is_some())
+            .collect();
+        assert_eq!(object_facts.len(), entries.len());
+        for (event, entry) in object_facts.iter().zip(&entries) {
+            compare_event(event, entry, None);
+        }
+        compare_queues(&thread, &facts, &[item(27203)]);
+        thread.stop().unwrap();
+    }
+
+    /// Q272's run of the no-handler section: one collision post reaches
+    /// both scripts of the prim — the one with the handler runs it with the
+    /// detect record and the count, the handler-less one drops it with the
+    /// same record, and neither queue keeps it.
+    #[test]
+    fn the_no_handler_run_matches_the_p4_19m_recording() {
+        let (sections, sources) = recording();
+        let collide_source = script(&sources, "collide");
+        let idle_source = script(&sources, "idle");
+        let facts = parse_section(&sections[3].1, true);
+        let setup = parse_setup(&facts.header);
+        let (collider_key, collider_name, collider_at) = setup.collider.expect("the collider line");
+        let collider_detect =
+            DetectVars::one(collider_record(&collider_key, &collider_name, collider_at));
+
+        let t0 = 5_000u64;
+        let mut thread = ScriptThread::start().unwrap();
+        thread.set_region_clock(Some(t0)).unwrap();
+        // The harness rez's the two scripts of the prim in order, each
+        // started before the trigger.
+        let (sink_a, notes_a) = channel_sink();
+        let handled = thread
+            .region_start(
+                item(27204),
+                asset(27204),
+                collide_source.as_bytes(),
+                CHANGED_REGION_START,
+                true,
+                sink_a,
+                test_routing(),
+                None,
+            )
+            .unwrap();
+        assert!(handled.finished && handled.ran_state_entry);
+        let (sink_b, notes_b) = channel_sink();
+        let idle = thread
+            .region_start(
+                item(27205),
+                asset(27205),
+                idle_source.as_bytes(),
+                CHANGED_REGION_START,
+                true,
+                sink_b,
+                test_routing(),
+                None,
+            )
+            .unwrap();
+        assert!(idle.finished && idle.ran_state_entry);
+
+        // The trigger: the same collision post to both scripts of the prim.
+        for id in [item(27204), item(27205)] {
+            thread
+                .post_object(
+                    id,
+                    ObjectPost {
+                        event: ObjectEvent::CollisionStart,
+                        grab_update: false,
+                        pos: [0.0; 3],
+                        detect: collider_detect.clone(),
+                    },
+                )
+                .unwrap();
+        }
+        thread.set_region_clock(Some(t0)).unwrap();
+
+        let entries_a = read_log(&thread, item(27204));
+        let entries_b = read_log(&thread, item(27205));
+        assert_eq!(entries_a.len(), 1, "the handled script logged once");
+        assert_eq!(entries_b.len(), 1, "the handler-less script logged once");
+
+        // The says are the prim's: the handled script's two, the idle one's
+        // none.
+        let (says_a, trace_a) = collect(&notes_a, 2);
+        let (says_b, trace_b) = collect(&notes_b, 0);
+        assert_eq!([says_a, says_b].concat(), facts.says);
+
+        // Each session's trace, tagged with its script's name as the
+        // recording's lines are.
+        let run_a = run_trace(&trace_a, &entries_a, Some("collide"));
+        assert_eq!(
+            run_a,
+            ["collide STATE_ENTRY ran", "collide COLLISION_START ran"],
+            "the handled script's trace"
+        );
+        let run_b = run_trace(&trace_b, &entries_b, Some("idle"));
+        assert_eq!(
+            run_b,
+            ["idle STATE_ENTRY ran", "idle COLLISION_START dropped"],
+            "the handler-less script's trace"
+        );
+
+        // The two collision events against their lines: the run and the
+        // drop, both with the same detect record and count.
+        compare_event(&facts.events[1], &entries_a[0], Some("collide"));
+        compare_event(&facts.events[3], &entries_b[0], Some("idle"));
+        compare_queues(&thread, &facts, &[item(27204), item(27205)]);
+        thread.stop().unwrap();
+    }
+
+    /// Q272's run of the land section: the ground collision posts the
+    /// prim's position as its only argument with the empty detect array, and
+    /// the handler reads the position the section moved the prim to.
+    #[test]
+    fn the_land_run_matches_the_p4_19m_recording() {
+        let (sections, sources) = recording();
+        let source = script(&sources, "land");
+        let facts = parse_section(&sections[4].1, false);
+        let setup = parse_setup(&facts.header);
+        let prim_at = setup.prim_at.expect("the prim line");
+
+        let t0 = 5_000u64;
+        let mut thread = ScriptThread::start().unwrap();
+        thread.set_region_clock(Some(t0)).unwrap();
+        let (sink, notes) = channel_sink();
+        let start = thread
+            .region_start(
+                item(27206),
+                asset(27206),
+                source.as_bytes(),
+                CHANGED_REGION_START,
+                true,
+                sink,
+                test_routing(),
+                None,
+            )
+            .unwrap();
+        assert!(start.finished && start.ran_state_entry);
+
+        // The ground trigger's post: the land collision with the prim's
+        // position and the empty detect array.
+        thread
+            .post_object(
+                item(27206),
+                ObjectPost {
+                    event: ObjectEvent::LandCollision,
+                    grab_update: false,
+                    pos: prim_at,
+                    detect: DetectVars::empty(),
+                },
+            )
+            .unwrap();
+        thread.set_region_clock(Some(t0)).unwrap();
+
+        let entries = read_log(&thread, item(27206));
+        let (says, trace) = collect(&notes, facts.says.len());
+        assert_eq!(says, facts.says);
+        let run = run_trace(&trace, &entries, None);
+        assert_eq!(
+            run.len(),
+            facts.events.len(),
+            "the trace is not the recording's: {run:?}"
+        );
+        for (event, line) in facts.events.iter().zip(&run) {
+            assert_eq!(&event.line, line);
+        }
+        let object_facts: Vec<&EventFacts> = facts
+            .events
+            .iter()
+            .filter(|event| event.detect.is_some())
+            .collect();
+        assert_eq!(object_facts.len(), entries.len());
+        for (event, entry) in object_facts.iter().zip(&entries) {
+            compare_event(event, entry, None);
+        }
+        compare_queues(&thread, &facts, &[item(27206)]);
+        thread.stop().unwrap();
     }
 }
