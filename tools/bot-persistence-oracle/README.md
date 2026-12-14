@@ -11,10 +11,10 @@ and the eight error codes it answers with.
 For every scenario it records what the pin decided. The configuration scenarios
 read the nine resolved values back out of the private fields the reads at
 `BotPersistenceManager.cs` 136–144 assign; the schema scenario dumps the created
-file with `PRAGMA table_info` and `sqlite_master`; the cap, TTL and appearance
-scenarios drive the real `SetPersistent` (250–380) and `TouchHeartbeat`
-(528–555) over the doubles so the pin writes its own rows, and then read those
-rows back with a second connection. Nothing here reimplements the manager, and no
+file with `PRAGMA table_info` and `sqlite_master`; the cap, TTL, appearance and
+removal scenarios drive the real `SetPersistent` (250–380), `RemovePersistent`
+(385–422) and `TouchHeartbeat` (528–555) over the doubles so the pin writes and
+deletes its own rows, and then read those rows back with a second connection. Nothing here reimplements the manager, and no
 value the run draws at runtime is recorded as a literal — see
 [the fixture README](../../fixtures/bot-persistence/README.md).
 
@@ -49,8 +49,9 @@ involved. It compiles two files from the checkout in place:
 - `Source/OpenSim.Region.OptionalModules/World/NPC/BotPersistenceManager.cs` —
   the whole row: the `BotPersistError` constants (33–43), `Initialize` (116–167),
   `InitializeDatabase` with the `CREATE TABLE` and the three `CREATE INDEX`
-  statements (169–224), `SetPersistent` (250–380), `TouchHeartbeat` (528–555),
-  `CheckRezRights` (571–591) and `CheckCapacityLimits` (599–647).
+  statements (169–224), `SetPersistent` (250–380), `RemovePersistent` (385–422),
+  `TouchHeartbeat` (528–555), `CheckRezRights` (571–591) and
+  `CheckCapacityLimits` (599–647).
 - `Source/OpenSim.Framework/EntityTransferContext.cs` — the context the pin
   constructs at 300 and hands to `AvatarAppearance.Pack`. Its only collaborator
   outside OpenMetaverse.StructuredData is `OpenSim.VersionInfo`, whose three
@@ -122,7 +123,7 @@ namespace, with a note at the type about what it leaves out:
   real file, and compiling it would drag in the NPC module, the outfit store and
   the scene's rez path for members this row never reaches.
 
-## The thirteen scenarios
+## The fourteen scenarios
 
 - `error-codes` — the eight `BotPersistError` constants (33–43) read out of the
   compiled pin by reflection, not transcribed.
@@ -150,6 +151,15 @@ namespace, with a note at the type about what it leaves out:
   created, so this scenario is the reference for the stem/extension split rather
   than a restatement of it; `Created()` therefore globs the configured extension
   and not a literal `.db`.
+- `remove-persistent` — the pinned `RemovePersistent` (385–422), which nothing
+  else here runs. It counts rows per bot rather than counting the table, because
+  the DELETE is `WHERE bot_id = @id` (400–405) and a port that deleted by region,
+  by parcel or by owner would answer OK and leave the wrong rows gone. It also
+  records the order the pin tests in: permission at 389 before the set test at
+  392–396, so a caller that does not own a *persistent* bot is answered
+  `NOT_FOUND` with its row still there (`wrong_owner_code`, `wrong_owner_bot_rows`),
+  which is the half of the `ALREADY`-before-permission gap `SetPersistent` has
+  that this door does not leak.
 - `schema-columns` — the created file's real schema, dumped from SQLite. See
   "Two counts that differ from the brief" below.
 - `caps-defaults` — the three boundary pairs at the field defaults 10/15/50, each
@@ -206,8 +216,8 @@ the caps. With them go `EstateSettings.IsBanned`, `Scene.GetSceneObjectPart`,
 `Scene.RequestModuleInterface`, `INPCModule.SetNPCAppearance`,
 `BotManager.RespawnBot` and `BotManager.AddTagToBot` — declared in `Stubs.cs`
 because the pinned file names them, never called. `RunCleanup` (778–853),
-`SaveAllPositions` (684–764), `OnRegionShutdown` (862–893), `RemovePersistent`
-(385–422), `GetPersistentData`/`SetPersistentData` (436–518) and
+`SaveAllPositions` (684–764), `OnRegionShutdown` (862–893),
+`GetPersistentData`/`SetPersistentData` (436–518) and
 `ClearAllPersistentBots`/`ClearOwnerPersistentBots`/`ListActiveBots`/`OnBotRemoved`
 are likewise not run.
 

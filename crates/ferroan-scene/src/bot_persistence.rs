@@ -1025,6 +1025,48 @@ mod tests {
         ferroan_db::close_sqlx_pool(&pool).await;
     }
 
+    /// How many rows carry one bot's id, active or not. The pin's DELETE at
+    /// 400–405 removes the row rather than clearing `active`, so a removal that
+    /// answered OK and left the row reads here as 1 — the same reading the
+    /// oracle's `CountBot` gives it.
+    async fn rows_for(store: &BotPersistenceStore, bot: Uuid) -> i64 {
+        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM persistent_bots WHERE bot_id = ?")
+            .bind(bot.to_string())
+            .fetch_one(store.pool.as_ref().expect("open"))
+            .await
+            .expect("count")
+    }
+
+    /// How many active rows the region's file carries, the reading the oracle's
+    /// `CountRegion` gives it.
+    async fn region_rows(store: &BotPersistenceStore) -> i64 {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT COUNT(*) FROM persistent_bots WHERE region_id = ? AND active = 1",
+        )
+        .bind(store.region_id().to_string())
+        .fetch_one(store.pool.as_ref().expect("open"))
+        .await
+        .expect("count")
+    }
+
+    /// One recorded number, parsed.
+    fn recorded_number(table: &Fixture, scenario: &str, key: &str) -> i64 {
+        recorded(table, scenario, key)
+            .parse()
+            .unwrap_or_else(|error| {
+                panic!("the fixture's {scenario} {key} is not a number: {error}")
+            })
+    }
+
+    /// One recorded error code, parsed as the `i32` the pin's own constants are.
+    fn recorded_code(table: &Fixture, scenario: &str, key: &str) -> i32 {
+        recorded(table, scenario, key)
+            .parse()
+            .unwrap_or_else(|error| {
+                panic!("the fixture's {scenario} {key} is not a number: {error}")
+            })
+    }
+
     #[test]
     fn the_eight_error_codes_are_the_pins_literals() {
         // BotPersistError 33–43. The eight literals are the pin's own and the
@@ -1175,12 +1217,15 @@ mod tests {
     /// Mirroring .NET would mean hand-rolling `Path.Combine` (its absolute and
     /// empty second-argument cases), `GetDirectoryName` (the text before the last
     /// separator, null when that is empty) and the file-name rule (the text after
-    /// the last separator, with no trimming), which is a new surface for three
-    /// names no operator sets and two of which produce an unusable file either
-    /// way. The decision is to record it here and in
-    /// [docs/found/Q632.md](../../../docs/found/Q632.md). This test is the
-    /// record: a fix to either column makes it fail, and whoever makes it has to
-    /// update the table, the found entry and the oracle together.
+    /// the last separator, with no trimming of trailing separators), which is a
+    /// new surface for three names no operator sets on purpose. All three still
+    /// produce a database the pin would open, and the difference is where it
+    /// lands.
+    /// [D247](../../../docs/DECISIONS.md) keeps the decision and
+    /// [docs/found/Q632.md](../../../docs/found/Q632.md) the measurement. This
+    /// test is the record: a fix to either column makes it fail, and whoever
+    /// makes it has to update the table, D247, the found entry and the oracle
+    /// together.
     #[test]
     fn three_configured_names_build_a_different_file_than_the_pin() {
         let base = Path::new("/opt/regionserver");
@@ -1624,6 +1669,13 @@ mod tests {
         dir.assert_removed();
     }
 
+    // The three caps' readouts are measured in
+    // `tests/bot_persistence_cap_readout.rs`, not here: `ferroan_diag`'s
+    // counters are process global and six tests in this module drive a cap to
+    // its limit, so a delta read inside the module counts their hits. That test
+    // is one binary with one test inside it, for the reason
+    // `crates/ferroan-http/tests/built_query_readout.rs` gives.
+
     #[tokio::test]
     async fn a_cap_of_zero_or_below_refuses_every_bot() {
         // 611, 624 and 636 compare `count >= cap` with no `> 0` gate, unlike
@@ -1853,28 +1905,43 @@ mod tests {
     #[tokio::test]
     async fn a_remove_deletes_the_row_and_forgets_the_key() {
         // 385–422. The bot carries on as a non-persistent bot: the row goes and
-        // the key goes, and nothing else is touched.
+        // the key goes, and nothing else is touched. The DELETE is `WHERE bot_id
+        // = @id` (400–405), so a second bot's row has to survive the first one's
+        // removal. The fixture's `remove-persistent` records `other_bot_rows 1`
+        // for exactly that, and a port that deleted by region, by parcel or by
+        // owner would answer OK and pass a test that counted the table alone.
         let dir = ferroan_testkit::TempDir::new("ferroan-bot-persistence-remove");
         let store = BotPersistenceStore::initialize(&enabled(), dir.path(), region())
             .await
             .expect("open");
         let bot = id(1);
+        let other = id(2);
         assert_eq!(
-            store.set_persistent(&write(bot, id(2), id(3))).await,
+            store.set_persistent(&write(bot, id(3), id(4))).await,
+            BotPersistError::Ok
+        );
+        assert_eq!(
+            store.set_persistent(&write(other, id(3), id(5))).await,
             BotPersistError::Ok
         );
         assert_eq!(store.remove_persistent(bot).await, BotPersistError::Ok);
         assert!(!store.is_persistent(bot));
-        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM persistent_bots")
-            .fetch_one(store.pool.as_ref().expect("open"))
-            .await
-            .expect("count");
-        assert_eq!(count, 0);
+        assert!(
+            store.is_persistent(other),
+            "407–411 removes one key and not the set"
+        );
+        assert_eq!(rows_for(&store, bot).await, 0, "the removed row is gone");
+        assert_eq!(
+            rows_for(&store, other).await,
+            1,
+            "the other bot's row survives its neighbour's removal"
+        );
         // 392–396: an unknown key is NOT_FOUND, and removing twice is too.
         assert_eq!(
             store.remove_persistent(bot).await,
             BotPersistError::NotFound
         );
+        assert_eq!(rows_for(&store, other).await, 1);
         store.close().await;
         dir.assert_removed();
     }
@@ -1964,11 +2031,10 @@ mod tests {
     }
 
     /// One recorded key, failing by name when the scenario or the key is gone.
-    fn recorded(
-        table: &std::collections::HashMap<String, std::collections::HashMap<String, String>>,
-        scenario: &str,
-        key: &str,
-    ) -> String {
+    /// The parsed fixture: one map per scenario, one string per key.
+    type Fixture = std::collections::HashMap<String, std::collections::HashMap<String, String>>;
+
+    fn recorded(table: &Fixture, scenario: &str, key: &str) -> String {
         table
             .get(scenario)
             .unwrap_or_else(|| panic!("the fixture has no {scenario} scenario"))
@@ -2003,6 +2069,93 @@ mod tests {
             .and_then(|rest| rest.strip_suffix(".db"))
             .unwrap_or_else(|| panic!("{basename:?} is not botpersistence_<id>.db"));
         Uuid::parse_str(stem).unwrap_or_else(|error| panic!("{stem:?}: {error}"))
+    }
+
+    /// The pinned `RemovePersistent`'s answers, eight of the fixture's ten keys.
+    /// The two it does not reach are `wrong_owner_code` and `wrong_owner_bot_rows`:
+    /// the pin tests permission at 389 before the set test at 392–396, so a caller
+    /// that does not own a *persistent* bot is answered NOT_FOUND and its row
+    /// survives — which is what keeps the region's persistent set from being an
+    /// oracle over an unowned caller, the leak `SetPersistent` has at 256–263.
+    /// This port's `remove_persistent` takes no owner, because the pin's permission
+    /// test reads the scene through `BotManager.CheckPermission`, so that pair is
+    /// the reference Q550 reproduces when it wires the five `bot*` calls. Nothing
+    /// here can answer it and no test here pretends to.
+    #[tokio::test]
+    async fn the_removal_verdicts_match_the_persistence_oracle() {
+        let table = oracle();
+        let dir = ferroan_testkit::TempDir::new("ferroan-bot-persistence-remove-oracle");
+        let store = BotPersistenceStore::initialize(&enabled(), dir.path(), region())
+            .await
+            .expect("open");
+        // The scenario's own rows: bots 1 and 2 under one owner, bot 3 under
+        // another, so the region count is three and no owner cap is near.
+        for bot in 1..=3 {
+            let owner = if bot == 3 { id(12) } else { id(11) };
+            assert_eq!(
+                store
+                    .set_persistent(&write(id(bot), owner, id(20 + bot)))
+                    .await,
+                BotPersistError::Ok,
+                "bot {bot} was not persisted"
+            );
+        }
+        assert_eq!(
+            region_rows(&store).await,
+            recorded_number(&table, "remove-persistent", "rows_after_three_sets"),
+            "the rows this store holds are not the rows the scenario inserted"
+        );
+
+        let bot = id(1);
+        let other = id(2);
+        assert_eq!(
+            store.remove_persistent(bot).await.code(),
+            recorded_code(&table, "remove-persistent", "remove_code"),
+            "the pin answered OK for the removal"
+        );
+        assert_eq!(
+            rows_for(&store, bot).await,
+            recorded_number(&table, "remove-persistent", "removed_bot_rows"),
+            "the removed bot's row count"
+        );
+        assert_eq!(
+            rows_for(&store, other).await,
+            recorded_number(&table, "remove-persistent", "other_bot_rows"),
+            "the DELETE is per bot, so the other row survives"
+        );
+        assert_eq!(
+            region_rows(&store).await,
+            recorded_number(&table, "remove-persistent", "removed_region_rows"),
+            "the region's row count after the removal"
+        );
+        // 392–396: the key is out of the set, so the second removal is NOT_FOUND
+        // and touches no row.
+        assert_eq!(
+            store.remove_persistent(bot).await.code(),
+            recorded_code(&table, "remove-persistent", "repeat_remove_code"),
+            "the pin answered NOT_FOUND for the repeat"
+        );
+        assert_eq!(
+            rows_for(&store, bot).await,
+            recorded_number(&table, "remove-persistent", "repeat_removed_bot_rows"),
+            "the repeat removed nothing"
+        );
+        // 387–388: the disabled branch reaches no table at all.
+        let off = BotPersistenceStore::initialize(
+            &BotPersistenceConfig::disabled(),
+            dir.path(),
+            region(),
+        )
+        .await
+        .expect("a disabled config never fails");
+        assert_eq!(
+            off.remove_persistent(bot).await.code(),
+            recorded_code(&table, "remove-persistent", "disabled_code"),
+            "the pin answered DISABLED without a database"
+        );
+        store.close().await;
+        off.close().await;
+        dir.assert_removed();
     }
 
     /// The three database-failure paths this module documents and the pin has:

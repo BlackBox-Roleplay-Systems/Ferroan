@@ -5,7 +5,7 @@ sqlite System.Data.SQLite 2.0.4 + SQLite 3.54.1
 source Source/OpenSim.Region.OptionalModules/World/NPC/BotPersistenceManager.cs
 source Source/OpenSim.Framework/EntityTransferContext.cs
 doubles VersionInfo LoggerProvider CapturingLogger RegionInfo EstateSettings AvatarAppearance LandData ILandObject IClientAPI ILandChannel INPCModule Scene ScenePresence SceneObjectPart StubClient StubParcel StubLandObject StubLandChannel BotManager
-sender BotPersistenceManager.Initialize BotPersistenceManager.InitializeDatabase BotPersistenceManager.IsEnabled BotPersistenceManager.SetPersistent BotPersistenceManager.TouchHeartbeat BotPersistenceManager.CheckCapacityLimits BotPersistenceManager.CheckRezRights BotPersistError
+sender BotPersistenceManager.Initialize BotPersistenceManager.InitializeDatabase BotPersistenceManager.IsEnabled BotPersistenceManager.SetPersistent BotPersistenceManager.TouchHeartbeat BotPersistenceManager.CheckCapacityLimits BotPersistenceManager.RemovePersistent BotPersistenceManager.CheckRezRights BotPersistError
 module-section [BotPersistence]
 scenario error-codes
 ok 0
@@ -78,6 +78,17 @@ initialized true
 file_created true
 db_basename _00000632-0000-4000-8000-000000a00001.hidden
 db_dir_matches_resolved true
+scenario remove-persistent
+rows_after_three_sets 3
+remove_code 0
+removed_bot_rows 0
+other_bot_rows 1
+removed_region_rows 2
+repeat_remove_code -1
+repeat_removed_bot_rows 0
+wrong_owner_code -1
+wrong_owner_bot_rows 1
+disabled_code -6
 scenario schema-columns
 column_bot_id TEXT 0 none 1
 column_owner_id TEXT 1 none 0

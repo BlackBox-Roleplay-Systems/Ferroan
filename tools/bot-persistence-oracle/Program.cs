@@ -255,6 +255,7 @@ static class BotPersistenceOracle
             "BotPersistenceManager.Initialize BotPersistenceManager.InitializeDatabase "
             + "BotPersistenceManager.IsEnabled BotPersistenceManager.SetPersistent "
             + "BotPersistenceManager.TouchHeartbeat BotPersistenceManager.CheckCapacityLimits "
+            + "BotPersistenceManager.RemovePersistent "
             + "BotPersistenceManager.CheckRezRights BotPersistError");
         lines.Header("module-section", "[BotPersistence]");
 
@@ -266,6 +267,7 @@ static class BotPersistenceOracle
         DefaultsScenario(lines);
         ExplicitValues(lines);
         DotfileDatabase(lines);
+        Removal(lines);
         SchemaColumns(lines);
         CapsDefaults(lines);
         CapsConfigured(lines);
@@ -431,6 +433,84 @@ static class BotPersistenceOracle
         lines.Flag("file_created", rig.FileCreated);
         lines.Value("db_basename", rig.CreatedBaseName);
         lines.Flag("db_dir_matches_resolved", rig.DirMatchesResolved);
+    }
+
+    /// <summary>
+    /// Scenario 7c: the pinned `RemovePersistent` (385-422), which nothing else
+    /// here runs. Its DELETE is `WHERE bot_id = @id` (400-405), so removing one
+    /// bot leaves the others standing — the observable a port can get wrong
+    /// without its own code changing at all, and the reason this scenario counts
+    /// rows per bot rather than counting the table.
+    /// <para>
+    /// The order the pin tests in is recorded beside it. Permission is 389 and
+    /// the set test is 392-396, so a caller that does not own the bot is answered
+    /// NOT_FOUND while the bot *is* persistent: `wrong_owner_code` is -1 with
+    /// `wrong_owner_bot_rows` still 1. Had the set test run first, bot 3 would
+    /// have been found, deleted and answered OK. That is the other half of the
+    /// `ALREADY`-before-permission gap `SetPersistent` has at 256-263, recorded
+    /// in docs/found/Q632.md: the two doors disagree about which check comes
+    /// first, and only this one leaks nothing.
+    /// </para>
+    /// <para>
+    /// Rows inserted: bots 1 and 2 under owner 1 on parcel 1, bot 3 under owner 2
+    /// on parcel 1. Bot 1 is removed and then removed again; bot 3 is addressed by
+    /// an owner that does not hold it.
+    /// </para>
+    /// </summary>
+    static void Removal(Lines lines)
+    {
+        long rowsAfterThreeSets;
+        int removeCode;
+        long removedBotRows;
+        long otherBotRows;
+        long removedRegionRows;
+        int repeatCode;
+        long repeatRemovedBotRows;
+        int wrongOwnerCode;
+        long wrongOwnerBotRows;
+        using (Rig rig = NewRig(Defaults))
+        {
+            Require(rig.Enabled && rig.Initialized, "the removal sub-run did not initialise the manager");
+            Require(AddBot(rig, 1, 1, 1, 600) == BotPersistError.OK, "bot 1 was not persisted");
+            Require(AddBot(rig, 2, 1, 1, 600) == BotPersistError.OK, "bot 2 was not persisted");
+            Require(AddBot(rig, 3, 2, 1, 600) == BotPersistError.OK, "bot 3 was not persisted");
+            rowsAfterThreeSets = rig.CountRegion(RegionID.ToString());
+            Require(rowsAfterThreeSets == 3, "the removal sub-run did not leave three rows");
+
+            removeCode = rig.Manager.RemovePersistent(BotId(1), OwnerId(1));
+            Require(removeCode == BotPersistError.OK, "the pinned RemovePersistent did not answer OK");
+            removedBotRows = rig.CountBot(BotId(1));
+            otherBotRows = rig.CountBot(BotId(2));
+            removedRegionRows = rig.CountRegion(RegionID.ToString());
+
+            // Bot 1 still has its owner in the doubled BotManager, so 389 passes
+            // and 392-396 is the test that answers.
+            repeatCode = rig.Manager.RemovePersistent(BotId(1), OwnerId(1));
+            repeatRemovedBotRows = rig.CountBot(BotId(1));
+
+            // Bot 3 is persistent and owned by owner 2, so this caller fails 389.
+            wrongOwnerCode = rig.Manager.RemovePersistent(BotId(3), OwnerId(1));
+            wrongOwnerBotRows = rig.CountBot(BotId(3));
+        }
+
+        int disabledCode;
+        using (Rig off = NewRig(EnabledFalseSection))
+        {
+            Require(!off.Enabled, "the disabled sub-run was enabled");
+            disabledCode = off.Manager.RemovePersistent(BotId(1), OwnerId(1));
+        }
+
+        lines.Scenario("remove-persistent");
+        lines.Value("rows_after_three_sets", rowsAfterThreeSets);
+        lines.Value("remove_code", removeCode);
+        lines.Value("removed_bot_rows", removedBotRows);
+        lines.Value("other_bot_rows", otherBotRows);
+        lines.Value("removed_region_rows", removedRegionRows);
+        lines.Value("repeat_remove_code", repeatCode);
+        lines.Value("repeat_removed_bot_rows", repeatRemovedBotRows);
+        lines.Value("wrong_owner_code", wrongOwnerCode);
+        lines.Value("wrong_owner_bot_rows", wrongOwnerBotRows);
+        lines.Value("disabled_code", disabledCode);
     }
 
     /// <summary>The nine resolved configuration values, in the order 136-144 reads them.</summary>
@@ -1215,6 +1295,20 @@ static class BotPersistenceOracle
                 connection,
                 "SELECT COUNT(*) FROM persistent_bots WHERE parcel_id = @pid AND active = 1",
                 "@pid", parcelID);
+        }
+
+        /// <summary>
+        /// How many rows carry this bot's id, active or not. The pin's DELETE at
+        /// 400-405 removes the row rather than clearing <c>active</c>, so a
+        /// removal that answered OK and left the row would show here as 1.
+        /// </summary>
+        public long CountBot(UUID botID)
+        {
+            using SQLiteConnection connection = OpenRead(DbPath);
+            return CountRows(
+                connection,
+                "SELECT COUNT(*) FROM persistent_bots WHERE bot_id = @bid",
+                "@bid", botID.ToString());
         }
 
         private static bool AnyMessage(string fragment)

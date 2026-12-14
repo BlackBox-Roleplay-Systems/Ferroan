@@ -11,10 +11,11 @@ engine; the first lines of `store.txt` record the pin, those packages, the two p
 files compiled in, the doubles and the pinned methods the run drove.
 
 `store.txt` holds one block per scenario, each a list of `key value` lines in the
-format `fixtures/npc` uses. Thirteen scenarios, in this order: `error-codes`,
+format `fixtures/npc` uses. Fourteen scenarios, in this order: `error-codes`,
 `section-missing`, `enabled-false`, `enabled-key-missing`, `section-lower-miss`,
-`defaults`, `explicit-values`, `dotfile-database`, `schema-columns`,
-`caps-defaults`, `caps-configured`, `ttl` and `appearance-data`.
+`defaults`, `explicit-values`, `dotfile-database`, `remove-persistent`,
+`schema-columns`, `caps-defaults`, `caps-configured`, `ttl` and
+`appearance-data`.
 
 **Every value the run draws at runtime is recorded as a relation, never as a
 literal.** The born instants behind `created_at`, `updated_at` and `expires_at`
@@ -79,8 +80,25 @@ name parts off the configured string (149–150) while Ferroan reads them off Ru
 `Path` decomposition of the combined path. Those three are not in this fixture and
 are not proposed for it: `three_configured_names_build_a_different_file_than_the_pin`
 holds Ferroan's column, the table in its doc comment holds the pin's, and
-[docs/found/Q632.md](../../docs/found/Q632.md) records the decision and the
+[D247](../../docs/DECISIONS.md) keeps the decision and
+[docs/found/Q632.md](../../docs/found/Q632.md) the measurement, including the
 migration consequence of the empty-value case.
+
+`remove-persistent` is the only scenario that runs the pinned `RemovePersistent`
+(385–422), and it counts rows *per bot* rather than counting the table: three bots
+go in under two owners, bot 1 is removed, and `removed_bot_rows` is 0 while
+`other_bot_rows` is still 1. That pair is what the DELETE's `WHERE bot_id = @id`
+(400–405) buys, and a port that deleted by region, by parcel or by owner would
+answer `remove_code 0` and pass a test that counted the table alone. The rest of
+the block is the door's own order and its three refusals: `repeat_remove_code` is
+-1 because 392–396 finds the key already out of the set, `disabled_code` is -6
+because 387–388 answers before any table is touched, and `wrong_owner_code` is -1
+with `wrong_owner_bot_rows` still 1 because permission at 389 runs *before* the
+set test — so a caller that does not own a persistent bot learns nothing about the
+region's persistent set. That last pair is the half of `SetPersistent`'s
+`ALREADY`-before-permission gap this door does not leak, and it is recorded for
+Q550 rather than compared: Ferroan's `remove_persistent` takes no owner, because
+the pin's permission test reads the scene through `BotManager.CheckPermission`.
 
 `schema-columns` dumps the created file from SQLite itself rather than from the
 `CREATE TABLE` text at 186–221: one `column_<name> <type> <notnull>
