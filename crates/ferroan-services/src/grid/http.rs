@@ -110,6 +110,14 @@ impl GridHttp {
         self.inner.pool.as_ref().map(ferroan_db::Pool::closer)
     }
 
+    /// The service behind the connector. The groups connector's change
+    /// notifier lists the region servers through it
+    /// (`GroupsChangeNotice.cs` 218-221's `ServersOf`), in a Robust that
+    /// serves groups but not the grid route.
+    pub fn service(&self) -> Arc<GridService<dyn RegionStore, SystemClock>> {
+        self.inner.service.clone()
+    }
+
     /// Pool occupancy for a diagnostic dump, or `(0, 0)` for the Null
     /// provider.
     pub fn pool_occupancy(&self) -> (u32, u32) {
