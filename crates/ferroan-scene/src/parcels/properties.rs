@@ -1546,6 +1546,199 @@ mod tests {
         assert_eq!(counts[&east].owner, 1, "alice owns east, her bucket");
     }
 
+    /// `fixtures/prim-count/observations.json`, relative to this crate: what
+    /// the pinned `PrimCountModule` (AddObject 167–219, the getters 253–411
+    /// and Recount 445–480) answered for each case's final declarative
+    /// state, recorded by `cargo xtask prim-count generate` at the row's pin.
+    /// Every case is rebuilt here — the parcels become the map, the objects
+    /// become admitted groups in their counted state, and the selected,
+    /// sitting and attached flags become the three sets keyed by the root's
+    /// local id — and all six counts the module records for every parcel are
+    /// compared, not a total alone.
+    #[test]
+    fn the_tally_matches_every_recorded_pin_case() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/prim-count/observations.json");
+        let text = std::fs::read_to_string(&path).expect("the fixture reads");
+        let fixture: Fixture = serde_json::from_str(&text).expect("the fixture parses");
+        assert!(!fixture.cases.is_empty(), "the fixture carries cases");
+        for case in &fixture.cases {
+            assert!(!case.objects.is_empty(), "{} records objects", case.id);
+            let map = replay_map(case);
+            let (groups, selected, sitting, attached) = replay_groups(case);
+            let counts = prim_counts(
+                &map,
+                &groups,
+                &selected,
+                &[],
+                &HashMap::new(),
+                &HashSet::new(),
+                &sitting,
+                &attached,
+            );
+            for recorded in &case.counts {
+                let side = case
+                    .parcels
+                    .iter()
+                    .find(|parcel| parcel.side == recorded.side)
+                    .unwrap_or_else(|| panic!("{} records side {}", case.id, recorded.side));
+                let id = fixture_uuid(&side.global_id);
+                assert_eq!(
+                    counts[&id],
+                    PrimCounts {
+                        owner: recorded.owner,
+                        group: recorded.group,
+                        others: recorded.others,
+                        selected: recorded.selected,
+                        total: recorded.total,
+                        simulator: recorded.simulator,
+                    },
+                    "{} on {}",
+                    case.id,
+                    recorded.side
+                );
+            }
+        }
+    }
+
+    /// One case of the fixture: the layout the oracle's land channel served,
+    /// the parcels it seeded and the objects it added, beside the counts the
+    /// module answered for each parcel.
+    #[derive(serde::Deserialize)]
+    struct Fixture {
+        cases: Vec<RecordedCase>,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct RecordedCase {
+        id: String,
+        layout: String,
+        parcels: Vec<RecordedParcel>,
+        objects: Vec<RecordedObject>,
+        counts: Vec<RecordedCounts>,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct RecordedParcel {
+        side: String,
+        #[serde(rename = "globalId")]
+        global_id: String,
+        owner: String,
+        group: Option<String>,
+    }
+
+    /// The object's final state: the owner and group the parts carry, the
+    /// part positions in order, and the three flags the tally reads. The
+    /// local ids are the replay's own; the fixture records state, not ids.
+    #[derive(serde::Deserialize)]
+    struct RecordedObject {
+        owner: String,
+        group: Option<String>,
+        parts: Vec<[f32; 3]>,
+        temporary: bool,
+        selected: bool,
+        sitting: bool,
+        attached: bool,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct RecordedCounts {
+        side: String,
+        owner: i32,
+        group: i32,
+        others: i32,
+        selected: i32,
+        total: i32,
+        simulator: i32,
+    }
+
+    fn fixture_uuid(text: &str) -> Uuid {
+        text.parse().expect("the fixture's uuid")
+    }
+
+    /// The case's land as a map: `cover` is one parcel over the whole region
+    /// and `east-west` splits it at 128 m the way the oracle's `At` did, with
+    /// the fixture's own ids, owners and groups.
+    fn replay_map(case: &RecordedCase) -> ParcelMap {
+        let mut map = ParcelMap::empty([256, 256]).expect("region");
+        let east_west = case.layout == "east-west";
+        for (index, parcel) in case.parcels.iter().enumerate() {
+            let mut data = super::super::Parcel::estate_land(fixture_uuid(&parcel.owner), CLAIM);
+            data.id = fixture_uuid(&parcel.global_id);
+            data.group = parcel
+                .group
+                .as_deref()
+                .map(fixture_uuid)
+                .unwrap_or_else(Uuid::nil);
+            data.local_id = index as i32 + 1;
+            data.area = if east_west { 128 * 256 } else { 256 * 256 };
+            data.simwide_area = 256 * 256;
+            map.parcels.push(data);
+        }
+        let width = map.width;
+        let height = map.cells.len() / width;
+        let cells = Arc::make_mut(&mut map.cells);
+        for y in 0..height {
+            for x in 0..width {
+                cells[y * width + x] = if east_west && x >= width / 2 {
+                    2
+                } else {
+                    1
+                };
+            }
+        }
+        map
+    }
+
+    /// The case's objects as admitted groups in their counted state, beside
+    /// the selected, sitting and attached sets keyed by each root's local id.
+    fn replay_groups(
+        case: &RecordedCase,
+    ) -> (Vec<ObjectGroup>, HashSet<u32>, HashSet<u32>, HashSet<u32>) {
+        let mut groups = Vec::new();
+        let mut selected = HashSet::new();
+        let mut sitting = HashSet::new();
+        let mut attached = HashSet::new();
+        let mut next = 1u32;
+        for object in &case.objects {
+            let owner = fixture_uuid(&object.owner);
+            let group = object
+                .group
+                .as_deref()
+                .map(fixture_uuid)
+                .unwrap_or_else(Uuid::nil);
+            let root = next;
+            next += object.parts.len() as u32;
+            let mut parts = Vec::new();
+            for (index, position) in object.parts.iter().enumerate() {
+                let mut part = crate::xml::blank_part();
+                part.owner_id = owner;
+                part.group_id = group;
+                part.group_position = *position;
+                part.local_id = root + index as u32;
+                if index == 0 && object.temporary {
+                    part.flags = TEMPORARY_ON_REZ;
+                }
+                parts.push(part);
+            }
+            groups.push(ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts,
+            });
+            if object.selected {
+                selected.insert(root);
+            }
+            if object.sitting {
+                sitting.insert(root);
+            }
+            if object.attached {
+                attached.insert(root);
+            }
+        }
+        (groups, selected, sitting, attached)
+    }
+
     #[test]
     fn claim_dates_use_encode2() {
         assert_eq!(format_unix(0), None);
