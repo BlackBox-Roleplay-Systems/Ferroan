@@ -38,6 +38,12 @@ pub enum TerrainError {
     /// (`PhloxEngine.cs` 304, 310), and the region does not start (Q348).
     #[error("engine throttle configuration: {0}")]
     EngineThrottle(#[from] ferroan_scripting::EngineThrottleError),
+    /// The region ini's simulator environment could not be read: a
+    /// `[Chat]` distance Nini's `GetInt` cannot convert. The pin's
+    /// `PhloxEngine.Initialise` throws there (`PhloxEngine.cs` 279-285),
+    /// and the region does not start (Q460).
+    #[error("simulator configuration: {0}")]
+    SimulatorConfig(String),
 }
 
 #[derive(Debug, Error)]

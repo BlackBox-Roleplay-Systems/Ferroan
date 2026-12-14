@@ -143,6 +143,7 @@ mod script_clock;
 pub mod set_appearance;
 mod settings;
 mod sim_stats;
+pub mod simulator_data;
 pub mod sit;
 mod sky;
 mod store;
