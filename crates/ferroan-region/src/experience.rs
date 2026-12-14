@@ -2013,12 +2013,35 @@ mod tests {
             "mismatch",
             "the checked update with a stale original"
         );
+        // The case above answers `mismatch` whichever way the local arm treats
+        // `original`: the store holds `été`, so a dropped or blanked argument
+        // still leaves `stored != original` and the service still refuses. This
+        // one passes the stored value back and answers `success` only if the
+        // argument reached the service at all, and it writes a value of the same
+        // byte length so the size below still tells bytes from characters.
+        assert_eq!(
+            client
+                .update_key_value(experience, "alpha", "très", true, "été")
+                .await
+                .unwrap(),
+            "success",
+            "the checked update whose original is the value the store holds"
+        );
+        assert_eq!(
+            client
+                .get_key_value(experience, "alpha")
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("très"),
+            "the checked update did not write the new value"
+        );
         assert_eq!(client.get_key_count(experience).await.unwrap(), 1);
         assert_eq!(
             client.get_size(experience).await.unwrap(),
             10,
             "the pin's SUM(LENGTH(key) + LENGTH(value)) counts bytes: \
-             `alpha` is 5 and `été` is 5, where the characters would be 5 and 3"
+             `alpha` is 5 and `très` is 5, where the characters would be 5 and 4"
         );
         assert_eq!(
             client.get_keys(experience, 0, 10).await.unwrap(),
