@@ -10072,8 +10072,11 @@ mod scale_factor_tests {
     fn apply_scale_by_factor_scales_the_group_or_leaves_it() {
         // A two-part group admitted with the scales the recording carries:
         // the root <2, 0.5, 1.25> at the origin, the child <1.9, 1.9, 1.9>
-        // one metre east and two north of it.
-        let mut root = part([2.0, 0.5, 1.25], [0.0; 3]);
+        // one metre east and two north of it. The root carries an
+        // OffsetPosition of its own — the state the pin's guard keeps
+        // (2070-2071 scales the non-root parts' offsets only), and the one
+        // this test's last read witnesses.
+        let mut root = part([2.0, 0.5, 1.25], [4.0, -2.0, 0.5]);
         root.uuid = Uuid::from_u128(1);
         let mut child = part([1.9, 1.9, 1.9], [1.0, 2.0, 0.5]);
         child.uuid = Uuid::from_u128(2);
@@ -10121,7 +10124,8 @@ mod scale_factor_tests {
         assert!(same(scene.part_scale(child_id).unwrap()[1], 0.95));
         assert!(same(scene.part_offset(child_id).unwrap()[0], 0.5));
         assert!(same(scene.part_offset(child_id).unwrap()[2], 0.25));
-        // The root's own offset is not its position and stays at zero.
-        assert!(same(scene.part_offset(root_id).unwrap()[0], 0.0));
+        // The root's own OffsetPosition is not its position and stays: 4.0
+        // where a scaled root offset would answer 2.0.
+        assert!(same(scene.part_offset(root_id).unwrap()[0], 4.0));
     }
 }

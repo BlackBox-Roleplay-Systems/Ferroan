@@ -911,14 +911,21 @@ mod tests {
             root([10.0, 0.0, 0.0], [2.0, 0.5, 1.25]),
             child([1.0, 2.0, 0.5], [1.0, 2.0, 0.5]),
         ];
+        // The root part carries an OffsetPosition of its own: the pin scales
+        // the non-root parts' offsets only (2070-2071, `if (part !=
+        // group.RootPart)`), and a zero root offset would let the guard's
+        // absence pass unnoticed, its product still zero.
+        parts[0].offset = [3.0, -1.5, 0.25];
         let applied = object_change_scale(&mut parts, 0.5);
         let applied = applied.expect("the factor scales the group");
         assert_eq!(parts[0].scale, [1.0, 0.25, 0.625]);
         assert_eq!(parts[1].scale, [0.5, 1.0, 0.25]);
         // The pin scales the non-root parts' OffsetPosition (2070-2071).
         assert_eq!(parts[1].offset, [0.5, 1.0, 0.25]);
-        // The root's own offset is not its position and stays.
-        assert_eq!(parts[0].offset, [0.0; 3]);
+        // The root's own offset is not its position and stays: the very
+        // values a scaled root offset would have changed to [1.5, -0.75,
+        // 0.125].
+        assert_eq!(parts[0].offset, [3.0, -1.5, 0.25]);
         assert_eq!(parts[0].position, [10.0, 0.0, 0.0]);
         assert!(applied.changed);
         assert_eq!(applied.offers, vec![Offer::Full(1), Offer::Full(2)]);
