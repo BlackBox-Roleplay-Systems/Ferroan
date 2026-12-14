@@ -1637,7 +1637,11 @@ mod tests {
         let second = b"3 b8d3965aad78bf43699bbff8eca6c975".to_vec();
         let after = b"1 b8d3965aad78bf43699bbff8eca6c975".to_vec();
         let one_field = b"0".to_vec();
-        let three_fields = b"0 1 2".to_vec();
+        // Three fields whose first two both convert, so the length guard at
+        // 11063 is the only thing that skips the block. A longer block whose
+        // second field the constructor refuses (`0 1 2`) is skipped twice over
+        // and cannot tell `!= 2` from a guard that only refuses the short end.
+        let three_fields = b"9 b8d3965aad78bf43699bbff8eca6c975 tail".to_vec();
         let bad_corner = b"two b8d3965aad78bf43699bbff8eca6c975".to_vec();
         let bad_id = b"0 zzd3965aad78bf43699bbff8eca6c975".to_vec();
 
@@ -1700,6 +1704,9 @@ mod tests {
         let second = b"3 -3.25 90".to_vec();
         let after = b"1 1 2".to_vec();
         let two_fields = b"0 1".to_vec();
+        // Four fields whose first three all convert, shaped for the reason
+        // `three_fields` has above: the guard at 11081 must be the only thing
+        // that skips the block, or a guard refusing only the short end passes.
         let four_fields = b"0 1 2 3".to_vec();
         let bad_height = b"0 11.5 abc".to_vec();
         let bad_corner = b"two 1 2".to_vec();
