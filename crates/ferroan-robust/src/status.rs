@@ -26,7 +26,8 @@ use axum::{Router, middleware};
 use ferroan_config::Config;
 use ferroan_services::{
     AccountHttp, AgentPreferencesHttp, AliasHttp, AssetHttp, AuthHttp, AvatarHttp, EstateHttp,
-    ExperienceHttp, FriendsHttp, GridUserHttp, InventoryHttp, MuteListHttp, PresenceHttp,
+    ExperienceHttp, FriendsHttp, GridHttp, GridUserHttp, GroupsHttp, InventoryHttp, MuteListHttp,
+    OfflineImHttp, PresenceHttp,
 };
 
 const BUCKETS: &[f64] = &[0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0];
@@ -81,8 +82,11 @@ pub struct Pools {
     friends: Option<FriendsHttp>,
     inventory: Option<InventoryHttp>,
     mutelist: Option<MuteListHttp>,
+    offlineim: Option<OfflineImHttp>,
     estate: Option<EstateHttp>,
     experience: Option<ExperienceHttp>,
+    grid: Option<GridHttp>,
+    groups: Option<GroupsHttp>,
 }
 
 impl Pools {
@@ -141,6 +145,11 @@ impl Pools {
         self
     }
 
+    pub fn offlineim(mut self, http: OfflineImHttp) -> Self {
+        self.offlineim = Some(http);
+        self
+    }
+
     pub fn estate(mut self, http: EstateHttp) -> Self {
         self.estate = Some(http);
         self
@@ -148,6 +157,16 @@ impl Pools {
 
     pub fn experience(mut self, http: ExperienceHttp) -> Self {
         self.experience = Some(http);
+        self
+    }
+
+    pub fn grid(mut self, http: GridHttp) -> Self {
+        self.grid = Some(http);
+        self
+    }
+
+    pub fn groups(mut self, http: GroupsHttp) -> Self {
+        self.groups = Some(http);
         self
     }
 }
@@ -231,6 +250,13 @@ impl RobustMeters {
                     .map(MuteListHttp::pool_occupancy),
             ),
             (
+                "offlineim",
+                self.pools
+                    .offlineim
+                    .as_ref()
+                    .map(OfflineImHttp::pool_occupancy),
+            ),
+            (
                 "estate",
                 self.pools.estate.as_ref().map(EstateHttp::pool_occupancy),
             ),
@@ -240,6 +266,14 @@ impl RobustMeters {
                     .experience
                     .as_ref()
                     .map(ExperienceHttp::pool_occupancy),
+            ),
+            (
+                "grid",
+                self.pools.grid.as_ref().map(GridHttp::pool_occupancy),
+            ),
+            (
+                "groups",
+                self.pools.groups.as_ref().map(GroupsHttp::pool_occupancy),
             ),
         ] {
             match http {
@@ -625,6 +659,14 @@ fn prometheus(meters: &RobustMeters) -> String {
                 .map(MuteListHttp::pool_occupancy),
         ),
         (
+            "offlineim",
+            meters
+                .pools
+                .offlineim
+                .as_ref()
+                .map(OfflineImHttp::pool_occupancy),
+        ),
+        (
             "estate",
             meters.pools.estate.as_ref().map(EstateHttp::pool_occupancy),
         ),
@@ -635,6 +677,14 @@ fn prometheus(meters: &RobustMeters) -> String {
                 .experience
                 .as_ref()
                 .map(ExperienceHttp::pool_occupancy),
+        ),
+        (
+            "grid",
+            meters.pools.grid.as_ref().map(GridHttp::pool_occupancy),
+        ),
+        (
+            "groups",
+            meters.pools.groups.as_ref().map(GroupsHttp::pool_occupancy),
         ),
     ] {
         if let Some((open, idle)) = http {

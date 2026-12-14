@@ -679,6 +679,7 @@ fn a_region_start_sees_the_phlox_hash_values() {
             true,
             sink,
             routing(),
+            None,
         )
         .unwrap();
     assert!(start.finished, "the region start did not finish");
@@ -714,18 +715,21 @@ fn drop_hits(id: &str) -> u64 {
 /// self-review's finding at the merged tip named the gap — no test reached
 /// `FERROAN_EXECUTOR_START_SAYS`/`FERROAN_EXECUTOR_START_SAY_BYTES`, and no
 /// mutation removed either check, so a regression in the shout truncation
-/// readout would ship green. Sixty-five unsupported-algorithm calls in one
-/// drive stop the outbox at the 64 bound, the sixty-fifth shout is dropped,
+/// readout would ship green. One hundred twenty-nine unsupported-algorithm
+/// calls in one drive stop the outbox at the 128 bound, the one hundred
+/// twenty-ninth shout is dropped,
 /// the record says truncated and the readout counts the drop in the unit that
 /// reached its limit. The shout counts as the one say it is: the guards and
 /// the caps are the ones `ll_start_say` runs. The pin carries no matching cap
 /// — Phlox delivers every region-start chat inside the script's own call
 /// (docs/LIMITS.md `script.start-says`) — so what this test pins is
-/// Ferroan's observation bound, and the sixty-four delivered shouts are the
-/// pin's own recorded sha224 shout text, byte for byte. The bytes-cap branch
-/// is a backstop the shout cannot reach: the shout text is capped at
-/// `script.chat-bytes`, and 64 capped messages land exactly on the 65,536-byte
-/// cap, so the says cap always fires first; the readout's unit mapping is
+/// Ferroan's observation bound, and the one hundred twenty-eight delivered
+/// shouts are the pin's own recorded sha224 shout text, byte for byte. The
+/// bytes-cap branch is a backstop the shout cannot reach: the shout text is
+/// capped at `script.chat-bytes`, and 128 capped messages land exactly on the
+/// 131,072-byte cap — the same ratio the 64-message bound had to the
+/// 65,536-byte cap it doubled — so the says cap always fires first; the
+/// readout's unit mapping is
 /// pinned by the crate's own truncation-report unit test.
 #[test]
 fn a_region_start_outbox_stops_the_shouts_at_the_says_cap() {
@@ -741,14 +745,14 @@ fn a_region_start_outbox_stops_the_shouts_at_the_says_cap() {
         .unwrap_or_else(|| panic!("the compute_sha224 case carries no shout"));
 
     let mut source = String::from("default\n{\n    state_entry()\n    {\n");
-    for _ in 0..65 {
+    for _ in 0..129 {
         source.push_str("        ");
         source.push_str(sha224.expr);
         source.push_str(";\n");
     }
     source.push_str("    }\n}\n");
 
-    let expected: Vec<HostSay> = (0..64)
+    let expected: Vec<HostSay> = (0..128)
         .map(|_| HostSay {
             channel: DEBUG_CHANNEL,
             message: shout.clone(),
@@ -772,6 +776,7 @@ fn a_region_start_outbox_stops_the_shouts_at_the_says_cap() {
             true,
             sink,
             routing(),
+            None,
         )
         .unwrap();
     assert!(start.finished, "the region start did not finish");

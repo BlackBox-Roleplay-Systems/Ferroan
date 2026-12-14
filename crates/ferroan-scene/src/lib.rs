@@ -85,6 +85,8 @@
 pub mod animation;
 pub mod avatars;
 mod bits;
+pub mod bot;
+pub mod buy;
 pub mod client_flags;
 pub mod coarse;
 mod compress;
@@ -92,18 +94,30 @@ mod compressed_update;
 pub mod create_update;
 pub mod crossing;
 mod culling;
+pub mod descendents;
 pub mod entity_queue;
 mod environment;
 mod error;
 mod estate;
 mod estate_store;
+pub mod features;
 mod frame;
+mod gltf;
+pub mod health;
 mod height;
+pub mod iar;
 mod initial;
 pub mod inventory_rez;
+pub mod inventory_transfer;
+mod keyframe;
+pub mod land_id;
 mod link;
+pub mod linkset_store;
+pub mod media_write;
 mod merge;
+pub mod money;
 mod motion;
+pub mod npc;
 pub mod oar;
 pub mod oar_owners;
 mod obb;
@@ -112,6 +126,7 @@ pub mod object_permissions;
 pub mod object_properties;
 mod objects;
 pub mod parcels;
+mod particles;
 mod payloads;
 mod persist;
 mod prim_appearance;
@@ -119,19 +134,25 @@ mod prim_flags;
 pub mod prim_update;
 pub mod prioritizer;
 mod raw32;
+pub mod region_info;
 mod region_start;
+pub mod remote_data;
 mod rez;
 mod row_cell;
 mod script_clock;
 pub mod set_appearance;
 mod settings;
 mod sim_stats;
+pub mod sit;
 mod sky;
 mod store;
 mod stored_scene;
 mod viewer_cache;
 mod viewer_environment;
-pub use stored_scene::{PhysicsScaleLimits, PrimScaleLimits};
+pub use stored_scene::{
+    MEDIA_MIN_FACE_BYTES, MEDIA_REPLY_CAP, MediaFacts, PhysicsScaleLimits, PrimScaleLimits,
+};
+pub use xml::media_face_osd;
 pub mod take;
 pub mod terse;
 #[cfg(test)]
@@ -140,14 +161,25 @@ mod walk;
 #[cfg(test)]
 mod walk_capture;
 mod water;
+pub mod wind;
+pub mod wind_volumes;
 mod xml;
 
 pub use animation::{Anim, AnimationSet, AnimationTransfer, MAX_OTHER_ANIMATIONS, Movement};
 pub use avatars::{AvatarFull, AvatarLook, AvatarPacket, MAX_AVATAR_PACKETS};
+pub use buy::{
+    AgentTaskItem, BuyInbox, BuyJob, COPY_INVENTORY_UNAVAILABLE, ContentsSnapshot, CopyPerms,
+    ITEM_NO_TRANSFER, SALE_TYPE_CONTENTS, SALE_TYPE_COPY, SALE_TYPE_NOT, SALE_TYPE_ORIGINAL,
+    agent_item_from_task, copy_item_perms, part_creator_fields, removes_from_prim,
+};
 pub use coarse::{COARSE_EVERY_FRAMES, CoarseLocations, MAX_COARSE_LOCATIONS};
 pub use compress::TerrainLayer;
 pub use create_update::{CreateUpdateItem, create_update_packet};
 pub use crossing::{CROSS_JOBS, CrossInbox, CrossJob};
+pub use descendents::{
+    FolderRow, ItemRow, descendents_packets, folder_data_block, inventory_crc_real,
+    item_data_block, null_folder_block, null_item_block,
+};
 pub use entity_queue::{
     ANIMATIONS, CANCEL_KILL, ClassifiedUpdate, EntityUpdateQueue, FULL_UPDATE,
     FULL_UPDATE_WITH_ANIM, FieldPacket, KILL, MATERIAL_OVR, MAX_ENTITY_UPDATES, POSITION,
@@ -159,15 +191,21 @@ pub use environment::{
     store_region_environment,
 };
 pub use error::{ObjectError, TerrainError};
-pub use estate::{EstateAccess, EstateError, MAX_ESTATE_MANAGERS, open_estate, open_estate_on};
+pub use estate::{
+    EstateAccess, EstateError, MAX_ESTATE_MANAGERS, estate_region_flags, open_estate,
+    open_estate_on, open_stored_estate_on,
+};
 pub use estate_store::{EstateBan, StoredEstate, link_region, load_estate, write_estate};
 pub use ferroan_physics::CameraReply;
+pub use region_info::{EstateInfo, RegionInfoModel, RegionInfoSettings, RegionInfoWrite};
 // The frame's script-thread types cross to the region walk through the
 // scene's own API (`RegionScriptOutcome`), so the walk names them here and
 // the engine stays linked through the scene alone (P4.17, D123). The frame's
 // rez path carries the routing types too: the script-start refusal names the
 // owning object and reads the region's engine layout (D125, Q294).
-pub use ferroan_scripting::{EngineLayout, HostSay, RegionNote, RegionSink, RezRouting};
+pub use ferroan_scripting::{
+    EngineLayout, HostSay, RegionNote, RegionSink, RemoteDataPost, RezRouting,
+};
 pub use frame::{
     CHILD_NOTICE_QUEUE, ChildNotice, ChildPass, ChildViewStored, ChildViewUpdate, DeleteRights,
     HopReturn, Leaving, LocalTeleport, MovedAway, ParcelSender, Pending, Presence, Seat,
@@ -175,13 +213,19 @@ pub use frame::{
 };
 pub use height::{Heightmap, REVISION_V2_GZIP, movement_z};
 pub use initial::{DEFAULT_INITIAL_TERRAIN, InitialTerrain};
+pub use linkset_store::{LINKSETDATA_MAX, LinksetStore, LinksetStoreEntry};
+pub use media_write::{MediaError, MediaWrite};
 pub use merge::{MERGE_MASK, clip_bounding_size, merge_with_bounding};
 pub use motion::{Applied, MAX_DRAW_DISTANCE, Motion, MotionUpdate, ReturnData, clock_ms};
 pub use oar::{
-    ArchivedRegion, LoadOarOptions, LoadOarParse, LoadOarRegion, OarEntry, OarEstateWrite,
-    OarReport, OarSceneSettings, OarSettings, OarSettingsLoad, OarSettingsOutcome, OarSource,
-    OarTerrain, SimulatorRegion, load_oar, load_oar_settings, load_oar_terrain,
-    load_oar_terrain_baked, load_oar_with, parse_load_oar,
+    ArchiveCandidate, ArchivePermissions, ArchivedRegion, LoadOarOptions, LoadOarParse,
+    LoadOarRegion, MemberKind, OarEntry, OarEstateWrite, OarReport, OarSceneSettings, OarSettings,
+    OarSettingsLoad, OarSettingsOutcome, OarSource, OarTerrain, PermissionClass, SaveError,
+    SaveMember, SaveOarOptions, SaveOarParse, SaveObject, SaveRegion, SaveReport, ScenesGroup,
+    SimulatorRegion, archivable, can_archive_object, create_control_file, land_data_path, load_oar,
+    load_oar_settings, load_oar_terrain, load_oar_terrain_baked, load_oar_with, member_plan,
+    object_body, object_filename, object_path, parse_load_oar, parse_save_oar, save_oar,
+    save_oar_to_file, save_object, terrain_body,
 };
 pub use object_change::PrimEdit;
 pub use objects::{
@@ -190,7 +234,7 @@ pub use objects::{
 };
 pub use payloads::{
     DynAttrs, Keyframe, KeyframeMotion, LinksetData, LinksetEntry, MaterialOverride, MediaFace,
-    ObjectAnimation, PhysicsInertia, RenderMaterials, Vehicle,
+    ObjectAnimation, PhysicsInertia, RenderMaterials, Vehicle, media_face_wire,
 };
 pub use persist::{
     BACKUP_COPY_TICKS, BackupBatch, BackupFacts, BackupPolicy, DEFAULT_BACKUP_FRAMES,
@@ -207,6 +251,7 @@ pub use rez::RezRequest;
 pub use script_clock::region_clock;
 pub use settings::{
     RegionSettings, SettingsSource, SpawnPoint, open_region_settings, store_region_settings,
+    store_region_settings_on,
 };
 pub use sky::{ASSET_TYPE_TEXTURE, AbsCoefData, FrameError, MCoefData, SkyData};
 pub use store::{
@@ -222,6 +267,7 @@ pub use walk::AVATAR_SIZE_Z;
 pub use water::WaterData;
 pub use xml::blank_part;
 pub use xml::{
-    from_coalesced_xml, from_coalesced_xml_data, from_original_xml, from_xml2, to_coalesced_xml,
-    to_original_xml, to_xml2, to_xml2_in_region,
+    CreatorNames, ObjectXmlOptions, from_coalesced_xml, from_coalesced_xml_data, from_original_xml,
+    from_xml2, to_coalesced_xml, to_original_xml, to_original_xml_in_region, to_xml2,
+    to_xml2_in_region, to_xml2_in_region_with, to_xml2_with,
 };

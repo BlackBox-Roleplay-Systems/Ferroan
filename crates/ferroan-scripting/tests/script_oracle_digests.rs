@@ -8,12 +8,10 @@
 //! never edit the same digest line. This test walks the fixtures directory
 //! instead of listing the sets, and holds three things: every `<set>.sha256` it
 //! finds must match its recording; every `<set>.txt` that is not a `*-cases.txt`
-//! input must have its `<set>.sha256`; and the count must not fall below the
-//! twenty-two the tool records. So neither a digest lost from those twenty-two
-//! nor a
-//! digest never written at all passes unseen, and no row has to keep a list
-//! here. `verify` adds the other half, failing on any file in the directory no
-//! set writes.
+//! input must have its `<set>.sha256`; and the count must not fall below a
+//! fixed floor. So neither a digest lost below that floor nor a digest never
+//! written at all passes unseen, and no row has to keep a list here. `verify`
+//! adds the other half, failing on any file in the directory no set writes.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -52,19 +50,10 @@ fn every_recording_set_matches_its_digest() {
         );
         sets += 1;
     }
-    // The twenty-three sets the oracle records. The digests split at eleven
-    // (Q432; timers landed with Q258 before the split), and Q337's `vec` and
-    // Q360's three `json*` sets joined before this test was carried onto main;
-    // Q361's `json-set` joined with that merge, Q339's `rot` with the next,
-    // Q418's `ossl` with merge round 7, Q260's `sensors` and Q363's
-    // `listmatch` with merges, Q343's `hash` with this one, Q357's `sort` on
-    // its own branch, and Q270's `service` with the merge that joined the two,
-    // so the floor is twenty-three. The count is the directory's own and not a
-    // remembered one, and a merge is where the two come apart: `origin/main`
-    // holds twenty-two sets against a floor of twenty-one, so a floor carried
-    // through unchanged would let a digest go missing unseen. A set is only ever
-    // added, so fewer means a digest went missing.
-    assert!(sets >= 23, "found {sets} recording sets");
+    // The sets are discovered by the walk above, and a set is only ever added.
+    // This number is a fixed lower bound, not a count of the sets: no row raises
+    // it when its own set joins. Fewer than the floor means a digest went missing.
+    assert!(sets >= 31, "found {sets} recording sets");
     assert!(
         !names.iter().any(|name| name == "digest.txt"),
         "the joined digest.txt is gone (Q432); each set has its own .sha256"

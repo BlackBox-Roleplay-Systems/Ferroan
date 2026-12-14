@@ -28,3 +28,44 @@ Ferroan's own lists (D161, TB268).
 `crates/ferroan-services/tests/regions_null.rs` replays the file. The MySQL
 cross-read has no fixture: `cargo xtask grid cross mysql` runs the pinned plugin
 and the Rust provider against one database and compares them in both directions.
+
+`service.json` and `service-mysql.json` are the recorded `POST /grid` replies of
+the pinned `GridService` and `GridServerPostHandler` on a loopback server over
+the Null provider and over MySQL, at the same pin, beside a `uri` step per
+recorded `RegionURI` form: the parse the pin's parser gives it, field by field,
+because over the wire a name the parser refuses and one it accepts with no
+matching row answer the same document. `cargo xtask grid
+service-generate` writes them and `cargo xtask grid service-verify` compares a
+repeat run byte for byte, then replays both through the Rust handler: the seed
+rows through the store the service holds, the POST bodies through its router,
+and the status, the content type and the reply bytes against the recording, and
+it parses each recorded `NAME` form with the Rust `RegionURI` and compares every
+field. The fixture carries the realm and the behavior keys the run used, so the
+replay builds the same settings the pin ran with. Where the two providers disagree — a
+malformed flags cell the Null provider keeps and MySQL refuses, a row without an
+endpoint, a scoped read, and a take of a zero-scope row under another scope,
+which Null refuses and MySQL registers because its overlap search carries the
+`ScopeID` clause while the Null provider never reads the scope — each file
+records its own provider's answer, so a port that answers one provider's shape
+fails the other file. Every registration carries the zero scope, the scope the
+seed rows are stored under, so the reservation, authenticate, `NoMove` and
+`LockedOut` refusals are recorded on both; the one non-zero-scope registration
+is the disagreement above.
+`null_grid_service_matches_the_pin` and `mysql_grid_service_matches_the_pin` in
+`crates/ferroan-services/tests/grid_service.rs` are the replay.
+
+`host-names.txt` is the host gate's recording: 457 `HOST` rows of
+`Uri.CheckHostName` on .NET 10.0.15, each the probe's label, the name as
+hex-encoded UTF-8, the answer and the name's UTF-16 length, under `RUNTIME`,
+`ENUM` and `ROWS` header lines. `the_accept_set_is_the_pins` in
+`crates/ferroan-services/src/grid/host_name.rs` reads it and compares the port
+against every row, which is how the accept and refuse sets, the enum values and
+the absence of a `Basic` answer are checked rather than asserted.
+`cargo xtask grid host-names-verify` regenerates the file through the committed
+case list in `xtask/src/host_names.rs` and the reader in
+[tools/host-name-oracle](../../tools/host-name-oracle/README.md) and compares
+it byte for byte, so the runtime it names, its row count and every answer are
+checked by a command ([D202](../../docs/DECISIONS.md)); `host-names-generate`
+rewrites it on the runtime at hand, and
+[docs/found/Q29d.md](../../docs/found/Q29d.md) records the encoding and the row
+format.
