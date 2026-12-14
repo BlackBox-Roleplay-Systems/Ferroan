@@ -275,9 +275,9 @@ fn region_server_ini(region: &RegionIni<'_>) -> Result<String, String> {
     // Q482c: the Ferroan home region's remote console, which the bot's
     // `teleport home` trigger speaks. The C# regions never carry it.
     let console_line = match region.console_pass {
-        Some(pass) => format!(
-            "\n    ConsoleUser = \"{CONSOLE_USER}\"\n    ConsolePass = \"{pass}\""
-        ),
+        Some(pass) => {
+            format!("\n    ConsoleUser = \"{CONSOLE_USER}\"\n    ConsolePass = \"{pass}\"")
+        }
         None => String::new(),
     };
     let mut ini = format!(
@@ -3410,7 +3410,9 @@ fn start_region_with(
     if spec.objects_culling {
         ini.push_str("\n[InterestManagement]\n    ObjectsCullingByDistance = true\n");
     }
-    if !spec.ferroan && let Some(leg) = spec.teleport_probe {
+    if !spec.ferroan
+        && let Some(leg) = spec.teleport_probe
+    {
         // Q482c: the capture patch's probe module. The C# region fires the
         // mirrored LSL legs once its first settled root agent appears; the
         // away mode's cross leg targets the home region.

@@ -66,7 +66,7 @@ pub use names::{
 };
 pub use return_hop::{ROOT_WAIT, ReturnPose, ReturnSlot, UPDATE_WAIT};
 pub use server_teleport::{
-    SERVER_TELEPORT_QUEUE, HomeInfo, HomeOutcome, HomeSource, ServerTeleportCommand,
+    HomeInfo, HomeOutcome, HomeSource, SERVER_TELEPORT_QUEUE, ServerTeleportCommand,
     ServerTeleportHub,
 };
 pub use source_hop::{

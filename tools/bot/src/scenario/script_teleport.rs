@@ -34,10 +34,10 @@ use glam::Vec3;
 
 use crate::session::Session;
 use crate::world;
-use ferroan_protocol::msgs::AgentMovementComplete;
 use ferroan_protocol::Msg;
+use ferroan_protocol::msgs::AgentMovementComplete;
 
-use super::{Harness, Neighbour, RegionConsole, cross_arrival, enter, leave, region_handle, STEP};
+use super::{Harness, Neighbour, RegionConsole, STEP, cross_arrival, enter, leave, region_handle};
 
 /// The seeded home and its look, the neighbour scenario's arrival position.
 const HOME_SEED: &str = "<128, 128, 30>";
@@ -94,9 +94,7 @@ pub(super) async fn run(http: &reqwest::Client, harness: &Harness) -> Result<Str
         let command = format!("teleport home {}", harness.owner.principal_id);
         let answer = console_command(http, console, &command).await?;
         if !answer.contains("queued") {
-            return Err(format!(
-                "the console did not queue the home leg: {answer}"
-            ));
+            return Err(format!("the console did not queue the home leg: {answer}"));
         }
     }
     let (mut away, _seed) = cross_arrival(
@@ -121,12 +119,7 @@ pub(super) async fn run(http: &reqwest::Client, harness: &Harness) -> Result<Str
     if horizontal > LANDING_SLACK {
         return Err(format!(
             "the within leg landed at {:.1},{:.1},{:.1}, target {:.1},{:.1},{:.1}",
-            landed.x,
-            landed.y,
-            landed.z,
-            LEG_TARGET.x,
-            LEG_TARGET.y,
-            LEG_TARGET.z
+            landed.x, landed.y, landed.z, LEG_TARGET.x, LEG_TARGET.y, LEG_TARGET.z
         ));
     }
     // Leg 3, cross back home: the probe fires it; the bot rides the arrival.
@@ -208,10 +201,7 @@ async fn seed_home(
         .await
         .map_err(|error| format!("the readback could not be read: {error}"))?;
     if !status.is_success() || !body.contains(&region) || !body.contains("128, 128, 30") {
-        return Err(format!(
-            "the home row did not read back: {}",
-            head(&body)
-        ));
+        return Err(format!("the home row did not read back: {}", head(&body)));
     }
     Ok(())
 }
@@ -227,12 +217,18 @@ async fn console_command(
     let base = console.url.trim_end_matches('/');
     let start = http
         .post(format!("{base}/StartSession/"))
-        .form(&[("USER", console.user.as_str()), ("PASS", console.pass.as_str())])
+        .form(&[
+            ("USER", console.user.as_str()),
+            ("PASS", console.pass.as_str()),
+        ])
         .send()
         .await
         .map_err(|error| format!("the console session failed: {error}"))?;
     if !start.status().is_success() {
-        return Err(format!("the console refused the session: {}", start.status()));
+        return Err(format!(
+            "the console refused the session: {}",
+            start.status()
+        ));
     }
     let text = start
         .text()

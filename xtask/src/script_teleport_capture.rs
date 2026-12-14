@@ -258,10 +258,7 @@ fn check_channel(channel: &[u8], pinned: bool, label: &str) -> Result<(), String
 }
 
 fn fmt_position(position: [f32; 3]) -> String {
-    format!(
-        "({:.1},{:.1},{:.1})",
-        position[0], position[1], position[2]
-    )
+    format!("({:.1},{:.1},{:.1})", position[0], position[1], position[2])
 }
 
 /// The three legs, asserted on the raw captures of a run or on the committed
@@ -280,18 +277,18 @@ fn assert_legs(
         .arrivals
         .first()
         .ok_or("home capture has no AgentMovementComplete")?;
-    let spawn_expected = if expect.csharp_home { SPAWN } else { FERROAN_SPAWN };
+    let spawn_expected = if expect.csharp_home {
+        SPAWN
+    } else {
+        FERROAN_SPAWN
+    };
     if spawn.position != spawn_expected {
         return Err(format!(
             "the home spawn arrival is at {}, expected {spawn_expected:?}",
             fmt_position(spawn.position)
         ));
     }
-    check_channel(
-        &spawn.channel,
-        expect.csharp_home,
-        "the home spawn arrival",
-    )?;
+    check_channel(&spawn.channel, expect.csharp_home, "the home spawn arrival")?;
     let first_start = home
         .starts
         .first()
@@ -334,14 +331,8 @@ fn assert_legs(
         expect.csharp_home,
         "the home cross-back arrival",
     )?;
-    if !home
-        .handshakes
-        .iter()
-        .any(|&index| index > last_start)
-    {
-        return Err(
-            "home capture has no RegionHandshake for the cross-back circuit".to_string(),
-        );
+    if !home.handshakes.iter().any(|&index| index > last_start) {
+        return Err("home capture has no RegionHandshake for the cross-back circuit".to_string());
     }
     if !home.locals.is_empty() {
         return Err("home capture carries a within-region TeleportLocal".to_string());
@@ -432,9 +423,7 @@ fn assert_legs(
         ));
     }
     if neighbour.handshakes.is_empty() {
-        return Err(
-            "neighbour capture has no RegionHandshake for the arrival circuit".to_string(),
-        );
+        return Err("neighbour capture has no RegionHandshake for the arrival circuit".to_string());
     }
 
     let spawn_note = if expect.csharp_home {
@@ -493,10 +482,8 @@ fn redact(
                 super::object_cross::project(&packet, &arrival)
             }
             TeleportFailed::ID => {
-                let mut failed = super::object_cross::decode_original::<TeleportFailed>(
-                    &packet,
-                    &record.bytes,
-                )?;
+                let mut failed =
+                    super::object_cross::decode_original::<TeleportFailed>(&packet, &record.bytes)?;
                 if failed.info.agent_id != owner {
                     return Err("the failure names another agent".to_string());
                 }
@@ -528,14 +515,18 @@ fn verify(label: &str, records: &[Record]) -> Result<(), String> {
             parse_packet(&record.bytes).map_err(|_| format!("{label} has an invalid datagram"))?;
         match packet.id {
             TeleportStart::ID => {
-                let _ = super::object_cross::decode_original::<TeleportStart>(&packet, &record.bytes)?;
+                let _ =
+                    super::object_cross::decode_original::<TeleportStart>(&packet, &record.bytes)?;
             }
             RegionHandshake::ID => {
-                let _ =
-                    super::object_cross::decode_original::<RegionHandshake>(&packet, &record.bytes)?;
+                let _ = super::object_cross::decode_original::<RegionHandshake>(
+                    &packet,
+                    &record.bytes,
+                )?;
             }
             TeleportLocal::ID => {
-                let _ = super::object_cross::decode_original::<TeleportLocal>(&packet, &record.bytes)?;
+                let _ =
+                    super::object_cross::decode_original::<TeleportLocal>(&packet, &record.bytes)?;
             }
             AgentMovementComplete::ID => {
                 let _ = super::object_cross::decode_original::<AgentMovementComplete>(
@@ -731,8 +722,7 @@ mod tests {
             handshake(),
             arrival(owner, session, LEG_TARGET, csharp_channel()),
         ];
-        let error =
-            assert_legs(&no_prestart, &neighbour, &Expect::live(owner, true)).unwrap_err();
+        let error = assert_legs(&no_prestart, &neighbour, &Expect::live(owner, true)).unwrap_err();
         assert!(error.contains("DisableCancel"), "{error}");
         // The pre-start on the Ferroan home fails the Ferroan assertion.
         let prestart = vec![
@@ -743,8 +733,7 @@ mod tests {
             handshake(),
             arrival(owner, Uuid::from_u128(9), LEG_TARGET, ferroan_channel()),
         ];
-        let error =
-            assert_legs(&prestart, &neighbour, &Expect::live(owner, false)).unwrap_err();
+        let error = assert_legs(&prestart, &neighbour, &Expect::live(owner, false)).unwrap_err();
         assert!(error.contains("no pre-start"), "{error}");
         // The Ferroan shape passes the Ferroan assertion, and its summary
         // carries the run's own spawn lift.
@@ -755,8 +744,7 @@ mod tests {
             handshake(),
             arrival(owner, Uuid::from_u128(9), LEG_TARGET, ferroan_channel()),
         ];
-        let summary =
-            assert_legs(&ferroan_home, &neighbour, &Expect::live(owner, false)).unwrap();
+        let summary = assert_legs(&ferroan_home, &neighbour, &Expect::live(owner, false)).unwrap();
         assert!(summary.contains("25.81"), "{summary}");
         // The C# spawn's lift on the Ferroan home fails that assertion.
         let csharp_lift = vec![
@@ -766,8 +754,7 @@ mod tests {
             handshake(),
             arrival(owner, Uuid::from_u128(9), LEG_TARGET, ferroan_channel()),
         ];
-        let error =
-            assert_legs(&csharp_lift, &neighbour, &Expect::live(owner, false)).unwrap_err();
+        let error = assert_legs(&csharp_lift, &neighbour, &Expect::live(owner, false)).unwrap_err();
         assert!(error.contains("spawn arrival"), "{error}");
     }
 
@@ -865,9 +852,8 @@ mod tests {
             [128.0, 128.0, 24.8],
             [129.0, 128.0, 30.0],
         ] {
-            let error =
-                assert_legs(&home, &neighbour_at(position), &Expect::live(owner, true))
-                    .unwrap_err();
+            let error = assert_legs(&home, &neighbour_at(position), &Expect::live(owner, true))
+                .unwrap_err();
             assert!(error.contains("island ground"), "{error}");
         }
     }
@@ -883,7 +869,10 @@ mod tests {
         assert!(error.contains("cross-back arrival"), "{error}");
         // A failure packet fails the scan with its reason.
         let failed = TeleportFailed::default();
-        let mut capture = vec![handshake(), arrival(owner, Uuid::from_u128(8), SPAWN, csharp_channel())];
+        let mut capture = vec![
+            handshake(),
+            arrival(owner, Uuid::from_u128(8), SPAWN, csharp_channel()),
+        ];
         capture.push(datagram(&failed));
         let error = scan(&capture, &Expect::live(owner, true), "home capture").unwrap_err();
         assert!(error.contains("teleport failure"), "{error}");
@@ -895,7 +884,8 @@ mod tests {
         let (home, neighbour) = csharp_run(owner, Uuid::from_u128(8));
         let agent = agent_alias().unwrap();
         let session = session_alias().unwrap();
-        let dir = std::env::temp_dir().join(format!("script-teleport-replay-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("script-teleport-replay-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         write(
             &dir.join("home.cap"),

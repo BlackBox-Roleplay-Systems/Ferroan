@@ -131,10 +131,7 @@ fn parse(args: &[&str]) -> Result<Parsed, String> {
             if rest.len() != 1 {
                 return Err(format!("teleport: home takes the agent alone; {USAGE}"));
             }
-            (
-                "home",
-                ServerTeleport::Home,
-            )
+            ("home", ServerTeleport::Home)
         }
         "within" => {
             let (position, look_at) = numbers(&rest[1..], leg)?;
@@ -180,9 +177,17 @@ fn numbers(words: &[&str], leg: &str) -> Result<([f32; 3], [f32; 3]), String> {
     let (position_words, look_words): (&[&str], &[&str]) = match words.len() {
         3 => (&words[..3], &[]),
         6 => (&words[..3], &words[3..]),
-        _ => return Err(format!("teleport: {leg} takes X Y Z and an optional look; {USAGE}")),
+        _ => {
+            return Err(format!(
+                "teleport: {leg} takes X Y Z and an optional look; {USAGE}"
+            ));
+        }
     };
-    let position = [num(position_words[0])?, num(position_words[1])?, num(position_words[2])?];
+    let position = [
+        num(position_words[0])?,
+        num(position_words[1])?,
+        num(position_words[2])?,
+    ];
     let look_at = if look_words.is_empty() {
         DEFAULT_LOOK
     } else {
@@ -192,7 +197,11 @@ fn numbers(words: &[&str], leg: &str) -> Result<([f32; 3], [f32; 3]), String> {
             num(look_words[2])?,
         ]
     };
-    if !position.iter().chain(look_at.iter()).all(|value| value.is_finite()) {
+    if !position
+        .iter()
+        .chain(look_at.iter())
+        .all(|value| value.is_finite())
+    {
         return Err("teleport: the position and the look must be finite".to_string());
     }
     Ok((position, look_at))
@@ -247,8 +256,7 @@ mod tests {
             }
         ));
 
-        let region =
-            parse(&["region", AGENT, "0x0003e8000003e800", "40", "200", "30"]).unwrap();
+        let region = parse(&["region", AGENT, "0x0003e8000003e800", "40", "200", "30"]).unwrap();
         assert_eq!(region.leg, "region");
         assert!(matches!(
             region.spec,
