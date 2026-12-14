@@ -220,15 +220,22 @@ mod tests {
     /// either.
     #[test]
     fn the_source_scan_takes_the_first_script_item_of_the_name() {
+        // The three ids are distinct on purpose: `blank_item` gives every
+        // item the nil id, and an assertion on the found item's id reads as
+        // satisfied by whichever item the scan took. A scan that dropped the
+        // type filter would answer the same-named texture under the script.
         let mut texture = blank_item(1);
         texture.name = "loader".to_owned();
         texture.asset_type = 0;
+        texture.item_id = Uuid::from_u128(0x4520_0031);
         let mut script = blank_item(2);
         script.name = "loader".to_owned();
         script.asset_type = ASSET_TYPE_LSL_TEXT;
+        script.item_id = Uuid::from_u128(0x4520_0032);
         let mut other = blank_item(3);
         other.name = "other".to_owned();
         other.asset_type = ASSET_TYPE_LSL_TEXT;
+        other.item_id = Uuid::from_u128(0x4520_0033);
         let script_id = script.item_id;
         let items = [texture, script, other];
         let found = src_script_item(&items, "loader").map(|item| item.item_id);
