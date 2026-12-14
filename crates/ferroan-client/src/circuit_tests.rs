@@ -3011,13 +3011,14 @@ async fn a_server_region_spec_starts_the_hop_with_its_own_flags() {
 async fn the_home_door_sends_the_pins_three_refusal_sentences() {
     use ferroan_protocol::msgs::TeleportFailed;
     let region = crate::teleport::TeleportRegion::flat([128.0, 128.0, 25.0]);
+    // The pin's own sentences, transcribed from `EntityTransferModule.cs`
+    // 1716-1749 at Pin10 and re-verified against the read-only checkout:
+    // literals here, so the constants the production sends are checked
+    // against them rather than assumed by them.
     let cases: Vec<(HomeOutcome, Option<&str>)> = vec![
-        (HomeOutcome::NoUser, Some(crate::teleport::HOME_NO_USER)),
-        (
-            HomeOutcome::NoHomeSet,
-            Some(crate::teleport::HOME_NO_HOME_SET),
-        ),
-        (HomeOutcome::NoRegion, Some(crate::teleport::HOME_NO_REGION)),
+        (HomeOutcome::NoUser, Some("Your home region not found")),
+        (HomeOutcome::NoHomeSet, Some("Home set not")),
+        (HomeOutcome::NoRegion, Some("Home region not found")),
         (HomeOutcome::Failed, None),
     ];
     for (outcome, reason) in cases {
@@ -3153,9 +3154,11 @@ async fn the_home_door_refuses_in_transit_and_child_before_the_read() {
         .unwrap()
         .decode::<TeleportFailed>()
         .unwrap();
+    // The pin's own in-transit sentence (`EntityTransferModule.cs` 1716 at
+    // Pin10), a literal so the constant is checked rather than assumed.
     assert_eq!(
         ferroan_protocol::field_str(&failed.info.reason),
-        crate::teleport::HOME_IN_TRANSIT
+        "Already processing a teleport"
     );
 
     let slot = crate::return_hop::ReturnSlot::new(true);
