@@ -36274,10 +36274,13 @@ mod tests {
             "the refusal is counted"
         );
         let readout = ferroan_diag::render();
+        // The literal again, as the interval test's readout pins its own:
+        // the readout must carry the 4 jobs the `region.terrain-saves` row
+        // in `docs/LIMITS.md` documents, not whatever `TERRAIN_SAVE_JOBS`
+        // has drifted to — an expectation built from the constant under
+        // test passes at every value of it.
         assert!(
-            readout.contains(&format!(
-                "limit region.terrain-saves hard refuse configured={TERRAIN_SAVE_JOBS}"
-            )),
+            readout.contains("limit region.terrain-saves hard refuse configured=4"),
             "the readout carries the documented limit\n{readout}"
         );
         assert!(
@@ -36288,9 +36291,15 @@ mod tests {
         while rx.try_recv().is_ok() {
             queued += 1;
         }
+        // The literal 4 again: the channel holds exactly the 4 jobs the
+        // `region.terrain-saves` row in `docs/LIMITS.md` documents. The
+        // filler loop above stays sized by the constant — it fills whatever
+        // capacity the production channel carries — and the literals are
+        // what pin that capacity at the documented value from the assertion
+        // side, whether the constant drifts up or down.
         assert_eq!(
-            queued, TERRAIN_SAVE_JOBS,
-            "the channel holds exactly the cap"
+            queued, 4,
+            "the channel holds exactly the cap `docs/LIMITS.md` documents"
         );
         assert!(
             map.terrain_tick_pending(),
