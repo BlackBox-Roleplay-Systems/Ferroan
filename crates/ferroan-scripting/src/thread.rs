@@ -1600,15 +1600,16 @@ fn apply_timer_request(
 /// The clock ticks one engine sleep of seconds makes, in whole
 /// milliseconds — rounded, not counted up. The engine's sleep field is
 /// float seconds and the host's sleeps write integer milliseconds through
-/// it (`ms / 1000.0f`), so the float's own error lands half the values a
-/// hair above their exact reading: 100 ms comes back as 100.000000149 and
-/// 25 ms as 25.000000373, while 15 ms comes back as 14.999999665. The
-/// pin's `ScriptSleep` adds the exact integer to `NextWakeup`
+/// it (`ms / 1000.0f`), so the float's own error lands four of the row's
+/// five pause values a hair above their exact reading: 100 ms comes back
+/// as 100.000001490, 50 ms as 50.000000745, 25 ms as 25.000000373 and
+/// 1 ms as 1.000000047, while 15 ms comes back as 14.999999665 — all five
+/// measured. The pin's `ScriptSleep` adds the exact integer to `NextWakeup`
 /// (`LSLSystemAPI.cs` 248 at Pin10), so the round recovers the millisecond
 /// the host wrote for every value the rows carry; the ceil would over-tick
-/// the values that land above by one. A raw `llSleep` fraction the pin
-/// truncates (`(int)(sec * 1000)`, 2824) rounds the same way for every
-/// value its recordings hold.
+/// the four that land above by one — the 1 ms pause to 2. A raw `llSleep`
+/// fraction the pin truncates (`(int)(sec * 1000)`, 2824) rounds the same
+/// way for every value its recordings hold.
 fn sleep_ms(sleep: f32) -> u64 {
     let millis = f64::from(sleep) * 1000.0;
     if !millis.is_finite() || millis <= 0.0 {
@@ -7918,6 +7919,47 @@ print(ll.UnescapeURL(\"%FF%41\"))
             "the over-long answer was not refused by the cap: {error}"
         );
         thread.stop().unwrap();
+    }
+
+    /// The engine sleep's float error, recovered — the review round's
+    /// sign-off on this row's ceil-to-round move, re-measured: the host
+    /// writes the pause's whole milliseconds through the engine's
+    /// float-seconds field (`static_cast<float>(sleep_ms) / 1000.0f`,
+    /// `executor.cpp` 2485), so the field reads four of the five values a
+    /// hair above their integer and one below; the round recovers the pin's
+    /// exact integer for every pause the rows carry — `ScriptSleep` adds
+    /// `(ulong)ms` to `NextWakeup` (`LSLSystemAPI.cs` 248 at Pin10) — while
+    /// a ceil would answer 2, 15, 26, 51 and 101 for 1, 15, 25, 50 and
+    /// 100 ms. The raw `llSleep` fractions, which the pin truncates out of
+    /// a float product (`(int)(sec * 1000)`, 2824), read back the same
+    /// whole numbers under the round for the values measured here
+    /// (`.scratch/logs/sleep-arithmetic-q375.log`, quoted in
+    /// docs/found/Q375.md).
+    #[test]
+    fn sleep_ms_recovers_the_pins_exact_integer_for_every_pause_the_rows_carry() {
+        for ms in [1u32, 15, 25, 50, 100] {
+            // The host's write, mirrored: whole milliseconds over 1000.0f,
+            // the cast the way `static_cast<float>` writes it.
+            assert_eq!(
+                sleep_ms((ms as f32) / 1000.0f32),
+                u64::from(ms),
+                "the {ms} ms pause did not recover its integer"
+            );
+        }
+        for (sec, ms) in [
+            (0.1f32, 100u64),
+            (0.05, 50),
+            (0.025, 25),
+            (0.015, 15),
+            (0.001, 1),
+            (600.0, 600000),
+        ] {
+            assert_eq!(
+                sleep_ms(sec),
+                ms,
+                "the {sec} s llSleep did not recover its integer"
+            );
+        }
     }
 
     /// The posted `dataserver` event reaches its handler with both of its
