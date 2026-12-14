@@ -204,6 +204,7 @@ fn up_linux(bind: Ipv4Addr) -> Result<String, String> {
                 viewer_cache: false,
                 objects_culling: false,
                 probe_parts: false,
+                sit_store: false,
                 basic_physics: false,
             },
             &grid.passwords,

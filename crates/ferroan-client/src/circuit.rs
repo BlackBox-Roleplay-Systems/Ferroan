@@ -5167,7 +5167,33 @@ mod regression_tests;
 mod derez_collect_tests {
     use super::collect_derez;
     use std::collections::{HashMap, HashSet};
+    use std::sync::Mutex;
     use uuid::Uuid;
+
+    /// `refuse_hits` reads the `udp.derez-transactions` counter, which lives
+    /// in `ferroan_diag`'s process-global state - one `OnceLock<Mutex<State>>`
+    /// shared by every test in this binary - and `cargo test` runs a binary's
+    /// tests on parallel threads. The fuzz test below drives `collect_derez`
+    /// past the cap and so raises that counter while the cap test reads it
+    /// around its own single refusal; a refusal from the fuzz landing between
+    /// two of those reads reddens the cap test on any runner busy enough to
+    /// interleave them (PR #675's CI leg went red exactly there). The two
+    /// tests that touch the counter hold this lock for their whole bodies,
+    /// the way the groups bound probes serialise on `BOUNDS_SERIAL`
+    /// (`crates/ferroan-services/src/groups/tests.rs`), so no sibling can
+    /// land a refusal between two reads. The crate's other tests never reach
+    /// the guard: the only other test that feeds `DeRezObject` packets through
+    /// the production caller keeps at most one transaction pending, under the
+    /// cap of eight, so the guard never fires for it.
+    static DEREZ_SERIAL: Mutex<()> = Mutex::new(());
+
+    /// Takes [`DEREZ_SERIAL`], surviving a sibling's panic: a run that already
+    /// has a failure reports that failure, not a poison error here.
+    fn lock_derez_serial() -> std::sync::MutexGuard<'static, ()> {
+        DEREZ_SERIAL
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+    }
 
     #[test]
     fn a_split_delete_waits_until_every_packet_and_ignores_a_repeat() {
@@ -5200,6 +5226,8 @@ mod derez_collect_tests {
     /// never enters the map.
     #[test]
     fn a_new_derez_transaction_past_the_cap_is_refused() {
+        // Serialised against the fuzz test below; see DEREZ_SERIAL.
+        let _serial = lock_derez_serial();
         let before = refuse_hits();
         let mut pending = HashMap::new();
         for n in 0..super::MAX_DEREZ_TRANSACTIONS {
@@ -5312,6 +5340,8 @@ mod derez_collect_tests {
     /// `MAX_DEREZ_TRANSACTIONS × 256 × 1024` ids held across them.
     #[test]
     fn the_collector_matches_the_pin_and_stays_bounded_on_fuzzed_sequences() {
+        // Serialised against the cap test above; see DEREZ_SERIAL.
+        let _serial = lock_derez_serial();
         let mut rng = FuzzRng(0x0579_0000_0000_0003);
         let transactions: Vec<Uuid> = (0..12u128).map(|n| Uuid::from_u128(n + 1)).collect();
         let mut pending = HashMap::new();
