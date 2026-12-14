@@ -4511,7 +4511,7 @@ impl StoredScene {
     /// stored row answers for a part the runtime does not hold; a part
     /// nowhere answers `None`, which [`Self::link_parts`] sorts as the
     /// lowest — the position a group Ferroan builds never reaches.
-    fn part_link_num(&self, local_id: u32) -> Option<i32> {
+    pub(crate) fn part_link_num(&self, local_id: u32) -> Option<i32> {
         {
             let runtime = self.runtime();
             if let Some(prim) = runtime.parts.get(&local_id) {

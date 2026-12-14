@@ -2988,7 +2988,11 @@ void register_intconv(lua_State *L, const char *table) {
 // body and not register_ossl's placeholder. `SubStringIndex` is the same
 // arity-dispatch entry the `ll` table carries. Q345's other two `iw*` names,
 // `iwClampInt` and `iwClampFloat`, are arithmetic bodies with no marker, so
-// `register_numeric` carries their two keys.
+// `register_numeric` carries their two keys. Q432d's need 4 adds P4.G16.1's
+// two scene reads — `iwGetLinkInventoryKey` and `iwGetLinkInventoryCreator`
+// (D181: scene calls the frame answers) — each under the same two-key pair,
+// through `scene_set` lines beside the pure entries; the `ll` table carries
+// the generated registration's copies of the two names as well.
 void register_iw(lua_State *L) {
     lua_getglobal(L, "iw");
     if (!lua_istable(L, -1)) {
@@ -3013,6 +3017,13 @@ void register_iw(lua_State *L) {
     pure_set(L, "iwFormatTime", ll_format_time);
     pure_set(L, "VerifyType", iw_verify_type);
     pure_set(L, "iwVerifyType", iw_verify_type);
+    // Q432d's need 4: the two `iwGetLinkInventory*` reads are scene calls,
+    // so their keys go in through `scene_set` — the same cut and full name
+    // pairs, the frame answering.
+    scene_set(L, "GetLinkInventoryKey", iw_get_link_inventory_key);
+    scene_set(L, "GetLinkInventoryCreator", iw_get_link_inventory_creator);
+    scene_set(L, "iwGetLinkInventoryKey", iw_get_link_inventory_key);
+    scene_set(L, "iwGetLinkInventoryCreator", iw_get_link_inventory_creator);
     lua_setglobal(L, "iw");
 }
 

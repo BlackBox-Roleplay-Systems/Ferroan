@@ -98,6 +98,7 @@ use ferroan_scripting::scene_ids::{
     SCENE_GET_RENDER_MATERIAL, SCENE_GET_SCALE, SCENE_GET_TIME, SCENE_GET_TIMESTAMP,
     SCENE_GET_UNIX_TIME, SCENE_GET_WALLCLOCK, SCENE_GROUND, SCENE_GROUND_CONTOUR,
     SCENE_GROUND_NORMAL, SCENE_GROUND_SLOPE, SCENE_IS_LINK_GLTF_MATERIAL,
+    SCENE_IW_GET_LINK_INVENTORY_CREATOR, SCENE_IW_GET_LINK_INVENTORY_KEY,
     SCENE_LINK_PARTICLE_SYSTEM, SCENE_LOADED_CREATION_DATE, SCENE_LOADED_CREATION_ID,
     SCENE_LOADED_CREATION_TIME, SCENE_OPEN_REMOTE_DATA_CHANNEL, SCENE_PARTICLE_SYSTEM,
     SCENE_REMOTE_DATA_REPLY, SCENE_REMOTE_DATA_SET_REGION, SCENE_RENDER_MATERIAL,
@@ -474,6 +475,16 @@ const PERM_OVERRIDE_ANIMATIONS: i32 = 32768;
 /// the check `InventoryAnimation` and `llSetAnimationOverride`'s inventory leg
 /// make (`LSLSystemAPI.cs` 4724 and 4832 at Pin10).
 const ASSET_TYPE_ANIMATION: i32 = 20;
+/// `AssetType.LSLText` (libopenmetaverse's `Enums.cs` 77, the build
+/// Tranquillity ships): the asset type the script's own inventory item
+/// carries — the `IsMyScript` check (`LSLSystemAPI.cs` 5443-5445 at Pin10)
+/// `iwGetLinkInventoryKey` makes on the caller's own item.
+const ASSET_TYPE_LSL_TEXT: i32 = 10;
+/// `PermissionMask.Modify | Copy | Transfer` (`Util.cs` 78-80 at Pin10): the
+/// full mask `IsFullPerm` requires before an item's asset key shows
+/// (`LSLSystemAPI.cs` 7193-7199 at Pin10, the one rule for whether a script
+/// may see an asset key).
+const PERM_MODIFY_COPY_TRANSFER: i32 = 0xE000;
 /// The click actions (`SlConst.cs` 43-45, `DefaultConstants.cs` 669-677).
 /// `llSetClickAction` (Q506) stores the int's low byte with no range check,
 /// and `PrimSetClickAction` reverts PAY to NONE unless a declared money
@@ -12249,6 +12260,8 @@ impl Scene {
             SCENE_LINK_PARTICLE_SYSTEM => self.scene_link_particle_system(call),
             SCENE_GET_LINK_SIT_FLAGS => self.scene_get_link_sit_flags(call),
             SCENE_SET_LINK_SIT_FLAGS => self.scene_set_link_sit_flags(call),
+            SCENE_IW_GET_LINK_INVENTORY_KEY => self.scene_get_link_inventory_key(call),
+            SCENE_IW_GET_LINK_INVENTORY_CREATOR => self.scene_get_link_inventory_creator(call),
             SCENE_OPEN_REMOTE_DATA_CHANNEL => self.scene_open_remote_data_channel(call),
             SCENE_SEND_REMOTE_DATA => self.scene_send_remote_data(call),
             SCENE_REMOTE_DATA_REPLY => self.scene_remote_data_reply(call),
@@ -12863,6 +12876,117 @@ impl Scene {
                 .apply_script_field(local_id, &ScriptFieldEdit::SitFlags { flags: *flags });
         }
         SceneAnswer::Value(SceneValue::Void)
+    }
+
+    /// `iwGetLinkInventoryKey` (`LSLSystemAPI.cs` 6016-6026 at Pin10):
+    /// llGetInventoryKey's rule over every part `GetLinkParts(linknumber)`
+    /// selects — the first item whose name matches answers its asset id when
+    /// the item is the script's own (`IsMyScript`, 5443-5445: this prim, an
+    /// `LSLText` item, the caller's own item id) and `AssetKeyIfFullPerm`
+    /// (7207-7209) otherwise — the key showing only for a non-zero asset
+    /// under the full modify, copy and transfer mask (7193-7199) — and a
+    /// selection with no match answers the zero key silently, the pin's
+    /// fall-through. A gone host selects nothing, as the pin's `m_host?`
+    /// leg does (7052-7053). The frame walks the selected parts in link
+    /// order and each part's items in admission order; the pin walks its
+    /// dictionary's own order — the distinction `inventory_animation`
+    /// documents — so a selection matching one name more than once is not a
+    /// shape the recording carries.
+    fn scene_get_link_inventory_key(&self, call: &SceneCall) -> SceneAnswer {
+        let Some(link) = call.args.ints.first() else {
+            return SceneAnswer::Failed(
+                "iwGetLinkInventoryKey arrived without its link number".into(),
+            );
+        };
+        let Some(name) = call.args.texts.first() else {
+            return SceneAnswer::Failed(
+                "iwGetLinkInventoryKey arrived without its item name".into(),
+            );
+        };
+        let name = String::from_utf8_lossy(name);
+        let host = self.scene_owner_local(&call.owner);
+        let parts = host
+            .map(|host| self.objects.link_parts(host, *link))
+            .unwrap_or_default();
+        for local_id in &parts {
+            let Some(part) = self.objects.script_part(*local_id) else {
+                continue;
+            };
+            let Some(item) = part.items.iter().find(|item| item.name == *name) else {
+                continue;
+            };
+            // IsMyScript (5443-5445): the caller's own item in the host part
+            // answers its asset id whatever the permissions carry. Everything
+            // else rides AssetKeyIfFullPerm (7207-7209).
+            let mine = host == Some(*local_id)
+                && item.asset_type == ASSET_TYPE_LSL_TEXT
+                && call.item == Some(item.item_id);
+            let full = PERM_MODIFY_COPY_TRANSFER as u32;
+            let asset =
+                if mine || (!item.asset_id.is_nil() && item.current_permissions & full == full) {
+                    item.asset_id
+                } else {
+                    Uuid::nil()
+                };
+            return SceneAnswer::Value(SceneValue::Text(asset.to_string().into_bytes()));
+        }
+        SceneAnswer::Value(SceneValue::Text(Uuid::nil().to_string().into_bytes()))
+    }
+
+    /// `iwGetLinkInventoryCreator` (`LSLSystemAPI.cs` 6031-6042 at Pin10):
+    /// the first item named over every part `GetLinkParts(linknumber)`
+    /// selects answers its creator's id — the stored creator text's head
+    /// parsed canonically, the same field and the same parse `DETAIL_CREATOR`
+    /// reads (`object_properties::creator_uuid`). A selection holding no prim
+    /// answers the zero key silently (6033-6034), as a gone host's does
+    /// (7052-7053); a miss answers the empty text AND Halcyon's shout —
+    /// `ScriptShoutError` (269-273 over `ShoutError`'s 658-663): the whole
+    /// `Script error: No item named '…'` wording on DEBUG_CHANNEL, the script
+    /// going on, suffixed ` in link N` unless the selection is the single
+    /// root part (6039-6041). The 15 ms pause riding the shout is the chat
+    /// throttle's, which is not modelled here, as nowhere else. Q432d's
+    /// `SceneAnswer::Shout` — the answer that speaks before its value —
+    /// carries the wording and the empty text together.
+    fn scene_get_link_inventory_creator(&self, call: &SceneCall) -> SceneAnswer {
+        let Some(link) = call.args.ints.first() else {
+            return SceneAnswer::Failed(
+                "iwGetLinkInventoryCreator arrived without its link number".into(),
+            );
+        };
+        let Some(name) = call.args.texts.first() else {
+            return SceneAnswer::Failed(
+                "iwGetLinkInventoryCreator arrived without its item name".into(),
+            );
+        };
+        let name = String::from_utf8_lossy(name);
+        let host = self.scene_owner_local(&call.owner);
+        let parts = host
+            .map(|host| self.objects.link_parts(host, *link))
+            .unwrap_or_default();
+        if parts.is_empty() {
+            return SceneAnswer::Value(SceneValue::Text(Uuid::nil().to_string().into_bytes()));
+        }
+        for local_id in &parts {
+            let Some(part) = self.objects.script_part(*local_id) else {
+                continue;
+            };
+            let Some(item) = part.items.iter().find(|item| item.name == *name) else {
+                continue;
+            };
+            let creator = crate::object_properties::creator_uuid(&item.creator_id);
+            return SceneAnswer::Value(SceneValue::Text(creator.to_string().into_bytes()));
+        }
+        let single_root =
+            parts.len() == 1 && self.objects.part_link_num(parts[0]).unwrap_or(0) == 0;
+        let text = if single_root {
+            format!("Script error: No item named '{name}'")
+        } else {
+            format!("Script error: No item named '{name}' in link {link}")
+        };
+        SceneAnswer::Shout {
+            text: text.into(),
+            value: SceneValue::Text(Vec::new()),
+        }
     }
 
     /// `PrimParticleSystem`'s blob for one part: the empty rules list stores
@@ -17315,6 +17439,7 @@ mod tests {
     mod ground_replay;
     mod health_damage;
     mod inertia_replay;
+    mod iw_inventory_replay;
     mod keyframed_replay;
     mod object_animation_replay;
     mod object_details_replay;

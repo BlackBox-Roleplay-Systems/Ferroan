@@ -949,13 +949,16 @@ fn call_sites(lines: &[&str], needle: &str) -> Vec<Site> {
     out
 }
 
-// The `pure_set(L, "Name", trampoline);` entries `register_iw` writes, in the
-// order the function writes them. The body ends at the first column-0 `}`,
-// the function's own closing brace in the shim's layout: an indented one
-// closes the `lua_istable` guard inside it, and stopping there read no entry
-// at all. A `pure_set` of any other shape inside the function fails the test
-// instead of being skipped, so an entry the scan did not read cannot pass
-// unnoticed.
+// The `pure_set(L, "Name", trampoline);` and `scene_set(L, "Name",
+// trampoline);` entries `register_iw` writes, in the order the function
+// writes them — Q432d's need 4 places the two `iwGetLinkInventory*` scene
+// reads beside the pure entries as `scene_set` lines, and the tie below
+// reads both shapes alike: the pair is what matters, not the installer. The
+// body ends at the first column-0 `}`, the function's own closing brace in
+// the shim's layout: an indented one closes the `lua_istable` guard inside
+// it, and stopping there read no entry at all. An entry-shaped call of any
+// other shape inside the function fails the test instead of being skipped,
+// so an entry the scan did not read cannot pass unnoticed.
 fn register_iw_entries(lines: &[&str]) -> Vec<(String, String)> {
     let start = lines
         .iter()
@@ -967,15 +970,22 @@ fn register_iw_entries(lines: &[&str]) -> Vec<(String, String)> {
             break;
         }
         let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with("//") || !trimmed.contains("pure_set(L,") {
+        if trimmed.is_empty() || trimmed.starts_with("//") {
             continue;
         }
+        let prefix = if trimmed.contains("pure_set(L,") {
+            "pure_set(L, \""
+        } else if trimmed.contains("scene_set(L,") {
+            "scene_set(L, \""
+        } else {
+            continue;
+        };
         let line_no = start + offset + 2;
         let rest = trimmed
-            .strip_prefix("pure_set(L, \"")
+            .strip_prefix(prefix)
             .and_then(|rest| rest.strip_suffix(");"))
             .unwrap_or_else(|| {
-                panic!("executor.cpp line {line_no}: a register_iw entry that is not `pure_set(L, \"Name\", trampoline);`")
+                panic!("executor.cpp line {line_no}: a register_iw entry that is not `pure_set(L, \"Name\", trampoline);` or `scene_set(L, \"Name\", trampoline);`")
             });
         let (name, cfn) = rest.split_once("\", ").unwrap_or_else(|| {
             panic!("executor.cpp line {line_no}: a register_iw entry with no name and trampoline")
@@ -1173,13 +1183,15 @@ fn the_iw_table_carries_the_entries_the_markers_name() {
     // follow, and the only field that says an entry belongs on the second
     // namespace — the (lsl, cfn) pair and the pair whose name prefixes the
     // cut name with `iw`, the full name the compiler imports, and the table
-    // installs where the pure bindings do.
+    // installs where the pure bindings do. Q432d's two `iwGetLinkInventory*`
+    // reads are the convention's first scene entries: `scene_set` lines
+    // beside the pure ones, tied over the same pair.
     let cpp = executor_cpp();
     let lines: Vec<&str> = cpp.lines().collect();
     let entries = register_iw_entries(&lines);
     assert!(
         !entries.is_empty(),
-        "no pure_set entry parsed from register_iw; the needle is stale"
+        "no entry parsed from register_iw; the needle is stale"
     );
     let files = shipped_bindings();
     let mut expected: Vec<(String, String)> = Vec::new();
