@@ -16481,6 +16481,14 @@ mod tests {
         }
 
         for (index, section) in sections.iter().enumerate() {
+            // The bits compare below is the only reader of `index`, and it
+            // is gated with the recording it reads (D150 pins the compare to
+            // linux-x64). Every other host still runs this loop for the
+            // structural path, so the read below keeps the binding from
+            // being an unused variable there, where `-D warnings` would
+            // refuse the file.
+            #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+            let _ = index;
             let cap = section.marker.starts_with("cap");
             let config = ferroan_config::Config::parse(&format!(
                 "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = {}\n",
