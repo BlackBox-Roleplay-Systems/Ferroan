@@ -29,7 +29,7 @@
 
 use super::*;
 use crate::region_start::INV_TYPE_LSL;
-use ferroan_scripting::{RegionNote, SceneArgs};
+use ferroan_scripting::{RegionNote, SceneArgs, SessionId};
 
 /// The pin the recording is of (REFERENCES.md, `OpenSim-Tranquillity`).
 const NAMES_PIN: &str = "7dbaf74dd6d4c520d31875b7e37a31fade29323a";
@@ -478,7 +478,9 @@ fn names_call_answer(frame: &TerrainFrame, call: SceneCall) -> SceneAnswer {
 fn names_call(func: i32, args: SceneArgs) -> SceneCall {
     SceneCall {
         func,
+        session: SessionId::Item(Uuid::nil()),
         owner: SceneOwner::Part(Uuid::from_u128(NAMES_GONE)),
+        item: None,
         args,
     }
 }
@@ -589,7 +591,9 @@ fn a_gone_part_answers_the_pins_null_host_for_all_six() {
             &frame,
             SceneCall {
                 func,
+                session: SessionId::Item(Uuid::nil()),
                 owner: SceneOwner::Local(4242),
+                item: None,
                 args,
             },
         );
@@ -605,7 +609,9 @@ fn a_gone_part_answers_the_pins_null_host_for_all_six() {
         &frame,
         SceneCall {
             func: SCENE_OS_GET_INVENTORY_NAMES,
+            session: SessionId::Item(Uuid::nil()),
             owner: SceneOwner::Part(Uuid::from_u128(NAMES_PART)),
+            item: None,
             args: SceneArgs {
                 ints: vec![-1],
                 ..SceneArgs::default()
@@ -647,7 +653,9 @@ fn the_id_and_name_lookups_disagree_on_one_spelling() {
         &frame,
         SceneCall {
             func: SCENE_OS_GET_INVENTORY_DESC,
+            session: SessionId::Item(Uuid::nil()),
             owner: SceneOwner::Part(Uuid::from_u128(NAMES_PART)),
+            item: None,
             args: SceneArgs {
                 texts: vec![key_spelling.clone()],
                 ..SceneArgs::default()
@@ -666,7 +674,9 @@ fn the_id_and_name_lookups_disagree_on_one_spelling() {
         &frame,
         SceneCall {
             func: SCENE_OS_GET_INVENTORY_ITEM_KEY,
+            session: SessionId::Item(Uuid::nil()),
             owner,
+            item: None,
             args: SceneArgs {
                 texts: vec![key_spelling],
                 ..SceneArgs::default()
