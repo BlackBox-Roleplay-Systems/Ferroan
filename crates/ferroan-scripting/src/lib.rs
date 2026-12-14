@@ -100,6 +100,11 @@
 //! bound, refuses an oversize input before dispatch, drives these refusals, and
 //! restricts its own eval case to bounded straight-line arithmetic; `cargo xtask
 //! check` compiles it.
+//! [`ListenManager`] holds the region's listens and delivers
+//! chat to them under the shipped caps (P4.7), and the P4.19c recording is
+//! its pass; [`ListenRouter`] is the region-owned unit the channel-0 object
+//! say path delivers through: the manager and the per-script event queues a
+//! delivered listen posts to, one owner on the script thread.
 //! The memory account runs on that thread. Ordinary evaluation installs the
 //! memory functions, and the mailbox copies a source only after its one slot
 //! is free. The script stats account runs there too:
@@ -211,6 +216,13 @@ pub use lane::{
     ASYNC_WORKERS, LaneAnswer, LaneArg, LaneBody, LaneEvent, LaneFault, LaneKind, LaneMode,
     LaneOutcome, LaneRegistration, LaneStats, SERVICE_CALL_THREADS, SERVICE_CALL_TIMEOUT_MS,
     SERVICE_THREAD_IDLE_MS,
+};
+pub use listens::{
+    CHAT_DIRECT, CHAT_REGION, CHAT_SAY, CHAT_SHOUT, CHAT_WHISPER, Chat,
+    DEFAULT_MAX_LISTEN_EVENTS_PER_SECOND, DEFAULT_MAX_LISTENS_PER_REGION,
+    DEFAULT_MAX_LISTENS_PER_SCRIPT, DEFAULT_SAY_DISTANCE, DEFAULT_SHOUT_DISTANCE,
+    DEFAULT_WHISPER_DISTANCE, LISTEN_FILTER_BYTES, LISTEN_TEXT_BYTES, ListenEvent, ListenLimits,
+    ListenManager, ListenRouter, ListenSink,
 };
 pub use object::{Global, HEADER_STRING, Header, OBJECT_BYTES, VERSION, read_header};
 pub use ossl_gate::{

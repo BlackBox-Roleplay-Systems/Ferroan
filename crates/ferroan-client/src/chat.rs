@@ -52,7 +52,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use ferroan_protocol::msgs::{AgentAlertMessage, ChatFromSimulator};
-use ferroan_protocol::str_field;
+use ferroan_protocol::{field_str, str_field};
 use glam::Vec3;
 use tokio::sync::mpsc;
 use uuid::Uuid;
@@ -356,12 +356,20 @@ impl ChatListener {
 
 /// Take one object say from the scene and queue it for viewers in say range.
 ///
-/// Channel 0 returns the prim packet and queues that same packet. Any other
-/// channel, and a missing prim, return `Ok(None)` and queue nothing.
+/// Channel 0 returns the prim packet, queues that same packet, and delivers
+/// the say to the region's listens through `router`: an in-range listener
+/// hears the same name and API-cut text the packet carries, and the match
+/// waits on the listening script's queue (`ListenRouter` in
+/// `ferroan-scripting`; the listener does not hear its own prim, and a
+/// speaker exactly at the say range is not heard, as the P4.19c recording
+/// carries). Any other channel, and a missing prim, return `Ok(None)`,
+/// queue nothing and reach no listener: the other channels' listener
+/// wiring is the chat builtins' row (P4.F3.1, Q364).
 pub fn deliver_script_say(
     frame: &ferroan_scene::TerrainFrame,
     audience: &ChatAudience,
     places: &HashMap<Uuid, [f32; 3]>,
+    router: &mut ferroan_scripting::ListenRouter,
     source: Uuid,
     channel: i32,
     message: &str,
@@ -369,6 +377,21 @@ pub fn deliver_script_say(
     let packet = frame.object_say(source, channel, message)?;
     if let Some(packet) = &packet {
         audience.publish_object(packet, places);
+        // The listener hears what the viewer's packet carries: the name and
+        // message fields are the scene's text after the API cut, and the
+        // position is the prim's pose the frame answered. The resolver
+        // answers the listening prims and the speaker from the poses the
+        // caller holds.
+        let name = field_str(&packet.chat_data.from_name);
+        let text = field_str(&packet.chat_data.message);
+        let position = [
+            packet.chat_data.position.x,
+            packet.chat_data.position.y,
+            packet.chat_data.position.z,
+        ];
+        router.deliver_object_say(source, channel, &name, &text, position, &|key| {
+            places.get(&key).copied()
+        });
     }
     Ok(packet)
 }
@@ -762,6 +785,8 @@ mod tests {
         let seated = crate::circuit::SeatedSend::prepare(&hub, near_id, "Near");
         let places = HashMap::from([(near_id, near_at), (far_id, far_at)]);
         let audience = hub.audience();
+        let mut router =
+            ferroan_scripting::ListenRouter::new(ferroan_scripting::ListenLimits::default());
         let worker = ferroan_scripting::ScriptThread::start().unwrap();
         let script_thread = worker.id();
         let (delivered_tx, delivered_rx) = std::sync::mpsc::channel();
@@ -769,12 +794,20 @@ mod tests {
             .run_script_with(lsl, true, move |said| {
                 let here = std::thread::current().id();
                 let message = std::str::from_utf8(&said.message).unwrap_or("");
-                let packet =
-                    deliver_script_say(&frame, &audience, &places, source, said.channel, message);
+                let packet = deliver_script_say(
+                    &frame,
+                    &audience,
+                    &places,
+                    &mut router,
+                    source,
+                    said.channel,
+                    message,
+                );
                 let skipped = deliver_script_say(
                     &frame,
                     &audience,
                     &places,
+                    &mut router,
                     source,
                     said.channel.saturating_add(1),
                     message,
@@ -806,6 +839,133 @@ mod tests {
         assert_eq!(raw[0] & ferroan_protocol::PacketFlags::ZEROCODED, 0);
         assert!((raw[0] & 0x40) != 0);
         assert!(take(&mut far.rx).is_empty());
+    }
+
+    /// P4.7's channel-0 delivery into the listener: the default script's say
+    /// reaches an in-range listener's queue and the viewer's circuit alike,
+    /// the listener hears the same name and API-cut text the packet carries,
+    /// and a listener exactly at the 20 m say range hears nothing. The
+    /// event carries the four arguments the P4.19c recording's listen lines
+    /// carry: channel, speaker name, speaker key and message. The say runs
+    /// and the delivery crosses on the script thread (D6).
+    #[tokio::test]
+    async fn the_channel_zero_say_reaches_the_listener_and_the_viewer() {
+        let lsl = include_bytes!("../../../fixtures/script-default/lsl.txt");
+        let source = Uuid::from_u128(0x1111);
+        let owner = Uuid::from_u128(0x2222);
+        let prim_at = [12.5_f32, 40.0, 23.0];
+        let mut root = ferroan_scene::blank_part();
+        root.uuid = source;
+        root.name = "Prim".to_owned();
+        root.owner_id = owner;
+        root.group_position = prim_at;
+        let frame = ferroan_scene::TerrainFrame::with_objects(
+            None,
+            Arc::new(vec![ferroan_scene::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![root],
+            }]),
+            None,
+        )
+        .unwrap();
+        // The viewer 5 m away, a listener prim 10 m away and a listener prim
+        // exactly at the 20 m say range.
+        let near_id = Uuid::from_u128(0x3333);
+        let near_at = [12.5, 45.0, 23.0];
+        let inside_prim = Uuid::from_u128(0x7771);
+        let inside_at = [12.5, 50.0, 23.0];
+        let edge_prim = Uuid::from_u128(0x7772);
+        let edge_at = [12.5, 60.0, 23.0];
+        let hub = RegionChat::new();
+        let mut near = hub.seat(near_id, "Near".to_owned());
+        let places = HashMap::from([
+            (near_id, near_at),
+            (inside_prim, inside_at),
+            (edge_prim, edge_at),
+            (source, prim_at),
+        ]);
+        let audience = hub.audience();
+        // The shipped settings: 64 per script and 1000 per region
+        // (RegionServerDefaults.ini 2180 and 2184), the rate default and
+        // the 10, 20, 100 ranges.
+        let mut router = ferroan_scripting::ListenRouter::new(ferroan_scripting::ListenLimits {
+            max_listens_per_script: 64,
+            ..Default::default()
+        });
+        let inside_item = Uuid::from_u128(0x8801);
+        let edge_item = Uuid::from_u128(0x8802);
+        assert!(router.add(inside_item, inside_prim, 0, "", Uuid::nil(), "") > 0);
+        assert!(router.add(edge_item, edge_prim, 0, "", Uuid::nil(), "") > 0);
+        let worker = ferroan_scripting::ScriptThread::start().unwrap();
+        let script_thread = worker.id();
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let (_, ran_on) = worker
+            .run_script_with(lsl, true, move |said| {
+                let message = std::str::from_utf8(&said.message).unwrap_or("");
+                let packet = deliver_script_say(
+                    &frame,
+                    &audience,
+                    &places,
+                    &mut router,
+                    source,
+                    said.channel,
+                    message,
+                );
+                let _ = done_tx.send((std::thread::current().id(), packet, router));
+            })
+            .unwrap();
+        assert_eq!(ran_on, script_thread);
+        let (delivered_on, packet, mut router) = done_rx.recv().unwrap();
+        assert_eq!(
+            delivered_on, script_thread,
+            "the say did not cross on the script thread"
+        );
+        let packet = packet.unwrap().unwrap();
+        // The viewer heard it: the same packet the circuit queues.
+        let near_items = take(&mut near.rx);
+        let heard = chat_of(&near_items);
+        assert_eq!(heard.len(), 1);
+        assert_eq!(heard[0], &packet);
+        // The in-range listener's queue holds the say as a listen event.
+        assert_eq!(router.queue_len(inside_item), 1);
+        let event = router
+            .take(inside_item)
+            .expect("the listener queued nothing");
+        assert_eq!(event.item, inside_item);
+        assert_eq!(event.channel, 0);
+        assert_eq!(event.name, "Prim");
+        assert_eq!(event.key, source.to_string());
+        assert_eq!(event.message, "Script running");
+        assert!(router.take(inside_item).is_none());
+        // The listener exactly at the say range heard nothing.
+        assert_eq!(router.queue_len(edge_item), 0);
+        assert!(router.take(edge_item).is_none());
+    }
+
+    /// The shipped settings refuse the 65th registration: 64 listens per
+    /// script as `RegionServerDefaults.ini` 2184 sets, and the 65th returns
+    /// -1 with the readout, as the recording's fill scripts met it.
+    #[test]
+    fn the_shipped_settings_refuse_the_65th_registration() {
+        let mut router = ferroan_scripting::ListenRouter::new(ferroan_scripting::ListenLimits {
+            max_listens_per_script: 64,
+            ..Default::default()
+        });
+        let item = Uuid::from_u128(0x8803);
+        let host = Uuid::from_u128(0x8804);
+        for channel in 1..=64 {
+            assert!(
+                router.add(item, host, channel, "", Uuid::nil(), "") > 0,
+                "channel {channel} was refused"
+            );
+        }
+        assert_eq!(router.add(item, host, 65, "", Uuid::nil(), ""), -1);
+        assert!(
+            ferroan_diag::metrics().lines().any(|line| line
+                .starts_with(r#"ferroan_limit_hits_total{limit="script.listen-per-script""#)),
+            "the refusal left no readout"
+        );
     }
 
     /// One `chat` line of `fixtures/script-oracle/default.txt`: what the
@@ -1004,12 +1164,21 @@ mod tests {
             .map(|(_, id, at)| (*id, *at))
             .collect();
         let audience = hub.audience();
+        let mut router =
+            ferroan_scripting::ListenRouter::new(ferroan_scripting::ListenLimits::default());
         let worker = ferroan_scripting::ScriptThread::start().unwrap();
         let (said, _) = worker
             .run_script_with(lsl, true, move |said| {
                 let message = std::str::from_utf8(&said.message).unwrap_or("");
-                let packet =
-                    deliver_script_say(&frame, &audience, &places, source, said.channel, message);
+                let packet = deliver_script_say(
+                    &frame,
+                    &audience,
+                    &places,
+                    &mut router,
+                    source,
+                    said.channel,
+                    message,
+                );
                 assert!(packet.unwrap().is_some());
             })
             .unwrap();
@@ -1060,10 +1229,15 @@ mod tests {
             None,
         )
         .unwrap();
+        // The listen router holds no registrations, so the channel-0 say
+        // reaches no listener and the viewer assertions below are unchanged.
+        let mut router =
+            ferroan_scripting::ListenRouter::new(ferroan_scripting::ListenLimits::default());
         let packet = deliver_script_say(
             &frame,
             &ChatAudience::empty(),
             &HashMap::new(),
+            &mut router,
             source,
             0,
             "entered",
@@ -1082,6 +1256,7 @@ mod tests {
                 &frame,
                 &ChatAudience::empty(),
                 &HashMap::new(),
+                &mut router,
                 source,
                 1,
                 "entered",
