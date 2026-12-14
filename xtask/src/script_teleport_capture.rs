@@ -40,7 +40,8 @@ use crate::live::ESTATE_OWNER;
 /// `TeleportFlags.DisableCancel`, the LSL bodies' pre-start.
 const DISABLE_CANCEL: u32 = 1 << 11;
 /// `TeleportFlags.SetLastToTarget | TeleportFlags.ViaHome`, what the pin's
-/// `Scene.TeleportHome` sends (`Scene.cs` 1715-1757 at Pin10).
+/// `EntityTransferModule.TeleportHome` passes to its final `Teleport` call
+/// (`EntityTransferModule.cs` 1753-1754 at Pin10, within 1679-1757).
 const HOME_LEG_FLAGS: u32 = (1 << 1) | (1 << 5);
 /// `TeleportFlags.ViaLocation`, the empty-landmark request's flag.
 const VIA_LOCATION: u32 = 1 << 4;
@@ -69,7 +70,7 @@ const SPAWN: [f32; 3] = [128.0, 128.0, 25.960001];
 /// The Ferroan run's own spawn arrival: `movement_z`
 /// (crates/ferroan-scene/src/height.rs) lifts with the no-appearance
 /// half height — 25 + 0.01 + 0.8 — while the pin's `MakeRootAgent`
-/// (`ScenePresence.cs` 1535-1536) uses `0.5 * Appearance.AvatarHeight`
+/// (`ScenePresence.cs` 1544-1546) uses `0.5 * Appearance.AvatarHeight`
 /// once the presence has one (1.9 for the default appearance, so
 /// 25 + 0.01 + 0.95). The gap is [docs/found/Q82.md](../../../docs/found/Q82.md)'s,
 /// recorded before this item, and the Ferroan run asserts its own value.

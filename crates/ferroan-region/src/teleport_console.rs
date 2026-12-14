@@ -141,7 +141,7 @@ fn parse(args: &[&str]) -> Result<Parsed, String> {
                     position,
                     look_at,
                     // The pin's bodies pass `ViaLocation` on this leg
-                    // (`LSLSystemAPI.cs` 4620-4630 at Pin10); the circuit
+                    // (`LSLSystemAPI.cs` 4604-4610 at Pin10); the circuit
                     // folds `Godlike` and `IsFlying` downstream, as the pin
                     // adds them.
                     flags: ferroan_client::VIA_LOCATION,
