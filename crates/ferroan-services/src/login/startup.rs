@@ -258,12 +258,32 @@ impl std::fmt::Debug for Startup {
     }
 }
 
-/// The reads that touch no network and refuse no bound (105–213, 215–235).
+/// The reads that touch no network (105–235), and then the two required keys.
 ///
 /// Split from [`open`] so the configuration grammar can be tested without a
 /// listener, and so the download's own failure path stays the only thing
-/// [`open`] adds.
+/// [`open`] adds. The required-key check is last in both, because the pin
+/// runs it last too (236–238, after every other read and after the download
+/// at 174–193), so a config carrying another faulty read reports that one.
 pub fn reads(config: &Config) -> Result<Startup, LoginError> {
+    let startup = read_all(config)?;
+    require_services(&startup)?;
+    Ok(startup)
+}
+
+/// The two required keys, checked where the pin checks them (236–238).
+fn require_services(startup: &Startup) -> Result<(), LoginError> {
+    if startup.account_service.is_empty() || startup.auth_service.is_empty() {
+        return Err(LoginError::Config(
+            "LoginService is missing service specifications".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+/// Every read the constructor makes, in its order, and no refusal of its own
+/// beyond the reads' own.
+fn read_all(config: &Config) -> Result<Startup, LoginError> {
     if !config
         .section_names()
         .any(|name| name == super::open::SECTION)
@@ -283,14 +303,8 @@ pub fn reads(config: &Config) -> Result<Startup, LoginError> {
             .map_err(|error| LoginError::Config(error.to_string()))
     };
 
-    // 236–238: these two are required; the others are not.
     let account_service = text("UserAccountService");
     let auth_service = text("AuthenticationService");
-    if account_service.is_empty() || auth_service.is_empty() {
-        return Err(LoginError::Config(
-            "LoginService is missing service specifications".to_string(),
-        ));
-    }
 
     let mut startup = Startup {
         account_service,
@@ -399,8 +413,13 @@ pub fn reads(config: &Config) -> Result<Startup, LoginError> {
 /// `reqwest::Client` with [`WELCOME_TIMEOUT`] as its default and this adds
 /// the same deadline per request.
 pub async fn open(config: &Config, http: &reqwest::Client) -> Result<Startup, LoginError> {
-    let mut startup = reads(config)?;
+    // The download at 174–193 runs before the required-key check at 236–238,
+    // so a config that names no service still downloads: the pin's own
+    // constructor made the GET and then threw, and the refusal is the second
+    // thing that happened, not the first.
+    let mut startup = read_all(config)?;
     startup.welcome_message = download_welcome(config, http, &startup.message_url).await;
+    require_services(&startup)?;
     Ok(startup)
 }
 

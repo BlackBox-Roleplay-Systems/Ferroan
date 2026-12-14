@@ -366,6 +366,17 @@ static class FlowOracle
             ini => ini.Section("LoginService", "AuthenticationService", PluginPath())
                 .Set("WelcomeMessage", "Configured welcome")
                 );
+
+        // 236-238 is the last read the constructor makes, after GetInt at 123
+        // and after the download at 174-193, so a config carrying another
+        // faulty read throws that one and not the missing-specifications
+        // exception. This is the case that says which one wins.
+        yield return ("missing-service-specs-with-a-bad-level",
+            "no account service, and a MinLoginLevel Int32.Parse refuses",
+            ini => ini.Section("LoginService", "AuthenticationService", PluginPath())
+                .Set("MinLoginLevel", "not-a-number")
+                .Set("WelcomeMessage", "Configured welcome")
+                );
     }
 
     static (string Json, List<string> Notes) RunStartup(string id, string rule, Action<Ini> build)

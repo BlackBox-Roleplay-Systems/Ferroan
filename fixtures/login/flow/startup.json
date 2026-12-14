@@ -713,6 +713,12 @@
       "rule": "the section exists but the account service key is empty",
       "config": "[LoginService]\nAuthenticationService = <oracle-assembly>\nWelcomeMessage = Configured welcome\n",
       "threw": "Exception: LoginService is missing service specifications"
+    },
+    {
+      "id": "missing-service-specs-with-a-bad-level",
+      "rule": "no account service, and a MinLoginLevel Int32.Parse refuses",
+      "config": "[LoginService]\nAuthenticationService = <oracle-assembly>\nMinLoginLevel = not-a-number\nWelcomeMessage = Configured welcome\n",
+      "threw": "FormatException: The input string 'not-a-number' was not in a correct format."
     }
   ]
 }

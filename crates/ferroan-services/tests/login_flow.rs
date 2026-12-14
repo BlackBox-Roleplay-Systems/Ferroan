@@ -33,6 +33,7 @@
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use ferroan_config::Config;
@@ -420,9 +421,21 @@ async fn the_constructor_refusals_match_the_recording() {
         let Some(threw) = case.get("threw").and_then(|value| value.as_str()) else {
             continue;
         };
-        let message = threw
-            .strip_prefix("Exception: ")
+        // The recording carries the type beside the text, and the two refusal
+        // cases the pin throws `Exception` from are compared on it. A row the
+        // pin throws another type from is one Ferroan's own text cannot match
+        // word for word, and `the_required_key_check_runs_where_the_pin_puts_it`
+        // is the test that covers it.
+        let (kind, message) = threw
+            .split_once(": ")
             .unwrap_or_else(|| panic!("{id}: the recording carries no exception text"));
+        assert!(
+            kind == "Exception" || id == "missing-service-specs-with-a-bad-level",
+            "{id}: the pin threw a {kind}, which no test here compares"
+        );
+        if kind != "Exception" {
+            continue;
+        }
         let config_text = text_of(&case, "config");
         let config = Config::parse(&config_text).unwrap_or_else(|error| panic!("{id}: {error}"));
         let error = startup::reads(&config)
@@ -433,6 +446,76 @@ async fn the_constructor_refusals_match_the_recording() {
             "{id}: the pin threw {message:?} and Ferroan said {error:?}"
         );
     }
+}
+
+/// 236–238 is the last read the constructor makes, after `GetInt` at 123 and
+/// after the download at 174–193, so a config carrying another faulty read
+/// throws that one. The recording is the proof of the pin's half: the case
+/// below carries no account service **and** a `MinLoginLevel` that will not
+/// parse, and the pin threw a `FormatException` over it and never reached the
+/// throw at 237.
+#[tokio::test]
+async fn the_required_key_check_runs_where_the_pin_puts_it() {
+    let case = cases("startup.json")
+        .into_iter()
+        .find(|case| text_of(case, "id") == "missing-service-specs-with-a-bad-level")
+        .expect("the startup recording lost the ordering case");
+    let threw = text_of(&case, "threw");
+    assert!(
+        threw.starts_with("FormatException"),
+        "the pin did not refuse over the faulty read: {threw}"
+    );
+    assert!(
+        threw.contains("not-a-number"),
+        "the pin's refusal names no value: {threw}"
+    );
+    assert!(
+        !threw.contains("missing service specifications"),
+        "the pin reached 237, so this case proves nothing about the order"
+    );
+
+    // Ferroan reports the faulty read, not the missing key.
+    let config = Config::parse(&text_of(&case, "config"))
+        .unwrap_or_else(|error| panic!("the recorded config does not parse: {error}"));
+    let error = startup::reads(&config)
+        .err()
+        .unwrap_or_else(|| panic!("a faulty read must refuse the constructor"));
+    let report = error.to_string();
+    assert!(
+        !report.contains("missing service specifications"),
+        "Ferroan checked 236 before 123 and hid the faulty read: {report}"
+    );
+    assert!(
+        report.contains("MinLoginLevel"),
+        "the refusal names no key: {report}"
+    );
+    // The two texts are not the same words: the pin's is .NET's `Int32.Parse`
+    // and carries the value, and Ferroan's names the key. What the ordering
+    // puts in front of the operator is which read failed, and that is what
+    // this compares; the wording is not a wire format and is not matched.
+
+    // And the download at 174–193 runs before 236–238 too, so a config that
+    // names no service still makes the GET the pin made before it threw. The
+    // recording cannot show this — a constructor that throws records no
+    // welcome fields — so the listener counts what it answers.
+    let (port, handle, hits) = welcome_server().await;
+    let downloading = format!(
+        "[LoginService]\nAuthenticationService = <oracle-assembly>\nMessageUrl = http://127.0.0.1:{port}/greeting.txt\n"
+    );
+    let config = Config::parse(&downloading).expect("the config parses");
+    let error = startup::open(&config, &reqwest::Client::new())
+        .await
+        .expect_err("a config that names no service must still refuse");
+    assert!(
+        error.to_string().contains("missing service specifications"),
+        "the refusal is not the one 237 throws: {error}"
+    );
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        1,
+        "the download at 174–193 did not run before the refusal at 236–238"
+    );
+    handle.abort();
 }
 
 #[tokio::test]
@@ -494,7 +577,7 @@ async fn the_client_patterns_are_off_when_the_pin_could_not_compile_them() {
 /// A loopback server answering the bodies the recording describes, and the
 /// port it listens on. The handle is aborted when the test ends, so nothing
 /// is left running behind it.
-async fn welcome_server() -> (u16, tokio::task::JoinHandle<()>) {
+async fn welcome_server() -> (u16, tokio::task::JoinHandle<()>, Arc<AtomicUsize>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("the loopback listener");
@@ -502,6 +585,10 @@ async fn welcome_server() -> (u16, tokio::task::JoinHandle<()>) {
         .local_addr()
         .expect("the listener's address")
         .port();
+    // How many requests the listener answered, so the download's position
+    // against the constructor's last read is checked rather than cited.
+    let hits = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&hits);
     let handle = tokio::spawn(async move {
         loop {
             let Ok((mut socket, _)) = listener.accept().await else {
@@ -521,6 +608,7 @@ async fn welcome_server() -> (u16, tokio::task::JoinHandle<()>) {
                     break;
                 }
             }
+            counted.fetch_add(1, Ordering::SeqCst);
             let path = head
                 .split(|byte| *byte == b' ')
                 .nth(1)
@@ -548,7 +636,7 @@ async fn welcome_server() -> (u16, tokio::task::JoinHandle<()>) {
             let _ = tokio::io::AsyncWriteExt::shutdown(&mut socket).await;
         }
     });
-    (port, handle)
+    (port, handle, hits)
 }
 
 /// A loopback port nothing listens on, for the download that cannot connect.
@@ -567,7 +655,7 @@ fn sha256_of(bytes: &[u8]) -> String {
 
 #[tokio::test]
 async fn the_welcome_download_matches_the_recording() {
-    let (port, handle) = welcome_server().await;
+    let (port, handle, _hits) = welcome_server().await;
     let dead = dead_port();
     download_cases(port, dead).await;
     handle.abort();
@@ -1165,7 +1253,7 @@ async fn the_ferroan_side_bounds_refuse_what_the_pin_stores_whole() {
     // megabyte-plus-one is stored (LLLoginService.cs 174–193). Ferroan
     // measures the body chunk by chunk and refuses it under
     // `login.welcome-bytes`, falling back to the configured text.
-    let (port, handle) = welcome_server().await;
+    let (port, handle, _hits) = welcome_server().await;
     let text = text_of(
         &cases("startup.json")
             .into_iter()
