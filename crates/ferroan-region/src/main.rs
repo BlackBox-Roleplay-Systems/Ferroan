@@ -10724,11 +10724,12 @@ mod tests {
             let marks = Arc::new(AtomicUsize::new(0));
             let services = GodMarkServices {
                 staff: god_gate(god),
+                // All three fields of the config, spelled out: the struct has
+                // no others, so a `..Default::default()` here is needless.
                 land: ferroan_scene::parcels::god::LandManagementConfig {
                     god_parcel_owner,
                     god_parcel_group,
                     god_parcel_name: "Admin Parcel".into(),
-                    ..Default::default()
                 },
                 account_uri: base.clone(),
                 scope: Uuid::nil(),
