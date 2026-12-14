@@ -13,7 +13,11 @@
 // reads the stored part's items and answers (D39); the handler in
 // crates/ferroan-scene/src/frame.rs runs the pin's rule, and Q432d's
 // `SceneAnswer::Shout` — the answer that speaks before its value — carries
-// the wording and the empty text together.
+// the wording and the empty text together. The pin's grammar names this
+// call `key`-answering (`grammar/funcs.txt` 374) while its RawMethods
+// table names `VarType.String` (`Types/Defaults.cs` 2618-2624), and the
+// marker keeps the table's `text` answer for the reason the key binding's
+// header records.
 //
 // The entry lives on the `iw` table under both the cut name and the full
 // name the patched compiler imports (D167's routing for the `iw*` names,

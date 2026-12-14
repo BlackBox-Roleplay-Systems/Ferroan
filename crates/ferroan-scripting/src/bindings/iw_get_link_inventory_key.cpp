@@ -4,8 +4,18 @@
 // iwGetLinkInventoryKey (P4.G16.1's worked example for Q557, via Q432d
 // need 4): the caller's own item id rides the scene call's owner and item
 // (the pin's `m_host` and `m_itemID`), and the answer is the asset key
-// text — a zero key when the selection has no match, silently. The pin's
-// body (LSLSystemAPI.cs 6016-6026 at Pin10 7dbaf74dd6) walks
+// text — a zero key when the selection has no match, silently. The pin
+// declares the call at two layers that disagree: its grammar names
+// `key` (`grammar/funcs.txt` 373 at Pin10), its RawMethods table names
+// `VarType.String` (`Types/Defaults.cs` 2611-2617 at Pin10) — the table
+// being the signature a script sees and the one Ferroan's generated
+// builtins keep (`slua-patch/ossl-builtins.txt` 17). The marker therefore
+// names the `text` answer that signature requires: the engine's uuid
+// values do not concatenate with strings (`VM/src/ldebug.cpp` 321), so a
+// `key` push would fault the pin's own recording's bare concatenation on
+// Ferroan's engine, and a key-typed use of the answer crosses the
+// desugared `(key)` cast like any string. The pin's body
+// (LSLSystemAPI.cs 6016-6026 at Pin10 7dbaf74dd6) walks
 // `GetLinkParts(linknumber)` and each part's task inventory for the first
 // item named `name`: `IsMyScript` (5443-5445 — this prim, an LSLText item,
 // the caller's own item id) answers the asset id whatever its permissions
