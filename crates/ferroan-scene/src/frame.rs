@@ -88,7 +88,7 @@ use ferroan_physics::{
 };
 use ferroan_protocol::msgs::ChatFromSimulator;
 use ferroan_scripting::scene_ids::{
-    SCENE_CHECK_ODE, SCENE_CLEAR_INERTIA, SCENE_CLOSE_REMOTE_DATA_CHANNEL,
+    SCENE_CHECK_ODE, SCENE_CLEAR_INERTIA, SCENE_CLOSE_REMOTE_DATA_CHANNEL, SCENE_GET_AGENT_ROT,
     SCENE_GET_AND_RESET_TIME, SCENE_GET_ANIMATION, SCENE_GET_ANIMATION_LIST,
     SCENE_GET_ANIMATION_OVERRIDE, SCENE_GET_BOUNDING_BOX, SCENE_GET_DATE,
     SCENE_GET_GEOMETRIC_CENTER, SCENE_GET_GMT_CLOCK, SCENE_GET_INERTIA_DATA,
@@ -101,7 +101,7 @@ use ferroan_scripting::scene_ids::{
     SCENE_LINK_PARTICLE_SYSTEM, SCENE_LOADED_CREATION_DATE, SCENE_LOADED_CREATION_ID,
     SCENE_LOADED_CREATION_TIME, SCENE_OPEN_REMOTE_DATA_CHANNEL, SCENE_PARTICLE_SYSTEM,
     SCENE_REMOTE_DATA_REPLY, SCENE_REMOTE_DATA_SET_REGION, SCENE_RENDER_MATERIAL,
-    SCENE_RESET_ANIMATION_OVERRIDE, SCENE_RESET_TIME, SCENE_SEND_REMOTE_DATA,
+    SCENE_RESET_ANIMATION_OVERRIDE, SCENE_RESET_TIME, SCENE_SEND_REMOTE_DATA, SCENE_SET_AGENT_ROT,
     SCENE_SET_ANIMATION_OVERRIDE, SCENE_SET_CLICK_ACTION, SCENE_SET_INERTIA,
     SCENE_SET_INERTIA_AS_BOX, SCENE_SET_INERTIA_AS_CYLINDER, SCENE_SET_INERTIA_AS_SPHERE,
     SCENE_SET_KEYFRAMED_MOTION, SCENE_SET_LINK_GLTF_OVERRIDES, SCENE_SET_LINK_RENDER_MATERIAL,
@@ -142,7 +142,9 @@ use crate::link;
 #[cfg(test)]
 use crate::KeyframeMotion;
 use crate::money::{BuyAction, MoneyAction, PayPriceAction};
-use crate::motion::{Body, Motion, MotionUpdate, NORMAL_SPEED, ReturnData, clock_ms};
+use crate::motion::{
+    Body, Motion, MotionUpdate, NORMAL_SPEED, ReturnData, clock_ms, usable_rotation,
+};
 use crate::obb::{quat_mul, rotate_vec};
 use crate::object_change::{self, Offer, PrimEdit};
 use crate::object_permissions::{ActionPermissions, ActionTarget, ObjectAction, PresenceState};
@@ -12269,6 +12271,8 @@ impl Scene {
             SCENE_GET_ANIMATION_OVERRIDE => self.scene_get_animation_override(call),
             SCENE_SET_ANIMATION_OVERRIDE => self.scene_set_animation_override(call),
             SCENE_RESET_ANIMATION_OVERRIDE => self.scene_reset_animation_override(call),
+            SCENE_SET_AGENT_ROT => self.scene_set_agent_rot(call),
+            SCENE_GET_AGENT_ROT => self.scene_get_agent_rot(call),
             SCENE_GET_WALLCLOCK => self.scene_get_wallclock(call),
             SCENE_GET_TIME => self.scene_get_time(call),
             SCENE_RESET_TIME => self.scene_reset_time(call),
@@ -13898,6 +13902,153 @@ impl Scene {
         }
         avatar.overrides.set_override(&state, Uuid::nil());
         silent()
+    }
+
+    // ── The Q482 agent-rotation row bindings ──────────────────────────────
+    //
+    // The pin's bodies are `llSetAgentRot` (`LSLSystemAPI.cs` 21144-21167)
+    // and `llGetAgentRot` (22314-22325) at Pin10 7dbaf74dd6. The row's three
+    // teleport functions moved out to Q482b (P4.G9.8b): Ferroan has no
+    // server-initiated teleport, and `docs/found/Q482.md` records the whole
+    // reading. The granter gate is the Q476 one — [`Scene::scene_script_grant`]
+    // reads the script's own stored item's `perms_granter` and `perms_mask`,
+    // the pin's `TaskInventoryItem.PermsGranter`/`PermsMask` — and the agent
+    // is always the granter's, never the calling agent's.
+
+    /// `llSetAgentRot` (`LSLSystemAPI.cs` 21144-21167 at Pin10): the
+    /// trigger-permission gate, then the granter presence's rotation. The
+    /// missing-bit refusal is the pin's `ShoutError` on DEBUG_CHANNEL, which
+    /// the bridge has no answer to carry (`docs/found/Q482.md` records it,
+    /// as the Q470 and Q476 shouts are recorded); the zero granter, the
+    /// absent presence and the child presence are the pin's silent branches.
+    ///
+    /// `relative != 0` multiplies by `sp.Rotation * rot` — OpenMetaverse's
+    /// `operator*`, whose identity short-circuit (`|W| > 0.999999f` answers
+    /// the other side) and term order [`quat_mul`] reproduces bit for bit;
+    /// the measurement is in `docs/found/Q482.md`. The write is the
+    /// presence's `Rotation` setter (`ScenePresence.cs` 951-983): its
+    /// `IsUsableRotation` (965 and 987-991, ported as [`usable_rotation`])
+    /// keeps the previous rotation for a value that is not finite or whose
+    /// squared length is under 1e-6, and the accepted value goes to the
+    /// physics actor through [`Body::turn_to`], which writes the body
+    /// rotation and the pose together as the setter's `m_bodyRot` and
+    /// `PhysicsActor.Orientation` do.
+    ///
+    /// `SendTerseUpdateToAllClients` (4234-4245) runs on every call that
+    /// reaches the granter — including one whose value the setter refused,
+    /// as the pin's runs it — through
+    /// [`Scene::send_avatar_terse_immediately`].
+    fn scene_set_agent_rot(&mut self, call: &SceneCall) -> SceneAnswer {
+        let silent = || SceneAnswer::Value(SceneValue::Void);
+        let Some((_, granter, mask)) = self.scene_script_grant(call) else {
+            return silent();
+        };
+        if mask & PERM_TRIGGER_ANIMATION == 0 {
+            return silent();
+        }
+        let Some(rotation) = call.args.rotations.first() else {
+            return SceneAnswer::Failed("llSetAgentRot arrived without its rotation".into());
+        };
+        let Some(relative) = call.args.ints.first() else {
+            return SceneAnswer::Failed("llSetAgentRot arrived without its relative flag".into());
+        };
+        let Some(avatar) = self.presences.get_mut(&granter) else {
+            return silent();
+        };
+        if avatar.body.is_child() {
+            return silent();
+        }
+        let mut target = *rotation;
+        if *relative != 0 {
+            // `sp.Rotation * rot`: the stored rotation on the left, the
+            // argument on the right, as the pin's body writes it.
+            target = quat_mul(avatar.pose.rotation, target);
+        }
+        if usable_rotation(target) {
+            avatar.body.turn_to(target, &mut avatar.pose);
+        }
+        // The setter may have refused the value; the send runs either way.
+        self.send_avatar_terse_immediately(granter);
+        silent()
+    }
+
+    /// `llGetAgentRot` (`LSLSystemAPI.cs` 22314-22325 at Pin10): the
+    /// granter's rotation exactly as the setter stored it — no
+    /// normalization, no permission bit — and `Quaternion.Identity` on
+    /// every refusal the pin answers it with: the null item and the zero
+    /// granter (both the gate's `None`), the absent presence and the child
+    /// presence.
+    fn scene_get_agent_rot(&self, call: &SceneCall) -> SceneAnswer {
+        let identity = || SceneAnswer::Value(SceneValue::Rotation([0.0, 0.0, 0.0, 1.0]));
+        let Some((_, granter, _)) = self.scene_script_grant(call) else {
+            return identity();
+        };
+        let Some(avatar) = self.presences.get(&granter) else {
+            return identity();
+        };
+        if avatar.body.is_child() {
+            return identity();
+        }
+        SceneAnswer::Value(SceneValue::Rotation(avatar.pose.rotation))
+    }
+
+    /// `SendTerseUpdateToAllClients` (`ScenePresence.cs` 4234-4245 at Pin10)
+    /// for one avatar: the pin resets the moved avatar's `m_last*` values and
+    /// sends its terse to every client without a threshold, one agent update
+    /// per recipient (`SendTerseUpdateToAgent` 4199-4216, which skips an
+    /// inactive client and the parcel-hide rule). Ferroan's gate is per
+    /// viewer (`LastSent`), so the reset lands on the granter's own viewer
+    /// entry and the offer goes to every open viewer the granter is not
+    /// hidden from, with the same priority and the same count
+    /// [`Scene::update_presences`]' due loop runs. The board takes the new
+    /// state before the offers: a take builds its block from the board
+    /// (`terse.rs`), and the pin serialises the moved avatar's current
+    /// values at send time.
+    ///
+    /// The granter's local id resolves from the NPC seat or the viewer entry,
+    /// the way [`Scene::kill_hidden`] resolves an NPC subject's. An avatar
+    /// with neither has no local id and no board entry in this model — the
+    /// pin's `ScenePresence.LocalId` has no counterpart there, and the send
+    /// is skipped (`docs/found/Q482.md` records the gap).
+    fn send_avatar_terse_immediately(&mut self, agent: Uuid) {
+        let local_id = self
+            .presences
+            .get(&agent)
+            .and_then(|avatar| avatar.npc.as_ref())
+            .map(|seat| seat.local_id)
+            .or_else(|| self.viewers.get(&agent).map(|viewer| viewer.local_id));
+        let Some(local_id) = local_id else {
+            return;
+        };
+        let Some(avatar) = self.presences.get(&agent) else {
+            return;
+        };
+        let now = terse_of(local_id, avatar);
+        if let Some(viewer) = self.viewers.get_mut(&agent) {
+            viewer.last.store(&now);
+        }
+        self.board.write(now);
+        let mut recipients = 0_usize;
+        for (viewer_agent, viewer) in &self.viewers {
+            if !viewer.link.circuit_open.load(Ordering::Acquire)
+                || self.hides_from(agent, *viewer_agent)
+            {
+                continue;
+            }
+            recipients = recipients.saturating_add(1);
+            let looker = PriorityViewer {
+                agent_id: *viewer_agent,
+                position: self
+                    .presences
+                    .get(viewer_agent)
+                    .map(|avatar| avatar.pose.position),
+                sitting_on: None,
+            };
+            let entity = PriorityEntity::Avatar { id: agent };
+            let priority = best_avatar_responsiveness(&looker, &entity);
+            viewer.link.feed.offer_terse(priority, local_id);
+        }
+        self.count_agent_updates(recipients);
     }
 
     // ── The Q510 Time row bindings ────────────────────────────────────────
@@ -17186,6 +17337,7 @@ fn step_avatars(presences: &mut HashMap<Uuid, Avatar>, map: Option<&Heightmap>) 
 
 #[cfg(test)]
 mod tests {
+    mod agent_rot_replay;
     mod animation_replay;
     mod cache_states;
     mod creation_replay;
