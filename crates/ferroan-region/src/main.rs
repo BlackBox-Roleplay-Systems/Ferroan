@@ -55,8 +55,9 @@ use std::time::Duration;
 
 use ferroan_client::{
     AddedPrim, AppearanceUpdate, CapsRegistry, CircuitServer, CircuitStop, ExtraPhysicsUpdate,
-    FlagUpdate, LandLayer, NameSource, ObjectEdit, PermissionUpdate, SceneAgentData, SceneAnswer,
-    SceneCall, SceneRefused, SceneReply, ShapeUpdate, UserName,
+    FlagUpdate, HandshakeConfig, LandLayer, NameSource, ObjectEdit, PermissionUpdate,
+    SceneAgentData, SceneAnswer, SceneCall, SceneRefused, SceneReply, ShapeUpdate,
+    TerrainHeightsMessage, TerrainTextureMessage, UserName,
 };
 use ferroan_config::{Config, RegionLoad};
 use ferroan_region::config::{RegionConfig, RegionConfigError, StaffPermissions};
@@ -939,11 +940,55 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
                 tracing::warn!("ferroan-region: the region info model was not installed: {error}");
             }
         }
-        // The region's write worker (Q616): the DispatchRegionInfo cap and
-        // the (260) setregioninfo method queue here, and the worker owns the
-        // model move, the stored row and the fan-out, in the pin's order. It
-        // starts after the model is installed and the listener does not serve
-        // until after this block, so no job can precede the model.
+        // The live terrain half of `Scene.RegionInfo.RegionSettings` and the
+        // packet a terrain write resends (Q621). Both go on before the worker
+        // below can take a job, so the first write already has a model, a
+        // store and a builder. `region_settings` is the row
+        // `apply_stored_settings` gave `HandshakeConfig` above and
+        // `region_info_model_for` gave the model: the same four texture ids on
+        // both sets and the same eight elevations. A region with no row starts
+        // from the fresh `RegionSettings` the pin's initialisers give, which
+        // is [`ferroan_scene::TerrainSettings::default`].
+        let stored_terrain = region_settings
+            .as_deref()
+            .map(ferroan_scene::TerrainSettings::from_stored)
+            .unwrap_or_default();
+        match frame.set_terrain_settings(stored_terrain) {
+            Ok(pending) => {
+                if let Err(error) = pending.wait().await {
+                    tracing::warn!(
+                        "ferroan-region: the terrain settings were not installed: {error}"
+                    );
+                }
+            }
+            Err(error) => {
+                tracing::warn!("ferroan-region: the terrain settings were not installed: {error}");
+            }
+        }
+        let handshake_config = config.handshake.clone();
+        let handshake_caps = caps.clone();
+        match frame.set_handshake_builder(Arc::new(move |agent, terrain| {
+            terrain_handshake_for(&handshake_config, &handshake_caps, agent, terrain)
+        })) {
+            Ok(pending) => {
+                if let Err(error) = pending.wait().await {
+                    tracing::warn!(
+                        "ferroan-region: the region handshake builder was not installed: {error}"
+                    );
+                }
+            }
+            Err(error) => {
+                tracing::warn!(
+                    "ferroan-region: the region handshake builder was not installed: {error}"
+                );
+            }
+        }
+        // The region's write worker (Q616, Q621): the DispatchRegionInfo cap,
+        // the (260) setregioninfo method and the two (260) terrain methods
+        // queue here, and the worker owns the model move, the stored row and
+        // the fan-out, in the pin's order. It starts after the model and the
+        // terrain state are installed and the listener does not serve until
+        // after this block, so no job can precede either.
         region_write_drive = Some(ferroan_region::region_info_write::spawn_write_worker(
             Arc::clone(frame),
             region_info_inbox,
@@ -1097,6 +1142,7 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         hop,
         simulation.staff_gate(),
         region_info_jobs.clone(),
+        caps.clone(),
     ));
     let mut circuits_consumed = false;
     let mut outcome: Result<(), RunError> = tokio::select! {
@@ -1869,7 +1915,7 @@ fn queued(posted: Result<(), ferroan_scene::TerrainError>) -> SceneAnswer {
 /// (`JobEngine.cs` 206-214) and reports the bound; the circuit gets no retry,
 /// because the pin gives none.
 fn set_region_info_write(
-    jobs: mpsc::Sender<ferroan_region::region_info_write::RegionInfoWriteJob>,
+    jobs: mpsc::Sender<ferroan_region::region_info_write::RegionWriteJob>,
     staff: StaffGate,
     capacity: i32,
     agent: Uuid,
@@ -1879,11 +1925,13 @@ fn set_region_info_write(
         return SceneAnswer::Ready(Ok(SceneReply::Applied));
     }
     let write = ferroan_region::region_info_write::write_from_message(&message, capacity);
-    let job = ferroan_region::region_info_write::RegionInfoWriteJob {
-        write,
-        stage: ferroan_region::region_info_write::WriteStage::Full,
-        reply: None,
-    };
+    let job = ferroan_region::region_info_write::RegionWriteJob::Info(
+        ferroan_region::region_info_write::RegionInfoWriteJob {
+            write,
+            stage: ferroan_region::region_info_write::WriteStage::Full,
+            reply: None,
+        },
+    );
     match jobs.try_send(job) {
         Ok(()) => {}
         Err(mpsc::error::TrySendError::Full(_)) => {
@@ -1902,6 +1950,148 @@ fn set_region_info_write(
         }
     }
     SceneAnswer::Ready(Ok(SceneReply::Applied))
+}
+
+/// The (260) `texturedetail` write: the gate, the viewer's terrain-PBR flag
+/// and the queue (`LLClientView.cs` 11056-11073,
+/// `EstateManagementModule.cs` 635-683). A gate failure is the pin's silent
+/// return at 11057, before the `foreach`: no alert, no write and no
+/// handshake, and the connection lives. The flag is the **requesting**
+/// viewer's (640), read once for the packet because it is the viewer's and
+/// not the block's.
+fn set_terrain_textures(
+    jobs: mpsc::Sender<ferroan_region::region_info_write::RegionWriteJob>,
+    staff: StaffGate,
+    caps: &CapsRegistry,
+    agent: Uuid,
+    textures: Vec<TerrainTextureMessage>,
+) -> SceneAnswer {
+    if !staff.can_issue_estate_command(agent) {
+        return SceneAnswer::Ready(Ok(SceneReply::Applied));
+    }
+    let pbr = supports_terrain_pbr(caps, agent);
+    queue_terrain_writes(
+        jobs,
+        ferroan_region::region_info_write::terrain_texture_writes(&textures, pbr),
+    )
+}
+
+/// The (260) `textureheights` write (`LLClientView.cs` 11074-11091,
+/// `EstateManagementModule.cs` 686-712), with the same gate at 11075. No
+/// viewer flag rides it: `SetEstateTerrainTextureHeights`'s `client` parameter
+/// (686) is unused in its body.
+fn set_terrain_heights(
+    jobs: mpsc::Sender<ferroan_region::region_info_write::RegionWriteJob>,
+    staff: StaffGate,
+    agent: Uuid,
+    heights: Vec<TerrainHeightsMessage>,
+) -> SceneAnswer {
+    if !staff.can_issue_estate_command(agent) {
+        return SceneAnswer::Ready(Ok(SceneReply::Applied));
+    }
+    queue_terrain_writes(
+        jobs,
+        ferroan_region::region_info_write::terrain_height_writes(&heights),
+    )
+}
+
+/// One converted packet onto the region's write queue. The circuit posts only
+/// a packet that converted at least one block, so `writes` is never empty
+/// here, and the pin's `foreach` over an empty `ParamList` fires no event and
+/// queues nothing either (`LLClientView.cs` 11059, 11077).
+///
+/// A full queue drops the job as the pin's packet queue drops one when it is
+/// full (`JobEngine.cs` 206-214) and reports the bound under the id the
+/// region-info write already reports (`region.info-writes`, `docs/LIMITS.md`):
+/// the two share one queue and one worker, so one bound covers both. A worker
+/// that is gone logs and the packet is dropped, which is the pin's own silence
+/// for a failed job (`JobEngine.cs` 246-250).
+fn queue_terrain_writes(
+    jobs: mpsc::Sender<ferroan_region::region_info_write::RegionWriteJob>,
+    writes: Vec<ferroan_scene::TerrainWrite>,
+) -> SceneAnswer {
+    let job = ferroan_region::region_info_write::RegionWriteJob::Terrain(
+        ferroan_region::region_info_write::TerrainWriteJob { writes },
+    );
+    match jobs.try_send(job) {
+        Ok(()) => {}
+        Err(mpsc::error::TrySendError::Full(_)) => {
+            ferroan_diag::refuse(
+                ferroan_diag::REGION_INFO_WRITES,
+                ferroan_diag::Kind::Hard,
+                ferroan_region::region_info_write::WRITE_QUEUE as u64,
+                ferroan_region::region_info_write::WRITE_QUEUE as u64 + 1,
+                "region-info",
+            );
+        }
+        Err(mpsc::error::TrySendError::Closed(_)) => {
+            tracing::warn!(
+                "ferroan-region: the region write worker is gone; a terrain write was dropped"
+            );
+        }
+    }
+    SceneAnswer::Ready(Ok(SceneReply::Applied))
+}
+
+/// `(remoteClient.ViewerFlags & ViewerFlags.TPBR) != 0`
+/// (`EstateManagementModule.cs` 640) for one viewer, and
+/// `SupportTerrainPBR` (`LLClientView.cs` 972) for the handshake that viewer
+/// would be sent. Ferroan's equivalent of the viewer flag is the cap registry's
+/// own: a seed request naming `VTPBR`, `VETPBR` or `ModifyMaterialParams`
+/// sets it (`ferroan-client` `caps.rs` 812-816, docs/found/Q65c3b.md). A
+/// viewer with no registration here has answered no caps and so supports no
+/// PBR, which is the pin's own default before `GetViewerCaps()` (932) runs.
+fn supports_terrain_pbr(caps: &CapsRegistry, agent: Uuid) -> bool {
+    caps.seed_flags(agent)
+        .is_some_and(|(_, _, supports_pbr)| supports_pbr.load(Ordering::Acquire))
+}
+
+/// `LLClientView.SendRegionHandshake`'s packet for one viewer, from the
+/// region's `HandshakeConfig` and the terrain a write just left behind (Q621).
+///
+/// The pin reads the live `RegionSettings` (934-1010), so the resend carries
+/// the post-write textures and elevations rather than the snapshot the config
+/// took at startup, and 972-994 picks the set with the **receiving** viewer's
+/// `SupportTerrainPBR`. [`HandshakeConfig::build`] makes that choice and every
+/// non-terrain field; this overwrites the twelve terrain fields the pin reads
+/// live. The elevations cast as 996-1010 do, `(float)`, and every value
+/// reaching them is inside the elevation clamp (−100 to 4000,
+/// `Constants.cs` 60-61), so the cast is finite and cannot be NaN.
+///
+/// Two of the pin's per-client inputs the config does not hold, answered here
+/// as the login send already answers them: 938's
+/// `Permissions.IsEstateManager` (owner or manager) is Ferroan's
+/// `estate_owner == agent` test, which the three login build sites in
+/// `ferroan-client/src/circuit.rs` run, and 1044's
+/// `IServerSideBakingRegion.BakesFor(agent)` is the config's one
+/// `server_side_baking` bit. docs/found/Q621.md records both.
+fn terrain_handshake_for(
+    config: &HandshakeConfig,
+    caps: &CapsRegistry,
+    agent: Uuid,
+    terrain: &ferroan_scene::TerrainSettings,
+) -> ferroan_protocol::msgs::RegionHandshake {
+    let pbr = supports_terrain_pbr(caps, agent);
+    let mut packet = config.build(config.estate_owner == agent, pbr);
+    let textures = if pbr { &terrain.pbr } else { &terrain.textures };
+    let info = &mut packet.region_info;
+    // 975-981 and 987-993: the four detail ids of the set the viewer's flag
+    // chose. `terrain_base0` to `_3` stay the four zero UUIDs 971 writes.
+    info.terrain_detail0 = textures[0];
+    info.terrain_detail1 = textures[1];
+    info.terrain_detail2 = textures[2];
+    info.terrain_detail3 = textures[3];
+    // 996-1002: Elevation1 SW, NW, SE, NE in the wire order.
+    info.terrain_start_height00 = terrain.start_heights[0] as f32;
+    info.terrain_start_height01 = terrain.start_heights[1] as f32;
+    info.terrain_start_height10 = terrain.start_heights[2] as f32;
+    info.terrain_start_height11 = terrain.start_heights[3] as f32;
+    // 1004-1010: Elevation2 sent as it stands, not Elevation2 minus Elevation1.
+    info.terrain_height_range00 = terrain.height_ranges[0] as f32;
+    info.terrain_height_range01 = terrain.height_ranges[1] as f32;
+    info.terrain_height_range10 = terrain.height_ranges[2] as f32;
+    info.terrain_height_range11 = terrain.height_ranges[3] as f32;
+    packet
 }
 
 /// `GroupsModule.SendDataUpdate`: the 387 `AgentDataUpdate` for one agent.
@@ -2153,6 +2343,14 @@ fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> SceneAnswer
             // is no queue to hand the write to.
             SceneAnswer::Ready(Err(SceneRefused))
         }
+        SceneCall::SetTerrainTextures(_) | SceneCall::SetTerrainHeights(_) => {
+            // The same routing as `SetRegionInfo` above, for the same reason:
+            // Q621's two (260) terrain methods go through the region's write
+            // queue, which the login-scene closure installs before the frame
+            // sees the call. Reaching this arm means the queue was never
+            // installed, and there is no write to answer.
+            SceneAnswer::Ready(Err(SceneRefused))
+        }
     }
 }
 
@@ -2268,9 +2466,13 @@ async fn dispatch_circuits(
     hop: HopEnv,
     // Shared with the admission gate: the level cache and the estate store.
     staff: StaffGate,
-    // The region's region-info write queue (Q616): the (260) setregioninfo
-    // method and the DispatchRegionInfo cap share one worker.
-    region_writes: mpsc::Sender<ferroan_region::region_info_write::RegionInfoWriteJob>,
+    // The region's write queue (Q616, Q621): the (260) setregioninfo method,
+    // the two (260) terrain methods and the DispatchRegionInfo cap share one
+    // worker, because all of them mutate the one `RegionSettings` object.
+    region_writes: mpsc::Sender<ferroan_region::region_info_write::RegionWriteJob>,
+    // The cap registry, for the requesting viewer's terrain-PBR flag
+    // (`EstateManagementModule.cs` 640) on the (260) terrain write.
+    caps: CapsRegistry,
 ) -> Result<(), GridError> {
     circuit.enable_chat();
     // UserManagementModule: names from the account service, then GridUser.
@@ -2300,6 +2502,7 @@ async fn dispatch_circuits(
         // `config` move into the dispatch context below.
         let estate_gate = staff.clone();
         let capacity = config.agent_capacity;
+        let terrain_caps = caps;
         circuit.set_login_scene(Arc::new(move |agent, call| {
             if let SceneCall::AgentDataUpdateRequest = call {
                 return agent_data_update(groups.clone(), Arc::clone(&grid_names), agent);
@@ -2311,6 +2514,27 @@ async fn dispatch_circuits(
                     capacity,
                     agent,
                     write,
+                );
+            }
+            // Q621: the two terrain methods join the same queue and worker.
+            // The gate is the pin's `CanIssueEstateCommand` at 11057 and
+            // 11075, before the `foreach`, and the texture write's set comes
+            // from the requesting viewer's flag (640).
+            if let SceneCall::SetTerrainTextures(textures) = call {
+                return set_terrain_textures(
+                    region_writes.clone(),
+                    estate_gate.clone(),
+                    &terrain_caps,
+                    agent,
+                    textures,
+                );
+            }
+            if let SceneCall::SetTerrainHeights(heights) = call {
+                return set_terrain_heights(
+                    region_writes.clone(),
+                    estate_gate.clone(),
+                    agent,
+                    heights,
                 );
             }
             scene_call(&frame, agent, call)
@@ -3106,6 +3330,13 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                 ferroan_scene::AvatarPacket::RegionInfo(packet) => {
                     out.push(ferroan_client::AvatarPacket::RegionInfo(packet));
                 }
+                // The frame already built this one, from the region's
+                // installed handshake builder and the terrain the write left
+                // behind. It carries no `AgentData`, so unlike `RegionInfo`
+                // above there is no session for the circuit to stamp (Q621).
+                ferroan_scene::AvatarPacket::RegionHandshake(packet) => {
+                    out.push(ferroan_client::AvatarPacket::RegionHandshake(packet));
+                }
                 ferroan_scene::AvatarPacket::Health(health) => {
                     out.push(ferroan_client::AvatarPacket::Health(health));
                 }
@@ -3385,7 +3616,7 @@ mod tests {
     #[test]
     fn the_set_region_info_write_helper_gates_converts_and_queues() {
         use ferroan_client::SetRegionInfoMessage;
-        use ferroan_region::region_info_write::{RegionInfoWriteJob, WriteStage};
+        use ferroan_region::region_info_write::{RegionInfoWriteJob, RegionWriteJob, WriteStage};
 
         let owner = Uuid::from_u128(42);
         let stranger = Uuid::from_u128(43);
@@ -3428,7 +3659,8 @@ mod tests {
             answer,
             SceneAnswer::Ready(Ok(SceneReply::Applied))
         ));
-        let Ok(job) = inbox.try_recv() else {
+        let Ok(ferroan_region::region_info_write::RegionWriteJob::Info(job)) = inbox.try_recv()
+        else {
             panic!("the owner's write queued");
         };
         assert_eq!(job.stage, WriteStage::Full);
@@ -3452,13 +3684,232 @@ mod tests {
         // A full queue drops the job with the readout; the answer is still
         // Applied.
         let (jobs, _inbox) = mpsc::channel(1);
-        jobs.try_send(RegionInfoWriteJob {
+        jobs.try_send(RegionWriteJob::Info(RegionInfoWriteJob {
             write: ferroan_scene::RegionInfoWrite::default(),
             stage: WriteStage::Full,
             reply: None,
-        })
+        }))
         .unwrap();
         let answer = set_region_info_write(jobs, gate, 100, owner, message);
+        assert!(matches!(
+            answer,
+            SceneAnswer::Ready(Ok(SceneReply::Applied))
+        ));
+    }
+
+    /// `terrain_handshake_for` (Q621): the twelve terrain fields come from the
+    /// settings the write left behind and not from the config's startup
+    /// snapshot, and the **receiving** viewer's flag chooses the set
+    /// (`LLClientView.cs` 972-994). The rest of the packet is
+    /// [`HandshakeConfig::build`]'s, which `ferroan-client`'s capture test
+    /// already pins byte for byte, so this checks only what the resend changes.
+    #[test]
+    fn the_terrain_handshake_carries_the_written_terrain() {
+        let owner = Uuid::from_u128(31);
+        let plain = Uuid::from_u128(32);
+        let pbr_viewer = Uuid::from_u128(33);
+        let mut config = HandshakeConfig::for_region(Uuid::from_u128(1));
+        config.estate_owner = owner;
+        // A startup snapshot the live settings have moved past.
+        config.terrain_textures = [Uuid::from_u128(0xaa); 4];
+        config.terrain_pbr = [Uuid::from_u128(0xbb); 4];
+        config.terrain_start_heights = [1.0; 4];
+        config.terrain_height_ranges = [2.0; 4];
+        let terrain = ferroan_scene::TerrainSettings {
+            textures: [Uuid::from_u128(0x11); 4],
+            pbr: [Uuid::from_u128(0x22); 4],
+            start_heights: [11.5, 12.5, 13.5, 14.5],
+            height_ranges: [61.5, 62.5, 63.5, 64.5],
+        };
+        let caps = CapsRegistry::new("http://127.0.0.1:9").unwrap();
+        caps.register_agent(
+            &format!("/CAPS/{}/0000/", pbr_viewer.as_simple()),
+            pbr_viewer,
+        )
+        .unwrap();
+        let (_, _, supports_pbr) = caps.seed_flags(pbr_viewer).unwrap();
+        supports_pbr.store(true, Ordering::Release);
+        assert!(supports_terrain_pbr(&caps, pbr_viewer));
+        assert!(
+            !supports_terrain_pbr(&caps, plain),
+            "a viewer that answered no caps supports no PBR, which is the pin's \
+             own default before GetViewerCaps() runs (932)"
+        );
+
+        // 996-1010: the eight elevations in the pin's SW, NW, SE, NE wire
+        // order, and Elevation2 goes as it stands.
+        let elevations = |packet: &ferroan_protocol::msgs::RegionHandshake| {
+            assert_eq!(packet.region_info.terrain_start_height00, 11.5);
+            assert_eq!(packet.region_info.terrain_start_height01, 12.5);
+            assert_eq!(packet.region_info.terrain_start_height10, 13.5);
+            assert_eq!(packet.region_info.terrain_start_height11, 14.5);
+            assert_eq!(packet.region_info.terrain_height_range00, 61.5);
+            assert_eq!(packet.region_info.terrain_height_range01, 62.5);
+            assert_eq!(packet.region_info.terrain_height_range10, 63.5);
+            assert_eq!(packet.region_info.terrain_height_range11, 64.5);
+        };
+
+        // 987-993: the classic set, for the estate owner and for a viewer with
+        // no registration.
+        for viewer in [owner, plain] {
+            let packet = terrain_handshake_for(&config, &caps, viewer, &terrain);
+            assert_eq!(packet.region_info.terrain_detail0, Uuid::from_u128(0x11));
+            assert_eq!(packet.region_info.terrain_detail1, Uuid::from_u128(0x11));
+            assert_eq!(packet.region_info.terrain_detail2, Uuid::from_u128(0x11));
+            assert_eq!(packet.region_info.terrain_detail3, Uuid::from_u128(0x11));
+            elevations(&packet);
+            // 971: the four base ids stay the zero UUIDs, whatever the write.
+            assert_eq!(packet.region_info.terrain_base0, Uuid::nil());
+            assert_eq!(packet.region_info.terrain_base3, Uuid::nil());
+            // 938 and 958: Ferroan's estate-owner test, as the login send's
+            // three build sites run, and not the pin's owner-or-manager one.
+            assert_eq!(
+                packet.region_info.is_estate_manager,
+                viewer == owner,
+                "Ferroan's estate-owner test, as the login send's three build sites run"
+            );
+        }
+
+        // 975-981: the PBR set, for the viewer whose seed named one.
+        let packet = terrain_handshake_for(&config, &caps, pbr_viewer, &terrain);
+        assert_eq!(packet.region_info.terrain_detail0, Uuid::from_u128(0x22));
+        assert_eq!(packet.region_info.terrain_detail3, Uuid::from_u128(0x22));
+        elevations(&packet);
+        assert!(!packet.region_info.is_estate_manager);
+    }
+
+    /// The two (260) terrain helpers (Q621): the gate's silent return at
+    /// `LLClientView.cs` 11057 and 11075, the requesting viewer's
+    /// terrain-PBR flag on the texture write and not on the heights write
+    /// (`EstateManagementModule.cs` 640, and 686's `client` parameter, which
+    /// the body never reads), and the queue. A refused agent queues nothing and
+    /// the circuit still gets its Applied, and a full queue drops the job with
+    /// the `region.info-writes` readout, again behind an Applied, as the pin's
+    /// packet queue drops one (`JobEngine.cs` 206-214).
+    #[test]
+    fn the_terrain_write_helpers_gate_and_queue() {
+        use ferroan_client::{TerrainHeightsMessage, TerrainTextureMessage};
+        use ferroan_region::region_info_write::{RegionWriteJob, TerrainWriteJob};
+        use ferroan_scene::TerrainWrite;
+
+        let owner = Uuid::from_u128(42);
+        let stranger = Uuid::from_u128(43);
+        let gate = estate_gate(owner);
+        let texture = Uuid::from_u128(0x6210);
+        let textures = vec![
+            TerrainTextureMessage { corner: 0, texture },
+            TerrainTextureMessage {
+                corner: 2,
+                texture: Uuid::nil(),
+            },
+        ];
+        let heights = vec![TerrainHeightsMessage {
+            corner: 1,
+            low: 11.5,
+            high: 61.25,
+        }];
+        let caps = CapsRegistry::new("http://127.0.0.1:9").unwrap();
+
+        // The gate failure queues nothing. The helpers take their sender by
+        // value and drop it, so a clone keeps the channel open: an empty
+        // receive is then the proof, not the disconnected answer an empty
+        // buffer with no sender also gives.
+        let (jobs, mut inbox) = mpsc::channel(4);
+        let keep_alive = jobs.clone();
+        let answer = set_terrain_textures(jobs, gate.clone(), &caps, stranger, textures.clone());
+        assert!(matches!(
+            answer,
+            SceneAnswer::Ready(Ok(SceneReply::Applied))
+        ));
+        let answer =
+            set_terrain_heights(keep_alive.clone(), gate.clone(), stranger, heights.clone());
+        assert!(matches!(
+            answer,
+            SceneAnswer::Ready(Ok(SceneReply::Applied))
+        ));
+        assert!(matches!(
+            inbox.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty)
+        ));
+        drop(keep_alive);
+
+        // The owner's texture write queues every block, in the packet's order,
+        // with the flag the registry answers for it: this viewer registered no
+        // caps, so 640 reads false and the classic set is the one 665-674
+        // would write. The zero id is still converted here — the refusal is the
+        // estate module's, at 637-638, and the worker runs it.
+        let (jobs, mut inbox) = mpsc::channel(4);
+        let answer = set_terrain_textures(jobs, gate.clone(), &caps, owner, textures.clone());
+        assert!(matches!(
+            answer,
+            SceneAnswer::Ready(Ok(SceneReply::Applied))
+        ));
+        let Ok(RegionWriteJob::Terrain(TerrainWriteJob { writes })) = inbox.try_recv() else {
+            panic!("the owner's texture write queued");
+        };
+        assert_eq!(
+            writes,
+            vec![
+                TerrainWrite::Texture {
+                    corner: 0,
+                    texture,
+                    pbr: false,
+                },
+                TerrainWrite::Texture {
+                    corner: 2,
+                    texture: Uuid::nil(),
+                    pbr: false,
+                },
+            ]
+        );
+
+        // A viewer whose seed named a PBR cap writes the PBR set (640).
+        caps.register_agent(&format!("/CAPS/{}/0000/", owner.as_simple()), owner)
+            .unwrap();
+        let (_, _, supports_pbr) = caps.seed_flags(owner).unwrap();
+        supports_pbr.store(true, Ordering::Release);
+        let (jobs, mut inbox) = mpsc::channel(4);
+        set_terrain_textures(jobs, gate.clone(), &caps, owner, textures.clone());
+        let Ok(RegionWriteJob::Terrain(TerrainWriteJob { writes })) = inbox.try_recv() else {
+            panic!("the flagged viewer's write queued");
+        };
+        assert_eq!(
+            writes[0],
+            TerrainWrite::Texture {
+                corner: 0,
+                texture,
+                pbr: true,
+            },
+            "the viewer's own flag decides the set"
+        );
+
+        // The heights write carries no flag: 686's `client` is unused.
+        let (jobs, mut inbox) = mpsc::channel(4);
+        set_terrain_heights(jobs, gate.clone(), owner, heights);
+        let Ok(RegionWriteJob::Terrain(TerrainWriteJob { writes })) = inbox.try_recv() else {
+            panic!("the owner's heights write queued");
+        };
+        assert_eq!(
+            writes,
+            vec![TerrainWrite::Heights {
+                corner: 1,
+                low: 11.5,
+                high: 61.25,
+            }]
+        );
+
+        // A full queue drops the job with the readout; the answer is still
+        // Applied, behind the gate.
+        let (jobs, _inbox) = mpsc::channel(1);
+        jobs.try_send(RegionWriteJob::Terrain(TerrainWriteJob {
+            writes: vec![TerrainWrite::Heights {
+                corner: 0,
+                low: 0.0,
+                high: 0.0,
+            }],
+        }))
+        .unwrap();
+        let answer = set_terrain_textures(jobs, gate, &caps, owner, textures);
         assert!(matches!(
             answer,
             SceneAnswer::Ready(Ok(SceneReply::Applied))
@@ -3513,10 +3964,14 @@ mod tests {
         message.agent_data.session_id = owner.session_id;
         send(&socket, &message, 3).await;
 
-        let job = tokio::time::timeout(Duration::from_secs(10), harness.region_inbox.recv())
-            .await
-            .expect("the routed write arrives on the queue")
-            .expect("the harness holds the receiver open");
+        let ferroan_region::region_info_write::RegionWriteJob::Info(job) =
+            tokio::time::timeout(Duration::from_secs(10), harness.region_inbox.recv())
+                .await
+                .expect("the routed write arrives on the queue")
+                .expect("the harness holds the receiver open")
+        else {
+            panic!("the (260) write queued a region-info job, not a terrain one");
+        };
         assert_eq!(job.stage, WriteStage::Full);
         assert!(job.reply.is_none(), "the (260) path has no answer channel");
         assert_eq!(
@@ -3546,6 +4001,143 @@ mod tests {
         message.agent_data.agent_id = stranger.agent_id;
         message.agent_data.session_id = stranger.session_id;
         send(&other, &message, 3).await;
+        assert!(
+            tokio::time::timeout(Duration::from_secs(3), harness.region_inbox.recv())
+                .await
+                .is_err(),
+            "a refused agent queues nothing"
+        );
+        harness.finish().await.unwrap();
+    }
+
+    /// The two (260) terrain methods' production routing (Q621): a
+    /// `texturedetail` and a `textureheights` packet on an admitted circuit
+    /// reach the write queue through the login-scene closure
+    /// `dispatch_circuits` installs, and a stranger's reaches the same closure
+    /// and queues nothing behind the gate. The helper test above calls the two
+    /// helpers directly and the client's own test posts the converted call into
+    /// a recording scene, so neither covers the arms that join them: deleting
+    /// either would leave both green while production fell through to
+    /// `scene_call`'s refusal, which stores nothing and resends no handshake.
+    ///
+    /// The blocks are the shapes the pin's own walk leaves behind: corner 9
+    /// converts and the estate module refuses it later (656-657, 676-677), and
+    /// a doubled space makes three fields, which 11063 and 11081 skip.
+    #[tokio::test]
+    async fn a_260_terrain_packet_queues_through_the_dispatch_closure() {
+        use ferroan_protocol::msgs::{EstateOwnerMessage, estate_owner_message::ParamList};
+        use ferroan_region::region_info_write::{RegionWriteJob, TerrainWriteJob};
+        use ferroan_scene::TerrainWrite;
+
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness = Harness::with_scene(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(frame),
+            false,
+        )
+        .await;
+        let owner = harness.admit(false, false).await;
+        let socket = open(&harness, owner).await;
+        movement(&socket, owner, 2).await;
+        wait_arrival(&socket).await;
+
+        let packet = |method: &[u8], parameters: &[&str]| {
+            let mut message = EstateOwnerMessage::default();
+            message.method_data.method = method.to_vec();
+            for parameter in parameters {
+                message.param_list.push(ParamList {
+                    parameter: parameter.as_bytes().to_vec(),
+                });
+            }
+            message.agent_data.agent_id = owner.agent_id;
+            message.agent_data.session_id = owner.session_id;
+            message
+        };
+        let message = packet(
+            b"texturedetail",
+            &[
+                "0 b8d3965aad78bf43699bbff8eca6c975",
+                "9 b8d3965aad78bf43699bbff8eca6c976",
+                "2  b8d3965aad78bf43699bbff8eca6c977",
+            ],
+        );
+        send(&socket, &message, 3).await;
+        let RegionWriteJob::Terrain(TerrainWriteJob { writes }) =
+            tokio::time::timeout(Duration::from_secs(10), harness.region_inbox.recv())
+                .await
+                .expect("the routed write arrives on the queue")
+                .expect("the harness holds the receiver open")
+        else {
+            panic!("a terrain packet queued a terrain job");
+        };
+        assert_eq!(
+            writes,
+            vec![
+                TerrainWrite::Texture {
+                    corner: 0,
+                    texture: Uuid::parse_str("b8d3965a-ad78-bf43-699b-bff8eca6c975").unwrap(),
+                    pbr: false,
+                },
+                TerrainWrite::Texture {
+                    corner: 9,
+                    texture: Uuid::parse_str("b8d3965a-ad78-bf43-699b-bff8eca6c976").unwrap(),
+                    pbr: false,
+                },
+            ],
+            "the doubled-space block is three fields and the pin skips it \
+             (11063); corner 9 converts here and the estate module refuses it"
+        );
+
+        let message = packet(
+            b"textureheights",
+            &["1 11.5 61.25", "1 2", "3 -250 9000000"],
+        );
+        // A sequence the circuit has not seen: `open` used 1, the movement 2
+        // and the texture packet above 3, and a repeat of 3 is a duplicate the
+        // circuit does not act on twice.
+        send(&socket, &message, 4).await;
+        let RegionWriteJob::Terrain(TerrainWriteJob { writes }) =
+            tokio::time::timeout(Duration::from_secs(10), harness.region_inbox.recv())
+                .await
+                .expect("the routed write arrives on the queue")
+                .expect("the harness holds the receiver open")
+        else {
+            panic!("a heights packet queued a terrain job");
+        };
+        assert_eq!(
+            writes,
+            vec![
+                TerrainWrite::Heights {
+                    corner: 1,
+                    low: 11.5,
+                    high: 61.25,
+                },
+                TerrainWrite::Heights {
+                    corner: 3,
+                    low: -250.0,
+                    high: 9_000_000.0,
+                },
+            ],
+            "the two-field block is skipped (11081), and the clamp is the \
+             elevation property's, which the write applies"
+        );
+
+        // The same closure for an agent the gate refuses: the packet posts,
+        // the helper returns its silent Applied, and nothing reaches the queue.
+        // The window is the same path the writes above took, so a misrouted job
+        // would arrive well inside it.
+        let stranger = harness.admit_other().await;
+        let other = open(&harness, stranger).await;
+        movement(&other, stranger, 2).await;
+        wait_arrival(&other).await;
+        let mut refused = packet(b"texturedetail", &["0 b8d3965aad78bf43699bbff8eca6c975"]);
+        refused.agent_data.agent_id = stranger.agent_id;
+        refused.agent_data.session_id = stranger.session_id;
+        send(&other, &refused, 3).await;
         assert!(
             tokio::time::timeout(Duration::from_secs(3), harness.region_inbox.recv())
                 .await
@@ -5883,7 +6475,7 @@ mod tests {
         // The (260) write queue's receiver, kept so the routing test can read
         // the job the dispatch closure queued. No other test sends a write, so
         // every other harness's queue stays empty and never fills.
-        region_inbox: mpsc::Receiver<ferroan_region::region_info_write::RegionInfoWriteJob>,
+        region_inbox: mpsc::Receiver<ferroan_region::region_info_write::RegionWriteJob>,
     }
     impl Drop for Harness {
         fn drop(&mut self) {
@@ -6078,6 +6670,7 @@ mod tests {
                 hop,
                 state.staff_gate(),
                 region_writes,
+                caps.clone(),
             ));
             let tasks = vec![
                 mock.abort_handle(),

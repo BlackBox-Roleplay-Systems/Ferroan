@@ -273,9 +273,11 @@ pub const REGION_AVATAR_PACKETS: &str = "region.avatar-packets";
 /// template gives them.
 pub const REGION_INFO_TEXT: &str = "region.info-text";
 /// Region-info writes queued for the write worker and not taken yet
-/// (`region.info-writes`, Q616). Both write paths — the `DispatchRegionInfo`
-/// cap and the (260) `setregioninfo` method — queue here; the pin's cap path
-/// writes synchronously on the HTTP thread and its (260) path runs on the
+/// (`region.info-writes`, Q616). Every path that writes the stored
+/// `RegionSettings` queues here: the `DispatchRegionInfo` cap, the (260)
+/// `setregioninfo` method and the two (260) estate-terrain methods (Q621),
+/// one job per (260) packet whatever its parameter-block count. The pin's cap
+/// path writes synchronously on the HTTP thread and its (260) path runs on the
 /// client's 5000-job packet queue, so the bound is Ferroan's own.
 pub const REGION_INFO_WRITES: &str = "region.info-writes";
 /// Entries one damage batch may hold (`region.damage-batch`, Q572). The pin's
