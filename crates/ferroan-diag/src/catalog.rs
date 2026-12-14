@@ -483,6 +483,12 @@ pub const SCRIPT_LISTEN_TEXT_BYTES: &str = "script.listen-text-bytes";
 /// data under the module's own member-value cap. Ferroan's own bound — the
 /// pin's pump passes all three uncapped — refused before the copy.
 pub const SCRIPT_REMOTE_DATA_POST: &str = "script.remote-data-post-bytes";
+/// The bytes a posted `email` event's four texts may carry together (Q273a):
+/// the time, the sender, the subject and the message. Ferroan's own bound — the
+/// pin's `llGetNextEmail` passes all four uncapped (`LSLSystemAPI.cs`
+/// 15461-15470) — refused before any session's queue is touched, and the mail
+/// is dropped rather than cut.
+pub const SCRIPT_EMAIL_POST: &str = "script.email-post-bytes";
 pub const SCRIPT_START_SAYS: &str = "script.start-says";
 pub const SCRIPT_START_CHAT_QUEUE: &str = "script.start-chat-queue";
 pub const SCRIPT_REGION_START_SLICES: &str = "script.region-start-slices";
