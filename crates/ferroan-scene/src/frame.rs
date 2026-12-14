@@ -34217,7 +34217,10 @@ mod tests {
             no_physics(),
             None,
         ));
-        let answer = answer_rx.wait().await.expect("the frame answers the backup");
+        let answer = answer_rx
+            .wait()
+            .await
+            .expect("the frame answers the backup");
         assert_eq!(
             answer
                 .land
