@@ -723,7 +723,7 @@ fn oslistenregex_answers_through_the_frame() {
     assert_eq!(listen_handles_want(&lines, "badkey"), -1);
     let file_shouts: Vec<String> = listen_handles_after(&lines, "shout ")
         .into_iter()
-        .map(|line| listen_handles_text(line))
+        .map(listen_handles_text)
         .collect();
     // The file's two shouts are the whole DEBUG_CHANNEL lines the run raised:
     // `Script error: ` beside the sentence the handler answers with
@@ -1072,12 +1072,12 @@ fn the_cap_replay_through_ferroan_listens() {
     for index in 0..70 {
         let answer = listens.add(item, host, 200 + index, "", Uuid::nil(), "");
         if answer < 0 {
-            refused = index as i32;
+            refused = index;
             break;
         }
         held = index + 1;
     }
-    assert_eq!(held as i32, listen_handles_want(&lines, "held"));
+    assert_eq!(held, listen_handles_want(&lines, "held"));
     assert_eq!(refused, listen_handles_want(&lines, "refused"));
     assert_eq!(held, 64, "the loop did not reach the shipped cap");
     assert_eq!(refused, 64, "the refusal is not the 65th call");
