@@ -108,9 +108,11 @@ impl Osd {
     /// null, a map or an array the empty string, which is what the writer drops.
     /// A boolean is **`"1"` or `"0"`**, not Rust's word for it, and
     /// `json_id` records a boolean `id` beside the numbers because the reply
-    /// carries whatever this answers. The `Uuid` arm is the one the record does
-    /// not carry: a body carries a UUID as a string, so the arm is reached only
-    /// from a map this crate wrote itself.
+    /// carries whatever this answers. The `Uuid` arm is the one this record does
+    /// not carry — a request body carries a UUID as a string — but it is not
+    /// unmeasured: `members.json`'s `coerce` array carries two UUID-typed
+    /// inputs against both string kinds, whose cells reach this arm and are
+    /// compared with the pin's recorded value.
     ///
     /// A `Real` goes out as `OSDReal.AsString`, which is **not** the text
     /// [`serialize_json_string`] writes for the same value: the two differ in

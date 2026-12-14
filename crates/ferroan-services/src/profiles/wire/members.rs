@@ -118,7 +118,7 @@ fn uuid_of(osd: &Osd) -> Uuid {
 /// `OSD.DeserializeMembers` reads a field by the type it declares, not by the
 /// OSD's, so a value of another type is coerced into it rather than left out.
 /// `fixtures/profiles/members.json`'s `coerce` array carries one row per
-/// (declared kind, form a body can carry) — thirty-nine forms across the five
+/// (declared kind, form a body can carry) — fifty-four forms across the five
 /// kinds and the one field whose C# default is null — and every arm below is
 /// one of those cells, read rather than assumed.
 fn int_of(osd: &Osd) -> i32 {
