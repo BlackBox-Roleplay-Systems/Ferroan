@@ -15,8 +15,8 @@ and the LitJson reader are read here only by running them. That is what
 
 The build needs the .NET SDK and a task-owned clone of the pin
 (`FERROAN_REF`, prepared by `oracle_reference::prepare`), which
-`cargo xtask profiles cross sqlite` checks out at `.scratch/oracle-sources`
-before it builds. Build products go under `.scratch/profiles-oracle/`, never
+`cargo xtask profiles cross sqlite` and `cargo xtask profiles cross postgres`
+check out at `.scratch/oracle-sources` before they build. Build products go under `.scratch/profiles-oracle/`, never
 into the reference checkout.
 
 ```sh
@@ -201,10 +201,23 @@ delete path.
 # type System.Data.SQLite gives each one.
 FERROAN_PROFILES_BACKEND=sqlite FERROAN_PROFILES_ADO='Data Source=/tmp/x.db;Version=3;' \
   dotnet .../ProfilesOracle.dll dump
+
+# The same six tables over Npgsql, scoped to the ids the run owns.
+echo '{"owned": ["34c00000-0000-4000-8000-000000000001"]}' \
+  | FERROAN_PROFILES_BACKEND=postgres \
+    FERROAN_PROFILES_ADO='Server=127.0.0.1;Port=15432;Database=ferroan;User Id=ferroan;Password=ferroan;SSL Mode=Disable;Pooling=false' \
+    dotnet .../ProfilesOracle.dll dump
 ```
 
-`dump` reads the tables through `System.Data.SQLite`, the driver the pinned
-plugin opens and not sqlx, and needs no stdin. It reports `columns`, `rows`
+`dump` reads the tables through the driver the pinned plugin opens for the
+backend `FERROAN_PROFILES_BACKEND` names and not sqlx. On SQLite that is
+`System.Data.SQLite` and the mode needs no stdin. On PostgreSQL it is
+Npgsql 10.0.4 and the body names the ids the run owns —
+`{"owned": [ids]}`, at most 256 entries of at most 64 characters, every one
+a uuid the driver can bind — because the server is shared and the dump scopes
+itself to one creator's rows. Each table is scoped by the uuid key its owner
+column is: `creatoruuid` for `classifieds` and `userpicks`, `"UserId"` for
+`userdata` and `useruuid` for the other three. It reports `columns`, `rows`
 (each with `$types`, SQLite's own `typeof()` of the column, and `$clr`, the type
 the value was materialised as), `truncated_rows` and `missing`, bounded at 64
 rows, 32 columns and 4,096 text bytes per cell. It exists because `IProfilesData`
@@ -304,7 +317,12 @@ drops. Three points it settles that no reading of the source can:
 `cargo xtask profiles cross sqlite` builds this project through
 [`xtask/src/asset_oracle.rs`](../../xtask/src/asset_oracle.rs), sets
 `FERROAN_PROFILES_ORACLE` to the built DLL and `FERROAN_PROFILES_CROSS=1`, and
-runs `profiles_sqlite_cross_read` in `ferroan-services`. A second test,
+runs `profiles_sqlite_cross_read` in `ferroan-services`.
+`cargo xtask profiles cross postgres` does the same with
+`FERROAN_PROFILES_POSTGRES_CROSS=1`, and also sets `FERROAN_POSTGRES_URL` for
+the Rust store's own pool and `FERROAN_PROFILES_ADO_POSTGRES` for the plugin's,
+both pointing at the schema-server container's `ferroan` database; it runs
+`profiles_pgsql_cross_read`. A second test,
 `the_profiles_list_bounds_refuse_instead_of_truncating`, needs no oracle: it
 drives both list bounds from both sides and asserts the refusal and the limit id
 `ferroan-diag` reports.
