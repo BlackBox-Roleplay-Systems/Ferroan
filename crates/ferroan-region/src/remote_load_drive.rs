@@ -508,10 +508,11 @@ mod tests {
                 &mut found,
                 |_, _| true,
                 |batch, update| {
-                    if let ViewerUpdate::Full { part, .. } = update {
-                        if part.uuid == DEST && !batch.contains(&part.shape.scale) {
-                            batch.push(part.shape.scale);
-                        }
+                    if let ViewerUpdate::Full { part, .. } = update
+                        && part.uuid == DEST
+                        && !batch.contains(&part.shape.scale)
+                    {
+                        batch.push(part.shape.scale);
                     }
                 },
             );

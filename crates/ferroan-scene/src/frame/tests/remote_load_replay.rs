@@ -690,14 +690,14 @@ fn remote_load_lsl_sources() -> Vec<(String, String)> {
     let mut name: Option<String> = None;
     let mut body = String::new();
     for line in text.lines() {
-        if let Some(rest) = line.strip_prefix("// == ") {
-            if let Some(marker) = rest.strip_suffix(" ==") {
-                if let Some(previous) = name.take() {
-                    out.push((previous, std::mem::take(&mut body)));
-                }
-                name = Some(marker.to_owned());
-                continue;
+        if let Some(rest) = line.strip_prefix("// == ")
+            && let Some(marker) = rest.strip_suffix(" ==")
+        {
+            if let Some(previous) = name.take() {
+                out.push((previous, std::mem::take(&mut body)));
             }
+            name = Some(marker.to_owned());
+            continue;
         }
         body.push_str(line);
         body.push('\n');
