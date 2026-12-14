@@ -978,12 +978,19 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         config.name.clone(),
         &config.monitoring,
         meters.clone(),
+        terrain.clone(),
     );
     let mut app = simulation
         .clone()
         .router()
         .merge(caps.router())
         .merge(region_router(status));
+    // `MonitorModule.AddRegion` registers `monitor report` on the scene
+    // (`MonitorModule.cs` 91–94 at Pin10 `7dbaf74dd6`); the remote console is
+    // this server's console, so the command goes there. The pin registers it
+    // unconditionally, so a region that loaded no scene keeps the command and
+    // prints the zeros the monitor page falls back to.
+    ferroan_region::status::register_monitor_report(&log_guard, &config.name, terrain.as_ref());
     // `SampleMoneyModule.AddRegion` (130–171) puts `/currency.php` and
     // `/landtool.php` on the default server inside its `if (m_enabled)` guard,
     // so a region whose `[Economy]` section names another module serves neither
