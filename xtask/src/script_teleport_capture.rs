@@ -348,10 +348,25 @@ fn assert_legs(
         .arrivals
         .first()
         .ok_or("neighbour capture has no AgentMovementComplete")?;
-    if away.position != HOME_LANDING {
+    // The C# region samples `AbsolutePosition` after `MakeRootAgent` added
+    // the physics actor, so the arriving avatar falls under ubODE's gravity
+    // for the wall time of the two synchronous Robust calls in between —
+    // `CSHARP_LANDING_FALL` in the sibling capture module, the tolerance
+    // Q18a's neighbour compare uses. X and Y are exact; Z may fall that far
+    // and never rises. The row seeds the neighbour's landing floor
+    // (`neighbour_terrain`, as the neighbour scenario does), which keeps the
+    // capsule resting within centimetres of the landing whatever the host's
+    // speed.
+    if away.position[0] != HOME_LANDING[0]
+        || away.position[1] != HOME_LANDING[1]
+        || away.position[2] > HOME_LANDING[2]
+        || away.position[2] <= HOME_LANDING[2] - super::CSHARP_LANDING_FALL
+    {
         return Err(format!(
-            "the home leg landed in the neighbour at {}, expected {HOME_LANDING:?}",
-            fmt_position(away.position)
+            "the home leg landed in the neighbour at {}, expected {} with at most {} m of fall",
+            fmt_position(away.position),
+            fmt_position(HOME_LANDING),
+            super::CSHARP_LANDING_FALL
         ));
     }
     check_channel(&away.channel, true, "the neighbour arrival")?;
@@ -743,6 +758,39 @@ mod tests {
         let error =
             assert_legs(&csharp_lift, &neighbour, &Expect::live(owner, false)).unwrap_err();
         assert!(error.contains("spawn arrival"), "{error}");
+    }
+
+    #[test]
+    fn the_neighbour_arrival_takes_the_documented_fall() {
+        let owner = Uuid::from_u128(7);
+        let session = Uuid::from_u128(8);
+        let (home, _) = csharp_run(owner, session);
+        let neighbour_at = |position: [f32; 3]| {
+            vec![
+                handshake(),
+                arrival(owner, session, position, csharp_channel()),
+                start(VIA_LOCATION),
+                local(owner),
+                start(DISABLE_CANCEL),
+                start(VIA_LOCATION),
+            ]
+        };
+        // Half a metre of fall stays inside CSHARP_LANDING_FALL...
+        assert_legs(
+            &home,
+            &neighbour_at([128.0, 128.0, 29.5]),
+            &Expect::live(owner, true),
+        )
+        .unwrap();
+        // ...a metre and a half fails, and so does a moved X.
+        let error =
+            assert_legs(&home, &neighbour_at([128.0, 128.0, 28.5]), &Expect::live(owner, true))
+                .unwrap_err();
+        assert!(error.contains("m of fall"), "{error}");
+        let error =
+            assert_legs(&home, &neighbour_at([129.0, 128.0, 30.0]), &Expect::live(owner, true))
+                .unwrap_err();
+        assert!(error.contains("m of fall"), "{error}");
     }
 
     #[test]

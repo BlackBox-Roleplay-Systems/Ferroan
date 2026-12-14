@@ -44,8 +44,12 @@ const HOME_SEED: &str = "<128, 128, 30>";
 const HOME_LOOK: &str = "<1, 0, 0>";
 
 /// The within and cross-back legs' target, the teleport scenario's landing:
-/// the default neighbour terrain peaks at 25 m, below the 30 m request, so
-/// the pin's ground clamp never moves it and both sides send the same bytes.
+/// the harness seeds the neighbour's landing floor for this scenario
+/// (`neighbour_terrain`, as it does for the neighbour scenario), and the
+/// pin's raise-only ground clamp tops out at floor + 0.95 + 0.1 — 29.95 m,
+/// below the 30 m request — so the clamp never moves it and both sides send
+/// the same bytes. The default island terrain peaks at 25 m, which clamps
+/// the same way.
 const LEG_TARGET: Vec3 = Vec3::new(40.0, 200.0, 30.0);
 
 /// The within leg's landing slack, the teleport scenario's.

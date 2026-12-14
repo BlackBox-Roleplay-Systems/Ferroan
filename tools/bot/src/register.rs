@@ -625,7 +625,8 @@ pub const SCENARIOS: &[Scenario] = &[
         Bot::ScriptTeleport,
         Compare::ScriptTeleport,
     )
-    .help(13, HELP_SCRIPT_TELEPORT),
+    .help(13, HELP_SCRIPT_TELEPORT)
+    .neighbour_terrain(),
     row(
         "texture",
         Flags::Any,
