@@ -1004,6 +1004,37 @@ struct DirtyLink {
     weld: Vec<u32>,
 }
 
+/// One root's held force and torque (`JoltPrim._pendingForce`,
+/// `_pendingTorque`, `_rebuildPending` and `_rebuildMarks`, `JoltPrim.cs`
+/// 2281–2284, Pin10). A linkset root whose compound is rebuilt at the top of
+/// the next simulate gets a new body there, and a force given to the old one
+/// would go with it, so while a rebuild is pending the two force paths keep
+/// what they were asked for — already scaled, already cut — and the rebuild
+/// gives the pair to the new body before the step that consumes it.
+///
+/// An entry exists only while a rebuild is pending:
+/// [`RegionScene::note_rebuild_pending`] makes one and
+/// [`RegionScene::release_held_forces`] spends it, so the table holds at most
+/// the roots one drain is rebuilding, never one per action taken while a
+/// rebuild waits. The pair is one vector each, summed, not a queue: what it
+/// holds is the actions of one window, and nothing that comes from outside
+/// bounds its length.
+#[derive(Clone, Copy, Debug, Default)]
+struct HeldForce {
+    /// `_rebuildMarks`: one per `MarkLinksetDirty` for this root, so a rebuild
+    /// that finishes while another mark arrived knows the pair is no longer
+    /// its to spend.
+    marks: u64,
+    /// `_rebuildPending`: a rebuild this root is waiting for.
+    pending: bool,
+    /// `_pendingForce`: the scaled forces given while the rebuild waits,
+    /// summed in the order they came.
+    force: [f32; 3],
+    /// `_pendingTorque`: the cut torques given while the rebuild waits,
+    /// summed in the order they came.
+    torque: [f32; 3],
+}
+
 /// The fields of a physical part's `JoltPrim` that `RebuildCompoundNow`
 /// and `CreateBodyInternal` read (`JoltPrim.cs` 569–640, 2070–2131).
 #[derive(Clone, Copy, Debug)]
@@ -2246,6 +2277,12 @@ pub(crate) struct RegionScene {
     /// The roots a link or a delink marked since the last
     /// [`Self::drain_dirty_links`], in the order each was first marked.
     dirty_links: Vec<DirtyLink>,
+    /// The force and torque each marked root is holding for the body its next
+    /// rebuild makes (`JoltPrim._pendingForce`, `_pendingTorque`,
+    /// `_rebuildPending` and `_rebuildMarks`, `JoltPrim.cs` 2281–2284, Pin10),
+    /// by the root's local id. An entry lives only while a rebuild is pending,
+    /// so the table is bounded by the roots one drain rebuilds.
+    held_forces: std::collections::BTreeMap<u32, HeldForce>,
     /// The complexity refusals since the last
     /// [`Self::drain_complexity_refusals`], in the order they were raised.
     /// Bounded by [`Self::refusal_cap`] — the body table's bound plus
@@ -2374,6 +2411,7 @@ impl RegionScene {
             dirty_roots: Vec::new(),
             dirty_seen: std::collections::BTreeSet::new(),
             dirty_links: Vec::new(),
+            held_forces: std::collections::BTreeMap::new(),
             refusals: Vec::new(),
             refusal_dropped: 0,
             characters: Vec::new(),
@@ -2697,8 +2735,21 @@ impl RegionScene {
         let roots = std::mem::take(&mut self.dirty_roots);
         self.dirty_seen.clear();
         for root in roots {
-            self.rebuild(root, &[]);
+            self.rebuild_root(root, &[]);
         }
+    }
+
+    /// One root's rebuild and the hold that rebuild releases, as
+    /// `RebuildCompoundNow`'s `finally` does (`JoltPrim.cs` 2351–2354 and
+    /// 2423–2426, Pin10): the mark count is read before the rebuild and the
+    /// held pair is given to the new body after it, before any step consumes
+    /// it. The release runs here and not inside [`Self::rebuild`] because that
+    /// function holds `system_lock`, which is not reentrant, while the release
+    /// applies through [`Self::apply_force`], which takes it.
+    fn rebuild_root(&mut self, root: u32, weld: &[u32]) {
+        let marks_at_start = self.held_forces.get(&root).map_or(0, |entry| entry.marks);
+        self.rebuild(root, weld);
+        self.release_held_forces(root, marks_at_start);
     }
 
     fn update(&mut self, delta_time: f32, collision_steps: i32) -> Result<(), NativeError> {
@@ -3288,6 +3339,10 @@ impl RegionScene {
     /// place in the order and takes the new children, as the drain's list of
     /// marked roots does.
     fn mark_dirty(&mut self, root: u32, weld: Vec<u32>) {
+        // `MarkLinksetDirty` notes the pending rebuild on the root before it
+        // lists it (`JoltScene.cs` 2881, Pin10): a force given to the root
+        // from now on waits for the body this mark's rebuild makes.
+        self.note_rebuild_pending(root);
         match self.dirty_links.iter_mut().find(|entry| entry.root == root) {
             Some(entry) => {
                 for local in weld {
@@ -3297,6 +3352,92 @@ impl RegionScene {
                 }
             }
             None => self.dirty_links.push(DirtyLink { root, weld }),
+        }
+    }
+
+    /// `JoltPrim.NoteRebuildPending` (`JoltPrim.cs` 2286–2293, Pin10), which
+    /// every `MarkLinksetDirty` calls (`JoltScene.cs` 2881): this root's next
+    /// rebuild will make a new body, so a force given to it from now on waits
+    /// for that body. The count is the root's own, as `_rebuildMarks` is a
+    /// field of the prim, and it wraps where C#'s `int` would overflow — the
+    /// only thing it is read for is whether it moved.
+    fn note_rebuild_pending(&mut self, root: u32) {
+        let entry = self.held_forces.entry(root).or_default();
+        entry.marks = entry.marks.wrapping_add(1);
+        entry.pending = true;
+    }
+
+    /// `JoltPrim.HoldForRebuild` (`JoltPrim.cs` 2297–2306, Pin10): while a
+    /// rebuild is pending, the value the force path computed — already scaled,
+    /// already cut — is kept for the body the rebuild makes, summed with
+    /// whatever the window held before it. `true` means the action is held and
+    /// must not go to the live body, whose accumulated force dies with it.
+    ///
+    /// The scene is reached only from the physics thread — through the job the
+    /// facade posts (`thread.rs`'s `with_scene`) and the heartbeat's own drain
+    /// — so this `&mut self` borrow is the window's mutual exclusion and the
+    /// pin's `_pendingForceLock` has no counterpart here.
+    fn hold_for_rebuild(&mut self, root: u32, value: [f32; 3], torque: bool) -> bool {
+        let Some(entry) = self.held_forces.get_mut(&root) else {
+            return false;
+        };
+        if !entry.pending {
+            return false;
+        }
+        if torque {
+            entry.torque = [
+                entry.torque[0] + value[0],
+                entry.torque[1] + value[1],
+                entry.torque[2] + value[2],
+            ];
+        } else {
+            entry.force = [
+                entry.force[0] + value[0],
+                entry.force[1] + value[1],
+                entry.force[2] + value[2],
+            ];
+        }
+        true
+    }
+
+    /// `JoltPrim.ReleaseHeldForces` (`JoltPrim.cs` 2320–2336, Pin10), run by
+    /// [`Self::rebuild_root`] once the rebuild is done: the held pair goes to
+    /// the new body, unless another mark arrived while the rebuild ran, in
+    /// which case it keeps waiting for the rebuild that mark asked for. The
+    /// pair is applied as it comes, through the same backend guards as a force
+    /// given to a live body, and only for a root that is still physical with a
+    /// body — one that went non-physical, or whose new body could not be made,
+    /// takes none, as `!_isPhysical || !_body.IsValid` does (2334). A selected
+    /// part is kinematic here, so the dynamic check covers it, as
+    /// [`Self::add_force`] records.
+    fn release_held_forces(&mut self, root: u32, marks_at_start: u64) {
+        let held = match self.held_forces.get(&root) {
+            // A root no mark ever reached holds nothing.
+            None => return,
+            Some(entry) if entry.pending && entry.marks == marks_at_start => *entry,
+            // Another mark arrived while the rebuild ran, so the pair is no
+            // longer this rebuild's to spend (2325–2326).
+            Some(_) => return,
+        };
+        // The hold is spent and the entry goes, so the table holds only the
+        // roots a drain is still rebuilding.
+        self.held_forces.remove(&root);
+        let Some(body) = self
+            .prims
+            .get(&root)
+            .filter(|held| held.weld.is_some())
+            .map(|held| held.id)
+        else {
+            return;
+        };
+        if held.force != [0.0; 3] {
+            // The backend's own guard answers a held value the scaling pushed
+            // past the finite range, and notes the refusal, as the pin's
+            // `ApplyForce` counts and drops one.
+            let _ = self.apply_force(body, held.force);
+        }
+        if held.torque != [0.0; 3] {
+            let _ = self.apply_torque(body, held.torque);
         }
     }
 
@@ -3310,7 +3451,7 @@ impl RegionScene {
             if self.dirty_seen.remove(&entry.root) {
                 self.dirty_roots.retain(|root| *root != entry.root);
             }
-            self.rebuild(entry.root, &entry.weld);
+            self.rebuild_root(entry.root, &entry.weld);
         }
         self.drain_dirty_linksets();
     }
@@ -4748,6 +4889,10 @@ impl RegionScene {
             // `MarkLinksetDirty`: the rebuild runs at the top of the next
             // simulate, not here (`JoltScene.cs` 2796–2801). C#'s set makes
             // the duplicate check O(1); `dirty_roots` keeps the mark order.
+            // The mark notes the pending rebuild on the root first
+            // (`JoltScene.cs` 2881, Pin10), as every other mark route does, so
+            // a force given between here and the drain waits for the new body.
+            self.note_rebuild_pending(root);
             if self.dirty_seen.insert(root) {
                 self.dirty_roots.push(root);
             }
@@ -7388,6 +7533,13 @@ impl RegionScene {
     /// finite reaches [`Self::apply_force`]'s guard and is refused there,
     /// as the pin's backend counts and drops it.
     ///
+    /// A root whose linkset rebuild is pending holds the scaled value for the
+    /// body that rebuild makes instead of giving it to the live one
+    /// (`JoltPrim.cs` 2475–2478, Pin10), which [`Self::rebuild`] destroys and
+    /// whose accumulated force goes with it;
+    /// [`Self::release_held_forces`] gives the held pair to the new body at the
+    /// drain, before the step that consumes it.
+    ///
     /// # Errors
     /// [`NativeError::Body`] for a local the scene does not hold or a part
     /// with no dynamic body; [`NativeError::Bounds`] for a non-finite force
@@ -7426,6 +7578,14 @@ impl RegionScene {
             let last = self.last_time_step;
             [force[0] / last, force[1] / last, force[2] / last]
         };
+        // `JoltPrim.cs` 2475–2478, Pin10: a root whose rebuild is pending keeps
+        // the scaled force for the body that rebuild makes, because the force
+        // given to this one dies with it — [`Self::rebuild`] destroys the old
+        // body and Jolt's accumulated force goes with it. The pin holds after
+        // its guards and after the scale, and so does this.
+        if self.hold_for_rebuild(local, scaled, false) {
+            return Ok(());
+        }
         self.apply_force(id, scaled)
     }
 
@@ -7440,6 +7600,9 @@ impl RegionScene {
     /// the one given at every step rate. Jolt 5.6 does not clamp angular
     /// velocity while stepping, so the cut is the only enforcement: past it
     /// the delivered spin is the cut's aim, not the full request's.
+    ///
+    /// The cut runs before the hold, so a pending rebuild's new body takes the
+    /// cut value and not the full request (`JoltPrim.cs` 2490–2492, Pin10).
     ///
     /// # Errors
     /// As [`Self::add_force`], for the torque.
@@ -7465,7 +7628,13 @@ impl RegionScene {
         if !torque.iter().all(|v| v.is_finite()) {
             return Err(NativeError::Bounds);
         }
+        // The pin holds the torque it computed, cut or not, against the pending
+        // rebuild (`JoltPrim.cs` 2490–2492, Pin10), so the cut runs before the
+        // hold and what the new body takes is the cut value.
         if push {
+            if self.hold_for_rebuild(local, torque, true) {
+                return Ok(());
+            }
             return self.apply_torque(id, torque);
         }
         let last = self.last_time_step;
@@ -7473,6 +7642,9 @@ impl RegionScene {
         let diagonal = self.inertia_diagonal(id);
         let cap = self.settings.body_max_angular_speed;
         let limited = limit_torque(scaled, diagonal, cap, last);
+        if self.hold_for_rebuild(local, limited, true) {
+            return Ok(());
+        }
         self.apply_torque(id, limited)
     }
 
@@ -16856,6 +17028,15 @@ mod tests {
     /// dropped either delegation refuses the second window's action outright
     /// (the welded part has no body of its own) or lets the first window's
     /// force die with the part's body in the weld, and the root never moves.
+    ///
+    /// The first window's two actions are held, not applied: placing that
+    /// physical child marked its root, which is the pending rebuild Pin10's
+    /// hold exists for (`JoltPrim.cs` 2475–2478 and 2490–2492), and the drain
+    /// runs before the step as the heartbeat orders it. So what this window
+    /// proves is the delegation and that the held pair reaches the compound
+    /// the weld makes; [`a_force_given_across_a_rebuild_lands_on_the_new_body`]
+    /// compares that delivery against the same force given to the rebuilt
+    /// body, bit for bit.
     #[test]
     fn a_linked_part_s_force_lands_on_its_root() {
         run_scene(|scene| {
@@ -16868,37 +17049,40 @@ mod tests {
             );
             assert_eq!(placed, 2);
             // The window before the weld: the child still holds its entry,
-            // carrying the root. Both forms delegate to the root's body;
-            // the torque takes the push form, so no step timing is involved.
+            // carrying the root. Both forms delegate to the root, whose mark
+            // holds them for the body the weld makes; the torque takes the
+            // push form, so no step timing is involved.
             assert_eq!(scene.add_force(5312, [20.0, 0.0, 0.0], false), Ok(()));
             assert_eq!(
                 scene.add_angular_force(5312, [0.0, 25.0, 0.0], true),
                 Ok(())
             );
-            // The weld and one step: the root's compound takes the push.
+            // The weld the heartbeat's drain performs between heartbeats, and
+            // the release it owes the hold: the child loses its own body,
+            // leaves `prims` and names the root in `linked_to`, and the held
+            // pair goes to the compound the rebuild made — two 1 m wood boxes
+            // at density 1000 scaled by 0.01, 20 kg between them.
+            scene.drain_dirty_links();
+            // One step: 20 N over the 0.0909 s the default store holds, over
+            // 1/11 s, is 20 N·s on 20 kg, about 1 m/s east, and the 25 N m
+            // torque turns the compound at about a tenth of a radian per
+            // second.
             scene.advance(1, 1.0 / 11.0, 6)?;
             let root = scene.prim_body_state(5311).expect("root state");
             assert!(
                 root.velocity[0] > 0.5,
-                "the pre-weld push did not move the root: {:?}",
+                "the held pre-weld push did not move the root: {:?}",
                 root.velocity
             );
-            // One 25 N m torque on the root's own box — before the weld it
-            // is a single 5/3 kg m² box — turns it at about 1.36 rad/s over
-            // 1/11 s.
             assert!(
                 root.angular[1] > 0.02,
-                "the pre-weld torque did not turn the root: {:?}",
+                "the held pre-weld torque did not turn the root: {:?}",
                 root.angular
             );
-            // The weld the heartbeat's drain performs between heartbeats:
-            // the child loses its own body, leaves `prims` and names the
-            // root in `linked_to`.
-            scene.drain_dirty_links();
-            // The window after the weld: the child has left `prims`. Both
-            // forms delegate through `linked_to`; the compound (the child
-            // 1.5 m out, I ≈ 25.8 kg m²) takes the torque at about
-            // 0.09 rad/s per step.
+            // The window after the weld: the child has left `prims`, the
+            // root's hold is spent, and both forms delegate through
+            // `linked_to` to the live compound (the child 1.5 m out,
+            // I ≈ 25.8 kg m²) with nothing waiting.
             assert_eq!(scene.add_force(5312, [20.0, 0.0, 0.0], false), Ok(()));
             assert_eq!(
                 scene.add_angular_force(5312, [0.0, 25.0, 0.0], true),
@@ -16918,6 +17102,272 @@ mod tests {
             );
             Ok(())
         })
+    }
+
+    /// The hold Pin10 added inside the two paths this row ports
+    /// (`JoltPrim.HoldForRebuild` 2297–2306, `AddForce` 2475–2478,
+    /// `AddAngularForce` 2490–2492 and `ReleaseHeldForces` 2320–2336): a
+    /// force or a torque given while a linkset rebuild is pending waits for
+    /// the body that rebuild makes, because the body it was given to is
+    /// destroyed at the rebuild and Jolt's accumulated force goes with it.
+    ///
+    /// Two identical pairs in free air, each a root and a child 1.5 m east.
+    /// Placing each physical child marks its root, so both pairs are in the
+    /// hold's window. Pair A takes two linear actions and the torque *before*
+    /// the drain and pair B takes the same three *after* it, when its own hold
+    /// is spent and the action reaches the live body. One step then runs on
+    /// the whole scene. If the hold works the two roots' velocities and spins
+    /// are the same bits — A's actions waited, were summed, and the rebuild
+    /// gave the sum to the new body before the step exactly as B's were given
+    /// one after. A port without the hold gives A's actions to the body the
+    /// weld destroys: A falls under gravity alone and the two disagree. A port
+    /// that held without summing gives A the last action only, and a port that
+    /// held without releasing leaves A at rest while B moves.
+    #[test]
+    fn a_force_given_across_a_rebuild_lands_on_the_new_body() {
+        run_scene(|scene| {
+            let placed = scene.sync_prims(
+                &[],
+                &[
+                    force_test_box(5401, 5401, [100.0, 128.0, 40.0], true),
+                    force_test_box(5402, 5401, [101.5, 128.0, 40.0], true),
+                    force_test_box(5411, 5411, [140.0, 128.0, 40.0], true),
+                    force_test_box(5412, 5411, [141.5, 128.0, 40.0], true),
+                ],
+            );
+            assert_eq!(placed, 4);
+            // Pair A, while both roots' rebuilds are pending: two linear
+            // forces in the ordinary form and the torque in the push form, the
+            // same three actions pair B takes below. The two forces are the
+            // hold's summing: what it keeps is their sum, applied in one add
+            // to a body whose accumulator starts at zero, which is the same
+            // bits the two adds land on.
+            assert_eq!(scene.add_force(5401, [20.0, 0.0, 0.0], false), Ok(()));
+            assert_eq!(scene.add_force(5401, [5.0, 0.0, 0.0], false), Ok(()));
+            assert_eq!(
+                scene.add_angular_force(5401, [0.0, 25.0, 0.0], true),
+                Ok(())
+            );
+            // The drain the heartbeat runs between heartbeats: each root
+            // welds its child, and the release spends A's hold on the compound
+            // the rebuild made. B's hold is spent empty.
+            scene.drain_dirty_links();
+            // Pair B, after the drain: the same three actions, straight to the
+            // live body with no hold to wait for.
+            assert_eq!(scene.add_force(5411, [20.0, 0.0, 0.0], false), Ok(()));
+            assert_eq!(scene.add_force(5411, [5.0, 0.0, 0.0], false), Ok(()));
+            assert_eq!(
+                scene.add_angular_force(5411, [0.0, 25.0, 0.0], true),
+                Ok(())
+            );
+            scene.advance(1, 1.0 / 11.0, 6)?;
+            let held = scene.prim_body_state(5401).expect("held state");
+            let live = scene.prim_body_state(5411).expect("live state");
+            // Both moved, so neither action was dropped on the way.
+            assert!(
+                held.velocity[0] > 0.5,
+                "the force held across the rebuild did not move the root: {:?}",
+                held.velocity
+            );
+            assert!(
+                held.angular[1] > 0.02,
+                "the torque held across the rebuild did not turn the root: {:?}",
+                held.angular
+            );
+            // And the two agree on every bit of both velocities: what the hold
+            // delivered is what the live body was given.
+            for (field, got, want) in [
+                ("velocity", held.velocity, live.velocity),
+                ("angular", held.angular, live.angular),
+            ] {
+                for index in 0..3 {
+                    assert_eq!(
+                        got[index].to_bits(),
+                        want[index].to_bits(),
+                        "{field}[{index}] across the rebuild is not the live body's: \
+                         {got:?} against {want:?}"
+                    );
+                }
+            }
+            Ok(())
+        })
+    }
+
+    /// The mark count `ReleaseHeldForces` compares (`JoltPrim.cs` 2320–2326,
+    /// Pin10): a mark that arrives while a rebuild runs means the held pair is
+    /// no longer that rebuild's to spend, so it keeps waiting for the rebuild
+    /// the new mark asked for. Ferroan has no production route that marks a
+    /// root inside its own rebuild — the pin's is `LinksetRebuildChildHook`,
+    /// invoked in `RebuildCompoundNow`'s child loop (`JoltPrim.cs` 2391 at
+    /// Pin10) — so this is the unit level: the rebuild's work and its
+    /// release, as [`Self::rebuild_root`] calls them, with a mark between
+    /// them. A port that released without the comparison would give the force
+    /// to the body the first rebuild made and move the root here, where the
+    /// pin holds it for the second.
+    #[test]
+    fn a_mark_during_a_rebuild_keeps_the_held_force_waiting() {
+        run_scene(|scene| {
+            let placed = scene.sync_prims(
+                &[],
+                &[
+                    force_test_box(5421, 5421, [128.0, 128.0, 40.0], true),
+                    force_test_box(5422, 5421, [129.5, 128.0, 40.0], true),
+                ],
+            );
+            assert_eq!(placed, 2);
+            // One mark from the placing, one action of each form: both held.
+            assert_eq!(scene.add_force(5421, [20.0, 0.0, 0.0], false), Ok(()));
+            assert_eq!(
+                scene.add_angular_force(5421, [0.0, 25.0, 0.0], true),
+                Ok(())
+            );
+            // That rebuild starts at count 1. A mark arrives while it runs,
+            // and the rebuild's own release then finds count 2 and owes
+            // nothing, so the pair waits for the mark's rebuild.
+            scene.note_rebuild_pending(5421);
+            scene.rebuild(5421, &[5422]);
+            scene.release_held_forces(5421, 1);
+            scene.advance(1, 1.0 / 11.0, 6)?;
+            let root = scene.prim_body_state(5421).expect("state");
+            assert!(
+                root.velocity[0].abs() < 1e-4,
+                "the held force went to a rebuild a later mark overtook: {:?}",
+                root.velocity
+            );
+            // The mark's own rebuild spends the pair, and the two held actions
+            // then move the root east and turn it.
+            scene.release_held_forces(5421, 2);
+            scene.advance(1, 1.0 / 11.0, 6)?;
+            let root = scene.prim_body_state(5421).expect("state");
+            assert!(
+                root.velocity[0] > 0.5,
+                "the held force did not reach the body the second rebuild made: {:?}",
+                root.velocity
+            );
+            assert!(
+                root.angular[1] > 0.02,
+                "the held torque did not reach the body the second rebuild made: {:?}",
+                root.angular
+            );
+            Ok(())
+        })
+    }
+
+    /// The other route [`Self::note_rebuild_pending`] has. `SimDensity` marks a
+    /// part that is already a compound root or a welded child
+    /// (`JoltPrim.cs` 1517–1521, Pin10), and that mark notes the pending
+    /// rebuild as every other one does (`JoltScene.cs` 2881), so a force given
+    /// between it and the drain waits for the body the rebuild makes.
+    ///
+    /// Two pairs, welded first — the setter gives a lone part's own mass and
+    /// raises no mark — then each root's density changed, which marks both.
+    /// Pair A takes its force while that mark holds it; pair B takes the same
+    /// force after the drain spent its hold. One step later the two roots'
+    /// velocities are the same bits when the mark holds A's force, and A has
+    /// fallen under gravity alone when it does not.
+    #[test]
+    fn a_density_mark_holds_the_force_for_the_rebuild_it_makes() {
+        run_scene(|scene| {
+            let placed = scene.sync_prims(
+                &[],
+                &[
+                    force_test_box(5441, 5441, [100.0, 128.0, 40.0], true),
+                    force_test_box(5442, 5441, [101.5, 128.0, 40.0], true),
+                    force_test_box(5451, 5451, [140.0, 128.0, 40.0], true),
+                    force_test_box(5452, 5451, [141.5, 128.0, 40.0], true),
+                ],
+            );
+            assert_eq!(placed, 4);
+            // The weld, so each root is a compound root the density setter
+            // marks. Both holds are spent empty here: nothing is held yet.
+            scene.drain_dirty_links();
+            assert_eq!(scene.set_prim_density(5441, 500.0), PrimSet::Applied);
+            assert_eq!(scene.set_prim_density(5451, 500.0), PrimSet::Applied);
+            // Pair A's force, while the density mark holds it.
+            assert_eq!(scene.add_force(5441, [20.0, 0.0, 0.0], false), Ok(()));
+            // The drain rebuilds both roots at their new density and spends
+            // A's hold on the body that rebuild made.
+            scene.drain_dirty_links();
+            // Pair B's force, after its own hold is spent.
+            assert_eq!(scene.add_force(5451, [20.0, 0.0, 0.0], false), Ok(()));
+            scene.advance(1, 1.0 / 11.0, 6)?;
+            let held = scene.prim_body_state(5441).expect("held state");
+            let live = scene.prim_body_state(5451).expect("live state");
+            assert!(
+                held.velocity[0] > 0.5,
+                "the force the density mark held did not move the root: {:?}",
+                held.velocity
+            );
+            for index in 0..3 {
+                assert_eq!(
+                    held.velocity[index].to_bits(),
+                    live.velocity[index].to_bits(),
+                    "velocity[{index}] across the density rebuild is not the live \
+                     body's: {:?} against {:?}",
+                    held.velocity,
+                    live.velocity
+                );
+            }
+            Ok(())
+        })
+    }
+
+    /// The hold through the production path rather than through the scene's
+    /// methods called directly: the facade's [`Physics::add_scene_prim_force`]
+    /// and [`Physics::add_scene_prim_angular_force`], and the heartbeat's own
+    /// drain, which is where [`Self::drain_dirty_links`] runs in a region. A
+    /// root placed with a physical child is marked, the two actions given in
+    /// that window are held, and the one heartbeat that follows welds the
+    /// child, spends the hold on the body the rebuild made and steps on it —
+    /// so the root is east and turning. A force given to the body the weld
+    /// destroys leaves the root falling straight down, which is the divergence
+    /// this refuses.
+    #[test]
+    fn the_facade_force_survives_the_heartbeat_s_rebuild() {
+        // One backend step per heartbeat, so the action's impulse is the
+        // heartbeat's own length and the numbers are the ones the in-scene
+        // tests carry: 20 N over the 0.0909 s the initial store holds, over
+        // 1/11 s, is 20 N·s on the 20 kg the two boxes weigh.
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+        )
+        .expect("config");
+        let physics =
+            crate::Physics::start_unbudgeted(&config, 1.0 / 11.0).expect("physics thread");
+        let placed = physics
+            .sync_scene_prims(
+                Vec::new(),
+                vec![
+                    force_test_box(5461, 5461, [128.0, 128.0, 40.0], true),
+                    force_test_box(5462, 5461, [129.5, 128.0, 40.0], true),
+                ],
+            )
+            .expect("sync");
+        assert_eq!(placed, 2);
+        // The two actions, in the window the placing marked.
+        physics
+            .add_scene_prim_force(5461, [20.0, 0.0, 0.0], false)
+            .expect("force");
+        physics
+            .add_scene_prim_angular_force(5461, [0.0, 25.0, 0.0], true)
+            .expect("torque");
+        // The heartbeat: its drain welds the child, spends the hold on the
+        // compound the rebuild made, and then steps on it.
+        physics.heartbeat(1.0 / 11.0).expect("heartbeat");
+        let root = physics
+            .scene_prim_body_state(5461)
+            .expect("read")
+            .expect("the root is placed");
+        assert!(
+            root.velocity[0] > 0.5,
+            "the facade force did not survive the heartbeat's rebuild: {:?}",
+            root.velocity
+        );
+        assert!(
+            root.angular[1] > 0.02,
+            "the facade torque did not survive the heartbeat's rebuild: {:?}",
+            root.angular
+        );
     }
 
     /// The body reads of the probe's first collision step.

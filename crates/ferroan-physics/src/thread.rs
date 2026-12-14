@@ -1413,6 +1413,11 @@ impl Physics {
     /// else divides it by the last stored step, and a part that links to a
     /// root lands on the root's compound, as the pin delegates. The force
     /// accumulates and is consumed by the next step; a sleeping body wakes.
+    /// A root whose linkset rebuild is pending holds the scaled force for the
+    /// body that rebuild makes and the drain gives it to the new body before
+    /// the step (`JoltPrim.cs` 2475–2478, Pin10), which is the window a
+    /// `llSetStatus(STATUS_PHYSICS, TRUE)` and an `llApplyImpulse` in the same
+    /// event lands in.
     ///
     /// # Errors
     /// As [`RegionScene::add_force`].
@@ -1429,7 +1434,9 @@ impl Physics {
     /// 2199–2208, Pin9): a push torque lands as it comes, with no scale; an
     /// ordinary one is divided by the last stored step and cut to the spin
     /// `BodyMaxAngularSpeed` allows in one step — the cut is the only
-    /// enforcement, Jolt 5.6 not clamping angular velocity while stepping.
+    /// enforcement, Jolt 5.6 not clamping angular velocity while stepping. A
+    /// root whose rebuild is pending holds the torque it computed, cut or not,
+    /// for the body that rebuild makes (`JoltPrim.cs` 2490–2492, Pin10).
     ///
     /// # Errors
     /// As [`RegionScene::add_angular_force`].
