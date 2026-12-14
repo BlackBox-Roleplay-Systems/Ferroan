@@ -777,9 +777,12 @@ pub struct FolderGiven {
     pub folder: FolderCopy,
     /// `SendBulkUpdateInventory(folderCopy)` (213): the walk's packets, every
     /// one carrying the recipient's agent id and one transaction the pin drew
-    /// for the walk (2696). Empty when the recipient was not in the region at
-    /// admission (211), and when the walk's own bounds stopped it — the
-    /// folder is stored either way, and the message still names it.
+    /// for the walk (2696). Empty when the frame cannot see the recipient at
+    /// walk time — the pin's single presence read (211) becomes a query the
+    /// frame answers when the walk runs, not when the offer is admitted — and
+    /// the copy is stored and the message still names it in that case. A walk
+    /// refusal or a walk ceiling does not empty the packets: it halts the job
+    /// and the drive posts nothing.
     pub packets: Vec<ferroan_protocol::msgs::BulkUpdateInventory>,
     /// The per-item refusals the give alerted to the sender (1512, 1578), in
     /// the order the give made them. They precede the walk and the message,
@@ -2993,9 +2996,6 @@ mod replay {
         }
     }
 
-    /// Q626's folder cases. The recording's folder fields land with the rig's
-    /// folder cases; until then no case carries a folder bucket.
-    #[allow(unused)]
     /// Q626: one recorded folder give. `plan_offer` has already planned the
     /// bucket; this checks the folder and id set against the bucket's shape, a
     /// refusal against the alert and the empty recording the pin left, and — for
