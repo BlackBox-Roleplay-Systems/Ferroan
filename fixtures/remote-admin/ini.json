@@ -404,6 +404,10 @@
     {
       "text": "1, 000",
       "throw": "FormatException"
+    },
+    {
+      "text": "1_0.5",
+      "throw": "FormatException"
     }
   ],
   "dateTime_probes": [

@@ -845,6 +845,32 @@ static class Program
             Post("a double password member with a comma after the decimal point", "/", "text/xml",
                 RawCall(FixtureMethod,
                     "<member><name>password</name><value><double>1.000,5</double></value></member>"));
+            // The underscore texts, recorded rather than argued. The self-review
+            // claimed Rust's `FromStr` takes underscore digit separators where
+            // the pinned parser throws, so an `<i4>1_0</i4>` member would reach
+            // the cast fault here while the pin answers 404. Measured on the
+            // toolchain this branch builds with, the claim's Rust half is
+            // false: `"1_0".parse::<i32>()` and `"1_0".parse::<i16>()` answer
+            // `InvalidDigit` and `"1_0.5".parse::<f64>()` answers `Invalid`, so
+            // the three arms already refuse the text the claim said they wrongly
+            // took, and there is no divergence to close. The gap the claim named
+            // is still real: the deserializer is a dll whose source is not in
+            // the checkout, and no recorded case carried an underscore, so what
+            // the dll answers for these texts is the capture's to state. The
+            // four cases below record the socket answer and `double_probes` the
+            // boxing answer beside them.
+            Post("an i4 password member written with an underscore", "/", "text/xml",
+                RawCall(FixtureMethod,
+                    "<member><name>password</name><value><i4>1_0</i4></value></member>"));
+            Post("an int password member written with an underscore", "/", "text/xml",
+                RawCall(FixtureMethod,
+                    "<member><name>password</name><value><int>1_0</int></value></member>"));
+            Post("a boolean password member written with an underscore", "/", "text/xml",
+                RawCall(FixtureMethod,
+                    "<member><name>password</name><value><boolean>1_0</boolean></value></member>"));
+            Post("a double password member written with an underscore", "/", "text/xml",
+                RawCall(FixtureMethod,
+                    "<member><name>password</name><value><double>1_0.5</double></value></member>"));
             Post("no content type at all", "/", null, Encoding.UTF8.GetBytes(Call("s3cret-pass")));
             Post("application/xml", "/", "application/xml", Encoding.UTF8.GetBytes(Call("s3cret-pass")));
             Post("text/html", "/", "text/html", Encoding.UTF8.GetBytes(Call("s3cret-pass")));
@@ -1196,6 +1222,13 @@ static class Program
                      "-.5", "+7.5", "1,000.5", "1,000", "1,000,", "1,,000",
                      "12,34,567", "1,000e2", "1e999", "-1e999",
                      ",100", "-,100", "+,100", "1.000,5", ".5,", "1 ,000", "1, 000",
+                     // The underscore face of the same separator family the
+                     // comma probes above cover: the recording carries no other
+                     // underscore text, and the deserializer's answer for it is
+                     // the capture's to state (the self-review's claim that
+                     // Rust's `FromStr` takes it is measured false — see the
+                     // four socket cases beside the comma rule's).
+                     "1_0.5",
                  })
             doubles.Add(DoubleProbe(text));
         node["double_probes"] = doubles;

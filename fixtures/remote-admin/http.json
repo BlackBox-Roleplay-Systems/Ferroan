@@ -934,6 +934,78 @@
       }
     },
     {
+      "label": "an i4 password member written with an underscore",
+      "method": "POST",
+      "path": "/",
+      "content_type": "text/xml",
+      "content_encoding": "",
+      "encoding_header": "",
+      "request_hex": "3c6d6574686f6443616c6c3e3c6d6574686f644e616d653e61646d696e5f62726f6164636173743c2f6d6574686f644e616d653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e70617373776f72643c2f6e616d653e3c76616c75653e3c69343e315f303c2f69343e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f6443616c6c3e",
+      "status": 404,
+      "reply_content_type": "text/html; charset=UTF-8",
+      "connection": "close",
+      "access_control_allow_origin": "",
+      "reply_length": 0,
+      "fault_string_hex": "",
+      "reply": {
+        "empty": true
+      }
+    },
+    {
+      "label": "an int password member written with an underscore",
+      "method": "POST",
+      "path": "/",
+      "content_type": "text/xml",
+      "content_encoding": "",
+      "encoding_header": "",
+      "request_hex": "3c6d6574686f6443616c6c3e3c6d6574686f644e616d653e61646d696e5f62726f6164636173743c2f6d6574686f644e616d653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e70617373776f72643c2f6e616d653e3c76616c75653e3c696e743e315f303c2f696e743e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f6443616c6c3e",
+      "status": 404,
+      "reply_content_type": "text/html; charset=UTF-8",
+      "connection": "close",
+      "access_control_allow_origin": "",
+      "reply_length": 0,
+      "fault_string_hex": "",
+      "reply": {
+        "empty": true
+      }
+    },
+    {
+      "label": "a boolean password member written with an underscore",
+      "method": "POST",
+      "path": "/",
+      "content_type": "text/xml",
+      "content_encoding": "",
+      "encoding_header": "",
+      "request_hex": "3c6d6574686f6443616c6c3e3c6d6574686f644e616d653e61646d696e5f62726f6164636173743c2f6d6574686f644e616d653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e70617373776f72643c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e315f303c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f6443616c6c3e",
+      "status": 404,
+      "reply_content_type": "text/html; charset=UTF-8",
+      "connection": "close",
+      "access_control_allow_origin": "",
+      "reply_length": 0,
+      "fault_string_hex": "",
+      "reply": {
+        "empty": true
+      }
+    },
+    {
+      "label": "a double password member written with an underscore",
+      "method": "POST",
+      "path": "/",
+      "content_type": "text/xml",
+      "content_encoding": "",
+      "encoding_header": "",
+      "request_hex": "3c6d6574686f6443616c6c3e3c6d6574686f644e616d653e61646d696e5f62726f6164636173743c2f6d6574686f644e616d653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e70617373776f72643c2f6e616d653e3c76616c75653e3c646f75626c653e315f302e353c2f646f75626c653e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f6443616c6c3e",
+      "status": 404,
+      "reply_content_type": "text/html; charset=UTF-8",
+      "connection": "close",
+      "access_control_allow_origin": "",
+      "reply_length": 0,
+      "fault_string_hex": "",
+      "reply": {
+        "empty": true
+      }
+    },
+    {
       "label": "no content type at all",
       "method": "POST",
       "path": "/",

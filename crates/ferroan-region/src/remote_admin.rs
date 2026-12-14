@@ -1286,7 +1286,7 @@ mod tests {
             .expect("the double probes");
         // An empty or short section would satisfy every assert below while
         // comparing nothing, so the count is asserted first.
-        assert_eq!(probes.len(), 25, "the fixture carries 25 double probes");
+        assert_eq!(probes.len(), 26, "the fixture carries 26 double probes");
         for probe in probes {
             let text = probe["text"].as_str().expect("a probe text");
             if let Some(throw) = probe.get("throw").and_then(serde_json::Value::as_str) {
