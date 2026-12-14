@@ -22,17 +22,22 @@ selection in whole metres) and what the pin observed
 `localIds`, every stored parcel's fields, `gridRuns`, and the two sends under
 `overlay` and `properties`).
 
-Three of the recorded fields are evidence for a reader rather than inputs to
-the replay, and the file says why. `gridRuns` is the cell map
-(`m_landIDList`, one local id per 4 m cell, zero where no parcel holds it) run
-length encoded in row-major order as `[local id, count]` pairs — 4,096 cells a
-case as rows would be a dump, and the encoding keeps every cell, so a
-difference still localises to a run. `overlay` is a sha256 per packet because
-the chunk encoding is already pinned by
-[parcel-overlay](../parcel-overlay/README.md). `properties` is the
-`SendLandProperties` argument list, recorded by calling
-`SendLandProperties(0, false, 0, client)` on each stored parcel because the
-root loop that would make the call needs a login (below).
+Every recorded field is read by the replay, and the three encodings behind them
+are choices a reader should know. `gridRuns` is the cell map (`m_landIDList`,
+one local id per 4 m cell, zero where no parcel holds it) run length encoded in
+row-major order as `[local id, count]` pairs — 4,096 cells a case as rows would
+be a dump — and the replay expands the runs and compares them cell for cell;
+the encoding keeps every cell, so a difference still localises to a run.
+`overlay` is a sha256 per packet over the pin's own 1,024-byte `byteArray`
+(`LandManagementModule.cs` 1439, 1464), which is exactly what
+`ParcelMap::overlay` encodes, so the replay hashes Ferroan's chunks for both
+recipients and requires the pin's sequences and digests instead of comparing a
+transcription of them. `properties` is the `SendLandProperties` argument list,
+recorded by calling `SendLandProperties(0, false, 0, client)` on each stored
+parcel because the root loop that would make the call needs a login (below);
+the replay compares the three arguments that call fixes, the two prim counts
+against the pin's own arithmetic over the areas the same record carries, and
+the region's two constants as one value across a case.
 
 The box's Z is zero on every parcel. `UpdateGeometryValues` samples
 `m_scene.Heightmap` at both corners (`LandObject.cs` 1309 and 1327) and
@@ -51,11 +56,23 @@ client)` — the call `SendLandUpdateToClient` (995-999) makes — on each store
 parcel. Its arguments are the parcel's and the region's, not the client's, so
 one client answers for both.
 
-The file's head carries the revision, the region size, the six ids the cases
-name (`users`) and the five permission settings every case runs under
-(`settings`), read from the oracle's own `Settings` defaults rather than
-repeated: `IsGridAdministrator` (`PermissionsModule.cs` 641-660) and the mode
-fold read them, and no case overrides them.
+The file's head carries the revision, the region size, the region's
+`ObjectCapacity`, the ids the cases and the two recording clients name
+(`users`) and the five permission settings every case runs under (`settings`).
+The settings and the capacity are read from the oracle's own defaults and from
+the first case's `RegionInfo` rather than repeated: `IsGridAdministrator`
+(`PermissionsModule.cs` 641-660) and the mode fold read the five, no case
+overrides them, and both prim counts scale by the capacity.
+
+Two recording clients are seated in the scene's `ClientManager` for every case,
+so `ForEachClient(SendParcelOverlay)` (1322) runs for real and the overlay's
+per-recipient type byte is observable for both: the actor and a stranger. The
+two ids must differ, and the actor is the stranger in three cases — "admin",
+"member" and "stranger" all send as it — so those three seat a second viewer
+(`users.otherViewer`) instead, or the second seat replaces the first under
+`Scene.SeatClient` and the actor's recorder records no overlay at all. A
+refused divide reaches no send, so its two entries are empty; a stored one
+records four packets per client.
 
 ## Case design
 

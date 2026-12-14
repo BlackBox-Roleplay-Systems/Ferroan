@@ -193,7 +193,13 @@ impl ParcelMap {
         // The count is in square metres and the walk sits inside a catch, so a
         // point past the region edge — where GetLandObject throws — returns.
         // The bounds check inside the walk is what bounds it: x and y each stop
-        // at the region edge, so one packet costs at most a region's cells.
+        // at the region edge, so one packet walks at most the region's square
+        // metres — 16,777,216 points at the 4096 m `terrain.edge` allows and
+        // 65,536 at the 256 m the fixture uses. That is sixteen times a region's
+        // cells, the walk counting metres and the grid counting fours. No cap of
+        // Ferroan's sits on top of the region's side: a span cap would refuse
+        // divides the pin admits, and the pin walks the same selection at the
+        // same cost, so `terrain.edge` is the whole of the bound.
         let mut area: i64 = 0;
         for x in west..east {
             for y in south..north {
@@ -1015,6 +1021,10 @@ mod tests {
 
     #[derive(Deserialize)]
     struct Fixture {
+        #[serde(rename = "regionSize")]
+        region_size: i32,
+        #[serde(rename = "objectCapacity")]
+        object_capacity: i32,
         users: Users,
         settings: Settings,
         cases: Vec<Row>,
@@ -1028,6 +1038,11 @@ mod tests {
         #[serde(rename = "parcelOwner")]
         parcel_owner: String,
         stranger: String,
+        /// The second recording client for the cases whose actor *is* the
+        /// stranger: `Scene.SeatClient` keys by agent id, so a case seated the
+        /// same id twice would leave the actor's recorder hearing nothing.
+        #[serde(rename = "otherViewer")]
+        other_viewer: String,
     }
 
     /// The five permission settings every case runs under, which the fixture
@@ -1178,6 +1193,51 @@ mod tests {
         /// order as `[local id, count]` pairs.
         #[serde(rename = "gridRuns")]
         grid_runs: Vec<[i32; 2]>,
+        /// One entry per seated recording client, in seating order: the actor's
+        /// and then the stranger's, or the second viewer's when the actor is the
+        /// stranger. A refused divide reaches no send, so its entries are empty.
+        overlay: Vec<Overlay>,
+        /// What `SendLandProperties(0, false, 0, client)` answers for every
+        /// parcel the divide left in `m_landList`, in local id order. The oracle
+        /// makes that call itself — the root loop it stands in for has no root to
+        /// walk here — so it covers the stored parcels whether or not the divide
+        /// stored.
+        properties: Vec<Send>,
+    }
+
+    /// One client's overlay packets, each digest over the pin's own 1,024-byte
+    /// `byteArray` (`LandManagementModule.cs` 1439, 1464).
+    #[derive(Deserialize)]
+    struct Overlay {
+        packets: Vec<Packet>,
+    }
+
+    #[derive(Deserialize)]
+    struct Packet {
+        sequence: i32,
+        sha256: String,
+    }
+
+    /// One `SendLandProperties` argument list (`LandObject.cs` 995-999 passes
+    /// the first three; the rest are the region's and the prim count module's).
+    #[derive(Deserialize)]
+    struct Send {
+        #[serde(rename = "sequenceId")]
+        sequence_id: i32,
+        #[serde(rename = "snapSelection")]
+        snap_selection: bool,
+        #[serde(rename = "requestResult")]
+        request_result: i32,
+        #[serde(rename = "localId")]
+        local_id: i32,
+        #[serde(rename = "objectBonus")]
+        object_bonus: f32,
+        #[serde(rename = "maxPrims")]
+        max_prims: i32,
+        #[serde(rename = "simMaxPrims")]
+        sim_max_prims: i32,
+        #[serde(rename = "regionFlags")]
+        region_flags: u32,
     }
 
     /// Every fixture case: the port stores what the pin stored, leaves the same
@@ -1311,6 +1371,143 @@ mod tests {
         }
         let expected: Vec<i32> = after.cells.iter().map(|cell| *cell as i32).collect();
         assert_eq!(cells, expected, "{case}: the cell map");
+
+        // The two sends the divide makes after it stores. `SendLandUpdateToAvatarsOverMe`
+        // (1320-1321) reaches `SendLandUpdateToClient` (995-999), whose call is
+        // `SendLandProperties(0, false, 0, client)`; the oracle makes that call
+        // for every parcel in `m_landList`, so the elements cover the stored
+        // parcels whether or not the divide stored, and the three arguments the
+        // call fixes are the pin's own.
+        assert_eq!(
+            row.observed
+                .properties
+                .iter()
+                .map(|send| send.local_id)
+                .collect::<Vec<_>>(),
+            local_ids,
+            "{case}: the property sends cover the parcels in the list"
+        );
+        for send in &row.observed.properties {
+            assert_eq!(send.sequence_id, 0, "{case}: sequence id");
+            assert!(!send.snap_selection, "{case}: snap selection");
+            assert_eq!(send.request_result, 0, "{case}: request result");
+        }
+        // The two the region answers rather than the parcel: one value across a
+        // case's elements, so a send that read a parcel field would show.
+        let mut bonuses = row.observed.properties.iter().map(|send| send.object_bonus);
+        let bonus = bonuses.next().unwrap_or_default();
+        for other in bonuses {
+            assert_eq!(other, bonus, "{case}: the region's bonus is one value");
+        }
+        let mut flags = row.observed.properties.iter().map(|send| send.region_flags);
+        if let Some(first) = flags.next() {
+            for other in flags {
+                assert_eq!(other, first, "{case}: the region's flags are one value");
+            }
+        }
+
+        // The two prim counts, against the pin's own arithmetic. Both scale a
+        // recorded area by the region's capacity and bonus over the region's
+        // area, round half up and clamp to the capacity:
+        // `GetParcelMaxPrimCount` (446-457) over the parcel's `Area`,
+        // `GetSimulatorMaxPrimCount` (472-482) over its `SimwideArea`. The
+        // sim-wide figure is the one the divide moves, because
+        // `FinalizeLandPrimCountUpdate` (1157-1193) recounts `SimwideArea`
+        // through the trigger `SendLandUpdateToAvatarsOverMe` fires at 1009 and
+        // a divide the method refuses fires nothing. Ferroan keeps no per-parcel
+        // prim count, so this is the one place the recording's prim figures are
+        // read: the comparison is the pin's formula over the areas the same
+        // record carries, not a count Ferroan holds.
+        let capacity = f64::from(fixture.object_capacity);
+        let side = f64::from(fixture.region_size) * f64::from(fixture.region_size);
+        for send in &row.observed.properties {
+            let record = row
+                .observed
+                .parcels
+                .iter()
+                .find(|land| land.local_id == send.local_id)
+                .unwrap_or_else(|| {
+                    panic!("{case}: element {} names no stored parcel", send.local_id)
+                });
+            assert_eq!(
+                send.max_prims,
+                prim_count(record.area, bonus, capacity, side),
+                "{case}: parcel {}'s max prims",
+                send.local_id
+            );
+            assert_eq!(
+                send.sim_max_prims,
+                prim_count(record.simwide_area, bonus, capacity, side),
+                "{case}: the sim-wide max prims"
+            );
+        }
+
+        // The overlay: `ForEachClient(SendParcelOverlay)` (1322), which a refused
+        // divide never reaches and a stored one sends to every client the scene
+        // holds. Each digest is over the bytes `ParcelMap::overlay` encodes, so
+        // the comparison is against the pin's own packets and not against a
+        // transcription of them.
+        let recipients = [
+            actor,
+            if actor == uuid(&fixture.users.stranger) {
+                uuid(&fixture.users.other_viewer)
+            } else {
+                uuid(&fixture.users.stranger)
+            },
+        ];
+        assert_eq!(
+            row.observed.overlay.len(),
+            recipients.len(),
+            "{case}: one recording per seated client"
+        );
+        for (index, requester) in recipients.into_iter().enumerate() {
+            let computed: Vec<(i32, String)> = after
+                .overlay(requester, |group| {
+                    row.input.member && folded.groups.contains(&group)
+                })
+                .map(|packet| (packet.sequence_id, upper_hex(&packet.data)))
+                .collect();
+            let recorded: Vec<(i32, String)> = row.observed.overlay[index]
+                .packets
+                .iter()
+                .map(|packet| (packet.sequence, packet.sha256.clone()))
+                .collect();
+            if row.observed.stored {
+                assert!(
+                    !computed.is_empty(),
+                    "{case}: a stored divide sends an overlay"
+                );
+                assert_eq!(recorded, computed, "{case}: client {index}'s overlay");
+            } else {
+                assert!(
+                    recorded.is_empty(),
+                    "{case}: a refused divide reaches no send at 1322"
+                );
+            }
+        }
+    }
+
+    /// `LandObject.cs` 446-457 and 472-482: a quantity's area scaled by the
+    /// region's capacity and bonus over the region's area in square metres,
+    /// rounded half up by the `+ 0.5` the pin adds before its `(int)`, and
+    /// clamped to the capacity. Every recorded figure is non-negative, so the
+    /// truncating cast and Rust's saturating one agree.
+    fn prim_count(quantity: i32, bonus: f32, capacity: f64, side: f64) -> i32 {
+        let scaled = f64::from(quantity) * capacity * f64::from(bonus) / side + 0.5;
+        (scaled as i32).min(capacity as i32)
+    }
+
+    /// The recorded digest's own spelling: `Convert.ToHexString` over the pin's
+    /// packet bytes, upper case and no separator.
+    fn upper_hex(bytes: &[u8; 1024]) -> String {
+        use sha2::{Digest, Sha256};
+        const HEX: &[u8; 16] = b"0123456789ABCDEF";
+        let mut out = String::with_capacity(64);
+        for byte in Sha256::digest(bytes) {
+            out.push(HEX[usize::from(byte >> 4)] as char);
+            out.push(HEX[usize::from(byte & 15)] as char);
+        }
+        out
     }
 
     /// Every recorded field, against the parcel the port stored.

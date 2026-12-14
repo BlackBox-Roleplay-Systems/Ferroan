@@ -58,6 +58,21 @@ static class Program
     static readonly UUID Manager = Id("e2");
     static readonly UUID ParcelOwner = Id("a1");
     static readonly UUID Stranger = Id("b1");
+    /// <summary>
+    /// `m_regionInfo.ObjectCapacity`, the clamp and the multiplier of both prim
+    /// counts (`LandObject.cs` 448, 453-454, 473, 478-479). No case sets it, so
+    /// the head records the figure the run actually used, read off the first
+    /// case's own <c>RegionInfo</c>.
+    /// </summary>
+    static int? observed_capacity;
+
+    static int ObjectCapacity => observed_capacity ?? new RegionInfo().ObjectCapacity;
+
+    // The second recording client for the cases whose actor *is* the stranger:
+    // `Scene.SeatClient` keys by agent id, so seating one id twice leaves the
+    // first recorder hearing nothing and the overlay empty for a reason that has
+    // nothing to do with the divide.
+    static readonly UUID OtherViewer = Id("b2");
     static readonly UUID ParcelGroup = Id("f1");
 
     /// <summary>
@@ -296,6 +311,7 @@ static class Program
             RegionSizeX = RegionSize,
             RegionSizeY = RegionSize,
         };
+        observed_capacity ??= info.ObjectCapacity;
         info.EstateSettings.EstateOwner = EstateOwner;
         if (c.EstateManagers)
             info.EstateSettings.AddEstateManager(Manager);
@@ -391,9 +407,12 @@ static class Program
         }
 
         // Two recording clients: the actor and a stranger, so the overlay's
-        // per-recipient type byte is observable for both.
+        // per-recipient type byte is observable for both. The two ids must differ:
+        // "admin", "member" and "stranger" all send as the stranger (`ActorId` below), and
+        // a second seat under the same agent id replaces the first, leaving the
+        // actor's recorder with no overlay at all.
         var recorded = new List<ClientRecorder>();
-        foreach (UUID client in new[] { actor, Stranger })
+        foreach (UUID client in new[] { actor, actor == Stranger ? OtherViewer : Stranger })
             recorded.Add(Seat(scene, client, 24000 + recorded.Count,
                 group => c.Member && MemberOf(c, group)));
 
@@ -697,6 +716,7 @@ static class Program
             {
                 revision = args[3],
                 regionSize = RegionSize,
+                objectCapacity = ObjectCapacity,
                 users = new
                 {
                     scope = Scope.ToString(),
@@ -704,6 +724,7 @@ static class Program
                     manager = Manager.ToString(),
                     parcelOwner = ParcelOwner.ToString(),
                     stranger = Stranger.ToString(),
+                    otherViewer = OtherViewer.ToString(),
                     parcelGroup = ParcelGroup.ToString(),
                 },
                 // The permission settings every case runs under, read from the
