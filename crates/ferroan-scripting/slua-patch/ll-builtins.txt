@@ -13,8 +13,12 @@
 // the pin compiles it (Source/InWorldz.Phlox/Glue/ISystemAPI.cs 1067, the
 // pin's Phlox compiler table Source/InWorldz.Phlox/Types/Defaults.cs 4517).
 // The declaration restores the pin's compile surface for the one name Q481
-// binds; the fifteen other names `docs/found/Q481.md` lists (`llGetAgentRot`,
-// `llSetHealth` and the rest) stay undeclared until their own rows bind them.
+// binds; Q482 appends `llGetAgentRot` the same way (ISystemAPI.cs 1103, the
+// pin's compiler table Defaults.cs 4688-4694 at Pin10, TableIndex 663, and
+// the engine's builtins.txt carrying no such line), and the fourteen names
+// `docs/found/Q481.md` still lists (`llSetHealth` and the rest) stay
+// undeclared until their own rows bind them.
 // Those files are Apache-2.0 (HalcyonGrid/phlox, modified); see NOTICE.md.
 // Ferroan changes: the file is Ferroan's own, copyright above, SPDX MIT.
 void llCloseFloater( string name )
+rotation llGetAgentRot(  )
