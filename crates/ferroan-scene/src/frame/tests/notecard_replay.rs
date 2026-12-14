@@ -870,8 +870,7 @@ fn the_fanout_answers_in_the_pins_utf16_ordinal_name_order() {
     let mut part = notecard_part();
     part.items
         .push(script_row(NC_ITEM_EMOJI, &emoji.to_string()));
-    part.items
-        .push(script_row(NC_ITEM_PUA, &pua.to_string()));
+    part.items.push(script_row(NC_ITEM_PUA, &pua.to_string()));
     let frame = notecard_frame(notecard_config(""), vec![part]);
     let (thread, notes, tx) = Run::open(&frame);
     let mut run = Run::at(Arc::clone(&thread), notes, NC_ITEM_MAIN);
@@ -934,9 +933,7 @@ fn the_fanout_answers_in_the_pins_utf16_ordinal_name_order() {
         asker < emoji_at && emoji_at < pua_at,
         "the fan-out did not answer in the pin's name order ({}): {}",
         says.join(" / "),
-        format!(
-            "positions: asker {asker}, astral {emoji_at}, private-use {pua_at}"
-        )
+        format!("positions: asker {asker}, astral {emoji_at}, private-use {pua_at}")
     );
 }
 
