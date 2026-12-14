@@ -27141,6 +27141,13 @@ mod tests {
             SceneSettings::new(GRAVITY_Z, max_bodies).expect("settings"),
             move |scene| {
                 let mut fill: Vec<(u32, *mut JPH_Shape)> = Vec::with_capacity(fill_count);
+                // The shape the loop cooked but has not placed in a body yet:
+                // `add_static_body` keeps the caller's owner ref on failure, so
+                // a failed create would otherwise leak it past the teardown
+                // below, which only sees the shapes that reached `fill`. The
+                // loop parks each cooked shape here before its create and
+                // clears it on success; the teardown destroys whatever is left.
+                let mut pending: *mut JPH_Shape = std::ptr::null_mut();
                 // The fill and the reads run as one captured fallible block,
                 // so the teardown below runs on every exit path: an error
                 // from any of them must not leave the fill's owner refs
@@ -27152,9 +27159,11 @@ mod tests {
                         // Ownership: each box shape is cooked here with one owner
                         // ref and each body is created here with
                         // `CreateAndAddBody`; the body holds its own ref to its
-                        // shape. The teardown after this block removes each body
-                        // and destroys each shape exactly once, on every exit
-                        // path, before the scene drops.
+                        // shape. A create that fails leaves its shape in
+                        // `pending`; the teardown after this block destroys
+                        // `pending` and removes each placed body and shape
+                        // exactly once, on every exit path, before the scene
+                        // drops.
                         // Lifetime: the pointers live until that teardown; the
                         // lock is held across the fill.
                         // Threading: the physics thread holds `system_lock`, so
@@ -27166,6 +27175,7 @@ mod tests {
                             for index in 0..fill_count {
                                 let (shape, _rotation) =
                                     cook_analytic(AnalyticKind::Box, [0.5; 3])?;
+                                pending = shape;
                                 let id = add_static_body(
                                     scene.bodies,
                                     shape,
@@ -27179,6 +27189,7 @@ mod tests {
                                     LAYER_STATIC,
                                 )?;
                                 fill.push((id, shape));
+                                pending = std::ptr::null_mut();
                             }
                         }
                     }
@@ -27192,20 +27203,27 @@ mod tests {
                 })(scene);
                 // The fill leaves the table before the scene drops, as the
                 // terrain-refusal test's does — and on every exit path, the
-                // captured error above included.
+                // captured error above and a failed body create inside the
+                // fill included.
                 {
                     let _guard = system_lock();
                     // SAFETY:
-                    // Ownership: each id and shape came from the fill above
-                    // and has not been removed; this is the one destroy of
-                    // each. The body is removed before its shape, as `Drop`
-                    // orders them.
+                    // Ownership: `pending` is the shape the loop cooked but
+                    // whose body create failed, if any — it has no body, and
+                    // this is its one destroy. Each id and shape in `fill`
+                    // came from the fill above and has not been removed; this
+                    // is the one destroy of each. The body is removed before
+                    // its shape, as `Drop` orders them.
                     // Lifetime: the pointers live until this block; the lock
                     // is held across it.
                     // Threading: the physics thread holds `system_lock`.
                     // Bounds: every id is one this system issued during the
-                    // fill.
+                    // fill; `pending` is at most the one shape the loop
+                    // cooked without placing.
                     unsafe {
+                        if !pending.is_null() {
+                            JPH_Shape_Destroy(pending);
+                        }
                         for (id, shape) in fill.drain(..) {
                             JPH_BodyInterface_RemoveAndDestroyBody(scene.bodies, id);
                             JPH_Shape_Destroy(shape);
