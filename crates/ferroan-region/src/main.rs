@@ -1540,6 +1540,22 @@ async fn load_terrain(config: &RegionConfig) -> Result<Option<Arc<TerrainFrame>>
         .wait()
         .await
         .map_err(|error| RunError::Terrain(error.to_string()))?;
+    // The region's grid identity (Q544): `Scene.cs` 948 builds
+    // `SceneGridInfo` from the region's config and `RegionInfo.ServerURI`
+    // before the first script, and the six `osGet*` grid getters read it.
+    // The frame resolved the config side at open with an empty server URI;
+    // the region installs the resolved pair — the same server tree the
+    // frame's own resolution and `RegionConfig.grid_home` read — before
+    // logins, as the pin's constructor runs before the first script.
+    frame
+        .set_grid_info(ferroan_scene::grid_info::GridInfo::from_config(
+            &config.server,
+            &config.server_uri,
+        ))
+        .map_err(|error| RunError::Terrain(error.to_string()))?
+        .wait()
+        .await
+        .map_err(|error| RunError::Terrain(error.to_string()))?;
     frame
         .set_interest(
             config.objects_culling_by_distance,

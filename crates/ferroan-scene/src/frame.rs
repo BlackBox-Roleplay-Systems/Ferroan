@@ -91,7 +91,9 @@ use ferroan_scripting::scene_ids::{
     SCENE_CHECK_ODE, SCENE_CLEAR_INERTIA, SCENE_CLOSE_REMOTE_DATA_CHANNEL,
     SCENE_GET_AND_RESET_TIME, SCENE_GET_ANIMATION, SCENE_GET_ANIMATION_LIST,
     SCENE_GET_ANIMATION_OVERRIDE, SCENE_GET_BOUNDING_BOX, SCENE_GET_DATE,
-    SCENE_GET_GEOMETRIC_CENTER, SCENE_GET_GMT_CLOCK, SCENE_GET_INERTIA_DATA,
+    SCENE_GET_GEOMETRIC_CENTER, SCENE_GET_GMT_CLOCK, SCENE_GET_GRID_CUSTOM,
+    SCENE_GET_GRID_GATEKEEPER_URI, SCENE_GET_GRID_HOME_URI, SCENE_GET_GRID_LOGIN_URI,
+    SCENE_GET_GRID_NAME, SCENE_GET_GRID_NICK, SCENE_GET_INERTIA_DATA,
     SCENE_GET_LINK_GLTF_OVERRIDES, SCENE_GET_LINK_SIT_FLAGS, SCENE_GET_MATERIAL_OVERRIDE,
     SCENE_GET_OBJECT_ANIMATION_NAMES, SCENE_GET_OBJECT_DETAILS, SCENE_GET_OBJECT_PERM_MASK,
     SCENE_GET_PHYSICS_ENGINE_NAME, SCENE_GET_PHYSICS_ENGINE_TYPE, SCENE_GET_PST_WALLCLOCK,
@@ -1500,6 +1502,15 @@ enum Request {
         config: crate::money::MoneyModuleConfig,
         reply: oneshot::Sender<()>,
     },
+    /// The region's resolved grid identity (Q544): the four values the
+    /// `osGet*` grid getters read, which the region crate resolves from the
+    /// region's config and its own server URI and installs before logins.
+    /// The pin builds `SceneGridInfo` in the `Scene` constructor (`Scene.cs`
+    /// 948); this is the install-side counterpart.
+    SetGridInfo {
+        info: crate::grid_info::GridInfo,
+        reply: oneshot::Sender<()>,
+    },
     /// `Scene.RegionInfo`'s live estate and region-settings state (Q616a).
     RegionInfoModel {
         model: crate::region_info::RegionInfoModel,
@@ -2311,6 +2322,22 @@ struct Scene {
     /// is the handler. The gate is immutable, so the two holders are one
     /// object.
     ossl: Arc<OsslGate>,
+    /// The region's grid identity (Q544): the four values
+    /// `osGetGridName`, `osGetGridNick`, `osGetGridHomeURI` and
+    /// `osGetGridGatekeeperURI` read. The pin's counterpart is
+    /// `Scene.SceneGridInfo` (`Scene.cs` 852, 948), built once from the
+    /// region's config and its server URI; the frame resolves the config side
+    /// at open with an empty server URI and the region's own resolution
+    /// replaces it through [`Request::SetGridInfo`] before logins.
+    grid: crate::grid_info::GridInfo,
+    /// The `[GridInfoService]` section's keys, snapshotted at open (Q544):
+    /// what `osGetGridLoginURI` (`login`) and `osGetGridCustom` (any key)
+    /// read. The pin reads `m_ScriptEngine.ConfigSource` at the call
+    /// (`LSLSystemAPI.cs` 11766-11770, 11780-11785 at Pin10); the section
+    /// has no runtime change path, so the open-time snapshot is the same
+    /// reading. The section's size is bounded by the config parser's
+    /// per-section key cap, as every section is.
+    grid_service: HashMap<String, String>,
     /// The region's NPC module (`NPCModule`), installed from the resolved
     /// `[NPC]` section before logins (Q627). The default is the shipped
     /// region: the section exists with every key commented, so the module is
@@ -2974,6 +3001,21 @@ impl TerrainFrame {
         // refuses throws out of the module's `Initialise`, and the region
         // does not start (`RegionModulesControllerPlugin.cs` 401, no catch).
         let ossl = Arc::new(OsslGate::new(&frame_physics.config)?);
+        // `Scene.cs` 948: `SceneGridInfo = new GridInfo(config,
+        // RegionInfo.ServerURI)`. The frame resolves the config side here,
+        // with an empty server URI: the region's own resolution — the pin's
+        // `RegionInfo.ServerURI` — arrives through `Request::SetGridInfo`
+        // before logins (`crates/ferroan-region/src/main.rs`), and this one
+        // is what a frame nobody installed answers from. The DNS step the
+        // pin's constructor runs is not ported, as `grid_info.rs` records.
+        let grid = crate::grid_info::GridInfo::from_config(&frame_physics.config, "");
+        // The `[GridInfoService]` snapshot the two config-reading grid
+        // getters answer from (Q544).
+        let grid_service = frame_physics
+            .config
+            .keys("GridInfoService")
+            .map(|(key, value)| (key.to_owned(), value.to_owned()))
+            .collect();
         // `PhloxEngine.Initialise` (`PhloxEngine.cs` 248–251, 304, 310) reads
         // the engine's two anti-abuse switches beside the gate, in the same
         // throw-on-a-bad-boolean shape (Q348).
@@ -3058,6 +3100,8 @@ impl TerrainFrame {
             money: crate::money::MoneyModule::default(),
             region_info: crate::region_info::RegionInfoModel::default(),
             ossl: Arc::clone(&ossl),
+            grid,
+            grid_service,
             npc: crate::npc::NpcModule::default(),
             npcs: HashMap::new(),
             npc_attachments: None,
@@ -3696,6 +3740,20 @@ impl TerrainFrame {
     ) -> Result<Pending<()>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::MoneyConfig { config, reply })?;
+        Ok(answer)
+    }
+
+    /// Install the region's resolved grid identity (Q544): the four values
+    /// the six `osGet*` grid getters read. The region calls this once at
+    /// startup, before logins, as the pin's `Scene` constructor builds
+    /// `SceneGridInfo` (`Scene.cs` 948) before the first script. The default
+    /// until then is the region ini resolved with an empty server URI.
+    pub fn set_grid_info(
+        &self,
+        info: crate::grid_info::GridInfo,
+    ) -> Result<Pending<()>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::SetGridInfo { info, reply })?;
         Ok(answer)
     }
 
@@ -6212,6 +6270,10 @@ fn answer(
         }
         Request::MoneyConfig { config, reply } => {
             scene.money = crate::money::MoneyModule::new(config);
+            let _ = reply.send(());
+        }
+        Request::SetGridInfo { info, reply } => {
+            scene.grid = info;
             let _ = reply.send(());
         }
         Request::RegionInfoModel { model, reply } => {
@@ -12329,6 +12391,37 @@ impl Scene {
                     self.scene_loaded_creation_id()
                 })
             }
+            // The six grid getters (Q544): the two names are ungated — the
+            // Phlox bodies reach neither the gate nor a helper that does
+            // (`LSLSystemAPI.cs` 11753 and 11756 at Pin10), the markers carry
+            // `gate=none` for the same reason the wall clock's does — and the
+            // four URIs and the custom key open with
+            // `OsslCheck(ThreatLevel.Moderate, …)` (11759-11785), whose full
+            // check runs here as Q546's stamps run theirs: the generated
+            // arm's master-switch test first, then [`Self::scene_gated`]'s
+            // per-function test, in the D229 stance.
+            SCENE_GET_GRID_NAME => self.scene_get_grid_name(),
+            SCENE_GET_GRID_NICK => self.scene_get_grid_nick(),
+            SCENE_GET_GRID_HOME_URI => {
+                self.scene_gated(ThreatLevel::Moderate, "osGetGridHomeURI", || {
+                    self.scene_grid_home_uri()
+                })
+            }
+            SCENE_GET_GRID_LOGIN_URI => {
+                self.scene_gated(ThreatLevel::Moderate, "osGetGridLoginURI", || {
+                    self.scene_grid_login_uri()
+                })
+            }
+            SCENE_GET_GRID_GATEKEEPER_URI => {
+                self.scene_gated(ThreatLevel::Moderate, "osGetGridGatekeeperURI", || {
+                    self.scene_grid_gatekeeper_uri()
+                })
+            }
+            SCENE_GET_GRID_CUSTOM => {
+                self.scene_gated(ThreatLevel::Moderate, "osGetGridCustom", || {
+                    self.scene_grid_custom(call)
+                })
+            }
             SCENE_GET_PST_WALLCLOCK => self.scene_get_pst_wallclock(),
             other => SceneAnswer::Failed(format!("scene call {other} has no handler").into()),
         }
@@ -12406,6 +12499,82 @@ impl Scene {
                 .as_bytes()
                 .to_vec(),
         ))
+    }
+
+    /// `osGetGridName` (Q544): `World?.SceneGridInfo?.GridName ??
+    /// string.Empty` (`LSLSystemAPI.cs` 11753 at Pin10) — ungated, the plan's
+    /// gate column reading "no `OsslCheck`" and the shipped ini's
+    /// `Allow_osGetGridName = true` line (osslDefaultEnable.ini 139-140)
+    /// being one the Phlox body never reads. The frame's grid identity is
+    /// the `SceneGridInfo` counterpart, and the pin's null-conditional has no
+    /// second answer here: `World` is the scene, and a running region's
+    /// `SceneGridInfo` is never null (`Scene.cs` 948 builds it).
+    fn scene_get_grid_name(&self) -> SceneAnswer {
+        SceneAnswer::Value(SceneValue::Text(self.grid.grid_name.as_bytes().to_vec()))
+    }
+
+    /// `osGetGridNick` (Q544): the same read of `GridNick`
+    /// (`LSLSystemAPI.cs` 11756), ungated for the same reason.
+    fn scene_get_grid_nick(&self) -> SceneAnswer {
+        SceneAnswer::Value(SceneValue::Text(self.grid.grid_nick.as_bytes().to_vec()))
+    }
+
+    /// `osGetGridHomeURI` (Q544): `OsslCheck(ThreatLevel.Moderate,
+    /// "osGetGridHomeURI")`, then `World?.SceneGridInfo?.HomeURLNoEndSlash ??
+    /// string.Empty` (`LSLSystemAPI.cs` 11759-11763). The gate is
+    /// [`Self::scene_gated`]'s full check in the D229 stance, and the body
+    /// reads the resolved home URI — the `OSHHTPHost` normalization
+    /// [`crate::grid_info::GridInfo`] carries.
+    fn scene_grid_home_uri(&self) -> SceneAnswer {
+        SceneAnswer::Value(SceneValue::Text(self.grid.home_uri.as_bytes().to_vec()))
+    }
+
+    /// `osGetGridLoginURI` (Q544): the gate, then
+    /// `m_ScriptEngine.ConfigSource?.Configs["GridInfoService"]?.GetString
+    /// ("login", string.Empty) ?? string.Empty` (`LSLSystemAPI.cs`
+    /// 11766-11770). The upstream fallback to the login server's info page is
+    /// not made — the Phlox port's own comment at 11765 records it, and D124
+    /// makes Phlox the reference for script results.
+    fn scene_grid_login_uri(&self) -> SceneAnswer {
+        SceneAnswer::Value(SceneValue::Text(
+            self.grid_service
+                .get("login")
+                .map(|value| value.as_bytes().to_vec())
+                .unwrap_or_default(),
+        ))
+    }
+
+    /// `osGetGridGatekeeperURI` (Q544): the gate, then
+    /// `World?.SceneGridInfo?.GateKeeperURLNoEndSlash ?? string.Empty`
+    /// (`LSLSystemAPI.cs` 11773-11777), the resolved gatekeeper URI.
+    fn scene_grid_gatekeeper_uri(&self) -> SceneAnswer {
+        SceneAnswer::Value(SceneValue::Text(
+            self.grid.gatekeeper_uri.as_bytes().to_vec(),
+        ))
+    }
+
+    /// `osGetGridCustom` (Q544): the gate, then the empty-key guard
+    /// (`if (string.IsNullOrEmpty(key)) return string.Empty;`,
+    /// `LSLSystemAPI.cs` 11783), then the `[GridInfoService]` lookup of the
+    /// key itself (11784). The upstream remote `GridUserInfo` fallback is not
+    /// made, as in the login URI. A key that is not valid UTF-8 names no
+    /// config key and answers the empty string the absent key answers.
+    fn scene_grid_custom(&self, call: &SceneCall) -> SceneAnswer {
+        let Some(key) = call.args.texts.first() else {
+            // The generated arm checked the marker's counts before the
+            // bridge ran; a call without its key is the shape that check
+            // cannot produce.
+            return SceneAnswer::Failed("osGetGridCustom arrived without its key".into());
+        };
+        if key.is_empty() {
+            return SceneAnswer::Value(SceneValue::Text(Vec::new()));
+        }
+        let value = std::str::from_utf8(key)
+            .ok()
+            .and_then(|key| self.grid_service.get(key))
+            .map(String::as_str)
+            .unwrap_or_default();
+        SceneAnswer::Value(SceneValue::Text(value.as_bytes().to_vec()))
     }
 
     /// `osGetPSTWallclock` (Q546): `(float)TimeZoneInfo.ConvertTime(
@@ -17190,6 +17359,7 @@ mod tests {
     mod cache_states;
     mod creation_replay;
     mod gltf_replay;
+    mod grid_info_replay;
     mod ground_replay;
     mod health_damage;
     mod inertia_replay;
@@ -17264,6 +17434,8 @@ mod tests {
             money: crate::money::MoneyModule::default(),
             region_info: crate::region_info::RegionInfoModel::default(),
             ossl: bare_gate(),
+            grid: crate::grid_info::GridInfo::default(),
+            grid_service: HashMap::new(),
             npc: crate::npc::NpcModule::default(),
             npcs: HashMap::new(),
             npc_attachments: None,
@@ -32492,6 +32664,8 @@ mod tests {
             money: crate::money::MoneyModule::default(),
             region_info: crate::region_info::RegionInfoModel::default(),
             ossl: bare_gate(),
+            grid: crate::grid_info::GridInfo::default(),
+            grid_service: HashMap::new(),
             npc: crate::npc::NpcModule::default(),
             npcs: HashMap::new(),
             npc_attachments: None,
