@@ -14,13 +14,27 @@
 //! the second `gi`, a restore that keeps `state_entry` says "entry two", and a
 //! reader that drops the routed list's null item restores a document the pin
 //! fails.
+//!
+//! The engine stage — [`ferroan_scripting::ScriptThread::region_start_document`]'s
+//! start through the pinned engine's state import — is checked against the
+//! same file's `said` lines: the restore says the recording's seven lines (the
+//! two composites re-rendered through the engine's own vector format, the
+//! documented divergence in `docs/found/Q247.md`), no `state_entry` say rides
+//! in, the stopped section holds paused and says nothing, and a refused
+//! document falls back to the fresh default start the pin answers a failed
+//! read with.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use std::sync::mpsc::{self, Receiver};
+use std::time::Duration;
+
 use ferroan_scripting::{
-    DocumentError, EntryRefusal, Global, Outcome, OutcomeKind, assign_global_slots,
+    CHANGED_REGION_START, DocumentError, EngineLayout, EntryRefusal, Global, HostSay, Outcome,
+    OutcomeKind, RegionNote, RegionSink, ScriptThread, StartRouting, assign_global_slots,
     plan_document, state_names, tokenize,
 };
+use uuid::Uuid;
 
 /// The recording's script, `fixtures/script-oracle/variables.lsl`.
 const SCRIPT: &str = include_str!("../../../fixtures/script-oracle/variables.lsl");
@@ -71,6 +85,127 @@ fn recorded_section(section: &str) -> Vec<String> {
     }
     assert!(!lines.is_empty(), "the recording carries no {section} entries");
     lines
+}
+
+/// The longest a test waits for a note the start has not handed over yet.
+/// Everything a start says reaches the sink before the call returns, so
+/// this only bounds the final empty read; it is far under any load a
+/// buffered note could take to arrive.
+const DRAIN: Duration = Duration::from_millis(250);
+
+/// The routing the recording's starts carry: the requested layout, Phlox
+/// the default with both engines loaded, as `region_trace.rs`'s routing
+/// does. The recording's `requested`/`held` lines name the C# side's own
+/// routing decision; the thread's is the same layout.
+fn routing() -> StartRouting {
+    StartRouting {
+        object: Uuid::nil(),
+        flags: 0,
+        layout: EngineLayout::from_region("InWorldz.Phlox", true, true),
+    }
+}
+
+/// A sink that hands every note to the test, as `region_trace.rs`'s does.
+fn channel_sink() -> (RegionSink, Receiver<RegionNote>) {
+    let (tx, rx) = mpsc::channel();
+    let sink: RegionSink = Box::new(move |note| {
+        let _ = tx.send(note);
+    });
+    (sink, rx)
+}
+
+/// Every note the start handed over: the says in order. The start call has
+/// returned, so everything the worker sent is already buffered; the read
+/// ends at the first empty one.
+fn start_says(notes: &Receiver<RegionNote>) -> Vec<HostSay> {
+    let mut says = Vec::new();
+    loop {
+        match notes.recv_timeout(DRAIN) {
+            Ok(RegionNote::Says(more)) => says.extend(more),
+            Ok(RegionNote::Ran(_)) => {}
+            Ok(RegionNote::Fault(fault)) => panic!("the session faulted: {fault}"),
+            Ok(RegionNote::Killed { message }) => panic!("the script was killed: {message}"),
+            Err(mpsc::RecvTimeoutError::Timeout) | Err(mpsc::RecvTimeoutError::Disconnected) => {
+                break;
+            }
+        }
+    }
+    says
+}
+
+/// One say as its text, the shape the recording's `said` lines carry. The
+/// fixture script says on channel 0 everywhere.
+fn say_text(say: &HostSay) -> String {
+    assert_eq!(say.channel, 0, "the fixture script says on channel 0");
+    String::from_utf8(say.message.clone()).expect("the fixture script says text")
+}
+
+/// One recorded `said` line re-rendered through the engine's own vector and
+/// rotation format.
+///
+/// The pin's C# engine renders `Vector3` and `Quaternion` through
+/// `"0.000000"` — six decimals (LSL_Types.cs 178, 694); the pinned SLua
+/// engine renders LSL vectors and quaternions through `"%5.5f"` — five
+/// decimals, the Second Life shape (`lveclib.cpp` 360, `llsl.cpp` 1085).
+/// The values are the same and the render belongs to the engine, not to
+/// this row: the engine patch adds the state import and nothing else
+/// (docs/found/Q247.md). A line with no composite reads unchanged. The
+/// fixture's components are unambiguous at the fifth decimal, so Rust's
+/// `{:.5}` rounds them the way C's `%5.5f` does.
+fn engine_renders(recorded: &str) -> String {
+    let Some(open) = recorded.find('<') else {
+        return recorded.to_owned();
+    };
+    let Some(close) = recorded.rfind('>') else {
+        return recorded.to_owned();
+    };
+    let mut out = recorded[..open].to_owned();
+    out.push('<');
+    for (i, part) in recorded[open + 1..close].split(',').enumerate() {
+        if i > 0 {
+            out.push_str(", ");
+        }
+        let value: f64 = part.trim().parse().expect("a recorded component is a number");
+        out.push_str(&format!("{value:.5}"));
+    }
+    out.push('>');
+    out
+}
+
+/// The recording's `said` lines for one section, as say texts.
+fn recorded_says(section: &str) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut inside = false;
+    for line in RECORDING.lines() {
+        if let Some(rest) = line.strip_prefix("section ") {
+            inside = rest == section;
+            continue;
+        }
+        if inside {
+            if let Some(rest) = line.strip_prefix("said ") {
+                lines.push(rest.to_owned());
+            }
+        }
+    }
+    lines
+}
+
+/// A fact line of one section, as its value.
+fn section_fact(section: &str, key: &str) -> String {
+    let prefix = format!("{key} ");
+    let mut inside = false;
+    for line in RECORDING.lines() {
+        if let Some(rest) = line.strip_prefix("section ") {
+            inside = rest == section;
+            continue;
+        }
+        if inside {
+            if let Some(rest) = line.strip_prefix(prefix.as_str()) {
+                return rest.to_owned();
+            }
+        }
+    }
+    panic!("the recording's {section} section carries no {key} line");
 }
 
 #[test]
@@ -231,4 +366,144 @@ fn the_form_gates_refuse_what_setxmlstate_refused() {
         plan_document(native.as_bytes(), &globals, &names).unwrap_err(),
         DocumentError::Form(_)
     ));
+}
+/// The restore section end to end through the real script thread: the
+/// recording's seven `said` lines are the imported state's changed
+/// handler reading the placed globals back, in order, and nothing else.
+/// No `state_entry` say rides in — the import cleared the pending events,
+/// so the start answers `changed` alone (the recording's
+/// `state-entry none`). A restore that kept the pending events would say
+/// "entry two" first and fail this comparison.
+#[test]
+fn the_restore_end_to_end_says_the_recording_lines() {
+    let item = Uuid::parse_str(&section_fact("restore", "item")).expect("the recording's item");
+    let asset = Uuid::parse_str(&section_fact("restore", "asset")).expect("the recording's asset");
+    let thread = ScriptThread::start().expect("the script thread starts");
+    let (sink, notes) = channel_sink();
+    let start = thread
+        .region_start_document(
+            item,
+            asset,
+            SCRIPT.as_bytes(),
+            DOCUMENT.as_bytes(),
+            CHANGED_REGION_START,
+            true,
+            sink,
+            routing(),
+            None,
+            None,
+        )
+        .expect("the restore starts");
+    // The import moved the script to state two and the document ran.
+    assert_eq!(start.current_state, 1, "the recording's `state two`");
+    assert!(start.plan.as_ref().is_some_and(|plan| plan.running));
+    assert!(start.failure.is_none());
+    // The readouts: the import posts no state_entry, the region-start
+    // changed is owed and ran, and the start finished.
+    assert!(!start.start.queued_state_entry);
+    assert!(start.start.queued_changed);
+    assert!(!start.start.ran_state_entry);
+    assert!(start.start.ran_changed);
+    assert!(start.start.finished);
+    // The changed handler's seven says, in the recording's order — the
+    // composite lines re-rendered through the engine's own format. The
+    // length and content comparison is also the state_entry check: a
+    // restore that kept the pending events would say "entry two" first and
+    // carry an eighth line (the recording's `state-entry none`).
+    let says: Vec<String> = start_says(&notes).iter().map(say_text).collect();
+    let want: Vec<String> = recorded_says("restore")
+        .iter()
+        .map(|line| engine_renders(line))
+        .collect();
+    assert_eq!(says, want, "the changed handler must say the recording's lines");
+    // The session stays held, as the pin's registered interpreter does.
+    let held = thread.region_state(item).expect("the read").expect("held");
+    assert!(held.finished && !held.paused);
+}
+
+/// The stopped section end to end: the import still moves the script and
+/// places the globals, but the pin posts no changed event to a stopped
+/// script (`XMRInstCtor.cs` 394: the post is gated on `m_Running`), so
+/// nothing is said and the session holds paused — the recording's
+/// `said-count 0`.
+#[test]
+fn the_stopped_section_holds_paused_without_a_say() {
+    let item = Uuid::parse_str(&section_fact("stopped", "item")).expect("the recording's item");
+    let asset = Uuid::parse_str(&section_fact("stopped", "asset")).expect("the recording's asset");
+    let thread = ScriptThread::start().expect("the script thread starts");
+    let (sink, notes) = channel_sink();
+    let start = thread
+        .region_start_document(
+            item,
+            asset,
+            SCRIPT.as_bytes(),
+            STOPPED.as_bytes(),
+            CHANGED_REGION_START,
+            true,
+            sink,
+            routing(),
+            None,
+            None,
+        )
+        .expect("the stopped start runs");
+    // The import moved the script to state two; nothing ran.
+    assert_eq!(start.current_state, 1);
+    assert!(start.plan.as_ref().is_some_and(|plan| !plan.running));
+    assert!(start.failure.is_none());
+    assert!(!start.start.queued_changed);
+    assert!(!start.start.ran_changed);
+    assert!(!start.start.finished);
+    let says = start_says(&notes);
+    assert!(says.is_empty(), "the stopped section says nothing: {says:?}");
+    let held = thread.region_state(item).expect("the read").expect("held");
+    assert!(held.paused, "the stopped script holds paused");
+}
+
+/// A refused document does not refuse the start: the pin's reader fails the
+/// whole document and the instance re-runs the fresh default state
+/// (`XMRInstCtor.cs` 376-440, `ResetToDefaultStateAfterLoadFailure`), so
+/// the record carries the failure and the script starts as if there were
+/// no document — state_entry says "entry", and the changed handler
+/// reports the default state's own, unimported globals.
+#[test]
+fn a_refused_document_falls_back_to_the_fresh_default_start() {
+    let item = Uuid::parse_str(&section_fact("restore", "item")).expect("the recording's item");
+    let asset = Uuid::parse_str(&section_fact("restore", "asset")).expect("the recording's asset");
+    let thread = ScriptThread::start().expect("the script thread starts");
+    let (sink, notes) = channel_sink();
+    // The form gate: SetXMLState would not have written this file.
+    let no_engine = DOCUMENT.replace(" Engine=\"XEngine\"", "");
+    let start = thread
+        .region_start_document(
+            item,
+            asset,
+            SCRIPT.as_bytes(),
+            no_engine.as_bytes(),
+            CHANGED_REGION_START,
+            true,
+            sink,
+            routing(),
+            None,
+            None,
+        )
+        .expect("the refused document still starts");
+    // The failure rides the record; nothing was imported.
+    assert!(start.plan.is_none());
+    assert!(
+        matches!(&start.failure, Some(DocumentError::Form(_))),
+        "{:?}",
+        start.failure
+    );
+    assert_eq!(start.current_state, 0);
+    // The fresh start posts and runs state_entry — the line the document
+    // path never says — then the default state's changed.
+    assert!(start.start.queued_state_entry);
+    assert!(start.start.ran_state_entry);
+    let says: Vec<String> = start_says(&notes).iter().map(say_text).collect();
+    assert!(says.iter().any(|s| s == "entry"), "{says:?}");
+    assert!(says.iter().any(|s| s.starts_with("default gi ")), "{says:?}");
+    assert!(
+        !says.iter().any(|s| s == "entry two" || s.starts_with("two ")),
+        "the fallback must not import state two: {says:?}"
+    );
 }

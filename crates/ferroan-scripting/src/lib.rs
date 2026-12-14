@@ -263,9 +263,9 @@ pub use stats::{
 };
 pub use thread::{
     DEBUG_CHANNEL, MIN_TIMER_INTERVAL_SECONDS, PERMS_SESSIONS, REGION_HELD, REGION_PUMP_DRIVES,
-    REGION_PUMP_PASSES, REZZED, RUN_QUEUE, RegionNote, RegionPump, RegionSink, RezError, RunState,
-    SLEEP_HEAP, SavedScript, Schedule, ScheduleError, ScriptThread, SessionState, Sleeping,
-    StatsError, THREAD_NAME, TICK_FREQUENCY, ThreadError, Wake,
+    REGION_PUMP_PASSES, REZZED, RUN_QUEUE, DocumentStart, RegionNote, RegionPump, RegionSink,
+    RezError, RunState, SLEEP_HEAP, SavedScript, Schedule, ScheduleError, ScriptThread,
+    SessionState, Sleeping, StatsError, THREAD_NAME, TICK_FREQUENCY, ThreadError, Wake,
 };
 pub use throttles::{EngineThrottleError, EngineThrottles};
 pub use tokenize::{
