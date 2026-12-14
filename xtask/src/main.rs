@@ -29,6 +29,13 @@
 //!
 //! `login generate` and `login verify` run the pinned XML-RPC login handler
 //! and reply serializer over `fixtures/login`. Neither starts a server.
+//! `login flow generate` and `login flow verify` construct the pinned
+//! `LLLoginService` itself from a `[LoginService]` shaped config with recorder
+//! stub services and record what its constructor read, what its admission
+//! answered and in what order it called its services, and what its exception
+//! path does, into `fixtures/login/flow`. The god-kill and the welcome
+//! download land on a loopback listener the tool runs, so neither starts a
+//! server or a region.
 //!
 //! `xmlrpc generate` and `xmlrpc verify` run the pinned `XMLRPCModule` over
 //! `fixtures/xmlrpc`: the inbound `llRemoteData` replies, the channel map and
@@ -326,6 +333,8 @@ usage: cargo xtask check [--docs-only]
        cargo xtask throttle verify
        cargo xtask login generate
        cargo xtask login verify
+       cargo xtask login flow generate
+       cargo xtask login flow verify
        cargo xtask compressed-split generate
        cargo xtask compressed-split verify
        cargo xtask viewer-cache generate
@@ -654,6 +663,18 @@ fn main() -> ExitCode {
             "LoginOracle.csproj",
             &repo_root().join("fixtures/login"),
             "verify",
+        ),
+        ["login", "flow", "generate"] => fixture_oracle::run(
+            "login",
+            "LoginOracle.csproj",
+            &repo_root().join("fixtures/login/flow"),
+            "flow-generate",
+        ),
+        ["login", "flow", "verify"] => fixture_oracle::run(
+            "login",
+            "LoginOracle.csproj",
+            &repo_root().join("fixtures/login/flow"),
+            "flow-verify",
         ),
         ["xmlrpc", "generate"] => fixture_oracle::run(
             "xmlrpc",

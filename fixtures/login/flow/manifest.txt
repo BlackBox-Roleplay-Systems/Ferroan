@@ -1,0 +1,38 @@
+revision 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+mode flow
+service OpenSim.Services.LLLoginService.LLLoginService
+
+The constructor's plugin loads are pointed at this tool's own assembly, which
+holds no public type implementing any of the six service interfaces, so
+ServerUtils.LoadPlugin answers null after logging (ServerUtils.cs 186-292)
+and the constructor completes; the two required keys are checked for length
+only (LLLoginService.cs 237-238). The six services the admission reads are
+then installed as DispatchProxy recorders over the pin's protected fields.
+That departs from the way Robust builds the service.
+
+MainConsole.Instance is installed before every construction and the static
+Initialized flag (LLLoginService.cs 51) is cleared, because RegisterCommands
+(289-293) dereferences the console and the pin registers once per process.
+
+Two members are fixed rather than captured, and both are not reproducible:
+  timestamp — the god-kill body's, (uint)Util.UnixTimeSinceEpoch() at
+    LLLoginService.cs 1259 through InstantMessageServiceConnector.cs 92.
+    The oracle checks the captured value against its own clock within 600 s and substitutes 1796000000.
+  the session id — UUID.Random() at LLLoginService.cs 367, which only the
+    exception path's LogoutAgent carries. The call log records its shape
+    (session=<uuid-v4>) and not its value.
+
+The member order inside a captured call body is folded ordinally: a
+Hashtable of strings enumerates in a per-process order because .NET
+randomizes string hashes, so the pin's own order is not fixed either.
+The tags, the values and the member set are the pin's.
+
+The oversized welcome body is recorded as its byte length and its digest,
+not as a megabyte of text: a message over 256 characters is carried as that
+prefix with welcome_truncated true beside its byte length and digest.
+
+A loopback port is replaced by the token <port> wherever one appears. The
+operating system hands the listener its port out and it differs on every run,
+so it is host-local metadata in a byte-compared fixture the way
+Environment.Version is; the scheme, the host and the path the pin was given
+are what the recording carries.
