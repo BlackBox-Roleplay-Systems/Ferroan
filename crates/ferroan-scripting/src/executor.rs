@@ -40,7 +40,7 @@ use crate::ossl_gate::{GateFacts, NoWorld, OsslGate, ThreatLevel};
 
 use crate::scene::{
     EncodedElement, ListValue, RawElement, SceneAnswer, SceneArgs, SceneBridge, SceneCall,
-    SceneExpect, SceneOwner, SceneValue,
+    SceneExpect, SceneOwner, SceneValue, SessionId,
 };
 use ferroan_diag::{
     Action, Hit, Kind, SCRIPT_ASSET_BYTES, SCRIPT_CHAT_BYTES, SCRIPT_CHUNK_BYTES,
@@ -5104,7 +5104,7 @@ pub unsafe extern "C" fn ferroan_scene_call(
     // start on a part — an eval, a quanta session, a restored script until
     // P4.27c wires its routing — runs without one, and its scene calls are
     // refused here with the text below rather than answered from nowhere.
-    let answer = crate::scene::with_scene_context(|owner, item, bridge| {
+    let answer = crate::scene::with_scene_context(|owner, session, item, bridge| {
         // The dispatch, generated from the same marker scan as the ids
         // (Q432c): one arm per scene binding id, in id order. An arm checks
         // the block's counts against the marker's `args`, decodes it, hands
@@ -5136,6 +5136,7 @@ pub unsafe extern "C" fn ferroan_scene_call(
 fn scene_arm(
     args: &FerroanSceneArgs,
     owner: SceneOwner,
+    session: SessionId,
     item: Option<Uuid>,
     bridge: &Arc<dyn SceneBridge>,
     func: c_int,
@@ -5161,9 +5162,13 @@ fn scene_arm(
             return Err(SCENE_INTERNAL);
         }
     };
+    // The session rides the call (Q510): the entry above read it from the
+    // drive's installed context, and the frame answers the run-time calls
+    // from the mark the session's identity keys.
     match bridge.call(SceneCall {
         func,
         owner,
+        session,
         // The item the drive's context carries (the pin's `m_itemID`), read
         // once by the context entry and passed down; Q443's remote-data
         // bodies key their channels by it, and the animation handlers read
@@ -10362,6 +10367,7 @@ seen = 1
             let _context = crate::scene::drive_context(
                 Some(&bridge),
                 Some(SceneOwner::Part(Uuid::nil())),
+                SessionId::Item(Uuid::nil()),
                 None,
             )
             .expect("the bridge and the owner are both present");
@@ -10392,6 +10398,7 @@ seen = 1
             let _context = crate::scene::drive_context(
                 Some(&bridge),
                 Some(SceneOwner::Part(Uuid::nil())),
+                SessionId::Item(Uuid::nil()),
                 None,
             )
             .expect("the bridge and the owner are both present");

@@ -33,7 +33,7 @@
 //! `scale.sha256` covers the recording.
 
 use super::*;
-use ferroan_scripting::{RegionNote, SceneArgs};
+use ferroan_scripting::{RegionNote, SceneArgs, SessionId};
 
 /// The pin the recording is of (REFERENCES.md, `OpenSim-Tranquillity`).
 const SCALE_PIN: &str = "7dbaf74dd6d4c520d31875b7e37a31fade29323a";
@@ -494,6 +494,7 @@ fn a_gone_part_answers_the_pins_null_host() {
         &frame,
         SceneCall {
             func: SCENE_GET_SCALE,
+            session: SessionId::Item(Uuid::nil()),
             owner: SceneOwner::Part(gone),
             item: None,
             args: SceneArgs::default(),
@@ -511,6 +512,7 @@ fn a_gone_part_answers_the_pins_null_host() {
         &frame,
         SceneCall {
             func: SCENE_GET_SCALE,
+            session: SessionId::Item(Uuid::nil()),
             owner: SceneOwner::Local(4242),
             item: None,
             args: SceneArgs::default(),
@@ -528,6 +530,7 @@ fn a_gone_part_answers_the_pins_null_host() {
         &frame,
         SceneCall {
             func: SCENE_SET_SCALE,
+            session: SessionId::Item(Uuid::nil()),
             owner: SceneOwner::Part(gone),
             item: None,
             args: SceneArgs {
@@ -564,6 +567,7 @@ fn a_second_concurrent_call_is_refused() {
     };
     let answer = bridge.call(SceneCall {
         func: SCENE_GET_SCALE,
+        session: SessionId::Item(Uuid::nil()),
         owner: SceneOwner::Part(Uuid::nil()),
         item: None,
         args: SceneArgs::default(),
