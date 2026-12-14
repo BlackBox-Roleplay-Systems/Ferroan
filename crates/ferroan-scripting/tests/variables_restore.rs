@@ -18,7 +18,7 @@
 //! The engine stage — [`ferroan_scripting::ScriptThread::region_start_document`]'s
 //! start through the pinned engine's state import — is checked against the
 //! same file's `said` lines: the restore says the recording's seven lines (the
-//! two composites re-rendered through the engine's own vector format, the
+//! two composites held as the engine's own frozen five-decimal capture, the
 //! documented divergence in `docs/found/Q247.md`), no `state_entry` say rides
 //! in, the stopped section holds paused and says nothing, and a refused
 //! document falls back to the fresh default start the pin answers a failed
@@ -30,9 +30,9 @@ use std::sync::mpsc::{self, Receiver};
 use std::time::Duration;
 
 use ferroan_scripting::{
-    CHANGED_REGION_START, DocumentError, EngineLayout, EntryRefusal, Global, HostSay, Outcome,
-    OutcomeKind, RegionNote, RegionSink, ScriptThread, StartRouting, assign_global_slots,
-    plan_document, state_names, tokenize,
+    CHANGED_REGION_START, DOCUMENT_BYTES, DocumentError, EngineLayout, EntryRefusal, Global,
+    HostSay, Outcome, OutcomeKind, RegionNote, RegionSink, ScriptThread, StartRouting,
+    assign_global_slots, plan_document, state_names, tokenize,
 };
 use uuid::Uuid;
 
@@ -143,8 +143,8 @@ fn say_text(say: &HostSay) -> String {
     String::from_utf8(say.message.clone()).expect("the fixture script says text")
 }
 
-/// One recorded `said` line re-rendered through the engine's own vector and
-/// rotation format.
+/// The restore recording's two composite lines in the pinned engine's own
+/// text — the frozen capture the byte-for-byte comparison uses.
 ///
 /// The pin's C# engine renders `Vector3` and `Quaternion` through
 /// `"0.000000"` — six decimals (LSL_Types.cs 178, 694); the pinned SLua
@@ -152,30 +152,34 @@ fn say_text(say: &HostSay) -> String {
 /// decimals, the Second Life shape (`lveclib.cpp` 360, `llsl.cpp` 1085).
 /// The values are the same and the render belongs to the engine, not to
 /// this row: the engine patch adds the state import and nothing else
-/// (docs/found/Q247.md). A line with no composite reads unchanged. The
-/// fixture's components are unambiguous at the fifth decimal, so Rust's
-/// `{:.5}` rounds them the way C's `%5.5f` does.
-fn engine_renders(recorded: &str) -> String {
-    let Some(open) = recorded.find('<') else {
-        return recorded.to_owned();
-    };
-    let Some(close) = recorded.rfind('>') else {
-        return recorded.to_owned();
-    };
-    let mut out = recorded[..open].to_owned();
-    out.push('<');
-    for (i, part) in recorded[open + 1..close].split(',').enumerate() {
-        if i > 0 {
-            out.push_str(", ");
+/// (docs/found/Q247.md). Each engine line is the recording's line at the
+/// engine's precision — the fixture's components are unambiguous at the
+/// fifth decimal, so the engine's `%5.5f` and Rust's `{:.5}` round them
+/// the same way. Frozen here so neither a recording edit nor a test-code
+/// edit can move them quietly: a key that no longer matches the recording
+/// fails the comparison loudly, and a regenerated fixture re-derives both
+/// lines from a run of the engine itself.
+const ENGINE_RESTORE_LINES: [(&str, &str); 2] = [
+    (
+        "two gv <1.500000, 2.500000, 3.500000>",
+        "two gv <1.50000, 2.50000, 3.50000>",
+    ),
+    (
+        "two gr <0.000000, 0.000000, 0.707107, 0.707107>",
+        "two gr <0.00000, 0.00000, 0.70711, 0.70711>",
+    ),
+];
+
+/// One recorded `said` line as the comparison's expected text: the two
+/// composite lines in the engine's frozen capture, every other line byte
+/// for byte against the recording.
+fn expected_say(recorded: &str) -> String {
+    for (line, engine) in ENGINE_RESTORE_LINES {
+        if line == recorded {
+            return (*engine).to_owned();
         }
-        let value: f64 = part
-            .trim()
-            .parse()
-            .expect("a recorded component is a number");
-        out.push_str(&format!("{value:.5}"));
     }
-    out.push('>');
-    out
+    recorded.to_owned()
 }
 
 /// The recording's `said` lines for one section, as say texts.
@@ -403,14 +407,16 @@ fn the_restore_end_to_end_says_the_recording_lines() {
     assert!(start.start.ran_changed);
     assert!(start.start.finished);
     // The changed handler's seven says, in the recording's order — the
-    // composite lines re-rendered through the engine's own format. The
-    // length and content comparison is also the state_entry check: a
-    // restore that kept the pending events would say "entry two" first and
-    // carry an eighth line (the recording's `state-entry none`).
+    // composite lines in the engine's frozen capture (the documented
+    // divergence in docs/found/Q247.md), every other line byte for byte
+    // from the recording. The length and content comparison is also the
+    // state_entry check: a restore that kept the pending events would say
+    // "entry two" first and carry an eighth line (the recording's
+    // `state-entry none`).
     let says: Vec<String> = start_says(&notes).iter().map(say_text).collect();
     let want: Vec<String> = recorded_says("restore")
         .iter()
-        .map(|line| engine_renders(line))
+        .map(|line| expected_say(line))
         .collect();
     assert_eq!(
         says, want,
@@ -540,9 +546,10 @@ fn an_oversize_document_falls_back_without_being_copied() {
     let asset = Uuid::parse_str(&section_fact("restore", "asset")).expect("the recording's asset");
     let thread = ScriptThread::start().expect("the script thread starts");
     let (sink, notes) = channel_sink();
-    // One byte past `xstate::DOCUMENT_BYTES` (8 MiB): the bound refuses on
-    // the length before a byte is read, so the content is all filler.
-    let oversize = vec![b'x'; 8 * 1024 * 1024 + 1];
+    // One byte past the exported bound: the bound refuses on the length
+    // before a byte is read, so the content is all filler — and the test
+    // builds the document from the constant, so it tracks a changed bound.
+    let oversize = vec![b'x'; usize::try_from(DOCUMENT_BYTES + 1).expect("the bound fits")];
     let before = refuse_hits(ferroan_diag::SCRIPT_DOCUMENT_BYTES);
     let start = thread
         .region_start_document(
