@@ -483,6 +483,11 @@ pub const SCRIPT_LISTEN_TEXT_BYTES: &str = "script.listen-text-bytes";
 /// data under the module's own member-value cap. Ferroan's own bound — the
 /// pin's pump passes all three uncapped — refused before the copy.
 pub const SCRIPT_REMOTE_DATA_POST: &str = "script.remote-data-post-bytes";
+/// The bytes a posted `link_message` event's `str` may carry (Q243): the
+/// script-chunk buffer bound, the same number `script.chunk-bytes` uses for
+/// the script-supplied text another boundary copies. Ferroan's own bound —
+/// the pin's `llMessageLinked` caps no text — refused before the copy.
+pub const SCRIPT_LINK_MESSAGE_POST: &str = "script.link-message-bytes";
 pub const SCRIPT_START_SAYS: &str = "script.start-says";
 pub const SCRIPT_START_CHAT_QUEUE: &str = "script.start-chat-queue";
 pub const SCRIPT_REGION_START_SLICES: &str = "script.region-start-slices";

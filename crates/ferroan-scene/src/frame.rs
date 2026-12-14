@@ -111,11 +111,11 @@ use ferroan_scripting::scene_ids::{
     SCENE_STOP_OBJECT_ANIMATION, SCENE_VOLUME_DETECT, SCENE_WATER,
 };
 use ferroan_scripting::{
-    CallContext, EngineLayout, EngineThrottles, ExecError, HostSay, ListValue, NoWorld, OsslGate,
-    RegionClock, RegionSink, RemoteDataPost, RezError, RezRouting, SceneAnswer, SceneBridge,
-    SceneCall, SceneOwner, SceneValue, ScriptThread, SharedRuntime, ThreatLevel, WallNow,
-    WallclockZone, ZoneLookup, date_text, gmt_seconds, lookup_zone, timestamp_text, unix_seconds,
-    wallclock_seconds,
+    CallContext, EngineLayout, EngineThrottles, ExecError, HostSay, LinkMessagePost, ListValue,
+    NoWorld, OsslGate, RegionClock, RegionSink, RemoteDataPost, RezError, RezRouting, SceneAnswer,
+    SceneBridge, SceneCall, SceneOwner, SceneValue, ScriptThread, SharedRuntime, ThreatLevel,
+    WallNow, WallclockZone, ZoneLookup, date_text, gmt_seconds, lookup_zone, timestamp_text,
+    unix_seconds, wallclock_seconds,
 };
 use glam::Vec3;
 use tokio::sync::oneshot;
@@ -1703,6 +1703,15 @@ enum Request {
         sink: RegionSink,
         layout: EngineLayout,
         reply: oneshot::Sender<RegionScriptOutcome>,
+    },
+    /// Post one `link_message` to every LSL item of the stored prim `part`
+    /// (Q243, P4.9): the walk `DrainPrimLane` makes over the targeted prim's
+    /// task inventory, each item offered the event on the script thread. The
+    /// reply is the number of items the walk offered.
+    PostLinkMessage {
+        part: Uuid,
+        post: LinkMessagePost,
+        reply: oneshot::Sender<usize>,
     },
     /// A scene call a script makes inline (Q432c): the frame reads or writes
     /// the part the script belongs to and answers on the script thread's own
@@ -4997,6 +5006,39 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// Post one `link_message` to every script of the stored prim `part`
+    /// (Q243, P4.9): the region's half of the pin's `llMessageLinked` post.
+    ///
+    /// The pin's call resolves its link number to the targeted prims and hands
+    /// each one to `PostObjectEvent`, which queues the event on that prim's
+    /// lane; `DrainPrimLane` then clones the prim's task inventory and posts
+    /// to every `AssetType.LSLText` item in it, in stored order and not sorted
+    /// by name (`LSLSystemAPI.cs` 3076-3089 and `PhloxEngine.cs` 1968-2059 at
+    /// Pin10). This is that walk and that post: the stored group's part is
+    /// Ferroan's counterpart of the prim's inventory, and each of its LSL items
+    /// is offered the event on the script thread, where a held session's queue
+    /// takes it and a state with no `link_message` handler drops it at the
+    /// delivery point (`PhloxExecutionScheduler.cs` 1811's `FindEventHandler`
+    /// null). An item the script thread does not hold — a script the region
+    /// let go, one that never started — is dropped there with no readout, as
+    /// the pin's `PostScriptEvent` answers false and its callers ignore the
+    /// answer.
+    ///
+    /// The reply is the number of the prim's LSL items the walk offered, and
+    /// `0` when the prim is not in the stored scene, which is the pin's
+    /// `PostObjectEvent` answering false for a part the world does not have.
+    /// Which prims a link number selects is the call's own resolution
+    /// (P4.F3.7, Q371); this takes the prim the caller already resolved.
+    pub fn post_link_message(
+        &self,
+        part: Uuid,
+        post: LinkMessagePost,
+    ) -> Result<Pending<usize>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::PostLinkMessage { part, post, reply })?;
+        Ok(answer)
+    }
+
     /// Block the frame thread. The next heartbeat measures the gap this leaves.
     #[cfg(test)]
     pub fn stall(&self, duration: Duration) -> Result<Pending<()>, TerrainError> {
@@ -6793,6 +6835,56 @@ fn answer(
                     }
                 }
             }
+        }
+        Request::PostLinkMessage { part, post, reply } => {
+            // The pin's `DrainPrimLane` clones the targeted prim's task
+            // inventory and posts to every LSL item in it (`PhloxEngine.cs`
+            // 2022-2059, the walk at 2036-2044), in the clone's own order and
+            // not sorted by name. The stored group's part is that inventory
+            // here, and the stored order is the order. A part the scene does
+            // not hold posts nothing, as `PostObjectEvent` answers false for a
+            // part the world has not (`PhloxEngine.cs` 1970-1971).
+            let items: Vec<Uuid> = scene
+                .objects
+                .groups
+                .iter()
+                .flat_map(|group| group.parts.iter())
+                .find(|candidate| candidate.uuid == part)
+                .map(|candidate| {
+                    candidate
+                        .items
+                        .iter()
+                        .filter(|item| item.inv_type == crate::region_start::INV_TYPE_LSL)
+                        .map(|item| item.item_id)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let offered = items.len();
+            match scene.script_clock.thread.as_ref() {
+                Some(thread) => {
+                    // Each offer is its own post, as the lane's walk makes
+                    // each item its own `PostScriptEvent`. A refusal is
+                    // logged and the message goes no further to that item, as
+                    // the pin's pump ignores `PostScriptEvent`'s answer
+                    // (`XmlRequest.cs` 121-126).
+                    for item in &items {
+                        if let Err(error) = thread.post_link_message(*item, post.clone()) {
+                            log::warn!(
+                                "ferroan-scene: the link message did not reach {item}: {error}"
+                            );
+                        }
+                    }
+                }
+                None => {
+                    if offered > 0 {
+                        log::warn!(
+                            "ferroan-scene: the region's script thread is not open, so the link \
+                             message reached none of the {offered} scripts of {part}"
+                        );
+                    }
+                }
+            }
+            let _ = reply.send(offered);
         }
         #[cfg(test)]
         Request::Stall { duration, reply } => {
@@ -17194,6 +17286,7 @@ mod tests {
     mod health_damage;
     mod inertia_replay;
     mod keyframed_replay;
+    mod link_replay;
     mod object_animation_replay;
     mod object_details_replay;
     mod ossl_info_replay;

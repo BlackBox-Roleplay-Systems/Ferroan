@@ -308,11 +308,14 @@ pub enum RanEvent {
     /// A posted `remote_data` event ran to completion (Q443): the module's
     /// drained inbound request or send answer, or the open's own channel.
     RemoteData,
+    /// A posted `link_message` event ran to completion (Q243): one of the
+    /// targeted prim's scripts took the message the region posted to it.
+    LinkMessage,
 }
 
 impl RanEvent {
     /// The event a wire code names. `None` for a code the shim never writes
-    /// (the drive's own completion list only carries these six). The codes
+    /// (the drive's own completion list only carries these seven). The codes
     /// are `ferroan_executor.h`'s ran-event codes.
     fn from_code(code: i32) -> Option<Self> {
         match code {
@@ -322,6 +325,7 @@ impl RanEvent {
             4 => Some(Self::Timer),
             5 => Some(Self::Listen),
             6 => Some(Self::RemoteData),
+            7 => Some(Self::LinkMessage),
             _ => None,
         }
     }
@@ -336,6 +340,7 @@ impl fmt::Display for RanEvent {
             Self::Timer => "TIMER",
             Self::Listen => "LISTEN",
             Self::RemoteData => "REMOTE_DATA",
+            Self::LinkMessage => "LINK_MESSAGE",
         })
     }
 }
@@ -1710,6 +1715,11 @@ fn region_continue_inner(
         head_rd_idata,
         head_rd_sdata,
         head_rd_sdata_len,
+        head_lm_sender,
+        head_lm_num,
+        head_lm_text,
+        head_lm_text_len,
+        head_lm_key,
     );
     match head {
         Some(crate::events::PostRef::Listen(listen)) => {
@@ -1728,6 +1738,11 @@ fn region_continue_inner(
             head_rd_idata = 0;
             head_rd_sdata = core::ptr::null();
             head_rd_sdata_len = 0;
+            head_lm_sender = 0;
+            head_lm_num = 0;
+            head_lm_text = core::ptr::null();
+            head_lm_text_len = 0;
+            head_lm_key = core::ptr::null();
         }
         Some(crate::events::PostRef::Timer) => {
             head_kind = 1;
@@ -1745,6 +1760,11 @@ fn region_continue_inner(
             head_rd_idata = 0;
             head_rd_sdata = core::ptr::null();
             head_rd_sdata_len = 0;
+            head_lm_sender = 0;
+            head_lm_num = 0;
+            head_lm_text = core::ptr::null();
+            head_lm_text_len = 0;
+            head_lm_key = core::ptr::null();
         }
         Some(crate::events::PostRef::RemoteData(remote)) => {
             head_kind = 3;
@@ -1762,6 +1782,33 @@ fn region_continue_inner(
             head_rd_idata = remote.idata;
             head_rd_sdata = remote.sdata.as_ptr();
             head_rd_sdata_len = remote.sdata.len();
+            head_lm_sender = 0;
+            head_lm_num = 0;
+            head_lm_text = core::ptr::null();
+            head_lm_text_len = 0;
+            head_lm_key = core::ptr::null();
+        }
+        Some(crate::events::PostRef::LinkMessage(link)) => {
+            head_kind = 4;
+            head_channel = 0;
+            head_name = core::ptr::null();
+            head_name_len = 0;
+            head_key = core::ptr::null();
+            head_message = core::ptr::null();
+            head_message_len = 0;
+            head_rd_type = 0;
+            head_rd_channel = core::ptr::null();
+            head_rd_channel_len = 0;
+            head_rd_message = core::ptr::null();
+            head_rd_message_len = 0;
+            head_rd_idata = 0;
+            head_rd_sdata = core::ptr::null();
+            head_rd_sdata_len = 0;
+            head_lm_sender = link.sender_link;
+            head_lm_num = link.num;
+            head_lm_text = link.text.as_ptr();
+            head_lm_text_len = link.text.len();
+            head_lm_key = link.key.as_ptr();
         }
         None => {
             head_kind = 0;
@@ -1779,6 +1826,11 @@ fn region_continue_inner(
             head_rd_idata = 0;
             head_rd_sdata = core::ptr::null();
             head_rd_sdata_len = 0;
+            head_lm_sender = 0;
+            head_lm_num = 0;
+            head_lm_text = core::ptr::null();
+            head_lm_text_len = 0;
+            head_lm_key = core::ptr::null();
         }
     }
     // SAFETY:
@@ -1798,8 +1850,9 @@ fn region_continue_inner(
     // record cap the shim packs into. `err.len()` is the capacity the shim
     // writes. The head's lengths are at the caps the shim refuses a longer
     // event at (`POST_NAME_BYTES`, `POST_MESSAGE_BYTES` for a listen,
-    // `POST_KEY_BYTES` and `POST_DATA_BYTES` for a remote_data, Q443),
-    // checked when the event was posted. `ran_codes` is the ran-event array,
+    // `POST_KEY_BYTES` and `POST_DATA_BYTES` for a remote_data, Q443,
+    // `POST_LINK_TEXT_BYTES` for a link message's text, Q243), checked when
+    // the event was posted. `ran_codes` is the ran-event array,
     // and its length crosses the boundary as the fill capacity
     // (`ran_count`), the way `says_cap` and `err_cap` do.
     let code = unsafe {
@@ -1822,6 +1875,11 @@ fn region_continue_inner(
             head_rd_idata,
             head_rd_sdata,
             head_rd_sdata_len,
+            head_lm_sender,
+            head_lm_num,
+            head_lm_text,
+            head_lm_text_len,
+            head_lm_key,
             says.as_mut_ptr(),
             says.len(),
             &mut says_len,
@@ -3962,6 +4020,11 @@ unsafe extern "C" {
         head_rd_idata: i32,
         head_rd_sdata: *const u8,
         head_rd_sdata_len: usize,
+        head_lm_sender: i32,
+        head_lm_num: i32,
+        head_lm_text: *const u8,
+        head_lm_text_len: usize,
+        head_lm_key: *const u8,
         says: *mut u8,
         says_cap: usize,
         says_len: *mut usize,

@@ -1,0 +1,1083 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
+//! Q243's link-message delivery against the pin: `fixtures/script-oracle/
+//! link.txt`, the P4.19e recording `tools/script-oracle` wrote from a real
+//! Phlox engine at the pin, replayed here on the Ferroan frame — the same
+//! two-prim linkset, the recording's own three scripts by their own hashes,
+//! and the message the recording's own `args` line carries — through the
+//! region's half of the pin's post.
+//!
+//! What the replay runs is the delivery, which is what P4.9 owns: the message
+//! reaches every script of the targeted prim, the one with a `link_message`
+//! handler runs it on the four parameters and the empty detect array, the one
+//! without has its post dropped, and a prim that was not targeted hears
+//! nothing. The pin's chain is `llMessageLinked` → `PostObjectEvent` per
+//! targeted prim → `DrainPrimLane` walking the prim's task inventory →
+//! `PostScriptEvent` per LSL item → the scheduler's `FindEventHandler`, which
+//! drops a post the state has no handler for (`LSLSystemAPI.cs` 3076-3089 and
+//! `PhloxEngine.cs` 1968-2059, `PhloxExecutionScheduler.cs` 1811 at Pin10).
+//! `TerrainFrame::post_link_message` is that walk and that post; the script
+//! thread's posted queue and the engine's delivery point are the rest.
+//!
+//! Two of the recording's lines are the pin's own call side and have no
+//! Ferroan counterpart yet, and the replay says so rather than faking them:
+//! `event sender TOUCH_START ran` and the `said` line it raises
+//! (`"sender sent"`) need touch delivery, which is P4.20 (Q272), and the call
+//! that raised the message is `llMessageLinked`, which is P4.F3.7 (Q371) and
+//! depends on this row. The compare runs the recording's said lines less
+//! exactly that one line, in the recording's own order, and asserts the
+//! subtraction holds — a third line the replay cannot run, or one it runs that
+//! the pin did not, fails it.
+//!
+//! The rules the recording cannot carry are tested beside it: the second test
+//! posts the same message to the *root* prim, whose sender carries a handler
+//! of its own, and requires it to run there. The recording's silence from the
+//! sender is then a fact about targeting and not about handlers, and a
+//! delivery that posted to every prim, or to none, or to the wrong one, would
+//! match neither test.
+
+use super::*;
+use ferroan_scripting::{LinkMessagePost, RanEvent, RegionNote};
+
+/// The pin the recording is of (REFERENCES.md, `OpenSim-Tranquillity`).
+const LINK_PIN: &str = "7dbaf74dd6d4c520d31875b7e37a31fade29323a";
+
+/// The window that proves nothing more arrives: a fixed window after the run
+/// settled, the shape the scale and remote-data replays' settle check uses.
+const LINK_QUIET: Duration = Duration::from_millis(1500);
+
+/// The item ids of the replay's three scripts. The recording names its
+/// scripts by the hash of their source and not by an item id, so these are the
+/// replay's own; the three hash lines tie the sources to the recording.
+const LINK_ITEM_SENDER: u128 = 0x2430_0011;
+const LINK_ITEM_TARGET: u128 = 0x2430_0012;
+const LINK_ITEM_PLAIN: u128 = 0x2430_0013;
+
+/// The message's four parameters, as the recording's `args` line carries them.
+struct LinkArgs {
+    sender_link: i32,
+    num: i32,
+    text: Vec<u8>,
+    key: String,
+}
+
+impl LinkArgs {
+    /// The post the pin's call builds from these four: `m_host.LinkNum`,
+    /// `num`, `str`, `id` (`LSLSystemAPI.cs` 3081-3082). The key crosses as
+    /// its 16 bytes, the form the engine's key push takes.
+    fn post(&self) -> LinkMessagePost {
+        LinkMessagePost {
+            sender_link: self.sender_link,
+            num: self.num,
+            text: self.text.clone(),
+            key: uuid_key(&self.key),
+        }
+    }
+
+    /// The line the recording's own handler says with them, in the script's
+    /// text: `"<tag> got <sender> <num> <str> <id>"`.
+    fn said_line(&self, tag: &str) -> Vec<u8> {
+        format!(
+            "{tag} got {} {} {} {}",
+            self.sender_link,
+            self.num,
+            String::from_utf8_lossy(&self.text),
+            self.key
+        )
+        .into_bytes()
+    }
+}
+
+/// The key's 16 bytes, in the order the engine's compact key holds them.
+fn uuid_key(text: &str) -> [u8; 16] {
+    let uuid = text
+        .parse::<Uuid>()
+        .unwrap_or_else(|error| panic!("the recording's key is not a UUID: {text}: {error}"));
+    *uuid.as_bytes()
+}
+
+fn link_sha256(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn unhex(text: &str) -> Vec<u8> {
+    text.as_bytes()
+        .chunks(2)
+        .map(|pair| {
+            let digit = |c: u8| match c {
+                b'0'..=b'9' => c - b'0',
+                b'a'..=b'f' => c - b'a' + 10,
+                _ => panic!("not hex: {}", String::from_utf8_lossy(pair)),
+            };
+            (digit(pair[0]) << 4) | digit(pair[1])
+        })
+        .collect()
+}
+
+/// The whole recording and the ties the replay checks before it runs anything.
+struct LinkRecording {
+    /// The two prims, by the name the recording gives them: their UUID and the
+    /// link number the harness's link gave them.
+    root: (Uuid, i32),
+    child: (Uuid, i32),
+    /// Each script's event line, in the recording's order.
+    events: Vec<(String, String)>,
+    /// Each `detect` line's count, by tag.
+    detects: Vec<(String, usize)>,
+    /// Each `args` line's four parameters, by tag.
+    args: Vec<(String, LinkArgs)>,
+    /// Every `said` line's message bytes, in the recording's order.
+    says: Vec<Vec<u8>>,
+    /// Each `queue` line's count, by tag.
+    queues: Vec<(String, usize)>,
+}
+
+/// The recording, every tie checked: the digest over the file, the pin, the
+/// engine, the three script hashes against the three `link-*.lsl` sources the
+/// replay runs, and the shape — two prims at the two link numbers, six event
+/// lines, two detect counts, two args lines, five said lines and three queue
+/// counts.
+fn link_recording() -> LinkRecording {
+    let text = include_str!("../../../../../fixtures/script-oracle/link.txt");
+    let digest = include_str!("../../../../../fixtures/script-oracle/link.sha256");
+    assert_eq!(
+        link_sha256(text.as_bytes()),
+        digest.trim(),
+        "the digest does not cover the recording"
+    );
+
+    // The three sources, each tied to the hash line the recording carries for
+    // it: the replay runs these bytes and the pin ran the ones they hash to.
+    let sources = [
+        (
+            "sender",
+            include_str!("../../../../../fixtures/script-oracle/link-sender.lsl"),
+        ),
+        (
+            "target",
+            include_str!("../../../../../fixtures/script-oracle/link-target.lsl"),
+        ),
+        (
+            "plain",
+            include_str!("../../../../../fixtures/script-oracle/link-plain.lsl"),
+        ),
+    ];
+
+    let mut engine_seen = false;
+    let mut prims: Vec<(String, Uuid, i32)> = Vec::new();
+    let mut script_count = 0;
+    let mut events: Vec<(String, String)> = Vec::new();
+    let mut detects: Vec<(String, usize)> = Vec::new();
+    let mut args: Vec<(String, LinkArgs)> = Vec::new();
+    let mut says: Vec<Vec<u8>> = Vec::new();
+    let mut queues: Vec<(String, usize)> = Vec::new();
+
+    for line in text.lines() {
+        let mut words = line.split(' ');
+        match (words.next(), words.next()) {
+            (Some("pin"), Some(revision)) => {
+                assert_eq!(
+                    revision, LINK_PIN,
+                    "link.txt is not the recording at the pin"
+                );
+                assert!(words.next().is_none(), "a pin line has extra words");
+            }
+            (Some("engine"), Some(name)) => {
+                assert!(words.next().is_none(), "an engine line has extra words");
+                assert_eq!(
+                    name, "InWorldz.Phlox",
+                    "the recording is not of the pin's Phlox engine"
+                );
+                engine_seen = true;
+            }
+            (Some("script"), Some(tag)) => {
+                let hash = words
+                    .next()
+                    .unwrap_or_else(|| panic!("a script line has no hash"));
+                assert!(words.next().is_none(), "a script line has extra words");
+                let (_, source) = sources
+                    .iter()
+                    .find(|(name, _)| *name == tag)
+                    .unwrap_or_else(|| panic!("the recording names an unknown script {tag}"));
+                assert_eq!(
+                    link_sha256(source.as_bytes()),
+                    hash,
+                    "the recording's {tag} script is not the source the replay runs"
+                );
+                script_count += 1;
+            }
+            (Some("prim"), Some(which)) => {
+                let id = words
+                    .next()
+                    .unwrap_or_else(|| panic!("a prim line has no uuid"));
+                let uuid = id
+                    .parse::<Uuid>()
+                    .unwrap_or_else(|error| panic!("a prim line's uuid is malformed: {error}"));
+                assert_eq!(words.next(), Some("owner"), "a prim line carries no owner");
+                let _owner = words
+                    .next()
+                    .unwrap_or_else(|| panic!("a prim line has no owner"));
+                assert_eq!(words.next(), Some("at"), "a prim line carries no position");
+                let _x = words.next();
+                let _y = words.next();
+                let _z = words.next();
+                assert_eq!(
+                    words.next(),
+                    Some("link"),
+                    "a prim line carries no link number"
+                );
+                let link = words
+                    .next()
+                    .unwrap_or_else(|| panic!("a prim line has no link number"))
+                    .parse::<i32>()
+                    .unwrap_or_else(|error| {
+                        panic!("a prim line's link number is malformed: {error}")
+                    });
+                assert!(words.next().is_none(), "a prim line has extra words");
+                prims.push(((*which).to_owned(), uuid, link));
+            }
+            (Some("event"), Some(tag)) => {
+                let event = words
+                    .next()
+                    .unwrap_or_else(|| panic!("an event line has no event"));
+                let outcome = words
+                    .next()
+                    .unwrap_or_else(|| panic!("an event line has no outcome"));
+                assert!(words.next().is_none(), "an event line has extra words");
+                events.push(((*tag).to_owned(), format!("{event} {outcome}")));
+            }
+            (Some("detect"), Some(tag)) => {
+                let event = words
+                    .next()
+                    .unwrap_or_else(|| panic!("a detect line has no event"));
+                assert_eq!(
+                    event, "LINK_MESSAGE",
+                    "a detect line is not a link message's"
+                );
+                let count = words
+                    .next()
+                    .unwrap_or_else(|| panic!("a detect line has no count"))
+                    .parse::<usize>()
+                    .unwrap_or_else(|error| panic!("a detect line's count is malformed: {error}"));
+                assert!(words.next().is_none(), "a detect line has extra words");
+                detects.push(((*tag).to_owned(), count));
+            }
+            (Some("args"), Some(tag)) => {
+                let event = words
+                    .next()
+                    .unwrap_or_else(|| panic!("an args line has no event"));
+                assert_eq!(
+                    event, "LINK_MESSAGE",
+                    "an args line is not a link message's"
+                );
+                let sender_link = words
+                    .next()
+                    .unwrap_or_else(|| panic!("an args line has no sender link number"))
+                    .parse::<i32>()
+                    .unwrap_or_else(|error| {
+                        panic!("an args line's sender link is malformed: {error}")
+                    });
+                let num = words
+                    .next()
+                    .unwrap_or_else(|| panic!("an args line has no num"))
+                    .parse::<i32>()
+                    .unwrap_or_else(|error| panic!("an args line's num is malformed: {error}"));
+                let text_hex = words
+                    .next()
+                    .unwrap_or_else(|| panic!("an args line has no str"));
+                let key = words
+                    .next()
+                    .unwrap_or_else(|| panic!("an args line has no id"));
+                assert!(words.next().is_none(), "an args line has extra words");
+                args.push((
+                    (*tag).to_owned(),
+                    LinkArgs {
+                        sender_link,
+                        num,
+                        text: unhex(text_hex),
+                        key: key.to_owned(),
+                    },
+                ));
+            }
+            (Some("said"), Some(channel)) => {
+                let bytes = words
+                    .next()
+                    .unwrap_or_else(|| panic!("a said line has no message"));
+                assert!(words.next().is_none(), "a said line has extra words");
+                assert_eq!(channel, "0", "the recording says on a channel other than 0");
+                says.push(unhex(bytes));
+            }
+            (Some("queue"), Some(tag)) => {
+                let count = words
+                    .next()
+                    .unwrap_or_else(|| panic!("a queue line has no count"))
+                    .parse::<usize>()
+                    .unwrap_or_else(|error| panic!("a queue line's count is malformed: {error}"));
+                assert!(words.next().is_none(), "a queue line has extra words");
+                queues.push(((*tag).to_owned(), count));
+            }
+            (Some(other), _) => panic!("the recording holds an unrecognised line: {other}: {line}"),
+            (None, _) => panic!("the recording holds an empty line"),
+        }
+    }
+
+    assert!(engine_seen, "the recording names no engine");
+    assert_eq!(script_count, 3, "the recording ties three scripts");
+    assert_eq!(prims.len(), 2, "the recording holds two prims");
+    assert_eq!(events.len(), 6, "the recording holds six event lines");
+    assert_eq!(detects.len(), 2, "the recording holds two detect lines");
+    assert_eq!(args.len(), 2, "the recording holds two args lines");
+    assert_eq!(says.len(), 5, "the recording holds five said lines");
+    assert_eq!(queues.len(), 3, "the recording holds three queue lines");
+
+    let prim = |name: &str| {
+        prims
+            .iter()
+            .find(|(which, _, _)| which == name)
+            .map(|(_, uuid, link)| (*uuid, *link))
+            .unwrap_or_else(|| panic!("the recording holds no {name} prim"))
+    };
+    let root = prim("root");
+    let child = prim("child");
+    assert_eq!(root.1, 1, "the recording's root is not at link 1");
+    assert_eq!(child.1, 2, "the recording's child is not at link 2");
+
+    LinkRecording {
+        root,
+        child,
+        events,
+        detects,
+        args,
+        says,
+        queues,
+    }
+}
+
+impl LinkRecording {
+    /// One prim's UUID and link number, by the name the recording gives it.
+    fn prim(&self, name: &str) -> (Uuid, i32) {
+        match name {
+            "root" => self.root,
+            "child" => self.child,
+            _ => panic!("the recording holds no {name} prim"),
+        }
+    }
+
+    /// The message's parameters, by the tag the recording gives the post.
+    fn args(&self, tag: &str) -> &LinkArgs {
+        self.args
+            .iter()
+            .find(|(name, _)| name == tag)
+            .map(|(_, args)| args)
+            .unwrap_or_else(|| panic!("the recording holds no {tag} args line"))
+    }
+
+    /// The detect count the recording holds for one tag.
+    fn detect(&self, tag: &str) -> usize {
+        self.detects
+            .iter()
+            .find(|(name, _)| name == tag)
+            .unwrap_or_else(|| panic!("the recording holds no {tag} detect line"))
+            .1
+    }
+
+    /// The queue count the recording holds for one tag.
+    fn queue(&self, tag: &str) -> usize {
+        self.queues
+            .iter()
+            .find(|(name, _)| name == tag)
+            .unwrap_or_else(|| panic!("the recording holds no {tag} queue line"))
+            .1
+    }
+
+    /// The event line the recording holds for one tag and event.
+    fn event(&self, tag: &str, event: &str) -> Option<String> {
+        self.events
+            .iter()
+            .find(|(name, line)| name == tag && line.starts_with(event))
+            .map(|(_, line)| line.clone())
+    }
+
+    /// The recording's said lines less the one the sender's `touch_start`
+    /// raised (`"sender sent"`), in the recording's own order. The line is
+    /// P4.20's (Q272) and P4.F3.7's (Q371), not this row's; the subtraction is
+    /// asserted, so a recording that stopped holding it — or held two — fails
+    /// the compare instead of passing beside it.
+    fn says_less_the_call_side(&self) -> Vec<Vec<u8>> {
+        let sent = "sender sent".as_bytes().to_vec();
+        let dropped = self.says.iter().filter(|say| *say == &sent).count();
+        assert_eq!(
+            dropped, 1,
+            "the recording does not hold exactly one \"sender sent\" line"
+        );
+        self.says
+            .iter()
+            .filter(|say| *say != &sent)
+            .cloned()
+            .collect()
+    }
+}
+
+/// One stored part of the replay's linkset: a blank part at the recording's
+/// uuid and link number, holding the given running LSL items in the given
+/// order.
+fn link_part(uuid: Uuid, link_num: i32, items: &[u128]) -> ObjectPart {
+    let mut part = crate::xml::blank_part();
+    part.uuid = uuid;
+    part.link_num = link_num;
+    for item in items {
+        let mut row = crate::xml::blank_item(1);
+        row.item_id = Uuid::from_u128(*item);
+        row.inv_type = INV_TYPE_LSL;
+        row.running = true;
+        part.items.push(row);
+    }
+    part
+}
+
+/// A frame holding the recording's linkset: one group, the root first at link
+/// 1 and the child at link 2, the child's two scripts in the order the oracle
+/// rezzed them.
+fn link_frame(recording: &LinkRecording) -> TerrainFrame {
+    let (root, root_link) = recording.prim("root");
+    let (child, child_link) = recording.prim("child");
+    TerrainFrame::with_objects(
+        None,
+        Arc::new(vec![ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![
+                link_part(root, root_link, &[LINK_ITEM_SENDER]),
+                link_part(child, child_link, &[LINK_ITEM_TARGET, LINK_ITEM_PLAIN]),
+            ],
+        }]),
+        None,
+    )
+    .unwrap()
+}
+
+/// One script's run: every channel-0 line it said, every event a drive
+/// reported as run, and every fault.
+#[derive(Default)]
+struct ScriptRun {
+    says: Vec<Vec<u8>>,
+    ran: Vec<RanEvent>,
+    faults: Vec<String>,
+}
+
+impl ScriptRun {
+    fn from_notes(notes: &[RegionNote]) -> ScriptRun {
+        let mut run = ScriptRun::default();
+        for note in notes {
+            match note {
+                RegionNote::Says(says) => {
+                    for say in says {
+                        assert_eq!(say.channel, 0, "the script said on a channel other than 0");
+                        run.says.push(say.message.clone());
+                    }
+                }
+                RegionNote::Ran(events) => run.ran.extend(events.iter().copied()),
+                RegionNote::Fault(text) => run.faults.push(text.clone()),
+                RegionNote::Killed { message } => run.faults.push(message.clone()),
+            }
+        }
+        run
+    }
+
+    /// Whether this script ran a `link_message` handler.
+    fn ran_link_message(&self) -> bool {
+        self.ran.contains(&RanEvent::LinkMessage)
+    }
+}
+
+/// The region start of one stored item through the frame, the production
+/// path's: the frame's `StartRegionScript` handler and the script thread's
+/// region-start command. Returns the start's answer, the item's UUID and the
+/// sink's receiver.
+fn start_link_script(
+    frame: &TerrainFrame,
+    part: Uuid,
+    item: u128,
+    source: &str,
+) -> (RegionScriptOutcome, Uuid, mpsc::Receiver<RegionNote>) {
+    let item_id = Uuid::from_u128(item);
+    let record = RegionScriptItem {
+        item_id,
+        part_id: part,
+        asset_id: Uuid::nil(),
+    };
+    let (tx, rx) = mpsc::channel();
+    let sink: RegionSink = Box::new(move |note| {
+        let _ = tx.send(note);
+    });
+    let outcome = frame
+        .start_region_script(record, source.as_bytes(), true, sink, shipped_layout())
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
+    (outcome, item_id, rx)
+}
+
+/// The one line a start's own answer carries: the script's entry say.
+fn start_say(outcome: &RegionScriptOutcome, tag: &str) -> Vec<u8> {
+    match outcome {
+        RegionScriptOutcome::Started { says, .. } => {
+            assert_eq!(
+                says.len(),
+                1,
+                "the {tag} script's entry said {} lines, not one",
+                says.len()
+            );
+            assert_eq!(
+                says[0].channel, 0,
+                "the {tag} script's entry is not on channel 0"
+            );
+            says[0].message.clone()
+        }
+        other => panic!("the {tag} script did not start: {other:?}"),
+    }
+}
+
+/// The region start of one stored item onto a sink the caller shares with the
+/// other items of the same run, so their notes arrive in the order the drives
+/// ran them.
+fn start_link_script_shared(
+    frame: &TerrainFrame,
+    part: Uuid,
+    item: u128,
+    source: &[u8],
+    sink_tx: Sender<RegionNote>,
+) -> RegionScriptOutcome {
+    let record = RegionScriptItem {
+        item_id: Uuid::from_u128(item),
+        part_id: part,
+        asset_id: Uuid::nil(),
+    };
+    let sink: RegionSink = Box::new(move |note| {
+        let _ = sink_tx.send(note);
+    });
+    frame
+        .start_region_script(record, source, true, sink, shipped_layout())
+        .unwrap()
+        .blocking_wait()
+        .unwrap()
+}
+
+/// The two scripts of `every_script_of_the_targeted_prim_takes_the_message`:
+/// of the replay's own, not the recording's, each naming itself in both the
+/// line its entry says and the line its handler says, so the walk's order is
+/// readable off one sink.
+const BOTH_FIRST: &[u8] = b"default
+{
+    state_entry()
+    {
+        llSay(0, \"first entry\");
+    }
+    link_message(integer sender_num, integer num, string str, key id)
+    {
+        llSay(0, \"first got \" + (string)num + \" \" + str);
+    }
+}
+";
+
+const BOTH_SECOND: &[u8] = b"default
+{
+    state_entry()
+    {
+        llSay(0, \"second entry\");
+    }
+    link_message(integer sender_num, integer num, string str, key id)
+    {
+        llSay(0, \"second got \" + (string)num + \" \" + str);
+    }
+}
+";
+
+const LINK_ITEM_BOTH_FIRST: u128 = 0x2430_0021;
+const LINK_ITEM_BOTH_SECOND: u128 = 0x2430_0022;
+const LINK_PART_BOTH: u128 = 0x2430_0003;
+
+/// Every note a sink has, up to the quiet window that proves none more comes.
+fn drain_notes(rx: &mpsc::Receiver<RegionNote>) -> Vec<RegionNote> {
+    let mut notes = Vec::new();
+    loop {
+        match rx.recv_timeout(LINK_QUIET) {
+            Ok(note) => notes.push(note),
+            Err(RecvTimeoutError::Timeout) | Err(RecvTimeoutError::Disconnected) => return notes,
+        }
+    }
+}
+
+/// The script thread's handle, as the replay drives it: the frozen-clock
+/// drain and the queue read-backs run on the thread.
+fn link_thread(frame: &TerrainFrame) -> Arc<ScriptThread> {
+    frame
+        .script_thread_handle()
+        .unwrap()
+        .blocking_wait()
+        .unwrap()
+        .expect("the frame's worker started no script thread")
+}
+
+/// The three scripts of the recording's linkset, started in the order the
+/// oracle rezzed them: the sender in the root, the target and the plain script
+/// in the child. Returns each one's item id, its sink and its entry line.
+struct Linkset {
+    sender: (Uuid, mpsc::Receiver<RegionNote>, Vec<u8>),
+    target: (Uuid, mpsc::Receiver<RegionNote>, Vec<u8>),
+    plain: (Uuid, mpsc::Receiver<RegionNote>, Vec<u8>),
+}
+
+fn start_linkset(frame: &TerrainFrame, recording: &LinkRecording) -> Linkset {
+    let (root, _) = recording.prim("root");
+    let (child, _) = recording.prim("child");
+    let sender_source = include_str!("../../../../../fixtures/script-oracle/link-sender.lsl");
+    let target_source = include_str!("../../../../../fixtures/script-oracle/link-target.lsl");
+    let plain_source = include_str!("../../../../../fixtures/script-oracle/link-plain.lsl");
+    let (sender_start, sender_item, sender_rx) =
+        start_link_script(frame, root, LINK_ITEM_SENDER, sender_source);
+    let (target_start, target_item, target_rx) =
+        start_link_script(frame, child, LINK_ITEM_TARGET, target_source);
+    let (plain_start, plain_item, plain_rx) =
+        start_link_script(frame, child, LINK_ITEM_PLAIN, plain_source);
+    for (tag, outcome) in [
+        ("sender", &sender_start),
+        ("target", &target_start),
+        ("plain", &plain_start),
+    ] {
+        match outcome {
+            RegionScriptOutcome::Started {
+                ran_state_entry,
+                finished,
+                ..
+            } => {
+                assert!(ran_state_entry, "the {tag} script ran no state_entry");
+                assert!(finished, "the {tag} script's region start did not finish");
+            }
+            other => panic!("the {tag} script did not start: {other:?}"),
+        }
+    }
+    Linkset {
+        sender: (sender_item, sender_rx, start_say(&sender_start, "sender")),
+        target: (target_item, target_rx, start_say(&target_start, "target")),
+        plain: (plain_item, plain_rx, start_say(&plain_start, "plain")),
+    }
+}
+
+/// The linkset section of P4.19e against the row: the message reaches every
+/// script of the targeted prim, the one with a handler runs it on the
+/// recording's own four parameters and the empty detect array, the one without
+/// has its post dropped, and the untargeted prim's sender — handler and all —
+/// hears nothing inside the window the replay holds open.
+#[test]
+fn the_linkset_section_matches_the_p4_19e_recording() {
+    let recording = link_recording();
+    let (child, _) = recording.prim("child");
+    let frame = link_frame(&recording);
+    let linkset = start_linkset(&frame, &recording);
+
+    // The three entries are the recording's first three said lines, in its
+    // own order.
+    assert_eq!(
+        &recording.says[..3],
+        [
+            linkset.sender.2.as_slice(),
+            linkset.target.2.as_slice(),
+            linkset.plain.2.as_slice(),
+        ]
+        .as_slice(),
+        "the three entries are not the recording's first three said lines"
+    );
+
+    // The message, from the recording's own args line, to the targeted prim.
+    let recorded = recording.args("target");
+    let post = recorded.post();
+    assert_eq!(
+        post.sender_link, 1,
+        "the recording's sender is not the root prim"
+    );
+    assert_eq!(
+        post.num, 42,
+        "the recording's message is not the one replayed"
+    );
+    assert_eq!(
+        post.text,
+        b"hello".to_vec(),
+        "the recording's str is not replayed"
+    );
+    assert_eq!(
+        post.key,
+        uuid_key("42424242-4242-4242-4242-424242424242"),
+        "the recording's id is not replayed"
+    );
+    let got = recorded.said_line("target");
+    let offered = frame
+        .post_link_message(child, post)
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
+    // The walk offered the message to every LSL item of the targeted prim, in
+    // the stored order: the target and the plain script, both of them.
+    assert_eq!(
+        offered, 2,
+        "the targeted prim did not offer the message to both of its scripts"
+    );
+
+    let thread = link_thread(&frame);
+
+    // The recording's two `detect … 0` lines and its three `queue … 0` lines
+    // are read at the queue, and the transient hold between a post and the
+    // drive that consumes it is not observable from outside this thread: the
+    // script thread's own scheduler loop drives a session its post made
+    // runnable before a later command can read it, so the read below sees the
+    // consumed state either way. What the queue carries while the message
+    // waits — the `LINK_MESSAGE` kind and the empty detect array the pin's
+    // call builds — is pinned at the queue itself, in
+    // `crates/ferroan-scripting/src/events.rs`, and the recording's counts are
+    // checked against it here.
+    assert_eq!(
+        recording.detect("target"),
+        0,
+        "the recording's target detect is not empty"
+    );
+    assert_eq!(
+        recording.detect("plain"),
+        0,
+        "the recording's plain detect is not empty"
+    );
+    for (tag, held) in [
+        ("sender", linkset.sender.0),
+        ("target", linkset.target.0),
+        ("plain", linkset.plain.0),
+    ] {
+        let state = thread
+            .session_state(held)
+            .unwrap()
+            .unwrap_or_else(|| panic!("the {tag} session is not held before the post"));
+        assert!(
+            state.queue.is_empty(),
+            "the {tag} script holds {:?} before the post",
+            state.queue
+        );
+    }
+
+    // The drain, as the pin's harness pumps its scheduler: every runnable
+    // session is driven at the frozen reading.
+    let report = thread.set_region_clock(Some(1_000)).unwrap();
+    assert!(
+        !report.capped,
+        "the drain hit a cap after {} passes and {} drives",
+        report.passes, report.drives
+    );
+
+    // After the drain every post is consumed, and the recording's three
+    // queue counts are the three empties.
+    for (tag, held) in [
+        ("sender", linkset.sender.0),
+        ("target", linkset.target.0),
+        ("plain", linkset.plain.0),
+    ] {
+        let state = thread
+            .session_state(held)
+            .unwrap()
+            .unwrap_or_else(|| panic!("the {tag} session is gone after the drain"));
+        assert!(
+            state.queue.is_empty(),
+            "the {tag} script still holds {:?} after the drain",
+            state.queue
+        );
+    }
+    assert_eq!(
+        recording.queue("sender"),
+        0,
+        "the recording's sender queue is not empty"
+    );
+    assert_eq!(
+        recording.queue("target"),
+        0,
+        "the recording's target queue is not empty"
+    );
+    assert_eq!(
+        recording.queue("plain"),
+        0,
+        "the recording's plain queue is not empty"
+    );
+
+    let sender_run = ScriptRun::from_notes(&drain_notes(&linkset.sender.1));
+    let target_run = ScriptRun::from_notes(&drain_notes(&linkset.target.1));
+    let plain_run = ScriptRun::from_notes(&drain_notes(&linkset.plain.1));
+    assert!(
+        sender_run.faults.is_empty() && target_run.faults.is_empty() && plain_run.faults.is_empty(),
+        "a script faulted: {:?} {:?} {:?}",
+        sender_run.faults,
+        target_run.faults,
+        plain_run.faults
+    );
+
+    // The target ran the message and said what it carried, in its handler's
+    // own text: the four parameters, each read off the arguments the delivery
+    // pushed. That is the recording's `event target LINK_MESSAGE ran` and its
+    // `said` line together.
+    assert!(
+        target_run.ran_link_message(),
+        "the targeted prim's handler did not run: {:?}",
+        target_run.ran
+    );
+    assert_eq!(
+        target_run.says,
+        vec![linkset.target.2.clone(), got.clone()],
+        "the target's said lines are not its entry and the recording's line"
+    );
+    assert_eq!(
+        recording.event("target", "LINK_MESSAGE").as_deref(),
+        Some("LINK_MESSAGE ran"),
+        "the recording does not say the target ran the message"
+    );
+
+    // The plain script's post was taken off its queue and no handler ran it:
+    // the pin's `FindEventHandler` null, which is the drop.
+    assert!(
+        !plain_run.ran_link_message(),
+        "the handler-less script ran a link message: {:?}",
+        plain_run.ran
+    );
+    assert_eq!(
+        plain_run.says,
+        vec![linkset.plain.2.clone()],
+        "the handler-less script said more than its entry"
+    );
+    assert_eq!(
+        recording.event("plain", "LINK_MESSAGE").as_deref(),
+        Some("LINK_MESSAGE dropped"),
+        "the recording does not say the plain script's post was dropped"
+    );
+
+    // The untargeted prim's sender heard nothing, handler and all.
+    assert!(
+        !sender_run.ran_link_message(),
+        "the untargeted prim's script ran a link message: {:?}",
+        sender_run.ran
+    );
+    assert_eq!(
+        sender_run.says,
+        vec![linkset.sender.2.clone()],
+        "the untargeted prim's script said more than its entry"
+    );
+    assert_eq!(
+        recording.event("sender", "LINK_MESSAGE"),
+        None,
+        "the recording holds a link message line for the untargeted sender"
+    );
+
+    // Every said line the replay made, in the order the recording holds them,
+    // less the one line the pin's own call side raised. The order is the
+    // engine's: the three entries, then the message's.
+    let mut replayed: Vec<Vec<u8>> = Vec::new();
+    replayed.push(linkset.sender.2.clone());
+    replayed.push(linkset.target.2.clone());
+    replayed.push(linkset.plain.2.clone());
+    replayed.extend(target_run.says.iter().skip(1).cloned());
+    replayed.extend(sender_run.says.iter().skip(1).cloned());
+    replayed.extend(plain_run.says.iter().skip(1).cloned());
+    assert_eq!(
+        replayed,
+        recording.says_less_the_call_side(),
+        "the run's said lines are not the recording's, less the call side's"
+    );
+
+    // The quiet window: nothing more arrives from any of the three.
+    assert!(
+        drain_notes(&linkset.sender.1).is_empty()
+            && drain_notes(&linkset.target.1).is_empty()
+            && drain_notes(&linkset.plain.1).is_empty(),
+        "a script said or ran more after the window"
+    );
+}
+
+/// The same message to the *root* prim, whose sender carries a `link_message`
+/// handler of its own: it runs there and says what the recording's target
+/// said. The recording's silence from the sender is therefore a fact about
+/// targeting and not about handlers, and a delivery that posted to every prim,
+/// or to none, or to the wrong one, fails this beside the compare above.
+#[test]
+fn the_message_reaches_the_sender_when_its_own_prim_is_targeted() {
+    let recording = link_recording();
+    let (root, _) = recording.prim("root");
+    let frame = link_frame(&recording);
+    let linkset = start_linkset(&frame, &recording);
+
+    // The same message, now to the sender's own prim, which holds one script.
+    let offered = frame
+        .post_link_message(root, recording.args("target").post())
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
+    assert_eq!(
+        offered, 1,
+        "the root prim did not offer the message to its one script"
+    );
+
+    let thread = link_thread(&frame);
+    let report = thread.set_region_clock(Some(1_000)).unwrap();
+    assert!(!report.capped, "the drain hit a cap");
+
+    let sender_run = ScriptRun::from_notes(&drain_notes(&linkset.sender.1));
+    let target_run = ScriptRun::from_notes(&drain_notes(&linkset.target.1));
+    let plain_run = ScriptRun::from_notes(&drain_notes(&linkset.plain.1));
+    assert!(
+        sender_run.ran_link_message(),
+        "the targeted prim's handler did not run: {:?}",
+        sender_run.ran
+    );
+    assert_eq!(
+        sender_run.says,
+        vec![
+            linkset.sender.2.clone(),
+            recording.args("target").said_line("sender")
+        ],
+        "the targeted prim's sender did not say what its handler says"
+    );
+
+    // The child's two scripts were not targeted this time: neither ran the
+    // message, neither said more than its entry, and neither holds a post.
+    assert!(
+        !target_run.ran_link_message(),
+        "an untargeted prim's script ran the message: {:?}",
+        target_run.ran
+    );
+    assert!(!plain_run.ran_link_message());
+    assert_eq!(
+        target_run.says,
+        vec![linkset.target.2.clone()],
+        "an untargeted prim's script said more than its entry"
+    );
+    assert_eq!(
+        plain_run.says,
+        vec![linkset.plain.2.clone()],
+        "an untargeted prim's script said more than its entry"
+    );
+    for (tag, held) in [
+        ("target", linkset.target.0),
+        ("plain", linkset.plain.0),
+        ("sender", linkset.sender.0),
+    ] {
+        let state = thread
+            .session_state(held)
+            .unwrap()
+            .unwrap_or_else(|| panic!("the {tag} session is gone"));
+        assert!(
+            state.queue.is_empty(),
+            "the {tag} script holds {:?} after the drain",
+            state.queue
+        );
+    }
+    assert!(
+        drain_notes(&linkset.sender.1).is_empty()
+            && drain_notes(&linkset.target.1).is_empty()
+            && drain_notes(&linkset.plain.1).is_empty(),
+        "a script said or ran more after the window"
+    );
+}
+
+/// Every script of the targeted prim takes the message, not only the prim's
+/// first, and the walk offers them in the stored order.
+///
+/// P4.19e's plain script has no `link_message` handler, so its post is dropped
+/// whether or not the walk reached it: a delivery that offered the message to
+/// one script of a prim and dropped the rest would match that recording. These
+/// two scripts of one prim both carry a handler, both run, and their lines
+/// arrive on one shared sink in the order the walk offered them — the order
+/// `DrainPrimLane` keeps, the cloned task inventory's own and not a sort by
+/// name (`PhloxEngine.cs` 2022-2059, the walk at 2036-2044, at Pin10).
+#[test]
+fn every_script_of_the_targeted_prim_takes_the_message() {
+    let recording = link_recording();
+    let part = Uuid::from_u128(LINK_PART_BOTH);
+    let frame = TerrainFrame::with_objects(
+        None,
+        Arc::new(vec![ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![link_part(
+                part,
+                1,
+                &[LINK_ITEM_BOTH_FIRST, LINK_ITEM_BOTH_SECOND],
+            )],
+        }]),
+        None,
+    )
+    .unwrap();
+
+    let (tx, rx) = mpsc::channel();
+    for (item, source, tag) in [
+        (LINK_ITEM_BOTH_FIRST, BOTH_FIRST, "first"),
+        (LINK_ITEM_BOTH_SECOND, BOTH_SECOND, "second"),
+    ] {
+        match start_link_script_shared(&frame, part, item, source, tx.clone()) {
+            RegionScriptOutcome::Started {
+                ran_state_entry,
+                finished,
+                ..
+            } => {
+                assert!(ran_state_entry, "the {tag} script ran no state_entry");
+                assert!(finished, "the {tag} script's region start did not finish");
+            }
+            other => panic!("the {tag} script did not start: {other:?}"),
+        }
+    }
+    drop(tx);
+
+    let offered = frame
+        .post_link_message(part, recording.args("target").post())
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
+    assert_eq!(
+        offered, 2,
+        "the prim did not offer the message to both of its scripts"
+    );
+
+    let thread = link_thread(&frame);
+    let report = thread.set_region_clock(Some(1_000)).unwrap();
+    assert!(!report.capped, "the drain hit a cap");
+
+    // Every line both scripts said, in the order the drives ran them: the two
+    // entries first, then the message each took, in the stored order.
+    let mut says: Vec<Vec<u8>> = Vec::new();
+    let mut ran = 0;
+    loop {
+        match rx.recv_timeout(LINK_QUIET) {
+            Ok(RegionNote::Says(sunk)) => {
+                for say in &sunk {
+                    assert_eq!(say.channel, 0, "a script said off channel 0");
+                    says.push(say.message.clone());
+                }
+            }
+            Ok(RegionNote::Ran(events)) => {
+                ran += events
+                    .iter()
+                    .filter(|event| **event == RanEvent::LinkMessage)
+                    .count();
+            }
+            Ok(RegionNote::Fault(text)) => panic!("a script faulted: {text}"),
+            Ok(RegionNote::Killed { message }) => panic!("a script was killed: {message}"),
+            Err(RecvTimeoutError::Timeout) | Err(RecvTimeoutError::Disconnected) => break,
+        }
+    }
+    assert_eq!(
+        says,
+        vec![
+            "first entry".as_bytes().to_vec(),
+            "second entry".as_bytes().to_vec(),
+            "first got 42 hello".as_bytes().to_vec(),
+            "second got 42 hello".as_bytes().to_vec(),
+        ],
+        "the two scripts did not each take the message, in the stored order"
+    );
+    assert_eq!(ran, 2, "both scripts did not run their handler");
+}

@@ -120,15 +120,16 @@ use std::time::{Duration, Instant};
 
 use ferroan_diag::{
     Action, Hit, Kind, SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME, SCRIPT_CHUNK_BYTES,
-    SCRIPT_COMMAND_QUEUE, SCRIPT_PERMS_SESSIONS, SCRIPT_REGION_HELD, SCRIPT_REGION_PUMP_DRIVES,
-    SCRIPT_REGION_PUMP_PASSES, SCRIPT_REGION_START_SLICES, SCRIPT_REMOTE_DATA_POST, SCRIPT_REZZED,
-    SCRIPT_RUN_QUEUE, SCRIPT_SLEEP_HEAP, SCRIPT_SNAPSHOT_BYTES, SCRIPT_THREAD_MAILBOX, hit, refuse,
+    SCRIPT_COMMAND_QUEUE, SCRIPT_LINK_MESSAGE_POST, SCRIPT_PERMS_SESSIONS, SCRIPT_REGION_HELD,
+    SCRIPT_REGION_PUMP_DRIVES, SCRIPT_REGION_PUMP_PASSES, SCRIPT_REGION_START_SLICES,
+    SCRIPT_REMOTE_DATA_POST, SCRIPT_REZZED, SCRIPT_RUN_QUEUE, SCRIPT_SLEEP_HEAP,
+    SCRIPT_SNAPSHOT_BYTES, SCRIPT_THREAD_MAILBOX, hit, refuse,
 };
 use uuid::Uuid;
 
 use crate::events::{
-    ListenPost, POST_DATA_BYTES, POST_KEY_BYTES, POST_MESSAGE_BYTES, POST_NAME_BYTES, PostRef,
-    PostedQueue, RemoteDataPost, SessionPost,
+    LinkMessagePost, ListenPost, POST_DATA_BYTES, POST_KEY_BYTES, POST_LINK_TEXT_BYTES,
+    POST_MESSAGE_BYTES, POST_NAME_BYTES, PostRef, PostedQueue, RemoteDataPost, SessionPost,
 };
 use crate::executor::{
     self, CHUNK_BYTES, ExecError, Executor, HeadOutcome, HostSay, HostScriptRun, MemoryFault,
@@ -521,6 +522,15 @@ enum Command {
     PostRemoteData {
         item: Uuid,
         post: RemoteDataPost,
+    },
+    /// Post one `link_message` event to the held region-start session `item`
+    /// (Q243's delivery seam). As `PostRemoteData` it carries no reply and is
+    /// never blocked on, and an item the thread does not hold is dropped, as
+    /// the pin's `PostScriptEvent` answers false for an item its scheduler
+    /// does not run.
+    PostLinkMessage {
+        item: Uuid,
+        post: LinkMessagePost,
     },
     /// The timer state of the held region-start session `item`, if it is
     /// held (P4.6's observation seam: the recording's engine read-backs).
@@ -2863,6 +2873,50 @@ impl ScriptThread {
         self.submit(Command::PostRemoteData { item, post })
     }
 
+    /// Post one `link_message` event to the held region-start session `item`
+    /// (Q243's delivery seam): the region posts one to every script of the
+    /// targeted prim, as the pin's `PostObjectEvent` posts to the prim's lane
+    /// and `DrainPrimLane` to every LSL item in it (`PhloxEngine.cs`
+    /// 1968-2043), and this is one of those posts. The event carries the
+    /// pin's four values and the empty detect array the call builds
+    /// (`LSLSystemAPI.cs` 3081-3083), joins the session's posted queue under
+    /// the queue's own admission, and makes the session runnable for its next
+    /// drive. A state with no `link_message` handler drops it at the delivery
+    /// point, as the pin's `FindEventHandler` null does
+    /// (`PhloxExecutionScheduler.cs` 1811).
+    ///
+    /// Unlike [`ScriptThread::post_listen`] this never waits, for the reason
+    /// [`ScriptThread::post_remote_data`] states: the post happens while the
+    /// script thread may sit inside a scene call whose answer the frame owes,
+    /// and a wait for admission would deadlock that call. An item the thread
+    /// does not hold is dropped on the command loop, as the pin's
+    /// `PostScriptEvent` answers false for an item the scheduler does not run
+    /// and its callers ignore the answer.
+    ///
+    /// The `str` is bounded before the command queues, under
+    /// `script.link-message-bytes`; the key is fixed at 16 bytes and the two
+    /// integers are the caller's own.
+    pub fn post_link_message(
+        &self,
+        item: Uuid,
+        post: LinkMessagePost,
+    ) -> Result<(), ScheduleError> {
+        let text_len = u64::try_from(post.text.len()).unwrap_or(u64::MAX);
+        if text_len > count(POST_LINK_TEXT_BYTES) {
+            refuse(
+                SCRIPT_LINK_MESSAGE_POST,
+                Kind::Hard,
+                count(POST_LINK_TEXT_BYTES),
+                text_len,
+                "link-message-post",
+            );
+            return Err(ScheduleError::Engine(
+                "link_message text exceeds the cap".to_owned(),
+            ));
+        }
+        self.submit(Command::PostLinkMessage { item, post })
+    }
+
     /// Save every held script's thread, the region stop's save half.
     ///
     /// The command runs on the script thread's command loop, and that loop
@@ -3957,6 +4011,22 @@ fn script_main(
                 if let Some(held) = started.get_mut(&item) {
                     let queued = held.posted.push(SessionPost::RemoteData(post));
                     if queued {
+                        let _ = region_host.enqueue(held.held_id);
+                    }
+                }
+            }
+            Command::PostLinkMessage { item, post } => {
+                // The pin's `PostScriptEvent` answers false when the scheduler
+                // is gone or the item is not registered, and `DrainPrimLane`
+                // ignores the answer (`PhloxEngine.cs` 2022-2059): a script
+                // the region let go between the walk and the post loses the
+                // message with no readout, and this does the same. A queued
+                // event makes the session runnable for its next drive, and a
+                // session the lane holds is not woken, for the reason
+                // `Command::PostListen` states (P4.21).
+                if let Some(held) = started.get_mut(&item) {
+                    let queued = held.posted.push(SessionPost::LinkMessage(post));
+                    if queued && !held.state.lane_parked {
                         let _ = region_host.enqueue(held.held_id);
                     }
                 }

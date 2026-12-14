@@ -7608,6 +7608,7 @@ int ran_code(int event) {
     case Luau::LSLEvent::Timer: return FERROAN_RAN_TIMER;
     case Luau::LSLEvent::Listen: return FERROAN_RAN_LISTEN;
     case Luau::LSLEvent::RemoteData: return FERROAN_RAN_REMOTE_DATA;
+    case Luau::LSLEvent::LinkMessage: return FERROAN_RAN_LINK_MESSAGE;
     default: return 0;
     }
 }
@@ -8433,6 +8434,20 @@ struct HeadEvent {
     int32_t rd_idata = 0;
     const uint8_t *rd_sdata = nullptr;
     size_t rd_sdata_len = 0;
+    // The `link_message` event's four arguments (Q243): the sender prim's
+    // link number, `num`, `str` and `id`. The pin builds them in this order
+    // (LSLSystemAPI.cs 3081-3082 at Pin10 — `m_host.LinkNum`, `num`,
+    // `str ?? string.Empty`, `id ?? UUID.Zero.ToString()`) and the handler's
+    // own parameters are the same four in the same order
+    // (SupportedEventList.cs 181-186's `{Integer, Integer, String, Key}`, the
+    // engine's declaration the same, builtins.txt 1640 at SLua a02d459a). The
+    // event's detect array is the empty one the call builds
+    // (`new DetectParams[0]`, 3083), so the head carries no array.
+    int32_t lm_sender = 0;
+    int32_t lm_num = 0;
+    const uint8_t *lm_text = nullptr;
+    size_t lm_text_len = 0;
+    const uint8_t *lm_key = nullptr; // 16 bytes
 };
 
 // The `listen()` handler's four arguments (integer channel, string name, key
@@ -8482,6 +8497,31 @@ void push_remote_data_args(lua_State *handler, void *ctx) {
     lua_pushliteral(handler, "");
     luaSL_pushnativeinteger(handler, head->rd_idata);
     lua_pushlstring(handler, reinterpret_cast<const char *>(head->rd_sdata), head->rd_sdata_len);
+}
+
+// The `link_message()` handler's four arguments (integer sender_num, integer
+// num, string str, key id), pushed from the head the drive was handed (Q243).
+// The order and the types are the pin's: `LSLSystemAPI.cs` 3081-3082 builds
+// them as `m_host.LinkNum`, `num`, `str ?? string.Empty` and
+// `id ?? UUID.Zero.ToString()`, the pin's Phlox event table declares the
+// handler `link_message(integer sender_num, integer num, string str, key id)`
+// (`SupportedEventList.cs` 181-186 at Pin10,
+// `{Integer, Integer, String, Key}`), and the engine's own declaration is the
+// same (`builtins.txt` 1640 at SLua a02d459a). The sender is the sender prim's
+// link number, not the link number the call targeted, and Phlox sends it as it
+// is; YEngine sends 0 for a single-prim object (`LSL_Api.cs` 5815-5817), a
+// divergence from the Phlox reference this row does not reproduce (D124). The
+// key is the caller's 16 bytes, pushed the way the listen handler's key is
+// (`luaSL_pushuuidbytes`), so the handler's own `(string)id` and `==` behave as
+// the pin's: the text formats back to the hyphenated UUID and the comparison
+// compares the interned userdata. The bounds are the caps
+// ferroan_executor_region_continue refuses a longer event at.
+void push_link_message_args(lua_State *handler, void *ctx) {
+    const HeadEvent *head = static_cast<const HeadEvent *>(ctx);
+    luaSL_pushnativeinteger(handler, head->lm_sender);
+    luaSL_pushnativeinteger(handler, head->lm_num);
+    lua_pushlstring(handler, reinterpret_cast<const char *>(head->lm_text), head->lm_text_len);
+    luaSL_pushuuidbytes(handler, head->lm_key);
 }
 
 // Why a drive stopped.
@@ -8582,14 +8622,18 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
                 event = Luau::LSLEvent::Changed;
             } else if (head.kind != FERROAN_HEAD_NONE) {
                 // The posted event: the fired timer's TIMER, the region's
-                // LISTEN (P4.6) or the module's REMOTE_DATA (Q443) — the
+                // LISTEN (P4.6), the module's REMOTE_DATA (Q443) — the
                 // drained inbound request and send answer, and the open's
-                // own channel. A timer request recorded during this drive
-                // already removed a TIMER — SetTimer's RemovePendingTimerEvent
-                // (PhloxExecutionScheduler.cs 1248) runs while the handler
-                // is in flight, before this delivery point — and a state
-                // without the handler drops it, as the pin's delivery does
-                // (ProcessEventQueue's FindEventHandler null, 1811).
+                // own channel — or the region's LINK_MESSAGE (Q243), which
+                // every script of the targeted prim is posted. A timer request
+                // recorded during this drive already removed a TIMER —
+                // SetTimer's RemovePendingTimerEvent
+                // (PhloxExecutionScheduler.cs 1248) runs while the handler is
+                // in flight, before this delivery point — and a state without
+                // the handler drops it, as the pin's delivery does
+                // (ProcessEventQueue's FindEventHandler null, 1811): the plain
+                // script of P4.19e's recording, which has no link_message
+                // handler, is dropped that way.
                 if (head.kind == FERROAN_HEAD_TIMER && session.record.timer_requested) {
                     out.head_outcome = FERROAN_HEAD_REPLACED;
                     // The drive ends only when nothing is left: a dataserver
@@ -8597,21 +8641,24 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
                     out.finished = session.record.lane_events.empty();
                     return 0;
                 }
-                const uint64_t bit = head.kind == FERROAN_HEAD_TIMER
-                                         ? Luau::LSLEventBit::Timer
-                                         : (head.kind == FERROAN_HEAD_LISTEN
-                                                    ? Luau::LSLEventBit::Listen
-                                                    : Luau::LSLEventBit::RemoteData);
+                uint64_t bit = Luau::LSLEventBit::RemoteData;
+                int posted = Luau::LSLEvent::RemoteData;
+                if (head.kind == FERROAN_HEAD_TIMER) {
+                    bit = Luau::LSLEventBit::Timer;
+                    posted = Luau::LSLEvent::Timer;
+                } else if (head.kind == FERROAN_HEAD_LISTEN) {
+                    bit = Luau::LSLEventBit::Listen;
+                    posted = Luau::LSLEvent::Listen;
+                } else if (head.kind == FERROAN_HEAD_LINK_MESSAGE) {
+                    bit = Luau::LSLEventBit::LinkMessage;
+                    posted = Luau::LSLEvent::LinkMessage;
+                }
                 if ((script->getEventHandlers() & bit) == 0) {
                     out.head_outcome = FERROAN_HEAD_DROPPED;
                     out.finished = session.record.lane_events.empty();
                     return 0;
                 }
-                event = head.kind == FERROAN_HEAD_TIMER
-                            ? Luau::LSLEvent::Timer
-                            : (head.kind == FERROAN_HEAD_LISTEN
-                                       ? Luau::LSLEvent::Listen
-                                       : Luau::LSLEvent::RemoteData);
+                event = posted;
                 out.head_outcome = FERROAN_HEAD_DELIVERED;
                 head.kind = FERROAN_HEAD_NONE;
             } else if (!session.record.lane_events.empty()) {
@@ -8679,6 +8726,8 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
             result = script->callEventHandler(event, push_listen_args, &head);
         } else if (event == Luau::LSLEvent::RemoteData) {
             result = script->callEventHandler(event, push_remote_data_args, &head);
+        } else if (event == Luau::LSLEvent::LinkMessage) {
+            result = script->callEventHandler(event, push_link_message_args, &head);
         } else if (event == Luau::LSLEvent::Dataserver) {
             // The lane's dataserver event: the query key and the data the
             // call's body posted (the pin's PostDataserverEvent shape). The
@@ -10258,6 +10307,10 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
                                                 size_t head_rd_message_len, int32_t head_rd_idata,
                                                 const uint8_t *head_rd_sdata,
                                                 size_t head_rd_sdata_len,
+                                                int32_t head_lm_sender, int32_t head_lm_num,
+                                                const uint8_t *head_lm_text,
+                                                size_t head_lm_text_len,
+                                                const uint8_t *head_lm_key,
                                                 uint8_t *says, size_t says_cap, size_t *says_len,
                                                 int *truncated, int *trunc_says, int *trunc_bytes,
                                                 size_t *trunc_observed, int *queued_state_entry,
@@ -10297,9 +10350,10 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
     // The posted head is the boundary's input: its kind and lengths are
     // checked here, before anything copies or keeps them. The Rust side has
     // already refused a longer name or message and reported it under
-    // script.chat-name / script.chat-bytes, and a longer remote_data text
-    // under script.remote-data-post-bytes (Q443); these are the same caps at
-    // the C boundary.
+    // script.chat-name / script.chat-bytes, a longer remote_data text under
+    // script.remote-data-post-bytes (Q443) and a longer link_message text
+    // under script.link-message-bytes (Q243); these are the same caps at the
+    // C boundary.
     HeadEvent head;
     head.kind = head_kind;
     head.channel = head_channel;
@@ -10316,8 +10370,14 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
     head.rd_idata = head_rd_idata;
     head.rd_sdata = head_rd_sdata;
     head.rd_sdata_len = head_rd_sdata_len;
+    head.lm_sender = head_lm_sender;
+    head.lm_num = head_lm_num;
+    head.lm_text = head_lm_text;
+    head.lm_text_len = head_lm_text_len;
+    head.lm_key = head_lm_key;
     if (head_kind != FERROAN_HEAD_NONE && head_kind != FERROAN_HEAD_TIMER &&
-        head_kind != FERROAN_HEAD_LISTEN && head_kind != FERROAN_HEAD_REMOTE_DATA) {
+        head_kind != FERROAN_HEAD_LISTEN && head_kind != FERROAN_HEAD_REMOTE_DATA &&
+        head_kind != FERROAN_HEAD_LINK_MESSAGE) {
         write_cstr(err, err_cap, "unknown posted event kind");
         return 1;
     }
@@ -10334,6 +10394,12 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
          head_rd_message_len > FERROAN_EXECUTOR_POST_KEY_BYTES ||
          head_rd_sdata_len > FERROAN_EXECUTOR_POST_DATA_BYTES)) {
         write_cstr(err, err_cap, "posted remote_data event is not valid");
+        return 1;
+    }
+    if (head_kind == FERROAN_HEAD_LINK_MESSAGE &&
+        (head_lm_text == nullptr || head_lm_key == nullptr ||
+         head_lm_text_len > FERROAN_EXECUTOR_POST_LINK_TEXT_BYTES)) {
+        write_cstr(err, err_cap, "posted link_message event is not valid");
         return 1;
     }
     *lane_parked = 0;

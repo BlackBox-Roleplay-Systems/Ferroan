@@ -363,9 +363,48 @@ pub const POST_KEY_BYTES: usize = 64;
 /// `script.remote-data-post-bytes` before the copy.
 pub const POST_DATA_BYTES: usize = 8192;
 
+/// The four values one posted `link_message` event carries: the sender's link
+/// number, `num`, `str` and `id`, in the order the pin's call builds them
+/// (`LSLSystemAPI.cs` 3081-3082 at Pin10 `7dbaf74dd6` — `m_host.LinkNum`,
+/// `num`, `str ?? string.Empty`, `id ?? UUID.Zero.ToString()`) and the order
+/// the handler's own parameters are in (`SupportedEventList.cs` 181-186:
+/// `{Integer, Integer, String, Key}`, the engine's declaration the same,
+/// `builtins.txt` 1640 at SLua `a02d459a`). The event's detect array is the
+/// empty one the call builds (`new DetectParams[0]`, 3083): a `PostedEvent`
+/// posted without records carries `DetectVars::empty`
+/// (`PhloxEngine.ConvertDetectParams`, 2477-2479), so the payload carries no
+/// array of its own.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LinkMessagePost {
+    /// The sender prim's link number, the pin's `m_host.LinkNum` — not the
+    /// link number the call targeted. Phlox sends it as it is; YEngine sends
+    /// 0 for a single-prim object (`LSL_Api.cs` 5815-5817), a divergence the
+    /// pin's Phlox reference does not have and this row does not reproduce.
+    pub sender_link: i32,
+    /// The call's `num`.
+    pub num: i32,
+    /// The call's `str`, empty when the pin's caller passed none. At most
+    /// [`POST_LINK_TEXT_BYTES`] bytes.
+    pub text: Vec<u8>,
+    /// The call's `id`, the zero key when the pin's caller passed none.
+    pub key: [u8; 16],
+}
+
+/// The cap on a posted `link_message` event's `str` bytes. Ferroan's own
+/// bound, not the pin's: `llMessageLinked` builds its `EventParams` from the
+/// caller's string and bounds no text (`LSLSystemAPI.cs` 3076-3089), so the
+/// only ceiling the pin has is the engine's script memory limit. 1,048,576 is
+/// the script-chunk buffer bound (`script.chunk-bytes`, `executor.rs`'s
+/// `CHUNK_BYTES`), the number the other script-supplied-text bounds reuse
+/// (`script.json-bytes`, `script.scene-list-bytes`), and it is the bound a
+/// string built at runtime already answers to on every other boundary. A post
+/// past it is refused before the command queues and reported under
+/// `script.link-message-bytes`. The key is fixed at 16 bytes and needs no cap.
+pub const POST_LINK_TEXT_BYTES: usize = 1_048_576;
+
 /// One event posted to a held session's queue: a fired timer's `TIMER`, a
-/// listen event with its four arguments, or a `remote_data` event with the
-/// module's five (Q443).
+/// listen event with its four arguments, a `remote_data` event with the
+/// module's five (Q443), or a `link_message` event with the pin's four (Q243).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SessionPost {
     /// The `timer` a fired timer wake posts (`PhloxExecutionScheduler.cs`
@@ -377,15 +416,22 @@ pub enum SessionPost {
     /// reads (Q443): the module's pump posts the drained requests and answers,
     /// and the open's own body posts the opened channel.
     RemoteData(RemoteDataPost),
+    /// A `link_message` event, with the four values its `link_message()`
+    /// handler reads and the empty detect array the pin's call builds (Q243):
+    /// the region posts one to every script of the targeted prim, as
+    /// `PostObjectEvent` posts one to the prim's lane and `DrainPrimLane` to
+    /// every LSL item in it (`PhloxEngine.cs` 1968-2059).
+    LinkMessage(LinkMessagePost),
 }
 
 impl SessionPost {
     /// The admission kind Phlox queues this event under: `timer` is an
-    /// overflow kind, a listen event and a `remote_data` event ordinary ones.
+    /// overflow kind, a listen event, a `remote_data` event and a
+    /// `link_message` ordinary ones.
     fn posted(&self) -> Posted {
         match self {
             Self::Timer => Posted::Timer,
-            Self::Listen(_) | Self::RemoteData(_) => Posted::Ordinary,
+            Self::Listen(_) | Self::RemoteData(_) | Self::LinkMessage(_) => Posted::Ordinary,
         }
     }
 }
@@ -398,6 +444,8 @@ enum PostPayload {
     Listen(ListenPost),
     /// A `remote_data` event's five values (Q443).
     Remote(RemoteDataPost),
+    /// A `link_message` event's four values (Q243).
+    Link(LinkMessagePost),
 }
 
 /// The front of a [`PostedQueue`], by reference: what one drive is handed to
@@ -410,6 +458,8 @@ pub enum PostRef<'a> {
     Listen(&'a ListenPost),
     /// A `remote_data` event, with its five values (Q443).
     RemoteData(&'a RemoteDataPost),
+    /// A `link_message` event, with its four values (Q243).
+    LinkMessage(&'a LinkMessagePost),
 }
 
 /// One held session's posted-event queue: the kinds ride [`EventQueue`], the
@@ -455,8 +505,25 @@ impl PostedQueue {
             Some(None) => Some(PostRef::Timer),
             Some(Some(PostPayload::Listen(listen))) => Some(PostRef::Listen(listen)),
             Some(Some(PostPayload::Remote(remote))) => Some(PostRef::RemoteData(remote)),
+            Some(Some(PostPayload::Link(link))) => Some(PostRef::LinkMessage(link)),
             None => None,
         }
+    }
+
+    /// The front event itself, without taking it: the kind the admission rules
+    /// acted on and the detect array it carries (Q243).
+    ///
+    /// P4.19e's recording names the empty detect array as one of its
+    /// observations, and a link message's `detect … 0` line is read back here:
+    /// every session post is queued as `PostedEvent::new`, which carries
+    /// [`crate::detect::DetectVars::empty`], the array `ConvertDetectParams`
+    /// answers for the `new DetectParams[0]` the pin's `llMessageLinked`
+    /// builds (`PhloxEngine.cs` 2477-2479, `LSLSystemAPI.cs` 3083). Ferroan's
+    /// array is not optional, so the recording's other case — a post that
+    /// carried no array at all, which the tool writes `null` — cannot arise on
+    /// this side; an empty one is the whole of what a link message carries.
+    pub fn front_event(&self) -> Option<&PostedEvent> {
+        self.kinds.items.front()
     }
 
     /// Queue `event`. False when the admission rules drop it, which
@@ -469,6 +536,7 @@ impl PostedQueue {
             SessionPost::Timer => None,
             SessionPost::Listen(listen) => Some(PostPayload::Listen(listen)),
             SessionPost::RemoteData(remote) => Some(PostPayload::Remote(remote)),
+            SessionPost::LinkMessage(link) => Some(PostPayload::Link(link)),
         };
         self.payloads.push_back(payload);
         true
@@ -482,6 +550,7 @@ impl PostedQueue {
             None => Some(SessionPost::Timer),
             Some(PostPayload::Listen(listen)) => Some(SessionPost::Listen(listen)),
             Some(PostPayload::Remote(remote)) => Some(SessionPost::RemoteData(remote)),
+            Some(PostPayload::Link(link)) => Some(SessionPost::LinkMessage(link)),
         }
     }
 
@@ -498,14 +567,16 @@ impl PostedQueue {
     }
 
     /// The waiting kinds' names, front first, for the recorded queue phrase:
-    /// `TIMER` for a fired timer's event, `LISTEN` for a listen event and
-    /// `REMOTE_DATA` for a remote-data event (Q443), as the harness's
-    /// `QueueText` spells the event types.
+    /// `TIMER` for a fired timer's event, `LISTEN` for a listen event,
+    /// `REMOTE_DATA` for a remote-data event (Q443) and `LINK_MESSAGE` for a
+    /// link message (Q243), as the harness's `QueueText` spells the event
+    /// types.
     pub fn kind_names(&self) -> impl Iterator<Item = &'static str> + '_ {
         self.payloads.iter().map(|payload| match payload {
             None => "TIMER",
             Some(PostPayload::Listen(_)) => "LISTEN",
             Some(PostPayload::Remote(_)) => "REMOTE_DATA",
+            Some(PostPayload::Link(_)) => "LINK_MESSAGE",
         })
     }
 }
@@ -2041,6 +2112,105 @@ mod tests {
         assert_eq!(queue.pop(), Some(remote_data(b'3', 3)));
         assert_eq!(queue.pop(), None);
         assert!(queue.is_empty());
+    }
+
+    /// The pin's `llMessageLinked` post (Q243): the sender's link number,
+    /// `num`, `str` and the key, as `LSLSystemAPI.cs` 3081-3082 builds them at
+    /// Pin10. The key is the recording's own — every byte of
+    /// `42424242-4242-4242-4242-424242424242` is `0x42`.
+    fn link_message(sender_link: i32, num: i32, text: &[u8]) -> SessionPost {
+        SessionPost::LinkMessage(LinkMessagePost {
+            sender_link,
+            num,
+            text: text.to_vec(),
+            key: [0x42; 16],
+        })
+    }
+
+    /// The `link_message` events join the posted queue with the pin's four
+    /// arguments and report their recorded phrase beside the timer's, the
+    /// listen's and the remote-data one (Q243).
+    ///
+    /// Two of the recording's lines are this test's: P4.19e dumps the count of
+    /// every detect array it takes (`detect target LINK_MESSAGE 0`, `detect
+    /// plain LINK_MESSAGE 0`) and the count of every queue it reads
+    /// (`queue sender 0`, `queue target 0`, `queue plain 0`). The engine's own
+    /// post always carries an array — `llMessageLinked` builds
+    /// `new DetectParams[0]` (`LSLSystemAPI.cs` 3083) and `ConvertDetectParams`
+    /// turns even a null into `Array.Empty` (`PhloxEngine.cs` 2477-2479) — so
+    /// a post that carried records would not be this path, and a post that
+    /// carried none at all is not representable here: Ferroan's array is not
+    /// optional, and `PostedEvent::new` gives every session post
+    /// `DetectVars::empty`. The kind is the ordinary one, not an overflow kind:
+    /// past `EVENT_QUEUE_DEPTH` a link message is dropped as a listen event is
+    /// dropped (`ProcessEventQueue` 1817-1830 at Pin10), and only `on_rez`,
+    /// `state_entry`, `state_exit` and `timer` pass.
+    #[test]
+    fn the_posted_queue_keeps_link_messages() {
+        let mut queue = PostedQueue::new();
+        assert!(queue.push(SessionPost::Timer));
+        assert!(queue.push(link_message(1, 42, b"hello")));
+        assert_eq!(queue.len(), 2);
+        assert_eq!(
+            queue.kind_names().collect::<Vec<_>>(),
+            ["TIMER", "LINK_MESSAGE"],
+            "the recorded phrase is not the waiting kinds in order"
+        );
+        assert_eq!(
+            queue
+                .front_event()
+                .expect("the queue holds its events")
+                .detect()
+                .len(),
+            0,
+            "the timer's event is not the empty array"
+        );
+        assert_eq!(
+            queue.pop(),
+            Some(SessionPost::Timer),
+            "the pop is not the front"
+        );
+        assert_eq!(
+            queue.front(),
+            Some(PostRef::LinkMessage(&LinkMessagePost {
+                sender_link: 1,
+                num: 42,
+                text: b"hello".to_vec(),
+                key: [0x42; 16],
+            })),
+            "the front is not the queued link message with its arguments"
+        );
+        assert_eq!(
+            queue
+                .front_event()
+                .expect("the link message is queued")
+                .detect()
+                .len(),
+            0,
+            "the link message's post does not carry the empty detect array"
+        );
+        assert_eq!(
+            queue.pop(),
+            Some(link_message(1, 42, b"hello")),
+            "the link message lost its arguments"
+        );
+        assert_eq!(queue.pop(), None);
+        assert!(queue.is_empty());
+
+        // The admission kind: an ordinary event, dropped past the depth.
+        let mut flooded = PostedQueue::new();
+        for _ in 0..EVENT_QUEUE_DEPTH {
+            assert!(flooded.push(listen(b'x')));
+        }
+        assert!(
+            !flooded.push(link_message(1, 1, b"full")),
+            "a link message passed the depth cap an ordinary event does not"
+        );
+        assert_eq!(
+            flooded.len(),
+            EVENT_QUEUE_DEPTH,
+            "the refused link message took a slot"
+        );
     }
 
     /// `RemovePendingTimerEvent`: a later request drops the queued timer and

@@ -106,12 +106,26 @@ extern "C" {
 #define FERROAN_EXECUTOR_POST_KEY_BYTES 64
 #define FERROAN_EXECUTOR_POST_DATA_BYTES 8192
 
+/* Cap on a posted link_message event's str bytes (Q243). Ferroan's own bound,
+ * as the two above: the pin's llMessageLinked builds its EventParams from the
+ * caller's string and bounds no text (LSLSystemAPI.cs 3076-3089 at Pin10),
+ * the engine's script memory limit being the only ceiling the pin has. The
+ * number is the script-chunk buffer bound (script.chunk-bytes), which the
+ * other script-supplied-text bounds reuse. The Rust side refuses a longer
+ * event before the call and reports it under script.link-message-bytes; the
+ * call refuses this cap too as the boundary's own bound. The key is fixed at
+ * 16 bytes and the two integers are the caller's own, so none of the three
+ * needs a cap here. Keep this equal to POST_LINK_TEXT_BYTES in src/events.rs. */
+#define FERROAN_EXECUTOR_POST_LINK_TEXT_BYTES 1048576
+
 /* The posted event kinds a drive is handed (the head of the session's
- * posted queue, P4.6; the remote_data kind, Q443). */
+ * posted queue, P4.6; the remote_data kind, Q443; the link_message kind,
+ * Q243). */
 #define FERROAN_HEAD_NONE 0
 #define FERROAN_HEAD_TIMER 1
 #define FERROAN_HEAD_LISTEN 2
 #define FERROAN_HEAD_REMOTE_DATA 3
+#define FERROAN_HEAD_LINK_MESSAGE 4
 
 /* The posted event's outcome a drive reports: 0 it stays queued, 1 it was
  * delivered to its handler, 2 the current state has no handler for it and it
@@ -123,13 +137,15 @@ extern "C" {
 #define FERROAN_HEAD_REPLACED 3
 
 /* The ran-event codes, the Phlox event names the recording's trace spells:
- * 1 STATE_ENTRY, 2 STATE_EXIT, 3 CHANGED, 4 TIMER, 5 LISTEN, 6 REMOTE_DATA. */
+ * 1 STATE_ENTRY, 2 STATE_EXIT, 3 CHANGED, 4 TIMER, 5 LISTEN, 6 REMOTE_DATA,
+ * 7 LINK_MESSAGE. */
 #define FERROAN_RAN_STATE_ENTRY 1
 #define FERROAN_RAN_STATE_EXIT 2
 #define FERROAN_RAN_CHANGED 3
 #define FERROAN_RAN_TIMER 4
 #define FERROAN_RAN_LISTEN 5
 #define FERROAN_RAN_REMOTE_DATA 6
+#define FERROAN_RAN_LINK_MESSAGE 7
 
 /* Bytes one saved thread payload may carry, saved out and restored in. Keep
  * these equal to STATE_BYTES in src/executor.rs. The pin caps the state an
@@ -288,7 +304,7 @@ FerroanRegion *ferroan_executor_region_open(const uint8_t *source, size_t len, i
  * the pending state bits and the posted changed, and delivers the posted head
  * event when the session reaches its delivery point. The head is the front of
  * the session's posted queue: head_kind is FERROAN_HEAD_NONE, _TIMER,
- * _LISTEN or _REMOTE_DATA; a listen head carries its four arguments
+ * _LISTEN, _REMOTE_DATA or _LINK_MESSAGE; a listen head carries its four arguments
  * (head_channel, the name bytes, the 16-byte key, the message bytes), each
  * pointer valid for the call and its length at most
  * FERROAN_EXECUTOR_POST_NAME_BYTES / FERROAN_EXECUTOR_POST_MESSAGE_BYTES. A
@@ -296,7 +312,10 @@ FerroanRegion *ferroan_executor_region_open(const uint8_t *source, size_t len, i
  * kind posts empty (head_rd_type, the channel bytes, the message-id bytes,
  * head_rd_idata, the sdata bytes), each pointer valid for the call and its
  * length at most FERROAN_EXECUTOR_POST_KEY_BYTES for the two keys and
- * FERROAN_EXECUTOR_POST_DATA_BYTES for the sdata. *head_outcome reports what the drive
+ * FERROAN_EXECUTOR_POST_DATA_BYTES for the sdata. A link-message head carries
+ * the four the pin's call builds (head_lm_sender, head_lm_num, the str bytes,
+ * the 16-byte key), each pointer valid for the call and its text length at
+ * most FERROAN_EXECUTOR_POST_LINK_TEXT_BYTES (Q243). *head_outcome reports what the drive
  * did with the head (the codes above). The other outputs have the shape of
  * ferroan_executor_region_open's. Returns 0 when the drive ran,
  * 1 on a fault or an engine refusal (text in err), 2 when the record does
@@ -317,6 +336,10 @@ int ferroan_executor_region_continue(FerroanRegion *region, float sim_fps, float
                                      int32_t head_rd_idata,
                                      const uint8_t *head_rd_sdata,
                                      size_t head_rd_sdata_len,
+                                     int32_t head_lm_sender, int32_t head_lm_num,
+                                     const uint8_t *head_lm_text,
+                                     size_t head_lm_text_len,
+                                     const uint8_t *head_lm_key,
                                      uint8_t *says, size_t says_cap, size_t *says_len,
                                      int *truncated, int *trunc_says, int *trunc_bytes,
                                      size_t *trunc_observed, int *queued_state_entry,
