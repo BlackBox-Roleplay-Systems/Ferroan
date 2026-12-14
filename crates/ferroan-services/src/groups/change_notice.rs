@@ -34,9 +34,11 @@
 //     MakePostRequest 1321, the wire production_poster mirrors)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 // The wire encoding this file's `url_encode`/`url_decode` mirror is
-// `System.Net.WebUtility`'s on runtime 10.0.15, probed per character (the
-// scratch console project is not committed); `docs/found/Q33f.md` records the
-// table and where it differs from the `System.Web.HttpUtility` encoding
+// `System.Net.WebUtility`'s on runtime 10.0.15, probed per character by
+// `tools/webutil-oracle`, which is committed and refuses any runtime but that
+// one; its recording is `fixtures/webutil-encoding/encoding.json`, which the
+// encoder tests re-drive every case through, and `docs/found/Q33f.md` records
+// where the encoding differs from the `System.Web.HttpUtility` one
 // `crates/ferroan-http/src/query.rs` ports.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
@@ -227,8 +229,11 @@ fn values(body: &str, name: &str) -> Vec<String> {
 /// set is `!()*-.` beside the alphanumerics, a space becomes `+`, and every
 /// other UTF-8 byte becomes `%XX` in upper-case hex. This is **not** the
 /// `System.Web.HttpUtility` encoding `ferroan-http`'s query builder uses —
-/// that one writes lower-case hex — so the notice's own encoder lives here
-/// (`docs/found/Q33f.md` carries the table).
+/// that one writes lower-case hex — so the notice's own encoder lives here;
+/// `tools/webutil-oracle` records the table in
+/// `fixtures/webutil-encoding/encoding.json`, which the encoder test
+/// re-drives every case through, and `docs/found/Q33f.md` carries the
+/// readings.
 fn url_encode(text: &str) -> String {
     const HEX: &[u8; 16] = b"0123456789ABCDEF";
     let mut out = String::with_capacity(text.len());
@@ -716,48 +721,84 @@ mod tests {
         }
     }
 
+    /// The committed recording of the probe: `tools/webutil-oracle` enumerates
+    /// `System.Net.WebUtility`'s answers on runtime 10.0.15 — the runtime the
+    /// encoding was measured on and the one the pin's harness ran on — per
+    /// character and over the literals, and refuses any other runtime. The
+    /// two tests below re-drive every recorded case through the port, so the
+    /// recording is evidence the tests read and not a hand transcription of
+    /// a scratch probe; editing the recording or the port without the other
+    /// fails them, and regenerating with the command in
+    /// `fixtures/webutil-encoding/README.md` is how a runtime move rebinds
+    /// them.
+    fn encoding_recording() -> serde_json::Value {
+        const RECORDING: &str = include_str!("../../../../fixtures/webutil-encoding/encoding.json");
+        let recording: serde_json::Value =
+            serde_json::from_str(RECORDING).expect("the encoding recording");
+        assert_eq!(
+            recording["pin"],
+            ferroan_diag::TRANQUILLITY_PIN,
+            "the recording was not made at the pin in docs/REFERENCES.md"
+        );
+        assert!(
+            recording["runtime"]
+                .as_str()
+                .is_some_and(|runtime| runtime.contains("10.0.15")),
+            "the recording names the runtime it was measured on: {}",
+            recording["runtime"]
+        );
+        recording
+    }
+
     #[test]
     fn the_encoder_is_the_probed_webutility_one() {
-        // The probe's keep set and the space, per character over 0x20-0x7E.
-        for byte in 0x20u8..=0x7E {
-            let ch = char::from(byte);
-            let encoded = url_encode(&ch.to_string());
-            let keep = matches!(byte, b'!' | b'(' | b')' | b'*' | b'-' | b'.' | b'0'..=b'9' | b'A'..=b'Z' | b'_' | b'a'..=b'z');
-            if byte == b' ' {
-                assert_eq!(encoded, "+");
-            } else if keep {
-                assert_eq!(encoded, ch.to_string(), "{byte:#04x}");
-            } else {
-                assert_eq!(encoded, format!("%{byte:02X}"), "{byte:#04x}");
-            }
-        }
-        assert_eq!(
-            url_encode("uuid;http://grid.example:8002/;Visiting Person"),
-            "uuid%3Bhttp%3A%2F%2Fgrid.example%3A8002%2F%3BVisiting+Person"
+        // The recording, not a restatement: every ASCII character the body can
+        // carry one at a time — the keep set, the space and the escaped bytes
+        // are each a recorded line — and the literals the notice's body and
+        // the pin's own tests reach, each re-driven through the port's
+        // encoder. A keep set, hex case or space answer that drifts from the
+        // runtime fails on its own recorded line.
+        let recording = encoding_recording();
+        let cases = recording["encode"].as_array().expect("encode cases");
+        assert!(
+            cases.len() >= 99,
+            "the recording holds the 95 ASCII characters and the four literals, got {}",
+            cases.len()
         );
-        assert_eq!(url_encode("é"), "%C3%A9");
-        assert_eq!(url_encode("A-B_C.D~E!F(G)H*I'J"), "A-B_C.D%7EE!F(G)H*I%27J");
+        for case in cases {
+            let input = case["input"].as_str().expect("an input");
+            let output = case["output"].as_str().expect("an output");
+            assert_eq!(
+                url_encode(input),
+                output,
+                "the recorded encode of {input:?} differs from the port"
+            );
+        }
     }
 
     #[test]
     fn the_decoder_is_the_probed_webutility_one() {
-        assert_eq!(url_decode("a%2Cb"), "a,b");
-        assert_eq!(url_decode("a+b"), "a b");
-        assert_eq!(url_decode("a%2cb"), "a,b");
-        // An escape that is not two hex digits stays literal and the scan
-        // continues after the `%`, so `%%41` answers `%A`.
-        assert_eq!(url_decode("%zz"), "%zz");
-        assert_eq!(url_decode("%"), "%");
-        assert_eq!(url_decode("%2"), "%2");
-        assert_eq!(url_decode("%%41"), "%A");
-        assert_eq!(url_decode("x%y"), "x%y");
-        // Invalid UTF-8 answers the replacement character, valid multi-byte
-        // sequences decode.
-        assert_eq!(url_decode("%C3"), "\u{fffd}");
-        assert_eq!(url_decode("%FF%FE"), "\u{fffd}\u{fffd}");
-        assert_eq!(url_decode("%c3%a9"), "é");
-        assert_eq!(url_decode("a%00b"), "a\0b");
-        assert_eq!(url_decode(""), "");
+        // The decode cases the probe measured: `+` is a space, `%XX` decodes
+        // with either hex case, an escape that is not two hex digits stays
+        // literal and the scan continues after the `%` (so `%%41` answers
+        // `%A`), invalid UTF-8 answers the replacement character, and the
+        // encoded visitor identifier round-trips.
+        let recording = encoding_recording();
+        let cases = recording["decode"].as_array().expect("decode cases");
+        assert!(
+            cases.len() >= 14,
+            "the recording holds the fourteen decode cases, got {}",
+            cases.len()
+        );
+        for case in cases {
+            let input = case["input"].as_str().expect("an input");
+            let output = case["output"].as_str().expect("an output");
+            assert_eq!(
+                url_decode(input),
+                output,
+                "the recorded decode of {input:?} differs from the port"
+            );
+        }
     }
 
     #[test]
