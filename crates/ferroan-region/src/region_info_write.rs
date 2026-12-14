@@ -130,6 +130,12 @@
 //! HTTP thread) reports `region.info-writes` and answers 500; a store with
 //! no row to modify skips the save; and the `Date` coercion models
 //! `(int)(uint)TotalSeconds` through the measured .NET saturations.
+//! [docs/found/Q621.md](../../../docs/found/Q621.md) adds the terrain tail's
+//! two: `TriggerRegionInfoChange()` is left out of it because the event's only
+//! subscriber is covenant-only and a terrain write does not change the
+//! covenant, and the fan-out rides the task outbox because the pin's
+//! `ThrottleOutPacketType.Unknown` (`LLClientView.cs` 1049) is not a category
+//! this circuit models.
 
 use std::sync::{Arc, OnceLock};
 
