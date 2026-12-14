@@ -11144,13 +11144,13 @@ impl Scene {
     /// 1711-1727), Q655: the parcel's local id, the LandOptions gate the pin's
     /// call site passes `true` to and the helper drops (1722, TB233), then the
     /// recount the trigger at 1725 runs, then
-    /// `LandObject.SendLandObjectOwners` (`LandObject.cs` 1792-1839) to the
+    /// `LandObject.SendLandObjectOwners` (`LandObject.cs` 1792-1840) to the
     /// requester alone.
     ///
     /// An unknown local id is silence, as `m_landList.TryGetValue`'s false
     /// branch is (1716-1717); so is a caller the check refuses (1722-1723). The
     /// pin asks the same question twice, here at 1722 and again inside
-    /// `SendLandObjectOwners` (`LandObject.cs` 1793-1794), and one answer decides
+    /// `SendLandObjectOwners` (`LandObject.cs` 1794), and one answer decides
     /// both: nothing between them changes the caller or the parcel.
     ///
     /// The recount's effect stops at the owner map. The trigger's handler ends
@@ -46134,6 +46134,95 @@ mod tests {
             after.contains("<key>OwnerPrims</key><integer>2</integer>"),
             "{after}"
         );
+    }
+
+    /// The object-owners recount reads the attachment flag off the runtime
+    /// record `count_inputs` fills, not off the stored group's own field
+    /// (Q655): a runtime linkset the wearer has on is dropped from the owners
+    /// tally, and the same linkset before it is on is counted. The pin's test
+    /// is `LandManagementModule.cs` 1205's `!sog.IsAttachment`, and
+    /// `PrimCountModule.AddObject` 169-170 drops one too, so the flag has to
+    /// reach the recount through `StoredScene::count_inputs`' registry read.
+    /// Without this the only coverage of that read is a hand-built `LivePrim`,
+    /// and a wrong key there would leave every test green while attachments
+    /// counted.
+    #[test]
+    fn the_owners_recount_drops_a_runtime_attachment() {
+        let _limits = crate::parcels::limits_lock();
+        let owner = Uuid::from_u128(95);
+        let root = link_part(51, owner, [120.0, 128.0, 30.0]);
+        let child = link_part(52, owner, [130.0, 128.0, 30.0]);
+        let frame = link_test_frame(
+            link_parcels(owner),
+            vec![
+                crate::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![root],
+                },
+                crate::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![child],
+                },
+            ],
+        );
+        let (_owner_id, feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+        let root_id = frame.stored_groups()[0].parts[0].local_id;
+        let child_id = frame.stored_groups()[1].parts[0].local_id;
+        // `link_parcels` covers the region with one parcel, local id 1.
+        let local_id = frame.parcels().unwrap().by_local_id(1).unwrap().local_id;
+        let _ = wire_fulls_and_kills(&feed);
+
+        // One ask through the door the region's `SceneCall::ParcelObjectOwners`
+        // reaches, and the replies the owner's own feed carries.
+        let ask = || {
+            let _ = feed.take_avatar_packets(usize::MAX);
+            frame.parcel_object_owners(owner, local_id).unwrap();
+            wait_frames(&frame, 3);
+            feed.take_avatar_packets(usize::MAX)
+                .into_iter()
+                .filter_map(|packet| match packet {
+                    AvatarPacket::ParcelObjectOwners(reply) => Some(reply),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+
+        frame.object_link(owner, root_id, vec![child_id]).unwrap();
+        wait_frames(&frame, 3);
+        wait_until(&frame, |frame| {
+            frame.objects.group_local_ids(child_id) == Some(vec![root_id, child_id])
+        });
+
+        // The control: the two admitted solos are shadowed by the runtime
+        // linkset, so the recount holds the runtime record alone — one row for
+        // the owner, its two prims.
+        let before = ask();
+        assert_eq!(before.len(), 1, "the owner hears one reply");
+        let rows: Vec<(Uuid, i32)> = before[0]
+            .data
+            .iter()
+            .map(|block| (block.owner_id, block.count))
+            .collect();
+        assert_eq!(rows, vec![(owner, 2)], "the linkset counts while unworn");
+
+        frame.objects.set_attachment(root_id, 4);
+        wait_frames(&frame, 2);
+        assert!(
+            frame.objects.is_attachment(root_id),
+            "the registry holds it"
+        );
+
+        // `LandManagementModule.cs` 1205's `!sog.IsAttachment`, read off the
+        // registry `StoredScene::count_inputs` answers: the worn linkset belongs
+        // to no parcel's owners and the shadowed stored groups stay skipped, so
+        // the reply is the admitted-caller-over-an-empty-parcel shape — a packet
+        // with no blocks (6999-7003), not the silence a refusal gives.
+        let after = ask();
+        assert_eq!(after.len(), 1, "an admitted caller still hears a reply");
+        assert!(after[0].data.is_empty(), "{:?}", after[0]);
     }
 
     /// A stranger holding transferable copy duplicates into their own object:

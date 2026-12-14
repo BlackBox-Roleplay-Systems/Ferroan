@@ -425,7 +425,7 @@ static class Program
         cases.Add(Case("linkset-counts-its-parts", "parcel_owner", "west",
             Spec(new JsonArray { Obj("a", "resident", null, 3, 64, 64) })));
 
-        // One owner with two objects sums them (1811-1821).
+        // One owner with two objects sums them (1811-1822).
         cases.Add(Case("one-owner-summed", "parcel_owner", "west",
             Spec(new JsonArray
             {
@@ -728,7 +728,7 @@ static class Program
             // The position is set before the group joins the scene, so the
             // AbsolutePosition setter (SceneObjectGroup.cs 931-955) has no scene
             // to divert a crossing to and stores the vector on the root part,
-            // which is what AbsolutePosition reads (933).
+            // which is what AbsolutePosition reads (934).
             group.AbsolutePosition = new Vector3(x, y, 25);
             string deeded = Name(row, "group");
             if (deeded is not null)

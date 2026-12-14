@@ -3,7 +3,7 @@
 
 //! `LandObject.SendLandObjectOwners`' two collections for one parcel: the
 //! owner-to-prim-count map and the group list the reply's `IsGroupOwned` bit
-//! reads (`LandObject.cs` 1792-1839 at Pin10 `7dbaf74dd6`).
+//! reads (`LandObject.cs` 1792-1840 at Pin10 `7dbaf74dd6`).
 //!
 //! Both come from `primsOverMe`, the parcel's list of scene object groups. The
 //! object-owners request rebuilds it before the reply:
@@ -18,7 +18,7 @@
 //!
 //! This is not `PrimCountModule`'s walk, which [`super::properties::prim_counts`]
 //! ports. The pin's recount keeps a group whose root carries
-//! `PrimFlags.TemporaryOnRez`, which `PrimCountModule.AddObject` (167-171)
+//! `PrimFlags.TemporaryOnRez`, which `PrimCountModule.AddObject` (167-172)
 //! drops, and it splits nothing into owner, group and other. The two filters
 //! differ at the pin, so they differ here; the tally below keeps the recount's.
 //!
@@ -79,7 +79,7 @@ pub(crate) fn object_owners(
     shadowed: &HashSet<u32>,
     attached: &dyn Fn(u32) -> bool,
 ) -> HashMap<Uuid, ParcelOwners> {
-    let mut owners: HashMap<Uuid, ParcelOwners> = HashMap::new();
+    let mut tally = Tally::default();
     for group in groups {
         let Some(root) = group.parts.first() else {
             continue;
@@ -88,7 +88,7 @@ pub(crate) fn object_owners(
             continue;
         }
         add_owner(
-            &mut owners,
+            &mut tally,
             map,
             posed
                 .get(&root.local_id)
@@ -104,7 +104,7 @@ pub(crate) fn object_owners(
             continue;
         }
         add_owner(
-            &mut owners,
+            &mut tally,
             map,
             prim.position,
             prim.owner,
@@ -112,14 +112,34 @@ pub(crate) fn object_owners(
             prim.parts,
         );
     }
-    owners
+    tally.parcels
+}
+
+/// The recount's running state: what [`object_owners`] returns, and the index
+/// that keeps each object's contribution O(1).
+///
+/// `LandObject.SendLandObjectOwners` reads the pin's `Dictionary<UUID, int>` by
+/// key (`LandObject.cs` 1811 and 1822) and asks its `List<UUID>` with
+/// `Contains` (1828). Ferroan keeps the ordered vectors the reply's block order
+/// needs and indexes them here, so one request over a region of N objects costs
+/// O(N) and not O(N × distinct owners): without the index each object rescans
+/// its parcel's rows, and a region at `region.objects` with many owners on one
+/// parcel would spend that many comparisons on the frame thread.
+#[derive(Default)]
+struct Tally {
+    /// The maps the reply reads, by parcel id.
+    parcels: HashMap<Uuid, ParcelOwners>,
+    /// Parcel id to owner to that owner's row in `parcels[..].owners`.
+    rows: HashMap<Uuid, HashMap<Uuid, usize>>,
+    /// Parcel id to the owners already in `parcels[..].groups`.
+    deeded: HashMap<Uuid, HashSet<Uuid>>,
 }
 
 /// One object's contribution, as `SendLandObjectOwners`' loop reads it
-/// (`LandObject.cs` 1806-1827): the parcel under its position, then the owner's
+/// (`LandObject.cs` 1807-1830): the parcel under its position, then the owner's
 /// running sum, then the group list.
 fn add_owner(
-    owners: &mut HashMap<Uuid, ParcelOwners>,
+    tally: &mut Tally,
     map: &ParcelMap,
     position: [f32; 3],
     owner: Uuid,
@@ -131,17 +151,26 @@ fn add_owner(
     let Some(land) = map.at_metres(position[0], position[1]) else {
         return;
     };
-    let parcel = owners.entry(land.id).or_default();
-    match parcel.owners.iter_mut().find(|entry| entry.owner == owner) {
-        Some(entry) => entry.parts = entry.parts.saturating_add(parts),
-        None => parcel.owners.push(OwnerEntry { owner, parts }),
+    let parcel = tally.parcels.entry(land.id).or_default();
+    let rows = tally.rows.entry(land.id).or_default();
+    match rows.get(&owner).copied() {
+        // INFALLIBLE: `rows` and `parcel.owners` are written together below, so
+        // a key here is always a position in the vector.
+        Some(at) => parcel.owners[at].parts = parcel.owners[at].parts.saturating_add(parts),
+        None => {
+            rows.insert(owner, parcel.owners.len());
+            parcel.owners.push(OwnerEntry { owner, parts });
+        }
     }
-    if owner == group && !parcel.groups.contains(&owner) {
-        parcel.groups.push(owner);
+    if owner == group {
+        let deeded = tally.deeded.entry(land.id).or_default();
+        if deeded.insert(owner) {
+            parcel.groups.push(owner);
+        }
     }
 }
 
-/// `LLClientView.SendLandObjectOwners` (6975-7008): the reply packet for one
+/// `LLClientView.SendLandObjectOwners` (6975-7007): the reply packet for one
 /// admitted caller.
 ///
 /// One `Data` block per owner, in the map's order, each with
@@ -397,6 +426,50 @@ mod tests {
                 OwnerEntry {
                     owner: ALICE,
                     parts: 1
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn the_row_index_keeps_every_owner_on_its_own_row() {
+        let map = ParcelMap::test_cover(ALICE, 0);
+        // Three owners, the first and the last each contributing twice, and the
+        // middle owner contributing after the third has been inserted: the
+        // index has to hand each owner back the row it was pushed into. An
+        // index that always recorded the first row would sum the last object
+        // onto BOB's row instead of ALICE's.
+        let groups = [
+            placed(BOB, Uuid::nil(), [10.0, 10.0, 0.0], 2, 7, 0),
+            placed(ALICE, Uuid::nil(), [20.0, 20.0, 0.0], 1, 20, 0),
+            placed(CLUB, Uuid::nil(), [40.0, 40.0, 0.0], 4, 40, 0),
+        ];
+        let live = [
+            live([30.0, 30.0, 0.0], BOB, Uuid::nil(), 3, false),
+            live([50.0, 50.0, 0.0], ALICE, Uuid::nil(), 5, false),
+        ];
+        let owners = object_owners(
+            &map,
+            &groups,
+            &live,
+            &HashMap::new(),
+            &HashSet::new(),
+            &nothing,
+        );
+        assert_eq!(
+            rows(&map, &owners, [10.0, 10.0]),
+            vec![
+                OwnerEntry {
+                    owner: BOB,
+                    parts: 5
+                },
+                OwnerEntry {
+                    owner: ALICE,
+                    parts: 6
+                },
+                OwnerEntry {
+                    owner: CLUB,
+                    parts: 4
                 },
             ]
         );
