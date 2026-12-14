@@ -1491,7 +1491,7 @@ impl State {
                 // D93 are the full and compressed update parts, not this
                 // packet, and `SendPacketData`'s zero-encode catch clears the
                 // flag and sends the raw body rather than dropping
-                // (`LLUDPServer.cs` 786-790).
+                // (`LLUDPServer.cs` 786-793, the clear at 792).
                 AvatarPacket::AccessListReply(packet) => match encode_payload(packet) {
                     Err(CircuitError::TooLarge) => continue,
                     Ok(payload) => payload,
