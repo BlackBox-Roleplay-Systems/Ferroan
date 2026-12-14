@@ -1,0 +1,742 @@
+// From HalcyonGrid/phlox (Source/Halcyon.Phlox/VM/RuntimeState.cs, commit e805a56).
+// Licence: Apache License 2.0, see ThirdPartyLicenses/Phlox.txt and licenses/Phlox.txt.
+// Modified 2026 by Legion Builds. This file was changed: it keeps TotalRuntime's
+// formula in the pin's own float order and ResetRuntime's two assignments, and
+// carries them as per-session marks that the script thread publishes and the
+// region frame answers from, because the frame answers a run-time call while
+// the thread that owns the session is blocked inside it. It is not the VM's
+// state.
+//
+// Ported to Rust for Ferroan from
+//   Source/InWorldz.Phlox/VM/RuntimeState.cs 284-302 (StartTimeOnSimulator,
+//     OtherRuntime and TotalRuntime), 403 (the constructor's Reset call) and
+//     565-569 (ResetRuntime)
+//   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+// Ferroan changes: Copyright (c) 2026 Ferroan contributors,
+// SPDX-License-Identifier: MIT
+
+//! The script-time state behind the Time row's three script functions
+//! (Q510, P4.G12.13): the per-session run-time marks the frame answers
+//! `llGetTime`, `llResetTime` and `llGetAndResetTime` from, and the clock
+//! they are measured on.
+//!
+//! The pin keeps each script's run time in its `RuntimeState`, on the
+//! engine's one tick source (`RuntimeState.cs` 284-302 and 565-569 at
+//! Pin10 7dbaf74dd6): `TotalRuntime` is `OtherRuntime +
+//! ((Clock.GetLongTickCount() - StartTimeOnSimulator) / 1000.0f)`, and
+//! `ResetRuntime` sets `OtherRuntime` to 0 and `StartTimeOnSimulator` to
+//! the clock's reading now. A fresh script's state is built with the
+//! start reading (`RuntimeState.cs` 403's `Reset()` in the constructor),
+//! so the first read is exactly 0 on a clock that has not moved.
+//!
+//! The marks live here, in state both the script thread and the region
+//! frame reach, because a scene call is answered by the frame while the
+//! script thread that owns the session is blocked inside it (D181): the
+//! frame cannot ask the thread for its state during the answer, so the
+//! thread publishes the marks and the frame computes the answer from
+//! them. The clock basis is shared for the same reason — the frame reads
+//! the same frozen cell `ScriptThread::set_region_clock` writes (the pin's
+//! `Clock.SetSourceForTesting`, the seam the recording freezes) and the
+//! same epoch the thread's monotonic readings use, so a frozen recording
+//! reads exactly and a live region reads the thread's own clock.
+//!
+//! The map is bounded by the session bounds it mirrors: a mark goes in
+//! where a session is admitted and comes out where the session comes out,
+//! so it holds no more entries than the thread holds sessions, and those
+//! are what `script.region-held` and `script.rezzed` bound
+//! (docs/LIMITS.md). The map carries no bound of its own and adds no
+//! limit id.
+//!
+//! The retiring paths, named, because the claim above is only as good as
+//! the list and "the derez" is not on it. A held (`SessionId::Item`) mark
+//! is published at the region start's admission (`thread.rs` 3355) and
+//! retired on every path that drops the session: the start's lane fault
+//! (3412) and its first-drive fault (3478), a held drive's lane fault
+//! (1482) and fault or kill (1520), a timer restart's fault (1664), and the
+//! two clears that end the thread: `Command::Stop`'s own (3276) and the one
+//! past the loop's closing brace (4161), which covers every other route the
+//! loop leaves by breaking — the three breaks in the command select where the
+//! channel ends. A frame therefore reads no stale session however the thread
+//! ended, a panic unwinding through a drive being the one exception; what
+//! such a thread leaves is bounded by the session bounds above, and the frame
+//! reads a runtime only for a session that runtime's own thread published, so
+//! no live script can read what a dead one left. The three in the held-drive
+//! helpers each sit beside the `started.remove` that drops the session, and
+//! the two in the start handler retire a mark published before the session
+//! was kept (3457's insert comes after them), so there is no path that drops
+//! a held session and leaves its mark.
+//!
+//! A rezzed (`SessionId::Rez`) mark's whole life is the rez run that
+//! publishes it: it goes in before the `state_entry` drive (3815) and comes
+//! out when that drive returns, whatever it returned (3824), so a rezzed
+//! script is never in the map while it is held. `Command::Derez` removes
+//! the id from the rezzed set and nothing else (3853-3856), which is why it
+//! retires no mark — there is none left to retire, and a region that rezzes
+//! and derez's a thousand scripts leaves the map as empty as it started.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
+use std::time::Instant;
+
+use crate::scene::SessionId;
+
+/// The frozen clock's "not frozen" value. [`SharedClock::now_ms`] reads
+/// the cell's `u64::MAX` as no freeze; a freeze reading of exactly
+/// `u64::MAX` is therefore not expressible, a millisecond count no test
+/// or region reaches (the pin's own clock is milliseconds since boot).
+const NOT_FROZEN: u64 = u64::MAX;
+
+/// One session's run-time mark: the clock reading its run time started
+/// at (`RuntimeState.StartTimeOnSimulator`) and the seconds carried in
+/// from earlier sessions (`RuntimeState.OtherRuntime`, which only a
+/// state restore sets — a Ferroan restore carries no marks until P4.27c
+/// wires host state into the save payload, D181).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct RuntimeMark {
+    start_ms: u64,
+    other_s: f32,
+}
+
+impl RuntimeMark {
+    /// The pin's `TotalRuntime`: `OtherRuntime + ((now - start) / 1000.0f)`
+    /// (`RuntimeState.cs` 296-301), in the pin's own float order — the
+    /// millisecond difference converted to `f32`, divided by 1000.0f,
+    /// added to `OtherRuntime`. A `now` behind the start wraps the way
+    /// C#'s unchecked `UInt64` subtraction wraps, which is what the pin
+    /// does with a clock moved backwards.
+    fn total_runtime_s(&self, now_ms: u64) -> f32 {
+        let delta_ms = now_ms.wrapping_sub(self.start_ms);
+        self.other_s + (delta_ms as f32) / 1000.0
+    }
+}
+
+/// The clock every run-time mark is measured on: the script thread's own
+/// monotonic milliseconds since its epoch, or the frozen reading
+/// [`ScriptThread::set_region_clock`](crate::ScriptThread::set_region_clock)
+/// wrote — the pin's one tick source (`InWorldz.Phlox.Util.Clock`) and
+/// its `SetSourceForTesting` seam, shared here so the frame answers a
+/// run-time call on the same reading the thread's scheduler uses.
+pub struct SharedClock {
+    epoch: Instant,
+    frozen: AtomicU64,
+}
+
+impl SharedClock {
+    pub(crate) fn new(epoch: Instant) -> Self {
+        Self {
+            epoch,
+            frozen: AtomicU64::new(NOT_FROZEN),
+        }
+    }
+
+    /// The epoch the thread's monotonic readings count from. The lane's
+    /// own clock shares it (`LaneClock::Monotonic`), as before the split.
+    pub fn epoch(&self) -> Instant {
+        self.epoch
+    }
+
+    /// The reading now: the frozen value when the cell holds one, else
+    /// the thread's monotonic milliseconds since the epoch, saturated
+    /// the way `region_clock` saturates.
+    pub fn now_ms(&self) -> u64 {
+        let frozen = self.frozen.load(Ordering::Acquire);
+        if frozen == NOT_FROZEN {
+            u64::try_from(self.epoch.elapsed().as_millis()).unwrap_or(u64::MAX)
+        } else {
+            frozen
+        }
+    }
+
+    /// Freeze the clock at `now`, or lift the freeze with `None`.
+    pub(crate) fn freeze(&self, now: Option<u64>) {
+        self.frozen
+            .store(now.unwrap_or(NOT_FROZEN), Ordering::Release);
+    }
+}
+
+/// The run-time marks and their clock, shared between the script thread
+/// (which publishes a mark where a session is admitted and retires it
+/// where the session ends) and the region frame (which answers the three
+/// script-time calls from it, D181's answer path).
+pub struct SharedRuntime {
+    clock: SharedClock,
+    marks: Mutex<HashMap<SessionId, RuntimeMark>>,
+}
+
+impl SharedRuntime {
+    pub(crate) fn new(epoch: Instant) -> Arc<Self> {
+        Arc::new(Self {
+            clock: SharedClock::new(epoch),
+            marks: Mutex::new(HashMap::new()),
+        })
+    }
+
+    /// The clock the marks are measured on.
+    pub fn clock(&self) -> &SharedClock {
+        &self.clock
+    }
+
+    /// The clock's reading now — the frame answers a run-time call at
+    /// this reading, as the pin's `TotalRuntime` reads `Clock.Now` at the
+    /// call.
+    pub fn now_ms(&self) -> u64 {
+        self.clock.now_ms()
+    }
+
+    /// Publish a session's mark at `start_ms`: the session started its
+    /// run time now, as the pin's fresh `RuntimeState` does
+    /// (`RuntimeState.cs` 403). A mark already under the id is replaced —
+    /// the admission that made it stale has ended the old session.
+    pub fn mark(&self, id: SessionId, start_ms: u64) {
+        let mut marks = self.lock_marks();
+        marks.insert(
+            id,
+            RuntimeMark {
+                start_ms,
+                other_s: 0.0,
+            },
+        );
+    }
+
+    /// Retire a session's mark, where the thread retires the session
+    /// itself. An id with no mark is not an error: the retire runs beside
+    /// the session's own removal, and a refusal that never admitted the
+    /// session has nothing to retire.
+    pub fn forget(&self, id: SessionId) {
+        let mut marks = self.lock_marks();
+        marks.remove(&id);
+    }
+
+    /// Drop every mark. The thread runs it twice: on `Command::Stop`, and
+    /// past the loop's closing brace, which covers every other route the loop
+    /// leaves by breaking — the three breaks in the command select where the
+    /// channel ends. A frame therefore reads no stale session however the
+    /// thread ended; a panic unwinding through a drive is the one exception,
+    /// and what it leaves is bounded by the session bounds the map mirrors.
+    pub fn clear(&self) {
+        let mut marks = self.lock_marks();
+        marks.clear();
+    }
+
+    /// The session's run time in seconds at the clock's reading now, or
+    /// `None` when no mark is held: the pin's `m_thisScript?.ScriptState`
+    /// null answers `0f` only for a script with no state at all, and a
+    /// Ferroan session without a mark is the internal mismatch the frame
+    /// refuses rather than answer a guess from.
+    pub fn runtime_s(&self, id: SessionId) -> Option<f32> {
+        let marks = self.lock_marks();
+        marks
+            .get(&id)
+            .map(|mark| mark.total_runtime_s(self.clock.now_ms()))
+    }
+
+    /// Reset the session's run time at the reading now: `OtherRuntime` to
+    /// 0 and the start to now (`RuntimeState.ResetRuntime`, 565-569).
+    /// `false` when no mark is held — the caller's internal mismatch, not
+    /// a silent no-op.
+    pub fn reset(&self, id: SessionId) -> bool {
+        let mut marks = self.lock_marks();
+        match marks.get_mut(&id) {
+            None => false,
+            Some(mark) => {
+                mark.start_ms = self.clock.now_ms();
+                mark.other_s = 0.0;
+                true
+            }
+        }
+    }
+
+    /// `llGetAndResetTime`'s answer at the reading now — the run time
+    /// before the reset — and the reset itself, the pin's two calls
+    /// (`LSLSystemAPI.cs` 1939-1944) on one reading: under a frozen clock
+    /// the pin's own two reads are the same reading, and a live region
+    /// gains no more than its clock's own jitter between them.
+    pub fn get_and_reset_s(&self, id: SessionId) -> Option<f32> {
+        let mut marks = self.lock_marks();
+        let mark = marks.get(&id)?;
+        let now_ms = self.clock.now_ms();
+        let elapsed = mark.total_runtime_s(now_ms);
+        if let Some(mark) = marks.get_mut(&id) {
+            mark.start_ms = now_ms;
+            mark.other_s = 0.0;
+        }
+        Some(elapsed)
+    }
+
+    fn lock_marks(&self) -> std::sync::MutexGuard<'_, HashMap<SessionId, RuntimeMark>> {
+        self.marks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use uuid::Uuid;
+
+    /// A frozen runtime at a base reading, for the arithmetic tests.
+    fn frozen_runtime(base: u64) -> Arc<SharedRuntime> {
+        let runtime = SharedRuntime::new(Instant::now());
+        runtime.clock.freeze(Some(base));
+        runtime
+    }
+
+    /// The pin's `TotalRuntime` float arithmetic, against the values the
+    /// committed recording carries (`fixtures/time-row/measurements.txt`,
+    /// `runtime` section — the first round's probe.cs, committed as
+    /// `tools/time-oracle`; the pin's own engine answers the same spans
+    /// as `fixtures/script-oracle/time.txt`'s `engine-read` lines): each
+    /// `now` against the same `start` of 1_000_000, the bits the
+    /// recording's `BitConverter.SingleToInt32Bits` printed.
+    #[test]
+    fn the_runtime_arithmetic_is_the_pins_float_arithmetic() {
+        let runtime = frozen_runtime(1_000_000);
+        let id = SessionId::Item(Uuid::nil());
+        runtime.mark(id, 1_000_000);
+        let cases: [(u64, u32); 6] = [
+            (1_000_000, 0x0000_0000),  // 0
+            (1_002_500, 0x4020_0000),  // 2.5
+            (1_000_750, 0x3f40_0000),  // 0.75
+            (1_090_061, 0x42b4_1f3b),  // 90.061
+            (17_779_717, 0x4683_176f), // 16779.717
+            (18_779_717, 0x468a_e76f), // 17779.717
+        ];
+        for (now, bits) in cases {
+            runtime.clock.freeze(Some(now));
+            let got = runtime.runtime_s(id).expect("the mark is held");
+            assert_eq!(
+                got.to_bits(),
+                bits,
+                "the runtime at {now} is {got:?}, bits {:#x}, not the pin's {bits:#x}",
+                got.to_bits()
+            );
+        }
+    }
+
+    /// A mark whose run time was carried in (the pin's restore shape,
+    /// `SerializedRuntimeState.cs` 353) adds to the live span: the
+    /// recording's `runtime` section measures
+    /// `100.25 + 2.5 = 102.75` at bits `42cd8000`.
+    #[test]
+    fn a_carried_runtime_adds_to_the_live_span() {
+        let runtime = frozen_runtime(1_000_000);
+        let id = SessionId::Item(Uuid::nil());
+        runtime.mark(id, 1_000_000);
+        // The pin's restore path sets `OtherRuntime` directly; Ferroan's
+        // marks carry 0 until P4.27c, so the test drives the arithmetic
+        // through the mark itself.
+        {
+            let mut marks = runtime.lock_marks();
+            marks.get_mut(&id).expect("the mark").other_s = 100.25;
+        }
+        runtime.clock.freeze(Some(1_002_500));
+        let got = runtime.runtime_s(id).expect("the mark is held");
+        assert_eq!(got.to_bits(), 0x42cd_8000, "100.25 + 2.5 lost bits");
+    }
+
+    /// A clock moved backwards wraps the subtraction the way C#'s
+    /// unchecked `UInt64` does — the pin's shape for the same move.
+    #[test]
+    fn a_backwards_clock_wraps_like_the_pins_unchecked_subtraction() {
+        let runtime = frozen_runtime(2_000_000);
+        let id = SessionId::Item(Uuid::nil());
+        runtime.mark(id, 1_000_000);
+        runtime.clock.freeze(Some(500_000));
+        let got = runtime.runtime_s(id).expect("the mark is held");
+        assert!(got.is_finite() && got > 1e15, "the wrap lost: {got}");
+        let wrapped = 500_000u64.wrapping_sub(1_000_000);
+        assert_eq!(got, 0.0 + (wrapped as f32) / 1000.0);
+    }
+
+    /// `get_and_reset_s` answers the span before the reset and leaves the
+    /// mark starting at the same reading, exactly 0 after; `reset` alone
+    /// leaves it 0 too.
+    #[test]
+    fn the_reset_answers_the_span_and_leaves_zero() {
+        let runtime = frozen_runtime(1_000_000);
+        let id = SessionId::Item(Uuid::nil());
+        runtime.mark(id, 1_000_000);
+        runtime.clock.freeze(Some(1_002_500));
+        assert_eq!(runtime.get_and_reset_s(id), Some(2.5));
+        assert_eq!(runtime.runtime_s(id), Some(0.0));
+        runtime.clock.freeze(Some(1_090_061));
+        assert_eq!(runtime.runtime_s(id), Some(87.561f32));
+        runtime.reset(id);
+        assert_eq!(runtime.runtime_s(id), Some(0.0));
+    }
+
+    /// An id with no mark answers `None` on every read, and `forget` and
+    /// `clear` retire what was published.
+    #[test]
+    fn the_marks_follow_the_sessions() {
+        let runtime = frozen_runtime(1_000_000);
+        let a = SessionId::Item(Uuid::from_u128(510_001));
+        let b = SessionId::Rez(7);
+        assert_eq!(runtime.runtime_s(a), None);
+        runtime.mark(a, 1_000_000);
+        runtime.mark(b, 1_000_000);
+        runtime.clock.freeze(Some(1_001_000));
+        assert_eq!(runtime.runtime_s(a), Some(1.0));
+        assert_eq!(runtime.runtime_s(b), Some(1.0));
+        runtime.forget(a);
+        assert_eq!(runtime.runtime_s(a), None);
+        assert_eq!(runtime.runtime_s(b), Some(1.0));
+        runtime.clear();
+        assert_eq!(runtime.runtime_s(b), None);
+    }
+
+    /// The freeze lifts with `None`: the reading falls back to the epoch
+    /// basis, small and growing, where the frozen value was large.
+    #[test]
+    fn the_freeze_lifts() {
+        let runtime = SharedRuntime::new(Instant::now());
+        runtime.clock.freeze(Some(9_000_000_000));
+        assert_eq!(runtime.now_ms(), 9_000_000_000);
+        runtime.clock.freeze(None);
+        let live = runtime.now_ms();
+        assert!(
+            live < 60_000,
+            "the unfrozen reading is {live} ms, not the thread's own"
+        );
+    }
+
+    /// The measurement oracle's committed recording —
+    /// `fixtures/time-row/measurements.txt`, written by `tools/time-oracle`
+    /// at the pin its header names — matched against every literal the Time
+    /// row's tests hold: each `wall`, `truncate`, `runtime` and `order`
+    /// line is re-driven through the production answers and compared with
+    /// the recording's own values, and the file's SHA-256 against the
+    /// digest committed beside it, so neither side moves without the other
+    /// failing. The test lives in this module because the carried-runtime
+    /// line needs `lock_marks`, private here; `time_replay.rs` ties the
+    /// getters line's four literals beside its own constants. The `winid`
+    /// and `culture` sections are evidence for the deviations the crate
+    /// README and this row's found doc name, and no literal cites them.
+    #[test]
+    fn the_time_row_measurements_match_every_literal() {
+        use crate::{
+            WallNow, ZoneLookup, date_text, gmt_seconds, lookup_zone, timestamp_text, unix_seconds,
+            wallclock_seconds,
+        };
+        use chrono::Timelike;
+        use sha2::Digest;
+        use std::path::Path;
+
+        let text = include_str!("../../../fixtures/time-row/measurements.txt");
+
+        // The digest: the file moved only together with its digest.
+        let digest = std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../fixtures/time-row/measurements.sha256"),
+        )
+        .expect("the measurement's digest");
+        let mut hasher = sha2::Sha256::new();
+        hasher.update(text.as_bytes());
+        let computed: String = hasher
+            .finalize()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        assert_eq!(
+            digest,
+            format!("{computed}\n"),
+            "the measurement moved without its digest"
+        );
+
+        // The sections: comment lines describe, and `# section <name>`
+        // opens one.
+        let mut sections: Vec<(&str, Vec<&str>)> = Vec::new();
+        for line in text.lines() {
+            if let Some(name) = line.strip_prefix("# section ") {
+                sections.push((name, Vec::new()));
+            } else if line.starts_with('#') || line.trim().is_empty() {
+                continue;
+            } else {
+                sections
+                    .last_mut()
+                    .expect("a section header precedes every line")
+                    .1
+                    .push(line);
+            }
+        }
+        let section = |name: &str| -> Vec<&str> {
+            sections
+                .iter()
+                .find(|(n, _)| *n == name)
+                .unwrap_or_else(|| panic!("the measurement holds no {name} section"))
+                .1
+                .clone()
+        };
+        fn value<'a>(line: &'a str, key: &str) -> &'a str {
+            for word in line.split(' ') {
+                if let Some(rest) = word.strip_prefix(key)
+                    && let Some(found) = rest.strip_prefix('=')
+                {
+                    return found;
+                }
+            }
+            panic!("the line holds no {key}=: {line}");
+        }
+        fn words(line: &str) -> Vec<&str> {
+            line.split(' ').filter(|word| !word.is_empty()).collect()
+        }
+        fn bits(hex: &str) -> u32 {
+            u32::from_str_radix(hex, 16).unwrap_or_else(|e| panic!("bad bits {hex}: {e}"))
+        }
+        fn floats(spelling: &str) -> f32 {
+            spelling
+                .parse()
+                .unwrap_or_else(|e| panic!("bad float {spelling}: {e}"))
+        }
+        fn instant(spelling: &str) -> WallNow {
+            let parsed = chrono::DateTime::parse_from_rfc3339(spelling)
+                .unwrap_or_else(|e| panic!("the measurement's instant {spelling}: {e}"));
+            let utc = parsed.with_timezone(&chrono::Utc);
+            WallNow {
+                secs: utc.timestamp(),
+                nanos: utc.nanosecond(),
+            }
+        }
+
+        let la = match lookup_zone("America/Los_Angeles") {
+            ZoneLookup::Known(zone) => zone,
+            other => panic!("the IANA id did not resolve: {other:?}"),
+        };
+
+        // The wall section: the ten seam instants, the GMT bit case and
+        // the getters section's injected instant, each re-derived.
+        let wall = section("wall");
+        assert_eq!(wall.len(), 12, "the wall section's line count moved");
+        for line in wall {
+            if let Some(rest) = line.strip_prefix("getters ") {
+                let now = instant(value(rest, "ts"));
+                assert_eq!(
+                    timestamp_text(now),
+                    value(rest, "ts"),
+                    "the timestamp at {line}"
+                );
+                assert_eq!(date_text(now), value(rest, "date"), "the date at {line}");
+                assert_eq!(
+                    gmt_seconds(now).to_bits(),
+                    bits(value(rest, "gmtbits")),
+                    "the GMT clock at {line}"
+                );
+                assert_eq!(
+                    floats(value(rest, "gmt")).to_bits(),
+                    bits(value(rest, "gmtbits")),
+                    "the GMT value's own bits at {line}"
+                );
+                assert_eq!(
+                    unix_seconds(now),
+                    value(rest, "unix")
+                        .parse::<i32>()
+                        .expect("the Unix seconds"),
+                    "the Unix seconds at {line}"
+                );
+                continue;
+            }
+            let line_words = words(line);
+            if line_words[0] == "gmt" && line_words[1] == "ms" {
+                let now = instant(line_words[2]);
+                assert_eq!(
+                    gmt_seconds(now).to_bits(),
+                    bits(value(line, "bits")),
+                    "the GMT ms case at {line}"
+                );
+                assert_eq!(
+                    floats(value(line, "val")).to_bits(),
+                    bits(value(line, "bits")),
+                    "the GMT ms value's own bits at {line}"
+                );
+                continue;
+            }
+            let now = instant(line_words[0]);
+            assert_eq!(
+                wallclock_seconds(now, Some(&la)).to_bits(),
+                floats(value(line, "la")).to_bits(),
+                "the Pacific wall clock at {line}"
+            );
+            assert_eq!(
+                wallclock_seconds(now, None).to_bits(),
+                floats(value(line, "utc")).to_bits(),
+                "the UTC wall clock at {line}"
+            );
+            assert_eq!(
+                gmt_seconds(now).to_bits(),
+                floats(value(line, "gmt")).to_bits(),
+                "the GMT clock at {line}"
+            );
+            assert_eq!(
+                unix_seconds(now),
+                value(line, "unix")
+                    .parse::<i32>()
+                    .expect("the Unix seconds"),
+                "the Unix seconds at {line}"
+            );
+            assert_eq!(
+                timestamp_text(now),
+                value(line, "ts"),
+                "the timestamp at {line}"
+            );
+            assert_eq!(date_text(now), value(line, "date"), "the date at {line}");
+        }
+
+        // The truncate section: the four tick instants through the text
+        // and the GMT clock, and the wall clock's own truncation at the
+        // same four, paired by their tick count.
+        let truncate = section("truncate");
+        let tick_lines: Vec<&str> = truncate
+            .iter()
+            .copied()
+            .filter(|line| line.starts_with("ticks="))
+            .collect();
+        let wall_lines: Vec<&str> = truncate
+            .iter()
+            .copied()
+            .filter(|line| line.starts_with("wall "))
+            .collect();
+        assert_eq!(
+            tick_lines.len(),
+            4,
+            "the truncate section's tick lines moved"
+        );
+        assert_eq!(
+            wall_lines.len(),
+            4,
+            "the truncate section's wall lines moved"
+        );
+        for (tick_line, wall_line) in tick_lines.iter().zip(&wall_lines) {
+            assert_eq!(
+                value(wall_line, "ticks"),
+                value(tick_line, "ticks"),
+                "the wall line is not paired with the tick line"
+            );
+            let now = instant(value(tick_line, "seven"));
+            assert_eq!(
+                timestamp_text(now),
+                value(tick_line, "six"),
+                "the six digits at {tick_line}"
+            );
+            assert_eq!(
+                gmt_seconds(now).to_bits(),
+                bits(value(tick_line, "gmtbits")),
+                "the GMT bits at {tick_line}"
+            );
+            assert_eq!(
+                floats(value(tick_line, "gmt")).to_bits(),
+                bits(value(tick_line, "gmtbits")),
+                "the GMT value's own bits at {tick_line}"
+            );
+            let last = words(wall_line).pop().expect("the wall value");
+            assert_eq!(
+                wallclock_seconds(now, Some(&la)).to_bits(),
+                floats(last).to_bits(),
+                "the wall clock at {tick_line}"
+            );
+        }
+
+        // The runtime section: every line re-driven through the shared
+        // state the frame answers from, at the recording's own start.
+        let id = SessionId::Item(Uuid::nil());
+        let runtime_lines = section("runtime");
+        for line in &runtime_lines {
+            let line_words = words(line);
+            let arrow = line_words
+                .iter()
+                .position(|word| *word == "->")
+                .expect("the arrow");
+            let want = bits(value(line, "bits"));
+            assert_eq!(
+                floats(line_words[arrow + 1]).to_bits(),
+                want,
+                "the line's own R spelling at {line}"
+            );
+            if let Some(rest) = line.strip_prefix("runtime other=") {
+                let carried = floats(words(rest).first().copied().expect("the carried value"));
+                let now: u64 = value(rest, "now").parse().expect("the reading");
+                let runtime = frozen_runtime(1_000_000);
+                runtime.mark(id, 1_000_000);
+                {
+                    let mut marks = runtime.lock_marks();
+                    marks.get_mut(&id).expect("the mark").other_s = carried;
+                }
+                runtime.clock.freeze(Some(now));
+                let got = runtime.runtime_s(id).expect("the mark is held");
+                assert_eq!(got.to_bits(), want, "the carried-runtime line at {line}");
+                continue;
+            }
+            let now: u64 = value(line, "now").parse().expect("the reading");
+            let runtime = frozen_runtime(1_000_000);
+            runtime.mark(id, 1_000_000);
+            runtime.clock.freeze(Some(now));
+            let got = runtime.runtime_s(id).expect("the mark is held");
+            assert_eq!(got.to_bits(), want, "the runtime line at {line}");
+        }
+
+        // The order section: the two conversion orders agree at every line
+        // — the equivalent mutant this row's found doc names — the f32
+        // order equals the runtime section's own answer for the same span,
+        // and the wrapped span is re-driven through the shared state.
+        for line in section("order") {
+            let line_words = words(line);
+            let what = line_words[0];
+            assert_eq!(
+                value(line, "same"),
+                "True",
+                "the two orders diverge at {line}"
+            );
+            let hexes: Vec<u32> = line_words
+                .iter()
+                .filter_map(|word| word.strip_prefix("bits="))
+                .map(bits)
+                .collect();
+            assert_eq!(hexes.len(), 2, "the order line's two bit fields at {line}");
+            assert_eq!(hexes[0], hexes[1], "the two orders' bits at {line}");
+            let f32_word = line_words
+                .iter()
+                .find(|word| word.starts_with("f32order="))
+                .copied()
+                .expect("the f32 field");
+            assert_eq!(
+                floats(f32_word.strip_prefix("f32order=").expect("the f32 value")).to_bits(),
+                hexes[0],
+                "the f32 spelling's own bits at {line}"
+            );
+            let delta: u64 = value(line, "delta").parse().expect("the delta");
+            let now = delta.wrapping_add(1_000_000);
+            if what == "wrap" {
+                let runtime = frozen_runtime(2_000_000);
+                runtime.mark(id, 1_000_000);
+                runtime.clock.freeze(Some(now));
+                let got = runtime.runtime_s(id).expect("the mark is held");
+                assert_eq!(got.to_bits(), hexes[0], "the wrapped span at {line}");
+                continue;
+            }
+            let prefix = if what == "other=100.25" {
+                "runtime other="
+            } else {
+                "runtime now="
+            };
+            let found = runtime_lines
+                .iter()
+                .find(|line| {
+                    line.starts_with(prefix)
+                        && value(line, "now").parse::<u64>().expect("the reading") == now
+                })
+                .unwrap_or_else(|| {
+                    panic!("the runtime section holds no {prefix}line at now={now}")
+                });
+            assert_eq!(
+                value(found, "bits"),
+                line_words[3]
+                    .strip_prefix("bits=")
+                    .expect("the first bits field"),
+                "the f32 order's bits differ from the runtime section's at {line}"
+            );
+        }
+    }
+}
