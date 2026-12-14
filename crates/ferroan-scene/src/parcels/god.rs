@@ -46,8 +46,9 @@
 //!
 //! Neither function sends and neither reads the presence. The gates that do —
 //! `Permissions.IsGod` at 1731 and the presence and `sp.IsGod` tests at
-//! 2394-2402 — are the caller's, and the frame's god-mark arm records why it
-//! reads the region's administrator rule for `sp.IsGod`.
+//! 2394-2402 — are the caller's, and the frame's god-mark arm records what
+//! `sp.IsGod` is: the `GodController`'s flag, which is not the administrator
+//! rule 1731 reads.
 //!
 //! The observations behind each write are in
 //! [fixtures/god-land](../../../../fixtures/god-land/README.md), recorded by
