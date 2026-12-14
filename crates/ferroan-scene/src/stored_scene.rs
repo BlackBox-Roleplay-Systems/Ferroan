@@ -10069,4 +10069,3 @@ mod sound_tests {
         assert_eq!(scene.groups[0].parts[0].sound_radius, 0.0);
     }
 }
-

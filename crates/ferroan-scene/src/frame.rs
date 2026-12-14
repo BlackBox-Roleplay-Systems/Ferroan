@@ -48607,6 +48607,110 @@ mod tests {
         );
     }
 
+    /// `SoundModule.TriggerSound` 179–189: an attachment is served only through
+    /// its wearer, and Ferroan tracks no wearer (`SceneObjectGroup.AttachedAvatar`
+    /// is not modelled), so the port returns without sending — the pin's own
+    /// answer for a zero `AttachedAvatar`, whose `TryGetScenePresence` fails at
+    /// 184. The registry that makes the branch reachable is Q571a's: its
+    /// `Scene::add_attachment` writes it through `StoredScene::set_attachment`,
+    /// the writer this test drives directly, because the production attach path
+    /// (P2.13c) is the caller that will one day reach it. The refusal happens
+    /// before the radius is read, so the part keeps its 0; clearing the mark
+    /// and firing the same trigger again delivers it and writes MaxDistance
+    /// back, so the refusal is the guard's and not the distance's. A mutant
+    /// that dropped the guard turns the first half red, and one that moved
+    /// the guard after the radius handling turns the kept-zero assertion red.
+    /// (docs/found/Q610.md F1.)
+    #[test]
+    fn an_attached_part_sends_no_sound_because_no_wearer_is_tracked() {
+        let prim = Uuid::from_u128(0x712);
+        let owner = Uuid::from_u128(0x812);
+        let at = [128.0, 128.0, 30.0];
+        let mut part = crate::xml::blank_part();
+        part.uuid = prim;
+        part.owner_id = owner;
+        part.group_position = at;
+        part.shape.pcode = 9;
+        part.shape.scale = [1.0, 1.0, 1.0];
+        let groups = vec![crate::ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        }];
+        let frame = TerrainFrame::with_objects(None, Arc::new(groups), None).unwrap();
+        let near = Uuid::from_u128(1);
+        let near_feed = attach(&frame, near).1;
+        // 10 m from the part; `reuse` gives the login pose the actor that
+        // makes it a root.
+        login(&frame, near, pose_at([138.0, 128.0, 30.0]));
+        reuse(&frame, near);
+        frame
+            .set_sound(100.0, 0x101_0000_0003)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+
+        let trigger = || crate::sound::TriggerSound {
+            sound_id: Uuid::from_u128(0x512),
+            owner_id: owner,
+            object_id: prim,
+            parent_id: prim,
+            gain: 1.0,
+            position: at,
+            handle: 0x101_0000_0003,
+        };
+        let local_id = frame.objects.sound_target(prim).expect("the prim").local_id;
+
+        // Q571a's registry writer marks the group the way the C# attach path
+        // does, and the guard at 179–189 then refuses: nothing is sent, and
+        // the radius write-back at 192–196 does not happen either, because
+        // the pin returns at 184 before it reads the radius at 191.
+        frame.objects.set_attachment(local_id, 4);
+        let target = frame.objects.sound_target(prim).expect("the prim");
+        assert!(target.attachment, "the registry mark is read back");
+        assert_eq!(target.sound_radius, 0.0, "unmarked until now");
+        frame.trigger_sound(trigger()).unwrap();
+        wait_frames(&frame, 2);
+        assert!(
+            sounds_in(&near_feed).is_empty(),
+            "an attachment with no tracked wearer sends nothing"
+        );
+        assert_eq!(
+            frame
+                .objects
+                .sound_target(prim)
+                .expect("the prim")
+                .sound_radius,
+            0.0,
+            "the refusal happens before the radius is read"
+        );
+
+        // The control half: unmarked, the very same trigger is delivered to
+        // the 10 m presence and writes MaxDistance back. A mutant that
+        // dropped the guard above turns the first half red; a mutant that
+        // moved it after the radius handling turns the second assertion red.
+        frame.objects.clear_attachment(local_id);
+        assert!(
+            !frame
+                .objects
+                .sound_target(prim)
+                .expect("the prim")
+                .attachment
+        );
+        frame.trigger_sound(trigger()).unwrap();
+        wait_frames(&frame, 2);
+        assert_eq!(sounds_in(&near_feed).len(), 1, "10 m is inside 100 m");
+        assert_eq!(
+            frame
+                .objects
+                .sound_target(prim)
+                .expect("the prim")
+                .sound_radius,
+            100.0,
+            "MaxDistance was written back on the served trigger"
+        );
+    }
+
     /// `SoundModule.TriggerSoundLimited` (`SoundModule.cs` 427–454) end to end.
     /// The distance limit is `MaxDistance` and refuses what is past it (440); the
     /// box is inclusive on all six faces (`Util.IsInsideBox`, `Util.cs`
