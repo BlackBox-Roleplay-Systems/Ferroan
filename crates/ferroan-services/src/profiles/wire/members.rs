@@ -50,8 +50,17 @@
 //! carries it as through `UUID.TryParse`, which leaves the zero UUID where the
 //! text is not a UUID — so a bad text field reads as the zero UUID rather than
 //! failing. `fixtures/profiles/scalars.json` records what the pinned runtime
-//! answers for each of the twenty-eight spellings, the braced and `urn:uuid:`
+//! answers for each of the thirty-one spellings, the braced and `urn:uuid:`
 //! ones the pin refuses among them.
+//!
+//! A field is read by the type it declares, not by the type the value carries,
+//! so a map whose member is the wrong OSD type coerces rather than falling back
+//! to a default: an `int` field reads `" 42"` as 42 and `1.5` as 2, a `byte`
+//! field reads `-1` as 255, a `bool` field reads `"abc"` as true, and a `string`
+//! field reads `true` as `"1"` and an infinity as `∞`. `members.json`'s
+//! `coerce` array records every one of those cells and `coerce_numbers` the
+//! JSON number texts, including the two that do not fit an `int`; the accessors
+//! below are those answers and nothing else.
 
 use super::value::Osd;
 use crate::dotnet::parse_uuid;
@@ -97,7 +106,7 @@ fn uuid_of(osd: &Osd) -> Uuid {
         // the text is not a UUID. [`parse_uuid`] is that rule, measured against
         // the pinned `UtopiaSkye.OpenMetaverse.Types` 1.2.9, and
         // `fixtures/profiles/scalars.json` records what `DeserializeMembers`
-        // answers for each of its twenty-eight spellings. Rust's
+        // answers for each of its thirty-one spellings. Rust's
         // `Uuid::parse_str` is not the same rule: it also takes the braced and
         // `urn:uuid:` texts the pin refuses, and refuses the space-padded ones
         // the pin accepts.
@@ -106,35 +115,103 @@ fn uuid_of(osd: &Osd) -> Uuid {
     }
 }
 
+/// `OSD.DeserializeMembers` reads a field by the type it declares, not by the
+/// OSD's, so a value of another type is coerced into it rather than left out.
+/// `fixtures/profiles/members.json`'s `coerce` array carries one row per
+/// (declared kind, form a body can carry) — thirty-nine forms across the five
+/// kinds and the one field whose C# default is null — and every arm below is
+/// one of those cells, read rather than assumed.
 fn int_of(osd: &Osd) -> i32 {
     match osd {
+        // An `OSDInteger` is thirty-two bits wide, so a JSON number past it is
+        // a Long, which the reader boxes as an i64 and this cast truncates —
+        // what the pin's own cast does, and why `4294967301`, the
+        // `expirationdate` the profiles store reads back, arrives as `5`.
         Osd::Integer(value) => *value as i32,
+        Osd::Boolean(value) => i32::from(*value),
+        Osd::Real(value) => real_to_i32(*value),
+        Osd::String(text) => number_of(text).map_or(0, text_to_i32),
         _ => 0,
+    }
+}
+
+/// A text read as the number it is, or `None` when it is not one. The spaces at
+/// either end are the pin's reader's, measured: `" 42"` is 42 and Rust's own
+/// parse would refuse it. The words are its too — `"Infinity"`, `"INFINITY"`,
+/// `"NaN"` and `"nan"` are all numbers here — but Rust's `inf` abbreviation is
+/// not: the record answers `"Infinity"` 2147483647 and `"inf"` 0, so the one
+/// form Rust takes and the pin refuses is the one excluded.
+fn number_of(text: &str) -> Option<f64> {
+    let text = text.trim();
+    if text.eq_ignore_ascii_case("inf") {
+        return None;
+    }
+    text.parse::<f64>().ok()
+}
+
+/// Half to even, then saturated: a Real's rule. The record answers `2` for both
+/// `1.5` and `2.5`, `-2` for both `-1.5` and `-2.5`, `0` for `NaN`, the two ends
+/// of the range for the infinities, and `2147483647` for `1e30`.
+fn real_to_i32(value: f64) -> i32 {
+    if value.is_nan() {
+        return 0;
+    }
+    let rounded = value.round_ties_even();
+    if rounded >= f64::from(i32::MAX) {
+        i32::MAX
+    } else if rounded <= f64::from(i32::MIN) {
+        i32::MIN
+    } else {
+        rounded as i32
+    }
+}
+
+/// Truncated, then saturated: a text's rule, which is not the Real's. The record
+/// answers `42` for both `"42.5"` and `"42.6"`, where rounding would answer `43`
+/// for the second; `"Infinity"` still saturates and `"NaN"` is still `0`.
+fn text_to_i32(value: f64) -> i32 {
+    if value.is_nan() {
+        return 0;
+    }
+    if value >= f64::from(i32::MAX) {
+        i32::MAX
+    } else if value <= f64::from(i32::MIN) {
+        i32::MIN
+    } else {
+        value as i32
     }
 }
 
 fn byte_of(osd: &Osd) -> u8 {
-    match osd {
-        Osd::Integer(value) => *value as u8,
-        _ => 0,
-    }
+    // The same rule and then the cast, which is what the record shows: `255`
+    // for `-1`, `44` for `300`, `255` for `int.MaxValue` and `0` for
+    // `int.MinValue`.
+    int_of(osd) as u8
 }
 
 fn bool_of(osd: &Osd) -> bool {
-    matches!(osd, Osd::Boolean(true))
+    match osd {
+        Osd::Boolean(value) => *value,
+        Osd::Integer(value) => *value != 0,
+        // `NaN` answers false, and `NaN != 0.0` is true, so the test is a
+        // comparison and not an inequality.
+        Osd::Real(value) => *value != 0.0 && !value.is_nan(),
+        // A text is not read as a number here: `"abc"` and `"42.5"` are true,
+        // while the empty string, `"0"` and `"false"` in either case are false.
+        Osd::String(text) => !text.is_empty() && text != "0" && !text.eq_ignore_ascii_case("false"),
+        _ => false,
+    }
 }
 
 fn text_of(osd: &Osd) -> String {
     match osd {
         Osd::String(text) => text.clone(),
+        Osd::Integer(value) => value.to_string(),
+        // The Real's own text, `OSDReal.AsString`: the record answers `1e+30`,
+        // `NaN`, `∞` and `-∞`, which are not Rust's `Display`.
+        Osd::Real(value) => ferroan_llsd::format_real(*value),
+        Osd::Boolean(value) => if *value { "1" } else { "0" }.to_owned(),
         _ => String::new(),
-    }
-}
-
-fn option_text_of(osd: &Osd) -> Option<String> {
-    match osd {
-        Osd::String(text) => Some(text.clone()),
-        _ => None,
     }
 }
 
@@ -314,7 +391,11 @@ impl OsdMembers for UserProfileNotes {
             self.target_id = uuid_of(osd);
         }
         if let Some(osd) = get(value, "Notes") {
-            self.notes = option_text_of(osd);
+            // `Notes` is the one field whose C# default is null, and the record
+            // answers it the same text as a string field that defaults to empty
+            // — an empty string for a null member — so it reads by the same
+            // rule and is never left at None once a body carries it.
+            self.notes = Some(text_of(osd));
         }
     }
 }

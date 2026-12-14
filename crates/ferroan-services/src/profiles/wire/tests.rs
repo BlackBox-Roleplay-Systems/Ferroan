@@ -46,6 +46,15 @@ fn scalars() -> serde_json::Value {
     .expect("scalars.json parses")
 }
 
+/// `fixtures/profiles/members.json`, compiled in so a fixture that is missing or
+/// moved fails the build rather than skipping the comparison.
+fn members() -> serde_json::Value {
+    serde_json::from_str(include_str!(
+        "../../../../../fixtures/profiles/members.json"
+    ))
+    .expect("members.json parses")
+}
+
 /// One answer the pin gave, which is `{ok, value}` or the `{ok, error,
 /// message}` a throw became; a throw is a failure here, not an expectation.
 fn recorded(row: &serde_json::Value, key: &str, context: &str) -> String {
@@ -58,6 +67,145 @@ fn recorded(row: &serde_json::Value, key: &str, context: &str) -> String {
         .as_str()
         .unwrap_or_else(|| panic!("{context}{key}"))
         .to_owned()
+}
+
+/// The input one `coerce` row records. A Real arrives by its bits, because
+/// `NaN` and the two infinities have no JSON number that round trips to them;
+/// every other form is the JSON text the pin's own writer gave it.
+fn recorded_input(row: &serde_json::Value, context: &str) -> Osd {
+    if let Some(bits) = row["bits"].as_str() {
+        let value = u64::from_str_radix(bits, 16)
+            .unwrap_or_else(|error| panic!("{context}the recorded bits are hex: {error}"));
+        return Osd::Real(f64::from_bits(value));
+    }
+    let text = row["text"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{context}the row carries no text"));
+    osd_of_text(text, context)
+}
+
+/// The value the recorded JSON text carries. It is read as a member of an
+/// object, because a bare scalar is not a document this reader accepts — the
+/// capture records a top-level array as a 500 too — and a request body does not
+/// carry one either.
+fn osd_of_text(text: &str, context: &str) -> Osd {
+    let body = format!("{{\"v\":{text}}}");
+    let parsed = deserialize_json(body.as_bytes(), MAX_RPC_DEPTH)
+        .unwrap_or_else(|error| panic!("{context}{body} parses: {error:?}"));
+    parsed.get("v").clone()
+}
+
+/// One `coerce` row read end to end: the map the recorded form goes into, the
+/// class that carries the field, and the field afterwards. The record's own
+/// field name is asserted, so a cell cannot be read by a kind that does not
+/// carry it.
+fn coerced(kind: &str, field: &str, osd: &Osd) -> String {
+    let (recorded_field, value) = match kind {
+        "uuid" => {
+            let mut map = Osd::map();
+            map.insert("ClassifiedId", osd.clone());
+            (
+                "ClassifiedId",
+                deserialize_members::<UserClassifiedAdd>(&map)
+                    .classified_id
+                    .to_string(),
+            )
+        }
+        "int" => {
+            let mut map = Osd::map();
+            map.insert("CreationDate", osd.clone());
+            (
+                "CreationDate",
+                deserialize_members::<UserClassifiedAdd>(&map)
+                    .creation_date
+                    .to_string(),
+            )
+        }
+        "byte" => {
+            let mut map = Osd::map();
+            map.insert("Flags", osd.clone());
+            (
+                "Flags",
+                deserialize_members::<UserClassifiedAdd>(&map)
+                    .flags
+                    .to_string(),
+            )
+        }
+        "bool" => {
+            let mut map = Osd::map();
+            map.insert("TopPick", osd.clone());
+            let read = deserialize_members::<UserProfilePick>(&map).top_pick;
+            // The record spells a boolean the way C#'s `Convert.ToString` does,
+            // `True` and `False`, so the read is rendered that way and not in
+            // Rust's lowercase.
+            (
+                "TopPick",
+                if read {
+                    "True".to_owned()
+                } else {
+                    "False".to_owned()
+                },
+            )
+        }
+        "string" => {
+            let mut map = Osd::map();
+            map.insert("Name", osd.clone());
+            ("Name", deserialize_members::<UserClassifiedAdd>(&map).name)
+        }
+        "string, null default" => {
+            let mut map = Osd::map();
+            map.insert("Notes", osd.clone());
+            (
+                "Notes",
+                deserialize_members::<UserProfileNotes>(&map)
+                    .notes
+                    .unwrap_or_else(|| "<null>".to_owned()),
+            )
+        }
+        other => panic!("unrecorded kind {other}"),
+    };
+    assert_eq!(
+        field, recorded_field,
+        "the record's field for a {kind} cell"
+    );
+    value
+}
+
+/// The class the record names, as the member map a fresh instance of it gives.
+fn fresh_members(label: &str) -> Osd {
+    match label {
+        "UserClassifiedAdd" => UserClassifiedAdd::fresh().to_osd(),
+        "UserProfilePick" => UserProfilePick::fresh().to_osd(),
+        "UserProfileNotes" => UserProfileNotes::fresh().to_osd(),
+        "UserProfileProperties" => UserProfileProperties::fresh().to_osd(),
+        "UserPreferences" => UserPreferences::fresh().to_osd(),
+        "UserAppData" => UserAppData::fresh().to_osd(),
+        other => panic!("unrecorded class {other}"),
+    }
+}
+
+/// The class the record names, with `map` read into a fresh instance of it and
+/// written back the way `SerializeMembers` and `SerializeJsonString` do.
+fn read_class(label: &str, map: &Osd) -> String {
+    match label {
+        "UserClassifiedAdd" => {
+            serialize_json_string(&deserialize_members::<UserClassifiedAdd>(map).to_osd())
+        }
+        "UserProfilePick" => {
+            serialize_json_string(&deserialize_members::<UserProfilePick>(map).to_osd())
+        }
+        "UserProfileNotes" => {
+            serialize_json_string(&deserialize_members::<UserProfileNotes>(map).to_osd())
+        }
+        "UserProfileProperties" => {
+            serialize_json_string(&deserialize_members::<UserProfileProperties>(map).to_osd())
+        }
+        "UserPreferences" => {
+            serialize_json_string(&deserialize_members::<UserPreferences>(map).to_osd())
+        }
+        "UserAppData" => serialize_json_string(&deserialize_members::<UserAppData>(map).to_osd()),
+        other => panic!("unrecorded class {other}"),
+    }
 }
 
 fn refuse_count(id: &str) -> u64 {
@@ -349,34 +497,29 @@ fn the_uuid_texts_match_what_deserialize_members_answers() {
 /// The `id` is copied out before the version is tested
 /// (`BaseHttpServer.cs` 1449), so a number the request sends as its `id`
 /// reaches the reply through `OSD.AsString`. This drives the real `POST /`
-/// function over those numbers and compares the reply with the record, which
+/// function over the bodies `scalars.json`'s `json_id` array records and
+/// compares the reply with what the pin's own reader answered for each, which
 /// is what keeps the unit test above from being the whole of the evidence.
+///
+/// The array also decides the status of a body the reader refuses. The pin
+/// calls `OSDParser.DeserializeJson` inside a `try` that catches only
+/// `LitJson.JsonException` (1433-1441), so a recorded `json_exception` of false
+/// means the throw escapes to the 500 with no body — which is the shape
+/// `service.json`'s "number past long" step carries, and the reason that step's
+/// own literal is in the array: it is the cell that says the mapping is the
+/// capture's and not a reading of it.
 #[test]
 fn a_real_id_reaches_the_reply_as_the_pin_writes_it() {
     let fixture = scalars();
     let reals = fixture["reals"].as_array().expect("reals is an array");
+    let rows = fixture["json_id"].as_array().expect("json_id is an array");
     let registry = JsonRpcRegistry::new();
-    // Bodies a viewer or another server can send: the version, whole values
-    // either side of the exponent window, an exponential one, a negative zero
-    // and a number past `double`'s range, which .NET's `double.Parse`
-    // saturates to an infinity and Rust's parse does too.
-    let bodies = [
-        "2.0", "1e15", "1e16", "1e17", "1e-5", "0.5", "-0.0", "1e400",
-    ];
-    for body in bodies {
-        let text = format!("{{\"jsonrpc\":\"2.0\",\"id\":{body},\"method\":\"no_such\"}}");
-        let request = deserialize_json(text.as_bytes(), MAX_RPC_DEPTH)
-            .unwrap_or_else(|error| panic!("{body} parses: {error:?}"));
-        let bits = match request.get("id") {
-            Osd::Real(value) => format!("{:016x}", f64::to_bits(*value)),
-            other => panic!("{body} is not read as a real: {other:?}"),
-        };
-        let row = reals
-            .iter()
-            .find(|row| row["bits"].as_str() == Some(bits.as_str()))
-            .unwrap_or_else(|| panic!("{body} is not among the recorded reals"));
-        let expected = recorded(row, "as_string", &format!("{body}: "));
-
+    let mut checked = 0;
+    let mut refused = 0;
+    for row in rows {
+        let literal = row["literal"].as_str().expect("literal");
+        let text = row["body"].as_str().expect("body");
+        let context = format!("{literal}: ");
         let reply = handle_post_root(
             "application/json-rpc",
             text.as_bytes(),
@@ -384,17 +527,69 @@ fn a_real_id_reaches_the_reply_as_the_pin_writes_it() {
             false,
             &registry,
         );
-        assert_eq!(reply.status, 200, "{body} is answered 200");
+        if !row["ok"].as_bool().expect("ok") {
+            let json = row["json_exception"].as_bool().expect("json_exception");
+            let error = row["error"].as_str().expect("error");
+            if json {
+                assert_eq!(reply.status, 200, "{context}a JSON exception is caught");
+                let sent = String::from_utf8_lossy(&reply.body);
+                assert!(
+                    sent.contains("\"code\":-32604"),
+                    "{context}the caught throw is the internal error: {sent}"
+                );
+            } else {
+                assert_eq!(
+                    reply.status, 500,
+                    "{context}{error} escapes the catch clause"
+                );
+                assert!(
+                    reply.body.is_empty(),
+                    "{context}an escaping throw has no body"
+                );
+            }
+            refused += 1;
+            checked += 1;
+            continue;
+        }
+
+        let expected = row["as_string"].as_str().expect("as_string");
+        assert_eq!(reply.status, 200, "{context}the pin answers 200");
         let sent = String::from_utf8_lossy(&reply.body);
         assert!(
             sent.starts_with(&format!("{{\"id\":\"{expected}\"")),
-            "{body}: the reply's id is not the recorded AsString: {sent}"
+            "{context}the reply's id is not the recorded AsString: {sent}"
         );
         assert!(
             sent.ends_with("\"message\":\"No handler defined for no_such\"}}"),
-            "{body}: the rest of the envelope is the pin's: {sent}"
+            "{context}the rest of the envelope is the pin's: {sent}"
         );
+
+        // And the reader's own answer, against the record of the value itself:
+        // the id text above is `AsString` of what `DeserializeJson` boxed, so
+        // both records have to agree on the bits.
+        let request = deserialize_json(text.as_bytes(), MAX_RPC_DEPTH)
+            .unwrap_or_else(|error| panic!("{context}{literal} parses: {error:?}"));
+        let bits = match request.get("id") {
+            Osd::Real(value) => format!("{:016x}", f64::to_bits(*value)),
+            other => panic!("{context}{literal} is not read as a real: {other:?}"),
+        };
+        let value_row = reals
+            .iter()
+            .find(|row| row["bits"].as_str() == Some(bits.as_str()))
+            .unwrap_or_else(|| panic!("{context}{literal} is not among the recorded reals"));
+        assert_eq!(
+            recorded(value_row, "as_string", &context),
+            expected,
+            "{context}the reply's id is the recorded AsString of the recorded value"
+        );
+        checked += 1;
     }
+    assert_eq!(checked, rows.len(), "every recorded body is driven");
+    assert!(
+        rows.len() >= 8 && refused >= 1,
+        "the array carries the exponent window's edges, a negative zero, a \
+         number past `double`'s range and the capture's own past-long literal"
+    );
 }
 
 /// The exact tie `crates/ferroan-llsd/README.md` records: the pin rounds half
@@ -564,4 +759,143 @@ fn an_empty_body_is_a_500_not_an_envelope() {
         assert_eq!(reply.status, 500, "{body:?} reads as no value");
         assert!(reply.body.is_empty(), "{body:?} has no body");
     }
+}
+
+/// `OSD.DeserializeMembers` reads a field by the type it declares, so a member
+/// of another type is coerced and not defaulted. Every cell of that rule is
+/// recorded: one row per declared kind against every form a body can carry it
+/// in, including the texts that are not numbers, the integers that do not fit a
+/// byte, the reals on both sides of a half-to-even tie and the three a JSON
+/// number cannot carry.
+#[test]
+fn the_coerced_forms_match_what_deserialize_members_answers() {
+    let fixture = members();
+    let rows = fixture["coerce"].as_array().expect("coerce is an array");
+    let mut checked = 0;
+    for row in rows {
+        let kind = row["kind"].as_str().expect("kind");
+        let field = row["field"].as_str().expect("field");
+        let text = row["text"].as_str().expect("text");
+        let context = format!("{kind} {field} <- {text}: ");
+        assert!(
+            row["ok"].as_bool().unwrap_or(false),
+            "{context}the pin threw: {row}"
+        );
+        let osd = recorded_input(row, &context);
+        assert_eq!(
+            coerced(kind, field, &osd),
+            row["value"].as_str().expect("value"),
+            "{context}the coerced field"
+        );
+        checked += 1;
+    }
+    assert_eq!(checked, rows.len(), "every recorded cell is read");
+    assert!(
+        rows.len() >= 150,
+        "the record carries every declared kind against every form a body can \
+         carry it in, and a fixture that lost rows would still pass the floor \
+         only by losing them in whole kinds"
+    );
+}
+
+/// The same rule over a whole map at once, which is the shape a client that
+/// sends the wrong type for an object produces: every member carries the same
+/// OSD type and the pin coerces each field independently rather than refusing
+/// the map or stopping at the first mismatch.
+#[test]
+fn a_map_whose_every_member_mismatches_is_coerced_field_by_field() {
+    let fixture = members();
+    let rows = fixture["mismatch"]
+        .as_array()
+        .expect("mismatch is an array");
+    let mut checked = 0;
+    for row in rows {
+        let label = row["label"].as_str().expect("label");
+        let variant = row["variant"].as_str().expect("variant");
+        let text = row["value"].as_str().expect("value");
+        let context = format!("{label} {variant}: ");
+        assert!(
+            row["ok"].as_bool().unwrap_or(false),
+            "{context}the pin threw: {row}"
+        );
+        let osd = osd_of_text(text, &context);
+        let mut map = Osd::map();
+        match fresh_members(label) {
+            Osd::Map(fresh) => {
+                for (key, _) in fresh {
+                    map.insert(key, osd.clone());
+                }
+            }
+            other => panic!("{context}{label} gives no members: {other:?}"),
+        }
+        assert_eq!(
+            read_class(label, &map),
+            row["after"].as_str().expect("after"),
+            "{context}the whole map"
+        );
+        checked += 1;
+    }
+    assert_eq!(checked, rows.len(), "every recorded map is read");
+    assert_eq!(
+        rows.len(),
+        24,
+        "six classes against the four variants, one map each"
+    );
+}
+
+/// The JSON number texts a body can carry where an `int` field is expected, read
+/// by the wire layer's own reader and then by `DeserializeMembers`. The two ends
+/// decide the reader: a number past `long` is the one the pin's cast throws on,
+/// which is the literal `service.json`'s "number past long" step records and the
+/// capture answers 500 with no body, and `1e400` is the one it saturates.
+#[test]
+fn a_number_text_reaches_an_int_field_the_way_the_pins_reader_boxes_it() {
+    let fixture = members();
+    let rows = fixture["coerce_numbers"]
+        .as_array()
+        .expect("coerce_numbers is an array");
+    let mut checked = 0;
+    let mut refused = 0;
+    for row in rows {
+        let text = row["text"].as_str().expect("text");
+        let context = format!("{text}: ");
+        let body = format!("{{\"n\":{text}}}");
+        let parsed = deserialize_json(body.as_bytes(), MAX_RPC_DEPTH);
+        if !row["ok"].as_bool().expect("ok") {
+            assert!(
+                parsed.is_err(),
+                "{context}the pin threw {} and this reader must refuse too",
+                row["error"].as_str().expect("error")
+            );
+            refused += 1;
+            checked += 1;
+            continue;
+        }
+        let osd = parsed
+            .unwrap_or_else(|error| panic!("{context}the pin read it and this must too: {error:?}"))
+            .get("n")
+            .clone();
+        assert_eq!(
+            serialize_json_string(&osd),
+            row["osd"].as_str().expect("osd"),
+            "{context}the OSD the pin boxed"
+        );
+        let mut map = Osd::map();
+        map.insert("CreationDate", osd);
+        assert_eq!(
+            deserialize_members::<UserClassifiedAdd>(&map)
+                .creation_date
+                .to_string(),
+            row["field"].as_str().expect("field"),
+            "{context}the int field"
+        );
+        checked += 1;
+    }
+    assert_eq!(checked, rows.len(), "every recorded number text is read");
+    assert_eq!(refused, 1, "the one text past `long` is the one refusal");
+    assert!(
+        rows.len() >= 12,
+        "the record carries both ends of the integer range, the two that do not \
+         fit an int, the saturation and the tie"
+    );
 }

@@ -578,4 +578,52 @@ mod tests {
             Some(canonical)
         );
     }
+
+    /// Both readers against the record rather than against literals: every text
+    /// `fixtures/profiles/scalars.json` carries, its `UUID.TryParse` answer and
+    /// its `new UUID(string)` answer, both recorded by running the pinned
+    /// `UtopiaSkye.OpenMetaverse.Types` 1.2.9. The test above says why each
+    /// case matters; this one says the answer is the pin's.
+    #[test]
+    fn the_uuid_readers_answer_what_the_record_says() {
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../../../../fixtures/profiles/scalars.json"))
+                .expect("scalars.json parses");
+        let rows = fixture["uuid_text"]
+            .as_array()
+            .expect("uuid_text is an array");
+        let mut checked = 0;
+        for row in rows {
+            let input = row["input"].as_str().expect("input");
+            let context = format!("{input:?}: ");
+            // One column's answer: `None` where the pin refused it, which is
+            // what a throw in the oracle became.
+            let answer = |column: &str| -> Option<String> {
+                let cell = &row[column];
+                match cell["ok"].as_bool() {
+                    Some(true) => Some(cell["value"].as_str().expect("value").to_owned()),
+                    Some(false) => None,
+                    None => panic!("{context}{column} carries no ok: {cell}"),
+                }
+            };
+            assert_eq!(
+                dotnet_uuid_try_parse(input).map(|id| id.to_string()),
+                answer("try_parse"),
+                "{context}UUID.TryParse"
+            );
+            assert_eq!(
+                dotnet_new_uuid(input).ok().map(|id| id.to_string()),
+                answer("new_uuid"),
+                "{context}new UUID(string)"
+            );
+            checked += 1;
+        }
+        assert_eq!(checked, rows.len(), "every recorded text is read");
+        assert!(
+            rows.len() >= 28,
+            "the record carries the two fixed bodies, the braced and urn \
+             spellings, the padded, tab, newline and NUL forms, the misplaced \
+             hyphens and the tails after a whole body"
+        );
+    }
 }
