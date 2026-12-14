@@ -3647,7 +3647,7 @@ mod tests {
             None,
             Duration::from_secs(120),
             Some(frame),
-            false,
+            GodAccount::plain(),
         )
         .await;
         let owner = harness.admit(false, false).await;
@@ -6045,6 +6045,33 @@ mod tests {
             }
         }
     }
+    /// The two knobs [`Harness::with_scene`] takes beyond the arrival
+    /// controls. Grouped because `with_scene` already takes seven arguments
+    /// and both knobs are the same kind of thing — what this region is — so
+    /// an eighth would be one more flag beside a bool.
+    struct GodAccount {
+        /// Grid gods allowed with `automatic_gods` and the account service
+        /// answering level 200 for every agent.
+        enabled: bool,
+        /// `[LandManagement] DefaultAdministratorOwnerUUID`, when the test
+        /// wants the mark's configured owner set. Without it the region takes
+        /// the fast path and the mark answers the ini alert whatever the
+        /// account service says.
+        land_owner: Option<Uuid>,
+    }
+
+    impl GodAccount {
+        /// The plain harness: no grid gods and no configured god parcel owner,
+        /// which is what every `with_scene` caller that is not about a god
+        /// mark wants.
+        fn plain() -> Self {
+            Self {
+                enabled: false,
+                land_owner: None,
+            }
+        }
+    }
+
     impl Harness {
         async fn new(short_timeout: bool, fail_grid_user: bool) -> Self {
             Self::with_arrival_control(short_timeout, fail_grid_user, false, None).await
@@ -6080,7 +6107,10 @@ mod tests {
                 report_gate,
                 login_wait,
                 None,
-                false,
+                GodAccount {
+                    enabled: false,
+                    land_owner: None,
+                },
             )
             .await
         }
@@ -6096,7 +6126,32 @@ mod tests {
                 None,
                 Duration::from_secs(120),
                 scene,
-                true,
+                GodAccount {
+                    enabled: true,
+                    land_owner: None,
+                },
+            )
+            .await
+        }
+
+        /// The same harness with `[LandManagement]` carrying a configured god
+        /// parcel owner, so the region's mark takes the slow path and resolves
+        /// it against the account service this harness already stubs.
+        async fn with_god_account_and_land_owner(
+            scene: Option<Arc<TerrainFrame>>,
+            land_owner: Uuid,
+        ) -> Self {
+            Self::with_scene(
+                false,
+                false,
+                false,
+                None,
+                Duration::from_secs(120),
+                scene,
+                GodAccount {
+                    enabled: true,
+                    land_owner: Some(land_owner),
+                },
             )
             .await
         }
@@ -6108,7 +6163,7 @@ mod tests {
             report_gate: Option<Arc<tokio::sync::Semaphore>>,
             login_wait: Duration,
             scene: Option<Arc<TerrainFrame>>,
-            god_account: bool,
+            god: GodAccount,
         ) -> Self {
             let requests = Arc::new(Mutex::new(Vec::new()));
             let seen = requests.clone();
@@ -6171,15 +6226,19 @@ mod tests {
             let mock = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let service = format!("http://{}", mock.local_addr().unwrap());
             let mock = tokio::spawn(async move { axum::serve(mock, app).await.unwrap() });
-            let god_settings = if god_account {
+            let god_settings = if god.enabled {
                 format!(
                     "[Permissions]\nallow_grid_gods=true\nautomatic_gods=true\n[UserAccountService]\nUserAccountServerURI={service}\n"
                 )
             } else {
                 String::new()
             };
+            let land_settings = match god.land_owner {
+                Some(owner) => format!("[LandManagement]\nDefaultAdministratorOwnerUUID={owner}\n"),
+                None => String::new(),
+            };
             let config = Config::parse(&format!(
-                "[Network]\nhttp_listener_port=9000\nbind_ip_address=127.0.0.1\n[GridService]\nGridServerURI={service}\n[PresenceService]\nPresenceServerURI={service}\n[GridUserService]\nGridUserServerURI={service}\n[Map]\nGenerateMaptiles=false\n[Estates]\nDefaultEstateOwnerUUID=00000000-0000-4000-8000-000000000001\n{god_settings}"
+                "[Network]\nhttp_listener_port=9000\nbind_ip_address=127.0.0.1\n[GridService]\nGridServerURI={service}\n[PresenceService]\nPresenceServerURI={service}\n[GridUserService]\nGridUserServerURI={service}\n[Map]\nGenerateMaptiles=false\n[Estates]\nDefaultEstateOwnerUUID=00000000-0000-4000-8000-000000000001\n{god_settings}{land_settings}"
             )).unwrap();
             let regions = Config::parse("[Fixture Region]\nRegionUUID=00000000-0000-4000-8000-000000000002\nLocation=1000,1000\nInternalAddress=127.0.0.1\nInternalPort=9000\nExternalHostName=127.0.0.1\n").unwrap();
             let mut config = RegionConfig::from_configs(&config, &regions).unwrap();
@@ -6658,7 +6717,7 @@ mod tests {
             None,
             Duration::from_secs(120),
             Some(frame.clone()),
-            false,
+            GodAccount::plain(),
         )
         .await;
         let previous_id = frame.allocate_local_id();
@@ -6804,7 +6863,7 @@ mod tests {
             None,
             Duration::from_secs(120),
             Some(Arc::clone(&frame)),
-            false,
+            GodAccount::plain(),
         )
         .await;
         // The values `serve` installs from Regions.ini.
@@ -6898,7 +6957,7 @@ mod tests {
             None,
             Duration::from_secs(120),
             Some(Arc::clone(&frame)),
-            false,
+            GodAccount::plain(),
         )
         .await;
         let first = harness.admit(false, false).await;
@@ -7148,7 +7207,7 @@ mod tests {
             None,
             Duration::from_secs(120),
             Some(Arc::clone(&frame)),
-            false,
+            GodAccount::plain(),
         )
         .await;
         let first = harness.admit(false, false).await;
@@ -7308,7 +7367,7 @@ mod tests {
             None,
             Duration::from_secs(120),
             Some(Arc::clone(&frame)),
-            false,
+            GodAccount::plain(),
         )
         .await;
         let first = harness.admit(false, false).await;
@@ -9929,7 +9988,7 @@ mod tests {
             None,
             Duration::from_secs(120),
             Some(Arc::clone(&frame)),
-            false,
+            GodAccount::plain(),
         )
         .await;
         let expect = harness.admit(false, false).await;
@@ -10008,7 +10067,7 @@ mod tests {
             None,
             Duration::from_secs(120),
             Some(Arc::clone(&frame)),
-            false,
+            GodAccount::plain(),
         )
         .await;
         let expect = harness.admit(false, false).await;
@@ -10074,7 +10133,7 @@ mod tests {
             None,
             Duration::from_secs(120),
             Some(Arc::clone(&frame)),
-            false,
+            GodAccount::plain(),
         )
         .await;
         let expect = harness.admit(false, false).await;
@@ -10149,7 +10208,7 @@ mod tests {
             None,
             Duration::from_secs(120),
             Some(Arc::clone(&frame)),
-            false,
+            GodAccount::plain(),
         )
         .await;
         let expect = harness.admit(false, false).await;
@@ -10465,6 +10524,89 @@ mod tests {
             MAX_GOD_MARKS,
             "the refusal gives its slot back, so it is not spent twice over"
         );
+    }
+
+    /// The region's own routing of a viewer's god mark (Q706): the one
+    /// production line that sends a `ParcelGodMark` to [`god_mark_post`]
+    /// instead of falling through to the scene's fallback arm, which posts
+    /// with no configuration and stores the ini alert. Deleting it would send
+    /// a configured region's mark down the fallback and keep every other test
+    /// in the workspace green, because each of them either calls
+    /// [`god_mark_post`] directly or reads that fallback.
+    ///
+    /// This drives the real login scene over a real circuit: a UDP
+    /// `ParcelGodMarkAsContent` in, the region's own `[LandManagement]`
+    /// configuration and the harness's stub account service resolving the
+    /// configured owner, the frame storing the reset, and the parcel read back
+    /// through the arrival overlay — the live view of the frame's map, and the
+    /// reason this asserts the store and not the wire, where the arrival's
+    /// retransmitted chunks would read as the parcel's state before the mark.
+    ///
+    /// The configured owner is not the admitted agent, so the move is what the
+    /// overlay reads: nibble 3 while the parcel is the agent's, 1 once the
+    /// mark has stored the configured owner over it (`parcel_byte`'s
+    /// ownership, `crates/ferroan-scene/src/parcels/overlay.rs` 126-146).
+    #[tokio::test]
+    async fn the_region_routes_a_viewer_god_mark_to_the_resolution() {
+        // The fixture's admitted agent, which the harness also installs as the
+        // estate owner, so the grid-god level the stub answers makes it an
+        // administrator under the region's own rule as well as the frame's.
+        let agent = Uuid::parse_str("00000000-0000-4000-8000-000000000001").unwrap();
+        let owner = Uuid::from_u128(0xc0);
+        let none = std::collections::BTreeSet::new();
+        let frame = Arc::new(
+            TerrainFrame::start_region(
+                None,
+                Some(ferroan_scene::parcels::test_parcel_cover(agent, 0)),
+            )
+            .unwrap(),
+        );
+        frame
+            .parcels()
+            .unwrap()
+            .set_administrator(Arc::new(move |who| who == agent));
+        let local_id = frame.parcels().unwrap().by_local_id(1).unwrap().local_id;
+
+        let mut harness =
+            Harness::with_god_account_and_land_owner(Some(Arc::clone(&frame)), owner).await;
+        let expect = harness.admit(false, false).await;
+        assert_eq!(
+            expect.agent_id, agent,
+            "the fixture admits the estate owner"
+        );
+        let socket = open(&harness, expect).await;
+        wait_packet(&socket, RegionHandshake::ID).await;
+        movement(&socket, expect, 2).await;
+        wait_arrival(&socket).await;
+        assert_eq!(
+            owners(&frame, agent, &none).await,
+            vec![3; 4096],
+            "the parcel is the agent's before the mark"
+        );
+
+        let mut mark = ferroan_protocol::msgs::ParcelGodMarkAsContent::default();
+        mark.agent_data.agent_id = expect.agent_id;
+        mark.agent_data.session_id = expect.session_id;
+        mark.parcel_data.local_id = local_id;
+        send(&socket, &mark, 3).await;
+
+        // The resolution runs on the region's own task, so wait for the store
+        // to move rather than for a timer: bounded at ten seconds, and the
+        // observable is the parcel itself.
+        let mut read = vec![0; 4096];
+        for _ in 0..500 {
+            read = owners(&frame, agent, &none).await;
+            if read.first() != Some(&3) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(
+            read,
+            vec![1; 4096],
+            "the routed mark stored the configured owner over the parcel, so no cell reads as the agent's"
+        );
+        harness.finish().await.unwrap();
     }
 
     /// Wait for a spawned god-mark resolution to give its slot back, bounded.
@@ -10806,15 +10948,13 @@ mod tests {
     /// configuration, which is the shipped region's answer and the fallback arm
     /// the login-scene closure bypasses.
     ///
-    /// What no test in this crate drives is the closure's own routing: the
-    /// `if let SceneCall::ParcelGodMark` line in `dispatch_circuits` that sends
-    /// a mark to [`god_mark_post`] instead of falling through to that arm. Its
-    /// helpers are each tested directly, as the closure's other three arms are,
-    /// and dropping the line would send a configured region's mark down the
-    /// fallback and store the ini alert with the suite green. The closure is
-    /// built from values `dispatch_circuits` owns, so reaching it means starting
-    /// a region; the gap is recorded here rather than closed by a rig that
-    /// builds its own subject and so misses the production wiring.
+    /// The closure's own routing is a separate test's: this one drives
+    /// [`scene_call`]'s arms and the frame's entry methods, and
+    /// `the_region_routes_a_viewer_god_mark_to_the_resolution` drives the
+    /// login scene a mark really arrives through. The two are kept apart
+    /// because the fallback arm is what a stock region reaches and the routed
+    /// arm is what a configured one does, and a test that conflated them could
+    /// not say which one stored.
     #[tokio::test]
     async fn a_region_post_reaches_the_frame_s_store() {
         let god = Uuid::from_u128(61);
