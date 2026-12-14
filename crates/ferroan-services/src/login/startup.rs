@@ -235,9 +235,15 @@ impl std::fmt::Debug for Startup {
             .field("account_service", &self.account_service)
             .field("auth_service", &self.auth_service)
             .field("require_inventory", &self.require_inventory)
-            .field("allow_remote_set_login_level", &self.allow_remote_set_login_level)
+            .field(
+                "allow_remote_set_login_level",
+                &self.allow_remote_set_login_level,
+            )
             .field("min_login_level", &self.min_login_level)
-            .field("allow_login_fallback_to_any_region", &self.allow_login_fallback_to_any_region)
+            .field(
+                "allow_login_fallback_to_any_region",
+                &self.allow_login_fallback_to_any_region,
+            )
             .field("allowed_clients", &self.allowed_clients.is_some())
             .field("denied_clients", &self.denied_clients.is_some())
             .field("denied_macs", &self.denied_macs.len())
@@ -258,7 +264,10 @@ impl std::fmt::Debug for Startup {
 /// listener, and so the download's own failure path stays the only thing
 /// [`open`] adds.
 pub fn reads(config: &Config) -> Result<Startup, LoginError> {
-    if !config.section_names().any(|name| name == super::open::SECTION) {
+    if !config
+        .section_names()
+        .any(|name| name == super::open::SECTION)
+    {
         return Err(LoginError::Config(
             "No section LoginService in config file".to_string(),
         ));
@@ -266,10 +275,12 @@ pub fn reads(config: &Config) -> Result<Startup, LoginError> {
     let section = super::open::SECTION;
     let text = |key: &str| nini_text(config, section, key).unwrap_or_default();
     let flag = |key: &str, default: bool| {
-        nini_bool(config, section, key, default).map_err(|error| LoginError::Config(error.to_string()))
+        nini_bool(config, section, key, default)
+            .map_err(|error| LoginError::Config(error.to_string()))
     };
     let number = |key: &str, default: i32| {
-        nini_int(config, section, key, default).map_err(|error| LoginError::Config(error.to_string()))
+        nini_int(config, section, key, default)
+            .map_err(|error| LoginError::Config(error.to_string()))
     };
 
     // 236–238: these two are required; the others are not.
@@ -325,20 +336,18 @@ pub fn reads(config: &Config) -> Result<Startup, LoginError> {
     };
 
     // 142–172: the four access-control texts, each bounded on its own.
-    startup.allowed_clients = bounded_pattern(config, "AllowedClients", "failed to parse AllowedClients")?;
-    startup.denied_clients = bounded_pattern(config, "DeniedClients", "failed to parse DeniedClients")?;
+    startup.allowed_clients =
+        bounded_pattern(config, "AllowedClients", "failed to parse AllowedClients")?;
+    startup.denied_clients =
+        bounded_pattern(config, "DeniedClients", "failed to parse DeniedClients")?;
     startup.denied_macs = bounded_text(config, "DeniedMacs")?;
     startup.denied_id0s = bounded_text(config, "DeniedID0s")?;
 
     // 198–201: [Groups] MaxAgentGroups over Constants.MaxAgentGroups.
     if config.section_names().any(|name| name == "Groups") {
-        startup.max_agent_groups = nini_int(
-            config,
-            "Groups",
-            "MaxAgentGroups",
-            startup.max_agent_groups,
-        )
-        .map_err(|error| LoginError::Config(error.to_string()))?;
+        startup.max_agent_groups =
+            nini_int(config, "Groups", "MaxAgentGroups", startup.max_agent_groups)
+                .map_err(|error| LoginError::Config(error.to_string()))?;
     }
 
     // 209–213: [PresenceService] AllowDuplicatePresences.
@@ -376,8 +385,7 @@ pub fn reads(config: &Config) -> Result<Startup, LoginError> {
 
     // 233–235: [Messaging] MessageKey.
     if config.section_names().any(|name| name == "Messaging") {
-        startup.message_key =
-            nini_text(config, "Messaging", "MessageKey").unwrap_or_default();
+        startup.message_key = nini_text(config, "Messaging", "MessageKey").unwrap_or_default();
     }
 
     Ok(startup)
@@ -531,17 +539,26 @@ fn bounded_text(config: &Config, key: &str) -> Result<String, LoginError> {
 /// the 500 characters `ferroan_http::error::scrub` allows, so a warning
 /// carries the reason and never a reply body or a request URL.
 fn scrub(text: &str) -> String {
-    text.replace('\n', " ").replace('\r', " ").chars().take(500).collect()
+    text.replace(['\n', '\r'], " ").chars().take(500).collect()
 }
 
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn config() -> Config {
         let mut config = Config::default();
-        config.set("LoginService", "UserAccountService", "OpenSim.Services.UserAccountService.dll:UserAccountService");
-        config.set("LoginService", "AuthenticationService", "PasswordAuthenticationService");
+        config.set(
+            "LoginService",
+            "UserAccountService",
+            "OpenSim.Services.UserAccountService.dll:UserAccountService",
+        );
+        config.set(
+            "LoginService",
+            "AuthenticationService",
+            "PasswordAuthenticationService",
+        );
         config
     }
 

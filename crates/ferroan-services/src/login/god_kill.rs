@@ -96,8 +96,18 @@ pub const GOD_KILL_TIMEOUT: Duration = Duration::from_secs(10);
 pub const GOD_KILL_REPLY_BYTE_CAP: usize = 64 * 1024;
 
 /// `Constants.servicesAgentIDString` (`Constants.cs` 88), the sender of the
-/// god-kill (`LLLoginService.cs` 1256).
+/// god-kill (`LLLoginService.cs` 1256), as the pin spells it.
 pub const SERVICES_GOD_AGENT_ID: &str = "6571e388-6218-4574-87db-f9379718315e";
+
+/// The same identifier as a UUID.
+///
+/// A constant rather than a parse: the workspace denies `unwrap` and `expect`
+/// outside tests, and a silent nil fallback would send the god-kill from the
+/// wrong principal. `the_god_agent_id_is_the_pins_literal` ties the two
+/// together, so the pair cannot drift.
+pub fn services_god_agent_id() -> Uuid {
+    Uuid::from_u128(0x6571e388_6218_4574_87db_f9379718315e)
+}
 
 /// `dialog = 250, // God kick` (`LLLoginService.cs` 1261).
 pub const GOD_KILL_DIALOG: u8 = 250;
@@ -149,8 +159,7 @@ pub fn god_kill_fields(
     timestamp: u32,
     message_key: &str,
 ) -> Vec<(String, String)> {
-    let god = Uuid::parse_str(SERVICES_GOD_AGENT_ID)
-        .expect("the pin's services god agent id is a uuid literal");
+    let god = services_god_agent_id();
     let mut fields = vec![
         ("from_agent_id".to_string(), god.to_string()),
         // "Kept for compatibility" (InstantMessageServiceConnector.cs 89).
@@ -158,7 +167,10 @@ pub fn god_kill_fields(
         ("to_agent_id".to_string(), agent.to_string()),
         ("im_session_id".to_string(), Uuid::nil().to_string()),
         ("timestamp".to_string(), timestamp.to_string()),
-        ("from_agent_name".to_string(), GOD_KILL_FROM_NAME.to_string()),
+        (
+            "from_agent_name".to_string(),
+            GOD_KILL_FROM_NAME.to_string(),
+        ),
         ("message".to_string(), GOD_KILL_MESSAGE.to_string()),
         ("from_group".to_string(), "FALSE".to_string()),
         ("parent_estate_id".to_string(), 0_u32.to_string()),
@@ -181,14 +193,11 @@ pub fn god_kill_fields(
 
 /// The `methodCall` body for one god-kill, in the ordinal member order the
 /// wire tests fold to.
-pub fn god_kill_body(
-    agent: Uuid,
-    scope: Uuid,
-    timestamp: u32,
-    message_key: &str,
-) -> Vec<u8> {
+pub fn god_kill_body(agent: Uuid, scope: Uuid, timestamp: u32, message_key: &str) -> Vec<u8> {
     let mut out = Vec::with_capacity(512);
-    out.extend_from_slice(b"<?xml version=\"1.0\" encoding=\"utf-8\"?>\r\n<methodCall><methodName>");
+    out.extend_from_slice(
+        b"<?xml version=\"1.0\" encoding=\"utf-8\"?>\r\n<methodCall><methodName>",
+    );
     out.extend_from_slice(METHOD.as_bytes());
     out.extend_from_slice(b"</methodName><params><param><value><struct>");
     for (name, value) in god_kill_fields(agent, scope, timestamp, message_key) {
@@ -202,16 +211,36 @@ pub fn god_kill_body(
     out
 }
 
+/// The transport [`send`] goes through.
+///
+/// The service holds this rather than a `reqwest::Client` so that a test can
+/// record the POST the admission makes instead of making it: the row's
+/// god-kill is one of the behaviours the admission is checked on, and the
+/// region's `ServerURI` comes from a database row, so the send cannot be
+/// pointed at anything real from a unit test. [`send`] stays the only
+/// implementation and the blanket impl below is the only other.
+pub trait GodKillSender: Send + Sync {
+    /// One POST of `body` to `url`, answering an [`Outcome`].
+    fn send<'a>(&'a self, url: &'a str, body: &'a [u8])
+    -> super::service::LoginFuture<'a, Outcome>;
+}
+
+impl GodKillSender for reqwest::Client {
+    fn send<'a>(
+        &'a self,
+        url: &'a str,
+        body: &'a [u8],
+    ) -> super::service::LoginFuture<'a, Outcome> {
+        Box::pin(send(self, url, body))
+    }
+}
+
 /// One POST of the god-kill to a region's `ServerURI`, bounded and timed.
 ///
 /// The URL is the region's own `ServerURI` verbatim: the connector posts to
 /// it as written (54) and trims no trailing slash, and the grid store's
 /// `serverURI` already carries one.
-pub async fn send(
-    http: &reqwest::Client,
-    url: &str,
-    body: &[u8],
-) -> Outcome {
+pub async fn send(http: &reqwest::Client, url: &str, body: &[u8]) -> Outcome {
     let response = match http
         .post(url)
         .timeout(GOD_KILL_TIMEOUT)
@@ -272,22 +301,16 @@ fn read_reply(bytes: &[u8]) -> Outcome {
         return Outcome::NoAnswer;
     };
     // A fault carries its own structure and no struct member.
-    if value.child("struct").is_none() {
+    let Some(struct_value) = value.child("struct") else {
         return Outcome::NoAnswer;
-    }
-    let struct_value = value.child("struct").expect("checked above");
+    };
     // An XML-RPC struct's members are its direct children; there is no
     // <members> wrapper (the reply MessageTransferModule.cs 441-448 writes).
     for member in struct_value.elements() {
         if member.name != "member" {
             continue;
         }
-        if member
-            .child("name")
-            .map(|name| name.text())
-            .as_deref()
-            != Some("success")
-        {
+        if member.child("name").map(|name| name.text()).as_deref() != Some("success") {
             continue;
         }
         let Some(text) = member
@@ -367,6 +390,7 @@ pub struct Session {
     pub user_id: String,
 }
 
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -427,8 +451,14 @@ mod tests {
         .unwrap();
         assert!(body.starts_with("<?xml version=\"1.0\" encoding=\"utf-8\"?>\r\n<methodCall>"));
         assert!(body.contains("<methodName>grid_instant_message</methodName>"));
-        assert!(body.contains("<member><name>dialog</name><value><string>+g==</string></value></member>"));
-        assert!(body.contains("<member><name>message_key</name><value><string>k</string></value></member>"));
+        assert!(
+            body.contains(
+                "<member><name>dialog</name><value><string>+g==</string></value></member>"
+            )
+        );
+        assert!(body.contains(
+            "<member><name>message_key</name><value><string>k</string></value></member>"
+        ));
         assert!(body.ends_with("</struct></value></param></params></methodCall>"));
     }
 
@@ -449,17 +479,31 @@ mod tests {
         let member = |text: &str| {
             format!("<member><name>success</name><value><string>{text}</string></value></member>")
         };
-        assert_eq!(read_reply(reply(&member("TRUE")).as_bytes()), Outcome::Delivered);
-        assert_eq!(read_reply(reply(&member("FALSE")).as_bytes()), Outcome::Refused);
-        assert_eq!(read_reply(reply(&member("true")).as_bytes()), Outcome::Refused);
+        assert_eq!(
+            read_reply(reply(&member("TRUE")).as_bytes()),
+            Outcome::Delivered
+        );
+        assert_eq!(
+            read_reply(reply(&member("FALSE")).as_bytes()),
+            Outcome::Refused
+        );
+        assert_eq!(
+            read_reply(reply(&member("true")).as_bytes()),
+            Outcome::Refused
+        );
         // No success key: the connector's 63–65 branch.
         assert_eq!(
-            read_reply(reply("<member><name>other</name><value><string>x</string></value></member>").as_bytes()),
+            read_reply(
+                reply("<member><name>other</name><value><string>x</string></value></member>")
+                    .as_bytes()
+            ),
             Outcome::NoAnswer
         );
         // A fault, a non-struct value and a non-document all answer NoAnswer.
         assert_eq!(
-            read_reply(b"<methodResponse><fault><value><struct></struct></value></fault></methodResponse>"),
+            read_reply(
+                b"<methodResponse><fault><value><struct></struct></value></fault></methodResponse>"
+            ),
             Outcome::NoAnswer
         );
         assert_eq!(read_reply(b"<methodCall/>"), Outcome::NoAnswer);
@@ -475,6 +519,11 @@ mod tests {
         assert!(!online_flag_is_stale(Some(&[Session {
             user_id: AGENT.to_string()
         }])));
+    }
+
+    #[test]
+    fn the_god_agent_id_is_the_pins_literal() {
+        assert_eq!(services_god_agent_id().to_string(), SERVICES_GOD_AGENT_ID);
     }
 
     #[test]

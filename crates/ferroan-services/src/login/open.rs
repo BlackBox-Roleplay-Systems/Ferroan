@@ -190,7 +190,12 @@ impl LoginSetup {
 /// The earlier probe recorded `off`, `on`, `yes`, `1`, `0` and the empty
 /// value all throwing; the Q36a probe recorded the NUL and white grammar,
 /// and the four rows the recording carries last hold the two orders apart.
-pub(crate) fn nini_bool(config: &Config, section: &str, key: &str, default: bool) -> Result<bool, LoginError> {
+pub(crate) fn nini_bool(
+    config: &Config,
+    section: &str,
+    key: &str,
+    default: bool,
+) -> Result<bool, LoginError> {
     let Some(text) = config.get(section, key) else {
         return Ok(default);
     };
@@ -215,7 +220,12 @@ pub(crate) fn nini_bool(config: &Config, section: &str, key: &str, default: bool
 /// tails included: a `7` with a NUL and a space reads 7, a leading NUL
 /// does not). A value it refuses threw a `FormatException` or an
 /// `OverflowException` in the pin.
-pub(crate) fn nini_int(config: &Config, section: &str, key: &str, default: i32) -> Result<i32, LoginError> {
+pub(crate) fn nini_int(
+    config: &Config,
+    section: &str,
+    key: &str,
+    default: i32,
+) -> Result<i32, LoginError> {
     let Some(text) = config.get(section, key) else {
         return Ok(default);
     };

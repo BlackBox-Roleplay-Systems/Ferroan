@@ -32,8 +32,8 @@ use ferroan_config::Config;
 use ferroan_http::{ReplyBody, XmlValue, parse_call, serialize_reply};
 use ferroan_llsd::{from_xml, to_xml};
 use ferroan_services::login::{
-    Appended, CONNECTOR, FailedLoginResponse, LLLoginHandlers, LoginHttp, LoginReply, LoginRequest,
-    LoginFuture, LoginService, LoginSetup, PIN_MODULE, SECTION,
+    Appended, CONNECTOR, FailedLoginResponse, LLLoginHandlers, LoginFuture, LoginHttp, LoginReply,
+    LoginRequest, LoginService, LoginSetup, PIN_MODULE, SECTION,
 };
 use tower::ServiceExt;
 
@@ -262,7 +262,8 @@ async fn the_handler_failures_are_the_recorded_bytes() {
     let body = call("login_to_simulator", &param(&s("last", "Resident")));
     let parsed = decoded(&body);
     let reply = handlers
-        .handle_xmlrpc_login(&parsed.params, peer(), &appended()).await
+        .handle_xmlrpc_login(&parsed.params, peer(), &appended())
+        .await
         .expect("the failure is a reply, not a throw");
     assert!(recorder.logins().is_empty());
     assert_eq!(
@@ -277,7 +278,8 @@ async fn the_handler_failures_are_the_recorded_bytes() {
     .expect("the map decodes");
     assert!(recorder.logins().is_empty());
     let reply = handlers
-        .handle_llsd_login(&llsd, peer()).await
+        .handle_llsd_login(&llsd, peer())
+        .await
         .expect("the failure is a reply, not a throw");
     assert_eq!(to_xml(&reply), fixture("failed-credentials-llsd.llsd"));
 }
@@ -297,7 +299,8 @@ async fn the_faults_are_the_recorded_bytes() {
     );
     let parsed = decoded(&body);
     let error = handlers
-        .handle_xmlrpc_login(&parsed.params, peer(), &appended()).await
+        .handle_xmlrpc_login(&parsed.params, peer(), &appended())
+        .await
         .expect_err("the cast throws");
     assert_eq!(
         error,
@@ -319,7 +322,8 @@ async fn the_faults_are_the_recorded_bytes() {
     let parsed = decoded(&body);
     assert!(parsed.params.is_empty());
     let error = handlers
-        .handle_xmlrpc_login(&parsed.params, peer(), &appended()).await
+        .handle_xmlrpc_login(&parsed.params, peer(), &appended())
+        .await
         .expect_err("the cast throws");
     assert_eq!(
         error,
@@ -392,9 +396,13 @@ async fn the_first_param_shapes_match_the_recording() {
         });
         let parsed = decoded(case["xml"].as_str().expect("xml").as_bytes());
         let answer = if method == "set_login_level" {
-            handlers.handle_xmlrpc_set_login_level(&parsed.params, peer(), &appended()).await
+            handlers
+                .handle_xmlrpc_set_login_level(&parsed.params, peer(), &appended())
+                .await
         } else {
-            handlers.handle_xmlrpc_login(&parsed.params, peer(), &appended()).await
+            handlers
+                .handle_xmlrpc_login(&parsed.params, peer(), &appended())
+                .await
         };
         let built = match answer {
             Ok(value) => serialize_reply(&ReplyBody::Param(value)),
@@ -466,9 +474,13 @@ async fn the_appended_param_shift_matches_the_recording() {
         let recorder = Recorder::default();
         let handlers = LLLoginHandlers::new(&recorder, case["proxy"].as_bool().expect("proxy"));
         let answer = if method == "set_login_level" {
-            handlers.handle_xmlrpc_set_login_level(&parsed.params, peer(), &appended).await
+            handlers
+                .handle_xmlrpc_set_login_level(&parsed.params, peer(), &appended)
+                .await
         } else {
-            handlers.handle_xmlrpc_login(&parsed.params, peer(), &appended).await
+            handlers
+                .handle_xmlrpc_login(&parsed.params, peer(), &appended)
+                .await
         };
         let built = match answer {
             Ok(value) => serialize_reply(&ReplyBody::Param(value)),
@@ -609,7 +621,8 @@ async fn set_login_level_parsing_is_the_recorded_behaviour() {
         );
         let parsed = decoded(&body);
         let error = handlers
-            .handle_xmlrpc_set_login_level(&parsed.params, peer(), &appended()).await
+            .handle_xmlrpc_set_login_level(&parsed.params, peer(), &appended())
+            .await
             .expect_err("the parse throws");
         assert_eq!(
             serialize_reply(&ReplyBody::handler_fault(
@@ -636,7 +649,8 @@ async fn set_login_level_parsing_is_the_recorded_behaviour() {
     );
     let parsed = decoded(&body);
     let reply = handlers
-        .handle_xmlrpc_set_login_level(&parsed.params, peer(), &appended()).await
+        .handle_xmlrpc_set_login_level(&parsed.params, peer(), &appended())
+        .await
         .expect("the failure hash is a reply");
     assert_eq!(
         serialize_reply(&ReplyBody::Param(reply)),
@@ -663,7 +677,8 @@ async fn a_parsed_level_reaches_the_service() {
     );
     let parsed = decoded(&body);
     let reply = handlers
-        .handle_xmlrpc_set_login_level(&parsed.params, peer(), &appended()).await
+        .handle_xmlrpc_set_login_level(&parsed.params, peer(), &appended())
+        .await
         .expect("the reply");
     assert_eq!(
         reply.member("success"),
@@ -989,7 +1004,8 @@ async fn the_address_rule_matches_every_recorded_case() {
                     marked: false,
                     xff: if xff == "null" { None } else { Some(xff) },
                 },
-            ).await
+            )
+            .await
             .expect("the reply");
         let request = recorder
             .logins()
@@ -1120,7 +1136,9 @@ async fn the_credential_rule_matches_every_recorded_case() {
         let handlers = LLLoginHandlers::new(&recorder, false);
         let body = call("login_to_simulator", &param(members));
         let parsed = decoded(&body);
-        let result = handlers.handle_xmlrpc_login(&parsed.params, peer(), &appended()).await;
+        let result = handlers
+            .handle_xmlrpc_login(&parsed.params, peer(), &appended())
+            .await;
         let logins = recorder.logins();
         match case["result"].as_str().expect("result") {
             "service" => {
@@ -1174,7 +1192,8 @@ async fn the_llsd_form_matches_the_recording() {
 
     let llsd = from_xml(&fixture("request-llsd.xml")).expect("the form decodes");
     let reply = handlers
-        .handle_llsd_login(&llsd, peer()).await
+        .handle_llsd_login(&llsd, peer())
+        .await
         .expect("the reply");
     let logins = recorder.logins();
     assert_eq!(logins.len(), 1, "the ten-argument Login was called once");
@@ -1203,7 +1222,8 @@ async fn the_llsd_form_matches_the_recording() {
     let missing_recorder = Recorder::default();
     let missing_handlers = LLLoginHandlers::new(&missing_recorder, false);
     let reply = missing_handlers
-        .handle_llsd_login(&missing, peer()).await
+        .handle_llsd_login(&missing, peer())
+        .await
         .expect("the lenient indexer throws nothing");
     let logins = missing_recorder.logins();
     assert_eq!(logins.len(), 1);
@@ -1231,7 +1251,8 @@ async fn the_llsd_form_matches_the_recording() {
     let undef_recorder = Recorder::default();
     let undef_handlers = LLLoginHandlers::new(&undef_recorder, false);
     let reply = undef_handlers
-        .handle_llsd_login(&undef, peer()).await
+        .handle_llsd_login(&undef, peer())
+        .await
         .expect("the reply");
     let logins = undef_recorder.logins();
     assert_eq!(logins.len(), 1, "the present-null members still call Login");
@@ -1249,7 +1270,8 @@ async fn the_llsd_form_matches_the_recording() {
     // case; the router answers 400 before the handler (the next test).
     let not_a_map = from_xml(b"<llsd><string>x</string></llsd>").expect("it decodes");
     let reply = handlers
-        .handle_llsd_login(&not_a_map, peer()).await
+        .handle_llsd_login(&not_a_map, peer())
+        .await
         .expect("the reply");
     assert_eq!(to_xml(&reply), fixture("failed-credentials-llsd.llsd"));
 }
@@ -1325,7 +1347,8 @@ async fn the_bot_request_decodes_member_for_member_and_reaches_the_service() {
     let recorder = Recorder::default();
     let handlers = LLLoginHandlers::new(&recorder, false);
     handlers
-        .handle_xmlrpc_login(&parsed.params, peer(), &appended()).await
+        .handle_xmlrpc_login(&parsed.params, peer(), &appended())
+        .await
         .expect("the reply");
     let logins = recorder.logins();
     assert_eq!(logins.len(), 1);

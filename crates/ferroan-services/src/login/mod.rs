@@ -32,13 +32,28 @@
 //!   friends fetch, the welcome message's `<USERNAME>` replacement, the
 //!   gestures read and the response construction, which [`response::build`]
 //!   and [`response::welcome_message`] follow (P1.13f, Q36f).
+//! - `Source/OpenSim.Services.LLLoginService/LLLoginService.cs` (103–235,
+//!   303–352, 376–522, 691–696, 1173–1226, 1234–1240, 1242–1276) with
+//!   `Util.cs` (2154–2174) and `WebUtil.cs` (283–302, 333–349): the
+//!   constructor's reads, `SetLevel`, the admission and its exception path,
+//!   the console commands, `OnlineFlagIsStale` and `SendAgentGodKillToRegion`,
+//!   which [`startup`], [`native`] and [`god_kill`] hold (P1.13b, Q36b).
+//! - `Source/OpenSim.Services.Connectors/InstantMessage/InstantMessageServiceConnector.cs`
+//!   (48–75, 84–113) with `Constants.cs` (88–89): the god-kill's POST and its
+//!   `grid_instant_message` field list, which [`god_kill`] writes
+//!   (P1.13b, Q36b).
 //!
 //! Every reply class the row names is recorded from the pinned classes by
 //! `cargo xtask login generate` into `fixtures/login` and compared here
 //! byte for byte; the recordings, not a Ferroan round trip, are the
-//! evidence. The native login service — `LLLoginService`'s admission and
-//! reply ports — is the next part of the row (P1.13b, Q36b); [`service`]
-//! holds the seam it will plug into.
+//! evidence. The native service's own evidence is **pending**: its row's
+//! acceptance is `tools/login-oracle`'s flow mode — `cargo xtask login
+//! flow-generate` and `flow verify` — recording the pin's real
+//! `LLLoginService` reply and whole call sequence per case under
+//! `fixtures/login/flow/`. That oracle is not landed, so [`startup`],
+//! [`native`] and [`god_kill`] are checked by their own unit tests against
+//! the pin's source lines and not against a recording, and
+//! `docs/found/Q36b.md` says so and records the route the oracle takes.
 //!
 //! [`response`] holds the sections themselves: what `LLLoginResponse`'s main
 //! constructor leaves in the reply object, in the order it fills them, and
@@ -55,7 +70,8 @@
 //!
 //! [`open`] gates the section the way the pin's connector constructor does
 //! and [`http`] dispatches the two serving modes of
-//! `BaseHttpServer`'s login path. Until the native service lands, the
+//! `BaseHttpServer`'s login path. Until the native service is mounted over
+//! the five Ferroan services, the
 //! process refuses a grid that enables the connector: the pin's Robust
 //! serves the three registrations around a null service when the module will
 //! not load, and this build refuses the startup instead, so
@@ -75,13 +91,16 @@ pub mod startup;
 
 pub use buddy::{BuddyInfo, BuddyList, convert_friend_list_item};
 pub use failed::FailedLoginResponse;
-pub use god_kill::{GOD_KILL_DIALOG, GOD_KILL_MESSAGE, Outcome as GodKillOutcome, god_kill_body};
+pub use god_kill::{
+    GOD_KILL_DIALOG, GOD_KILL_MESSAGE, GodKillSender, Outcome as GodKillOutcome, Session,
+    god_kill_body, god_kill_fields, services_god_agent_id,
+};
 pub use handlers::{Appended, LLLoginHandlers};
 pub use http::LoginHttp;
 pub use keys::{HashValue, ReplyHash, array_list_to_osd_array, to_hashtable, to_osd_map};
 pub use native::{
-    AccountRow, Admission, Admitted, AuthToken, Failure, GridUserInfoRow, LLLoginService, LoginStores,
-    RegionRow,
+    AccountRow, Admission, Admitted, AuthToken, CommandOutcome, Failure, GridUserInfoRow,
+    LLLoginService, LoginStores, RegionRow,
 };
 pub use open::{CONNECTOR, DosOptions, LoginError, LoginSetup, PIN_MODULE, SECTION};
 pub use response::{Reply, ReplyInputs, ReplySections, build, friends_list, welcome_message};

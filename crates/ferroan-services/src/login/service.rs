@@ -136,7 +136,9 @@ mod tests {
         struct Recorder;
         impl LoginService for Recorder {
             fn login<'a>(&'a self, _request: &'a LoginRequest) -> LoginFuture<'a, LoginReply> {
-                Box::pin(std::future::ready(LoginReply::Failed(FailedLoginResponse::user_problem())))
+                Box::pin(std::future::ready(LoginReply::Failed(
+                    FailedLoginResponse::user_problem(),
+                )))
             }
             fn set_level<'a>(
                 &'a self,

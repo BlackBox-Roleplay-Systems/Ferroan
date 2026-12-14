@@ -451,7 +451,11 @@ impl<'a> LLLoginHandlers<'a> {
     /// `HandleLLSDLogin` (193–227). `Err` carries the exception text the
     /// pinned runtime produced; `BaseHttpServer.HandleLLSDLogin` answers a
     /// 400 with no body for it (1497–1521).
-    pub async fn handle_llsd_login(&self, request: &Llsd, remote: SocketAddr) -> Result<Llsd, String> {
+    pub async fn handle_llsd_login(
+        &self,
+        request: &Llsd,
+        remote: SocketAddr,
+    ) -> Result<Llsd, String> {
         // The handler's own non-map answer. BaseHttpServer answers 400
         // with no body before the handler for a non-map (1507–1508); the
         // recording notes both.
@@ -669,7 +673,9 @@ mod tests {
             XmlValue::Text("Resident".to_string()),
         )]);
         assert_eq!(
-            handlers().handle_xmlrpc_login(&[bad], remote, &appended()).await,
+            handlers()
+                .handle_xmlrpc_login(&[bad], remote, &appended())
+                .await,
             Ok(failed_xmlrpc_response())
         );
         // A nil `first` too.
@@ -679,7 +685,9 @@ mod tests {
             ("passwd".to_string(), XmlValue::Text("pw".to_string())),
         ]);
         assert_eq!(
-            handlers().handle_xmlrpc_login(&[nil_first], remote, &appended()).await,
+            handlers()
+                .handle_xmlrpc_login(&[nil_first], remote, &appended())
+                .await,
             Ok(failed_xmlrpc_response())
         );
         // The zero-UUID key fails; anything else becomes "$1$" plus the key.
@@ -692,7 +700,9 @@ mod tests {
             ),
         ]);
         assert_eq!(
-            handlers().handle_xmlrpc_login(&[zero], remote, &appended()).await,
+            handlers()
+                .handle_xmlrpc_login(&[zero], remote, &appended())
+                .await,
             Ok(failed_xmlrpc_response())
         );
     }
@@ -726,12 +736,16 @@ mod tests {
         let remote: SocketAddr = "192.0.2.10:50000".parse().expect("address");
         let text = XmlValue::Text("oops".to_string());
         assert_eq!(
-            handlers().handle_xmlrpc_login(&[text], remote, &appended()).await,
+            handlers()
+                .handle_xmlrpc_login(&[text], remote, &appended())
+                .await,
             Err(cast_message("System.String", HASHTABLE))
         );
         // No wire param: BaseHttpServer appended the caller endpoint at 0.
         assert_eq!(
-            handlers().handle_xmlrpc_login(&[], remote, &appended()).await,
+            handlers()
+                .handle_xmlrpc_login(&[], remote, &appended())
+                .await,
             Err(cast_message(END_POINT, HASHTABLE))
         );
         // The same call on a request that carried the script marker names the
@@ -743,7 +757,9 @@ mod tests {
             Err(cast_message(SCRIPT_REQUEST_END_POINT, HASHTABLE))
         );
         assert_eq!(
-            handlers().handle_xmlrpc_set_login_level(&[], remote, &marked).await,
+            handlers()
+                .handle_xmlrpc_set_login_level(&[], remote, &marked)
+                .await,
             Err(cast_message(SCRIPT_REQUEST_END_POINT, HASHTABLE))
         );
     }
@@ -861,7 +877,9 @@ mod tests {
             ("start".to_string(), XmlValue::Nil),
         ]);
         assert_eq!(
-            handlers().handle_xmlrpc_login(&[blank_start], remote, &appended()).await,
+            handlers()
+                .handle_xmlrpc_login(&[blank_start], remote, &appended())
+                .await,
             Err(NULL_REFERENCE.to_string())
         );
         // The pin reads the scope before the start, so a garbage scope
@@ -877,7 +895,9 @@ mod tests {
             ),
         ]);
         assert_eq!(
-            handlers().handle_xmlrpc_login(&[both], remote, &appended()).await,
+            handlers()
+                .handle_xmlrpc_login(&[both], remote, &appended())
+                .await,
             Err("Invalid UUID".to_string())
         );
     }

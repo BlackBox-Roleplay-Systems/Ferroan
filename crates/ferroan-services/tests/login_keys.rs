@@ -73,9 +73,9 @@ use ferroan_services::inventory::FolderBase;
 use ferroan_services::library::Library;
 use ferroan_services::login::response::{Destination, ReplyInputs, Vector3};
 use ferroan_services::login::{
-    Appended, BuddyList, FailedLoginResponse, HashValue, LLLoginHandlers, LoginReply, LoginRequest,
-    LoginFuture, LoginService, Reply, build, convert_friend_list_item, friends_list, to_hashtable, to_osd_map,
-    welcome_message,
+    Appended, BuddyList, FailedLoginResponse, HashValue, LLLoginHandlers, LoginFuture, LoginReply,
+    LoginRequest, LoginService, Reply, build, convert_friend_list_item, friends_list, to_hashtable,
+    to_osd_map, welcome_message,
 };
 use serde_json::Value;
 use uuid::Uuid;
@@ -1084,7 +1084,8 @@ async fn the_reply_reaches_the_wire_through_the_real_handlers() {
         let handlers = LLLoginHandlers::new(&service, false);
 
         let value = handlers
-            .handle_xmlrpc_login(&call.params, peer(), &appended()).await
+            .handle_xmlrpc_login(&call.params, peer(), &appended())
+            .await
             .expect("the XML-RPC handler answers");
         assert_eq!(
             serialize_reply(&ReplyBody::Param(value)),
@@ -1093,7 +1094,8 @@ async fn the_reply_reaches_the_wire_through_the_real_handlers() {
         );
 
         let osd = handlers
-            .handle_llsd_login(&llsd_request, peer()).await
+            .handle_llsd_login(&llsd_request, peer())
+            .await
             .expect("the LLSD handler answers");
         assert_eq!(
             fold_osd(&osd),

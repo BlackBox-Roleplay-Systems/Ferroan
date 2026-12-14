@@ -84,8 +84,7 @@ pub const TOKEN_LIFETIME: i32 = 30;
 /// `Constants.servicesGodAgentID` (`Constants.cs` 88–89): the principal an
 /// admission refuses as a user (458–462) and the sender of the god-kill.
 pub fn services_god_agent_id() -> Uuid {
-    Uuid::parse_str(super::god_kill::SERVICES_GOD_AGENT_ID)
-        .expect("the pin's services god agent id is a uuid literal")
+    super::god_kill::services_god_agent_id()
 }
 
 /// One store the admission reads. Every method answers a [`Failure`] rather
@@ -251,7 +250,7 @@ impl Admission {
 pub struct LLLoginService {
     startup: Startup,
     stores: Arc<dyn LoginStores>,
-    http: reqwest::Client,
+    http: Arc<dyn god_kill::GodKillSender>,
     /// `m_MinLoginLevel` (123), which `login level` and `login reset` change
     /// (1204–1215) and `SetLevel` reads.
     min_login_level: Mutex<i32>,
@@ -276,7 +275,7 @@ impl LLLoginService {
     pub fn new(
         startup: Startup,
         stores: Arc<dyn LoginStores>,
-        http: reqwest::Client,
+        http: Arc<dyn god_kill::GodKillSender>,
     ) -> Self {
         let welcome_message = Mutex::new(startup.welcome_message.clone());
         let min_login_level = Mutex::new(startup.min_login_level);
@@ -315,11 +314,7 @@ impl LLLoginService {
         }
     }
 
-    async fn admit_inner(
-        &self,
-        request: &LoginRequest,
-        session: Uuid,
-    ) -> Result<Admission, ()> {
+    async fn admit_inner(&self, request: &LoginRequest, session: Uuid) -> Result<Admission, ()> {
         // 381–385: the client name the two patterns are matched against. A
         // version with a space in it is the name on its own; otherwise the
         // channel and the version are joined with one space.
@@ -332,7 +327,9 @@ impl LLLoginService {
         // 387–400: the allowed rule.
         if let Some(pattern) = &self.startup.allowed_clients {
             let allowed = pattern.is_match(&client_name).map_err(|why| {
-                tracing::warn!("[LLOGIN SERVICE]: the client rule could not match {client_name}: {why}")
+                tracing::warn!(
+                    "[LLOGIN SERVICE]: the client rule could not match {client_name}: {why}"
+                )
             })?;
             if !allowed {
                 tracing::info!(
@@ -341,14 +338,18 @@ impl LLLoginService {
                     request.last,
                     client_name
                 );
-                return Ok(Admission::Refused(FailedLoginResponse::login_blocked_problem()));
+                return Ok(Admission::Refused(
+                    FailedLoginResponse::login_blocked_problem(),
+                ));
             }
         }
 
         // 402–417: the denied rule.
         if let Some(pattern) = &self.startup.denied_clients {
             let denied = pattern.is_match(&client_name).map_err(|why| {
-                tracing::warn!("[LLOGIN SERVICE]: the client rule could not match {client_name}: {why}")
+                tracing::warn!(
+                    "[LLOGIN SERVICE]: the client rule could not match {client_name}: {why}"
+                )
             })?;
             if denied {
                 tracing::info!(
@@ -357,7 +358,9 @@ impl LLLoginService {
                     request.last,
                     client_name
                 );
-                return Ok(Admission::Refused(FailedLoginResponse::login_blocked_problem()));
+                return Ok(Admission::Refused(
+                    FailedLoginResponse::login_blocked_problem(),
+                ));
             }
         }
 
@@ -369,7 +372,9 @@ impl LLLoginService {
                 "[LLOGIN SERVICE]: Login failed, reason: client with mac {0} is denied",
                 request.mac
             );
-            return Ok(Admission::Refused(FailedLoginResponse::login_blocked_problem()));
+            return Ok(Admission::Refused(
+                FailedLoginResponse::login_blocked_problem(),
+            ));
         }
 
         // 429–437: the denied id0s, the same test over the same kind of text.
@@ -380,7 +385,9 @@ impl LLLoginService {
                 "[LLOGIN SERVICE]: Login failed, reason: client with ido {0} is denied",
                 request.id0
             );
-            return Ok(Admission::Refused(FailedLoginResponse::login_blocked_problem()));
+            return Ok(Admission::Refused(
+                FailedLoginResponse::login_blocked_problem(),
+            ));
         }
 
         // 442–448: the account.
@@ -411,7 +418,9 @@ impl LLLoginService {
                 account.user_level,
                 min_login_level
             );
-            return Ok(Admission::Refused(FailedLoginResponse::login_blocked_problem()));
+            return Ok(Admission::Refused(
+                FailedLoginResponse::login_blocked_problem(),
+            ));
         }
 
         // 458–462: the services god agent is not a user. The pin's own
@@ -454,17 +463,20 @@ impl LLLoginService {
             .map_err(|_| ())?;
         // 490–495: `string.IsNullOrWhiteSpace(token) || !UUID.TryParse(token,
         // out secureSession)`. One test, one reply, one log line.
-        if token.token.trim().is_empty()
-            || Uuid::parse_str(token.token.trim()).is_err()
-        {
+        let trimmed = token.token.trim();
+        let secure_session = if trimmed.is_empty() {
+            None
+        } else {
+            Uuid::parse_str(trimmed).ok()
+        };
+        let Some(secure_session) = secure_session else {
             tracing::info!(
                 "[LLOGIN SERVICE]: Login failed for {0} {1}, reason: authentication failed",
                 request.first,
                 request.last
             );
             return Ok(Admission::Refused(FailedLoginResponse::user_problem()));
-        }
-        let secure_session = Uuid::parse_str(token.token.trim()).expect("tested above");
+        };
 
         // 497–498: the GridUser record.
         let principal = account.principal_id.to_string();
@@ -475,58 +487,55 @@ impl LLLoginService {
             .map_err(|_| ())?;
 
         // 500–522: the duplicate-presence branch.
-        if !self.startup.allow_duplicate_presences {
-            let live = grid_user
+        if !self.startup.allow_duplicate_presences
+            && let Some(info) = grid_user
                 .as_ref()
-                .is_some_and(|info| info.online && !info.last_region.is_nil());
-            if live {
-                let sessions = self
-                    .stores
-                    .presence_agents(std::slice::from_ref(&principal))
+                .filter(|info| info.online && !info.last_region.is_nil())
+        {
+            let sessions = self
+                .stores
+                .presence_agents(std::slice::from_ref(&principal))
+                .await
+                .map_err(|_| ())?;
+            if god_kill::online_flag_is_stale(sessions.as_deref()) {
+                // 503–509: nothing refuses the login. The record is
+                // cleared with the pin's own text and the login goes on.
+                tracing::info!(
+                    "[LLOGIN SERVICE]: {0} {1} was marked online in {2} without a session (a simulator stopped without logging them out); logging in",
+                    request.first,
+                    request.last,
+                    info.last_region
+                );
+                self.stores
+                    .logged_out(
+                        &principal,
+                        scope_id,
+                        info.last_region,
+                        &info.last_position,
+                        &info.last_look,
+                    )
                     .await
                     .map_err(|_| ())?;
-                if god_kill::online_flag_is_stale(sessions.as_ref().map(Vec::as_slice)) {
-                    // 503–509: nothing refuses the login. The record is
-                    // cleared with the pin's own text and the login goes on.
-                    let info = grid_user.as_ref().expect("checked live above");
-                    tracing::info!(
-                        "[LLOGIN SERVICE]: {0} {1} was marked online in {2} without a session (a simulator stopped without logging them out); logging in",
-                        request.first,
-                        request.last,
-                        info.last_region
-                    );
-                    self.stores
-                        .logged_out(
-                            &principal,
-                            scope_id,
-                            info.last_region,
-                            &info.last_position,
-                            &info.last_look,
-                        )
-                        .await
-                        .map_err(|_| ())?;
-                } else {
-                    // 511–520: the god-kill, then the logout inside it, then
-                    // the refusal. The sender's own `LoggedOut` at 1272–1273
-                    // runs first and 519's runs after; both are recorded.
-                    let info = grid_user.as_ref().expect("checked live above");
-                    self.send_agent_god_kill_to_region(scope_id, account.principal_id, info)
-                        .await
-                        .map_err(|_| ())?;
-                    self.stores
-                        .logged_out(
-                            &principal,
-                            scope_id,
-                            info.last_region,
-                            &info.last_position,
-                            &info.last_look,
-                        )
-                        .await
-                        .map_err(|_| ())?;
-                    return Ok(Admission::Refused(
-                        FailedLoginResponse::already_logged_in_problem(),
-                    ));
-                }
+            } else {
+                // 511–520: the god-kill, then the logout inside it, then
+                // the refusal. The sender's own `LoggedOut` at 1272–1273
+                // runs first and 519's runs after; both are recorded.
+                self.send_agent_god_kill_to_region(scope_id, account.principal_id, info)
+                    .await
+                    .map_err(|_| ())?;
+                self.stores
+                    .logged_out(
+                        &principal,
+                        scope_id,
+                        info.last_region,
+                        &info.last_position,
+                        &info.last_look,
+                    )
+                    .await
+                    .map_err(|_| ())?;
+                return Ok(Admission::Refused(
+                    FailedLoginResponse::already_logged_in_problem(),
+                ));
             }
         }
 
@@ -574,13 +583,8 @@ impl LLLoginService {
                 .unwrap_or(0),
         )
         .unwrap_or(u32::MAX);
-        let body = god_kill::god_kill_body(
-            agent,
-            scope,
-            timestamp,
-            &self.startup.message_key,
-        );
-        let outcome = god_kill::send(&self.http, &region.server_uri, &body).await;
+        let body = god_kill::god_kill_body(agent, scope, timestamp, &self.startup.message_key);
+        let outcome = self.http.send(&region.server_uri, &body).await;
         match &outcome {
             Outcome::Failed(why) => {
                 // 70–74: the connector's own error log, which the pin writes
@@ -602,12 +606,21 @@ impl LLLoginService {
             _ => {}
         }
         if outcome.delivered() {
-            tracing::debug!("[GRID INSTANT MESSAGE]: delivered to {0}", region.server_uri);
+            tracing::debug!(
+                "[GRID INSTANT MESSAGE]: delivered to {0}",
+                region.server_uri
+            );
         }
         // 1272–1273: the logout inside the sender, with `UUID.Zero` as the
         // scope and the record's own region, position and look.
         self.stores
-            .logged_out(&agent.to_string(), Uuid::nil(), info.last_region, &info.last_position, &info.last_look)
+            .logged_out(
+                &agent.to_string(),
+                Uuid::nil(),
+                info.last_region,
+                &info.last_position,
+                &info.last_look,
+            )
             .await
             .map_err(|_| ())?;
         Ok(true)
@@ -616,13 +629,7 @@ impl LLLoginService {
     /// `SetLevel` (303–352): gated by `AllowRemoteSetLoginLevel`, the reply
     /// mixes the string `"false"` at 307 with the bool `true` at 350, and the
     /// pin's own spelling of both is kept.
-    pub async fn set_level(
-        &self,
-        first: &str,
-        last: &str,
-        passwd: &str,
-        level: i32,
-    ) -> XmlValue {
+    pub async fn set_level(&self, first: &str, last: &str, passwd: &str, level: i32) -> XmlValue {
         let refused = || {
             XmlValue::struct_of(vec![(
                 "success".to_string(),
@@ -632,11 +639,7 @@ impl LLLoginService {
         if !self.startup.allow_remote_set_login_level {
             return refused();
         }
-        let account = match self
-            .stores
-            .user_account(Uuid::nil(), first, last)
-            .await
-        {
+        let account = match self.stores.user_account(Uuid::nil(), first, last).await {
             Ok(Some(account)) => account,
             Ok(None) => {
                 tracing::info!(
@@ -797,10 +800,7 @@ pub struct CommandOutcome {
 
 impl CommandOutcome {
     fn lines(lines: Vec<String>) -> Self {
-        Self {
-            lines,
-            error: None,
-        }
+        Self { lines, error: None }
     }
 
     fn error(message: impl Into<String>) -> Self {
@@ -810,6 +810,7 @@ impl CommandOutcome {
         }
     }
 }
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -851,9 +852,6 @@ mod tests {
         agents: Result<Option<Vec<super::super::god_kill::Session>>, Failure>,
         region: Result<Option<RegionRow>, Failure>,
         account_fails: bool,
-        /// Where the god-kill send goes. `None` sends nowhere, which is the
-        /// dead-`ServerURI` case.
-        sent: StdMutex<Vec<String>>,
     }
 
     impl Mock {
@@ -873,7 +871,6 @@ mod tests {
                 agents: Ok(Some(Vec::new())),
                 region: Ok(None),
                 account_fails: false,
-                sent: StdMutex::new(Vec::new()),
             }
         }
 
@@ -932,7 +929,8 @@ mod tests {
         fn grid_user_info(
             &self,
             principal: &str,
-        ) -> super::super::service::LoginFuture<'_, Result<Option<GridUserInfoRow>, Failure>> {
+        ) -> super::super::service::LoginFuture<'_, Result<Option<GridUserInfoRow>, Failure>>
+        {
             self.calls
                 .lock()
                 .unwrap()
@@ -994,7 +992,11 @@ mod tests {
     fn startup() -> Startup {
         let mut config = Config::default();
         config.set("LoginService", "UserAccountService", "UserAccountService");
-        config.set("LoginService", "AuthenticationService", "PasswordAuthenticationService");
+        config.set(
+            "LoginService",
+            "AuthenticationService",
+            "PasswordAuthenticationService",
+        );
         super::super::startup::reads(&config).unwrap()
     }
 
@@ -1028,14 +1030,33 @@ mod tests {
     }
 
     fn service(stores: Arc<Mock>) -> LLLoginService {
-        LLLoginService::new(
-            startup(),
-            stores,
-            reqwest::Client::builder()
-                .redirect(reqwest::redirect::Policy::none())
-                .build()
-                .expect("client"),
-        )
+        service_with(stores, sender())
+    }
+
+    fn service_with(stores: Arc<Mock>, sender: Arc<RecordingSender>) -> LLLoginService {
+        LLLoginService::new(startup(), stores, sender)
+    }
+
+    /// A transport that records what the admission posts and answers as
+    /// delivered, so the god-kill is observable without a socket.
+    struct RecordingSender(StdMutex<Vec<(String, String)>>);
+
+    impl god_kill::GodKillSender for RecordingSender {
+        fn send<'a>(
+            &'a self,
+            url: &'a str,
+            body: &'a [u8],
+        ) -> super::super::service::LoginFuture<'a, god_kill::Outcome> {
+            self.0
+                .lock()
+                .unwrap()
+                .push((url.to_string(), String::from_utf8_lossy(body).into_owned()));
+            Box::pin(std::future::ready(god_kill::Outcome::Delivered))
+        }
+    }
+
+    fn sender() -> Arc<RecordingSender> {
+        Arc::new(RecordingSender(StdMutex::new(Vec::new())))
     }
 
     #[tokio::test]
@@ -1043,7 +1064,7 @@ mod tests {
         let stores = shared(Mock::new());
         let login = service(stores.clone());
         let admission = login.admit(&login_request()).await;
-        let Admission::Admitted(admitted) = (admission) else {
+        let Admission::Admitted(admitted) = admission else {
             panic!("expected the admission to pass: {admission:?}");
         };
         assert_eq!(admitted.real_id, admitted.account.principal_id);
@@ -1060,7 +1081,10 @@ mod tests {
         let stores = shared(Mock::new());
         let login = service(stores.clone());
         let _ = login.admit(&login_request()).await;
-        let Call::Authenticate { passwd, lifetime, .. } = &stores.calls()[1] else {
+        let Call::Authenticate {
+            passwd, lifetime, ..
+        } = &stores.calls()[1]
+        else {
             panic!("the second call is the authentication");
         };
         // 484–487: "$1$" + Md5Hash(passwd), then Remove(0, 3).
@@ -1081,7 +1105,12 @@ mod tests {
 
     #[tokio::test]
     async fn a_wrong_password_answers_user_problem_and_nothing_else_runs() {
-        let stores = mock(|m| { m.token = Ok(AuthToken {token: String::new(),real_id: Uuid::nil(),}) });
+        let stores = mock(|m| {
+            m.token = Ok(AuthToken {
+                token: String::new(),
+                real_id: Uuid::nil(),
+            })
+        });
         let login = service(stores.clone());
         let admission = login.admit(&login_request()).await;
         assert_eq!(
@@ -1093,7 +1122,12 @@ mod tests {
 
     #[tokio::test]
     async fn a_token_that_is_not_a_uuid_is_the_same_refusal() {
-        let stores = mock(|m| { m.token = Ok(AuthToken {token: "not-a-uuid".into(),real_id: Uuid::nil(),}) });
+        let stores = mock(|m| {
+            m.token = Ok(AuthToken {
+                token: "not-a-uuid".into(),
+                real_id: Uuid::nil(),
+            })
+        });
         let login = service(stores);
         let admission = login.admit(&login_request()).await;
         assert_eq!(
@@ -1104,28 +1138,37 @@ mod tests {
 
     #[tokio::test]
     async fn an_unknown_account_answers_user_problem_before_the_level() {
-        let stores = mock(|m| { m.account = None });
+        let stores = mock(|m| m.account = None);
         let login = service(stores.clone());
         let admission = login.admit(&login_request()).await;
-        assert_eq!(admission.refusal(), Some(FailedLoginResponse::user_problem()));
+        assert_eq!(
+            admission.refusal(),
+            Some(FailedLoginResponse::user_problem())
+        );
         // 442–448: no authentication and no GridUser fetch follow.
         assert_eq!(stores.names(), vec!["user_account"]);
     }
 
     #[tokio::test]
     async fn a_low_level_answers_login_blocked() {
-        let stores = mock(|m| { m.account = Some(AccountRow {principal_id: Uuid::new_v4(),scope_id: Uuid::nil(),user_level: 0,}) });
+        let stores = mock(|m| {
+            m.account = Some(AccountRow {
+                principal_id: Uuid::new_v4(),
+                scope_id: Uuid::nil(),
+                user_level: 0,
+            })
+        });
         let mut config = Config::default();
         config.set("LoginService", "UserAccountService", "UserAccountService");
-        config.set("LoginService", "AuthenticationService", "PasswordAuthenticationService");
+        config.set(
+            "LoginService",
+            "AuthenticationService",
+            "PasswordAuthenticationService",
+        );
         config.set("LoginService", "MinLoginLevel", "100");
         let mut startup = super::super::startup::reads(&config).unwrap();
         startup.min_login_level = 100;
-        let login = LLLoginService::new(
-            startup,
-            stores.clone(),
-            reqwest::Client::new(),
-        );
+        let login = LLLoginService::new(startup, stores.clone(), sender());
         let admission = login.admit(&login_request()).await;
         assert_eq!(
             admission.refusal(),
@@ -1136,10 +1179,19 @@ mod tests {
 
     #[tokio::test]
     async fn the_services_god_agent_is_refused_as_a_user() {
-        let stores = mock(|m| { m.account = Some(AccountRow {principal_id: services_god_agent_id(),scope_id: Uuid::nil(),user_level: 200,}) });
+        let stores = mock(|m| {
+            m.account = Some(AccountRow {
+                principal_id: services_god_agent_id(),
+                scope_id: Uuid::nil(),
+                user_level: 200,
+            })
+        });
         let login = service(stores.clone());
         let admission = login.admit(&login_request()).await;
-        assert_eq!(admission.refusal(), Some(FailedLoginResponse::user_problem()));
+        assert_eq!(
+            admission.refusal(),
+            Some(FailedLoginResponse::user_problem())
+        );
         // 458–462: before the authentication, with no log line of its own.
         assert_eq!(stores.names(), vec!["user_account"]);
     }
@@ -1158,7 +1210,10 @@ mod tests {
         request.scope_id = Uuid::parse_str("00000000-0000-4000-8000-000000000099").unwrap();
         let login = service(stores.clone());
         let admission = login.admit(&request).await;
-        assert_eq!(admission.refusal(), Some(FailedLoginResponse::user_problem()));
+        assert_eq!(
+            admission.refusal(),
+            Some(FailedLoginResponse::user_problem())
+        );
         // 464–479: the scope rule runs before the authentication.
         assert_eq!(stores.names(), vec!["user_account"]);
     }
@@ -1181,7 +1236,13 @@ mod tests {
         };
         assert_eq!(admitted.scope_id, scope);
 
-        let stores = mock(|m| { m.account = Some(AccountRow {principal_id: Uuid::new_v4(),scope_id: Uuid::nil(),user_level: 0,}) });
+        let stores = mock(|m| {
+            m.account = Some(AccountRow {
+                principal_id: Uuid::new_v4(),
+                scope_id: Uuid::nil(),
+                user_level: 0,
+            })
+        });
         request.scope_id = scope;
         let login = service(stores);
         let Admission::Admitted(admitted) = login.admit(&request).await else {
@@ -1194,14 +1255,18 @@ mod tests {
     async fn the_client_name_rule_joins_the_channel_and_version_only_without_a_space() {
         let mut config = Config::default();
         config.set("LoginService", "UserAccountService", "UserAccountService");
-        config.set("LoginService", "AuthenticationService", "PasswordAuthenticationService");
+        config.set(
+            "LoginService",
+            "AuthenticationService",
+            "PasswordAuthenticationService",
+        );
         config.set("LoginService", "AllowedClients", "firestorm");
         let mut startup = super::super::startup::reads(&config).unwrap();
         startup.allowed_clients = super::super::startup::reads(&config)
             .unwrap()
             .allowed_clients;
         let stores = shared(Mock::new());
-        let login = LLLoginService::new(startup, stores.clone(), reqwest::Client::new());
+        let login = LLLoginService::new(startup, stores.clone(), sender());
         // 381–385: a version with a space in it is the name on its own.
         let mut request = login_request();
         request.client_version = "firestorm 7.2.0".into();
@@ -1222,7 +1287,7 @@ mod tests {
         let login = LLLoginService::new(
             super::super::startup::reads(&config).unwrap(),
             stores.clone(),
-            reqwest::Client::new(),
+            sender(),
         );
         let mut request = login_request();
         request.client_version = "7.2.0".into();
@@ -1239,7 +1304,11 @@ mod tests {
     async fn a_denied_mac_or_id0_is_refused_by_contains_over_the_whole_text() {
         let mut config = Config::default();
         config.set("LoginService", "UserAccountService", "UserAccountService");
-        config.set("LoginService", "AuthenticationService", "PasswordAuthenticationService");
+        config.set(
+            "LoginService",
+            "AuthenticationService",
+            "PasswordAuthenticationService",
+        );
         config.set("LoginService", "DeniedMacs", "aa:bb:cc");
         config.set("LoginService", "DeniedID0s", "zz");
         let mut startup = super::super::startup::reads(&config).unwrap();
@@ -1249,7 +1318,7 @@ mod tests {
         startup.denied_macs = "aa:bb:cc".into();
         startup.denied_id0s = "zz".into();
         let stores = shared(Mock::new());
-        let login = LLLoginService::new(startup, stores.clone(), reqwest::Client::new());
+        let login = LLLoginService::new(startup, stores.clone(), sender());
         let mut request = login_request();
         request.mac = "a:bb".into();
         let admission = login.admit(&request).await;
@@ -1271,20 +1340,31 @@ mod tests {
                 startup
             },
             stores.clone(),
-            reqwest::Client::new(),
+            sender(),
         );
         let admission = login.admit(&request).await;
         assert_eq!(
             admission.refusal(),
             Some(FailedLoginResponse::login_blocked_problem())
         );
-        assert!(stores.calls().is_empty(), "the id0 rule runs before the account");
+        assert!(
+            stores.calls().is_empty(),
+            "the id0 rule runs before the account"
+        );
         let _ = ACCESS_CONTROL_BYTE_CAP;
     }
 
     #[tokio::test]
     async fn a_stale_online_flag_clears_the_record_and_proceeds() {
-        let stores = mock(|m| { m.grid_user = Ok(Some(GridUserInfoRow {online: true,last_region: Uuid::parse_str("00000000-0000-4000-8000-000000000020").unwrap(),last_position: "128, 128, 30".into(),last_look: "0, 0, 0".into(),})); m.agents = Ok(Some(Vec::new())) });
+        let stores = mock(|m| {
+            m.grid_user = Ok(Some(GridUserInfoRow {
+                online: true,
+                last_region: Uuid::parse_str("00000000-0000-4000-8000-000000000020").unwrap(),
+                last_position: "128, 128, 30".into(),
+                last_look: "0, 0, 0".into(),
+            }));
+            m.agents = Ok(Some(Vec::new()))
+        });
         let login = service(stores.clone());
         let Admission::Admitted(admitted) = login.admit(&login_request()).await else {
             panic!("a stale flag clears the record and the login goes on");
@@ -1302,11 +1382,14 @@ mod tests {
                 "logged_out"
             ]
         );
-        assert_eq!(stores.calls()[4], Call::LoggedOut {
-            principal: stores.account.clone().unwrap().principal_id.to_string(),
-            scope: Uuid::nil(),
-            region: Uuid::parse_str("00000000-0000-4000-8000-000000000020").unwrap(),
-        });
+        assert_eq!(
+            stores.calls()[4],
+            Call::LoggedOut {
+                principal: stores.account.clone().unwrap().principal_id.to_string(),
+                scope: Uuid::nil(),
+                region: Uuid::parse_str("00000000-0000-4000-8000-000000000020").unwrap(),
+            }
+        );
     }
 
     #[tokio::test]
@@ -1350,11 +1433,136 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_god_kill_is_posted_to_the_regions_server_uri_verbatim() {
+        let region = Uuid::parse_str("00000000-0000-4000-8000-000000000020").unwrap();
+        let stores = mock(|m| {
+            m.grid_user = Ok(Some(GridUserInfoRow {
+                online: true,
+                last_region: region,
+                last_position: "128, 128, 30".into(),
+                last_look: "0, 0, 0".into(),
+            }));
+            // A live session, so the flag is not stale and the god-kill
+            // branch runs (511–520).
+            m.agents = Ok(Some(vec![super::super::god_kill::Session {
+                user_id: "x".into(),
+            }]));
+            // Unlike the test above, the grid service knows the region and
+            // the row carries a `ServerURI`, so a POST is attempted.
+            m.region = Ok(Some(RegionRow {
+                server_uri: "http://127.0.0.1:9000/".into(),
+            }));
+        });
+        let sender = sender();
+        let login = service_with(stores.clone(), sender.clone());
+        let admission = login.admit(&login_request()).await;
+        assert_eq!(
+            admission.refusal(),
+            Some(FailedLoginResponse::already_logged_in_problem())
+        );
+
+        // 1250: the POST goes to the row's `ServerURI` exactly as written,
+        // trailing slash and all. The connector trims nothing.
+        let posts = sender.0.lock().unwrap().clone();
+        assert_eq!(posts.len(), 1, "one god-kill, one POST");
+        assert_eq!(posts[0].0, "http://127.0.0.1:9000/");
+
+        // The body is read back as XML rather than compared as text, so the
+        // member order and the escaping are both checked on the wire.
+        let call = ferroan_llsd::xml::parse(posts[0].1.as_bytes()).unwrap();
+        assert_eq!(call.name, "methodCall");
+        assert_eq!(
+            call.child("methodName").unwrap().text(),
+            "grid_instant_message"
+        );
+        let members = call
+            .child("params")
+            .unwrap()
+            .child("param")
+            .unwrap()
+            .child("value")
+            .unwrap()
+            .child("struct")
+            .unwrap();
+        let mut recorded = Vec::new();
+        let mut timestamp = String::new();
+        for member in members.elements() {
+            let name = member.child("name").unwrap().text();
+            let value = member
+                .child("value")
+                .unwrap()
+                .child("string")
+                .unwrap()
+                .text();
+            if name == "timestamp" {
+                timestamp = value.clone();
+            }
+            recorded.push((name, value));
+        }
+
+        // 1258 is the one member the clock writes, so it is checked for
+        // range and not for an exact second; everything else is the fixed
+        // field list, in the pin's ordinal order.
+        let account = stores.account.clone().unwrap();
+        let expected =
+            super::super::god_kill::god_kill_fields(account.principal_id, Uuid::nil(), 0, "");
+        let mut want: Vec<(String, String)> = Vec::new();
+        for (name, value) in expected {
+            if name == "timestamp" {
+                want.push((name, timestamp.clone()));
+            } else {
+                want.push((name, value));
+            }
+        }
+        assert_eq!(recorded, want);
+        let seconds: u32 = timestamp.parse().unwrap();
+        assert!(
+            seconds > 1_700_000_000,
+            "the timestamp is an epoch second: {seconds}"
+        );
+
+        // 519 and 1272–1273: the sender's own logout with the zero scope and
+        // the agent's own id as the principal, then the caller's with the
+        // request scope. Both run, in that order.
+        assert_eq!(
+            stores.names(),
+            vec![
+                "user_account",
+                "authenticate",
+                "grid_user_info",
+                "presence_agents",
+                "region_by_uuid",
+                "logged_out",
+                "logged_out"
+            ]
+        );
+        assert_eq!(
+            stores.calls()[5],
+            Call::LoggedOut {
+                principal: account.principal_id.to_string(),
+                scope: Uuid::nil(),
+                region,
+            }
+        );
+        assert_eq!(
+            stores.calls()[6],
+            Call::LoggedOut {
+                principal: account.principal_id.to_string(),
+                scope: Uuid::nil(),
+                region,
+            }
+        );
+    }
+
+    #[tokio::test]
     async fn a_store_that_refuses_takes_the_exception_path() {
-        let stores = mock(|m| { m.account_fails = true });
+        let stores = mock(|m| m.account_fails = true);
         let login = service(stores.clone());
         let admission = login.admit(&login_request()).await;
-        assert_eq!(admission.refusal(), Some(FailedLoginResponse::internal_error()));
+        assert_eq!(
+            admission.refusal(),
+            Some(FailedLoginResponse::internal_error())
+        );
         // 691–696: the presence logout runs and the internal error answers.
         assert_eq!(stores.names(), vec!["user_account", "presence_logout"]);
     }
@@ -1364,7 +1572,7 @@ mod tests {
         let stores = shared(Mock::new());
         let mut startup = startup();
         assert!(!startup.allow_remote_set_login_level);
-        let login = LLLoginService::new(startup.clone(), stores.clone(), reqwest::Client::new());
+        let login = LLLoginService::new(startup.clone(), stores.clone(), sender());
         let reply = login.set_level("F", "L", "p", 5).await;
         assert_eq!(
             reply,
@@ -1383,7 +1591,7 @@ mod tests {
                 user_level: 200,
             })
         });
-        let login = LLLoginService::new(startup, stores.clone(), reqwest::Client::new());
+        let login = LLLoginService::new(startup, stores.clone(), sender());
         let reply = login.set_level("F", "L", "p", 5).await;
         // 350: the bool `true`, against 307's string `"false"`.
         assert_eq!(
@@ -1395,7 +1603,7 @@ mod tests {
     #[tokio::test]
     async fn the_console_commands_write_the_pins_own_lines() {
         let stores = shared(Mock::new());
-        let login = LLLoginService::new(startup(), stores, reqwest::Client::new());
+        let login = LLLoginService::new(startup(), stores, sender());
         assert_eq!(
             login.command(&["login", "level", "50"]),
             CommandOutcome {
@@ -1445,12 +1653,8 @@ mod tests {
 
     #[test]
     fn the_god_kill_message_carries_the_pins_fields() {
-        let body = super::super::god_kill::god_kill_body(
-            Uuid::new_v4(),
-            Uuid::nil(),
-            1796000000,
-            "",
-        );
+        let body =
+            super::super::god_kill::god_kill_body(Uuid::new_v4(), Uuid::nil(), 1796000000, "");
         let text = String::from_utf8(body).unwrap();
         assert!(text.contains("<methodName>grid_instant_message</methodName>"));
         assert!(text.contains(">New login detected<"));

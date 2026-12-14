@@ -250,8 +250,16 @@ async fn xml_rpc_login(
             .and_then(|value| value.to_str().ok()),
     };
     let reply = match call.method.as_str() {
-        "login_to_simulator" => handlers.handle_xmlrpc_login(&call.params, peer, &appended).await,
-        "set_login_level" => handlers.handle_xmlrpc_set_login_level(&call.params, peer, &appended).await,
+        "login_to_simulator" => {
+            handlers
+                .handle_xmlrpc_login(&call.params, peer, &appended)
+                .await
+        }
+        "set_login_level" => {
+            handlers
+                .handle_xmlrpc_set_login_level(&call.params, peer, &appended)
+                .await
+        }
         // 1264–1271: the not-found fault, and no CORS header with it.
         _ => return serialize(ReplyBody::method_not_found(&call.method), false),
     };
