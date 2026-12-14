@@ -4569,11 +4569,14 @@ pub unsafe extern "C" fn ferroan_pure_call(
         // the call, and `checked` ran first.
         args.ints[i]
     };
-    // The float and vector readers (`float_at` and `vector_at`, Q432d) land
-    // with the first binding whose marker names them: the grammar and the
-    // argument block carry the slots and `checked` counts all five kinds,
-    // but a reader nothing calls is dead code the crate forbids.
-    //
+    let float_at = |i: usize| -> f32 {
+        // As `int_at`: a plain array, and `checked` ran first.
+        args.floats[i]
+    };
+    let vector_at = |i: usize| -> [f32; 3] {
+        // As `int_at`: a plain array, and `checked` ran first.
+        args.vectors[i]
+    };
     // The list slot's decode (Q432d): the same walk-shaped block the scene
     // arm's slots carry, into the owned tree a pure body reads. A malformed
     // slot — the shape the charged walk cannot produce — refuses with the

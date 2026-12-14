@@ -104,6 +104,10 @@ mod ossl_aes;
 // 2): both `osDrawLine` forms and the two polygon calls, the pure path's
 // first list-carrying bindings.
 mod ossl_draw;
+// The three `osSetPenColor` bodies of P4.G16.1's worked example (Q523, via
+// Q432d need 3): the colour-name, vector and vector-plus-alpha forms, the
+// pure path's first float and vector arguments.
+mod ossl_pen_color;
 // The six deprecated host calls of Q492 (P4.G10.6): the four particle bursts
 // and the prim URL pair, all six stubs at the pin.
 mod prim_url;
@@ -144,6 +148,11 @@ pub(crate) use ossl_aes::{
 // binding row's body is.
 pub(crate) use ossl_draw::{
     os_draw_filled_polygon, os_draw_line, os_draw_line_to, os_draw_polygon,
+};
+// The three pen-colour bodies, re-exported for the generated dispatch as
+// every binding row's body is.
+pub(crate) use ossl_pen_color::{
+    os_set_pen_color_alpha, os_set_pen_color_name, os_set_pen_color_vector,
 };
 // The six Q492 bodies, re-exported for the generated dispatch as every
 // binding row's body is.
