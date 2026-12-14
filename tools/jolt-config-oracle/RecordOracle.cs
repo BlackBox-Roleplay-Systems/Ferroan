@@ -96,6 +96,14 @@
 // It also writes push-box.txt: the harness push-box scenario on the backend
 // itself - an impulse push, the same push as a force, a rotation-locked box
 // and a watched step-listener attach, wake and detach (ForcesOracle.cs).
+// It also writes script-force.txt: the pin's script-force path on a real
+// JoltScene - the region-axes vectors through the engine's capped
+// ApplyForce/ApplyTorque, the prim-axes vectors through the
+// ScriptForceStepProvider's per-slice impulses, the clear that detaches it,
+// the two recreations that drop and re-arm it, and the absurd vectors both
+// paths cut to the speed-cap impulses, each beat carrying the live backend
+// state, the provider count, the collision-slice count, the armed flag, the
+// body handle and the awake flag (ScriptForceOracle.cs).
 // The pinned checkout is not modified.
 
 using System.Globalization;
@@ -285,6 +293,7 @@ static partial class RecordOracle
         manifest.Append("fast-body").Append('\n');
         manifest.Append("shape-type").Append('\n');
         manifest.Append("push-box").Append('\n');
+        manifest.Append("script-force").Append('\n');
         File.WriteAllText(Path.Combine(directory, "manifest.txt"), manifest.ToString());
         string caseDir = Path.Combine(directory, ScenarioName);
         Directory.CreateDirectory(caseDir);
@@ -481,6 +490,9 @@ static partial class RecordOracle
         string pushBox = PushBoxText();
         RejectMachinePaths(pushBox, reference);
         File.WriteAllText(Path.Combine(directory, "push-box.txt"), pushBox);
+        string scriptForce = ScriptForceText();
+        RejectMachinePaths(scriptForce, reference);
+        File.WriteAllText(Path.Combine(directory, "script-force.txt"), scriptForce);
     }
 
 
