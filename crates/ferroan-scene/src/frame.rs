@@ -15563,6 +15563,11 @@ impl Scene {
             return empty;
         };
         let params = &look.visual_params;
+        // Sized from the incoming list, which the scene boundary has already
+        // charged before it copies: a 64-byte block per element against
+        // `script.scene-list-bytes` (`crates/ferroan-scripting/src/scene.rs`
+        // 40 and 62, the walk at `executor.cpp` 2143), so the count cannot
+        // pass 16,384 and no new bound is owed here.
         let mut out: Vec<ListValue> = Vec::with_capacity(indices.len());
         for index in indices {
             let value = Self::visual_param_index(index);
@@ -15609,9 +15614,13 @@ impl Scene {
     /// `Util.Encoding.CastToInt` (`Encoding.cs` 44-84 at Pin10): strip a
     /// leading `+`, take the first run the pin's regex matches — optional
     /// spaces, then either `0x`/`0X` with at least one hex digit or an
-    /// optional sign with at least one decimal digit — and parse it; no match
+    /// optional minus with at least one decimal digit — and parse it; no match
     /// answers 0 and an overflow answers -1, the pin's `OverflowException`
-    /// arm. The pin's hex arm parses `v.Substring(2)`, which on a match
+    /// arm. Its decimal alternative is `^[ ]*-?[0-9][0-9]*`, minus-only,
+    /// and the `+` strip applies only at position 0 (`Encoding.cs` 50 and
+    /// 55), so a text index shaped `" +3"` matches nothing and answers 0
+    /// here as it does on the pin; `docs/found/Q483.md` records the shape.
+    /// The pin's hex arm parses `v.Substring(2)`, which on a match
     /// carrying one leading space cuts into the `x` and throws a
     /// `FormatException` its catch does not take; Ferroan parses the digits
     /// its own scan matched instead, and `docs/found/Q483.md` records the
