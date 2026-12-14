@@ -45,7 +45,7 @@
 //! `region-identity.sha256` covers the recording.
 
 use super::*;
-use ferroan_scripting::{RegionNote, SceneArgs};
+use ferroan_scripting::{RegionNote, SceneArgs, SessionId};
 
 /// The pin the recording is of (REFERENCES.md, `OpenSim-Tranquillity`).
 const REGION_IDENTITY_PIN: &str = "7dbaf74dd6d4c520d31875b7e37a31fade29323a";
@@ -991,6 +991,7 @@ fn a_gone_part_refuses_script_danger_and_leaves_the_region_reads_answering() {
         &frame,
         SceneCall {
             func: SCENE_SCRIPT_DANGER,
+            session: SessionId::Item(Uuid::nil()),
             owner: gone,
             item: None,
             args: SceneArgs {
@@ -1008,6 +1009,7 @@ fn a_gone_part_refuses_script_danger_and_leaves_the_region_reads_answering() {
         &frame,
         SceneCall {
             func: SCENE_SCRIPT_DANGER,
+            session: SessionId::Item(Uuid::nil()),
             owner: SceneOwner::Local(4242),
             item: None,
             args: SceneArgs {
@@ -1063,6 +1065,7 @@ fn a_gone_part_refuses_script_danger_and_leaves_the_region_reads_answering() {
             &frame,
             SceneCall {
                 func,
+                session: SessionId::Item(Uuid::nil()),
                 owner: gone,
                 item: None,
                 args,
