@@ -15,7 +15,7 @@ The observations run the pin's own code on the pin's own assemblies:
 
 Harness choices that keep the recording reproducible:
 
-- The culture is pinned to en-US for the run: the pin's String coercions parse under the current culture, and the fixture records one culture's behaviour.
+- The culture is pinned to en-US for the run: the pin's String coercions parse under the current culture, and the fixture records one culture's behaviour. The `terrain260 single` rows go further and take `OpenSim.Framework.Culture.NumberFormatInfo`, the object `LLClientView.cs` 11084-11085 passes, instead of a re-derived `GetCultureInfo("en-US")`, whose string overload applies the running host's user overrides; the two answer all forty rows identically here, and the recording now measures the pin's own object so it cannot drift on a host where they differ.
 - The working directory is set to the application's base directory before the scene is built: the test scene's service connectors load plugin dlls by bare name, which `LoadFrom` resolves from the working directory.
 - The scene has no clients and no covenant subscriber, so the fan-out, the save event and `TriggerRegionInfoChange`'s only subscriber are the no-ops they are on a region no viewer has joined, and the snapshots record only what the write assigned.
 - A coercion that throws escapes the call; the row records the exception type and the settings as they stand, which is the half-write the pin leaves behind.

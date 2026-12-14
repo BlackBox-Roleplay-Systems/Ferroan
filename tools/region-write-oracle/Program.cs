@@ -1102,11 +1102,19 @@ public static class Program
     /// Q621: the conversions the two (260) cases run on each parameter block
     /// (`LLClientView.cs` 11056-11073 and 11074-11091) — the field split, the
     /// corner's `Convert.ToInt16`, the two heights' `Convert.ToSingle` under
-    /// the en-US format, and the texture's `new UUID(string)`. Every row runs
-    /// the pin's own assembly; Ferroan's decoder mirrors the grammar.
+    /// the pin's own `Culture.NumberFormatInfo`, and the texture's
+    /// `new UUID(string)`. Every row runs the pin's own assembly; Ferroan's
+    /// decoder mirrors the grammar.
     static void TerrainConvertCases(List<string> cases)
     {
-        var culture = CultureInfo.GetCultureInfo("en-US");
+        // 11084-11085 pass `Culture.NumberFormatInfo`, which is
+        // `new CultureInfo("en-US", false).NumberFormat` (`Culture.cs` 84-89):
+        // the framework's own object. `GetCultureInfo` takes user overrides, so
+        // re-deriving the provider would measure these rows against whatever
+        // the running host's locale settings say rather than against what the
+        // pin passes. The file's other two groups predate this row and still
+        // re-derive stock en-US; they are not this row's to change.
+        var numberFormat = OpenSim.Framework.Culture.NumberFormatInfo;
         string Label(string s) => s
             .Replace("\\", "\\\\")
             .Replace("\t", "\\t")
@@ -1171,7 +1179,7 @@ public static class Program
         })
         {
             cases.Add($"terrain260 single [{Label(s)}] -> {Safe(() =>
-                Convert.ToSingle(s, culture.NumberFormat)
+                Convert.ToSingle(s, numberFormat)
                     .ToString("R", CultureInfo.InvariantCulture))}");
         }
 
