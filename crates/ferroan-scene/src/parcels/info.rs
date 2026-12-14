@@ -81,10 +81,11 @@
 //!   unparseable id or a foreign handle answers nothing again while the entry
 //!   lives — and the zero id (2297-2298) answers nothing and caches nothing.
 //!
-//! Ferroan adds one bound the pin does not have: the entry cap
-//! [`PARCEL_INFO_CACHE_CAP`], reported through `region.parcel-info-cache`.
-//! A refused insert caches nothing and the reply still goes out, because the
-//! pin's cache never gates a reply.
+//! Ferroan adds two bounds the pin does not have: the entry cap
+//! [`PARCEL_INFO_CACHE_CAP`], reported through `region.parcel-info-cache`,
+//! and the text bound [`PARCEL_INFO_CACHE_TEXT_CAP`], reported through
+//! `region.parcel-info-text-bytes`. A refused insert caches nothing and the
+//! reply still goes out, because the pin's cache never gates a reply.
 //!
 //! The maturity byte keeps its three sources distinct (open question 4). The
 //! base byte runs the pin's whole chain: the handler captures
@@ -100,7 +101,10 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use ferroan_diag::{Action, Hit, Kind, PARCEL_INFO_TEXT, REGION_PARCEL_INFO_CACHE, hit};
+use ferroan_diag::{
+    Action, Hit, Kind, PARCEL_INFO_TEXT, REGION_PARCEL_INFO_CACHE, REGION_PARCEL_INFO_TEXT_BYTES,
+    hit,
+};
 use ferroan_protocol::msgs;
 use uuid::Uuid;
 
@@ -122,6 +126,24 @@ const PARCEL_INFO_PURGE_PERIOD: Duration = Duration::from_millis(10_000);
 /// (`region.parcel-info-cache`, docs/LIMITS.md). One entry is one parcel
 /// id's snapshot. The cap is Ferroan's: the pin's cache is unbounded.
 pub const PARCEL_INFO_CACHE_CAP: usize = 1_024;
+
+/// The text bytes the cache's entries retain before an insert whose charge
+/// would carry the retained total past it is refused
+/// (`region.parcel-info-text-bytes`, docs/LIMITS.md). An entry's charge is
+/// its snapshot's Name and Description UTF-8 lengths; a cached null charges
+/// nothing. The bound is Ferroan's: the pin's entries hold a reference to
+/// the live `LandData` (`LandManagementModule.cs` 55, 2321) and never
+/// duplicate the text, while Ferroan's snapshot gives every requested id
+/// its own clone — every synthetic point inside one parcel is its own key.
+/// The viewer's own update packet carries at most 255 bytes of each string
+/// (`parcel.update-text`), so the entry cap bounds viewer-written text at
+/// 1,024 × 510 = 522,240 bytes; 1 MiB is the next power of two above twice
+/// that figure, leaving the full-occupancy case room the way `event.bytes`
+/// leaves the largest legitimate element room. Load-path text
+/// (`region.parcel-bytes` and `oar.parcel-xml-bytes`, 64 MiB a region)
+/// carries no per-entry bound, and this cap is what bounds what the cache
+/// retains.
+pub const PARCEL_INFO_CACHE_TEXT_CAP: u64 = 1_048_576;
 
 /// `ParcelFlags.ForSale` (the probe recorded the enum's value at the pinned
 /// OpenMetaverse): the flag whose bit sets the reply's `1 << 7`. Not the
@@ -272,6 +294,19 @@ pub struct ParcelInfoEntry {
     pub expires: Instant,
 }
 
+/// The text bytes one entry's snapshot retains: the Name and Description
+/// UTF-8 lengths [`PARCEL_INFO_CACHE_TEXT_CAP`] bounds. A cached null
+/// charges nothing. The sums saturate — two lengths cannot overflow a
+/// `u64`, and the overflow-check leg must not turn that into a panic.
+fn text_charge(data: Option<&ParcelInfoData>) -> u64 {
+    match data {
+        None => 0,
+        Some(data) => u64::try_from(data.land.name.len())
+            .unwrap_or(u64::MAX)
+            .saturating_add(u64::try_from(data.land.description.len()).unwrap_or(u64::MAX)),
+    }
+}
+
 /// The `ParcelInfoRequest` reply cache, `m_parcelInfoCache`
 /// (`LandManagementModule.cs` 99): `ExpiringCacheOS<UUID, ExtendedLandData>`
 /// with a 10 s purge interval and no capacity. The frame thread owns it; no
@@ -279,6 +314,10 @@ pub struct ParcelInfoEntry {
 #[derive(Default)]
 pub struct ParcelInfoCache {
     entries: HashMap<Uuid, ParcelInfoEntry>,
+    /// The retained text bytes the entries charge ([`text_charge`]), kept
+    /// current by insert, purge and clear so
+    /// [`PARCEL_INFO_CACHE_TEXT_CAP`] bounds what the cache holds.
+    text_bytes: u64,
     /// `CheckTimer`'s one-shot timer: when the next purge runs, or `None`
     /// while the timer is disposed — the cache empty, or never inserted into.
     purge_at: Option<Instant>,
@@ -298,21 +337,59 @@ impl ParcelInfoCache {
     }
 
     /// `Add(parcelID, data, 30000)` (`ExpiringCacheOS.cs` 179-199) under
-    /// Ferroan's cap: a new key at the cap is refused with a readout and
-    /// caches nothing, while the reply still goes out — the pin's cache never
-    /// gates a reply. A stored key is the pin's overwrite. The first insert
-    /// arms the purge timer (`CheckTimer` arms it on every add, and it is
-    /// disposed only while the cache is empty).
+    /// Ferroan's two caps: a new key at the entry cap, or any insert whose
+    /// charge would carry the retained text past
+    /// [`PARCEL_INFO_CACHE_TEXT_CAP`], is refused with a readout and caches
+    /// nothing, while the reply still goes out — the pin's cache never gates
+    /// a reply. A stored key is the pin's overwrite, replacing the old
+    /// entry's charge; an overwrite that would carry the total past the cap
+    /// is refused and keeps the old entry. The handler's miss path only ever
+    /// inserts an absent key — the lookup runs first, on the same frame
+    /// thread — so the overwrite branch guards the invariant rather than a
+    /// production path. The first insert arms the purge timer (`CheckTimer`
+    /// arms it on every add, and it is disposed only while the cache is
+    /// empty).
     pub fn insert(&mut self, id: Uuid, data: Option<ParcelInfoData>, now: Instant) {
-        if !self.entries.contains_key(&id) && self.entries.len() >= PARCEL_INFO_CACHE_CAP {
-            ferroan_diag::refuse(
-                REGION_PARCEL_INFO_CACHE,
-                Kind::Hard,
-                PARCEL_INFO_CACHE_CAP as u64,
-                (self.entries.len() + 1) as u64,
-                "parcel-info",
-            );
-            return;
+        let charge = text_charge(data.as_ref());
+        if let Some(old) = self.entries.get(&id) {
+            let total = self
+                .text_bytes
+                .saturating_sub(text_charge(old.data.as_ref()))
+                .saturating_add(charge);
+            if total > PARCEL_INFO_CACHE_TEXT_CAP {
+                ferroan_diag::refuse(
+                    REGION_PARCEL_INFO_TEXT_BYTES,
+                    Kind::Hard,
+                    PARCEL_INFO_CACHE_TEXT_CAP,
+                    total,
+                    "parcel-info",
+                );
+                return;
+            }
+            self.text_bytes = total;
+        } else {
+            if self.entries.len() >= PARCEL_INFO_CACHE_CAP {
+                ferroan_diag::refuse(
+                    REGION_PARCEL_INFO_CACHE,
+                    Kind::Hard,
+                    PARCEL_INFO_CACHE_CAP as u64,
+                    (self.entries.len() + 1) as u64,
+                    "parcel-info",
+                );
+                return;
+            }
+            let total = self.text_bytes.saturating_add(charge);
+            if total > PARCEL_INFO_CACHE_TEXT_CAP {
+                ferroan_diag::refuse(
+                    REGION_PARCEL_INFO_TEXT_BYTES,
+                    Kind::Hard,
+                    PARCEL_INFO_CACHE_TEXT_CAP,
+                    total,
+                    "parcel-info",
+                );
+                return;
+            }
+            self.text_bytes = total;
         }
         self.entries.insert(
             id,
@@ -348,7 +425,16 @@ impl ParcelInfoCache {
         if !self.purge_at.is_some_and(|at| now >= at) {
             return;
         }
-        self.entries.retain(|_, entry| entry.expires >= now);
+        let mut freed = 0u64;
+        self.entries.retain(|_, entry| {
+            if entry.expires >= now {
+                true
+            } else {
+                freed = freed.saturating_add(text_charge(entry.data.as_ref()));
+                false
+            }
+        });
+        self.text_bytes = self.text_bytes.saturating_sub(freed);
         if self.entries.is_empty() {
             self.purge_at = None;
         } else {
@@ -361,6 +447,12 @@ impl ParcelInfoCache {
         self.entries.len()
     }
 
+    /// The retained text bytes the entries charge, for the tests and the
+    /// cap's readout.
+    pub fn text_bytes(&self) -> u64 {
+        self.text_bytes
+    }
+
     /// Whether the cache holds no entries.
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
@@ -371,6 +463,7 @@ impl ParcelInfoCache {
     #[cfg(test)]
     pub fn clear(&mut self) {
         self.entries.clear();
+        self.text_bytes = 0;
         self.purge_at = None;
     }
 }
@@ -816,6 +909,22 @@ mod tests {
         }
     }
 
+    /// An entry snapshot carrying the given text lengths: the name is
+    /// `name_len` ASCII bytes and the description `desc_len`, so the bytes
+    /// the cache retains for it are their sum.
+    fn data_with(name_len: usize, desc_len: usize) -> ParcelInfoData {
+        let mut land = land();
+        land.name = "n".repeat(name_len);
+        land.description = "d".repeat(desc_len);
+        ParcelInfoData {
+            land,
+            region_handle: 0x0400_0000_0800,
+            x: 300,
+            y: 64,
+            region_access: 13,
+        }
+    }
+
     /// A distinct cache key per index, for the cap test.
     fn key(i: usize) -> Uuid {
         let mut bytes = [0u8; 16];
@@ -929,6 +1038,73 @@ mod tests {
         assert_eq!(cache.len(), 0);
         cache.insert(key(PARCEL_INFO_CACHE_CAP), Some(data(1)), later);
         assert_eq!(cache.len(), 1);
+    }
+
+    /// The text bound docs/LIMITS.md documents, as a literal beside the
+    /// derived inputs: the assertions build their sizes from the constant, so
+    /// they hold at whatever value the constant takes and cannot kill a
+    /// change to it — the literal is what kills it, the way the entry cap
+    /// test above does for its own.
+    #[test]
+    fn the_text_cap_refuses_an_insert_that_would_pass_it() {
+        assert_eq!(PARCEL_INFO_CACHE_TEXT_CAP, 1_048_576);
+        let mut cache = ParcelInfoCache::default();
+        let t0 = Instant::now();
+        // An 11-byte name over a 2,048-byte description: a 2,059-byte charge
+        // per entry, so the cap admits CAP / 2,059 = 509 of them — under the
+        // entry cap, which never fires here.
+        let charge = 11u64 + 2_048;
+        let admitted = (PARCEL_INFO_CACHE_TEXT_CAP / charge) as usize;
+        assert_eq!(admitted, 509);
+        for i in 0..admitted {
+            cache.insert(key(i), Some(data_with(11, 2_048)), t0);
+        }
+        assert_eq!(cache.len(), admitted);
+        assert_eq!(cache.text_bytes(), (admitted as u64) * charge);
+
+        // One more would carry the total past the cap: refused, reported
+        // under its own id, and nothing stored.
+        let _limits = crate::parcels::limits_lock();
+        let before = crate::parcels::limit_hits("region.parcel-info-text-bytes", "refuse");
+        cache.insert(key(admitted), Some(data_with(11, 2_048)), t0);
+        assert_eq!(cache.len(), admitted, "the refused entry is not stored");
+        assert_eq!(cache.text_bytes(), (admitted as u64) * charge);
+        assert_eq!(
+            crate::parcels::limit_hits("region.parcel-info-text-bytes", "refuse"),
+            before + 1,
+            "the refusal reports under its own id"
+        );
+
+        // A null charges nothing and still caches at a full text total.
+        cache.insert(key(admitted), None, t0);
+        assert_eq!(cache.len(), admitted + 1);
+        assert_eq!(cache.text_bytes(), (admitted as u64) * charge);
+
+        // An overwrite that shrinks lands and frees the difference; one that
+        // would carry the total past the cap is refused and keeps the old
+        // entry's text and charge.
+        cache.insert(key(0), Some(data_with(4, 0)), t0);
+        let shrunk = (admitted as u64) * charge - charge + 4;
+        assert_eq!(cache.text_bytes(), shrunk);
+        let room = PARCEL_INFO_CACHE_TEXT_CAP - shrunk;
+        let grow_to = usize::try_from(room + charge + 1).expect("the test's arithmetic");
+        cache.insert(key(1), Some(data_with(11, grow_to - 11)), t0);
+        assert_eq!(
+            cache.text_bytes(),
+            shrunk,
+            "the refused overwrite keeps the old entry"
+        );
+        assert_eq!(cache.len(), admitted + 1);
+
+        // Past every expiry the purge frees the charge with the entries, and
+        // the inserts land again.
+        let later = t0 + PARCEL_INFO_TTL + Duration::from_secs(1);
+        cache.purge(later);
+        assert_eq!(cache.len(), 0);
+        assert_eq!(cache.text_bytes(), 0);
+        cache.insert(key(admitted + 1), Some(data_with(11, 2_048)), later);
+        assert_eq!(cache.len(), 1);
+        assert_eq!(cache.text_bytes(), charge);
     }
 
     /// The 30 seconds, tied to the recording rather than to itself: every

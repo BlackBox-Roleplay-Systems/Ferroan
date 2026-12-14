@@ -35100,6 +35100,70 @@ mod tests {
         );
     }
 
+    /// The text bound's production half (the self-review's check-2 finding):
+    /// every requested id is its own cache key, so each synthetic point
+    /// inside one parcel is an entry, and each entry snapshots the parcel's
+    /// full name and description. The pin's entries hold a reference to the
+    /// live `LandData` (`LandManagementModule.cs` 55, 2321) and never
+    /// duplicate the text; without Ferroan's own bound, requests at distinct
+    /// points would retain one clone of the same text per entry. The first
+    /// request below caches — 614,411 charged bytes, the cover parcel's
+    /// 11-byte name and a 600 KiB description; the second would carry the
+    /// retained total to 1,228,822, past the 1 MiB text bound
+    /// `region.parcel-info-text-bytes` documents, so its entry is refused —
+    /// and the reply still goes out, from the miss's own data.
+    #[test]
+    fn the_text_cap_refuses_the_entry_and_the_reply_still_goes_out() {
+        let owner = Uuid::from_u128(7011);
+        let agent = Uuid::from_u128(7012);
+        let mut scene = info_scene(owner, 0, |parcel| {
+            parcel.description = "d".repeat(600 * 1024);
+        });
+        let (feed, _open) = open_viewer(&mut scene, agent, true);
+        let _ = feed.take_avatar_packets(usize::MAX);
+
+        let first = info_request(&scene, 100, 100);
+        let second = info_request(&scene, 101, 100);
+        assert_ne!(first, second, "distinct points, distinct keys");
+        let _limits = crate::parcels::limits_lock();
+        let before = crate::parcels::limit_hits("region.parcel-info-text-bytes", "refuse");
+        apply(
+            Inbound::ParcelInfoRequest {
+                agent,
+                parcel_id: first,
+            },
+            &mut scene,
+        );
+        apply(
+            Inbound::ParcelInfoRequest {
+                agent,
+                parcel_id: second,
+            },
+            &mut scene,
+        );
+        let replies = parcel_info_replies(&feed);
+        assert_eq!(replies.len(), 2, "both requests answer");
+        assert_eq!(replies[0].data.parcel_id, first);
+        assert_eq!(replies[1].data.parcel_id, second);
+        for reply in &replies {
+            assert_eq!(
+                reply.data.desc.len(),
+                255,
+                "the cut description field, 254 text bytes and the NUL"
+            );
+        }
+        assert_eq!(
+            scene.parcel_info.len(),
+            1,
+            "the second entry is refused at the text bound"
+        );
+        assert_eq!(
+            crate::parcels::limit_hits("region.parcel-info-text-bytes", "refuse"),
+            before + 1,
+            "the refusal reports under its own id"
+        );
+    }
+
     /// The maturity byte through the frame: the installed settings' maturity
     /// runs the pin's chain, and the `ForSale` and group-owned bits ride
     /// after it. Maturity 3 and -1 land on a base of 0 — an implementation

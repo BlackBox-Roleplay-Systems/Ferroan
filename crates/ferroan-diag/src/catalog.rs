@@ -219,6 +219,11 @@ pub const REGION_PARCEL_BYTES: &str = "region.parcel-bytes";
 /// one parcel id's snapshot of the land, its parsed x/y and the region access
 /// the miss captured; the pin's cache is unbounded, so the bound is Ferroan's.
 pub const REGION_PARCEL_INFO_CACHE: &str = "region.parcel-info-cache";
+/// The text bytes the `ParcelInfoRequest` reply cache's entries retain
+/// (Q701b). One entry's charge is its snapshot's Name and Description UTF-8
+/// lengths; the pin's entries hold a reference to the live `LandData` and
+/// never duplicate the text, so the bound is Ferroan's.
+pub const REGION_PARCEL_INFO_TEXT_BYTES: &str = "region.parcel-info-text-bytes";
 pub const REGION_OBJECTS: &str = "region.objects";
 pub const REGION_TAKE_JOBS: &str = "region.take-jobs";
 /// Buy jobs the frame's queue holds (`region.buy-jobs`, Q711). One job is one
