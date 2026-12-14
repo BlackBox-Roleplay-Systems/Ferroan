@@ -236,6 +236,14 @@ pub enum AvatarPacket {
         sequence_id: i32,
         data: Box<[u8; 1024]>,
     },
+    /// `SendLandAccessListData` (Q651): one `ParcelAccessListReply` of the
+    /// parcel access and ban lists, built by the frame for the requesting
+    /// viewer (`LandObject.SendAccessList` 1075-1113,
+    /// `LLClientView.SendLandAccessListData` 6895-6920). C# writes it on the
+    /// task category, reliable and zero-coded (`OutPacket`, 6919); the packet
+    /// class defaults the reliable flag and the template marks 216 zerocoded,
+    /// which is what the circuit's default encoding gives.
+    AccessListReply(Box<ferroan_protocol::msgs::ParcelAccessListReply>),
 }
 
 // Normalization follows OpenMetaverse.Types/Vector3.cs at a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b.
