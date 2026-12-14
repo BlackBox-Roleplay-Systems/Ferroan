@@ -26811,6 +26811,424 @@ mod tests {
         }
     }
 
+    /// One case of the marker probe (`avatar-marker.txt`): the name its
+    /// `case` line gave it, its per-case lines and the hit lines the open
+    /// case's Avatar-filter cast returned.
+    struct MarkerCase {
+        name: String,
+        fields: std::collections::BTreeMap<String, String>,
+        hits: Vec<(u32, u64, u32, u32, u32)>,
+    }
+
+    /// The marker probe recording: its unique-keyed header lines and its two
+    /// cases. The case keys repeat, so this needs the state machine
+    /// `parse_mass` is.
+    fn parse_marker(text: &str) -> (std::collections::BTreeMap<String, String>, Vec<MarkerCase>) {
+        let mut fields = std::collections::BTreeMap::new();
+        let mut cases: Vec<MarkerCase> = Vec::new();
+        let mut current: Option<MarkerCase> = None;
+        for line in text.lines() {
+            let mut words = line.split_whitespace();
+            let Some(key) = words.next() else { continue };
+            let rest: Vec<&str> = words.collect();
+            match key {
+                "case" => {
+                    if let Some(done) = current.take() {
+                        cases.push(done);
+                    }
+                    current = Some(MarkerCase {
+                        name: rest
+                            .first()
+                            .copied()
+                            .unwrap_or_else(|| panic!("a case line carries no name"))
+                            .to_string(),
+                        fields: std::collections::BTreeMap::new(),
+                        hits: Vec::new(),
+                    });
+                }
+                "hit" => {
+                    let case = current.as_mut().expect("a hit line outside a case");
+                    let mut words = rest.into_iter();
+                    let mut value = |what: &str| {
+                        words
+                            .next()
+                            .unwrap_or_else(|| panic!("the hit's {what} is missing"))
+                    };
+                    let body = value("body").parse().expect("the hit's body");
+                    let user = value("user data").parse().expect("the hit's user data");
+                    let distance =
+                        u32::from_str_radix(value("distance"), 16).expect("distance bits");
+                    let point_z = u32::from_str_radix(value("point z"), 16).expect("point bits");
+                    let normal_z = u32::from_str_radix(value("normal z"), 16).expect("normal bits");
+                    case.hits.push((body, user, distance, point_z, normal_z));
+                }
+                _ => {
+                    // The case's own lines are indented and keyed like the
+                    // header's; the keys that repeat (max_bodies,
+                    // character_valid, marker_body, avatar_rays) belong to the
+                    // case they follow.
+                    match current.as_mut() {
+                        Some(case) => {
+                            case.fields.insert(key.to_string(), rest.join(" "));
+                        }
+                        None => {
+                            fields.insert(key.to_string(), rest.join(" "));
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(done) = current.take() {
+            cases.push(done);
+        }
+        (fields, cases)
+    }
+
+    /// Q109b (P3.13a2): the marker after the bind.
+    /// `fixtures/jolt-record/avatar-marker.txt` is the pinned backend's own
+    /// record of what `CreateCharacter` leaves of its query marker
+    /// (`JoltPhysicsBackend.cs` 3084-3123) in the two table states the row
+    /// names: the open table's marker — the record's layer, motion and stored
+    /// user data, the body state's position and user data, and the two casts
+    /// that pin its visibility (`QueryFilterAllows` 4931-4934: found by
+    /// exactly the filters that name Avatar, by no other) — and the full
+    /// table's refusal (3099-3105): the character still created, the marker
+    /// counted in `BodyCreateFailures` (whose documentation names "avatar
+    /// query markers", `IPhysicsBackend.cs` 534-539), nothing recorded against
+    /// the invalid id, `MarkerBodyId` left 0 and the Avatar-filter cast finds
+    /// no avatar. The replay runs the same reads through the port: the open
+    /// case through the thread API's real create and query path, the filled
+    /// case on a scene the test fills the way the oracle fills the backend's —
+    /// raw static boxes, because the scene's own box admission reserves the
+    /// terrain slot and can never fill the table, as
+    /// `a_refused_terrain_body_leaves_no_terrain_and_touches_nothing_else`'s
+    /// fill does.
+    #[test]
+    fn the_marker_is_present_or_absent_after_the_bind() {
+        let _hold = hold_jolt();
+        const TEXT: &str = include_str!("../../../fixtures/jolt-record/avatar-marker.txt");
+        let (fields, cases) = parse_marker(TEXT);
+        let header = |key: &str| {
+            fields
+                .get(key)
+                .unwrap_or_else(|| panic!("the marker probe has no {key}"))
+                .as_str()
+        };
+        let case_field = |case: &MarkerCase, key: &str| -> String {
+            case.fields
+                .get(key)
+                .unwrap_or_else(|| panic!("the {} case has no {key}", case.name))
+                .clone()
+        };
+        // The header: the pinned backend's own record on the anchor native,
+        // the way the sibling backend probes' is.
+        assert_eq!(header("format"), "1");
+        assert_eq!(header("channel"), "backend");
+        assert_eq!(header("scenario"), "avatar-marker");
+        assert_eq!(header("baseline"), "det-886e0886-linux-x64");
+        assert_eq!(
+            header("native_sha256"),
+            "27EFC48C813E75294DA11EAF22618BC1E0A5426A50EDDE7870EF4A60C8E4288B",
+            "the probe ran on the anchor native"
+        );
+        assert_eq!(header("native_origin"), "Rebuilt", "the anchor's origin");
+        assert_eq!(header("native_rid"), "linux-x64", "the anchor's rid");
+        // The two cases in the pin's order.
+        assert_eq!(cases.len(), 2, "the probe's cases");
+        assert_eq!(cases[0].name, "open");
+        assert_eq!(cases[1].name, "filled");
+        let open = &cases[0];
+        let filled = &cases[1];
+        // The pin's open-table policy (3084-3123): the bind leaves the marker,
+        // a kinematic body on the AvatarQuery layer whose record and body
+        // state carry the descriptor's user data.
+        assert_eq!(case_field(open, "character_valid"), "1");
+        assert_ne!(
+            case_field(open, "marker_body"),
+            "00000000",
+            "the open bind left no marker body"
+        );
+        assert_eq!(case_field(open, "marker_layer"), "AvatarQuery");
+        assert_eq!(case_field(open, "marker_motion"), "Kinematic");
+        assert_eq!(
+            case_field(open, "marker_user_data"),
+            header("desc_user_data")
+        );
+        assert_eq!(case_field(open, "marker_wants_contact_events"), "0");
+        assert_eq!(case_field(open, "marker_is_character"), "1");
+        assert_eq!(
+            case_field(open, "marker_state_user_data"),
+            header("desc_user_data")
+        );
+        // The marker's own state reads the descriptor's position back: the
+        // body was created there and nothing stepped it (3091-3097).
+        assert_eq!(
+            case_field(open, "marker_state_position"),
+            header("desc_position")
+        );
+        // The visibility pair (4931-4934): the Avatar-filter cast returns the
+        // marker itself with the descriptor's user data, and the plain
+        // filter — Static, Dynamic and Terrain, the three a default cast
+        // carries without the agent bit — returns nothing. A marker visible
+        // to every filter, or one no filter sees, fails these two lines.
+        assert_eq!(case_field(open, "avatar_rays"), "1");
+        assert_eq!(open.hits.len(), 1, "the Avatar-filter cast's hits");
+        assert_eq!(case_field(open, "plain_rays"), "0");
+        let (hit_body, hit_user, hit_distance, hit_point_z, hit_normal_z) = open.hits[0];
+        assert_eq!(
+            hit_body.to_string(),
+            case_field(open, "marker_handle"),
+            "the Avatar-filter ray did not return the marker"
+        );
+        assert_eq!(hit_user.to_string(), header("desc_user_data"));
+        // The pin's full-table policy (3099-3105): the bind still creates the
+        // character, the marker is refused — counted once, recorded nowhere —
+        // and no query sees the avatar.
+        assert_eq!(case_field(filled, "character_valid"), "1");
+        assert_eq!(
+            case_field(filled, "marker_body"),
+            "00000000",
+            "the full table recorded a marker body id"
+        );
+        assert_eq!(
+            case_field(filled, "marker_record"),
+            "0",
+            "the full table recorded a marker"
+        );
+        assert_eq!(
+            case_field(filled, "failures_after"),
+            (case_field(filled, "failures_before")
+                .parse::<i64>()
+                .expect("failures_before")
+                + 1)
+            .to_string(),
+            "the refusal was not counted once"
+        );
+        assert_eq!(
+            case_field(filled, "live_before"),
+            case_field(filled, "filled")
+        );
+        assert_eq!(
+            case_field(filled, "live_after"),
+            case_field(filled, "live_before"),
+            "the refused marker took a body"
+        );
+        assert_eq!(
+            case_field(filled, "avatar_rays"),
+            "0",
+            "a query saw the refused avatar"
+        );
+
+        // The descriptor the probe created, from its recorded bits — the mass
+        // probe's reconstruction.
+        let words_of = |key: &str| -> Vec<f32> {
+            header(key)
+                .split(' ')
+                .map(|word| f32::from_bits(u32::from_str_radix(word, 16).expect("desc bits")))
+                .collect()
+        };
+        let one_of = |key: &str| -> f32 {
+            let mut values = words_of(key);
+            assert_eq!(values.len(), 1, "{key}");
+            values.remove(0)
+        };
+        let position = words_of("desc_position");
+        let orientation = words_of("desc_orientation");
+        let desc = crate::MarkerDesc {
+            position: position.try_into().expect("three position words"),
+            orientation: orientation.try_into().expect("four orientation words"),
+            half_height: one_of("desc_half_height"),
+            radius: one_of("desc_radius"),
+            mass: one_of("desc_mass"),
+            friction: one_of("desc_friction"),
+            max_slope_angle: one_of("desc_max_slope"),
+            step_height: one_of("desc_step_height"),
+            push_strength: one_of("desc_push_strength"),
+            jump_speed: one_of("desc_jump_speed"),
+            wants_contact_events: header("desc_wants_contact_events") == "1",
+            user_data: header("desc_user_data")
+                .parse()
+                .expect("the probe's user data"),
+        };
+        let ray_origin: [f32; 3] = words_of("ray_origin")
+            .try_into()
+            .expect("three origin words");
+        let ray_dir: [f32; 3] = words_of("ray_dir")
+            .try_into()
+            .expect("three direction words");
+        let ray_max = one_of("ray_max");
+        let plain_filter = QUERY_TERRAIN | QUERY_STATIC | QUERY_DYNAMIC;
+
+        // The open case through the thread API's real path: the create, the
+        // state read-out and the two casts.
+        let dt = (1.0 / HEARTBEAT_HZ) as f32;
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+        )
+        .expect("ini");
+        let physics = crate::Physics::start(&config, dt).expect("physics");
+        physics.add_scene_character(desc).expect("character");
+        let states = physics.scene_character_states().expect("states");
+        assert_eq!(states.len(), 1, "the open case holds one character");
+        let state = &states[0];
+        assert_ne!(state.marker_body, 0, "the port's open bind left no marker");
+        assert_ne!(state.marker_handle, 0, "the port's marker has no handle");
+        assert_eq!(state.user_data, desc.user_data);
+        // The marker's body id and position are the pin's: the same native,
+        // the same single create, bit for bit — the way the channel driver's
+        // state lines compare them.
+        assert_eq!(
+            format!("{:08X}", state.marker_body),
+            case_field(open, "marker_body"),
+            "the port's marker body id"
+        );
+        let want_position: [u32; 3] = case_field(open, "marker_state_position")
+            .split(' ')
+            .map(|word| u32::from_str_radix(word, 16).expect("marker bits"))
+            .collect::<Vec<_>>()
+            .try_into()
+            .expect("three marker words");
+        assert_eq!(
+            state.marker.map(f32::to_bits),
+            want_position,
+            "the port's marker position"
+        );
+        // The Avatar-filter cast sees the marker and nothing else, with the
+        // descriptor's user data and the pin's own hit geometry.
+        let hit = physics
+            .scene_ray(ray_origin, ray_dir, ray_max, QUERY_AVATAR)
+            .expect("ray")
+            .unwrap_or_else(|| panic!("the Avatar-filter ray missed the marker"));
+        assert_eq!(hit.body, state.marker_handle, "the ray's body");
+        assert_eq!(
+            hit.user_data,
+            u64::from(desc.user_data),
+            "the ray's user data"
+        );
+        assert_eq!(hit.distance.to_bits(), hit_distance, "the ray's distance");
+        assert_eq!(hit.point[2].to_bits(), hit_point_z, "the ray's point");
+        assert_eq!(hit.normal[2].to_bits(), hit_normal_z, "the ray's normal");
+        // The plain filter sees neither it nor anything (4931-4934).
+        assert!(
+            physics
+                .scene_ray(ray_origin, ray_dir, ray_max, plain_filter)
+                .expect("ray")
+                .is_none(),
+            "the plain-filter ray saw the marker"
+        );
+
+        // The filled case: the scene the oracle's table state mirrors. The
+        // fill is raw, as the oracle's is, and leaves with the test's own
+        // hands before the scene drops; the refused marker's readout is the
+        // one the pin's record leaves (3099-3105).
+        let _lock = crate::terrain::test_refusal_lock();
+        let refusals_before = crate::terrain::test_refusals(ferroan_diag::PHYSICS_SCENE_BODIES);
+        let max_bodies: i32 = case_field(filled, "max_bodies")
+            .parse()
+            .expect("max bodies");
+        let fill_count: usize = case_field(filled, "filled").parse().expect("filled");
+        let (handle, states, counts_before, counts_after, ray, plain) = run_scene_with(
+            SceneSettings::new(GRAVITY_Z, max_bodies).expect("settings"),
+            move |scene| {
+                let mut fill: Vec<(u32, *mut JPH_Shape)> = Vec::with_capacity(fill_count);
+                {
+                    let _guard = system_lock();
+                    // SAFETY:
+                    // Ownership: each box shape is cooked here with one owner
+                    // ref and each body is created here with
+                    // `CreateAndAddBody`; the body holds its own ref to its
+                    // shape. This closure removes each body and destroys each
+                    // shape exactly once below, before the scene drops.
+                    // Lifetime: the pointers live until that cleanup; the
+                    // lock is held across the fill.
+                    // Threading: the physics thread holds `system_lock`, so
+                    // no step, create or destroy runs during the fill.
+                    // Bounds: `fill_count` is the recording's count and the
+                    // table's capacity; every position is a finite offset.
+                    unsafe {
+                        for index in 0..fill_count {
+                            let (shape, _rotation) = cook_analytic(AnalyticKind::Box, [0.5; 3])?;
+                            let id = add_static_body(
+                                scene.bodies,
+                                shape,
+                                JPH_Vec3 {
+                                    x: 10.0 + 2.0 * index as f32,
+                                    y: 10.0,
+                                    z: 10.0,
+                                },
+                                BOX_FRICTION,
+                                BOX_RESTITUTION,
+                                LAYER_STATIC,
+                            )?;
+                            fill.push((id, shape));
+                        }
+                    }
+                }
+                let counts_before = scene.scene_counts();
+                let handle = scene.add_character(&desc)?;
+                let states = scene.character_states()?;
+                let counts_after = scene.scene_counts();
+                let ray = scene.ray_cast(ray_origin, ray_dir, ray_max, QUERY_AVATAR)?;
+                let plain = scene.ray_cast(ray_origin, ray_dir, ray_max, plain_filter)?;
+                // The fill leaves the table before the scene drops, as the
+                // terrain-refusal test's does.
+                {
+                    let _guard = system_lock();
+                    // SAFETY:
+                    // Ownership: each id and shape came from the fill above
+                    // and has not been removed; this is the one destroy of
+                    // each. The body is removed before its shape, as `Drop`
+                    // orders them.
+                    // Lifetime: the pointers live until this block; the lock
+                    // is held across it.
+                    // Threading: the physics thread holds `system_lock`.
+                    // Bounds: every id is one this system issued during the
+                    // fill.
+                    unsafe {
+                        for (id, shape) in fill.drain(..) {
+                            JPH_BodyInterface_RemoveAndDestroyBody(scene.bodies, id);
+                            JPH_Shape_Destroy(shape);
+                        }
+                    }
+                }
+                Ok((handle, states, counts_before, counts_after, ray, plain))
+            },
+        );
+        assert_ne!(handle, 0, "the full table refused the character itself");
+        assert_eq!(states.len(), 1, "the filled case holds one character");
+        assert_eq!(
+            states[0].marker_body, 0,
+            "the port's full table recorded a marker body"
+        );
+        assert_eq!(
+            states[0].marker_handle, 0,
+            "the port's full table recorded a marker handle"
+        );
+        assert_eq!(
+            states[0].marker, [0.0; 3],
+            "the port's refused marker synced a position"
+        );
+        assert_eq!(states[0].user_data, desc.user_data);
+        assert_eq!(
+            counts_after.bodies, counts_before.bodies,
+            "the refused marker is a body in the count"
+        );
+        assert_eq!(
+            counts_after.shapes, counts_before.shapes,
+            "the refused marker registered a shape"
+        );
+        assert!(ray.is_none(), "a query saw the refused avatar");
+        assert!(
+            plain.is_none(),
+            "the plain-filter ray saw the refused avatar"
+        );
+        assert_eq!(
+            crate::terrain::test_refusals(ferroan_diag::PHYSICS_SCENE_BODIES) - refusals_before,
+            1,
+            "one counted refusal"
+        );
+    }
+
     /// `AvatarSpeedTests.Within` (36-40): the 2 percent band the row's steady
     /// speeds sit in.
     fn within_band(expected: f32, percent: f32, got: f32, what: &str) {
