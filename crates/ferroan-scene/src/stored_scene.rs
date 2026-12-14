@@ -3902,7 +3902,7 @@ impl StoredScene {
     /// already holds every written axis inside [0.01, 64] — within the
     /// nonphysical [0.001, 256] — so the clamp only ever acts on a NaN factor,
     /// which rides to the maximum exactly as `llSetScale`'s does. `docs/found/
-    /// Q498.md` records the actor branch as unreachable from a recording, and D239 records the live-region divergence it leaves and the physical-prim check that would see it.
+    /// Q498.md` records the actor branch as unreachable from a recording, and D244 records the live-region divergence it leaves and the physical-prim check that would see it.
     pub(crate) fn apply_scale_by_factor(&self, local_id: u32, factor: f32) -> Option<Applied> {
         let _recount = PhysicalRecount(&self.physical_parts);
         if self.hidden(local_id) {
