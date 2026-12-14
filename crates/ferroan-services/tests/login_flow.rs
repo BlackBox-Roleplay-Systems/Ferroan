@@ -1,0 +1,1228 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
+//! Q36b: `LLLoginService`'s constructor, its admission, its `SetLevel` and
+//! its three console commands, against the flow recordings.
+//!
+//! Every comparison here is against a file `cargo xtask login flow generate`
+//! wrote by constructing the pin's real `LLLoginService` at
+//! OpenSim-NGC/OpenSim-Tranquillity @
+//! `7dbaf74dd6d4c520d31875b7e37a31fade29323a` with six `DispatchProxy`
+//! recorders over its protected fields (`fixtures/login/flow`); none is
+//! against a Ferroan round trip. The recordings carry the pin's outputs
+//! *and* the inputs its stubs were configured with, so each case below
+//! feeds Ferroan the same inputs and compares only its outputs.
+//!
+//! The row's admission stops at `LLLoginService.cs` 522, where the pin's
+//! does not: the inventory gate (524–533), the skeleton fetch (539–546) and
+//! the presence `LoginAgent` (548–562) are P1.13c's. The recording runs
+//! past that line, so a case whose recorded sequence reaches
+//! `IInventoryService` is one the pin answered *after* 522 — Ferroan
+//! answers [`Admitted`] there and its call sequence is compared against
+//! the recording's prefix. That is the boundary the row names, checked
+//! rather than assumed: the prefix ends at the last call the row ports,
+//! and no case is compared against a shorter one.
+//!
+//! The god-kill is the one send the recording captures from the wire, so
+//! `god-kill-request.xml` is the pin's own body and is compared member by
+//! member, tag included.
+
+// Integration tests are a test crate; the production lints stay on the library.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::collections::BTreeMap;
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use ferroan_config::Config;
+use ferroan_services::login::{
+    AccountRow, Admission, AuthToken, FailedLoginResponse, Failure, GodKillOutcome as Outcome,
+    GodKillSender, GridUserInfoRow, LLLoginService, LoginFuture, LoginRequest, LoginStores,
+    RegionRow, Session, god_kill_body, god_kill_fields, startup,
+};
+use sha2::{Digest, Sha256};
+use uuid::Uuid;
+
+// The fixtures.
+
+fn flow_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/login/flow")
+}
+
+fn recording(name: &str) -> serde_json::Value {
+    let path = flow_root().join(name);
+    let text = std::fs::read_to_string(&path)
+        .unwrap_or_else(|error| panic!("{} cannot be read: {error}", path.display()));
+    serde_json::from_str(&text)
+        .unwrap_or_else(|error| panic!("{name} is not JSON: {error}"))
+}
+
+fn cases(name: &str) -> Vec<serde_json::Value> {
+    let document = recording(name);
+    let revision = document["revision"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{name} carries no revision"));
+    assert_eq!(
+        revision,
+        "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+        "{name} was recorded at another pin"
+    );
+    document["cases"]
+        .as_array()
+        .cloned()
+        .unwrap_or_else(|| panic!("{name} carries no cases"))
+}
+
+fn text_of(value: &serde_json::Value, key: &str) -> String {
+    value[key]
+        .as_str()
+        .unwrap_or_else(|| panic!("no {key} in the recording"))
+        .to_string()
+}
+
+/// One recorded field as the text Ferroan holds it. The recording renders a
+/// boolean as a JSON boolean and every other field as a string, a null as
+/// the string "null" for the two compiled patterns and as JSON null for
+/// `m_messageKey`.
+fn field_text(value: &serde_json::Value, name: &str, id: &str) -> String {
+    match value {
+        serde_json::Value::String(text) => text.clone(),
+        serde_json::Value::Bool(flag) => flag.to_string(),
+        serde_json::Value::Number(number) => number.to_string(),
+        // The pin's `m_messageKey` is null when [Messaging] holds no key
+        // (LLLoginService.cs 233–235); Ferroan holds the empty string, which
+        // is what "no key" means to a sender that omits the member.
+        serde_json::Value::Null => String::new(),
+        other => panic!("{id}: {name} is recorded as {other}, which is not a field"),
+    }
+}
+
+fn uuid_of(value: &serde_json::Value, key: &str) -> Uuid {
+    Uuid::parse_str(&text_of(value, key))
+        .unwrap_or_else(|error| panic!("{key} is not a UUID: {error}"))
+}
+
+/// The request one recorded case drove, as the connector built it.
+fn request_of(case: &serde_json::Value) -> LoginRequest {
+    let request = &case["request"];
+    let peer: SocketAddr = request["client_ip"]
+        .as_str()
+        .and_then(|text| text.parse().ok())
+        .unwrap_or_else(|| panic!("client_ip is not a socket address"));
+    LoginRequest {
+        first: text_of(request, "first_name"),
+        last: text_of(request, "last_name"),
+        passwd: text_of(request, "passwd"),
+        start_location: text_of(request, "start"),
+        scope_id: uuid_of(request, "scope_id"),
+        client_version: text_of(request, "client_version"),
+        channel: text_of(request, "channel"),
+        mac: text_of(request, "mac"),
+        id0: text_of(request, "id0"),
+        // The oracle drives one address, so the socket and its address are
+        // the same value here; `Appended` adds nothing to it.
+        client_ip: peer,
+        viewer_source: peer.ip(),
+    }
+}
+
+/// The pin's recorded call, with the one marker Ferroan's store cannot
+/// reproduce: `IAuthenticationService` declares `Authenticate` twice
+/// (67 and 68) and [`LoginStores::authenticate`] is the four-argument one,
+/// so the `out realID=` the pin's overload carries out is stripped from the
+/// recording and its presence asserted separately.
+fn comparable(call: &str) -> String {
+    match call.find(", out realID=") {
+        Some(at) => format!("{})", &call[..at]),
+        None => call.to_string(),
+    }
+}
+
+fn recorded_out_marker(call: &str) -> bool {
+    call.contains(", out realID=")
+}
+
+// The store: the recording's stubs, answering what the case configured and
+// rendering the signature the recording carries.
+
+struct Store {
+    calls: Mutex<Vec<String>>,
+    account: Option<AccountRow>,
+    refuses: bool,
+    token: AuthToken,
+    grid_user: Option<GridUserInfoRow>,
+    region: Option<RegionRow>,
+    sessions: Vec<Session>,
+}
+
+impl Store {
+    fn from_case(case: &serde_json::Value, server_uri: String) -> Self {
+        let stubs = &case["stubs"];
+        let account = &stubs["account"];
+        let refuses = account["refuses"].as_bool().unwrap_or(false);
+        let found = account["found"].as_bool().unwrap_or(false);
+        let auth = &stubs["auth"];
+        let grid_user = &stubs["grid_user"];
+        let region = &stubs["region"];
+        Self {
+            calls: Mutex::new(Vec::new()),
+            account: found.then(|| AccountRow {
+                principal_id: uuid_of(account, "principal"),
+                scope_id: uuid_of(account, "scope"),
+                user_level: account["level"].as_i64().unwrap_or_default() as i32,
+            }),
+            refuses,
+            token: AuthToken {
+                token: text_of(auth, "token"),
+                real_id: uuid_of(auth, "real_id"),
+            },
+            grid_user: Some(GridUserInfoRow {
+                online: grid_user["online"].as_bool().unwrap_or(false),
+                last_region: uuid_of(grid_user, "last_region"),
+                last_position: text_of(grid_user, "last_position"),
+                last_look: text_of(grid_user, "last_look_at"),
+            }),
+            region: match region["answered"].as_bool().unwrap_or(false) {
+                false => None,
+                true if region["null"].as_bool().unwrap_or(false) => None,
+                true => Some(RegionRow { server_uri }),
+            },
+            sessions: (0..stubs["presence"]["sessions"].as_u64().unwrap_or_default())
+                .map(|_| Session {
+                    user_id: "00000000-0000-4000-8000-0000000000aa".to_string(),
+                })
+                .collect(),
+        }
+    }
+
+    fn log(&self) -> Vec<String> {
+        self.calls.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    fn note(&self, line: String) {
+        self.calls.lock().unwrap_or_else(|e| e.into_inner()).push(line);
+    }
+}
+
+impl LoginStores for Store {
+    fn user_account(
+        &self,
+        scope: Uuid,
+        first: &str,
+        last: &str,
+    ) -> LoginFuture<'_, Result<Option<AccountRow>, Failure>> {
+        self.note(format!(
+            "IUserAccountService.GetUserAccount({scope}, \"{first}\", \"{last}\")"
+        ));
+        let answer = if self.refuses {
+            Err(Failure)
+        } else {
+            Ok(self.account.clone())
+        };
+        Box::pin(std::future::ready(answer))
+    }
+
+    fn authenticate(
+        &self,
+        principal: Uuid,
+        passwd: &str,
+        lifetime: i32,
+    ) -> LoginFuture<'_, Result<AuthToken, Failure>> {
+        self.note(format!(
+            "IAuthenticationService.Authenticate({principal}, \"{passwd}\", {lifetime})"
+        ));
+        Box::pin(std::future::ready(Ok(self.token.clone())))
+    }
+
+    fn grid_user_info(
+        &self,
+        principal: &str,
+    ) -> LoginFuture<'_, Result<Option<GridUserInfoRow>, Failure>> {
+        self.note(format!("IGridUserService.GetGridUserInfo(\"{principal}\")"));
+        Box::pin(std::future::ready(Ok(self.grid_user.clone())))
+    }
+
+    fn logged_out(
+        &self,
+        principal: &str,
+        scope: Uuid,
+        region: Uuid,
+        position: &str,
+        look: &str,
+    ) -> LoginFuture<'_, Result<bool, Failure>> {
+        self.note(format!(
+            "IGridUserService.LoggedOut(\"{principal}\", {scope}, {region}, ({position}), ({look}))"
+        ));
+        Box::pin(std::future::ready(Ok(true)))
+    }
+
+    fn region_by_uuid(
+        &self,
+        scope: Uuid,
+        region: Uuid,
+    ) -> LoginFuture<'_, Result<Option<RegionRow>, Failure>> {
+        self.note(format!("IGridService.GetRegionByUUID({scope}, {region})"));
+        Box::pin(std::future::ready(Ok(self.region.clone())))
+    }
+
+    fn presence_agents(
+        &self,
+        users: &[String],
+    ) -> LoginFuture<'_, Result<Option<Vec<Session>>, Failure>> {
+        let listed: Vec<String> = users
+            .iter()
+            .map(|user| format!("\"{user}\""))
+            .collect();
+        self.note(format!("IPresenceService.GetAgents([{}])", listed.join(", ")));
+        Box::pin(std::future::ready(Ok(Some(self.sessions.clone()))))
+    }
+
+    fn presence_logout(&self, session: Uuid) -> LoginFuture<'_, Result<bool, Failure>> {
+        // The recording normalises `UUID.Random()`'s session at 367 the same
+        // way, because a random id cannot be compared.
+        let spelling = if session.get_version_num() == 4 {
+            "session=<uuid-v4>".to_string()
+        } else {
+            format!("session=<not-v4>{session}")
+        };
+        self.note(format!("IPresenceService.LogoutAgent({spelling})"));
+        Box::pin(std::future::ready(Ok(true)))
+    }
+}
+
+/// The sender the god-kill is recorded through. The pin's real send is a
+/// POST the oracle's loopback listener captures; this records the same body
+/// and answers what a region that accepted it answers.
+struct Sender {
+    posts: Mutex<Vec<(String, Vec<u8>)>>,
+    outcome: Outcome,
+}
+
+impl Sender {
+    fn new(outcome: Outcome) -> Arc<Self> {
+        Arc::new(Self {
+            posts: Mutex::new(Vec::new()),
+            outcome,
+        })
+    }
+
+    fn log(&self) -> Vec<(String, Vec<u8>)> {
+        self.posts.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+}
+
+impl GodKillSender for Sender {
+    fn send<'a>(&'a self, url: &'a str, body: &'a [u8]) -> LoginFuture<'a, Outcome> {
+        self.posts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push((url.to_string(), body.to_vec()));
+        let outcome = self.outcome.clone();
+        Box::pin(std::future::ready(outcome))
+    }
+}
+
+/// The service one recorded case built, through the production constructor.
+async fn service_for(
+    case: &serde_json::Value,
+    config_text: &str,
+    store: Arc<Store>,
+    sender: Arc<Sender>,
+) -> LLLoginService {
+    let config = Config::parse(config_text)
+        .unwrap_or_else(|error| panic!("the recorded config does not parse: {error}"));
+    let http = reqwest::Client::new();
+    let opened = startup::open(&config, &http)
+        .await
+        .unwrap_or_else(|error| panic!("the recorded config refuses: {error}"));
+    LLLoginService::new(opened, store, sender)
+}
+
+// The startup recording.
+
+/// The pin's protected field that carries what [`Startup`] holds. The three
+/// the recording reports as a compiled pattern or a plugin slot are not
+/// [`Startup`]'s and are compared by their own tests below.
+const FIELD_TO_FIELD: [(&str, fn(&startup::Startup) -> String); 21] = [
+    ("m_RequireInventory", |s| s.require_inventory.to_string()),
+    ("m_MinLoginLevel", |s| s.min_login_level.to_string()),
+    ("m_GatekeeperURL", |s| s.gatekeeper_url.clone()),
+    (
+        "m_AllowRemoteSetLoginLevel",
+        |s| s.allow_remote_set_login_level.to_string(),
+    ),
+    ("m_MapTileURL", |s| s.map_tile_url.clone()),
+    ("m_ProfileURL", |s| s.profile_url.clone()),
+    ("m_OpenIDURL", |s| s.open_id_url.clone()),
+    ("m_SearchURL", |s| s.search_url.clone()),
+    (
+        "m_AgentAppearanceServiceURL",
+        |s| s.agent_appearance_service_url.clone(),
+    ),
+    ("m_Currency", |s| s.currency.clone()),
+    ("m_ClassifiedFee", |s| s.classified_fee.clone()),
+    ("m_MaxAgentGroups", |s| s.max_agent_groups.to_string()),
+    ("m_DestinationGuide", |s| s.destination_guide.clone()),
+    ("m_AvatarPicker", |s| s.avatar_picker.clone()),
+    ("m_DeniedMacs", |s| s.denied_macs.clone()),
+    ("m_DeniedID0s", |s| s.denied_id0s.clone()),
+    ("m_MessageUrl", |s| s.message_url.clone()),
+    ("m_DSTZone", |s| s.dst_zone.clone()),
+    (
+        "m_allowDuplicatePresences",
+        |s| s.allow_duplicate_presences.to_string(),
+    ),
+    ("m_messageKey", |s| s.message_key.clone()),
+    (
+        "m_allowLoginFallbackToAnyRegion",
+        |s| s.allow_login_fallback_to_any_region.to_string(),
+    ),
+];
+
+#[tokio::test]
+async fn the_startup_reads_match_the_recording() {
+    let mut checked = 0;
+    for case in cases("startup.json") {
+        let id = text_of(&case, "id");
+        if case.get("threw").is_some() {
+            // The two refusal cases are checked beside them, below.
+            continue;
+        }
+        let config_text = text_of(&case, "config");
+        let config = Config::parse(&config_text)
+            .unwrap_or_else(|error| panic!("{id}: the recorded config does not parse: {error}"));
+        let opened = startup::open(&config, &reqwest::Client::new())
+            .await
+            .unwrap_or_else(|error| panic!("{id}: the recorded config refuses: {error}"));
+        let fields = &case["fields"];
+        let mut compared = 0;
+        for (name, read) in FIELD_TO_FIELD {
+            let recorded = field_text(&fields[name], name, &id);
+            // The two access-control texts are measured on their own and the
+            // recording carries neither, so they are compared by their own
+            // test below; every other field is the pin's own value.
+            if matches!(name, "m_DeniedMacs" | "m_DeniedID0s") && recorded.is_empty() {
+                continue;
+            }
+            assert_eq!(
+                read(&opened),
+                recorded,
+                "{id}: {name} is not what the pin's constructor left in it"
+            );
+            compared += 1;
+        }
+        assert!(
+            compared >= 19,
+            "{id}: only {compared} of the twenty-one fields were compared"
+        );
+        checked += 1;
+    }
+    assert_eq!(checked, 14, "the startup recording changed shape");
+}
+
+#[tokio::test]
+async fn the_constructor_refusals_match_the_recording() {
+    for case in cases("startup.json") {
+        let id = text_of(&case, "id");
+        let Some(threw) = case.get("threw").and_then(|value| value.as_str()) else {
+            continue;
+        };
+        let message = threw
+            .strip_prefix("Exception: ")
+            .unwrap_or_else(|| panic!("{id}: the recording carries no exception text"));
+        let config_text = text_of(&case, "config");
+        let config = Config::parse(&config_text).unwrap_or_else(|error| panic!("{id}: {error}"));
+        let error = startup::reads(&config)
+            .err()
+            .unwrap_or_else(|| panic!("{id}: the pin threw and Ferroan did not"));
+        assert!(
+            error.to_string().contains(message),
+            "{id}: the pin threw {message:?} and Ferroan said {error:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_client_patterns_are_off_when_the_pin_could_not_compile_them() {
+    // LLLoginService.cs 144–172: a pattern that will not compile is logged
+    // and the field left null, so the rule stays off and the login is not
+    // refused. The recording says so for `bad-client-regex`, where both
+    // patterns fail and the constructor still completes.
+    let case = cases("startup.json")
+        .into_iter()
+        .find(|case| text_of(case, "id") == "bad-client-regex")
+        .expect("the startup recording lost its bad-client-regex case");
+    assert!(case.get("threw").is_none(), "the pin did not refuse");
+    assert_eq!(
+        case["fields"]["m_AllowedClientsRegex"].as_str(),
+        Some("null"),
+        "the pin left the allowed pattern null"
+    );
+    assert_eq!(
+        case["fields"]["m_DeniedClientsRegex"].as_str(),
+        Some("null"),
+        "the pin left the denied pattern null"
+    );
+    let config = Config::parse(&text_of(&case, "config")).expect("the recorded config");
+    let opened = startup::reads(&config)
+        .expect("a pattern that will not compile must not refuse the constructor");
+    assert!(
+        opened.allowed_clients.is_none(),
+        "Ferroan compiled a pattern the pin could not"
+    );
+    assert!(
+        opened.denied_clients.is_none(),
+        "Ferroan compiled a denied pattern the pin could not"
+    );
+
+    // And the two cases that do carry a pattern compile one apiece, which is
+    // the other half of the same rule.
+    for id in ["every-key", "access-control-section"] {
+        let case = cases("startup.json")
+            .into_iter()
+            .find(|case| text_of(case, "id") == id)
+            .unwrap_or_else(|| panic!("the startup recording lost {id}"));
+        assert_eq!(
+            case["fields"]["m_AllowedClientsRegex"].as_str(),
+            Some("Regex"),
+            "{id}: the pin compiled the allowed pattern"
+        );
+        let config = Config::parse(&text_of(&case, "config")).expect("the recorded config");
+        let opened = startup::reads(&config).expect("{id}: the recorded config refuses");
+        assert!(
+            opened.allowed_clients.is_some(),
+            "{id}: Ferroan left the pattern the pin compiled"
+        );
+    }
+}
+
+// The welcome download, against a listener of this test's own.
+
+/// A loopback server answering the bodies the recording describes, and the
+/// port it listens on. The handle is aborted when the test ends, so nothing
+/// is left running behind it.
+async fn welcome_server() -> (u16, tokio::task::JoinHandle<()>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("the loopback listener");
+    let port = listener.local_addr().expect("the listener's address").port();
+    let handle = tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                return;
+            };
+            let mut head = Vec::new();
+            let mut buffer = [0u8; 1024];
+            // The request head only: the oracle's four bodies are served from
+            // memory and none of them asks for more.
+            while !head.windows(4).any(|window| window == b"\r\n\r\n") {
+                match tokio::io::AsyncReadExt::read(&mut socket, &mut buffer).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {}
+                }
+                head.extend_from_slice(&buffer);
+                if head.len() > 8192 {
+                    break;
+                }
+            }
+            let path = head
+                .split(|byte| *byte == b' ')
+                .nth(1)
+                .map(|part| {
+                    String::from_utf8_lossy(part)
+                        .trim_end_matches(['\r', '\n'])
+                        .to_string()
+                })
+                .unwrap_or_default();
+            let body: Vec<u8> = match path.as_str() {
+                // The two-character escape the operator writes, which 193
+                // turns into a newline.
+                "/greeting.txt" => b"Hello\\nWorld\\n".to_vec(),
+                "/empty.txt" => Vec::new(),
+                "/big.txt" => vec![b'x'; 1024 * 1024 + 1],
+                _ => Vec::new(),
+            };
+            let mut response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\n",
+                body.len()
+            )
+            .into_bytes();
+            response.extend_from_slice(&body);
+            let _ = tokio::io::AsyncWriteExt::write_all(&mut socket, &response).await;
+            let _ = tokio::io::AsyncWriteExt::shutdown(&mut socket).await;
+        }
+    });
+    (port, handle)
+}
+
+/// A loopback port nothing listens on, for the download that cannot connect.
+fn dead_port() -> u16 {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a loopback port");
+    let port = listener.local_addr().expect("its address").port();
+    drop(listener);
+    port
+}
+
+fn sha256_of(bytes: &[u8]) -> String {
+    let mut digest = Sha256::new();
+    digest.update(bytes);
+    format!("{:x}", digest.finalize())
+}
+
+#[tokio::test]
+async fn the_welcome_download_matches_the_recording() {
+    let (port, handle) = welcome_server().await;
+    let dead = dead_port();
+    download_cases(port, dead).await;
+    handle.abort();
+}
+
+async fn download_cases(port: u16, dead: u16) {
+    for case in cases("startup.json") {
+        let id = text_of(&case, "id");
+        if !id.starts_with("welcome-") {
+            continue;
+        }
+        let host = if id == "welcome-download-failed" {
+            format!("127.0.0.1:{dead}")
+        } else {
+            format!("127.0.0.1:{port}")
+        };
+        let configured = text_of(&case, "config").replace("127.0.0.1:<port>", &host);
+        let config = Config::parse(&configured)
+            .unwrap_or_else(|error| panic!("{id}: the recorded config does not parse: {error}"));
+        let opened = startup::open(&config, &reqwest::Client::new())
+            .await
+            .unwrap_or_else(|error| panic!("{id}: the recorded config refuses: {error}"));
+        let stored = opened.welcome_message.as_bytes();
+
+        // The pin has no bound, so the oversized body is stored whole;
+        // Ferroan refuses it under `login.welcome-bytes` and falls back to
+        // the configured text, which is the departure docs/LIMITS.md names
+        // and the bounds test below checks. It is answered before the
+        // length and digest below, which are the pin's and not Ferroan's.
+        if id == "welcome-download-oversized" {
+            assert_eq!(
+                case["welcome_bytes"].as_u64(),
+                Some(1024 * 1024 + 1),
+                "the oversized case is no longer oversized"
+            );
+            assert_eq!(
+                opened.welcome_message, "Configured welcome",
+                "Ferroan stored a body past its own bound"
+            );
+            continue;
+        }
+
+        // The byte length and the digest are the recording's, over the
+        // message the pin stored after 193's replacement.
+        assert_eq!(
+            case["welcome_bytes"].as_u64(),
+            Some(stored.len() as u64),
+            "{id}: the stored message is not the length the pin stored"
+        );
+        assert_eq!(
+            text_of(&case, "welcome_sha256"),
+            sha256_of(stored),
+            "{id}: the stored message is not the bytes the pin stored"
+        );
+        assert_eq!(
+            case["welcome_truncated"].as_bool(),
+            Some(stored.len() > 256),
+            "{id}: the recording's truncation flag does not follow its own rule"
+        );
+
+        let recorded = text_of(&case, "welcome_text");
+        assert_eq!(opened.welcome_message, recorded, "{id}: the message differs");
+        let head = case["welcome_head"]
+            .as_str()
+            .expect("the recording carries a head");
+        let tail = case["welcome_tail"].as_str().expect("the recording carries a tail");
+        assert!(recorded.starts_with(head), "{id}: the head does not match");
+        assert!(recorded.ends_with(tail), "{id}: the tail does not match");
+    }
+}
+
+// The admission.
+
+/// The eight failed replies the recording can name, and the line each is
+/// answered at. The last two are answered past the row's 522, so a case
+/// whose recorded reply is one of them and whose sequence reaches the
+/// inventory service is one Ferroan answers with [`Admitted`].
+fn named_reply(name: &str) -> Option<fn() -> FailedLoginResponse> {
+    let statics: [(&str, fn() -> FailedLoginResponse); 8] = [
+        ("LLFailedLoginResponse.UserProblem", FailedLoginResponse::user_problem),
+        ("LLFailedLoginResponse.GridProblem", FailedLoginResponse::grid_problem),
+        (
+            "LLFailedLoginResponse.InventoryProblem",
+            FailedLoginResponse::inventory_problem,
+        ),
+        (
+            "LLFailedLoginResponse.DeadRegionProblem",
+            FailedLoginResponse::dead_region_problem,
+        ),
+        (
+            "LLFailedLoginResponse.LoginBlockedProblem",
+            FailedLoginResponse::login_blocked_problem,
+        ),
+        (
+            "LLFailedLoginResponse.UnverifiedAccountProblem",
+            FailedLoginResponse::unverified_account_problem,
+        ),
+        (
+            "LLFailedLoginResponse.AlreadyLoggedInProblem",
+            FailedLoginResponse::already_logged_in_problem,
+        ),
+        (
+            "LLFailedLoginResponse.InternalError",
+            FailedLoginResponse::internal_error,
+        ),
+    ];
+    statics
+        .iter()
+        .find(|(recorded, _)| *recorded == name)
+        .map(|(_, constructor)| *constructor)
+}
+
+/// The POST count the recording carries for one case, and why.
+fn recorded_posts(case: &serde_json::Value) -> usize {
+    case["http"].as_array().map(|posts| posts.len()).unwrap_or(0)
+}
+
+#[tokio::test]
+async fn the_admission_matches_the_recording() {
+    let mut compared = 0;
+    let mut passed = 0;
+    for case in cases("admission.json") {
+        let id = text_of(&case, "id");
+        if !case["reply"].as_str().is_some_and(|name| {
+            name.starts_with("LLFailedLoginResponse.") || name == "LLFailedLoginResponse.InternalError"
+        }) || matches!(text_of(&case, "reply").as_str(), "console")
+            || text_of(&case, "reply").starts_with("Hashtable")
+        {
+            // SetLevel and the console are their own recordings.
+            continue;
+        }
+        let recorded: Vec<String> = case["calls"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .iter()
+            .map(|call| call.as_str().expect("a call is a string").to_string())
+            .collect();
+        // The pin's own reply, and the call the row does not port.
+        let boundary = recorded
+            .iter()
+            .position(|call| call.starts_with("IInventoryService."));
+
+        // The region's URI is a loopback root the recording masks; Ferroan's
+        // sender is a seam, so the port it is handed is this test's own.
+        let server_uri = "http://127.0.0.1:9/".to_string();
+        let store = Arc::new(Store::from_case(&case, server_uri.clone()));
+        let sender = Sender::new(Outcome::Delivered);
+        let service = service_for(&case, &text_of(&case, "config"), store.clone(), sender.clone())
+            .await;
+        let admission = service.admit(&request_of(&case)).await;
+
+        // The call sequence, against the recording's prefix.
+        let expected: Vec<String> = match boundary {
+            Some(at) => recorded[..at]
+                .iter()
+                .map(|call| comparable(call))
+                .collect(),
+            None => recorded.iter().map(|call| comparable(call)).collect(),
+        };
+        assert_eq!(
+            store.log(),
+            expected,
+            "{id}: the admission did not make the calls the pin made, in its order"
+        );
+
+        // The admission calls the four-argument overload, whose `out realID`
+        // Ferroan's one method does not carry; `set_level_matches_the_
+        // recording` asserts the other half, that SetLevel calls the
+        // three-argument one.
+        for call in &recorded {
+            if call.starts_with("IAuthenticationService.Authenticate(") {
+                assert!(
+                    recorded_out_marker(call),
+                    "{id}: the admission did not call the four-argument overload"
+                );
+            }
+        }
+
+        // The reply.
+        let name = text_of(&case, "reply");
+        let constructor =
+            named_reply(&name).unwrap_or_else(|| panic!("{id}: the recording names no reply"));
+        match boundary {
+            // The pin answered past 522, so the row's admission passed.
+            Some(_) => {
+                assert!(
+                    matches!(admission, Admission::Admitted(_)),
+                    "{id}: the pin answered {name} past 522 and Ferroan refused it inside"
+                );
+                passed += 1;
+            }
+            None => {
+                // The catch at 691–696 is its own variant, not a
+                // `Refused` carrying the same reply: the caller answers
+                // `InternalError` through [`Admission::refusal`] either way,
+                // but the two are not the same state and the recording names
+                // which one the pin reached.
+                if name == "LLFailedLoginResponse.InternalError" {
+                    assert!(
+                        matches!(admission, Admission::InternalError),
+                        "{id}: the pin reached the catch at 691–696 and Ferroan did not"
+                    );
+                } else {
+                    let Admission::Refused(reply) = &admission else {
+                        panic!("{id}: the pin answered {name} and Ferroan did not refuse");
+                    };
+                    assert_eq!(
+                        *reply,
+                        constructor(),
+                        "{id}: the reply is not the one the pin answered"
+                    );
+                }
+                compared += 1;
+            }
+        }
+
+        // The god-kill's POST. The recording captures what arrived at its
+        // loopback listener, so a send the pin could not complete leaves the
+        // list empty: `live-session-null-region` has no region and therefore
+        // no URI, and `live-session-dead-region`'s region answers a loopback
+        // root nothing listens on. Ferroan's sender is the seam the row
+        // documents, so it records the attempt either way and the admission
+        // is compared above; only the two cases whose POST reached the pin's
+        // listener are compared byte for byte.
+        let posts = sender.log();
+        let dead_region = id == "live-session-dead-region";
+        let expected_posts = match recorded_posts(&case) {
+            0 if dead_region => 1,
+            captured => captured,
+        };
+        assert_eq!(
+            posts.len(),
+            expected_posts,
+            "{id}: the god-kill was posted {} time(s), the recording expected {}",
+            posts.len(),
+            expected_posts
+        );
+        if let Some((url, body)) = posts.first().filter(|_| recorded_posts(&case) > 0) {
+            let captured = posted(&case, 0);
+            assert_eq!(
+                mask_port(url),
+                text_of(&captured, "target"),
+                "{id}: the god-kill went somewhere else"
+            );
+            // The recording fixes the body's timestamp, which is the wall
+            // clock the pin's connector wrote (LLLoginService.cs 1264); its
+            // own normalisation substitutes it once. Ferroan's is substituted
+            // the same way, so the comparison is over everything else.
+            let mut mine = members_of(body);
+            let recorded = recorded_members(&case, 0);
+            let theirs = recorded
+                .iter()
+                .find(|member| member.starts_with("timestamp="))
+                .cloned()
+                .expect("the recording's body carries no timestamp");
+            for entry in &mut mine {
+                if entry.starts_with("timestamp=") {
+                    *entry = theirs.clone();
+                }
+            }
+            assert_eq!(
+                mine, recorded,
+                "{id}: the posted body is not the one the pin posted"
+            );
+            assert_eq!(
+                body.len() as u64,
+                captured["bytes"].as_u64().expect("the byte count"),
+                "{id}: the posted body is not the length the pin posted"
+            );
+        }
+    }
+    // Thirty cases: twenty-four the admission answers, five SetLevel and one
+    // console (both in their own tests below), and of the twenty-four nine
+    // reach the inventory service the row does not port.
+    assert_eq!(compared, 15, "the recording's refusal cases changed count");
+    assert_eq!(passed, 9, "the recording's past-522 cases changed count");
+}
+
+#[test]
+fn the_god_kill_body_matches_the_capture() {
+    // The capture is the pin's own body, re-rendered from the members its
+    // connector wrote, so it carries the tag the serializer picked for each.
+    let path = flow_root().join("god-kill-request.xml");
+    let captured = std::fs::read_to_string(&path)
+        .unwrap_or_else(|error| panic!("{} cannot be read: {error}", path.display()));
+    let want = members_of_text(&captured);
+    assert_eq!(want.len(), 18, "the capture carries the wrong member count");
+    assert_eq!(
+        method_of_text(&captured),
+        "grid_instant_message",
+        "the capture names another method"
+    );
+
+    // The same body Ferroan writes, with the capture's own identifiers.
+    let agent = Uuid::parse_str("00000000-0000-4000-8000-0000000000aa").expect("the agent");
+    let scope = Uuid::parse_str("00000000-0000-4000-8000-0000000000bb").expect("the scope");
+    let wrote = god_kill_body(agent, scope, 1_796_000_000, "grid-key");
+    assert_eq!(
+        members_of(&wrote),
+        want,
+        "Ferroan's god-kill body is not the body the pin posted"
+    );
+
+    // The one member the connector adds, and the one the serializer writes
+    // as an integer: every other member is a string.
+    let tags: BTreeMap<String, String> = god_kill_fields(agent, scope, 1_796_000_000, "grid-key")
+        .into_iter()
+        .map(|(name, _, tag)| (name, tag.to_string()))
+        .collect();
+    assert_eq!(tags.len(), 18, "the field list changed length");
+    assert_eq!(tags["region_handle"], "i4", "region_handle is not an i4");
+    for (name, tag) in &tags {
+        if name != "region_handle" {
+            assert_eq!(tag, "string", "{name} is not a string");
+        }
+    }
+
+    // And the unkeyed body the recording's second POST carries: seventeen
+    // members, and no `message_key` at all.
+    let unkeyed = god_kill_fields(agent, scope, 1_796_000_000, "");
+    assert_eq!(unkeyed.len(), 17, "the unkeyed field list changed length");
+    assert!(
+        !unkeyed.iter().any(|(name, _, _)| name == "message_key"),
+        "the unkeyed body still carries a message key"
+    );
+}
+
+// SetLevel and the console.
+
+fn recorded_success(case: &serde_json::Value) -> bool {
+    let name = text_of(case, "reply");
+    let inner = name
+        .strip_prefix("Hashtable{")
+        .and_then(|rest| rest.strip_suffix('}'))
+        .unwrap_or_else(|| panic!("{} is not a Hashtable recording", case["id"]));
+    let value = inner
+        .split_once('=')
+        .unwrap_or_else(|| panic!("{inner} carries no key"))
+        .1;
+    // LLLoginService.cs 305–308 seeds `["success"] = "false"`, a string, and
+    // 349 overwrites it with `true`, a bool; the recording renders both.
+    match value {
+        "True" | "true" => true,
+        "False" | "false" => false,
+        other => panic!("the recorded success is neither a bool nor its string: {other}"),
+    }
+}
+
+#[tokio::test]
+async fn set_level_matches_the_recording() {
+    let mut checked = 0;
+    for case in cases("admission.json") {
+        let name = text_of(&case, "reply");
+        if !name.starts_with("Hashtable") {
+            continue;
+        }
+        let id = text_of(&case, "id");
+        let recorded: Vec<String> = case["calls"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .iter()
+            .map(|call| call.as_str().expect("a call is a string").to_string())
+            .collect();
+        let store = Arc::new(Store::from_case(&case, "http://127.0.0.1:9/".to_string()));
+        let sender = Sender::new(Outcome::Delivered);
+        let service =
+            service_for(&case, &text_of(&case, "config"), store.clone(), sender).await;
+        let request = request_of(&case);
+        let level = 137;
+        let answered = service
+            .set_level(&request.first, &request.last, &request.passwd, level)
+            .await;
+
+        assert_eq!(
+            store.log(),
+            recorded.iter().map(|call| comparable(call)).collect::<Vec<_>>(),
+            "{id}: SetLevel did not make the calls the pin made"
+        );
+        // The three-argument overload at 333 carries no `out realID`, and the
+        // password goes as it came: 330's "We don't support clear passwords
+        // here" is the absence of the admission's `$1$` strip.
+        for call in &recorded {
+            if call.starts_with("IAuthenticationService.Authenticate(") {
+                assert!(
+                    !recorded_out_marker(call),
+                    "{id}: SetLevel called the four-argument overload"
+                );
+                assert!(
+                    call.contains("\"secret\""),
+                    "{id}: SetLevel hashed the password the pin passed through"
+                );
+            }
+        }
+
+        let members = match &answered {
+            ferroan_http::XmlValue::Struct(table) => table.clone(),
+            other => panic!("{id}: SetLevel answered {other:?}"),
+        };
+        let (key, value) = members
+            .first()
+            .unwrap_or_else(|| panic!("{id}: SetLevel answered no members"));
+        assert_eq!(key, "success", "{id}: SetLevel's only member is not success");
+        let want = recorded_success(&case);
+        if want {
+            assert!(
+                matches!(value, ferroan_http::XmlValue::Bool(true)),
+                "{id}: the pin's success is a bool and Ferroan answered {value:?}"
+            );
+        } else {
+            assert!(
+                matches!(value, ferroan_http::XmlValue::Text(text) if text == "false"),
+                "{id}: the pin's failure is the string \"false\" and Ferroan answered {value:?}"
+            );
+        }
+        checked += 1;
+    }
+    assert_eq!(checked, 5, "the recording's SetLevel cases changed count");
+}
+
+#[tokio::test]
+async fn the_console_commands_match_the_recording() {
+    let case = cases("admission.json")
+        .into_iter()
+        .find(|case| text_of(case, "reply") == "console")
+        .expect("the recording lost its console case");
+    let id = text_of(&case, "id");
+
+    // The three commands the constructor registered (289–293).
+    let registered: Vec<String> = case["commands"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .map(|line| line.as_str().expect("a command is a string").to_string())
+        .collect();
+    assert_eq!(registered.len(), 3, "{id}: the pin registered other commands");
+    for wanted in ["login level", "login reset", "login text"] {
+        assert!(
+            registered.iter().any(|line| line.contains(wanted)),
+            "{id}: the pin did not register {wanted}"
+        );
+    }
+
+    let store = Arc::new(Store::from_case(&case, "http://127.0.0.1:9/".to_string()));
+    let sender = Sender::new(Outcome::Delivered);
+    let service = service_for(&case, &text_of(&case, "config"), store, sender).await;
+
+    // The oracle echoes each command it dispatches and captures what the
+    // pin wrote to its console beside it.
+    let console: Vec<String> = case["console"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .map(|line| line.as_str().expect("a console line is a string").to_string())
+        .collect();
+    let mut index = 0;
+    let mut dispatched = 0;
+    while index < console.len() {
+        if !console[index].starts_with("--- ") {
+            panic!("{id}: the console transcript lost its order at {:?}", console[index]);
+        }
+        let argv: Vec<&str> = console[index]["--- ".len()..]
+            .split(' ')
+            .filter(|part| !part.is_empty())
+            .collect();
+        index += 1;
+        if argv.first().is_some_and(|part| *part == "state") {
+            // The oracle's own dump of the service's state, not a command.
+            assert_eq!(
+                service.welcome_message(),
+                "typed\nstored",
+                "{id}: 1219–1222 prints what was typed and then replaces it"
+            );
+            assert_eq!(
+                service.welcome_message().chars().count(),
+                12,
+                "{id}: the stored message is not the length the recording names"
+            );
+            break;
+        }
+        let outcome = service.command(&argv);
+        dispatched += 1;
+        let mut written = 0;
+        while index < console.len() && !console[index].starts_with("--- ") {
+            assert!(
+                !outcome.lines.is_empty(),
+                "{id}: the pin wrote a line and Ferroan wrote none"
+            );
+            assert_eq!(
+                outcome.lines[written], console[index],
+                "{id}: the console line for {:?} differs",
+                argv
+            );
+            written += 1;
+            index += 1;
+        }
+        assert_eq!(
+            written,
+            outcome.lines.len(),
+            "{id}: Ferroan wrote {} line(s) and the pin wrote {written}",
+            outcome.lines.len()
+        );
+    }
+    assert_eq!(dispatched, 7, "{id}: the oracle dispatched other commands");
+}
+
+// The Ferroan-side bounds the recording cannot reach.
+
+#[tokio::test]
+async fn the_ferroan_side_bounds_refuse_what_the_pin_stores_whole() {
+    // The pin has no bound on the welcome download, so `big.txt`'s
+    // megabyte-plus-one is stored (LLLoginService.cs 174–193). Ferroan
+    // measures the body chunk by chunk and refuses it under
+    // `login.welcome-bytes`, falling back to the configured text.
+    let (port, handle) = welcome_server().await;
+    let text = text_of(
+        &cases("startup.json")
+            .into_iter()
+            .find(|case| text_of(case, "id") == "welcome-download-oversized")
+            .expect("the startup recording lost its oversized case"),
+        "config",
+    )
+    .replace("127.0.0.1:<port>", &format!("127.0.0.1:{port}"));
+    let config = Config::parse(&text).expect("the recorded config");
+    let opened = startup::open(&config, &reqwest::Client::new())
+        .await
+        .expect("the bound refuses the download and falls back, not the constructor");
+    assert_eq!(
+        opened.welcome_message, "Configured welcome",
+        "Ferroan stored a body past login.welcome-bytes"
+    );
+    handle.abort();
+
+    // The access-control bound is per key, so one long list does not crowd
+    // out three short ones (D245); the recording's four texts are all short.
+    let mut long = String::new();
+    for _ in 0..(64 * 1024 / 4) {
+        long.push_str("aaaa:");
+    }
+    let bounded = format!(
+        "[LoginService]\nUserAccountService = <oracle-assembly>\nAuthenticationService = <oracle-assembly>\nDeniedMacs = {long}\n"
+    );
+    let config = Config::parse(&bounded).expect("the config parses");
+    let error = startup::reads(&config)
+        .err()
+        .expect("a 64 Ki+1 access-control text must be refused");
+    let report = error.to_string();
+    assert!(
+        report.contains("65536-byte bound"),
+        "the refusal does not name the bound it breached: {report}"
+    );
+    // The report goes out under the id docs/LIMITS.md's row names, and the
+    // constant the code reports is the one the catalog carries.
+    assert_eq!(
+        ferroan_diag::LOGIN_ACCESS_CONTROL_BYTES,
+        "login.access-control-bytes"
+    );
+    assert_eq!(
+        ferroan_diag::LOGIN_WELCOME_BYTES,
+        "login.welcome-bytes"
+    );
+    assert_eq!(startup::WELCOME_BYTE_CAP, 1024 * 1024);
+}
+
+// The wire helpers.
+
+/// A loopback port replaced by the token the recording uses, so the URI the
+/// sender was handed can be compared with the one the pin was.
+fn mask_port(url: &str) -> String {
+    let mut out = String::with_capacity(url.len());
+    let bytes = url.as_bytes();
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index..].starts_with(b"127.0.0.1:") {
+            out.push_str("127.0.0.1:<port>");
+            index += "127.0.0.1:".len();
+            while index < bytes.len() && bytes[index].is_ascii_digit() {
+                index += 1;
+            }
+            continue;
+        }
+        out.push(bytes[index] as char);
+        index += 1;
+    }
+    out
+}
+
+/// The members of an XML-RPC call the pin posted, in the ordinal order the
+/// recording folds them into: `name=tag:value`.
+fn members_of(body: &[u8]) -> Vec<String> {
+    let text = String::from_utf8(body.to_vec()).expect("the body is UTF-8");
+    members_of_text(&text)
+}
+
+fn members_of_text(text: &str) -> Vec<String> {
+    let mut members: Vec<String> = Vec::new();
+    let mut rest = text;
+    while let Some(at) = rest.find("<member><name>") {
+        rest = &rest[at + "<member><name>".len()..];
+        let name = between(rest, "</name><value><");
+        rest = &rest[name.1..];
+        let tag = between(rest, ">");
+        let value = &rest[tag.1..];
+        let close = format!("</{}/>", tag.0.replace('>', ""));
+        let close = format!("</{}>", tag.0);
+        let end = value
+            .find(&close)
+            .unwrap_or_else(|| panic!("a {} member does not close", tag.0));
+        members.push(format!("{}={}:{}", name.0, tag.0, &value[..end]));
+        rest = &value[end + close.len()..];
+    }
+    members.sort();
+    members
+}
+
+fn method_of_text(text: &str) -> String {
+    let after = text
+        .find("<methodName>")
+        .map(|at| &text[at + "<methodName>".len()..])
+        .expect("the body names no method");
+    between(after, "</methodName>").0.to_string()
+}
+
+fn between(text: &str, end: &str) -> (String, usize) {
+    let stop = text
+        .find(end)
+        .unwrap_or_else(|| panic!("no {end:?} in the recorded body"));
+    (text[..stop].to_string(), stop + end.len())
+}
+
+/// One recorded POST. The oracle carries each exchange as JSON text inside
+/// the array, the shape its own writer produces, so it is parsed here.
+fn posted(case: &serde_json::Value, index: usize) -> serde_json::Value {
+    let entry = &case["http"][index];
+    let text = entry
+        .as_str()
+        .unwrap_or_else(|| panic!("{}: the recorded POST is not text", case["id"]));
+    serde_json::from_str(text)
+        .unwrap_or_else(|error| panic!("{}: the recorded POST does not parse: {error}", case["id"]))
+}
+
+fn recorded_members(case: &serde_json::Value, index: usize) -> Vec<String> {
+    posted(case, index)["members"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .map(|member| member.as_str().expect("a member is a string").to_string())
+        .collect()
+}

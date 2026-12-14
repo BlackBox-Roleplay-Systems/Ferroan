@@ -213,11 +213,15 @@ pub fn god_kill_fields(
 
 /// The `methodCall` body for one god-kill, in the ordinal member order the
 /// wire tests fold to.
+///
+/// There is no line break between the declaration and the root element: the
+/// body the pin posted is `fixtures/login/flow/god-kill-request.xml` with
+/// that file's own rendering newlines removed, and its length is the
+/// recording's `bytes` — 1723 for the keyed case. A break there parses and
+/// is still two bytes the region never received.
 pub fn god_kill_body(agent: Uuid, scope: Uuid, timestamp: u32, message_key: &str) -> Vec<u8> {
     let mut out = Vec::with_capacity(512);
-    out.extend_from_slice(
-        b"<?xml version=\"1.0\" encoding=\"utf-8\"?>\r\n<methodCall><methodName>",
-    );
+    out.extend_from_slice(b"<?xml version=\"1.0\" encoding=\"utf-8\"?><methodCall><methodName>");
     out.extend_from_slice(METHOD.as_bytes());
     out.extend_from_slice(b"</methodName><params><param><value><struct>");
     for (name, value, tag) in god_kill_fields(agent, scope, timestamp, message_key) {
@@ -490,7 +494,14 @@ mod tests {
             "k",
         ))
         .unwrap();
-        assert!(body.starts_with("<?xml version=\"1.0\" encoding=\"utf-8\"?>\r\n<methodCall>"));
+        assert!(body.starts_with("<?xml version=\"1.0\" encoding=\"utf-8\"?><methodCall>"));
+        // The capture carries no line break at all: `god-kill-request.xml`
+        // is the pin's body re-rendered, and its length with the rendering's
+        // newlines removed is the recording's `bytes`.
+        assert!(
+            !body.contains("\r\n") && !body.contains('\n'),
+            "the body carries a line break the pin's does not"
+        );
         assert!(body.contains("<methodName>grid_instant_message</methodName>"));
         assert!(
             body.contains(
