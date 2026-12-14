@@ -2082,6 +2082,90 @@ mod tests {
         assert!(!idle.armed(), "and with no rotation request nothing arms");
     }
 
+    /// A body with a move and a look-at takes both on one heartbeat. `OnStep`
+    /// runs the linear law and then the rotation one in both modes
+    /// (`BasicForcesStepProvider.cs` 219–227), and `on_slice` keeps the rotation
+    /// branch a second `if` beside the linear chain for that reason. No other
+    /// test in the crate drives both plans: the recording's air box carries no
+    /// linear target, the asleep arm above asserts the linear law stays off, and
+    /// `a_switched_off_request_is_not_stepped` runs the move with the rotation
+    /// plan off — so folding the rotation branch into the `else if` chain, which
+    /// would silently drop the look-at whenever a move or a hover acts, leaves
+    /// every one of them green.
+    #[test]
+    fn a_body_with_a_move_and_a_look_at_takes_both() {
+        // Awake, away from the move target and a quarter turn from the goal, so
+        // the linear law commands a velocity and the rotation law a spin.
+        let mut drive = super::TargetDrive::new(settings(HoverMeasure::Ground, 250.0));
+        assert!(drive.apply(super::TargetCommand::SecondLife));
+        assert!(drive.apply(super::TargetCommand::Move {
+            target: [1.0, 2.0, 3.0],
+            tau: 1.0,
+        }));
+        assert!(drive.apply(super::TargetCommand::RotActive { active: true }));
+        assert!(drive.apply(super::TargetCommand::RotStrength { strength: 0.3 }));
+        assert!(drive.apply(super::TargetCommand::RotTarget {
+            rotation: [0.0, 0.0, 0.0, 1.0],
+        }));
+        let pose = super::TargetPose {
+            position: [0.0, 0.0, 0.0],
+            velocity: [0.0; 3],
+            angular: [0.0; 3],
+            // A quarter turn from the goal the request below names, so the
+            // spring has an error to answer.
+            rotation: [0.0, 0.0, std::f32::consts::FRAC_1_SQRT_2, std::f32::consts::FRAC_1_SQRT_2],
+            awake: true,
+        };
+        let write = drive.prepare(pose);
+        assert!(!write.wake, "an awake body is not woken");
+        assert!(drive.flags().move_on, "the move law acts");
+        assert!(drive.plan_angular, "and the rotation plan acts too");
+        let slice = drive.on_slice(pose, 1.0 / 45.0);
+        assert!(
+            slice.velocity.is_some(),
+            "the move law writes a velocity on the same heartbeat"
+        );
+        assert_ne!(
+            slice.angular.expect("the look-at commands a spin"),
+            [0.0; 3],
+            "and the quarter turn is not zero"
+        );
+
+        // A hover is the other arm of the chain, and takes the pair the same
+        // way: the rotation branch must stay outside it.
+        let mut hover = super::TargetDrive::new(settings(HoverMeasure::Ground, 250.0));
+        assert!(hover.apply(super::TargetCommand::SecondLife));
+        assert!(hover.apply(super::TargetCommand::Hover {
+            height: 2.0,
+            tau: 1.0,
+            repel: false,
+            water: None,
+        }));
+        assert!(hover.apply(super::TargetCommand::RotActive { active: true }));
+        assert!(hover.apply(super::TargetCommand::RotStrength { strength: 0.3 }));
+        assert!(hover.apply(super::TargetCommand::RotTarget {
+            rotation: [0.0, 0.0, 0.0, 1.0],
+        }));
+        let over = super::TargetPose {
+            position: [0.0, 0.0, 12.0],
+            ..pose
+        };
+        let held = hover.prepare(over);
+        assert!(!held.wake, "and that body is awake too");
+        assert!(hover.flags().hover, "the hover law acts");
+        assert!(hover.plan_angular, "and the rotation plan acts too");
+        let slice = hover.on_slice(over, 1.0 / 45.0);
+        assert!(
+            slice.velocity.is_some(),
+            "the hover law writes a velocity on the same heartbeat"
+        );
+        assert_ne!(
+            slice.angular.expect("the look-at commands a spin"),
+            [0.0; 3],
+            "and the spring turns the body"
+        );
+    }
+
     /// The rotation look-at on one air box, replayed from `angular-target.txt`
     /// (P3.48). Every sample is compared bit for bit, as the move and hover
     /// trajectory above is; the row's own criteria are then read off the same
