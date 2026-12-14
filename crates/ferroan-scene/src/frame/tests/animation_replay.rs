@@ -597,7 +597,9 @@ fn start_anim_script(
         match rx.recv_timeout(left) {
             Ok(RegionNote::Says(says)) => run.extend(says),
             Ok(RegionNote::Ran(ran)) => {
-                finished = ran.iter().any(|&(event, _)| event == RanEvent::StateEntry)
+                finished = ran
+                    .iter()
+                    .any(|&(event, ran_ok)| event == RanEvent::StateEntry && ran_ok)
             }
             Ok(other) => panic!("the sink got {other:?}"),
             Err(error) => panic!(
