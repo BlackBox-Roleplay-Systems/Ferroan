@@ -200,8 +200,9 @@ pub use character::{
     store_buoyancy, store_target, try_compute_unbury,
 };
 pub use collision::{
-    Actor, ActorSets, ContactPhase, ContactReport, Delivery, FrameInput, FrameOutput, KeptContact,
-    MIN_REPEAT_EPSILON, MIN_REPEAT_SECONDS, collision_sound,
+    AVATAR_FEET_NORMAL_Z, Actor, ActorSets, ContactPhase, ContactReport, Delivery, FrameInput,
+    FrameOutput, KeptContact, MIN_REPEAT_EPSILON, MIN_REPEAT_SECONDS, TOP_COLLIDER_CAP, UNIT_W,
+    collision_plane, collision_sound, top_colliders,
 };
 pub use console_cmds::{
     JoltConsole, MAX_METRICS_REGIONS, MetricInterval, MetricSnapshot, READ_ONLY_COMMANDS,

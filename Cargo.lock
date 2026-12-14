@@ -702,12 +702,14 @@ dependencies = [
  "flate2",
  "hyper",
  "reqwest",
+ "serde",
  "serde_json",
  "sha2",
  "sqlx",
  "thiserror",
  "tokio",
  "tracing",
+ "tracing-subscriber",
  "uuid",
 ]
 
@@ -770,6 +772,7 @@ name = "ferroan-scripting"
 version = "0.1.0"
 dependencies = [
  "aes",
+ "base64 0.23.1",
  "cbc",
  "chrono",
  "chrono-tz",
@@ -782,7 +785,9 @@ dependencies = [
  "ferroan-testkit",
  "getrandom 0.4.3",
  "md-5",
+ "rsa",
  "serde_json",
+ "sha1",
  "sha2",
  "tracing",
  "uuid",
