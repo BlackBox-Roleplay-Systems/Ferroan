@@ -4277,11 +4277,7 @@ impl TerrainFrame {
 
     /// `ParcelInfoRequest` (Q701b). One inbound slot; the answer is the
     /// `ParcelInfoReply` on the agent's feed when the lookup finds land.
-    pub fn parcel_info_request(
-        &self,
-        agent: Uuid,
-        parcel_id: Uuid,
-    ) -> Result<(), TerrainError> {
+    pub fn parcel_info_request(&self, agent: Uuid, parcel_id: Uuid) -> Result<(), TerrainError> {
         self.push(Inbound::ParcelInfoRequest { agent, parcel_id })
     }
 
@@ -33828,9 +33824,7 @@ mod tests {
     }
 
     /// The `ParcelInfoReply` packets a feed holds, in arrival order (Q701b).
-    fn parcel_info_replies(
-        feed: &ViewerFeed,
-    ) -> Vec<ferroan_protocol::msgs::ParcelInfoReply> {
+    fn parcel_info_replies(feed: &ViewerFeed) -> Vec<ferroan_protocol::msgs::ParcelInfoReply> {
         feed.take_avatar_packets(usize::MAX)
             .into_iter()
             .filter_map(|packet| match packet {
@@ -33852,7 +33846,9 @@ mod tests {
         let map = crate::parcels::ParcelMap::test_cover(owner, flags);
         let mut parcel = map.parcels()[0].clone();
         tweak(&mut parcel);
-        let updated = map.replaced(parcel.local_id, parcel).expect("the cover parcel");
+        let updated = map
+            .replaced(parcel.local_id, parcel)
+            .expect("the cover parcel");
         let mut scene = scene_with(&Arc::new(updated));
         scene.region_handle = (1024 << 32) | 2048;
         scene.region_info.sim_name = "Test Region".into();
@@ -33900,7 +33896,11 @@ mod tests {
         );
 
         let replies = parcel_info_replies(&feed);
-        assert_eq!(replies.len(), 1, "the reply rides the requesting viewer's feed");
+        assert_eq!(
+            replies.len(),
+            1,
+            "the reply rides the requesting viewer's feed"
+        );
         assert!(
             parcel_info_replies(&other).is_empty(),
             "another viewer's feed holds nothing"
@@ -34026,7 +34026,10 @@ mod tests {
             &mut scene,
         );
         assert!(parcel_info_replies(&feed).is_empty());
-        assert!(scene.parcel_info.is_empty(), "the throw path caches nothing");
+        assert!(
+            scene.parcel_info.is_empty(),
+            "the throw path caches nothing"
+        );
 
         // The west half answers.
         let west = info_request(&scene, 100, 100);
@@ -34088,7 +34091,11 @@ mod tests {
         scene.apply_parcel_info_request(agent, requested, t0 + Duration::from_secs(29));
         let replies = parcel_info_replies(&feed);
         assert_eq!(replies.len(), 1);
-        assert_eq!(replies[0].data.name, b"First\0".to_vec(), "the cached snapshot");
+        assert_eq!(
+            replies[0].data.name,
+            b"First\0".to_vec(),
+            "the cached snapshot"
+        );
         assert_eq!(
             replies[0].data.sim_name,
             b"Renamed\0".to_vec(),
@@ -34099,14 +34106,20 @@ mod tests {
         scene.parcel_info.purge(t0 + Duration::from_secs(31));
         assert_eq!(scene.parcel_info.len(), 1);
         // At 59 s the refresh has expired too; the purge takes it.
-        scene.parcel_info.purge(t0 + Duration::from_secs(59) + Duration::from_millis(1));
+        scene
+            .parcel_info
+            .purge(t0 + Duration::from_secs(59) + Duration::from_millis(1));
         assert!(scene.parcel_info.is_empty());
 
         // The next request re-looks-up and reads the stored parcel.
         scene.apply_parcel_info_request(agent, requested, t0 + Duration::from_secs(60));
         let replies = parcel_info_replies(&feed);
         assert_eq!(replies.len(), 1);
-        assert_eq!(replies[0].data.name, b"Second\0".to_vec(), "the fresh lookup");
+        assert_eq!(
+            replies[0].data.name,
+            b"Second\0".to_vec(),
+            "the fresh lookup"
+        );
     }
 
     /// The dwell truncation writes back: the pin mutates the live `LandData`
@@ -34159,13 +34172,7 @@ mod tests {
         let owner = Uuid::from_u128(7011);
         let agent = Uuid::from_u128(7012);
         // With the bits: ForSale (flags 4) and group-owned, over each base.
-        for (maturity, expected) in [
-            (0i32, 0x84u8),
-            (1, 0x85),
-            (2, 0x86),
-            (3, 0x84),
-            (-1, 0x84),
-        ] {
+        for (maturity, expected) in [(0i32, 0x84u8), (1, 0x85), (2, 0x86), (3, 0x84), (-1, 0x84)] {
             let mut scene = info_scene(owner, 4, |parcel| {
                 parcel.group_owned = true;
             });

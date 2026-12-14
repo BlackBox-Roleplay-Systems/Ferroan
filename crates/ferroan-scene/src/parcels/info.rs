@@ -317,8 +317,13 @@ impl ParcelInfoCache {
             );
             return;
         }
-        self.entries
-            .insert(id, ParcelInfoEntry { data, expires: now + PARCEL_INFO_TTL });
+        self.entries.insert(
+            id,
+            ParcelInfoEntry {
+                data,
+                expires: now + PARCEL_INFO_TTL,
+            },
+        );
         if self.purge_at.is_none() {
             self.purge_at = Some(now + PARCEL_INFO_PURGE_PERIOD);
         }
@@ -328,7 +333,11 @@ impl ParcelInfoCache {
     /// (2355) performs on the object the entry holds: the entry's snapshot
     /// takes the truncated value, so later cached sends serve it.
     pub fn set_dwell(&mut self, id: Uuid, dwell: f32) {
-        if let Some(data) = &mut self.entries.get_mut(&id).and_then(|entry| entry.data.as_mut()) {
+        if let Some(data) = &mut self
+            .entries
+            .get_mut(&id)
+            .and_then(|entry| entry.data.as_mut())
+        {
             data.land.dwell = dwell;
         }
     }
@@ -598,16 +607,19 @@ mod tests {
     #[test]
     fn the_forsale_and_group_bits_or_in_after_the_chain() {
         for (flags, group_owned, expected) in [
-            (0u32, false, 1u8),            // base only, maturity 1
+            (0u32, false, 1u8),             // base only, maturity 1
             (PARCEL_FOR_SALE, false, 0x81), // ForSale bit
-            (0, true, 0x05),               // group-owned bit
-            (PARCEL_FOR_SALE, true, 0x85), // both
+            (0, true, 0x05),                // group-owned bit
+            (PARCEL_FOR_SALE, true, 0x85),  // both
         ] {
             let mut land = land();
             land.flags = flags;
             land.group_owned = group_owned;
             let reply = reply_packet(&input(&land, maturity_to_access(1)));
-            assert_eq!(reply.data.flags, expected, "flags {flags:#x} group {group_owned}");
+            assert_eq!(
+                reply.data.flags, expected,
+                "flags {flags:#x} group {group_owned}"
+            );
         }
         // Maturity 3 with both bits: the base is 0, the bits still ride.
         let mut land = land();
@@ -767,7 +779,10 @@ mod tests {
         ParcelInfoData {
             land: land(),
             local_id: 1,
-            map: Arc::new(crate::parcels::test_parcel_cover(Uuid::from_bytes([1; 16]), 0)),
+            map: Arc::new(crate::parcels::test_parcel_cover(
+                Uuid::from_bytes([1; 16]),
+                0,
+            )),
             region_handle: 0x0400_0000_0800,
             x: 300,
             y: 64,
@@ -901,8 +916,7 @@ mod tests {
         let mut seen = 0;
         for row in &fixture.cases {
             for (index, step) in row.observed.steps.iter().enumerate() {
-                let Some(ms) = step.cache.as_ref().and_then(|cache| cache.expire_after_ms)
-                else {
+                let Some(ms) = step.cache.as_ref().and_then(|cache| cache.expire_after_ms) else {
                     continue;
                 };
                 if ms <= 0 {
@@ -935,7 +949,13 @@ mod tests {
         // A null entry ignores the write.
         cache.insert(Uuid::from_bytes([6; 16]), None, t0);
         cache.set_dwell(Uuid::from_bytes([6; 16]), 1.0);
-        assert!(cache.get(Uuid::from_bytes([6; 16]), t0).expect("present").data.is_none());
+        assert!(
+            cache
+                .get(Uuid::from_bytes([6; 16]), t0)
+                .expect("present")
+                .data
+                .is_none()
+        );
     }
 
     // ── the fixture replay ───────────────────────────────────────────────
@@ -1192,7 +1212,9 @@ mod tests {
                 match step.action.as_str() {
                     "simname" => sim_name = step.arg.clone().expect("the sim name"),
                     "request" => {
-                        let Some(datagram) = &step.datagram else { continue };
+                        let Some(datagram) = &step.datagram else {
+                            continue;
+                        };
                         let payload = step
                             .cache
                             .as_ref()
@@ -1272,7 +1294,10 @@ mod tests {
             assert_eq!(stored.local_id, 1);
             if let (Some(parse), Some(payload)) = (
                 first.parse.as_ref(),
-                first.cache.as_ref().and_then(|cache| cache.payload.as_ref()),
+                first
+                    .cache
+                    .as_ref()
+                    .and_then(|cache| cache.payload.as_ref()),
             ) {
                 assert!(parse.ok, "a cached payload means the id parsed");
                 assert_eq!(
@@ -1329,13 +1354,20 @@ mod tests {
                     assert!(cache.payload.is_none());
                     // The remote branch passes the region's own scope and the
                     // parsed handle, x and y of the requested id.
-                    let call = row.observed.service_calls.first().expect("the service call");
+                    let call = row
+                        .observed
+                        .service_calls
+                        .first()
+                        .expect("the service call");
                     assert_eq!(call.scope, fixture.users.scope);
                     assert_eq!(call.handle, (2048u64 << 32) | 4096);
                     assert_eq!((call.x, call.y), (100, 100));
                 }
                 "remote-without-connector" => {
-                    assert_eq!(first.threw.as_deref(), Some("System.NullReferenceException"));
+                    assert_eq!(
+                        first.threw.as_deref(),
+                        Some("System.NullReferenceException")
+                    );
                     assert!(first.datagram.is_none());
                     let cache = first.cache.as_ref().expect("the cache");
                     assert_eq!((cache.count, cache.has_id), (0, false));
@@ -1345,32 +1377,48 @@ mod tests {
                     // reply's GlobalX is the world loc plus the parsed x.
                     assert!(first.threw.is_none());
                     let bytes = unhex(first.datagram.as_deref().expect("the clamp answers"));
-                    let reply: msgs::ParcelInfoReply =
-                        ferroan_protocol::parse_packet(&bytes).unwrap().decode().unwrap();
-                    assert_eq!(reply.data.parcel_id.to_string(), first.requested.clone().unwrap());
+                    let reply: msgs::ParcelInfoReply = ferroan_protocol::parse_packet(&bytes)
+                        .unwrap()
+                        .decode()
+                        .unwrap();
+                    assert_eq!(
+                        reply.data.parcel_id.to_string(),
+                        first.requested.clone().unwrap()
+                    );
                     assert_eq!(reply.data.global_x, 1024.0 + 300.0);
                 }
                 "cache-refresh" => {
                     // The miss caches with the 30 s TTL; past the expiry the
                     // entry stays and the hit still answers, refreshing it;
                     // the purge then removes it and the next request re-adds.
-                    assert_eq!(steps[0].cache.as_ref().unwrap().expire_after_ms, Some(30_000));
+                    assert_eq!(
+                        steps[0].cache.as_ref().unwrap().expire_after_ms,
+                        Some(30_000)
+                    );
                     let past = steps[1].cache.as_ref().unwrap().expire_after_ms.unwrap();
                     assert!(past < 0, "the rewind leaves it past due: {past}");
                     assert!(steps[2].datagram.is_some(), "the hit still answers");
-                    assert_eq!(steps[2].cache.as_ref().unwrap().expire_after_ms, Some(30_000));
+                    assert_eq!(
+                        steps[2].cache.as_ref().unwrap().expire_after_ms,
+                        Some(30_000)
+                    );
                     let purged = steps[4].cache.as_ref().unwrap();
                     assert_eq!((purged.count, purged.has_id), (0, false));
                     assert!(steps[5].datagram.is_some());
-                    assert_eq!(steps[5].cache.as_ref().unwrap().expire_after_ms, Some(30_000));
+                    assert_eq!(
+                        steps[5].cache.as_ref().unwrap().expire_after_ms,
+                        Some(30_000)
+                    );
                 }
                 "dwell-truncate" => {
                     // The first send truncates the stored object in place and
                     // the second serves the truncated value from the cache.
                     for step in steps {
                         let bytes = unhex(step.datagram.as_deref().expect("both requests answer"));
-                        let reply: msgs::ParcelInfoReply =
-                            ferroan_protocol::parse_packet(&bytes).unwrap().decode().unwrap();
+                        let reply: msgs::ParcelInfoReply = ferroan_protocol::parse_packet(&bytes)
+                            .unwrap()
+                            .decode()
+                            .unwrap();
                         assert_eq!(reply.data.dwell, 12.0);
                     }
                     assert_eq!(first.stored.as_ref().expect("the stored").dwell, 12.0);
@@ -1378,8 +1426,10 @@ mod tests {
                 "dwell-module-absent" => {
                     // Without the dwell module the fraction goes out.
                     let bytes = unhex(first.datagram.as_deref().expect("the request answers"));
-                    let reply: msgs::ParcelInfoReply =
-                        ferroan_protocol::parse_packet(&bytes).unwrap().decode().unwrap();
+                    let reply: msgs::ParcelInfoReply = ferroan_protocol::parse_packet(&bytes)
+                        .unwrap()
+                        .decode()
+                        .unwrap();
                     assert_eq!(reply.data.dwell, 12.7);
                     assert_eq!(first.stored.as_ref().expect("the stored").dwell, 12.7);
                 }
@@ -1388,8 +1438,10 @@ mod tests {
                     // live at send time.
                     let last = steps.last().expect("the steps");
                     let bytes = unhex(last.datagram.as_deref().expect("the hit answers"));
-                    let reply: msgs::ParcelInfoReply =
-                        ferroan_protocol::parse_packet(&bytes).unwrap().decode().unwrap();
+                    let reply: msgs::ParcelInfoReply = ferroan_protocol::parse_packet(&bytes)
+                        .unwrap()
+                        .decode()
+                        .unwrap();
                     assert_eq!(reply.data.name, b"First Name\0".to_vec());
                     assert_eq!(reply.data.sim_name, b"Renamed\0".to_vec());
                 }
@@ -1429,8 +1481,10 @@ mod tests {
                 .unwrap_or_else(|| panic!("the fixture has no case {id}"));
             let step = &row.observed.steps[index];
             let bytes = unhex(step.datagram.as_deref().expect("the case answers"));
-            let reply: msgs::ParcelInfoReply =
-                ferroan_protocol::parse_packet(&bytes).unwrap().decode().unwrap();
+            let reply: msgs::ParcelInfoReply = ferroan_protocol::parse_packet(&bytes)
+                .unwrap()
+                .decode()
+                .unwrap();
             assert_eq!(reply.data.flags, expected, "case {id} step {index}");
         }
     }
@@ -1447,7 +1501,12 @@ mod tests {
         for row in &fixture.cases {
             for step in &row.observed.steps {
                 let Some(parse) = &step.parse else { continue };
-                let id: Uuid = step.requested.as_deref().expect("the id").parse().expect("the uuid");
+                let id: Uuid = step
+                    .requested
+                    .as_deref()
+                    .expect("the id")
+                    .parse()
+                    .expect("the uuid");
                 let handle: u64 = parse.handle.parse().expect("the handle");
                 let expected = parse.ok.then_some((handle, parse.x, parse.y));
                 assert_eq!(

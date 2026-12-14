@@ -585,12 +585,8 @@ fn main() -> ExitCode {
         ["parcel-props", "verify"] => {
             access_oracle::run("parcel-props", "ParcelPropsOracle", false)
         }
-        ["parcel-info", "generate"] => {
-            access_oracle::run("parcel-info", "ParcelInfoOracle", true)
-        }
-        ["parcel-info", "verify"] => {
-            access_oracle::run("parcel-info", "ParcelInfoOracle", false)
-        }
+        ["parcel-info", "generate"] => access_oracle::run("parcel-info", "ParcelInfoOracle", true),
+        ["parcel-info", "verify"] => access_oracle::run("parcel-info", "ParcelInfoOracle", false),
         ["oar-assets", "generate"] => access_oracle::run("oar-assets", "OarAssetsOracle", true),
         ["oar-assets", "verify"] => access_oracle::run("oar-assets", "OarAssetsOracle", false),
         ["oar-settings", "generate"] => {
