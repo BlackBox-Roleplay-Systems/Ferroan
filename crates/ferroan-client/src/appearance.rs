@@ -128,6 +128,10 @@ pub struct LiveAvatar {
     pub rotation: [f32; 4],
     /// `ParentID`: the linkset root's local id when the avatar sits on a prim,
     /// else 0 (`CreateAvatarUpdateBlock` 7537-7541).
+    /// `ParentPart.ParentGroup.LocalId` (`LLClientView.cs` 7537–7541): the
+    /// seat group's root local id while the avatar sits on an object, zero
+    /// otherwise. It follows the 76-byte avatar block as the message's own
+    /// `ParentID` field, not as a byte of the blob.
     pub parent: u32,
 }
 
@@ -192,7 +196,12 @@ impl AvatarWire {
 
     /// `CreateAvatarUpdateBlock` from the live presence values, as another
     /// viewer gets it (`SendEntityFullUpdateImmediate`). `rotation` already
-    /// has X and Y zeroed for an avatar that neither flies nor sits.
+    /// has X and Y zeroed for an avatar that neither flies nor sits. The
+    /// 76-byte block is the collision plane, the position, the velocity, the
+    /// acceleration zeros, the normalised quaternion (`Quaternion.ToBytes`,
+    /// twelve bytes) and the angular velocity zeros; `live.parent_id` follows
+    /// it as the message's own `ParentID` field (`LLClientView.cs` 7507–7545,
+    /// `LLUDPZeroEncoder.cs` 358–363).
     pub fn live_update(
         &self,
         region_handle: u64,
@@ -372,6 +381,35 @@ mod tests {
         // The parent follows the object data: dropping the assignment would
         // leave the default 0 here and this line red.
         assert_eq!(update.object_data[0].parent_id, 5);
+    }
+
+    /// A seated avatar's block carries the seat group's root local id in the
+    /// message's own `ParentID` field (`LLClientView.cs` 7537–7541), where a
+    /// standing one carries the `AddZeros(4)` of 7540. The id is not a byte of
+    /// the 76-byte block: that block ends at the angular-velocity zeros.
+    ///
+    /// The wire form is the protocol's job, not this test's: `ObjectUpdate` is
+    /// generated from `message_template.msg`, whose block carries `ParentID U32`
+    /// after the variable-length data, and the circuit writes it through
+    /// `encode_payload`. `the_circuit_sends_the_captured_full_before_terse_and_resends_the_same_body`
+    /// re-encodes a captured `ObjectData` byte for byte along that path, so a
+    /// `ParentID` the encoder dropped or altered reddens it against the C#
+    /// server (`LLUDPZeroEncoder.cs` 358–363). What this test pins is the half
+    /// `live_update` owns: the id read off the seat group rather than the
+    /// standing zero.
+    #[test]
+    fn a_seated_live_update_carries_the_seat_group() {
+        let wire = AvatarWire::standing(Uuid::from_u128(7), 7, "Test", "User");
+        let seated = LiveAvatar {
+            collision_plane: [0.0, 0.0, 0.0, 1.0],
+            position: [0.05, 0.1, 0.65],
+            velocity: [0.0; 3],
+            rotation: [0.0, 0.0, 0.382_683_4, 0.923_879_5],
+            parent: 41,
+        };
+        let update = wire.live_update(99, &seated, 1.0);
+        assert_eq!(update.object_data[0].parent_id, 41);
+        assert_eq!(update.object_data[0].object_data.len(), 76);
     }
 
     #[test]
