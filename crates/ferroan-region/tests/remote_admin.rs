@@ -392,7 +392,7 @@ async fn the_shared_server_answers_only_its_root() {
 /// without it: a listener that cannot know the caller's address cannot satisfy
 /// the address list, and refusing is the only answer that is not a guess. The
 /// region's production server carries the extension
-/// (`crates/ferroan-region/src/main.rs` 1003–1006), so the branch is one the
+/// (`crates/ferroan-region/src/main.rs` 1007–1010), so the branch is one the
 /// shipped wiring never enters — and this test is what makes a wiring change
 /// that drops the extension fail here instead of 404ing every admin call in
 /// production.
