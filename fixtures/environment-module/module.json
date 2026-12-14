@@ -16,6 +16,7 @@
         "land_channel": true,
         "asset_present": false,
         "asset_body": null,
+        "asset_body_hex": null,
         "stored": null,
         "preset_framets": false,
         "store_throws": false,
@@ -77,6 +78,7 @@
         "land_channel": true,
         "asset_present": false,
         "asset_body": null,
+        "asset_body_hex": null,
         "stored": null,
         "preset_framets": false,
         "store_throws": false,
@@ -143,6 +145,7 @@
         "land_channel": true,
         "asset_present": false,
         "asset_body": null,
+        "asset_body_hex": null,
         "stored": null,
         "preset_framets": false,
         "store_throws": false,
@@ -209,6 +212,7 @@
         "land_channel": true,
         "asset_present": false,
         "asset_body": null,
+        "asset_body_hex": null,
         "stored": null,
         "preset_framets": false,
         "store_throws": false,
@@ -275,6 +279,7 @@
         "land_channel": true,
         "asset_present": false,
         "asset_body": null,
+        "asset_body_hex": null,
         "stored": null,
         "preset_framets": true,
         "store_throws": false,
@@ -365,6 +370,7 @@
         "land_channel": true,
         "asset_present": false,
         "asset_body": null,
+        "asset_body_hex": null,
         "stored": null,
         "preset_framets": true,
         "store_throws": false,
@@ -431,6 +437,7 @@
         "land_channel": true,
         "asset_present": false,
         "asset_body": null,
+        "asset_body_hex": null,
         "stored": null,
         "preset_framets": true,
         "store_throws": false,
@@ -497,6 +504,7 @@
         "land_channel": true,
         "asset_present": false,
         "asset_body": null,
+        "asset_body_hex": null,
         "stored": null,
         "preset_framets": true,
         "store_throws": false,
@@ -563,6 +571,7 @@
         "land_channel": false,
         "asset_present": false,
         "asset_body": null,
+        "asset_body_hex": null,
         "stored": null,
         "preset_framets": true,
         "store_throws": false,
@@ -629,6 +638,7 @@
         "land_channel": true,
         "asset_present": false,
         "asset_body": null,
+        "asset_body_hex": null,
         "stored": null,
         "preset_framets": true,
         "store_throws": false,
@@ -719,6 +729,7 @@
         "land_channel": true,
         "asset_present": true,
         "asset_body": "{\u0022type\u0022:\u0022daycycle\u0022,\u0022name\u0022:\u0022AssetCycle\u0022,\u0022frames\u0022:{},\u0022tracks\u0022:[]}",
+        "asset_body_hex": null,
         "stored": null,
         "preset_framets": true,
         "store_throws": false,
@@ -809,6 +820,7 @@
         "land_channel": true,
         "asset_present": true,
         "asset_body": "{",
+        "asset_body_hex": null,
         "stored": null,
         "preset_framets": true,
         "store_throws": false,
@@ -904,6 +916,189 @@
         "land_channel": true,
         "asset_present": true,
         "asset_body": "{\u0022type\u0022:\u0022water\u0022,\u0022name\u0022:\u0022W\u0022}",
+        "asset_body_hex": null,
+        "stored": null,
+        "preset_framets": true,
+        "store_throws": false,
+        "expect_throw": false,
+        "second_load": false,
+        "ops": [],
+        "lookups": [],
+        "getters": []
+      },
+      "observed": {
+        "initialise": {
+          "thrown": null,
+          "enabled": true,
+          "version": -1,
+          "region_env": null,
+          "default_env": null,
+          "framets_end_equals_start": true,
+          "gates": {
+            "estate": false,
+            "queue": false,
+            "asset": false,
+            "land": false
+          },
+          "asset_calls": [],
+          "service_calls": [],
+          "logs": [
+            {
+              "level": "Information",
+              "message": "[EnvironmentModule]: Module is enabled."
+            }
+          ]
+        },
+        "region_loaded": {
+          "thrown": null,
+          "enabled": true,
+          "version": -1,
+          "region_env": null,
+          "default_env": {
+            "day_length": 14400,
+            "day_offset": 57600,
+            "flags": 0,
+            "version": 0,
+            "altitudes": [
+              1000,
+              2000,
+              3000
+            ],
+            "cycle_name": null,
+            "sky_track0": [],
+            "water_track": [],
+            "sky_tracks": [
+              null,
+              null,
+              null
+            ],
+            "sky_frames": [],
+            "water_frames": []
+          },
+          "framets_end_equals_start": false,
+          "gates": {
+            "estate": true,
+            "queue": true,
+            "asset": true,
+            "land": true
+          },
+          "asset_calls": [
+            "5646d39e-d3d7-6aff-ed71-30fc87d64a92"
+          ],
+          "service_calls": [
+            "Load 11111111-1111-1111-1111-111111111111"
+          ],
+          "logs": []
+        },
+        "second_load": null,
+        "ops": [],
+        "lookups": [],
+        "getters": []
+      }
+    },
+    {
+      "spec": {
+        "name": "load-default-asset-no-type",
+        "cap_section": true,
+        "cap_value": "localhost",
+        "estate": true,
+        "queue": true,
+        "asset_service": true,
+        "land_channel": true,
+        "asset_present": true,
+        "asset_body": "{\u0022name\u0022:\u0022NoType\u0022}",
+        "asset_body_hex": null,
+        "stored": null,
+        "preset_framets": true,
+        "store_throws": false,
+        "expect_throw": false,
+        "second_load": false,
+        "ops": [],
+        "lookups": [],
+        "getters": []
+      },
+      "observed": {
+        "initialise": {
+          "thrown": null,
+          "enabled": true,
+          "version": -1,
+          "region_env": null,
+          "default_env": null,
+          "framets_end_equals_start": true,
+          "gates": {
+            "estate": false,
+            "queue": false,
+            "asset": false,
+            "land": false
+          },
+          "asset_calls": [],
+          "service_calls": [],
+          "logs": [
+            {
+              "level": "Information",
+              "message": "[EnvironmentModule]: Module is enabled."
+            }
+          ]
+        },
+        "region_loaded": {
+          "thrown": null,
+          "enabled": true,
+          "version": -1,
+          "region_env": null,
+          "default_env": {
+            "day_length": 14400,
+            "day_offset": 57600,
+            "flags": 0,
+            "version": 0,
+            "altitudes": [
+              1000,
+              2000,
+              3000
+            ],
+            "cycle_name": null,
+            "sky_track0": [],
+            "water_track": [],
+            "sky_tracks": [
+              null,
+              null,
+              null
+            ],
+            "sky_frames": [],
+            "water_frames": []
+          },
+          "framets_end_equals_start": false,
+          "gates": {
+            "estate": true,
+            "queue": true,
+            "asset": true,
+            "land": true
+          },
+          "asset_calls": [
+            "5646d39e-d3d7-6aff-ed71-30fc87d64a92"
+          ],
+          "service_calls": [
+            "Load 11111111-1111-1111-1111-111111111111"
+          ],
+          "logs": []
+        },
+        "second_load": null,
+        "ops": [],
+        "lookups": [],
+        "getters": []
+      }
+    },
+    {
+      "spec": {
+        "name": "load-default-asset-type-not-string",
+        "cap_section": true,
+        "cap_value": "localhost",
+        "estate": true,
+        "queue": true,
+        "asset_service": true,
+        "land_channel": true,
+        "asset_present": true,
+        "asset_body": "{\u0022type\u0022:42,\u0022name\u0022:\u0022IntType\u0022}",
+        "asset_body_hex": null,
         "stored": null,
         "preset_framets": true,
         "store_throws": false,
@@ -994,6 +1189,7 @@
         "land_channel": true,
         "asset_present": true,
         "asset_body": "",
+        "asset_body_hex": null,
         "stored": null,
         "preset_framets": true,
         "store_throws": false,
@@ -1084,6 +1280,7 @@
         "land_channel": true,
         "asset_present": true,
         "asset_body": "\u003Cllsd\u003E\u003Cmap\u003E\u003Ckey\u003Etype\u003C/key\u003E\u003Cstring\u003Edaycycle\u003C/string\u003E\u003Ckey\u003Ename\u003C/key\u003E\u003Cstring\u003EXmlCycle\u003C/string\u003E\u003Ckey\u003Eframes\u003C/key\u003E\u003Cmap\u003E\u003C/map\u003E\u003Ckey\u003Etracks\u003C/key\u003E\u003Carray\u003E\u003C/array\u003E\u003C/map\u003E\u003C/llsd\u003E",
+        "asset_body_hex": null,
         "stored": null,
         "preset_framets": true,
         "store_throws": false,
@@ -1174,6 +1371,7 @@
         "land_channel": true,
         "asset_present": true,
         "asset_body": "\u003C? llsd/notation ?\u003E{\u0027type\u0027:\u0027daycycle\u0027,\u0027name\u0027:\u0027NotationCycle\u0027,\u0027frames\u0027:{},\u0027tracks\u0027:[]}",
+        "asset_body_hex": null,
         "stored": null,
         "preset_framets": true,
         "store_throws": false,
@@ -1255,6 +1453,193 @@
     },
     {
       "spec": {
+        "name": "load-default-asset-binary",
+        "cap_section": true,
+        "cap_value": "localhost",
+        "estate": true,
+        "queue": true,
+        "asset_service": true,
+        "land_channel": true,
+        "asset_present": true,
+        "asset_body": null,
+        "asset_body_hex": "3C3F206C6C73642F62696E617279203F3E0A7B000000046B000000047479706573000000086461796379636C656B000000046E616D65730000000B42696E6172794379636C656B000000066672616D65737B000000007D6B00000006747261636B735B000000005D7D",
+        "stored": null,
+        "preset_framets": true,
+        "store_throws": false,
+        "expect_throw": false,
+        "second_load": false,
+        "ops": [],
+        "lookups": [],
+        "getters": []
+      },
+      "observed": {
+        "initialise": {
+          "thrown": null,
+          "enabled": true,
+          "version": -1,
+          "region_env": null,
+          "default_env": null,
+          "framets_end_equals_start": true,
+          "gates": {
+            "estate": false,
+            "queue": false,
+            "asset": false,
+            "land": false
+          },
+          "asset_calls": [],
+          "service_calls": [],
+          "logs": [
+            {
+              "level": "Information",
+              "message": "[EnvironmentModule]: Module is enabled."
+            }
+          ]
+        },
+        "region_loaded": {
+          "thrown": null,
+          "enabled": true,
+          "version": -1,
+          "region_env": null,
+          "default_env": {
+            "day_length": 14400,
+            "day_offset": 57600,
+            "flags": 0,
+            "version": 0,
+            "altitudes": [
+              1000,
+              2000,
+              3000
+            ],
+            "cycle_name": "BinaryCycle",
+            "sky_track0": [],
+            "water_track": [],
+            "sky_tracks": [
+              null,
+              null,
+              null
+            ],
+            "sky_frames": [],
+            "water_frames": []
+          },
+          "framets_end_equals_start": false,
+          "gates": {
+            "estate": true,
+            "queue": true,
+            "asset": true,
+            "land": true
+          },
+          "asset_calls": [
+            "5646d39e-d3d7-6aff-ed71-30fc87d64a92"
+          ],
+          "service_calls": [
+            "Load 11111111-1111-1111-1111-111111111111"
+          ],
+          "logs": []
+        },
+        "second_load": null,
+        "ops": [],
+        "lookups": [],
+        "getters": []
+      }
+    },
+    {
+      "spec": {
+        "name": "load-default-asset-binary-head2",
+        "cap_section": true,
+        "cap_value": "localhost",
+        "estate": true,
+        "queue": true,
+        "asset_service": true,
+        "land_channel": true,
+        "asset_present": true,
+        "asset_body": null,
+        "asset_body_hex": "3C3F6C6C73642F62696E6172793F3E0A7B000000046B000000047479706573000000086461796379636C656B000000046E616D65730000000A48656164324379636C656B000000066672616D65737B000000007D6B00000006747261636B735B000000005D7D",
+        "stored": null,
+        "preset_framets": true,
+        "store_throws": false,
+        "expect_throw": false,
+        "second_load": false,
+        "ops": [],
+        "lookups": [],
+        "getters": []
+      },
+      "observed": {
+        "initialise": {
+          "thrown": null,
+          "enabled": true,
+          "version": -1,
+          "region_env": null,
+          "default_env": null,
+          "framets_end_equals_start": true,
+          "gates": {
+            "estate": false,
+            "queue": false,
+            "asset": false,
+            "land": false
+          },
+          "asset_calls": [],
+          "service_calls": [],
+          "logs": [
+            {
+              "level": "Information",
+              "message": "[EnvironmentModule]: Module is enabled."
+            }
+          ]
+        },
+        "region_loaded": {
+          "thrown": null,
+          "enabled": true,
+          "version": -1,
+          "region_env": null,
+          "default_env": {
+            "day_length": 14400,
+            "day_offset": 57600,
+            "flags": 0,
+            "version": 0,
+            "altitudes": [
+              1000,
+              2000,
+              3000
+            ],
+            "cycle_name": null,
+            "sky_track0": [],
+            "water_track": [],
+            "sky_tracks": [
+              null,
+              null,
+              null
+            ],
+            "sky_frames": [],
+            "water_frames": []
+          },
+          "framets_end_equals_start": false,
+          "gates": {
+            "estate": true,
+            "queue": true,
+            "asset": true,
+            "land": true
+          },
+          "asset_calls": [
+            "5646d39e-d3d7-6aff-ed71-30fc87d64a92"
+          ],
+          "service_calls": [
+            "Load 11111111-1111-1111-1111-111111111111"
+          ],
+          "logs": [
+            {
+              "level": "Warning",
+              "message": "[Environment Fixture] failed to decode default environment asset "
+            }
+          ]
+        },
+        "second_load": null,
+        "ops": [],
+        "lookups": [],
+        "getters": []
+      }
+    },
+    {
+      "spec": {
         "name": "load-stored-map-cell",
         "cap_section": true,
         "cap_value": "localhost",
@@ -1264,6 +1649,7 @@
         "land_channel": true,
         "asset_present": false,
         "asset_body": null,
+        "asset_body_hex": null,
         "stored": "{\u0022day_length\u0022:333,\u0022day_offset\u0022:444,\u0022flags\u0022:7,\u0022env_version\u0022:9,\u0022track_altitudes\u0022:[3000.0,1000.0,2000.0]}",
         "preset_framets": true,
         "store_throws": false,
@@ -1374,6 +1760,7 @@
         "land_channel": true,
         "asset_present": false,
         "asset_body": null,
+        "asset_body_hex": null,
         "stored": "[{},[[0.0,\u0022sky0\u0022]],{\u0022sky0\u0022:{\u0022sun_angle\u0022:1.0}},{\u0022waterFogDensity\u0022:2.0}]",
         "preset_framets": true,
         "store_throws": false,
@@ -1504,6 +1891,7 @@
         "land_channel": true,
         "asset_present": false,
         "asset_body": null,
+        "asset_body_hex": null,
         "stored": "{\u0022unclosed\u0022",
         "preset_framets": true,
         "store_throws": false,
@@ -1599,6 +1987,7 @@
         "land_channel": true,
         "asset_present": true,
         "asset_body": "{\u0022type\u0022:\u0022daycycle\u0022,\u0022name\u0022:\u0022AssetCycle\u0022,\u0022frames\u0022:{},\u0022tracks\u0022:[]}",
+        "asset_body_hex": null,
         "stored": null,
         "preset_framets": true,
         "store_throws": false,
@@ -1727,6 +2116,7 @@
         "land_channel": true,
         "asset_present": false,
         "asset_body": null,
+        "asset_body_hex": null,
         "stored": null,
         "preset_framets": true,
         "store_throws": false,
@@ -1951,6 +2341,7 @@
         "land_channel": true,
         "asset_present": false,
         "asset_body": null,
+        "asset_body_hex": null,
         "stored": null,
         "preset_framets": true,
         "store_throws": false,
@@ -2155,6 +2546,7 @@
         "land_channel": true,
         "asset_present": false,
         "asset_body": null,
+        "asset_body_hex": null,
         "stored": null,
         "preset_framets": true,
         "store_throws": true,
@@ -2298,6 +2690,7 @@
         "land_channel": true,
         "asset_present": false,
         "asset_body": null,
+        "asset_body_hex": null,
         "stored": null,
         "preset_framets": true,
         "store_throws": false,
@@ -2502,6 +2895,7 @@
         "land_channel": true,
         "asset_present": false,
         "asset_body": null,
+        "asset_body_hex": null,
         "stored": null,
         "preset_framets": false,
         "store_throws": false,
@@ -2594,6 +2988,7 @@
         "land_channel": true,
         "asset_present": false,
         "asset_body": null,
+        "asset_body_hex": null,
         "stored": "{\u0022day_length\u0022:333,\u0022day_offset\u0022:444,\u0022flags\u0022:7,\u0022env_version\u0022:9,\u0022track_altitudes\u0022:[3000.0,1000.0,2000.0]}",
         "preset_framets": true,
         "store_throws": false,
@@ -2814,6 +3209,7 @@
         "land_channel": true,
         "asset_present": false,
         "asset_body": null,
+        "asset_body_hex": null,
         "stored": null,
         "preset_framets": true,
         "store_throws": false,
@@ -3014,6 +3410,7 @@
         "land_channel": true,
         "asset_present": false,
         "asset_body": null,
+        "asset_body_hex": null,
         "stored": null,
         "preset_framets": true,
         "store_throws": false,
@@ -3111,8 +3508,8 @@
             "y": 0,
             "z": 0,
             "deterministic": true,
-            "t_before": 1797253064.7727883,
-            "t_after": 1797253064.7732143,
+            "t_before": 1797253841.9754636,
+            "t_after": 1797253841.9758563,
             "output": 1,
             "composition_ok": null
           }
@@ -3130,6 +3527,7 @@
         "land_channel": true,
         "asset_present": false,
         "asset_body": null,
+        "asset_body_hex": null,
         "stored": null,
         "preset_framets": true,
         "store_throws": false,
@@ -3227,8 +3625,8 @@
             "y": 0,
             "z": 0,
             "deterministic": true,
-            "t_before": 1797253064.7739887,
-            "t_after": 1797253064.7739892,
+            "t_before": 1797253841.976606,
+            "t_after": 1797253841.9766066,
             "output": 0,
             "composition_ok": null
           }
@@ -3246,6 +3644,7 @@
         "land_channel": true,
         "asset_present": false,
         "asset_body": null,
+        "asset_body_hex": null,
         "stored": null,
         "preset_framets": true,
         "store_throws": false,
@@ -3383,9 +3782,9 @@
             "y": 0,
             "z": 0,
             "deterministic": false,
-            "t_before": 1797253064.7748368,
-            "t_after": 1797253064.7748375,
-            "output": 0.24060936272144318,
+            "t_before": 1797253841.9773767,
+            "t_after": 1797253841.9773777,
+            "output": 0.2945817708969116,
             "composition_ok": null
           },
           {
@@ -3397,8 +3796,8 @@
             "y": 0,
             "z": 0,
             "deterministic": true,
-            "t_before": 1797253064.7748916,
-            "t_after": 1797253064.775913,
+            "t_before": 1797253841.977429,
+            "t_after": 1797253841.978346,
             "output": [
               1.1920928955078125E-07,
               1.0000001192092896,
@@ -3415,8 +3814,8 @@
             "y": 0,
             "z": 0,
             "deterministic": true,
-            "t_before": 1797253064.7760873,
-            "t_after": 1797253064.7762513,
+            "t_before": 1797253841.9784815,
+            "t_after": 1797253841.9786854,
             "output": [
               0,
               0,
@@ -3434,8 +3833,8 @@
             "y": 0,
             "z": 0,
             "deterministic": true,
-            "t_before": 1797253064.776337,
-            "t_after": 1797253064.7764516,
+            "t_before": 1797253841.9787612,
+            "t_after": 1797253841.9788492,
             "output": [
               1,
               0,
@@ -3452,8 +3851,8 @@
             "y": 0,
             "z": 0,
             "deterministic": true,
-            "t_before": 1797253064.7764952,
-            "t_after": 1797253064.7765903,
+            "t_before": 1797253841.978887,
+            "t_after": 1797253841.9789488,
             "output": [
               0,
               0,
@@ -3476,6 +3875,7 @@
         "land_channel": true,
         "asset_present": false,
         "asset_body": null,
+        "asset_body_hex": null,
         "stored": null,
         "preset_framets": true,
         "store_throws": false,
@@ -3583,8 +3983,8 @@
             "y": 0,
             "z": 0,
             "deterministic": true,
-            "t_before": 1797253064.7775056,
-            "t_after": 1797253064.777511,
+            "t_before": 1797253841.979729,
+            "t_after": 1797253841.9797344,
             "output": [
               1.1920928955078125E-07,
               1.0000001192092896,
@@ -3601,8 +4001,8 @@
             "y": 0,
             "z": 0,
             "deterministic": true,
-            "t_before": 1797253064.7775793,
-            "t_after": 1797253064.7775803,
+            "t_before": 1797253841.9798284,
+            "t_after": 1797253841.9798293,
             "output": [
               0,
               0,
@@ -3625,6 +4025,7 @@
         "land_channel": true,
         "asset_present": false,
         "asset_body": null,
+        "asset_body_hex": null,
         "stored": null,
         "preset_framets": true,
         "store_throws": false,
@@ -3732,12 +4133,12 @@
             "y": 0,
             "z": 0,
             "deterministic": false,
-            "t_before": 1797253064.7777157,
-            "t_after": 1797253064.7779148,
+            "t_before": 1797253841.9800825,
+            "t_after": 1797253841.980334,
             "output": [
-              0.33281779289245605,
-              0.6891129612922668,
-              -0.643704891204834
+              0.32174253463745117,
+              0.553679883480072,
+              -0.7680626511573792
             ],
             "composition_ok": true
           },
@@ -3750,13 +4151,13 @@
             "y": 0,
             "z": 0,
             "deterministic": false,
-            "t_before": 1797253064.7779627,
-            "t_after": 1797253064.7779636,
+            "t_before": 1797253841.9803975,
+            "t_after": 1797253841.9803984,
             "output": [
               0,
-              0.3942634165287018,
-              0.4220752716064453,
-              0.8163386583328247
+              0.47239822149276733,
+              0.34054166078567505,
+              0.8129398822784424
             ],
             "composition_ok": true
           }
@@ -3774,6 +4175,7 @@
         "land_channel": true,
         "asset_present": false,
         "asset_body": null,
+        "asset_body_hex": null,
         "stored": null,
         "preset_framets": true,
         "store_throws": false,
@@ -3901,8 +4303,8 @@
             "y": 0,
             "z": 0,
             "deterministic": true,
-            "t_before": 1797253064.7780445,
-            "t_after": 1797253064.778045,
+            "t_before": 1797253841.9805114,
+            "t_after": 1797253841.9805124,
             "output": [
               0,
               0,
@@ -3919,8 +4321,8 @@
             "y": 0,
             "z": 0,
             "deterministic": true,
-            "t_before": 1797253064.778046,
-            "t_after": 1797253064.7780464,
+            "t_before": 1797253841.980514,
+            "t_after": 1797253841.9805148,
             "output": [
               0,
               0,
@@ -3938,8 +4340,8 @@
             "y": 0,
             "z": 0,
             "deterministic": true,
-            "t_before": 1797253064.7780468,
-            "t_after": 1797253064.7780473,
+            "t_before": 1797253841.9805157,
+            "t_after": 1797253841.980517,
             "output": [
               0,
               0,
@@ -3956,8 +4358,8 @@
             "y": 0,
             "z": 0,
             "deterministic": true,
-            "t_before": 1797253064.7780492,
-            "t_after": 1797253064.7780497,
+            "t_before": 1797253841.9805183,
+            "t_after": 1797253841.9805193,
             "output": [
               0,
               0,
@@ -3980,6 +4382,7 @@
         "land_channel": true,
         "asset_present": false,
         "asset_body": null,
+        "asset_body_hex": null,
         "stored": "{\u0022day_cycle\u0022:{\u0022name\u0022:\u0022T\u0022,\u0022frames\u0022:{\u0022dawn\u0022:{\u0022type\u0022:\u0022sky\u0022,\u0022sun_rotation\u0022:[0,0,0.7071067811865476,0.7071067811865476],\u0022moon_rotation\u0022:[0,0,0,1]}},\u0022tracks\u0022:[[],[{\u0022key_keyframe\u0022:0.0,\u0022key_name\u0022:\u0022dawn\u0022}]]},\u0022day_length\u0022:14400,\u0022day_offset\u0022:0,\u0022env_version\u0022:3}",
         "preset_framets": true,
         "store_throws": false,
@@ -4184,9 +4587,9 @@
             "y": 0,
             "z": 0,
             "deterministic": false,
-            "t_before": 1797253064.7781253,
-            "t_after": 1797253064.7781577,
-            "output": 0.24060960114002228,
+            "t_before": 1797253841.9806237,
+            "t_after": 1797253841.9806664,
+            "output": 0.29458197951316833,
             "composition_ok": null
           },
           {
@@ -4198,8 +4601,8 @@
             "y": 0,
             "z": 0,
             "deterministic": true,
-            "t_before": 1797253064.7781603,
-            "t_after": 1797253064.77818,
+            "t_before": 1797253841.9806705,
+            "t_after": 1797253841.980697,
             "output": [
               1.1920928955078125E-07,
               1.0000001192092896,
@@ -4216,8 +4619,8 @@
             "y": 0,
             "z": 0,
             "deterministic": true,
-            "t_before": 1797253064.7781806,
-            "t_after": 1797253064.778192,
+            "t_before": 1797253841.980698,
+            "t_after": 1797253841.9807134,
             "output": [
               0,
               0,
@@ -4235,8 +4638,8 @@
             "y": 0,
             "z": 0,
             "deterministic": true,
-            "t_before": 1797253064.7781923,
-            "t_after": 1797253064.778202,
+            "t_before": 1797253841.9807143,
+            "t_after": 1797253841.9807274,
             "output": [
               1,
               0,
@@ -4253,8 +4656,8 @@
             "y": 0,
             "z": 0,
             "deterministic": true,
-            "t_before": 1797253064.7782023,
-            "t_after": 1797253064.7782128,
+            "t_before": 1797253841.980728,
+            "t_after": 1797253841.9807415,
             "output": [
               0,
               0,
@@ -4272,8 +4675,8 @@
             "y": 0,
             "z": 500,
             "deterministic": true,
-            "t_before": 1797253064.7782135,
-            "t_after": 1797253064.7782588,
+            "t_before": 1797253841.9807446,
+            "t_after": 1797253841.980798,
             "output": 14400,
             "composition_ok": null
           },
@@ -4286,8 +4689,8 @@
             "y": 0,
             "z": 500,
             "deterministic": true,
-            "t_before": 1797253064.7782595,
-            "t_after": 1797253064.7782688,
+            "t_before": 1797253841.9807994,
+            "t_after": 1797253841.9808114,
             "output": 0,
             "composition_ok": null
           },
@@ -4300,8 +4703,8 @@
             "y": 0,
             "z": 500,
             "deterministic": true,
-            "t_before": 1797253064.7782693,
-            "t_after": 1797253064.7782824,
+            "t_before": 1797253841.980812,
+            "t_after": 1797253841.9808288,
             "output": [
               1.1920928955078125E-07,
               1.0000001192092896,
@@ -4318,8 +4721,8 @@
             "y": 0,
             "z": 500,
             "deterministic": true,
-            "t_before": 1797253064.778283,
-            "t_after": 1797253064.778296,
+            "t_before": 1797253841.9808297,
+            "t_after": 1797253841.9808447,
             "output": [
               0,
               0,

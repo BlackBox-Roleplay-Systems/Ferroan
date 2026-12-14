@@ -969,15 +969,22 @@ mod tests {
     }
 
     /// The default asset's other branches (154-170): a body that is not a
-    /// day-cycle map leaves the fresh cycle in place, a body that does not
-    /// deserialize takes the catch (163-167) to the same fresh default, and
-    /// the empty body is the pin's undefined OSD — no throw, no warning. An
-    /// asset that is absent answers the null-asset branch (154).
+    /// day-cycle map leaves the fresh cycle in place — as do the two type
+    /// reads that never reach the comparison, a map with no `type` key and
+    /// one whose `type` is not a string (`ViewerEnvironment.cs` 390-405),
+    /// both recorded — a body that does not deserialize takes the catch
+    /// (163-167) to the same fresh default, and the empty body is the pin's
+    /// undefined OSD — no throw, no warning. An asset that is absent answers
+    /// the null-asset branch (154).
     #[tokio::test]
     async fn the_default_asset_branches_answer_the_fresh_default() {
         for (name, data) in [
             ("water-map", r#"{"type":"water","name":"W"}"#.to_string()),
             ("no-type", r#"{"name":"W"}"#.to_string()),
+            (
+                "type-not-string",
+                r#"{"type":42,"name":"IntType"}"#.to_string(),
+            ),
             ("junk", "{".to_string()),
             ("empty", String::new()),
         ] {
@@ -1030,11 +1037,12 @@ mod tests {
         // The XML and binary arms carry no assertion here: a header alone is
         // refused by the JSON reader too, so the refusal proves nothing about
         // the dispatch. The recorded cases — `load-default-asset-xml`,
-        // `load-default-asset-notation` and `load-default-asset-empty` in
-        // `fixtures/environment-module/module.json` — pin the XML and
-        // notation arms against bytes the pin's own writers produced, and
-        // docs/found/Q569c.md records that the binary arm rests on the
-        // source reading alone.
+        // `load-default-asset-notation`, `load-default-asset-binary` and
+        // `load-default-asset-empty` in
+        // `fixtures/environment-module/module.json` — pin every non-JSON arm
+        // against bytes the pin's own writers produced, the binary arm's body
+        // arriving through the spec's hex field because its bytes are not
+        // text.
     }
 
     /// `StoreOnRegion` (222-248): the counter increments before the write,
@@ -1716,16 +1724,33 @@ mod pin_replay {
         (low_bits..=high_bits).map(f32::from_bits).collect()
     }
 
+    /// Whether the probe may enumerate the window. A span wider than 1e-4 of
+    /// a day is clock drift or a wrap rather than a step, and near zero the
+    /// f32 ulp shrinks so that even a narrow width can span far more
+    /// candidates than a membership test should walk. Both callers stand down
+    /// when this says no — the day fraction to the clamp's range, the
+    /// geometry probe to its composition check alone.
+    fn window_enumerable(first: f32, second: f32) -> bool {
+        const MAX_CANDIDATES: u32 = 1 << 20;
+        let width = (f64::from(first) - f64::from(second)).abs();
+        width <= 1e-4
+            && second
+                .max(first)
+                .to_bits()
+                .saturating_sub(second.min(first).to_bits())
+                <= MAX_CANDIDATES
+    }
+
     /// The recorded day fraction must be one the port's own formula answers
-    /// inside the recorded window. A window wider than a day's fraction is a
-    /// clock wrap rather than drift; the committed windows are microseconds
-    /// wide, and a wrap would make membership meaningless rather than false,
-    /// so that case checks the clamp's range alone.
+    /// inside the recorded window. The committed windows are microseconds
+    /// wide; a window too wide to enumerate — a clock wrap, or a narrow span
+    /// sitting where the f32 ulp is tiny — makes membership meaningless
+    /// rather than false, so that case checks the clamp's range alone.
     fn assert_dayfrac_in_window(recorded: f32, first: f32, second: f32, what: &str) {
-        if (f64::from(first) - f64::from(second)).abs() > 1e-4 {
+        if !window_enumerable(first, second) {
             assert!(
                 (0.0..=1.0).contains(&recorded),
-                "{what}: {recorded} is outside the clamp and the window wraps"
+                "{what}: {recorded} is outside the clamp and the window [{first}, {second}] is not one the probe enumerates"
             );
             return;
         }
@@ -1737,10 +1762,11 @@ mod pin_replay {
     }
 
     /// The asset-service fake: every `Get` is recorded by id, and the case's
-    /// body answers when it has one.
+    /// body answers when it has one. The body is bytes, not text: the binary
+    /// arm's recording carries bytes no `String` survives.
     fn asset_get(
         requested: Arc<Mutex<Vec<String>>>,
-        body: Option<String>,
+        body: Option<Vec<u8>>,
     ) -> impl FnOnce(Uuid) -> Pin<Box<dyn Future<Output = Option<Vec<u8>>>>> {
         move |id: Uuid| {
             let requested = Arc::clone(&requested);
@@ -1750,9 +1776,33 @@ mod pin_replay {
                     .lock()
                     .unwrap()
                     .push(id.as_hyphenated().to_string());
-                body.map(|body| body.into_bytes())
+                body
             })
         }
+    }
+
+    /// Decode the spec's hex encoding of the binary arm's body. The oracle
+    /// writes it with `Convert.ToHexString` — even-length pairs, either case
+    /// — and anything else is a fixture defect this test-only path refuses
+    /// rather than mends.
+    fn hex_bytes(hex: &str) -> Vec<u8> {
+        let bytes = hex.as_bytes();
+        assert!(
+            bytes.len().is_multiple_of(2),
+            "the recorded hex body has an odd length"
+        );
+        bytes
+            .chunks(2)
+            .map(|pair| {
+                let digit = |byte: u8| match byte {
+                    b'0'..=b'9' => byte - b'0',
+                    b'a'..=b'f' => byte - b'a' + 10,
+                    b'A'..=b'F' => byte - b'A' + 10,
+                    other => panic!("the recorded hex body holds {other:#04x}"),
+                };
+                (digit(pair[0]) << 4) | digit(pair[1])
+            })
+            .collect()
     }
 
     /// The four disable gates: the port has no module registry for them to
@@ -1868,10 +1918,15 @@ mod pin_replay {
             if let Some(text) = stored {
                 store_region_environment(&pool, region, text).await.unwrap();
             }
-            let asset_body = spec["asset_present"]
-                .as_bool()
-                .unwrap_or(false)
-                .then(|| spec["asset_body"].as_str().unwrap().to_owned());
+            // The spec carries the body as text, except the binary arm whose
+            // bytes are not text: that one arrives hex-encoded and decodes to
+            // the same bytes the oracle's fake served the pin.
+            let asset_body = spec["asset_present"].as_bool().unwrap_or(false).then(|| {
+                match spec["asset_body_hex"].as_str() {
+                    Some(hex) => hex_bytes(hex),
+                    None => spec["asset_body"].as_str().unwrap().as_bytes().to_vec(),
+                }
+            });
             let requested = Arc::new(Mutex::new(Vec::<String>::new()));
             let mut module = EnvironmentModule::new(region, REGION_NAME);
             let preset = spec["preset_framets"].as_bool().unwrap_or(false);
@@ -2328,11 +2383,18 @@ mod pin_replay {
                                             .to_vec(),
                                     }
                                 };
-                                let mut found = (f64::from(first) - f64::from(second)).abs() > 1e-4;
-                                for frac in window_fracs(first.min(second), first.max(second)) {
-                                    if vec_eq(recorded, &positions(frac)) {
-                                        found = true;
-                                        break;
+                                // The enumeration is bounded the way the
+                                // day-fraction probe's is: a window too wide
+                                // to enumerate stands the membership check
+                                // down rather than walk it.
+                                let enumerable = window_enumerable(first, second);
+                                let mut found = !enumerable;
+                                if enumerable {
+                                    for frac in window_fracs(first.min(second), first.max(second)) {
+                                        if vec_eq(recorded, &positions(frac)) {
+                                            found = true;
+                                            break;
+                                        }
                                     }
                                 }
                                 assert!(

@@ -80,13 +80,17 @@ static class Program
     const string BadCell = "{\"unclosed\"";
     const string DayAssetBody = """{"type":"daycycle","name":"AssetCycle","frames":{},"tracks":[]}""";
     const string NotDayCycleBody = """{"type":"water","name":"W"}""";
+    const string NoTypeBody = """{"name":"NoType"}""";
+    const string IntTypeBody = """{"type":42,"name":"IntType"}""";
 
-    // The two text LLSD asset bodies: the same minimal day-cycle map the
-    // JSON body carries, written by the pin's own serializers so their
-    // validity is the pin's and not this tool's, each cycle named apart so
-    // the recordings tell the three forms from one another. The empty body
-    // needs no helper — it is the empty string, and the recording says what
-    // the pin's byte-array entry answers for it.
+    // The four LLSD asset bodies the fixture's JSON cases never carry: the
+    // same minimal day-cycle map, written by the pin's own serializers so
+    // their validity is the pin's and not this tool's, each cycle named
+    // apart so the recordings tell the forms from one another. The binary
+    // arms' bytes are not text, so the spec carries their hex encodings and
+    // the fake decodes them — the replay decodes the same field. The empty
+    // body needs no helper — it is the empty string, and the recording says
+    // what the pin's byte-array entry answers for it.
     static OSDMap DayAssetCycleMap(string name) =>
         new()
         {
@@ -101,6 +105,22 @@ static class Program
 
     static readonly string NotationDayAssetBody =
         OSDParser.SerializeLLSDNotationFull(DayAssetCycleMap("NotationCycle"));
+
+    // The dispatcher (StructuredData.cs 2389-2415) routes to the binary
+    // reader only on the spaced `<? llsd/binary` prefix, while the library's
+    // writer prepends its unspaced `<?llsd/binary?>` (BinaryLLSD.cs 55-56,
+    // 73) — the writer's own bytes never reach the reader through
+    // Deserialize(byte[]) and fall to the JSON arm instead (TB349). The two
+    // binary cases record both halves: the spaced header the dispatcher
+    // accepts, here written the way the reader's own head constant reads,
+    // and the writer's header as it comes out.
+    static readonly string BinaryDayAssetBodyHex = Convert.ToHexString(
+        Encoding.ASCII.GetBytes("<? llsd/binary ?>\n")
+            .Concat(OSDParser.SerializeLLSDBinary(DayAssetCycleMap("BinaryCycle"), false))
+            .ToArray());
+
+    static readonly string BinaryHead2DayAssetBodyHex =
+        Convert.ToHexString(OSDParser.SerializeLLSDBinary(DayAssetCycleMap("Head2Cycle")));
     const string ZeroLengthCell = """{"day_length":0,"day_offset":57600}""";
     const string NegativeOffsetCell = """{"day_length":14400,"day_offset":-1800000000}""";
 
@@ -196,14 +216,25 @@ static class Program
         new() { Name = "load-default-asset-day-cycle", AssetPresent = true, AssetBody = DayAssetBody, PresetFramets = true },
         new() { Name = "load-default-asset-junk", AssetPresent = true, AssetBody = "{", PresetFramets = true },
         new() { Name = "load-default-asset-not-day-cycle", AssetPresent = true, AssetBody = NotDayCycleBody, PresetFramets = true },
+        // CycleFromOSD's (ViewerEnvironment.cs 390-405) own reads of the type
+        // key, next to the not-a-day-cycle body: a map without one answers
+        // silent false through TryGetValue, and a non-string one reads through
+        // AsString (StructuredData.cs 433) — an integer to its decimal text —
+        // and fails the day-cycle comparison the same way.
+        new() { Name = "load-default-asset-no-type", AssetPresent = true, AssetBody = NoTypeBody, PresetFramets = true },
+        new() { Name = "load-default-asset-type-not-string", AssetPresent = true, AssetBody = IntTypeBody, PresetFramets = true },
         // The dispatch arms the JSON body never reaches (StructuredData.cs
-        // 2395-2415): the empty body, and the XML and notation forms the
-        // pin's own writers produced. The binary arm has no case — its body
-        // is not text and the spec carries strings — and docs/found/Q569c.md
-        // records that reading.
+        // 2395-2415): the empty body, and the XML, notation and binary forms
+        // the pin's own writers produced. The binary arms' bytes are not
+        // text, so the spec carries their hex encodings and the fake decodes
+        // them. The dispatcher routes only the spaced binary header while
+        // the library's writer prepends its unspaced one (TB349), so the two
+        // binary cases record both halves.
         new() { Name = "load-default-asset-empty", AssetPresent = true, AssetBody = "", PresetFramets = true },
         new() { Name = "load-default-asset-xml", AssetPresent = true, AssetBody = XmlDayAssetBody, PresetFramets = true },
         new() { Name = "load-default-asset-notation", AssetPresent = true, AssetBody = NotationDayAssetBody, PresetFramets = true },
+        new() { Name = "load-default-asset-binary", AssetPresent = true, AssetBodyHex = BinaryDayAssetBodyHex, PresetFramets = true },
+        new() { Name = "load-default-asset-binary-head2", AssetPresent = true, AssetBodyHex = BinaryHead2DayAssetBodyHex, PresetFramets = true },
         new() { Name = "load-stored-map-cell", Stored = CellB, PresetFramets = true },
         new() { Name = "load-stored-windlight-array", Stored = WindlightArray, PresetFramets = true },
         new() { Name = "load-stored-bad-cell", Stored = BadCell, PresetFramets = true },
@@ -337,7 +368,10 @@ static class Program
                 assetCalls.Add((string)a[0]);
                 if (!spec.AssetPresent)
                     return null;
-                return new AssetBase { Data = Encoding.UTF8.GetBytes(spec.AssetBody) };
+                var data = spec.AssetBodyHex is { } hex
+                    ? Convert.FromHexString(hex)
+                    : Encoding.UTF8.GetBytes(spec.AssetBody);
+                return new AssetBase { Data = data };
             }));
         if (spec.LandChannel)
             scene.LandChannel = InputProxy.For<ILandChannel>((m, a) => m switch
@@ -843,6 +877,7 @@ static class Program
         public bool LandChannel { get; init; } = true;
         public bool AssetPresent { get; init; }
         public string AssetBody { get; init; }
+        public string? AssetBodyHex { get; init; }
         public string Stored { get; init; }
         public bool PresetFramets { get; init; }
         public bool StoreThrows { get; init; }
