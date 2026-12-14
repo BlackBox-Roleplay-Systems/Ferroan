@@ -3532,10 +3532,10 @@ async fn notice_post_over_stub(reply: Vec<u8>) -> (u64, Result<bool, String>) {
         let head = String::from_utf8(head).expect("an ascii head");
         let mut length = 0usize;
         for line in head.split("\r\n").skip(1) {
-            if let Some((name, value)) = line.split_once(':') {
-                if name.trim().eq_ignore_ascii_case("content-length") {
-                    length = value.trim().parse().expect("a content length");
-                }
+            if let Some((name, value)) = line.split_once(':')
+                && name.trim().eq_ignore_ascii_case("content-length")
+            {
+                length = value.trim().parse().expect("a content length");
             }
         }
         let mut body = vec![0u8; length];
