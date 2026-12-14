@@ -20,7 +20,7 @@ use std::sync::Arc;
 use ferroan_region::config::RemoteAdminSettings;
 use ferroan_region::remote_admin::{
     BindPolicy, BindRefusal, CONSOLE_COMMAND_METHOD, MAX_REQUEST_BODY, METHOD_NAMES, RemoteAdmin,
-    SERVER_ERROR_METHOD, SHIPPED_PASSWORD,
+    Reply, SERVER_ERROR_METHOD, SHIPPED_PASSWORD,
 };
 use serde_json::Value;
 
@@ -74,7 +74,9 @@ async fn listener(admin: RemoteAdmin) -> String {
     format!("http://{address}/")
 }
 
-/// Every auth case, byte for byte, through a real listener.
+/// Every auth case, byte for byte — through a real listener for the caller
+/// the socket can present, and through the dispatch directly for a case
+/// recorded against another caller, with the recorded caller itself.
 ///
 /// A case whose body did not run has a complete pin reply, so the bytes must
 /// match. A case whose body did run carries the member the fixture's own
@@ -97,11 +99,38 @@ async fn the_pins_failure_is_the_answer() {
             .collect();
         let admin = RemoteAdmin::new(&settings(password, &addresses))
             .unwrap_or_else(|e| panic!("{label}: {e}"));
+        let request = case["request"].as_str().expect("a request").to_owned();
+        // The listener can only present the caller it connects from, so a
+        // case recorded against another caller — the IPv4-mapped IPv6 one,
+        // which 228's `ToString` prints in its IPv6 form and an IPv4-written
+        // list entry misses — is driven through `handle` with the recorded
+        // caller, and asserts the same recorded answer.
+        let caller_text = case["caller"].as_str().expect("a caller");
+        if caller_text != "127.0.0.1" {
+            let caller: std::net::IpAddr = caller_text
+                .parse()
+                .unwrap_or_else(|e| panic!("{label}: {e}"));
+            let bytes = match admin.handle(request.as_bytes(), caller, false) {
+                Reply::Xml { body, .. } => body,
+                Reply::NotFound => {
+                    panic!(
+                        "{label}: the recorded caller's answer is a 404, which the plugin's method does not answer"
+                    )
+                }
+                Reply::TooLarge => {
+                    panic!(
+                        "{label}: the recorded caller's answer is a 413, which the plugin's method does not answer"
+                    )
+                }
+            };
+            assert_recorded_reply(case, label, &bytes);
+            continue;
+        }
         let url = listener(admin).await;
         let response = reqwest::Client::new()
             .post(&url)
             .header(reqwest::header::CONTENT_TYPE, "text/xml")
-            .body(case["request"].as_str().expect("a request").to_owned())
+            .body(request)
             .send()
             .await
             .expect("the listener answers");
@@ -123,41 +152,48 @@ async fn the_pins_failure_is_the_answer() {
             "{label}: a method was found, so 1258 adds the CORS header"
         );
         let bytes = response.bytes().await.expect("the reply body").to_vec();
-        if case["body_ran"].as_bool().expect("a flag") {
-            // The pin's passing reply, read from the recording: the fixture's
-            // handler adds `body_ran` and nothing else, because neither check
-            // writes a member on the pass — `accepted` appears only where a
-            // check threw. Ferroan cannot reproduce the handler's member (no
-            // method body is ported), so the bytes are not compared; the
-            // shared invariant is the absence of `accepted`, and this reads
-            // the pin's side of it from the capture instead of restating it.
-            let expected: serde_json::Value = serde_json::json!([
-                { "name": "body_ran", "type": "Boolean", "value": 1 }
-            ]);
-            assert_eq!(
-                case["reply_members"], expected,
-                "{label}: the pin's passing reply is the fixture handler's member alone, so no check wrote one"
-            );
-            let got = members(&bytes);
-            assert!(
-                !got.iter().any(|(name, _)| name == "accepted"),
-                "{label}: no check threw, so `accepted` is absent: {got:?}"
-            );
-            assert_eq!(
-                got,
-                vec![
-                    ("error".to_owned(), "string".to_owned()),
-                    ("success".to_owned(), "boolean".to_owned()),
-                ],
-                "{label}: the body this build does not have, in the shape the pin's catch at 232-239 writes"
-            );
-        } else {
-            assert_eq!(
-                bytes,
-                hex(case["reply_hex"].as_str().expect("hex")),
-                "{label}: the reply the pinned InvokeXmlRpcMethod wrote"
-            );
-        }
+        assert_recorded_reply(case, label, &bytes);
+    }
+}
+
+/// What the recording settles for one case: the pin's whole reply for a case
+/// whose body did not run, the member set its passing checks leave for one
+/// whose body did.
+fn assert_recorded_reply(case: &serde_json::Value, label: &str, bytes: &[u8]) {
+    if case["body_ran"].as_bool().expect("a flag") {
+        // The pin's passing reply, read from the recording: the fixture's
+        // handler adds `body_ran` and nothing else, because neither check
+        // writes a member on the pass — `accepted` appears only where a
+        // check threw. Ferroan cannot reproduce the handler's member (no
+        // method body is ported), so the bytes are not compared; the
+        // shared invariant is the absence of `accepted`, and this reads
+        // the pin's side of it from the capture instead of restating it.
+        let expected: serde_json::Value = serde_json::json!([
+            { "name": "body_ran", "type": "Boolean", "value": 1 }
+        ]);
+        assert_eq!(
+            case["reply_members"], expected,
+            "{label}: the pin's passing reply is the fixture handler's member alone, so no check wrote one"
+        );
+        let got = members(bytes);
+        assert!(
+            !got.iter().any(|(name, _)| name == "accepted"),
+            "{label}: no check threw, so `accepted` is absent: {got:?}"
+        );
+        assert_eq!(
+            got,
+            vec![
+                ("error".to_owned(), "string".to_owned()),
+                ("success".to_owned(), "boolean".to_owned()),
+            ],
+            "{label}: the body this build does not have, in the shape the pin's catch at 232-239 writes"
+        );
+    } else {
+        assert_eq!(
+            bytes,
+            hex(case["reply_hex"].as_str().expect("hex")),
+            "{label}: the reply the pinned InvokeXmlRpcMethod wrote"
+        );
     }
 }
 

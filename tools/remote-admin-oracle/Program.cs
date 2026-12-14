@@ -283,6 +283,21 @@ static class Program
             AccessIps = ["127.0.0.1"],
             Body = Call(FixtureMethod, ("password", good), ("message", "hello")),
         };
+        // 228 compares `remoteClient.Address.ToString()`. The form .NET
+        // prints for an IPv4-mapped IPv6 address is recorded, not read: a
+        // probe against the oracle's own runtime prints `::ffff:127.0.0.1`
+        // — the IPv6 form, `IsIPv4MappedToIPv6` notwithstanding — so the
+        // IPv4-written list entry below misses and the not-authorized
+        // rejection is the pin's answer. A comparison that mapped the caller
+        // to IPv4 first would accept where the pin refuses.
+        yield return new AuthCase
+        {
+            Label = "an IPv4-mapped IPv6 caller is compared as the pin's ToString prints it",
+            ConfiguredPassword = good,
+            AccessIps = ["127.0.0.1"],
+            CallerAddress = "::ffff:127.0.0.1",
+            Body = Call(FixtureMethod, ("password", good), ("message", "hello")),
+        };
         // The membership check reads the field as written: with the entry
         // spaced and untrimmed — a state only a reflection-set field can
         // hold, because the construction at 102-115 trims every split part
