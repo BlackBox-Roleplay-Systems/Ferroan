@@ -1853,7 +1853,12 @@ fn remote_load_serial_and_crc(frame: &TerrainFrame, uuid_text: &str) -> (Option<
 
 /// The pin's order, first swap: the zero pin answers before the target's
 /// parse (2981 before 2988). A port that parsed first would answer the
-/// parse's refusal for the unparseable target instead.
+/// parse's refusal for the unparseable target instead. The target rides
+/// unparseable on purpose: with a parseable one — the recording's own
+/// `zeropin` section drives one, and the replay carries it — a parse-first
+/// port parses cleanly, meets the zero-pin gate and answers the same code
+/// 1, so the swap would be invisible and this test could not fail on the
+/// reordering it names.
 #[test]
 fn the_zero_pin_answers_before_the_parse() {
     let scene = remote_load_scene(
@@ -1865,10 +1870,7 @@ fn the_zero_pin_answers_before_the_parse() {
         &scene.frame,
         SCENE_REMOTE_LOAD_SCRIPT_PIN,
         remote_load_uuid(REMOTE_LOAD_SRC_TEXT),
-        vec![
-            REMOTE_LOAD_DEST_TEXT.as_bytes().to_vec(),
-            b"loader".to_vec(),
-        ],
+        vec![b"not a key".to_vec(), b"loader".to_vec()],
         vec![0, 1, 424242],
     );
     assert_eq!(
@@ -2334,6 +2336,16 @@ fn the_replacement_steps_the_inventory_serial_twice() {
         loaders[0].asset_id, src_item.asset_id,
         "the landed item is not the copy"
     );
+    // The `Scripted` bit rides the script copy's landing: the pin sets it in
+    // `CreateScriptInstance` (`SceneObjectPartInventory.cs` 492), which the
+    // frame defers to its worker and the worker cannot write part state, so
+    // `add_task_item` sets it with the item — the row's recorded shape, and
+    // the landing's one reader in this file.
+    assert_ne!(
+        dest_part.flags & 0x40,
+        0,
+        "the landed script copy did not set the part's Scripted bit"
+    );
 }
 
 /// The pin's abort paths leave the exclusive removal standing: the removal
@@ -2629,6 +2641,31 @@ fn the_taken_item_id_leaves_the_removal_committed() {
         crc,
         crc_before.wrapping_add(1),
         "the committed removal did not take the one CRC step the scheduled full update (1494) takes"
+    );
+    // The bit-setting's guard: a successful add whose item is not a script
+    // leaves the `Scripted` bit unset — the pin's other setter is
+    // `CreateScriptInstance` (492), which this row defers to its worker, so
+    // `add_task_item`'s `is_script` is the landing's only writer and a
+    // non-script item must not move the part's flags.
+    let mut texture = crate::xml::blank_item(1);
+    texture.item_id = Uuid::from_u128(0x4520_0033);
+    texture.name = "texture".to_owned();
+    texture.asset_type = REMOTE_LOAD_ASSET_TYPE_OTHER;
+    let landed = frame.objects.add_task_item(local, texture);
+    assert!(
+        matches!(landed, crate::stored_scene::TaskItemAdd::Added),
+        "the non-script add did not land"
+    );
+    let after = remote_load_read(&frame, REMOTE_LOAD_DEST_TEXT);
+    assert_eq!(
+        after.items.len(),
+        2,
+        "the destination does not hold the non-script add beside the kept item"
+    );
+    assert_eq!(
+        after.flags & 0x40,
+        0,
+        "the non-script add set the part's Scripted bit"
     );
 }
 
