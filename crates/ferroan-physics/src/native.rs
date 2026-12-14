@@ -17422,16 +17422,16 @@ mod tests {
     /// The refusal guards the recording never exercises: the push-box cases
     /// only ever send a finite force or impulse to a held dynamic body, so
     /// nothing else pinned the contract the wiring row will rely on. A
-    /// non-finite force or impulse is refused with `Bounds` — C# counts and
-    /// drops it, the Rust caller hears the refusal — a body the scene does not
-    /// hold or that is not dynamic is refused with `Body` on the force and the
-    /// impulse (C#'s `TryResolveDynamic` resolves nothing there), and the locks
-    /// on a static body record and change nothing else: the byte is recorded,
-    /// the body stays static and massless, and the mass-property surgery never
-    /// runs. The contract holds across both held tables: a placed part's body
-    /// resolves through the `prims` record, the part with dynamics takes the
-    /// force and the impulse and the part without refuses them, and the locks
-    /// record on either.
+    /// non-finite force, impulse or torque is refused with `Bounds` — C# counts
+    /// and drops it, the Rust caller hears the refusal — a body the scene does
+    /// not hold or that is not dynamic is refused with `Body` on the force, the
+    /// impulse and the torque (C#'s `TryResolveDynamic` resolves nothing there),
+    /// and the locks on a static body record and change nothing else: the byte is
+    /// recorded, the body stays static and massless, and the mass-property surgery
+    /// never runs. The contract holds across both held tables: a placed part's
+    /// body resolves through the `prims` record, the part with dynamics takes the
+    /// force, the impulse and the torque and the part without refuses them, and
+    /// the locks record on either.
     #[test]
     fn the_force_guards_refuse_what_the_recording_never_sends() {
         let _hold = hold_jolt();
@@ -17462,8 +17462,8 @@ mod tests {
             scene.activate_more();
             // An id this system never issued; not the invalid sentinel.
             let unheld = 0x4000_0000;
-            // A non-finite force or impulse is refused with Bounds on a body
-            // the scene holds and that is dynamic.
+            // A non-finite force, impulse or torque is refused with Bounds on a
+            // body the scene holds and that is dynamic.
             for bad in [
                 [f32::NAN, 0.0, 0.0],
                 [0.0, f32::INFINITY, 0.0],
@@ -17479,11 +17479,20 @@ mod tests {
                     NativeError::Bounds,
                     "a non-finite impulse was not refused"
                 );
+                assert_eq!(
+                    scene.apply_torque(dyn_id, bad).unwrap_err(),
+                    NativeError::Bounds,
+                    "a non-finite torque was not refused"
+                );
             }
-            // A finite force on the held dynamic body is accepted.
+            // A finite force or torque on the held dynamic body is accepted.
             assert!(
                 scene.apply_force(dyn_id, [1.0, 0.0, 0.0]).is_ok(),
                 "a finite force on a held dynamic body was refused"
+            );
+            assert!(
+                scene.apply_torque(dyn_id, [1.0, 0.0, 0.0]).is_ok(),
+                "a finite torque on a held dynamic body was refused"
             );
             // A body the scene does not hold is refused with Body.
             assert_eq!(
@@ -17497,14 +17506,19 @@ mod tests {
                 "an unheld body's impulse was not refused"
             );
             assert_eq!(
+                scene.apply_torque(unheld, [1.0, 0.0, 0.0]).unwrap_err(),
+                NativeError::Body,
+                "an unheld body's torque was not refused"
+            );
+            assert_eq!(
                 scene
                     .set_body_rotation_locks(unheld, true, false, false)
                     .unwrap_err(),
                 NativeError::Body,
                 "an unheld body's locks were not refused"
             );
-            // A held body that is not dynamic refuses the force and the impulse
-            // with Body.
+            // A held body that is not dynamic refuses the force, the impulse and
+            // the torque with Body.
             assert_eq!(
                 scene.apply_force(stat_id, [1.0, 0.0, 0.0]).unwrap_err(),
                 NativeError::Body,
@@ -17514,6 +17528,11 @@ mod tests {
                 scene.apply_impulse(stat_id, [1.0, 0.0, 0.0]).unwrap_err(),
                 NativeError::Body,
                 "a static body's impulse was not refused"
+            );
+            assert_eq!(
+                scene.apply_torque(stat_id, [1.0, 0.0, 0.0]).unwrap_err(),
+                NativeError::Body,
+                "a static body's torque was not refused"
             );
             // The locks on a static body record and change nothing else.
             assert!(
