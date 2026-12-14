@@ -17,8 +17,15 @@ use std::{
 
 const LIMIT: usize = 1024 * 1024;
 /// Overall budget for one service-state observation. A healthy GridUser or
-/// Presence handler returns in milliseconds. This stays ten seconds.
-const SERVICE_DEADLINE: Duration = Duration::from_secs(10);
+/// Presence handler returns in milliseconds. The window outlasts one full
+/// transport cycle of the region's logout POST — 30 seconds on the Ferroan
+/// region (`ferroan_http`'s per-call default) and on the pinned C#
+/// connector (`WebUtil.GetNewGlobalHttpClient`'s 30000 ms fallback,
+/// `WebUtil.cs` 297) — so a logout that answers slowly is still observed as
+/// settled instead of declared a failure (Q269). The per-attempt bound
+/// ([`SERVICE_ATTEMPT`]) still abandons a stalled socket within one second,
+/// so the window extends only how long a slow cleanup may take.
+const SERVICE_DEADLINE: Duration = Duration::from_secs(40);
 /// One private POST. `probe.service-attempt`. A socket that does not answer
 /// is abandoned so the next attempt opens a new connection.
 const SERVICE_ATTEMPT: Duration = Duration::from_secs(1);
@@ -223,10 +230,27 @@ pub async fn settle_services(
     griduser_uri: &str,
     user: &str,
 ) -> Result<(), String> {
+    settle_services_within(
+        presence_uri,
+        griduser_uri,
+        user,
+        tokio::time::Instant::now() + SERVICE_DEADLINE,
+    )
+    .await
+}
+
+/// The polling loop of [`settle_services`] under an explicit deadline. The
+/// bound-exhaustion test drives it with a short window; production callers
+/// get [`SERVICE_DEADLINE`].
+async fn settle_services_within(
+    presence_uri: &str,
+    griduser_uri: &str,
+    user: &str,
+    deadline: tokio::time::Instant,
+) -> Result<(), String> {
     require_principal(user)?;
     // ActivityDetector can finish after LogoutReply; observe bounded eventual
     // service state rather than accepting the viewer acknowledgement as proof.
-    let deadline = tokio::time::Instant::now() + SERVICE_DEADLINE;
     let mut grid_offline = false;
     let mut presence_empty = false;
     loop {
@@ -278,7 +302,27 @@ pub async fn login_when_settled(
     http: &reqwest::Client,
     request: &ferroan_bot::login::LoginRequest,
 ) -> Result<ferroan_bot::login::LoginResponse, String> {
-    await_settled(probe, principal).await?;
+    login_when_settled_within(
+        probe,
+        principal,
+        http,
+        request,
+        tokio::time::Instant::now() + SERVICE_DEADLINE,
+    )
+    .await
+}
+
+/// [`login_when_settled`] with an explicit settle deadline. The
+/// bound-exhaustion test drives it with a short window; production callers
+/// get [`SERVICE_DEADLINE`].
+async fn login_when_settled_within(
+    probe: &str,
+    principal: &str,
+    http: &reqwest::Client,
+    request: &ferroan_bot::login::LoginRequest,
+    deadline: tokio::time::Instant,
+) -> Result<ferroan_bot::login::LoginResponse, String> {
+    settle_services_within(probe, probe, principal, deadline).await?;
     ferroan_bot::login(http, request)
         .await
         .map_err(|error| error.to_string())
@@ -331,7 +375,7 @@ fn deadline_error(service: &str, abandoned: u32) -> String {
     } else {
         format!("{abandoned} attempts abandoned")
     };
-    format!("service-state probe exceeded its ten-second deadline ({service}); {attempts}")
+    format!("service-state probe exceeded its deadline ({service}); {attempts}")
 }
 
 /// `hit` only reaches a log line when a subscriber is installed. The live
@@ -1089,7 +1133,9 @@ mod tests {
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .unwrap();
-        let error = login_when_settled(
+        // The production window is `SERVICE_DEADLINE`; the test drives the
+        // same loop with a short one so the exhaustion path stays fast.
+        let error = login_when_settled_within(
             &uri,
             owner,
             &http,
@@ -1099,6 +1145,7 @@ mod tests {
                 password: "unused".into(),
                 start: "last".into(),
             },
+            tokio::time::Instant::now() + Duration::from_millis(500),
         )
         .await
         .unwrap_err();
@@ -1279,7 +1326,7 @@ mod tests {
             .await
             .unwrap_err();
         assert!(started.elapsed() < Duration::from_millis(500), "{error}");
-        assert!(error.contains("ten-second deadline"), "{error}");
+        assert!(error.contains("exceeded its deadline"), "{error}");
         assert!(error.contains("presence"), "{error}");
         assert!(error.contains("0 attempts abandoned"), "{error}");
         assert!(!error.contains("127.0.0.1"), "{error}");
@@ -1324,7 +1371,7 @@ mod tests {
         .unwrap_err();
         service.abort();
         let _ = service.await;
-        assert!(error.contains("ten-second deadline"), "{error}");
+        assert!(error.contains("exceeded its deadline"), "{error}");
         assert!(error.contains("presence"), "{error}");
         assert!(!error.contains("127.0.0.1"), "{error}");
         let count: u32 = error
@@ -1376,7 +1423,7 @@ mod tests {
         );
         assert!(
             elapsed < Duration::from_secs(4),
-            "one stuck socket still spent the ten-second budget: {elapsed:?}"
+            "one stuck socket still spent the whole deadline budget: {elapsed:?}"
         );
         assert!(accepts.load(Ordering::SeqCst) >= 2);
         let metrics = ferroan_diag::metrics();
