@@ -475,9 +475,12 @@ pub(crate) fn arrived_horizontal(dx: f32, dy: f32) -> bool {
 /// `BOT_MOVEMENT_TYPE` (0) at the integer 1 repeats the path, and
 /// `BOT_MOVEMENT_TELEPORT_AFTER` (1) at an integer or float is the seconds
 /// before an unreached point teleports, times 1000 as the pin forms it
-/// (`(long)(Convert.ToSingle(after) * 1000f)`, 642). An option that is
-/// neither type — and one the map does not hold — leaves the field at its
-/// default, as the pin's `TryGetValue` and type tests do.
+/// (`(long)(Convert.ToSingle(after) * 1000f)`, 642) — a cast that saturates
+/// past the range (MaxValue, MinValue) and answers zero for a NaN, what
+/// Rust's `as` answers identically; the `nav-options` fixture stages record
+/// the pin's whole answers (.NET 10, x64, 2026-12-14, docs/found/Q634.md).
+/// An option that is neither type — and one the map does not hold — leaves
+/// the field at its default, as the pin's `TryGetValue` and type tests do.
 pub(crate) fn read_nav_options(options: &BotOptions) -> (bool, i64) {
     let follow_indefinitely = matches!(options.get(&0), Some(BotOptionValue::Int(1)));
     let teleport_after_ms = match options.get(&1) {

@@ -314,9 +314,12 @@ scenario drives exactly the polls it records; the helpers are `NavPoll`,
   door over a plain path, an empty list, the four travel modes with the
   fallback past the mode list's end, and the option dictionary — the admitted
   integer flag and float seconds, an integer against the wrong type, a string
-  where a number is read, and the null dictionary — recording the stop's calls,
-  the first node's move arguments, the mode list (the pin's never-set list as
-  `-1`) and the two resolved fields.
+  where a number is read, the cast's edges (an out-of-range positive and
+  negative float, which the pin's `(long)` saturates to MaxValue and MinValue,
+  and a NaN float, which it answers zero — the answers Rust's `as` gives, and
+  the reason `teleport_after_ms` is recorded as a whole long), and the null
+  dictionary — recording the stop's calls, the first node's move arguments,
+  the mode list (the pin's never-set list as `-1`) and the two resolved fields.
 - `nav-teleport` and `nav-teleport-chain` run the teleport mode: the point
   written onto the bot at once, the move stopped, and a chain of teleports
   walking the list in one pass (672–741's recursion).
@@ -326,9 +329,9 @@ scenario drives exactly the polls it records; the helpers are `NavPoll`,
   next poll.
 - `nav-wait-extreme` and `nav-wait-nan` run the hold at the cast's edges
   (727): X of 1e18 seconds pushes the product past the range of long, and the
-  pin's out-of-range conversion stores a deadline far below the door's own
-  `TickCount64` reading (`hold_wait_in_future false`, `hold_deadline_past
-  true`), which the poll ends at once; a NaN X records the deadline at the
+  pin's saturating conversion plus its unchecked sum wrap the deadline far
+  below the door's own `TickCount64` reading (`hold_wait_in_future false`,
+  `hold_deadline_past true`), which the poll ends at once; a NaN X records the deadline at the
   door's own tick (`hold_deadline_at_the_door true`), so `Math.Max(0f, NaN)`
   answers the zero seconds and the NaN hold is the pin's zero hold. Both
   expire the same way the others do — the next poll ends them and the node

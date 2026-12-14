@@ -5373,9 +5373,11 @@ impl StoredScene {
     /// keeps the parts per group, so the closest-hit rule holds inside each
     /// group and a low part nearer than a tall one behind it is the hit the
     /// pin's group answers. A group whose root is removed or phantom is
-    /// skipped whole, as the pin's two group flags skip it. Ferroan holds no
-    /// attachment — every `describe` answers false (docs/found/Q629.md) — so
-    /// `sog.IsAttachment` has nothing to skip here.
+    /// skipped whole, as the pin's two group flags skip it, and the runtime
+    /// pass reads the same root-level rule: a hidden member stays out of its
+    /// group and a hidden child never drops the root's live group. Ferroan
+    /// holds no attachment — every `describe` answers false (docs/found/Q629.md)
+    /// — so `sog.IsAttachment` has nothing to skip here.
     pub(crate) fn sight_groups(&self) -> Vec<Vec<crate::obb::TracePart>> {
         let hidden = self
             .removed
@@ -5396,13 +5398,22 @@ impl StoredScene {
                 } else {
                     runtime.parts.get(&root_id).map_or(&prim.part, |r| &r.part)
                 };
+                let entry = group_root.entry(root_id).or_default();
+                if root_id == *id {
+                    entry.0 |= hidden.contains(id);
+                }
+                entry.1 = root.flags & PHANTOM != 0;
+                if hidden.contains(id) {
+                    // A hidden member stays out of its group and a hidden
+                    // child never drops the group: the skip reads the root's
+                    // own flags, as the pin's two group flags do and as the
+                    // stored walk below reads them.
+                    continue;
+                }
                 by_root
                     .entry(root_id)
                     .or_default()
                     .push(pose_of(&prim.part, root));
-                let entry = group_root.entry(root_id).or_default();
-                entry.0 |= hidden.contains(id);
-                entry.1 = root.flags & PHANTOM != 0;
             }
             let posed = runtime
                 .posed

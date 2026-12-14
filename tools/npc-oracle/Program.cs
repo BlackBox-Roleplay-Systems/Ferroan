@@ -366,6 +366,10 @@ static class NpcOracle
         public void Flag(string key, bool value) => Lines.Add(key + (value ? " true" : " false"));
 
         public void Num(string key, int value) => Lines.Add(key + " " + value);
+
+        /// <summary>A long recorded whole — the option cast's past-int32
+        /// answers included, which the (int) truncation hid.</summary>
+        public void Long(string key, long value) => Lines.Add(key + " " + value);
     }
 
     static readonly Vector3 ScenarioPosition = new(128, 128, 25);
@@ -2325,12 +2329,20 @@ static class NpcOracle
     /// <summary>
     /// Stops the navigation poll timer the pinned `Initialise` (190-195)
     /// started, so only the hand-driven `NavPoll` runs. The manager's `Close`
-    /// (255-257) stops it again; a double stop is the timer's own no-op.
+    /// (255-257) stops it again; a double stop is the timer's own no-op. A
+    /// field that moved or changed type throws — the way `NavPoll` throws
+    /// when `NavPollTick` moves — rather than leaving the real 500 ms timer
+    /// racing the hand-driven polls, which would make every recorded count
+    /// and stage order nondeterministic.
     /// </summary>
     static void StopNavPoll(BotWorld world)
     {
         if (PrivateField(world.Bots, "m_navPollTimer") is System.Timers.Timer timer)
+        {
             timer.Stop();
+            return;
+        }
+        throw new InvalidOperationException("the pin's m_navPollTimer field moved or was renamed");
     }
 
     /// <summary>A waypoint list from literals.</summary>
@@ -2396,7 +2408,7 @@ static class NpcOracle
         run.Flag(prefix + "in_flight", (bool)BotDataField(data, "NavInFlight"));
         run.Flag(prefix + "waiting", (bool)BotDataField(data, "NavWaiting"));
         run.Flag(prefix + "follow_indefinitely", (bool)BotDataField(data, "NavFollowIndefinitely"));
-        run.Num(prefix + "teleport_after_ms", (int)(long)BotDataField(data, "NavTeleportAfterMs"));
+        run.Long(prefix + "teleport_after_ms", (long)BotDataField(data, "NavTeleportAfterMs"));
         Vec3(run, prefix + "current_target", (Vector3)BotDataField(data, "CurrentNavTarget"));
         run.Flag(prefix + "nav_no_fly", (bool)BotDataField(data, "NavNoFly"));
         run.Flag(prefix + "nav_running", (bool)BotDataField(data, "NavRunning"));
@@ -2787,9 +2799,11 @@ static class NpcOracle
         // teleport-after seconds and only an `int` or `float` reads, through
         // `Convert.ToSingle(...) * 1000f` (641-642). Every set restarts the
         // record — 626's stop clears the flag and 636 restores the default —
-        // so four sets on one bot record four parses: the admitted pair, an
+        // so seven sets on one bot record seven parses: the admitted pair, an
         // int 2 and int 10, a float 1 against a string (both type tests fail,
-        // 639 and 641) and the null dictionary (637's guard).
+        // 639 and 641), an out-of-range float, a negative out-of-range float
+        // and a NaN float at the cast (642), and the null dictionary (637's
+        // guard).
         ("nav-options", run =>
         {
             var world = NewBotWorld();
@@ -2809,6 +2823,20 @@ static class NpcOracle
                 Probe(() => world.Bots.SetBotNavigationPoints(
                     bot, points, Modes(), Opts((0, 1.0f), (1, "text")), owner));
                 NavState(run, world, bot, "float_flag_string_seconds_");
+                // The cast's edges (642's `(long)`): the three floats pass
+                // the type test, and the conversion's answer lands in the
+                // stored field — recorded whole, because the past-int32
+                // answers are the point (docs/found/Q634.md holds the
+                // observation's platform and date).
+                Probe(() => world.Bots.SetBotNavigationPoints(
+                    bot, points, Modes(), Opts((1, 1e18f)), owner));
+                NavState(run, world, bot, "extreme_seconds_");
+                Probe(() => world.Bots.SetBotNavigationPoints(
+                    bot, points, Modes(), Opts((1, -1e18f)), owner));
+                NavState(run, world, bot, "negative_seconds_");
+                Probe(() => world.Bots.SetBotNavigationPoints(
+                    bot, points, Modes(), Opts((1, float.NaN)), owner));
+                NavState(run, world, bot, "nan_seconds_");
                 Probe(() => world.Bots.SetBotNavigationPoints(bot, points, Modes(), null, owner));
                 NavState(run, world, bot, "null_options_");
             }

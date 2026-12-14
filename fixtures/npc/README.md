@@ -148,9 +148,11 @@ the stop's call count. The pin's own timer is stopped by reflection and
 `NavPollTick` fired through `MethodInfo`, so a scenario drives exactly the
 polls it records; the wait stages hold a deadline in the future, and the zero,
 negative and NaN holds expire at the next poll. The extreme hold records its
-deadline far below the door's own reading — the pin's out-of-range cast
-answers `long.MinValue` — and the NaN hold's two deadline flags record
-`Math.Max(0f, X)` answering the zero seconds (docs/found/Q634.md). The jump scenarios block the climb
+deadline far below the door's own reading — the pin's cast saturates past the
+range of long and its unchecked sum wraps — and the NaN hold's two deadline
+flags record `Math.Max(0f, X)` answering the zero seconds. The option's cast
+stages record the pin's whole past-int32 answers — MaxValue, MinValue, and
+zero for a NaN float — which Rust's `as` gives identically (docs/found/Q634.md). The jump scenarios block the climb
 with a group whose fixed intersection answers the doubled `TestIntersection`,
 set the doubled presence's `IsColliding` and `Appearance.AvatarHeight` and
 record the impulse the pin's actor would raise — a no-op on Ferroan's stand-in
