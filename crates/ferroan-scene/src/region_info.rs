@@ -183,6 +183,16 @@ pub struct RegionInfoSettings {
     pub terrain_raise_limit: f64,
     /// `TerrainLowerLimit` (357), default -100.
     pub terrain_lower_limit: f64,
+    /// `LoadedCreationDateTime` (425-430), default 0. The stamp the two
+    /// creation-stamp script calls format; MySQL and PostgreSQL carry it in
+    /// the row and the SQLite table has no column, so a SQLite load keeps 0
+    /// ([`crate::settings`]). No packet reads it.
+    pub loaded_creation_datetime: i32,
+    /// `LoadedCreationID` (452-457), default the empty string: a fresh
+    /// `RegionSettings` holds null and the pin's call answers
+    /// `?? string.Empty`, and a NULL cell loads as the empty string
+    /// (`BuildRegionSettings`). No packet reads it.
+    pub loaded_creation_id: String,
 }
 
 impl Default for RegionInfoSettings {
@@ -207,6 +217,8 @@ impl Default for RegionInfoSettings {
             water_height: 20.0,
             terrain_raise_limit: 100.0,
             terrain_lower_limit: -100.0,
+            loaded_creation_datetime: 0,
+            loaded_creation_id: String::new(),
         }
     }
 }
@@ -235,7 +247,56 @@ impl RegionInfoSettings {
             water_height: settings.water_height,
             terrain_raise_limit: settings.terrain_raise_limit,
             terrain_lower_limit: settings.terrain_lower_limit,
+            loaded_creation_datetime: settings.loaded_creation_datetime,
+            loaded_creation_id: settings.loaded_creation_id.clone(),
         }
+    }
+
+    /// `RegionSettings.LoadedCreationDate` (`RegionSettings.cs` 432-440 at
+    /// Pin10 `7dbaf74dd6`): the stored stamp as the epoch plus that many
+    /// seconds, rendered with the server culture's long date. The pin builds
+    /// `new DateTime(1970, 1, 1) + new TimeSpan(0, 0, LoadedCreationDateTime)`,
+    /// and the three-int `TimeSpan` constructor that binds takes hours, minutes
+    /// and **seconds** — so the field named `...DateTime` is Unix seconds, which
+    /// a probe of the pin's own expression confirmed (`0, 0, 1440` is `00:24:00`,
+    /// and docs/found/Q546.md records it). The pin's `DateTime` is
+    /// `Kind.Unspecified`, so `ToLongDateString` renders its own fields with no
+    /// zone conversion, and the UTC rendering of the same instant is the same
+    /// text; the en-US engine is Q567's port of `DateTime.ToString`.
+    ///
+    /// `osLoadedCreationDate` answers this (Q546).
+    pub fn loaded_creation_date(&self) -> Vec<u8> {
+        ferroan_scripting::dotnet_long_date(i64::from(self.loaded_creation_datetime))
+    }
+
+    /// `RegionSettings.LoadedCreationTime` (`RegionSettings.cs` 442-450): the
+    /// same instant rendered with the long time, which `osLoadedCreationTime`
+    /// answers (Q546). The en-US pattern carries the narrow no-break space
+    /// before the designator, as ICU 72+ spells it.
+    pub fn loaded_creation_time(&self) -> Vec<u8> {
+        ferroan_scripting::dotnet_long_time(i64::from(self.loaded_creation_datetime))
+    }
+
+    /// The ten fields the two viewer write paths carry, onto the stored row:
+    /// the pin's `RegionSettings.Save()` (`EstateManagementModule.cs` 565,
+    /// 628) persists the whole in-memory object, so the row takes the model's
+    /// values — including the keys an earlier throwing write assigned before
+    /// its exception escaped and this write never named — and not the job's
+    /// own. The model starts from the row at startup
+    /// ([`Self::from_stored`]), so a field no write touched carries the row's
+    /// value back unchanged. The other row columns are not this module's and
+    /// the write paths never move them.
+    pub fn apply_row(&self, row: &mut RegionSettings) {
+        row.block_terraform = self.block_terraform;
+        row.block_fly = self.block_fly;
+        row.allow_damage = self.allow_damage;
+        row.allow_land_resell = self.allow_land_resell;
+        row.restrict_pushing = self.restrict_pushing;
+        row.allow_land_join_divide = self.allow_land_join_divide;
+        row.block_show_in_search = self.block_show_in_search;
+        row.agent_limit = self.agent_limit;
+        row.object_bonus = self.object_bonus;
+        row.maturity = self.maturity;
     }
 }
 
@@ -514,6 +575,104 @@ impl RegionInfoModel {
             // Zero writes every block, and the empty `RegionInfo3` as a zero
             // count, which is what `Array.Empty` at 6675 sends.
             omitted_trailing_blocks: 0,
+        }
+    }
+}
+
+/// One viewer write to the region's `RegionSettings` (Q616): the fields the
+/// two write paths touch, each already at its final value, and `None` for a
+/// field the write does not touch.
+///
+/// The cap path is `EstateManagementModule.SetRegionInfobyCap`
+/// (`EstateManagementModule.cs` 571-631): one optional key per field, the
+/// `agent_limit` clamp at 598-601 and the `sim_access` bucket at 610-617
+/// applied before the value lands here. The (260) path is
+/// `EstateSetRegionInfoHandler` (540-568), reached from the
+/// `setregioninfo` case of `HandleEstateOwnerMessage`
+/// (`LLClientView.cs` 11030-11039): every field it names is `Some`, the clamp
+/// at 551-554 and the bucket at 558-563 applied, `blockLandResell` negated
+/// twice (11034 and 546) so `allow_land_resell` is the parameter's own value,
+/// and `block_show_in_search` untouched.
+///
+/// Both paths end in `Save()`, `TriggerRegionInfoChange()` and
+/// `SendRegionInfoPacketToAll()` (565-568 and 629-631). The frame applies the
+/// write to the installed model and the region's worker persists the stored
+/// row and runs the fan-out; the trigger is the covenant-change check of
+/// `EstateModule.OnRegionInfoChange` (`EstateModule.cs` 164-185), which a
+/// write that never touches `Covenant` leaves inert.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RegionInfoWrite {
+    /// `RegionSettings.BlockTerraform` (`RegionSettings.cs` 135), from the
+    /// cap's `block_terraform` key or parameter 0.
+    pub block_terraform: Option<bool>,
+    /// `RegionSettings.BlockFly` (142), from `block_fly` or `noFly`.
+    pub block_fly: Option<bool>,
+    /// `RegionSettings.AllowDamage` (149), from `allow_damage` or
+    /// parameter 2.
+    pub allow_damage: Option<bool>,
+    /// `RegionSettings.AllowLandResell` (163), from `allow_land_resell` or
+    /// parameter 3. The (260) path negates the parameter twice
+    /// (`LLClientView.cs` 11034 passes `!convertParamStringToBool(param[3])`
+    /// as `blockLandResell`, and 546 stores `!blockLandResell`), so the value
+    /// here is the parameter's own conversion. The cap path stores the key
+    /// directly (592-593).
+    pub allow_land_resell: Option<bool>,
+    /// `RegionSettings.RestrictPushing` (156), from `restrict_pushobject` or
+    /// parameter 7.
+    pub restrict_pushing: Option<bool>,
+    /// `RegionSettings.AllowLandJoinDivide` (170), from
+    /// `allow_parcel_changes` or `allowParcelChanges` (parameter 8).
+    pub allow_land_join_divide: Option<bool>,
+    /// `RegionSettings.BlockShowInSearch` (177), from the cap's
+    /// `block_parcel_search` key only (620-621). The (260) path has no
+    /// parameter for it and leaves it `None`.
+    pub block_show_in_search: Option<bool>,
+    /// `RegionSettings.AgentLimit` (184), already clamped: kept only when
+    /// above 1 and at most `Scene.RegionInfo.AgentCapacity`, otherwise the
+    /// capacity itself (551-554 and 598-601).
+    pub agent_limit: Option<i32>,
+    /// `RegionSettings.ObjectBonus` (191). The cap path stores `AsReal`'s
+    /// double unchanged (604-605); the (260) path narrows the decimal to
+    /// `(float)` at `LLClientView.cs` 11036 before the store widens it back.
+    pub object_bonus: Option<f64>,
+    /// `RegionSettings.Maturity` (198), already bucketed: 13 and below is 0,
+    /// 21 and below is 1, above that 2 (558-563 and 610-617).
+    pub maturity: Option<i32>,
+}
+
+impl RegionInfoWrite {
+    /// The write's fields onto the frame's live model settings. Every field
+    /// here is one the model carries, so a `None` leaves the model as it is.
+    pub fn apply(&self, settings: &mut RegionInfoSettings) {
+        if let Some(value) = self.block_terraform {
+            settings.block_terraform = value;
+        }
+        if let Some(value) = self.block_fly {
+            settings.block_fly = value;
+        }
+        if let Some(value) = self.allow_damage {
+            settings.allow_damage = value;
+        }
+        if let Some(value) = self.allow_land_resell {
+            settings.allow_land_resell = value;
+        }
+        if let Some(value) = self.restrict_pushing {
+            settings.restrict_pushing = value;
+        }
+        if let Some(value) = self.allow_land_join_divide {
+            settings.allow_land_join_divide = value;
+        }
+        if let Some(value) = self.block_show_in_search {
+            settings.block_show_in_search = value;
+        }
+        if let Some(value) = self.agent_limit {
+            settings.agent_limit = value;
+        }
+        if let Some(value) = self.object_bonus {
+            settings.object_bonus = value;
+        }
+        if let Some(value) = self.maturity {
+            settings.maturity = value;
         }
     }
 }
@@ -1252,6 +1411,74 @@ mod tests {
         assert_eq!(packet.region_info.sim_name, b"Bare\0");
     }
 
+    /// The stamp and id the pin's `stamps` section installs, the same two
+    /// figures `creation_replay.rs` carries as `CREATION_STAMP_SECONDS` and
+    /// `CREATION_STAMP_ID` from `Creation.cs`: 2026-01-01T13:05:09Z.
+    const STORED_STAMP_SECONDS: i32 = 1_767_272_709;
+    const STORED_STAMP_ID: &str = "00000000-0000-0000-0000-000005460546";
+
+    /// The stored row's stamp and id reach the three creation calls through
+    /// [`RegionInfoSettings::from_stored`], and a region with no row keeps the
+    /// epoch and the empty string.
+    ///
+    /// This is the half of the row's oracle the replay cannot carry. Its
+    /// `install_settings` writes the two fields on the model directly, so
+    /// deleting either copy in `from_stored` leaves every other test in the
+    /// workspace green while `osLoadedCreationDate`, `osLoadedCreationTime` and
+    /// `osLoadedCreationID` answer the epoch and the empty id on a region
+    /// loaded from MySQL or PostgreSQL — and both copies and both accessors are
+    /// this row's own, added by the commit that bound the four calls.
+    ///
+    /// The figures are literals and not `dotnet_long_date`'s own output, so the
+    /// assertion is not the implementation restated: `creation_replay.rs` 1002
+    /// and 1103 pin "Thursday, January 1, 2026" for this stamp and 1053 pins
+    /// the epoch's, and 1005 and 1056 pin the two times as a prefix, a
+    /// designator and one separator character between them. That separator is
+    /// U+202F, which `local_time.rs` 166 spells as `DESIGNATOR_SEP` and 1166
+    /// pins the byte for; a byte string literal cannot carry a unicode escape,
+    /// so the two times are compared as `&[u8]` against a `str`'s bytes.
+    #[test]
+    fn the_stored_row_carries_the_stamps_and_no_row_keeps_the_epoch() {
+        let settings = RegionSettings {
+            loaded_creation_datetime: STORED_STAMP_SECONDS,
+            loaded_creation_id: STORED_STAMP_ID.to_owned(),
+            ..settings_fixture()
+        };
+        let model = RegionInfoModel::new("Stored", "Basic", 40, 15_000, Some(&settings), None);
+        assert_eq!(
+            model.settings.loaded_creation_datetime, STORED_STAMP_SECONDS,
+            "the stored stamp does not reach the model through from_stored"
+        );
+        assert_eq!(
+            model.settings.loaded_creation_id, STORED_STAMP_ID,
+            "the stored id does not reach the model through from_stored"
+        );
+        assert_eq!(
+            model.settings.loaded_creation_date(),
+            "Thursday, January 1, 2026".as_bytes(),
+            "osLoadedCreationDate is not the stored stamp's long date"
+        );
+        assert_eq!(
+            model.settings.loaded_creation_time(),
+            "1:05:09\u{202F}PM".as_bytes(),
+            "osLoadedCreationTime is not the stored stamp's long time"
+        );
+        // The row's other half, and the reading the pin gives a region with no
+        // stamp: the epoch in both renderings and the empty id, which is what
+        // the replay's 1970 case reads through the script.
+        let bare = RegionInfoModel::new("Bare", "Basic", 40, 15_000, None, None);
+        assert_eq!(bare.settings.loaded_creation_datetime, 0);
+        assert!(bare.settings.loaded_creation_id.is_empty());
+        assert_eq!(
+            bare.settings.loaded_creation_date(),
+            "Thursday, January 1, 1970".as_bytes()
+        );
+        assert_eq!(
+            bare.settings.loaded_creation_time(),
+            "12:00:00\u{202F}AM".as_bytes()
+        );
+    }
+
     fn settings_fixture() -> RegionSettings {
         use uuid::Uuid;
         RegionSettings {
@@ -1426,5 +1653,58 @@ mod tests {
             Some(0),
             "the empty variable block writes its zero count last"
         );
+    }
+
+    /// A [`RegionInfoWrite`] lands field by field on the live model: every
+    /// `Some` moves its field, fields the write does not name keep their
+    /// values, and a default write moves nothing. Each field assignment in
+    /// `apply` is load-bearing: dropping one line fails one assertion here.
+    /// The row half, [`RegionInfoSettings::apply_row`], is covered end to
+    /// end where ferroan-region stores the post-write model and reads the row
+    /// back — a row cannot be built in memory; every one comes from a store
+    /// read.
+    #[test]
+    fn a_write_moves_every_some_field_and_leaves_none_alone() {
+        let full = RegionInfoWrite {
+            block_terraform: Some(true),
+            block_fly: Some(true),
+            allow_damage: Some(true),
+            allow_land_resell: Some(true),
+            restrict_pushing: Some(true),
+            allow_land_join_divide: Some(true),
+            block_show_in_search: Some(true),
+            agent_limit: Some(12),
+            object_bonus: Some(2.5),
+            maturity: Some(1),
+        };
+        let mut settings = RegionInfoSettings::default();
+        full.apply(&mut settings);
+        assert!(settings.block_terraform);
+        assert!(settings.block_fly);
+        assert!(settings.allow_damage);
+        assert!(settings.allow_land_resell);
+        assert!(settings.restrict_pushing);
+        assert!(settings.allow_land_join_divide);
+        assert!(settings.block_show_in_search);
+        assert_eq!(settings.agent_limit, 12);
+        assert_eq!(settings.object_bonus, 2.5);
+        assert_eq!(settings.maturity, 1);
+        // Fields the write does not name keep their defaults.
+        assert!(!settings.disable_collisions);
+        assert!(!settings.disable_scripts);
+        assert!(!settings.disable_physics);
+
+        // A default write moves nothing.
+        let none = RegionInfoWrite::default();
+        let mut settings = RegionInfoSettings {
+            block_terraform: true,
+            agent_limit: 7,
+            object_bonus: 1.5,
+            maturity: 2,
+            ..Default::default()
+        };
+        let before = settings.clone();
+        none.apply(&mut settings);
+        assert_eq!(settings, before);
     }
 }

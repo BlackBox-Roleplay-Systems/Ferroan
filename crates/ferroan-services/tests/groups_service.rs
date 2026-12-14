@@ -26,6 +26,7 @@ use ferroan_services::groups::{
     RoleData, RoleMembershipData,
 };
 use serde_json::Value;
+use sqlx::Row;
 use tower::ServiceExt;
 use uuid::Uuid;
 
@@ -218,8 +219,18 @@ async fn seed(groups_db: &Path, user_db: &Path) {
 }
 
 /// Send every recorded exchange to the Rust router and compare the status, the
-/// content type and the reply bytes.
-async fn replay(http: &GroupsHttp, fixture: &str) -> usize {
+/// content type and the reply bytes, and — for a write step — the eight-table
+/// dump behind it.
+///
+/// The reply and the dump are normalized the way the oracle normalizes what it
+/// records (`tools/groups-oracle/GroupsServiceCases.cs`): the three ids a
+/// created group drew are replaced by the placeholders the fixture holds, a
+/// stamp cell or element inside this run's window becomes `<stamp>`, and the
+/// dump's rows are sorted after that replacement, so neither run's clock or
+/// dice is in the comparison and the seed's stamps — years outside any window —
+/// stay as themselves. The Rust side discovers its own three ids from its own
+/// reply and its own store, exactly as the oracle does.
+async fn replay(http: &GroupsHttp, pool: &Pool, fixture: &str) -> usize {
     let fixture: Value = serde_json::from_str(fixture).expect("fixture");
     assert_eq!(
         fixture["pin"],
@@ -228,13 +239,19 @@ async fn replay(http: &GroupsHttp, fixture: &str) -> usize {
     );
     assert_eq!(fixture["backend"], "sqlite");
     let router = http.clone().into_router();
+    let mut state = RunState {
+        start: chrono::Utc::now(),
+        randoms: Vec::new(),
+        groups_created: 0,
+    };
     let mut replayed = 0;
     for step in fixture["steps"].as_array().expect("steps") {
         let label = step["label"].as_str().expect("a label");
+        let recorded = step["body"].as_str().unwrap_or("");
         let request = Request::builder()
             .method(step["method"].as_str().expect("a method"))
             .uri(step["target"].as_str().expect("a target"));
-        let body = step["body"].as_str().unwrap_or("").to_owned();
+        let body = substitute_body(recorded, &state);
         let response = router
             .clone()
             .oneshot(request.body(Body::from(body)).expect("a body"))
@@ -253,11 +270,278 @@ async fn replay(http: &GroupsHttp, fixture: &str) -> usize {
         let bytes = to_bytes(response.into_body(), 1 << 20)
             .await
             .expect("a body");
-        let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+        let mut text = String::from_utf8(bytes.to_vec()).expect("a utf-8 reply");
+        let dumped = step.get("dump").is_some_and(|dump| !dump.is_null());
+        if dumped && recorded.contains("METHOD=PUTGROUP") && recorded.contains("OP=ADD") {
+            discover_randoms(pool, &text, &mut state).await;
+        }
+        let now = chrono::Utc::now();
+        normalize_reply(&mut text, &state, now);
+        let hex: String = text
+            .as_bytes()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
         assert_eq!(hex, step["reply"].as_str().expect("a reply"), "{label}");
+        if dumped {
+            let actual = take_dump(pool, &state, now).await;
+            assert_eq!(actual, step["dump"], "{label}: the rows the write left");
+        }
         replayed += 1;
     }
     replayed
+}
+
+/// The seconds a stamp may fall outside the run's own window and still be the
+/// run's — the oracle's `StampMarginSeconds`, and for the reason it gives: an
+/// NTP step or a loaded-host pause, with the seed stamps some 95 million
+/// seconds back and outside any margin that keeps the window honest.
+const STAMP_MARGIN_SECONDS: i64 = 300;
+
+/// What a run carries that the fixture cannot: the window its stamps are
+/// judged against, and the ids its created groups drew, each as the
+/// placeholder it is recorded under.
+struct RunState {
+    start: chrono::DateTime<chrono::Utc>,
+    randoms: Vec<(String, String)>,
+    groups_created: usize,
+}
+
+/// The eight `os_groups_Store` tables in dump order — the oracle's
+/// `DumpQueries`, the same SQL down to the casts, so both sides read the same
+/// strings out of the same engine.
+const DUMP_QUERIES: &[(&str, &str)] = &[
+    (
+        "os_groups_bans",
+        "select cast(GroupID as text), cast(PrincipalID as text), cast(BanTime as text) from os_groups_bans",
+    ),
+    (
+        "os_groups_groups",
+        "select cast(GroupID as text), cast(Location as text), cast(Name as text), cast(Charter as text), \
+         cast(InsigniaID as text), cast(FounderID as text), cast(MembershipFee as text), \
+         cast(OpenEnrollment as text), cast(ShowInList as text), cast(AllowPublish as text), \
+         cast(MaturePublish as text), cast(OwnerRoleID as text) from os_groups_groups",
+    ),
+    (
+        "os_groups_invites",
+        "select cast(InviteID as text), cast(GroupID as text), cast(RoleID as text), cast(PrincipalID as text), \
+         cast(TMStamp as text) from os_groups_invites",
+    ),
+    (
+        "os_groups_membership",
+        "select cast(GroupID as text), cast(PrincipalID as text), cast(SelectedRoleID as text), \
+         cast(Contribution as text), cast(ListInProfile as text), cast(AcceptNotices as text), \
+         cast(AccessToken as text) from os_groups_membership",
+    ),
+    (
+        "os_groups_notices",
+        "select cast(GroupID as text), cast(NoticeID as text), cast(TMStamp as text), cast(FromName as text), \
+         cast(Subject as text), cast(Message as text), cast(HasAttachment as text), cast(AttachmentType as text), \
+         cast(AttachmentName as text), cast(AttachmentItemID as text), cast(AttachmentOwnerID as text) \
+         from os_groups_notices",
+    ),
+    (
+        "os_groups_principals",
+        "select cast(PrincipalID as text), cast(ActiveGroupID as text) from os_groups_principals",
+    ),
+    (
+        "os_groups_roles",
+        "select cast(GroupID as text), cast(RoleID as text), cast(Name as text), cast(Description as text), \
+         cast(Title as text), cast(Powers as text) from os_groups_roles",
+    ),
+    (
+        "os_groups_rolemembership",
+        "select cast(GroupID as text), cast(RoleID as text), cast(PrincipalID as text) from os_groups_rolemembership",
+    ),
+];
+
+/// Every row of the eight tables after one step, normalized and sorted the way
+/// the oracle's `DumpTables` records it. The case texts stay inside the BMP,
+/// where the Rust side's UTF-8 byte order and the oracle's ordinal UTF-16
+/// order agree.
+async fn take_dump(pool: &Pool, state: &RunState, now: chrono::DateTime<chrono::Utc>) -> Value {
+    let mut tables = Vec::new();
+    for (table, sql) in DUMP_QUERIES {
+        let rows = sqlx::query(sql)
+            .fetch_all(pool.sqlite().expect("a SQLite pool"))
+            .await
+            .expect("the dump query");
+        let mut out: Vec<Vec<String>> = Vec::new();
+        for row in rows {
+            let mut cells: Vec<String> = Vec::new();
+            for index in 0..row.columns().len() {
+                cells.push(
+                    row.try_get::<String, _>(index)
+                        .unwrap_or_else(|error| panic!("{table} cell {index}: {error}")),
+                );
+            }
+            for (placeholder, id) in &state.randoms {
+                for cell in cells.iter_mut() {
+                    *cell = cell.replace(id.as_str(), placeholder.as_str());
+                }
+            }
+            stamp_cell(table, &mut cells, state, now);
+            out.push(cells);
+        }
+        out.sort();
+        tables.push(Value::Array(vec![
+            Value::String((*table).to_string()),
+            Value::Array(
+                out.into_iter()
+                    .map(|row| Value::Array(row.into_iter().map(Value::String).collect()))
+                    .collect(),
+            ),
+        ]));
+    }
+    Value::Array(tables)
+}
+
+/// The volatile cells of one dump row, as the oracle's `SubstituteStampCell`
+/// replaces them: the notices' and bans' stamp columns are integer seconds of
+/// the write and the invitations' `TMStamp` is the column's
+/// `CURRENT_TIMESTAMP` text; a cell inside the window becomes `<stamp>` and a
+/// seed cell stays.
+fn stamp_cell(
+    table: &str,
+    row: &mut [String],
+    state: &RunState,
+    now: chrono::DateTime<chrono::Utc>,
+) {
+    let index = match table {
+        "os_groups_notices" => Some(2), // TMStamp
+        "os_groups_bans" => Some(2),    // BanTime
+        "os_groups_invites" => Some(4), // TMStamp
+        _ => None,
+    };
+    let Some(index) = index.filter(|index| *index < row.len()) else {
+        return;
+    };
+    let value = row[index].clone();
+    let inside = if table == "os_groups_invites" {
+        // SQLite writes `CURRENT_TIMESTAMP` as "yyyy-MM-dd HH:mm:ss" UTC, a
+        // fixed format that orders as text.
+        let start = (state.start - chrono::Duration::seconds(STAMP_MARGIN_SECONDS))
+            .format("%Y-%m-%d %H:%M:%S")
+            .to_string();
+        let end = (now + chrono::Duration::seconds(STAMP_MARGIN_SECONDS))
+            .format("%Y-%m-%d %H:%M:%S")
+            .to_string();
+        value >= start && value <= end
+    } else {
+        in_window_seconds(&value, state, now)
+    };
+    if inside {
+        row[index] = "<stamp>".to_string();
+    }
+}
+
+fn in_window_seconds(value: &str, state: &RunState, now: chrono::DateTime<chrono::Utc>) -> bool {
+    let Ok(seconds) = value.parse::<i64>() else {
+        return false;
+    };
+    seconds >= state.start.timestamp() - STAMP_MARGIN_SECONDS
+        && seconds <= now.timestamp() + STAMP_MARGIN_SECONDS
+}
+
+/// The reply's own volatile values, as the oracle's `NormalizeReply` replaces
+/// them: the discovered ids and the `<Timestamp>` and `<BanTime>` elements.
+fn normalize_reply(text: &mut String, state: &RunState, now: chrono::DateTime<chrono::Utc>) {
+    for (placeholder, id) in &state.randoms {
+        *text = text.replace(id.as_str(), placeholder.as_str());
+    }
+    normalize_stamp_element(text, "Timestamp", state, now);
+    normalize_stamp_element(text, "BanTime", state, now);
+}
+
+fn normalize_stamp_element(
+    text: &mut String,
+    element: &str,
+    state: &RunState,
+    now: chrono::DateTime<chrono::Utc>,
+) {
+    let open = format!("<{element}>");
+    let close = format!("</{element}>");
+    let mut at = 0;
+    while let Some(position) = text[at..].find(open.as_str()) {
+        let start = at + position + open.len();
+        let Some(relative) = text[start..].find(close.as_str()) else {
+            break;
+        };
+        let end = start + relative;
+        let inside = in_window_seconds(&text[start..end], state, now);
+        if inside {
+            text.replace_range(start..end, "<stamp>");
+            at = start + "<stamp>".len();
+        } else {
+            at = end;
+        }
+    }
+}
+
+/// The three ids a successful `PUTGROUP` `ADD` drew, discovered from this
+/// run's own reply and store the way the oracle's `DiscoverRandoms` does: the
+/// reply's `GroupID` and `OwnerRoleID` elements and the one role of the new
+/// group that is neither. A refused add answers no record and discovers
+/// nothing. Every successful add discovers its own three; a second group's
+/// ids carry the numeric suffix the same way, as the oracle's comment names.
+async fn discover_randoms(pool: &Pool, text: &str, state: &mut RunState) {
+    let Some(group_id) = element(text, "GroupID") else {
+        return;
+    };
+    let Some(owner_role_id) = element(text, "OwnerRoleID") else {
+        return;
+    };
+    if group_id.is_empty() || owner_role_id.is_empty() {
+        return;
+    }
+    let officers: Vec<String> = sqlx::query_scalar(
+        "select RoleID from os_groups_roles where GroupID = ? and RoleID <> ? \
+         and RoleID <> '00000000-0000-0000-0000-000000000000'",
+    )
+    .bind(group_id.as_str())
+    .bind(owner_role_id.as_str())
+    .fetch_all(pool.sqlite().expect("a SQLite pool"))
+    .await
+    .expect("the officers role query");
+    assert_eq!(
+        officers.len(),
+        1,
+        "the new group holds exactly one role past Everyone and Owners"
+    );
+    let suffix = if state.groups_created == 0 {
+        String::new()
+    } else {
+        (state.groups_created + 1).to_string()
+    };
+    state
+        .randoms
+        .push((format!("<group{suffix}>"), group_id.clone()));
+    state
+        .randoms
+        .push((format!("<owner-role{suffix}>"), owner_role_id));
+    state
+        .randoms
+        .push((format!("<officers{suffix}>"), officers[0].clone()));
+    state.groups_created += 1;
+}
+
+/// The text between `<name>` and its close, as the oracle's `Element` reads it.
+fn element(text: &str, name: &str) -> Option<String> {
+    let open = format!("<{name}>");
+    let close = format!("</{name}>");
+    let start = text.find(open.as_str())? + open.len();
+    let end = start + text[start..].find(close.as_str())?;
+    Some(text[start..end].to_string())
+}
+
+/// The recorded body's placeholders stand for this run's own ids, as the
+/// oracle's `SubstituteBody` substitutes them before sending.
+fn substitute_body(body: &str, state: &RunState) -> String {
+    let mut body = body.to_string();
+    for (placeholder, id) in &state.randoms {
+        body = body.replace(placeholder.as_str(), id.as_str());
+    }
+    body
 }
 
 /// The two databases the oracle opens, seeded here and opened again by
@@ -289,9 +573,21 @@ async fn sqlite_groups_http_matches_pin10() {
     let http = GroupsHttp::open(&config(&sealed.groups_db, &sealed.user_db))
         .await
         .expect("open the groups connector");
-    let replayed = replay(&http, FIXTURE).await;
-    // A fixture whose steps silently stopped matching would still pass.
-    assert!(replayed >= 50, "only {replayed} steps replayed");
+    // The dump and discovery queries run against the same file the connector
+    // writes, on a second connection of the test's own, as the replay's
+    // per-step reads do between the connector's writes.
+    let pool = Pool::connect(Backend::Sqlite, &connection(&sealed.groups_db))
+        .await
+        .expect("a dump pool");
+    let replayed = replay(&http, &pool, FIXTURE).await;
+    // A fixture whose steps silently stopped matching would still pass, and a
+    // floor left at the read half's count would pass a regenerated file that
+    // dropped the write half with it. The fixture holds 221 steps at this tip,
+    // 84 reads and 137 write and readback steps, so the floor sits just under
+    // the whole: a regeneration that loses the writes goes red here, and one
+    // that grows the file cannot lower it.
+    assert!(replayed >= 200, "only {replayed} steps replayed");
+    pool.close().await;
     http.close().await;
     sealed.dir.assert_removed();
 }
@@ -326,6 +622,20 @@ async fn post(http: &GroupsHttp, body: &str) -> String {
         .await
         .expect("a body");
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// Send one body and answer its text, the form the created-group, stamp and
+/// cap tests read.
+async fn post_text(http: &GroupsHttp, body: &str) -> String {
+    let hex = post(http, body).await;
+    let mut bytes = Vec::with_capacity(hex.len() / 2);
+    for pair in hex.as_bytes().chunks(2) {
+        bytes.push(
+            u8::from_str_radix(std::str::from_utf8(pair).expect("a hex pair"), 16)
+                .expect("a hex byte"),
+        );
+    }
+    String::from_utf8(bytes).expect("a utf-8 reply")
 }
 
 /// A stored id column the pin reads with OpenMetaverse's `UUID(string)`
@@ -434,6 +744,23 @@ fn member_block(reply: &str, principal: &str) -> String {
         .find("</m-")
         .map(|offset| at + offset)
         .expect("a block closes after the id");
+    reply[open..close].to_string()
+}
+
+/// One role block of a `GETGROUPROLES` reply, located by the role's name: the
+/// same rfind/find walk `member_block` does over the `r-` numbering.
+fn role_block(reply: &str, name: &str) -> String {
+    let needle = format!("<Name>{name}</Name>");
+    let at = reply
+        .find(&needle)
+        .unwrap_or_else(|| panic!("the reply holds no {needle}"));
+    let open = reply[..at]
+        .rfind("<r-")
+        .expect("a block opens before the name");
+    let close = reply[at..]
+        .find("</r-")
+        .map(|offset| at + offset)
+        .expect("a block closes after the name");
     reply[open..close].to_string()
 }
 
@@ -1568,4 +1895,392 @@ async fn groups_accepts_a_reply_at_the_row_bound() {
     );
     http.close().await;
     sealed.dir.assert_removed();
+}
+
+/// The three powers constants of a created group, on the wire, and the
+/// randomness of two creations.
+///
+/// The fixture's `putgroup add` dump pins the stored `Powers` column of the
+/// three roles and the reply pins the group record; what no recorded step
+/// carries is the roles list of a created group read back over the wire — the
+/// pin's own `RetrieveRoles` (SQLiteGroupsData.cs 111) has no `ORDER BY`, so
+/// that reply's block order answers in the order the store happens to answer
+/// two random role ids in, and `docs/found/Q33e.md` records the run that
+/// measured one order swap in ten generate runs. This test reads the reply
+/// block by block, by name, so the assertion holds under either order, and it
+/// creates two groups so the three `UUID.Random()` draws (`GroupsService.cs`
+/// 183, 192 and 197) are shown to be the run's own randomness: non-nil,
+/// distinct within a group, and distinct between the two.
+#[tokio::test]
+async fn a_created_group_answers_its_roles_powers_over_the_wire() {
+    const OWNER: &str = "00000000-0000-4000-8000-000000000002";
+    const NOBODY: &str = "00000000-0000-4000-8000-ffffffffffff";
+    const NIL: &str = "00000000-0000-0000-0000-000000000000";
+    // The masks `CreateGroup` stores, as the dump behind `putgroup add`
+    // records them and as OpenMetaverse's enum answers (the dump
+    // `docs/found/Q33e.md` carries).
+    const EVERYONE: &str = "62672565501952";
+    const OFFICERS: &str = "560750921775310";
+    const OWNERS: &str = "4503599627370494";
+
+    let sealed = sealed("ferroan-groups-created-roles");
+    seed(&sealed.groups_db, &sealed.user_db).await;
+    let http = GroupsHttp::open(&config(&sealed.groups_db, &sealed.user_db))
+        .await
+        .expect("open the groups connector");
+
+    let mut draws: Vec<(String, String, String)> = Vec::new();
+    for name in ["Wire Group One", "Wire Group Two"] {
+        let reply = post_text(
+            &http,
+            &format!(
+                "METHOD=PUTGROUP&OP=ADD&RequestingAgentID={OWNER}&GroupName={}\
+                 &Charter=w&ShownInList=True&InsigniaID={NOBODY}&MembershipFee=0\
+                 &OpenEnrollment=True&AllowPublish=False&MaturePublish=False&FounderID={OWNER}",
+                name.replace(' ', "%20")
+            ),
+        )
+        .await;
+        let group_id = element(&reply, "GroupID").expect("the created group's id");
+        let owner_role_id = element(&reply, "OwnerRoleID").expect("the owners role id");
+        for (what, id) in [("group", &group_id), ("owners role", &owner_role_id)] {
+            assert_ne!(id, NIL, "the created group's {what} is nil");
+            assert!(
+                Uuid::parse_str(id).is_ok(),
+                "the created group's {what} {id} is not an id"
+            );
+        }
+        assert_ne!(group_id, owner_role_id, "the two draws collided");
+
+        let roles = post_text(
+            &http,
+            &format!("METHOD=GETGROUPROLES&RequestingAgentID={NOBODY}&GroupID={group_id}"),
+        )
+        .await;
+        assert_eq!(
+            roles.matches("<r-").count(),
+            3,
+            "a created group holds exactly three roles, got {roles}"
+        );
+        let mut officers = String::new();
+        for (role, powers) in [
+            ("Everyone", EVERYONE),
+            ("Officers", OFFICERS),
+            ("Owners", OWNERS),
+        ] {
+            let block = role_block(&roles, role);
+            assert!(
+                block.contains(&format!("<Powers>{powers}</Powers>")),
+                "the {role} role of {name} answers {powers} on the wire, got {block}"
+            );
+            if role == "Officers" {
+                officers = element(&block, "RoleID").expect("the officers role id");
+            }
+        }
+        assert_ne!(officers, NIL, "the officers role is nil");
+        assert_ne!(
+            officers, group_id,
+            "the officers draw collided with the group"
+        );
+        assert_ne!(
+            officers, owner_role_id,
+            "the officers draw collided with the owners role"
+        );
+        draws.push((group_id, owner_role_id, officers));
+    }
+    for (what, first, second) in [
+        ("group", &draws[0].0, &draws[1].0),
+        ("owners role", &draws[0].1, &draws[1].1),
+        ("officers role", &draws[0].2, &draws[1].2),
+    ] {
+        assert_ne!(first, second, "two creations drew the same {what}");
+    }
+    http.close().await;
+    sealed.dir.assert_removed();
+}
+
+/// The three volatile cells are the run's own clock.
+///
+/// The fixture records them as `<stamp>`, which proves the two sides wrote the
+/// same shape and not that either wrote its own time: a write that stamped
+/// zero, or a constant, would leave that literal on both sides and the
+/// comparison would stay green. This test drives one write of each kind over
+/// HTTP and reads the cell each left in this run's store: the notice's
+/// `TMStamp` is `((uint)Util.UnixTimeSinceEpoch()).ToString()`
+/// (`GroupsService.cs` 1156), the ban's `BanTime` the signed `int` seconds
+/// (1313), and the invite's `TMStamp` the column's `CURRENT_TIMESTAMP` text —
+/// and each must fall inside the window around this test's own two `Utc::now`
+/// reads, the assertion the replay's normalization makes and then discards.
+#[tokio::test]
+async fn the_write_stamps_are_the_runs_own_clock() {
+    const EAST: &str = "00000000-0000-4000-8000-00000000000a";
+    const OWNER: &str = "00000000-0000-4000-8000-000000000002";
+    const LAND: &str = "00000000-0000-4000-8000-000000000010";
+    const NOTICE: &str = "00000000-0000-4000-8000-00000000ff01";
+    const BANNED: &str = "00000000-0000-4000-8000-00000000ff02";
+    const INVITE: &str = "00000000-0000-4000-8000-00000000ff03";
+    const INVITEE: &str = "00000000-0000-4000-8000-00000000ff04";
+
+    let sealed = sealed("ferroan-groups-stamps");
+    seed(&sealed.groups_db, &sealed.user_db).await;
+    let http = GroupsHttp::open(&config(&sealed.groups_db, &sealed.user_db))
+        .await
+        .expect("open the groups connector");
+
+    let start = chrono::Utc::now();
+    let notice = post_text(
+        &http,
+        &format!(
+            "METHOD=ADDNOTICE&RequestingAgentID={OWNER}&GroupID={EAST}&NoticeID={NOTICE}\
+             &FromName=Ann&Subject=s&Message=m&HasAttachment=False"
+        ),
+    )
+    .await;
+    assert!(
+        notice.contains("<RESULT>True</RESULT>"),
+        "the notice was written, got {notice}"
+    );
+    let ban = post_text(
+        &http,
+        &format!("METHOD=BAN&OP=ADD&RequestingAgentID={OWNER}&GroupID={EAST}&AgentIDs={BANNED}"),
+    )
+    .await;
+    assert!(
+        ban.contains("<RESULT>true</RESULT>"),
+        "the ban was written, got {ban}"
+    );
+    let invite = post_text(
+        &http,
+        &format!(
+            "METHOD=INVITE&OP=ADD&RequestingAgentID={OWNER}&InviteID={INVITE}\
+             &GroupID={EAST}&RoleID={LAND}&AgentID={INVITEE}"
+        ),
+    )
+    .await;
+    assert!(
+        invite.contains("<RESULT>True</RESULT>"),
+        "the invite was written, got {invite}"
+    );
+    let end = chrono::Utc::now();
+
+    let pool = Pool::connect(Backend::Sqlite, &connection(&sealed.groups_db))
+        .await
+        .expect("a stamp pool");
+    let stamp: i64 = sqlx::query_scalar("select TMStamp from os_groups_notices where NoticeID = ?")
+        .bind(NOTICE)
+        .fetch_one(pool.sqlite().expect("a SQLite pool"))
+        .await
+        .expect("the notice stamp");
+    assert!(
+        seconds_in_window(stamp, start, end),
+        "the notice's TMStamp {stamp} is not the run's own clock [{}, {}]",
+        start.timestamp(),
+        end.timestamp()
+    );
+    let ban_time: i64 = sqlx::query_scalar(
+        "select BanTime from os_groups_bans where GroupID = ? and PrincipalID = ?",
+    )
+    .bind(EAST)
+    .bind(BANNED)
+    .fetch_one(pool.sqlite().expect("a SQLite pool"))
+    .await
+    .expect("the ban time");
+    assert!(
+        seconds_in_window(ban_time, start, end),
+        "the ban's BanTime {ban_time} is not the run's own clock"
+    );
+    let invite_stamp: String =
+        sqlx::query_scalar("select TMStamp from os_groups_invites where InviteID = ?")
+            .bind(INVITE)
+            .fetch_one(pool.sqlite().expect("a SQLite pool"))
+            .await
+            .expect("the invite stamp");
+    let low = (start - chrono::Duration::seconds(STAMP_MARGIN_SECONDS))
+        .format("%Y-%m-%d %H:%M:%S")
+        .to_string();
+    let high = (end + chrono::Duration::seconds(STAMP_MARGIN_SECONDS))
+        .format("%Y-%m-%d %H:%M:%S")
+        .to_string();
+    assert!(
+        invite_stamp >= low && invite_stamp <= high,
+        "the invite's TMStamp {invite_stamp} is not the run's own clock [{low}, {high}]"
+    );
+    pool.close().await;
+    http.close().await;
+    sealed.dir.assert_removed();
+}
+
+/// `MaxBans` 500 (`GroupsService.cs` 1266, enforced at 1303) from both sides,
+/// with the readout.
+///
+/// The fixture records the ordinary ban path and leaves the cap to this test:
+/// a flood of five hundred rows in the fixture would carry no evidence the
+/// replay does not already have, and the cap is one integer the flood would
+/// only restate. The two calls below pin it with literals, as the row-bound
+/// tests do: the first stores the 500th ban and is refused the 501st inside
+/// the same call — `"true"` with exactly one row added — and the second is
+/// refused outright at the cap, `"false"` with none. Raising the cap by one
+/// turns the second call's `"false"` into `"true"` and the count red; lowering
+/// it turns the first call's stored row red. The readout is the second half of
+/// the promise and no sibling test raises this id, so `refused` here is this
+/// test's own evidence.
+#[tokio::test]
+async fn the_ban_cap_refuses_at_five_hundred_and_reports() {
+    const EAST: &str = "00000000-0000-4000-8000-00000000000a";
+    const OWNER: &str = "00000000-0000-4000-8000-000000000002";
+    const CAP: i64 = 500;
+
+    let sealed = sealed("ferroan-groups-ban-cap");
+    seed(&sealed.groups_db, &sealed.user_db).await;
+    let pool = Pool::connect(Backend::Sqlite, &connection(&sealed.groups_db))
+        .await
+        .expect("a flood pool");
+    let seeded = ban_count(&pool, EAST).await;
+    let insert = CAP - 1 - seeded;
+    assert!(
+        insert > 0,
+        "the fixture holds {seeded} bans, at or past the cap minus one"
+    );
+    {
+        let mut tx = pool
+            .sqlite()
+            .expect("a SQLite pool")
+            .begin()
+            .await
+            .expect("a transaction");
+        flood_rows(
+            &mut tx,
+            "insert into os_groups_bans (GroupID, PrincipalID, BanTime) values ",
+            "(?, ?, '0')",
+            &(0..insert)
+                .map(|index| {
+                    vec![
+                        EAST.to_owned(),
+                        format!("00000000-0000-4000-8000-f0000000{index:04x}"),
+                    ]
+                })
+                .collect::<Vec<Vec<String>>>(),
+        )
+        .await;
+        tx.commit().await.expect("the commit");
+    }
+    pool.close().await;
+
+    let http = GroupsHttp::open(&config(&sealed.groups_db, &sealed.user_db))
+        .await
+        .expect("open the groups connector");
+    let first = post_text(
+        &http,
+        &format!(
+            "METHOD=BAN&OP=ADD&RequestingAgentID={OWNER}&GroupID={EAST}\
+             &AgentIDs=00000000-0000-4000-8000-ff0000000001,00000000-0000-4000-8000-ff0000000002"
+        ),
+    )
+    .await;
+    assert!(
+        first.contains("<RESULT>true</RESULT>"),
+        "the 500th ban is stored inside the call, got {first}"
+    );
+    let second = post_text(
+        &http,
+        &format!(
+            "METHOD=BAN&OP=ADD&RequestingAgentID={OWNER}&GroupID={EAST}\
+             &AgentIDs=00000000-0000-4000-8000-ff0000000003"
+        ),
+    )
+    .await;
+    assert!(
+        second.contains("<RESULT>false</RESULT>"),
+        "the call at the cap is refused outright, got {second}"
+    );
+    http.close().await;
+
+    let pool = Pool::connect(Backend::Sqlite, &connection(&sealed.groups_db))
+        .await
+        .expect("a count pool");
+    let count = ban_count(&pool, EAST).await;
+    assert_eq!(
+        count, CAP,
+        "exactly the 500th ban is stored: {} rows",
+        count
+    );
+    assert!(
+        refused(ferroan_diag::GROUPS_MAX_BANS),
+        "groups.max-bans reported the refusal"
+    );
+    pool.close().await;
+    sealed.dir.assert_removed();
+}
+
+/// `groups.ban-entries`' count bound. The pin splits `AgentIDs` with no count
+/// bound (connector 571) and the body bound caps bytes, not the work each
+/// entry costs, so Ferroan bounds the split itself — a `take` builds at most
+/// 4,097 entries whatever the body carries — refuses past 4,096 before the
+/// first statement and answers the failure document as `groups.query-bytes`
+/// does. The two calls cover the
+/// two defects: with no cap at all the 4,097-entry request enters
+/// `ban_agents` and answers the pin's `"false"`; with the cap one below the
+/// bound the 4,096-entry request is refused and the readout fires a call too
+/// early. Both literals are the bound and one past it, never the constant.
+#[tokio::test]
+async fn the_ban_entry_cap_refuses_past_four_thousand_ninety_six() {
+    const OWNER: &str = "00000000-0000-4000-8000-000000000002";
+    const EAST: &str = "00000000-0000-4000-8000-00000000000a";
+
+    let sealed = sealed("ferroan-groups-ban-entries");
+    seed(&sealed.groups_db, &sealed.user_db).await;
+    let http = GroupsHttp::open(&config(&sealed.groups_db, &sealed.user_db))
+        .await
+        .expect("open the groups connector");
+
+    // 4,096 entries, each the requester's own id: the request is within the
+    // bound, every entry takes the pin's self skip, no ban statement runs and
+    // the answer is the pin's "false".
+    let at = post_text(
+        &http,
+        &format!(
+            "METHOD=BAN&OP=ADD&RequestingAgentID={OWNER}&GroupID={EAST}&AgentIDs={}",
+            vec![OWNER; 4096].join(",")
+        ),
+    )
+    .await;
+    assert!(
+        at.contains("<RESULT>false</RESULT>"),
+        "the within-bound request is processed, got {at}"
+    );
+    assert!(
+        !refused(ferroan_diag::GROUPS_BAN_ENTRIES),
+        "the within-bound request reports nothing"
+    );
+
+    // 4,097 entries: refused before any statement runs, with the readout.
+    let over = post_text(
+        &http,
+        &format!(
+            "METHOD=BAN&OP=ADD&RequestingAgentID={OWNER}&GroupID={EAST}&AgentIDs={}",
+            vec![OWNER; 4097].join(",")
+        ),
+    )
+    .await;
+    assert!(
+        over.contains("<REASON>Unknown method</REASON>"),
+        "the past-bound request is refused, got {over}"
+    );
+    assert!(
+        refused(ferroan_diag::GROUPS_BAN_ENTRIES),
+        "groups.ban-entries reported the refusal"
+    );
+    http.close().await;
+    sealed.dir.assert_removed();
+}
+
+/// Whether `seconds` falls inside the window around the test's own two reads,
+/// with the replay's margin.
+fn seconds_in_window(
+    seconds: i64,
+    start: chrono::DateTime<chrono::Utc>,
+    end: chrono::DateTime<chrono::Utc>,
+) -> bool {
+    seconds >= start.timestamp() - STAMP_MARGIN_SECONDS
+        && seconds <= end.timestamp() + STAMP_MARGIN_SECONDS
 }

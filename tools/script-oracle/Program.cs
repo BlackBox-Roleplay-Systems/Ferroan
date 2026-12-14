@@ -315,6 +315,21 @@ internal static partial class Program
     /// </summary>
     private static string RunSaidCases(string revision, bool yengine, string what, string source, int count)
     {
+        var sb = new StringBuilder();
+        Line(sb, "pin " + revision);
+        AppendSaidCases(sb, yengine, what, source, count);
+        return sb.ToString();
+    }
+
+    /// <summary>
+    /// The body of one said-case run, appended to <paramref name="sb"/> after whatever the caller has already
+    /// written: the engine, the script's SHA-256, every line the script said and the queue it left. A set that
+    /// records more than one run in one file (Q345's numeric recording writes its two gate sections beside the
+    /// value run) calls this itself under its own <c>section</c> line; <see cref="RunSaidCases"/> is the one-run
+    /// form of the same body.
+    /// </summary>
+    private static void AppendSaidCases(StringBuilder sb, bool yengine, string what, string source, int count)
+    {
         using var h = new SchedulerHarness(cfg => cfg.AddConfig("Chat"), withYEngine: yengine);
         RequireEngines(h, yengine);
         SceneHelpers.SetupSceneModules(h.Scene, h.Config, new ChatModule());
@@ -340,8 +355,6 @@ internal static partial class Program
         if (h.SaidOn.Count != count)
             throw new InvalidOperationException($"the {what} script said {h.SaidOn.Count} lines, not {count}");
 
-        var sb = new StringBuilder();
-        Line(sb, "pin " + revision);
         Line(sb, "engine " + h.Engine.Name);
         Line(sb, "script " + Hex(SHA256.HashData(Encoding.UTF8.GetBytes(source))));
         foreach (var (channel, message) in h.SaidOn)
@@ -351,7 +364,6 @@ internal static partial class Program
             Line(sb, "said " + channel + " " + Hex(Encoding.UTF8.GetBytes(message)));
         }
         Line(sb, "queue " + tap.Queue().Count);
-        return sb.ToString();
     }
 
     // ── The lone-surrogate death run and the loader's own view (P4.F2.6) ───────

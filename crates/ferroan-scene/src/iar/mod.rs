@@ -50,10 +50,22 @@
 //! [`load_iar_command`] runs the whole command: the user lookup and password
 //! check, the archive walk ([`load`]), and the loaded event's log lines.
 //! [`load_iar`] runs the walk alone, as `InventoryArchiveReadRequest` does
-//! without a module. The inventory service and the account and authentication
-//! services arrive as [`IarInventory`] and [`IarAccounts`]; the pin's
-//! `UpdateClientWithLoadedNodes` viewer push is a later row, and the report
-//! carries [`IarReport::loaded_nodes`] for it.
+//! without a module, and [`open_load_path`] resolves the command's load path
+//! as `ArchiveHelpers.GetStream` does: a local file and an `http`/`https`
+//! fetch each under their own byte cap — `iar.local-file-bytes` and
+//! `iar.fetch-bytes` — and the bare-path shapes through the .NET `Uri` rules
+//! the recorded sources pin. The inventory service and the
+//! account and authentication services arrive as [`IarInventory`] and
+//! [`IarAccounts`]; the report carries [`IarReport::loaded_nodes`] for the
+//! viewer push.
+//!
+//! Q683's client update rides those nodes: [`folder_packets`] and
+//! [`item_event`] are the payloads `UpdateClientWithLoadedNodes` sends a
+//! logged-in owner — the folder walk's bulk-update packets and the item
+//! event the caps queue — byte-replayed against the Pin10 recordings, and
+//! the region's `iar_drive` gates the push on the owner's seat and reads
+//! the nodes back through the inventory service. The console command's
+//! wiring is the later row.
 //!
 //! Q682 places folders and items and stores no asset body: the `assets/`
 //! members run through the order checks and the path analysis, and the
@@ -73,6 +85,8 @@ mod items;
 mod load;
 mod ospa;
 mod path;
+mod push;
+mod source;
 
 #[cfg(test)]
 mod replay;
@@ -80,6 +94,13 @@ mod replay;
 mod testrig;
 
 pub use console::{DEFAULT_LOAD_PATH, LoadIarCommand, LoadIarParse, USAGE, parse_load_iar};
+pub use push::{
+    FolderContents, IarFolderContents, PushFolder, PushItem, folder_packets, item_event,
+};
+pub use source::{
+    FetchError, FetchReply, IarFetch, MAX_FETCH_BYTES, MAX_LOCAL_FILE_BYTES, SourceError,
+    open_load_path,
+};
 
 use md5::{Digest, Md5};
 use uuid::Uuid;
@@ -317,16 +338,23 @@ pub struct IarOutcome {
 }
 
 /// What one run produced: the ordered notices, the event, the loaded nodes,
-/// and the `OptionException` text when the line did not parse.
+/// the `OptionException` text when the line did not parse, and the
+/// [`SourceError`] when the load path resolution refused before the walk.
 #[derive(Clone, Debug, Default)]
 pub struct IarReport {
     pub notices: Vec<Notice>,
     /// `None` when no event can fire: the line did not start the load, the
-    /// user was not found, the inventory path resolved to nothing, or the
-    /// request-level [`load_iar`] ran without a module.
+    /// user was not found, the inventory path resolved to nothing, the load
+    /// path resolution refused, or the request-level [`load_iar`] ran without
+    /// a module.
     pub outcome: Option<IarOutcome>,
     pub loaded_nodes: Vec<LoadedNode>,
     pub option_exception: Option<String>,
+    /// The pin lets the load path's exception leave the handler — only
+    /// `InventoryArchiverException` is caught — so [`load_iar_command_source`]
+    /// surfaces it here, after the lines already logged, with no event and no
+    /// placement.
+    pub source_error: Option<SourceError>,
 }
 
 /// A failure the walk throws. The message is the pin's exception text where
@@ -415,13 +443,15 @@ pub fn load_iar(
         outcome: None,
         loaded_nodes: std::mem::take(&mut state.loaded_nodes),
         option_exception: None,
+        source_error: None,
     }
 }
 
 /// `HandleLoadInvConsoleCommand` through `DearchiveInventory`, `GetUserInfo`
 /// and the loaded event's handler: the whole `load iar` command over the
 /// archive bytes the caller supplies. The pin's `ArchiveHelpers.GetStream`
-/// file lookup is the caller's layer (Q683); the bytes arrive already read.
+/// load-path resolution is [`load_iar_command_source`]; these bytes arrive
+/// already read.
 pub fn load_iar_command(
     args: &[&str],
     bytes: &[u8],
@@ -429,43 +459,114 @@ pub fn load_iar_command(
     accounts: &mut impl IarAccounts,
 ) -> IarReport {
     let mut notices = Vec::new();
-    let command = match console::parse_load_iar(args) {
-        LoadIarParse::Ready(command) => command,
-        LoadIarParse::Usage => {
-            notices.push(Notice::error(USAGE));
+    let (command, user) = match handler_prefix(args, accounts, &mut notices) {
+        Ok(pair) => pair,
+        // The prefix already owns the lines it logged: its Err is the report
+        // the handler returns, and the notices vector it took is empty.
+        Err(report) => return *report,
+    };
+    run_command_load(notices, &command, user, bytes, inventory, accounts)
+}
+
+/// The same command with the load path resolved as `GetStream` resolves it
+/// (Q683): the `http` and `https` schemes fetch through `fetch`, the `file`
+/// scheme and plain paths read the filesystem, and every refusal surfaces as
+/// [`IarReport::source_error`]. The pin's order is the port's: the handler
+/// logs the "Loading archive" line and `DearchiveInventory` resolves the user
+/// first, and only then does the request constructor call
+/// `ArchiveHelpers.GetStream` (`InventoryArchiveReadRequest.cs` 147). A
+/// source exception leaves the handler — only `InventoryArchiverException`
+/// is caught (`InventoryArchiverModule.cs` 423) — so no event fires and
+/// nothing is placed, after the lines already logged.
+pub fn load_iar_command_source(
+    args: &[&str],
+    inventory: &mut impl IarInventory,
+    accounts: &mut impl IarAccounts,
+    fetch: &mut impl IarFetch,
+) -> IarReport {
+    let mut notices = Vec::new();
+    let (command, user) = match handler_prefix(args, accounts, &mut notices) {
+        Ok(pair) => pair,
+        Err(report) => return *report,
+    };
+    let bytes = match open_load_path(&command.load_path, fetch) {
+        Ok(bytes) => bytes,
+        Err(error) => {
             return IarReport {
                 notices,
                 outcome: None,
                 loaded_nodes: Vec::new(),
                 option_exception: None,
+                source_error: Some(error),
             };
+        }
+    };
+    run_command_load(notices, &command, user, &bytes, inventory, accounts)
+}
+
+/// The report the handler returns when the line or the lookup ended it: no
+/// event, no nodes, no option exception — the caller keeps the notices the
+/// prefix already logged.
+fn early_report(notices: Vec<Notice>) -> IarReport {
+    IarReport {
+        notices,
+        outcome: None,
+        loaded_nodes: Vec::new(),
+        option_exception: None,
+        source_error: None,
+    }
+}
+
+/// The handler's prefix: the line's parse, the "Loading archive" line and the
+/// user lookup. `Err` carries the report the handler returns as-is — the
+/// usage line, the escaped `OptionException`, or the failed lookup's lines —
+/// boxed: the report is the handler's full-size return value, and every Err
+/// path is an early exit the callers unbox at once.
+fn handler_prefix(
+    args: &[&str],
+    accounts: &mut impl IarAccounts,
+    notices: &mut Vec<Notice>,
+) -> Result<(LoadIarCommand, IarUser), Box<IarReport>> {
+    let command = match console::parse_load_iar(args) {
+        LoadIarParse::Ready(command) => command,
+        LoadIarParse::Usage => {
+            notices.push(Notice::error(USAGE));
+            return Err(Box::new(early_report(std::mem::take(notices))));
         }
         LoadIarParse::Option { message } => {
             // The pin lets the `OptionException` leave the handler.
-            return IarReport {
-                notices,
-                outcome: None,
-                loaded_nodes: Vec::new(),
-                option_exception: Some(message),
-            };
+            let mut report = early_report(std::mem::take(notices));
+            report.option_exception = Some(message);
+            return Err(Box::new(report));
         }
     };
     notices.push(Notice::information(format!(
         "[INVENTORY ARCHIVER]: Loading archive {0} to inventory path {1} for {2} {3}",
         command.load_path, command.inv_path, command.first, command.last
     )));
-    let Some(user) = get_user_info(&command, accounts, &mut notices) else {
+    let Some(user) = get_user_info(&command, accounts, notices) else {
         // The console command calls the path overload of `DearchiveInventory`
         // (341–388), which has no else branch: a failed `GetUserInfo` leaves no
         // line of its own. The "User … not found" line belongs to the Stream
         // overload (293–340) the console never calls.
-        return IarReport {
-            notices,
-            outcome: None,
-            loaded_nodes: Vec::new(),
-            option_exception: None,
-        };
+        return Err(Box::new(early_report(std::mem::take(notices))));
     };
+    Ok((command, user))
+}
+
+/// The command's walk and event: `Execute` over the bytes, the loaded
+/// event's outcome and lines, and the report. Both command entry points end
+/// here, so a byte-supplied caller and a load-path caller log and place
+/// identically.
+fn run_command_load(
+    notices: Vec<Notice>,
+    command: &LoadIarCommand,
+    user: IarUser,
+    bytes: &[u8],
+    inventory: &mut impl IarInventory,
+    accounts: &mut impl IarAccounts,
+) -> IarReport {
+    let mut notices = notices;
     let mut state = load::State::new(command.merge, user);
     let result = load::execute(
         bytes,
@@ -515,6 +616,7 @@ pub fn load_iar_command(
         outcome,
         loaded_nodes,
         option_exception: None,
+        source_error: None,
     }
 }
 

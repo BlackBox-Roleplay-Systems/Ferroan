@@ -18,6 +18,8 @@ use serde_json::{Map, Value, json};
 pub(super) mod object_cross;
 #[path = "seated_cross_capture.rs"]
 pub(super) mod seated_cross;
+#[path = "seeded_sit_capture.rs"]
+pub(super) mod seeded_sit;
 
 const MAX_CAPTURE: u64 = 64 * 1024 * 1024;
 const MAX_BODY: u64 = 1024 * 1024;

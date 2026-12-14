@@ -200,8 +200,10 @@
 //!
 //! `groups service-generate` and `groups service-verify` run the pinned
 //! `GroupsServicePostHandler` behind a loopback listener and record or check
-//! the nine `POST /groups` reads and the three `GETMEMBERSHIP` bodies
-//! `fixtures/group-memberships` holds. Neither starts the live harness.
+//! the 221 `POST /groups` steps — the nine reads and the 137 write and
+//! readback steps, 133 of them carrying the dump of the eight
+//! `os_groups_Store` tables the step left — and the three `GETMEMBERSHIP`
+//! bodies `fixtures/group-memberships` holds. Neither starts the live harness.
 //!
 //! `access` builds the C# full-region oracle and generates or verifies
 //! `fixtures/access`. It calls `Scene.CheckLandPositionAccess` with
@@ -257,6 +259,7 @@ mod grid_smoke;
 mod grid_state;
 mod group_memberships;
 mod groups_mysql;
+mod host_names;
 mod http_oracle;
 mod inventory_pg;
 mod inventory_probe;
@@ -272,6 +275,7 @@ mod login_gate;
 mod memory;
 mod nodelay;
 mod oar;
+mod offlineim_oracle;
 mod oracle;
 mod oracle_reference;
 mod ossl_builtins;
@@ -349,18 +353,25 @@ usage: cargo xtask check [--docs-only]
        cargo xtask profiles cross postgres
        cargo xtask estate service-generate|service-verify
        cargo xtask experience service-generate|service-verify
+       cargo xtask experience connector-generate|connector-verify
+       cargo xtask experience reply-generate|reply-verify
        cargo xtask friends service-generate|service-verify
        cargo xtask friends parse-generate|parse-verify
        cargo xtask mutelist service-generate|service-verify
        cargo xtask inventory cross sqlite
        cargo xtask inventory cross mysql
        cargo xtask inventory service-generate|service-verify
+       cargo xtask offlineim service-generate|service-verify
+       cargo xtask offlineim parsers-generate|parsers-verify
+       cargo xtask offlineim cross
        cargo xtask presence generate
        cargo xtask presence verify
        cargo xtask grid generate|verify
        cargo xtask grid cross mysql
        cargo xtask grid cross postgres
        cargo xtask grid service-generate|service-verify
+       cargo xtask grid host-names-generate|host-names-verify
+       cargo xtask world-map generate|verify
        cargo xtask presence cross mysql
        cargo xtask presence cross postgres
        cargo xtask session-zone
@@ -439,9 +450,13 @@ usage: cargo xtask check [--docs-only]
        cargo xtask vector-render generate|verify
        cargo xtask linkset-data generate|verify
        cargo xtask oar-parcels generate|verify
+       cargo xtask parcel-props generate|verify
        cargo xtask oar-assets generate|verify
        cargo xtask oar-settings generate|verify
+       cargo xtask sit-oracle verify
+       cargo xtask sit-height generate|verify
        cargo xtask wind generate|verify
+       cargo xtask region-write generate|verify
        cargo xtask live build
        FERROAN_LIVE_PORT_BASE or --port-base <port> (a multiple of 32 outside the ephemeral range) moves every live port and gives the run its own directory
        cargo xtask live record-twice
@@ -565,6 +580,12 @@ fn main() -> ExitCode {
         }
         ["oar-parcels", "generate"] => access_oracle::run("oar-parcels", "OarParcelsOracle", true),
         ["oar-parcels", "verify"] => access_oracle::run("oar-parcels", "OarParcelsOracle", false),
+        ["parcel-props", "generate"] => {
+            access_oracle::run("parcel-props", "ParcelPropsOracle", true)
+        }
+        ["parcel-props", "verify"] => {
+            access_oracle::run("parcel-props", "ParcelPropsOracle", false)
+        }
         ["oar-assets", "generate"] => access_oracle::run("oar-assets", "OarAssetsOracle", true),
         ["oar-assets", "verify"] => access_oracle::run("oar-assets", "OarAssetsOracle", false),
         ["oar-settings", "generate"] => {
@@ -573,12 +594,24 @@ fn main() -> ExitCode {
         ["oar-settings", "verify"] => {
             access_oracle::run("oar-settings", "OarSettingsOracle", false)
         }
+        ["region-write", "generate"] => {
+            access_oracle::run("region-write", "RegionWriteOracle", true)
+        }
+        ["region-write", "verify"] => {
+            access_oracle::run("region-write", "RegionWriteOracle", false)
+        }
         ["load-oar-options", "generate"] => {
             access_oracle::run("load-oar-options", "LoadOarOptionsOracle", true)
         }
         ["load-oar-options", "verify"] => {
             access_oracle::run("load-oar-options", "LoadOarOptionsOracle", false)
         }
+        // The Q198a sit oracles: the AvatarSitResponse wire layout (the
+        // package-version gate keeps it honest across a pin move) and the
+        // engine-seat height chain from the pin's own AvatarAppearance.
+        ["sit-oracle", "verify"] => access_oracle::run_sit_oracle_verify(),
+        ["sit-height", "generate"] => access_oracle::run("sit-height", "SitHeightOracle", true),
+        ["sit-height", "verify"] => access_oracle::run("sit-height", "SitHeightOracle", false),
         ["oar-save", "generate"] => access_oracle::run("oar-save", "OarSaveOracle", true),
         ["oar-save", "verify"] => access_oracle::run_oar_save_verify(),
         ["iar", "generate"] => access_oracle::run("iar", "IarOracle", true),
@@ -734,6 +767,14 @@ fn main() -> ExitCode {
         ),
         ["grid", "service-generate"] => asset_oracle::grid_service(true),
         ["grid", "service-verify"] => asset_oracle::grid_service(false),
+        ["grid", "host-names-generate"] => host_names::run(true),
+        ["grid", "host-names-verify"] => host_names::run(false),
+        ["world-map", "generate"] => {
+            access_oracle::run_into("world-map", "WorldMapOracle", "world-map", true)
+        }
+        ["world-map", "verify"] => {
+            access_oracle::run_into("world-map", "WorldMapOracle", "world-map", false)
+        }
         ["presence", "cross", "mysql"] => asset_oracle::presence_mysql_cross(),
         ["presence", "generate"] => fixture_oracle::run(
             "presence",
@@ -751,6 +792,10 @@ fn main() -> ExitCode {
         ["estate", "service-verify"] => asset_oracle::estate_service(false),
         ["experience", "service-generate"] => asset_oracle::experience_service(true),
         ["experience", "service-verify"] => asset_oracle::experience_service(false),
+        ["experience", "connector-generate"] => asset_oracle::experience_connector(true),
+        ["experience", "connector-verify"] => asset_oracle::experience_connector(false),
+        ["experience", "reply-generate"] => asset_oracle::experience_reply(true),
+        ["experience", "reply-verify"] => asset_oracle::experience_reply(false),
         ["friends", "service-generate"] => friends_oracle::friends_service(true),
         ["friends", "service-verify"] => friends_oracle::friends_service(false),
         ["friends", "parse-generate"] => friends_oracle::parse(true),
@@ -762,6 +807,11 @@ fn main() -> ExitCode {
         ["inventory", "cross", "postgres"] => inventory_pg::cross(),
         ["inventory", "service-generate"] => inventory_service::inventory_service(true),
         ["inventory", "service-verify"] => inventory_service::inventory_service(false),
+        ["offlineim", "service-generate"] => offlineim_oracle::service(true),
+        ["offlineim", "service-verify"] => offlineim_oracle::service(false),
+        ["offlineim", "parsers-generate"] => offlineim_oracle::parsers(true),
+        ["offlineim", "parsers-verify"] => offlineim_oracle::parsers(false),
+        ["offlineim", "cross"] => offlineim_oracle::cross(),
         ["presence", "cross", "postgres"] => asset_oracle::presence_postgres_cross(),
         ["session-zone"] => session_zone::run(),
         ["presence", "verify"] => fixture_oracle::run(
@@ -1213,6 +1263,8 @@ mod tests {
             "       cargo xtask live object-cross-fixtures <capture-dir>\n",
             "       cargo xtask live run seated-cross grid --physics basicphysics\n",
             "       cargo xtask live seated-cross-fixtures <capture-dir>\n",
+            "       cargo xtask live run seeded-sit grid --physics basicphysics\n",
+            "       cargo xtask live seeded-sit-fixtures <capture-dir>\n",
             "       cargo xtask live run parcel-timing grid --physics basicphysics\n",
             "       cargo xtask live run parcel-timing grid --region ferroan\n",
             "       cargo xtask live parcel-timing-fixtures <capture-dir>\n",

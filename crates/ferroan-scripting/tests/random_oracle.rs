@@ -374,6 +374,7 @@ fn the_region_start_entry_resolves_the_random_family() {
             true,
             sink,
             routing(),
+            None,
         )
         .expect("the region start was accepted");
     drain(&notes);

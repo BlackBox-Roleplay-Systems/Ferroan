@@ -27,15 +27,17 @@
 //   Source/OpenSim.Services.GridService/GridService.cs (RegisterRegion 235–400,
 //     RegionString 401, DeregisterRegion 414, GetNeighbours 446,
 //     GetRegionByUUID 483, GetRegionByHandle 492, GetRegionByPosition 505,
-//     RegionInfo2RegionData 745, RegionData2RegionInfo 760, ParseFlags
-//     1074)
+//     GetRegionByName 527, GetRegionByURI 535, GetLocalRegionByName 588,
+//     GetLocalRegionByURI 594, GetRegionsByName 622, GetRegionsByURI 633,
+//     RegionInfo2RegionData 745, RegionData2RegionInfo 760, GetDefaultRegions
+//     776, ParseFlags 1074)
 //   Source/OpenSim.Framework/Constants.cs (MaximumRegionSize 49)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a (Pin10)
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
-//! The grid service: registration, deregistration and the id lookups over the
-//! regions store.
+//! The grid service: registration, deregistration, the id lookups and the name
+//! lookups over the regions store.
 //!
 //! `RegisterRegion` keeps the pin's order and its answer shapes: the zero-UUID
 //! and 4096 refusals, the overlap box, the reservation and authentication
@@ -51,15 +53,28 @@
 //! so a non-empty value refuses at open (`open.rs`) and a registration that
 //! reaches the authenticate branch answers `No authentication possible`, as
 //! the pin does when its configured service is absent.
+//!
+//! The name lookups parse their `NAME` with [`RegionUri`] and then answer as
+//! the pin answers. Hypergrid stays off before P1.14: the pin resolves a
+//! host-bearing URI's DNS and asks `HypergridLinker` whether the host is this
+//! grid's (`GridService.cs` 543–546, 601–604 and 642–645), and this build has
+//! neither. A host-bearing URI therefore answers as C# answers a non-local
+//! host — null from `GetRegionByURI` and `GetLocalRegionByURI`, an empty list
+//! from `GetRegionsByURI` — and `AllowHypergridMapSearch` is read at open through
+//! the pin's own `GetBoolean`, so a malformed value refuses there while a true one
+//! earns a warning and is dropped rather than acted on (docs/DECISIONS.md). The
+//! link-region part of that is P1.14.
 
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use ferroan_diag::{GRID_NAME_BYTES, GRID_SEARCH_MAX, Kind};
 use uuid::Uuid;
 
 use crate::dotnet::convert_i32;
 use crate::regions::{RegionData, RegionFlag, RegionStore, RegionStoreError};
 
+use super::region_uri::{RegionUri, RegionUriFault};
 use super::wire::{
     GridRegion, escape_for_like, handle_to_position, parse_flags, region_fields,
     region_to_world_loc, uints_to_long, world_to_region_loc,
@@ -68,6 +83,33 @@ use super::wire::{
 /// `Constants.MaximumRegionSize` (`Constants.cs` 49), the position bound and
 /// the search widening the store applies.
 pub const MAXIMUM_REGION_SIZE: i32 = 4096;
+
+/// The `NAME` bound behind `grid.name-bytes` (docs/LIMITS.md), in bytes.
+///
+/// `GetRegionsByURI` turns the parsed URI into the `LIKE` pattern
+/// `"%" + Util.EscapeForLike(mapname) + "%"` and the store charges that pattern
+/// against `regions.row-bytes`, 16 KiB: the charge sits in each provider's
+/// `get_by_name` (`regions/mod.rs` 651, `regions/mysql.rs` 428, `regions/pgsql.rs` 668).
+/// `Util.EscapeForLike` at most doubles the text —
+/// `\` to `\\`, `_` to `\_` and `%` to `\%` (`Util.cs` 4537–4541) —
+/// and `RegionHostPortSpaceName` adds the `":/ "` separator and the port's
+/// digits when the `NAME` carried a host. The two bounds are not nested: past
+/// the field bound this refuses whatever the pattern would have been (8,193
+/// plain bytes build an 8,195-byte pattern the store accepts), and inside the
+/// bound the escaping can still carry a `NAME` past the store's: 8,192 `_`
+/// double to 16,384 and the two percent wrappers reach 16,386, which `regions.row-bytes`
+/// refuses. Each id names its own charge.
+pub const MAXIMUM_NAME_BYTES: usize = 8 * 1024;
+
+/// The `MAX` bound behind `grid.search-max` (docs/LIMITS.md).
+///
+/// One regions lookup answers at most `regions.results`, 1,024 rows, and
+/// `GetRegionsByURI` adds at most one row per row the store returned: a match
+/// inserts one and may remove one, and a miss adds one only while `count` is
+/// below `maxNumber`. So a `MAX` past 1,024 cannot answer more rows than a
+/// smaller `MAX` does, and Ferroan refuses it rather than reading an `Int32`
+/// that changes nothing.
+pub const MAXIMUM_SEARCH_RESULTS: i32 = 1024;
 
 /// The clock `last_seen` reads, as a trait so a replay can fix it.
 pub trait GridClock: Send + Sync {
@@ -96,8 +138,9 @@ pub enum RegisterOutcome {
 }
 
 /// The failure shapes that reach `ProcessRequest`'s catch as the bare
-/// failure document: a store refusal and a row cell the pin's conversions
-/// throw on.
+/// failure document: a store refusal, a row cell the pin's conversions throw
+/// on, a `NAME` the `RegionURI` parser refuses, and the two index errors the
+/// name lookups raise themselves.
 #[derive(Debug, thiserror::Error)]
 pub enum GridServiceError {
     #[error("regions store: {0}")]
@@ -108,6 +151,52 @@ pub enum GridServiceError {
     Flags { field: &'static str },
     #[error("the stored row has no {field} cell")]
     MissingCell { field: &'static str },
+    /// A `NAME` the port refuses to parse (`GridService.cs` 529, 590 and 626
+    /// construct the URI there). The pin's `Parse` throws nothing — `RegionURI.cs`
+    /// carries no `throw`, and `osUTF8Slice`'s indexer (`OSUTF8Slice.cs` 127–149),
+    /// `SubUTF8` (601–635) and `SubUTF8Self` (644–698) clamp rather than run off
+    /// the buffer — so this is the port's own refusal, not the pin's exception;
+    /// see [`RegionUriFault`].
+    #[error(transparent)]
+    Name(#[from] RegionUriFault),
+    /// `defregs[0]` on an empty list (`GridService.cs` 559 and 615), which is
+    /// the pin's `ArgumentOutOfRangeException`. `GetDefaultRegions` never
+    /// answers null, so the `defregs != null` guard beside it is always true
+    /// and the empty case reaches the index.
+    #[error("GetDefaultRegions answered no region for a default-region lookup")]
+    NoDefaultRegion,
+    /// `rinfos.RemoveAt(count - 1)` (`GridService.cs` 678) with an index the
+    /// list does not have. `maxNumber` at 0 and a match on the first row ask
+    /// for index -1, which is the pin's `ArgumentOutOfRangeException`.
+    #[error("GetRegionsByURI removed index {index} from {len} rows")]
+    RemoveAt { index: i32, len: usize },
+    /// A bound from `docs/LIMITS.md` the request crossed. The refusal is
+    /// reported through `ferroan_diag` before this is built.
+    #[error("{id}: {observed} past the bound of {maximum}")]
+    Limit {
+        id: &'static str,
+        maximum: usize,
+        observed: usize,
+    },
+}
+
+/// A bound the request crossed, in the shape `regions/mod.rs` 395 uses: report
+/// it through the diagnostics catalog, then answer as the pin's exception does,
+/// the bare failure document.
+///
+/// Both sides are signed so a negative `MAX` reads as under the bound rather
+/// than as an enormous one: the pin's `int` accumulators start at 0 and grow,
+/// so a negative `maxNumber` is inert, not over.
+fn check_bound(id: &'static str, maximum: i64, observed: i64) -> Result<(), GridServiceError> {
+    if observed <= maximum {
+        return Ok(());
+    }
+    ferroan_diag::refuse(id, Kind::Hard, maximum as u64, observed as u64, "grid");
+    Err(GridServiceError::Limit {
+        id,
+        maximum: maximum as usize,
+        observed: observed as usize,
+    })
 }
 
 /// The `[GridService]` settings `RegisterRegion` and `DeregisterRegion` read.
@@ -509,6 +598,258 @@ impl<D: RegionStore + ?Sized, C: GridClock> GridService<D, C> {
             None => Ok(None),
         }
     }
+
+    /// `GetRegionByName` (`GridService.cs` 527–533).
+    pub async fn get_region_by_name(
+        &self,
+        scope: Uuid,
+        name: &str,
+    ) -> Result<Option<GridRegion>, GridServiceError> {
+        let uri = parse_name(name)?;
+        if !uri.is_valid() {
+            return Ok(None);
+        }
+        self.get_region_by_uri(scope, &uri).await
+    }
+
+    /// `GetRegionByURI` (`GridService.cs` 535–586).
+    ///
+    /// The pin resolves a host-bearing URI's DNS and asks the hypergrid linker
+    /// whether that host is this grid's (541–547), then searches the remote
+    /// map and links the region when it is not (566–585). Ferroan has no
+    /// `HypergridLinker` before P1.14 and the maintainer's ruling for Q29d
+    /// keeps hypergrid map search off, so a host-bearing URI answers as C#
+    /// answers a non-local host with `AllowHypergridMapSearch` off: null. The
+    /// setting itself is read at open and warned about when asked for
+    /// (`open.rs`), which is the recorded decision (docs/DECISIONS.md).
+    pub async fn get_region_by_uri(
+        &self,
+        scope: Uuid,
+        uri: &RegionUri,
+    ) -> Result<Option<GridRegion>, GridServiceError> {
+        if !uri.is_valid() {
+            return Ok(None);
+        }
+        // 541–547: a host is not local without a linker to ask about it.
+        if uri.has_host() {
+            return Ok(None);
+        }
+
+        if uri.has_region_name() {
+            return Ok(
+                match self.store.get_specific(&uri.region_name, scope).await? {
+                    Some(row) => Some(GridRegion::from_row(&row)?),
+                    None => None,
+                },
+            );
+        }
+
+        // `defregs[0]` (559): `GetDefaultRegions` builds its list and never
+        // answers null, so the `defregs != null` guard beside it is always
+        // true and an empty list reaches the index as the pin's
+        // `ArgumentOutOfRangeException` rather than answering null.
+        self.first_default(scope).await
+    }
+
+    /// `GetLocalRegionByName` (`GridService.cs` 588–592). Unlike
+    /// `GetRegionByName` this does not test `IsValid` first; the callee does.
+    pub async fn get_local_region_by_name(
+        &self,
+        scope: Uuid,
+        name: &str,
+    ) -> Result<Option<GridRegion>, GridServiceError> {
+        let uri = parse_name(name)?;
+        self.get_local_region_by_uri(scope, &uri).await
+    }
+
+    /// `GetLocalRegionByURI` (`GridService.cs` 594–620).
+    pub async fn get_local_region_by_uri(
+        &self,
+        scope: Uuid,
+        uri: &RegionUri,
+    ) -> Result<Option<GridRegion>, GridServiceError> {
+        if !uri.is_valid() {
+            return Ok(None);
+        }
+        // 596–603: the pin resolves the host and refuses one that is not this
+        // grid's, so a host-bearing URI answers null here as it does in
+        // `get_region_by_uri`.
+        if uri.has_host() {
+            return Ok(None);
+        }
+
+        if uri.has_region_name() {
+            return Ok(
+                match self.store.get_specific(&uri.region_name, scope).await? {
+                    Some(row) => Some(GridRegion::from_row(&row)?),
+                    None => None,
+                },
+            );
+        }
+
+        // 615: the same `defregs[0]`.
+        self.first_default(scope).await
+    }
+
+    /// `GetRegionsByName` (`GridService.cs` 622–631).
+    pub async fn get_regions_by_name(
+        &self,
+        scope: Uuid,
+        name: &str,
+        max_number: i32,
+    ) -> Result<Vec<GridRegion>, GridServiceError> {
+        let uri = parse_name(name)?;
+        if !uri.is_valid() {
+            return Ok(Vec::new());
+        }
+        self.get_regions_by_uri(scope, &uri, max_number).await
+    }
+
+    /// `GetRegionsByURI` (`GridService.cs` 633–724).
+    ///
+    /// The `LIKE` query at 655 runs before the `localGrid` branch, so it runs
+    /// for a host-bearing URI too and its rows are discarded there; a store
+    /// refusal on that path is the pin's and reaches the handler's catch.
+    pub async fn get_regions_by_uri(
+        &self,
+        scope: Uuid,
+        uri: &RegionUri,
+        max_number: i32,
+    ) -> Result<Vec<GridRegion>, GridServiceError> {
+        check_bound(
+            GRID_SEARCH_MAX,
+            i64::from(MAXIMUM_SEARCH_RESULTS),
+            i64::from(max_number),
+        )?;
+
+        if !uri.is_valid() {
+            return Ok(Vec::new());
+        }
+
+        // 639–650: the pin resolves the host, asks the linker whether it is
+        // this grid's and writes the answer back through the `IsLocalGrid`
+        // setter. Ferroan has no linker, so a host-bearing URI is not local,
+        // the setter is never reached and the `!m_AllowHypergridMapSearch` arm
+        // at 688–689 answers the list as it stands, which is empty.
+        let local_grid = !uri.has_host();
+
+        // 651–653: `RegionHostPortSpaceName` is the pattern's text and
+        // `Util.EscapeForLike` escapes it for the `LIKE`.
+        let mapname = uri.region_host_port_space_name();
+        let pattern = format!("%{}%", escape_for_like(&mapname));
+        let rows = self.store.get_by_name(&pattern, scope).await?;
+
+        let mut regions: Vec<GridRegion> = Vec::new();
+        if !local_grid {
+            return Ok(regions);
+        }
+
+        if !uri.has_region_name() {
+            // 660–665: the first default region, and this branch does test
+            // the count where 559 and 615 do not.
+            let defaults = self.default_regions(scope).await?;
+            if let Some(first) = defaults.first() {
+                regions.push(first.clone());
+            }
+            return Ok(regions);
+        }
+
+        // 672–682: an exact match is inserted at the front and the last row
+        // dropped when the list already holds `maxNumber` of them; a miss is
+        // added only while `count` is below `maxNumber`. `count++` is a
+        // post-increment and sits in the `else if`, so it runs on every miss
+        // whether or not that test holds, and not at all on a match.
+        let name = uri.region_name.to_lowercase();
+        let mut count: i32 = 0;
+        if let Some(rows) = &rows {
+            for row in rows {
+                // `name.Equals(rdata.RegionName, InvariantCultureIgnoreCase)`.
+                // Folding both sides to lowercase agrees with it on ASCII and
+                // not outside it, as `get_specific` does (D163).
+                if row.region_name().to_lowercase() == name {
+                    regions.insert(0, GridRegion::from_row(row)?);
+                    if count == max_number {
+                        remove_at(&mut regions, count - 1)?;
+                    }
+                } else {
+                    let taken = count < max_number;
+                    // At most `regions.results`, 1,024 rows, so `count` cannot
+                    // reach the overflow the overflow-checks leg looks for.
+                    count += 1;
+                    if taken {
+                        regions.push(GridRegion::from_row(row)?);
+                    }
+                }
+            }
+        }
+
+        Ok(regions)
+    }
+
+    /// `GetDefaultRegions` (`GridService.cs` 776–790): the `DefaultRegion`
+    /// rows that also carry `RegionOnline`, in the store's order. The `flags`
+    /// cell is read through `row_flags`, as the pin's `Convert.ToInt32` does.
+    ///
+    /// The six name lookups do not reach this. Each of their three
+    /// `!HasRegionName` branches (559, 615 and 662) needs a URI that is valid
+    /// without a region name, which means a host, and a host is not local
+    /// without a linker to ask whether it is this grid's, so all three answer
+    /// before they get here (D201). What reaches it is
+    /// `the_default_regions_are_the_online_default_rows_in_the_stores_order`,
+    /// which drives a store double: P1.14 is what makes a host local, and the
+    /// Null provider answers a flag list from the process-wide `Instance`,
+    /// which no test in this binary may install.
+    async fn default_regions(&self, scope: Uuid) -> Result<Vec<GridRegion>, GridServiceError> {
+        let mut regions = Vec::new();
+        for row in self.store.get_default_regions(scope).await? {
+            if row_flags(&row, "flags")? & RegionFlag::RegionOnline.as_bits() != 0 {
+                regions.push(GridRegion::from_row(&row)?);
+            }
+        }
+        Ok(regions)
+    }
+
+    /// `defregs[0]` at `GridService.cs` 559 and 615, where the list comes from
+    /// `GetDefaultRegions` and is therefore never null: an empty list is the
+    /// pin's `ArgumentOutOfRangeException`.
+    async fn first_default(&self, scope: Uuid) -> Result<Option<GridRegion>, GridServiceError> {
+        let defaults = self.default_regions(scope).await?;
+        defaults
+            .into_iter()
+            .next()
+            .map(Some)
+            .ok_or(GridServiceError::NoDefaultRegion)
+    }
+}
+
+/// The `NAME` the three `*_by_name` lookups take: the bound behind
+/// `grid.name-bytes` charged first, then the pin's parser.
+///
+/// C# reads any length the request body carries and the body is already
+/// bounded by `http.query-bytes`; this is the field bound the row asks for,
+/// and it is charged before the parse so a refusal costs no allocation.
+fn parse_name(name: &str) -> Result<RegionUri, GridServiceError> {
+    let observed = i64::try_from(name.len()).unwrap_or(i64::MAX);
+    check_bound(GRID_NAME_BYTES, MAXIMUM_NAME_BYTES as i64, observed)?;
+    Ok(RegionUri::parse(name)?)
+}
+
+/// `List<T>.RemoveAt(index)` (`GridService.cs` 678): a negative index and one
+/// past the end are both the pin's `ArgumentOutOfRangeException`, which
+/// `ProcessRequest`'s catch answers as the bare failure. `count == maxNumber`
+/// with `maxNumber` at 0 asks for index -1.
+fn remove_at(regions: &mut Vec<GridRegion>, index: i32) -> Result<(), GridServiceError> {
+    let position = usize::try_from(index).ok().filter(|at| *at < regions.len());
+    match position {
+        Some(at) => {
+            regions.remove(at);
+            Ok(())
+        }
+        None => Err(GridServiceError::RemoveAt {
+            index,
+            len: regions.len(),
+        }),
+    }
 }
 
 /// `Convert.ToInt32(row.Data["flags"])` at the pin's read sites: a missing
@@ -534,7 +875,7 @@ fn row_flags(row: &RegionData, field: &'static str) -> Result<i32, GridServiceEr
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::regions::NullRegionData;
+    use crate::regions::{NullRegionData, RegionFuture};
     use std::collections::BTreeMap;
 
     fn data(pairs: &[(&str, Option<&str>)]) -> BTreeMap<String, Option<String>> {
@@ -1202,5 +1543,430 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(read.viewer_local_address, None);
+    }
+
+    /// A registered row under a name of its own. `registering` names every row
+    /// `Region <id>`, and the name lookups read the name, so these carry one.
+    async fn registered(
+        service: &GridService<NullRegionData, SystemClock>,
+        id: u8,
+        name: &str,
+        x: i32,
+        y: i32,
+    ) {
+        let mut region = registering(id, x, y);
+        region.region_name = Some(name.to_owned());
+        assert_eq!(
+            service.register_region(Uuid::nil(), &region).await.unwrap(),
+            RegisterOutcome::Success,
+            "{name} did not register"
+        );
+    }
+
+    fn names(regions: &[GridRegion]) -> Vec<Option<String>> {
+        regions
+            .iter()
+            .map(|region| region.region_name.clone())
+            .collect()
+    }
+
+    /// `GetRegionByName` and `GetLocalRegionByURI` (`GridService.cs` 527–620).
+    ///
+    /// A host-bearing `NAME` answers null in both, which is what the pin answers
+    /// for a host that is not this grid's with hypergrid map search off (566 and
+    /// 601–604). This build has no `HypergridLinker`, so every host is not local
+    /// and the `IsLocalGrid` question never arises; the maintainer's ruling for
+    /// Q29d is the recorded decision.
+    #[tokio::test]
+    async fn the_name_lookups_answer_null_for_a_host_and_a_row_for_a_name() {
+        let service = svc(GridSettings::default());
+        registered(&service, 1, "Ferroan", 1024, 4352).await;
+
+        let found = service
+            .get_region_by_name(Uuid::nil(), "Ferroan")
+            .await
+            .unwrap();
+        assert_eq!(
+            found
+                .as_ref()
+                .and_then(|region| region.region_name.as_deref()),
+            Some("Ferroan")
+        );
+        // The store compares case-insensitively (D163), as `GetSpecific` does.
+        assert!(
+            service
+                .get_region_by_name(Uuid::nil(), "ferroan")
+                .await
+                .unwrap()
+                .is_some(),
+            "a lower-case name found nothing"
+        );
+
+        for name in [
+            "http://probe.example.com/Ferroan",
+            "https://probe.example.com/Ferroan",
+            "probe.example.com/Ferroan",
+            "http://127.0.0.1/Ferroan",
+        ] {
+            assert!(
+                service
+                    .get_region_by_name(Uuid::nil(), name)
+                    .await
+                    .unwrap()
+                    .is_none(),
+                "{name} answered a row: hypergrid map search stays off"
+            );
+            assert!(
+                service
+                    .get_local_region_by_name(Uuid::nil(), name)
+                    .await
+                    .unwrap()
+                    .is_none(),
+                "{name} answered a local row: this build has no hypergrid linker"
+            );
+        }
+
+        // A form the parser refuses, an empty name and a name no row carries all
+        // answer null, which is why the fixture records the parse beside the
+        // reply: over the wire the three are one document.
+        assert!(
+            service
+                .get_region_by_name(Uuid::nil(), ".Ferroan")
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            service
+                .get_region_by_name(Uuid::nil(), "")
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            service
+                .get_region_by_name(Uuid::nil(), "Nobody Here")
+                .await
+                .unwrap()
+                .is_none()
+        );
+        // `GetLocalRegionByName` does not test `IsValid` first (588–592); the
+        // callee does, so the refused form answers null there too.
+        assert!(
+            service
+                .get_local_region_by_name(Uuid::nil(), ".Ferroan")
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            service
+                .get_local_region_by_name(Uuid::nil(), "Ferroan")
+                .await
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    /// `GetRegionsByURI`'s count, its `RemoveAt(count - 1)` and its two bounds
+    /// (`GridService.cs` 633–724).
+    #[tokio::test]
+    async fn the_region_search_counts_drops_and_bounds_max() {
+        let service = svc(GridSettings::default());
+        // `Probe Zero` is registered before the exact match on purpose. The Null
+        // store answers a `LIKE` search in registration order, because
+        // `Regions::insert` pushes a slot (`regions/mod.rs` 466–482), so with the
+        // match first a plain `push` would answer the same list and the front
+        // insertion at 676 would be unobservable.
+        registered(&service, 4, "Probe Zero", 768, 4352).await;
+        registered(&service, 1, "Probe", 1024, 4352).await;
+        registered(&service, 2, "Probe Two", 1280, 4352).await;
+        registered(&service, 3, "Probe Three", 1536, 4352).await;
+
+        // The pattern is `%Probe%`, so all four rows answer the search and one of
+        // them answers the exact comparison, which goes to the front ahead of the
+        // miss the store answered first. A `MAX` past every row keeps all three
+        // misses; they are then sorted, because their relative order is the
+        // store's and not the pin's.
+        let mut all = names(
+            &service
+                .get_regions_by_name(Uuid::nil(), "Probe", 5)
+                .await
+                .unwrap(),
+        );
+        assert_eq!(
+            all.remove(0),
+            Some("Probe".to_owned()),
+            "the exact match is inserted at the front, ahead of a miss the store answered first"
+        );
+        all.sort();
+        assert_eq!(
+            all,
+            vec![
+                Some("Probe Three".to_owned()),
+                Some("Probe Two".to_owned()),
+                Some("Probe Zero".to_owned())
+            ]
+        );
+
+        // One row and a `MAX` of 0: the match is inserted while `count` is
+        // still 0, so `count == maxNumber` holds and the pin asks
+        // `RemoveAt(-1)`. This is the only order in which that fires, so it
+        // needs a store holding the match alone.
+        let single = svc(GridSettings::default());
+        registered(&single, 1, "Probe", 1024, 4352).await;
+        match single.get_regions_by_name(Uuid::nil(), "Probe", 0).await {
+            Err(GridServiceError::RemoveAt { index: -1, .. }) => {}
+            other => {
+                panic!("a match with MAX=0 must be the pin's RemoveAt(-1), answered {other:?}")
+            }
+        }
+
+        // A negative `MAX` is under the bound rather than over it: `count` starts
+        // at 0 and only grows, so neither comparison holds and the exact matches
+        // alone answer.
+        let negative = single
+            .get_regions_by_name(Uuid::nil(), "Probe", -1)
+            .await
+            .unwrap();
+        assert_eq!(names(&negative), vec![Some("Probe".to_owned())]);
+
+        // `grid.search-max`: one regions lookup answers at most
+        // `regions.results` rows and this adds at most one per row the store
+        // returned, so a larger `MAX` cannot answer more.
+        match single
+            .get_regions_by_name(Uuid::nil(), "Probe", MAXIMUM_SEARCH_RESULTS + 1)
+            .await
+        {
+            Err(GridServiceError::Limit { id, .. }) => assert_eq!(id, GRID_SEARCH_MAX),
+            other => panic!("a MAX past the bound must refuse, answered {other:?}"),
+        }
+        assert_eq!(
+            single
+                .get_regions_by_name(Uuid::nil(), "Probe", MAXIMUM_SEARCH_RESULTS)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+
+        // `grid.name-bytes`, charged before the parse. The bound is `<=`.
+        match single
+            .get_region_by_name(Uuid::nil(), &"a".repeat(MAXIMUM_NAME_BYTES + 1))
+            .await
+        {
+            Err(GridServiceError::Limit { id, .. }) => assert_eq!(id, GRID_NAME_BYTES),
+            other => panic!("a NAME past the bound must refuse, answered {other:?}"),
+        }
+        let under = single
+            .get_region_by_name(Uuid::nil(), &"a".repeat(MAXIMUM_NAME_BYTES))
+            .await;
+        assert!(
+            !matches!(under, Err(GridServiceError::Limit { .. })),
+            "the byte under the bound refused: {under:?}"
+        );
+
+        // The two bounds do not nest: the escape doubles inside the field bound
+        // too, so an in-bound NAME of `_` passes `grid.name-bytes` and then
+        // fails the store's own pattern bound, 8,192 underscores doubling to
+        // 16,384 plus the two percent wrappers.
+        match single
+            .get_regions_by_name(
+                Uuid::nil(),
+                &"_".repeat(MAXIMUM_NAME_BYTES),
+                MAXIMUM_SEARCH_RESULTS,
+            )
+            .await
+        {
+            Err(GridServiceError::Store(RegionStoreError::Limit(limit))) => {
+                assert_eq!(limit.id, ferroan_diag::REGIONS_ROW_BYTES);
+                assert_eq!(limit.maximum, 16 * 1024);
+                assert_eq!(limit.observed, MAXIMUM_NAME_BYTES * 2 + 2);
+            }
+            other => panic!(
+                "the in-bound escaped NAME must refuse on the store's pattern bound: {other:?}"
+            ),
+        }
+    }
+
+    /// `GetDefaultRegions` (`GridService.cs` 776–790) hands a `"!static"`
+    /// instance's flag lists to the process instance and to nothing at all when
+    /// there is none, which the pin answers as a `NullReferenceException`
+    /// (`NullRegionData.cs` 286–289, ported at `regions/mod.rs` 745–750). The
+    /// `RegionOnline` filter itself is not reachable from the six name lookups:
+    /// `IsValid` is `HasHost | HasRegionName`, so the `!HasRegionName` branch at
+    /// 559, 615 and 662 needs a URI with a host, and a host is not local
+    /// without a linker. What this test can reach is the store's own rule rather
+    /// than this method's: `shared()` would install a process-wide map that
+    /// another test in this binary may already hold. The filter is reached
+    /// below, by a store that carries no global state.
+    #[tokio::test]
+    async fn the_default_regions_of_a_static_instance_refuse_as_the_pin_throws() {
+        let service = svc(GridSettings {
+            default_region_flags: "DefaultRegion".to_owned(),
+            ..GridSettings::default()
+        });
+        match service.default_regions(Uuid::nil()).await {
+            Err(GridServiceError::Store(RegionStoreError::NoNullInstance)) => {}
+            other => {
+                panic!("a static instance with no process instance must refuse, answered {other:?}")
+            }
+        }
+    }
+
+    /// A store that answers one fixed list of rows and nothing else.
+    ///
+    /// `GridService` is generic over the store (253), so this double carries no
+    /// global state and no test in this binary can race it. The Null provider
+    /// cannot stand in: `get_flagged` (`regions/mod.rs` 747–751) answers a flag
+    /// list from the process-wide `Instance` unless the instance is a static
+    /// one, and installing a static instance here would race whichever test
+    /// already holds one.
+    ///
+    /// The seven methods beside `get_flagged` are unreachable from the two
+    /// tests below and answer the shape each provider answers when nothing
+    /// matched, so a path that reached one would read as an empty result
+    /// rather than as a panic.
+    struct FlaggedStore(Vec<Arc<RegionData>>);
+
+    impl RegionStore for FlaggedStore {
+        fn store(&self, _row: Arc<RegionData>) -> RegionFuture<'_, bool> {
+            Box::pin(async { Ok(false) })
+        }
+
+        fn get_by_id(
+            &self,
+            _region_id: Uuid,
+            _scope: Uuid,
+        ) -> RegionFuture<'_, Option<Arc<RegionData>>> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn get_by_name<'a>(
+            &'a self,
+            _pattern: &'a str,
+            _scope: Uuid,
+        ) -> RegionFuture<'a, Option<Vec<Arc<RegionData>>>> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn get_specific<'a>(
+            &'a self,
+            _name: &'a str,
+            _scope: Uuid,
+        ) -> RegionFuture<'a, Option<Arc<RegionData>>> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn get_at(
+            &self,
+            _pos_x: i32,
+            _pos_y: i32,
+            _scope: Uuid,
+        ) -> RegionFuture<'_, Option<Arc<RegionData>>> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn get_range(
+            &self,
+            _start_x: i32,
+            _start_y: i32,
+            _end_x: i32,
+            _end_y: i32,
+            _scope: Uuid,
+        ) -> RegionFuture<'_, Vec<Arc<RegionData>>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+
+        fn delete(&self, _region_id: Uuid) -> RegionFuture<'_, bool> {
+            Box::pin(async { Ok(false) })
+        }
+
+        /// The private `Get(int regionFlags, UUID ScopeID)`
+        /// (`MySQLRegionData.cs` 403): the rows whose `flags` cell carries the
+        /// requested bit, in the order the list was given.
+        fn get_flagged(
+            &self,
+            flag: RegionFlag,
+            _scope: Uuid,
+        ) -> RegionFuture<'_, Vec<Arc<RegionData>>> {
+            let bit = flag.as_bits();
+            Box::pin(async move {
+                Ok(self
+                    .0
+                    .iter()
+                    .filter(|row| row_flags(row, "flags").is_ok_and(|value| value & bit != 0))
+                    .cloned()
+                    .collect())
+            })
+        }
+    }
+
+    fn flagged_service(rows: Vec<Arc<RegionData>>) -> GridService<FlaggedStore, SystemClock> {
+        GridService::new(
+            Arc::new(FlaggedStore(rows)),
+            Arc::new(SystemClock),
+            GridSettings::default(),
+        )
+    }
+
+    /// `DefaultRegion` is 1 and `RegionOnline` is 4, so `5` is a default row
+    /// that is online, `1` one that is not and `4` an online row that is not a
+    /// default. The four rows are in the order the store was given them.
+    #[tokio::test]
+    async fn the_default_regions_are_the_online_default_rows_in_the_stores_order() {
+        let service = flagged_service(vec![
+            Arc::new(row(1, 1024, 4352, 256, "1", &[])),
+            Arc::new(row(2, 1024, 4352, 256, "5", &[])),
+            Arc::new(row(3, 1024, 4352, 256, "4", &[])),
+            Arc::new(row(4, 2048, 4352, 256, "5", &[])),
+        ]);
+
+        let regions = service
+            .default_regions(Uuid::nil())
+            .await
+            .expect("the double answers a list");
+        let names: Vec<Option<&str>> = regions
+            .iter()
+            .map(|region| region.region_name.as_deref())
+            .collect();
+        assert_eq!(
+            names,
+            vec![Some("Region 2"), Some("Region 4")],
+            "the DefaultRegion rows that also carry RegionOnline, in the store's order"
+        );
+
+        let first = service
+            .first_default(Uuid::nil())
+            .await
+            .expect("the double answers")
+            .expect("two online defaults are in the list");
+        assert_eq!(
+            first.region_name.as_deref(),
+            Some("Region 2"),
+            "defregs[0] is the first online default, not the first row the store holds"
+        );
+    }
+
+    /// An empty list is the pin's `defregs[0]` `ArgumentOutOfRangeException` and
+    /// not a null, which is why 559 and 615 carry no `defregs != null` guard and
+    /// why the refusal is an error rather than `Ok(None)`.
+    #[tokio::test]
+    async fn an_empty_default_list_is_the_refusal_and_not_a_null() {
+        let service = flagged_service(vec![Arc::new(row(1, 1024, 4352, 256, "4", &[]))]);
+
+        assert!(
+            service
+                .default_regions(Uuid::nil())
+                .await
+                .expect("the double answers a list")
+                .is_empty(),
+            "the one row is online but is not a DefaultRegion"
+        );
+
+        match service.first_default(Uuid::nil()).await {
+            Err(GridServiceError::NoDefaultRegion) => {}
+            other => panic!("an empty list is the pin's refusal, answered {other:?}"),
+        }
     }
 }

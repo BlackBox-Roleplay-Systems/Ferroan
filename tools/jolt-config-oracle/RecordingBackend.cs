@@ -151,6 +151,13 @@ sealed class RecordingBackend : IPhysicsBackend
         Moves.Add(new Movement(desiredVelocity, jump, flying));
     }
 
+    // Pin10 added this to IPhysicsBackend (IPhysicsBackend.cs 887); no oracle
+    // of this tool calls it, so a call is unexpected on either pin.
+    public void SetCharacterCarry(CharacterId character, Vector3 velocity, float holdSeconds = 0f)
+    {
+        Unexpected();
+    }
+
     public void SetCharacterShape(CharacterId character, float capsuleHalfHeight, float capsuleRadius)
     {
         Shapes.Add(new ShapeCall(capsuleHalfHeight, capsuleRadius));
@@ -602,6 +609,14 @@ sealed class RecordingBackend : IPhysicsBackend
     public void SetWaterHeight(float height)
     {
         Unexpected();
+    }
+    // Pin10 added this to IPhysicsBackend (IPhysicsBackend.cs 980); no oracle
+    // of this tool calls it, so a call is unexpected on either pin.
+    public bool ShapeCast(ShapeId shape, Vector3 origin, Quaternion orientation, Vector3 direction,
+        float maxDistance, QueryFilter filter, out RayHit hit, BodyId movingBody = default)
+    {
+        hit = default;
+        return Unexpected<bool>();
     }
     public bool RayCast(Vector3 origin, Vector3 direction, float maxDistance, QueryFilter filter, out RayHit hit)
     {

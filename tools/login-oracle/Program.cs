@@ -370,7 +370,555 @@ static class Program
         outputs["request-llsd.xml"] = llsd.Request;
         outputs["request-llsd.json"] = Encoding.UTF8.GetBytes(llsd.Json + "\n");
         outputs["reply-llsd.xml"] = llsd.Reply;
+
+        // The reply's sections (P1.13e, Q36e): each case builds the pin's
+        // real LLLoginResponse through its twenty-nine-argument constructor
+        // (238-316) over fixed inputs and records the reply it answers.
+        Sections(outputs, revision);
     }
+
+    #region Q36e reply sections
+
+    /// <summary>
+    /// The library root folder id <c>FillOutInventoryData</c> hardcodes
+    /// (LLLoginResponse.cs 350), which the pin repeats as the library
+    /// service's own root constant (LibraryService.cs 51-52).
+    /// </summary>
+    const string LibraryRootFolderId = "00000112-000f-0000-0000-000100bba000";
+
+    /// <summary>`Constants.m_MrOpenSimID` (Constants.cs 84-85): the library owner.</summary>
+    const string LibraryOwnerId = "11111111-1111-0000-0000-000100bba000";
+
+    /// <summary>The pin's default `[LoginService] DSTZone` (LLLoginService.cs 195).</summary>
+    const string DefaultDstZone = "America/Los_Angeles;Pacific Standard Time";
+
+    /// <summary>The skeleton's root folder, the way `XInventoryService` makes one.</summary>
+    static readonly UUID RootFolderId = new UUID("00000000-0000-4000-8000-000000000010");
+
+    /// <summary>The fixed identities every case carries.</summary>
+    static readonly UUID AgentId = new UUID("00000000-0000-4000-8000-000000000001");
+    static readonly UUID SessionId = new UUID("00000000-0000-4000-8000-000000000002");
+    static readonly UUID SecureSessionId = new UUID("00000000-0000-4000-8000-000000000003");
+    static readonly UUID RealId = new UUID("00000000-0000-4000-8000-000000000004");
+
+    /// <summary>The circuit's CAPS object path, which `FillOutSeedCap` (417) appends.</summary>
+    const string CapsPath = "00000000000040008000000000000006";
+
+    /// <summary>The circuit code the reply carries.</summary>
+    const uint CircuitCode = 1966080123;
+
+    /// <summary>
+    /// The two members the recordings fix, both of which read the wall clock:
+    /// `seconds_since_epoch` (525), as `reply-success.xml` already fixes it,
+    /// and `daylight_savings`, which the DST switch (279-315) answers from
+    /// `DateTime.Now`. The switch's own rule is recorded at the fixed
+    /// instants below instead, because a Y or N depends on the day the
+    /// recording ran. `daylight_savings` is fixed in every case but two: the
+    /// `"none"` arm consults neither a zone nor the clock, and
+    /// `"Nowhere/Nothing;Asia/Tokyo"` selects a zone that has not observed
+    /// daylight time since 1951, so `dst-none` and `dst-list` leave the member
+    /// for the pin's real switch to write.
+    /// </summary>
+    const int FixedSecondsSinceEpoch = 1796000000;
+
+    const string FixedDaylightSavings = "fixed";
+
+    /// <summary>
+    /// The instants the DST rule is recorded at: the middle of January and of
+    /// July, and the 2026 United States transitions either side of the hour,
+    /// so a rule that answers one season and not the other, or that is an
+    /// hour off at a transition, cannot match.
+    /// </summary>
+    static readonly (string Text, DateTime Instant)[] DstInstants =
+    [
+        ("2026-01-15T12:00:00Z", new DateTime(2026, 1, 15, 12, 0, 0, DateTimeKind.Utc)),
+        ("2026-03-08T09:59:59Z", new DateTime(2026, 3, 8, 9, 59, 59, DateTimeKind.Utc)),
+        ("2026-03-08T10:00:00Z", new DateTime(2026, 3, 8, 10, 0, 0, DateTimeKind.Utc)),
+        ("2026-07-15T12:00:00Z", new DateTime(2026, 7, 15, 12, 0, 0, DateTimeKind.Utc)),
+        ("2026-11-01T08:59:59Z", new DateTime(2026, 11, 1, 8, 59, 59, DateTimeKind.Utc)),
+        ("2026-11-01T09:00:00Z", new DateTime(2026, 11, 1, 9, 0, 0, DateTimeKind.Utc)),
+    ];
+
+    /// <summary>The DSTZone values the rule is recorded over.</summary>
+    static readonly string[] DstZones =
+    [
+        "none",
+        "local",
+        DefaultDstZone,
+        "America/New_York;America/Los_Angeles",
+        "Nowhere/Nothing;Also/Not",
+        "Nowhere/Nothing;America/Los_Angeles",
+        "",
+    ];
+
+    /// <summary>One case's inputs. Every field the constructor reads is fixed.</summary>
+    sealed class SectionInput
+    {
+        public string DstZone = DefaultDstZone;
+        public bool Library;
+        public bool LibraryRootFolderNull;
+        public bool Gestures;
+        public bool Home;
+        public bool NullSkeleton;
+        public bool DuplicateRoot;
+        public bool NoEndpoint;
+
+        /// <summary>
+        /// Whether the recording overwrites the reply's `daylight_savings`
+        /// member with <see cref="FixedDaylightSavings"/>. Every case whose
+        /// `DSTZone` reads the clock has to, because the switch answers Y or N
+        /// from `DateTime.Now` (285, 308, 312) and `verify` re-derives the
+        /// bytes on another day. A case whose arm answers the same text
+        /// whatever the clock reads leaves the member alone, so the pin's real
+        /// switch produces the recorded text and the recording is evidence for
+        /// that arm and not a transcription of it: `dst-none` and `dst-list`
+        /// are those two cases.
+        /// </summary>
+        public bool FixDaylightSavings = true;
+        public Vector3 LookAt = new Vector3(0.75f, -0.25f, 12.5f);
+        public Vector3 HomePosition = new Vector3(100, 200, 300);
+        public Vector3 HomeLookAt = new Vector3(0.5f, -0.125f, 0);
+    }
+
+    /// <summary>
+    /// The recorded cases. The first nine differ in one section each, so a
+    /// wrong implementation that always fills a section, or never fills one,
+    /// cannot match; the DST rows carry the switch's rule and share the
+    /// `bare` reply, whose `daylight_savings` member the recording fixes. The
+    /// last two are the cases whose `daylight_savings` member the recording
+    /// does not fix, because their arms answer the same text whatever the
+    /// clock reads: `dst-none` configures `"none"`, whose arm (281–283)
+    /// consults neither a zone nor the clock, and `dst-list` configures
+    /// `"Nowhere/Nothing;Asia/Tokyo"`, whose first entry resolves nowhere and
+    /// whose second is a zone that has not observed daylight time since 1951.
+    /// Those two files carry the pin's real switch through the split at 289,
+    /// the `continue` at 299, the `break` at 301 and the read at 312, so the
+    /// selection rule is captured and not only transcribed. The other six
+    /// values' arms answer Y or N from `DateTime.Now` and cannot be captured
+    /// in a file `verify` re-derives on another day.
+    /// </summary>
+    static List<(string Name, SectionInput Input)> CaseInputs() =>
+    [
+        ("bare", new SectionInput()),
+        ("library", new SectionInput { Library = true }),
+        ("library-null-root", new SectionInput { Library = true, LibraryRootFolderNull = true }),
+        ("gestures", new SectionInput { Gestures = true }),
+        ("home", new SectionInput { Home = true }),
+        ("skeleton-null", new SectionInput { NullSkeleton = true }),
+        ("no-endpoint", new SectionInput { NoEndpoint = true }),
+        ("two-roots", new SectionInput { DuplicateRoot = true }),
+        ("float-texts", new SectionInput
+        {
+            // The en-US general spelling's edges: the exponent at and either
+            // side of the switch to scientific notation, the lower edge, a
+            // value whose shortest round trip is shorter than its bits,
+            // negative zero, two powers of two, the largest finite single and
+            // the exponent boundary from the other side.
+            LookAt = new Vector3(1e10f, -1e-5f, 0.3f),
+            HomePosition = new Vector3(-0f, 1234567.875f, 1e-8f),
+            HomeLookAt = new Vector3(16777216f, float.MaxValue, 1e9f),
+        }),
+        ("dst-none", new SectionInput { DstZone = "none", FixDaylightSavings = false }),
+        ("dst-list", new SectionInput
+        {
+            DstZone = "Nowhere/Nothing;Asia/Tokyo",
+            FixDaylightSavings = false,
+        }),
+    ];
+
+    /// <summary>
+    /// The pin's real `LLLoginResponse` built through its main constructor
+    /// (238-316) over one case's inputs, serialized as `BaseHttpServer`
+    /// serializes it with the two wall-clock members fixed.
+    /// </summary>
+    static XmlRpcResponse Reply(SectionInput input)
+    {
+        var reply = new LLLoginResponse(
+            Account(), Circuit(), Info(input.HomePosition, input.HomeLookAt),
+            Destination(input.NoEndpoint), Skeleton(input),
+            Array.Empty<OpenSim.Services.Interfaces.FriendInfo>(), Library(input),
+            "last", "start", Vector3.Zero, input.LookAt, Gestures(input.Gestures),
+            "Welcome Fixture", Home(input.Home), ClientIp(),
+            "", "", "", "", "",
+            input.DstZone, "", "", RealId, "0", 60,
+            null, null, true);
+        var table = reply.ToHashtable();
+        table["seconds_since_epoch"] = FixedSecondsSinceEpoch;
+        if (input.FixDaylightSavings)
+            ((Hashtable)((ArrayList)table["login-flags"])[0])["daylight_savings"] = FixedDaylightSavings;
+        return new XmlRpcResponse { Value = Ordered(table) };
+    }
+
+    static void Sections(SortedDictionary<string, byte[]> outputs, string revision)
+    {
+        var cases = CaseInputs();
+        foreach (var (name, input) in cases)
+            outputs[$"reply-sections-{name}.xml"] = Serialize(Reply(input));
+        outputs["request-sections.json"] =
+            Encoding.UTF8.GetBytes(SectionsJson(revision, cases) + "\n");
+    }
+
+    static UserAccount Account() => new()
+    {
+        FirstName = "Fixture",
+        LastName = "Resident",
+        PrincipalID = AgentId,
+    };
+
+    static AgentCircuitData Circuit() => new()
+    {
+        circuitcode = CircuitCode,
+        SessionID = SessionId,
+        SecureSessionID = SecureSessionId,
+        CapsPath = CapsPath,
+    };
+
+    static GridUserInfo Info(Vector3 position, Vector3 look) => new()
+    {
+        HomePosition = position,
+        HomeLookAt = look,
+    };
+
+    static IPEndPoint ClientIp() => new(IPAddress.Parse("192.0.2.10"), 50000);
+
+    /// <summary>
+    /// The destination: a 512-by-256 region at (1000, 2000) metres, whose
+    /// external endpoint is the literal address `Util.getEndPoint`
+    /// (Util.cs 1835-1883) parses without a lookup. The `no-endpoint` case
+    /// registers no host name, so `ExternalEndPoint` answers null and
+    /// `FillOutRegionData` (400) returns before it writes any field.
+    /// </summary>
+    static OpenSim.Services.Interfaces.GridRegion Destination(bool noEndpoint)
+    {
+        var region = new OpenSim.Services.Interfaces.GridRegion
+        {
+            RegionLocX = 1000,
+            RegionLocY = 2000,
+            RegionSizeX = 512,
+            RegionSizeY = 256,
+            ExternalHostName = noEndpoint ? null : "192.0.2.20",
+            InternalEndPoint = new IPEndPoint(IPAddress.Loopback, 9001),
+            HttpPort = 9000,
+        };
+        region.ServerURI = "http://192.0.2.20:9000/";
+        return region;
+    }
+
+    static OpenSim.Services.Interfaces.GridRegion Home(bool withHome) => withHome
+        ? new OpenSim.Services.Interfaces.GridRegion { RegionLocX = 1000, RegionLocY = 1000 }
+        : null;
+
+    /// <summary>
+    /// The skeleton. Four folders: the root, a child of it, a zero-parent
+    /// folder whose name is not `ROOT_FOLDER_NAME` ("My Suitcase"), and a
+    /// folder named "My Inventory" under a parent. Only the first satisfies
+    /// both halves of the test at 803, so `inventory-root` is that folder.
+    /// The `two-roots` case adds a second zero-parent "My Inventory", which
+    /// the loop at 803-806 takes because it does not break: the last wins.
+    /// The `skeleton-null` case passes no list at all, so the `foreach` at
+    /// 801 throws the `NullReferenceException` the catch at 326-333 logs and
+    /// ignores, and both arrays stay at the empty lists the parameterless
+    /// constructor made (228-230).
+    /// </summary>
+    static List<InventoryFolderBase> Skeleton(SectionInput input)
+    {
+        if (input.NullSkeleton)
+            return null;
+        var folders = new List<InventoryFolderBase>
+        {
+            Folder("00000000-0000-4000-8000-000000000010", UUID.Zero, "My Inventory", 8, 3),
+            Folder("00000000-0000-4000-8000-000000000011", RootFolderId, "Scripts", 6, 1),
+            Folder("00000000-0000-4000-8000-000000000012", UUID.Zero, "My Suitcase", 9, 1),
+            Folder("00000000-0000-4000-8000-000000000013", RootFolderId, "My Inventory", 8, 1),
+        };
+        if (input.DuplicateRoot)
+            folders.Add(Folder("00000000-0000-4000-8000-000000000014", UUID.Zero, "My Inventory", 8, 7));
+        return folders;
+    }
+
+    static InventoryFolderBase Folder(string id, UUID parent, string name, short type, ushort version) => new()
+    {
+        ID = new UUID(id),
+        ParentID = parent,
+        Name = name,
+        Type = type,
+        Version = version,
+    };
+
+    static List<InventoryItemBase> Gestures(bool withGestures) => withGestures
+        ?
+        [
+            Gesture("00000000-0000-4000-8000-000000000020", "00000000-0000-4000-8000-000000000021"),
+            Gesture("00000000-0000-4000-8000-000000000022", "00000000-0000-4000-8000-000000000023"),
+        ]
+        : null;
+
+    static InventoryItemBase Gesture(string id, string asset) => new()
+    {
+        ID = new UUID(id),
+        AssetID = new UUID(asset),
+    };
+
+    static ILibraryService Library(SectionInput input) =>
+        input.Library ? new StubLibrary(input.LibraryRootFolderNull) : null;
+
+    /// <summary>
+    /// `ILibraryService`'s four members (ILibraryService.cs 33-40). The tree
+    /// itself is Q28f's evidence, which `cargo xtask library compare` checks
+    /// against the pin's `GetAllFolders`; this stub fixes the folder list and
+    /// its insertion order, which is the order `GetAllFolders` answers and
+    /// `GetInventoryLibrary` (824-843) walks. The order is the pin's own
+    /// traversal shape - every direct child first, then each child's subtree
+    /// (LibraryService.cs 273-296) - and not a plain pre-order, so the
+    /// recording tells the two apart.
+    ///
+    /// What the capture does not do is run *this* tree through the pin.
+    /// `LibraryService` needs the asset and folder layers the stub replaces,
+    /// which is why the stub exists, so these four folders are the stub's own
+    /// and their order is the captured rule applied to them rather than a
+    /// recording of the pin answering for them. The capture is
+    /// `tools/library-oracle/Program.cs` 18-19 and 184-188: line 188 calls
+    /// `service.GetAllFolders()` and the recording carries the whole tree in
+    /// the pin's order behind an order-sensitive digest.
+    /// </summary>
+    sealed class StubLibrary : ILibraryService
+    {
+        private readonly InventoryFolderImpl root;
+        private readonly Dictionary<UUID, InventoryFolderImpl> folders = new();
+
+        public StubLibrary(bool rootFolderNull)
+        {
+            if (rootFolderNull)
+                return;
+            root = LibraryFolder(LibraryRootFolderId, UUID.Zero, "TestLibrary", 8, 1);
+            folders.Add(root.ID, root);
+            var animations = LibraryFolder("00000112-000f-0000-0000-000100bba001", root.ID, "Animations", 8, 2);
+            folders.Add(animations.ID, animations);
+            var poses = LibraryFolder("00000112-000f-0000-0000-000100bba002", root.ID, "Poses", 8, 3);
+            folders.Add(poses.ID, poses);
+            var sit = LibraryFolder("00000112-000f-0000-0000-000100bba003", animations.ID, "Sit", 8, 1);
+            folders.Add(sit.ID, sit);
+        }
+
+        public InventoryFolderImpl LibraryRootFolder => root;
+
+        public Dictionary<UUID, InventoryFolderImpl> GetAllFolders() => folders;
+
+        public InventoryItemBase GetItem(UUID itemID) => null;
+
+        public InventoryItemBase[] GetMultipleItems(UUID[] itemIDs) => Array.Empty<InventoryItemBase>();
+
+        static InventoryFolderImpl LibraryFolder(string id, UUID parent, string name, short type, ushort version) => new()
+        {
+            ID = new UUID(id),
+            ParentID = parent,
+            Name = name,
+            Type = type,
+            Version = version,
+            Owner = new UUID(LibraryOwnerId),
+        };
+    }
+
+    /// <summary>What the DST switch decides for one configured value.</summary>
+    sealed class DstDecision
+    {
+        public string Arm = "";
+        public List<(string Name, bool Resolved)> Entries = [];
+        public string Winner;
+        public bool FellBack;
+        public Dictionary<string, string> DstAt = [];
+    }
+
+    /// <summary>
+    /// What the DST switch (279-315) decides for one configured value, from
+    /// the pinned `TimeZoneInfo`: which arm runs, which entries the split on
+    /// ';' produces and which the host resolves, which one won, and whether
+    /// the none-resolved path warns and falls back. The Y or N itself is
+    /// `DateTime.Now` read through the winning zone, so it is recorded at the
+    /// fixed instants above; for the "local" arm and for the fallback the
+    /// answer is the host's own zone, and that is host-local metadata in a
+    /// byte-compared gate, so it is not recorded. The pin's loop stops at the
+    /// first entry that resolves; this resolves every entry to record all of
+    /// them, which cannot change the winner.
+    /// This is a transcription of the switch's control flow and not a capture
+    /// of it: the arm order, the split, the first-resolved break and the
+    /// fallback are re-implemented here, and the two zone reads go to the
+    /// pinned `TimeZoneInfo`. Two arms are captured through the real class
+    /// instead — `"none"` in `reply-sections-dst-none.xml`, and the list arm's
+    /// selection in `reply-sections-dst-list.xml`, whose first entry resolves
+    /// nowhere and whose second is a zone with no daylight time — and
+    /// `request-sections.json`'s `dst` note names the split.
+    /// </summary>
+    static DstDecision Decide(string dstZone)
+    {
+        var decision = new DstDecision();
+        if (dstZone == "none")
+        {
+            decision.Arm = "none";
+            return decision;
+        }
+        if (dstZone == "local")
+        {
+            decision.Arm = "local";
+            return decision;
+        }
+        decision.Arm = "list";
+        TimeZoneInfo winner = null;
+        foreach (string tzName in dstZone.Split(';'))
+        {
+            bool resolved;
+            try
+            {
+                TimeZoneInfo found = TimeZoneInfo.FindSystemTimeZoneById(tzName);
+                resolved = true;
+                if (winner is null)
+                    winner = found;
+            }
+            catch (Exception)
+            {
+                resolved = false;
+            }
+            decision.Entries.Add((tzName, resolved));
+        }
+        decision.FellBack = winner is null;
+        decision.Winner = winner?.Id;
+        if (winner is not null)
+        {
+            foreach (var (text, instant) in DstInstants)
+                decision.DstAt[text] = winner.IsDaylightSavingTime(instant) ? "Y" : "N";
+        }
+        return decision;
+    }
+
+    static string SectionsJson(string revision, List<(string Name, SectionInput Input)> cases)
+    {
+        using var stream = new MemoryStream();
+        using (var json = new Utf8JsonWriter(stream, new JsonWriterOptions { Indented = true }))
+        {
+            json.WriteStartObject();
+            json.WriteString("revision", revision);
+            json.WriteString("note",
+                "The reply's sections (P1.13e, Q36e), built from the pin's real LLLoginResponse " +
+                "through its twenty-nine-argument constructor (LLLoginResponse.cs 238-316) over the " +
+                "fixed inputs each case records. Each case's reply is reply-sections-<case>.xml, " +
+                "serialized as BaseHttpServer serializes it. Two members read the wall clock: " +
+                "seconds_since_epoch (525), which every file fixes as reply-success.xml already fixes " +
+                "it, and daylight_savings, which the DST switch (279-315) answers from DateTime.Now. " +
+                "Every case fixes the second one except dst-none and dst-list: the first's DSTZone is " +
+                "\"none\" and its arm (281-283) consults neither a zone nor the clock, and the second's " +
+                "is \"Nowhere/Nothing;Asia/Tokyo\", whose first entry resolves nowhere and whose second " +
+                "has not observed daylight time since 1951, so those two files carry the pin's own " +
+                "answer and the split at 289, the skip at 299 and the first-resolved selection at 301 " +
+                "are captured through the real class rather than transcribed beside it. The rule the " +
+                "other values take is recorded under \"dst\" at the fixed instants instead, and what " +
+                "\"dst\" transcribes rather than captures is named in its own note. The " +
+                "friend list is empty, so buddy-list is the empty array ConvertFriendListItem (777-794) " +
+                "answers for none; the key sets and both serializers are P1.13f (Q36f). The viewer-address " +
+                "selector is not passed, following D65: the reply carries the address the region registered.");
+            json.WriteStartObject("fixed_members");
+            json.WriteNumber("seconds_since_epoch", FixedSecondsSinceEpoch);
+            json.WriteString("daylight_savings", FixedDaylightSavings);
+            json.WriteStartArray("daylight_savings_captured");
+            foreach (var (name, input) in cases)
+                if (!input.FixDaylightSavings)
+                    json.WriteStringValue(name);
+            json.WriteEndArray();
+            json.WriteEndObject();
+            json.WriteStartArray("cases");
+            foreach (var (name, input) in cases)
+            {
+                json.WriteStartObject();
+                json.WriteString("case", name);
+                json.WriteString("reply", $"reply-sections-{name}.xml");
+                json.WriteString("dst_zone", input.DstZone);
+                json.WriteBoolean("daylight_savings_fixed", input.FixDaylightSavings);
+                json.WriteBoolean("library", input.Library);
+                json.WriteBoolean("library_root_folder_null", input.LibraryRootFolderNull);
+                json.WriteBoolean("gestures", input.Gestures);
+                json.WriteBoolean("home", input.Home);
+                json.WriteBoolean("null_skeleton", input.NullSkeleton);
+                json.WriteBoolean("duplicate_root", input.DuplicateRoot);
+                json.WriteBoolean("no_endpoint", input.NoEndpoint);
+                Vector(json, "look_at", input.LookAt);
+                Vector(json, "home_position", input.HomePosition);
+                Vector(json, "home_look_at", input.HomeLookAt);
+                json.WriteEndObject();
+            }
+            json.WriteEndArray();
+            json.WriteStartObject("dst");
+            json.WriteString("note",
+                "The DST switch (LLLoginResponse.cs 279-315) over the configured values below. " +
+                "\"none\" answers N without consulting any zone; \"local\" reads TimeZoneInfo.Local; " +
+                "every other value is split on ';' and the first entry TimeZoneInfo resolves wins, " +
+                "with a warning and the system zone when none does. \"winner\" is the resolved zone's " +
+                "Id, \"null\" when none resolved. dst_at answers IsDaylightSavingTime for the winning " +
+                "zone at each fixed instant; the local arm and the fallback are the host's own zone " +
+                "and carry no recording. " +
+                "WHAT THIS BLOCK IS: a transcription of the switch's control flow, with two captures. " +
+                "Decide re-implements the arm order (279-287), the split on ';' (289), the break at " +
+                "the first entry that resolves (295 and 301) and the none-resolved warning and " +
+                "fallback (304-309); it calls the pinned TimeZoneInfo for FindSystemTimeZoneById " +
+                "(295) and IsDaylightSavingTime (285, 308, 312), so those two are the pin's own and " +
+                "not a re-implementation. Two arms are captured through the real class instead, both " +
+                "unfixed: reply-sections-dst-none.xml carries the N the constructor wrote for \"none\", " +
+                "and reply-sections-dst-list.xml carries the N it wrote for \"Nowhere/Nothing;Asia/Tokyo\", " +
+                "which runs the split, the continue past the entry that throws and the break on the one " +
+                "that resolves before the read at 312. A misreading of the arm order, of the split or " +
+                "of the break therefore lands the same on both sides for the six values whose arms read " +
+                "the clock, and the two captured files are what tell the none arm and the list arm's " +
+                "selection apart; docs/found/Q36e.md records the same split.");
+            json.WriteStartArray("instants");
+            foreach (var (text, _) in DstInstants)
+                json.WriteStringValue(text);
+            json.WriteEndArray();
+            json.WriteStartArray("zones");
+            foreach (var zone in DstZones)
+            {
+                var decision = Decide(zone);
+                json.WriteStartObject();
+                json.WriteString("dst_zone", zone);
+                json.WriteString("arm", decision.Arm);
+                if (decision.Entries.Count > 0)
+                {
+                    json.WriteStartArray("entries");
+                    foreach (var (entryName, resolved) in decision.Entries)
+                    {
+                        json.WriteStartObject();
+                        json.WriteString("name", entryName);
+                        json.WriteBoolean("resolved", resolved);
+                        json.WriteEndObject();
+                    }
+                    json.WriteEndArray();
+                }
+                json.WriteString("winner", decision.Winner ?? "null");
+                json.WriteBoolean("fell_back", decision.FellBack);
+                if (decision.DstAt.Count > 0)
+                {
+                    json.WriteStartObject("dst_at");
+                    foreach (var (text, answer) in decision.DstAt)
+                        json.WriteString(text, answer);
+                    json.WriteEndObject();
+                }
+                json.WriteEndObject();
+            }
+            json.WriteEndArray();
+            json.WriteEndObject();
+            json.WriteEndObject();
+        }
+        return Encoding.UTF8.GetString(stream.ToArray());
+    }
+
+    /// <summary>One vector as its three shortest round-trip spellings.</summary>
+    static void Vector(Utf8JsonWriter json, string name, Vector3 value)
+    {
+        json.WriteStartObject(name);
+        json.WriteString("x", value.X.ToString("R", CultureInfo.InvariantCulture));
+        json.WriteString("y", value.Y.ToString("R", CultureInfo.InvariantCulture));
+        json.WriteString("z", value.Z.ToString("R", CultureInfo.InvariantCulture));
+        json.WriteEndObject();
+    }
+
+    #endregion
 
     /// <summary>Build a methodCall around one param's inner XML.</summary>
     static string Call(string method, string paramXml) =>

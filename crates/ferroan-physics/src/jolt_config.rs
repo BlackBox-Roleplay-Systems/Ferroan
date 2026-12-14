@@ -15,6 +15,12 @@
 
 //! `[Jolt]` as `JoltConfig.FromConfig` reads it.
 //!
+//! The reader follows Pin10 `7dbaf74dd6` (`JoltConfig.cs` at that revision):
+//! `MaxBodyPairs` and `MaxContactConstraints` default to 0 (automatic), and
+//! `SleepVelocityThresholdSet` records whether the sleep threshold came from a
+//! valid configured value (D157's amendment). The line citations below are to
+//! the port revision in the file header.
+//!
 //! `JoltConfig.cs` 198–299 parses every key. `F`, `I`, `B` and `E` at 460–519
 //! reject a value that does not parse or sits outside the inclusive range, and
 //! the field keeps its default. `EffectivePhysicsStepRate` at 361–379 refuses
@@ -43,6 +49,11 @@ const MAX_TIMESCALE: f32 = 1000.0;
 const MAX_PHYSICS_STEP_RATE: f32 = 1000.0;
 const MAX_RAY_CAST_HITS: i32 = 256;
 const MIN_AVATAR_SPEED_FACTOR: f32 = 0.1;
+// JoltConfig.cs 143, 150 and 216 at Pin10: the engine's own sleep threshold,
+// the slower rate's threshold, and the default physics rate the warning names.
+const ENGINE_SLEEP_VELOCITY_THRESHOLD: f32 = 0.03;
+const SLOW_RATE_SLEEP_VELOCITY_THRESHOLD: f32 = 0.06;
+const DEFAULT_PHYSICS_STEP_RATE: f32 = 45.0;
 const MAX_AVATAR_SPEED_FACTOR: f32 = 10.0;
 const MIN_REGION_HEIGHT: f32 = -128.0;
 const MAX_REGION_HEIGHT: f32 = 10_000.0;
@@ -153,6 +164,7 @@ pub struct JoltConfig {
     pub two_sided_mesh_collision: bool,
     pub speculative_contact_distance: f32,
     pub sleep_velocity_threshold: f32,
+    pub sleep_velocity_threshold_set: bool,
     pub keyframed_motion_carries_riders: bool,
     pub moved_prims_carry_riders: bool,
     pub physics_sit: bool,
@@ -177,8 +189,8 @@ impl Default for JoltConfig {
             thread_count: 0,
             deterministic_mode: false,
             max_bodies: 0,
-            max_body_pairs: 65_536,
-            max_contact_constraints: 16_384,
+            max_body_pairs: 0,
+            max_contact_constraints: 0,
             scale_caps_with_area: false,
             body_update_buffer_max: 65_536,
             character_update_buffer_max: 1024,
@@ -234,7 +246,8 @@ impl Default for JoltConfig {
             avatar_enhanced_edge_removal: false,
             two_sided_mesh_collision: false,
             speculative_contact_distance: 0.02,
-            sleep_velocity_threshold: 0.03,
+            sleep_velocity_threshold: ENGINE_SLEEP_VELOCITY_THRESHOLD,
+            sleep_velocity_threshold_set: false,
             keyframed_motion_carries_riders: true,
             moved_prims_carry_riders: false,
             physics_sit: true,
@@ -449,11 +462,12 @@ fn from_config(config: &Config) -> (JoltConfig, Vec<String>, bool, Option<String
         8_388_607,
         &mut warnings,
     );
+    // Pin10 (JoltConfig.cs 235-236): 0 is automatic, so the bound is 0, not 1.
     parsed.max_body_pairs = i(
         config,
         "MaxBodyPairs",
         parsed.max_body_pairs,
-        1,
+        0,
         8_388_607,
         &mut warnings,
     );
@@ -461,7 +475,7 @@ fn from_config(config: &Config) -> (JoltConfig, Vec<String>, bool, Option<String
         config,
         "MaxContactConstraints",
         parsed.max_contact_constraints,
-        1,
+        0,
         8_388_607,
         &mut warnings,
     );
@@ -509,14 +523,24 @@ fn from_config(config: &Config) -> (JoltConfig, Vec<String>, bool, Option<String
         0.5,
         &mut warnings,
     );
-    parsed.sleep_velocity_threshold = f(
-        config,
-        "SleepVelocityThreshold",
-        parsed.sleep_velocity_threshold,
-        0.001,
-        1.0,
-        &mut warnings,
-    );
+    // Pin10 (JoltConfig.cs 244-253): a value that parses is the operator's and
+    // counts as set; an invalid one warns, naming the rate-dependent thresholds,
+    // and does not count as set, leaving the default for the region's physics
+    // rate to pick.
+    if let Some(raw) = config.get(SECTION, "SleepVelocityThreshold") {
+        match try_f(raw, 0.001, 1.0) {
+            Some(value) => {
+                parsed.sleep_velocity_threshold = value;
+                parsed.sleep_velocity_threshold_set = true;
+            }
+            None => warnings.push(format!(
+                "[Jolt] SleepVelocityThreshold = \"{raw}\" is invalid (expected a finite number in [0.001, 1]); using the threshold for the region's physics rate ({} at {} Hz and above, {} below).",
+                csharp_g(ENGINE_SLEEP_VELOCITY_THRESHOLD),
+                csharp_g(DEFAULT_PHYSICS_STEP_RATE),
+                csharp_g(SLOW_RATE_SLEEP_VELOCITY_THRESHOLD),
+            )),
+        }
+    }
     parsed.keyframed_motion_carries_riders = b(
         config,
         "KeyframedMotionCarriesRiders",
@@ -1566,6 +1590,83 @@ mod tests {
             } else {
                 assert!(loaded.warnings.is_empty(), "{raw}: {:?}", loaded.warnings);
             }
+        }
+    }
+
+    /// Pin10 (`JoltConfig.cs` 235-236, D157's amendment): both keys default
+    /// to 0, which means automatic, and the clamp floor is 0, not 1. Pin9
+    /// defaulted them to 65536 and 16384 and rejected 0.
+    #[test]
+    fn max_body_pairs_and_max_contact_constraints_default_to_automatic() {
+        let bare = load(&Config::parse("[Jolt]\n").unwrap(), 0.0909);
+        assert_eq!(bare.config.max_body_pairs, 0);
+        assert_eq!(bare.config.max_contact_constraints, 0);
+        assert!(bare.warnings.is_empty());
+        let zero = Config::parse("[Jolt]\nMaxBodyPairs = 0\nMaxContactConstraints = 0\n").unwrap();
+        let loaded = load(&zero, 0.0909);
+        assert_eq!(loaded.config.max_body_pairs, 0);
+        assert_eq!(loaded.config.max_contact_constraints, 0);
+        assert!(loaded.warnings.is_empty());
+        let set =
+            Config::parse("[Jolt]\nMaxBodyPairs = 1024\nMaxContactConstraints = 512\n").unwrap();
+        let loaded = load(&set, 0.0909);
+        assert_eq!(loaded.config.max_body_pairs, 1024);
+        assert_eq!(loaded.config.max_contact_constraints, 512);
+        for (raw, key) in [("-1", "MaxBodyPairs"), ("nope", "MaxContactConstraints")] {
+            let text = format!("[Jolt]\n{key} = {raw}\n");
+            let config = Config::parse(&text).unwrap();
+            let loaded = load(&config, 0.0909);
+            assert_eq!(loaded.config.max_body_pairs, 0, "{key}");
+            assert_eq!(loaded.config.max_contact_constraints, 0, "{key}");
+            let warning = format!(
+                "[Jolt] {key} = \"{raw}\" is invalid (expected an integer in [0, 8388607]); using the default 0."
+            );
+            assert!(
+                loaded.warnings.contains(&warning),
+                "{key}: {:?}",
+                loaded.warnings
+            );
+        }
+    }
+
+    /// Pin10 (`JoltConfig.cs` 244-253, D157's amendment): the threshold counts
+    /// as set only when the key parses; an invalid value warns with the exact
+    /// text below and leaves the default for the region's physics rate to pick.
+    #[test]
+    fn sleep_velocity_threshold_counts_as_set_only_when_it_parses() {
+        let bare = load(&Config::parse("[Jolt]\n").unwrap(), 0.0909);
+        assert_eq!(
+            bare.config.sleep_velocity_threshold.to_bits(),
+            0.03f32.to_bits()
+        );
+        assert!(!bare.config.sleep_velocity_threshold_set);
+        assert!(bare.warnings.is_empty());
+        let set = Config::parse("[Jolt]\nSleepVelocityThreshold = 0.5\n").unwrap();
+        let loaded = load(&set, 0.0909);
+        assert_eq!(
+            loaded.config.sleep_velocity_threshold.to_bits(),
+            0.5f32.to_bits()
+        );
+        assert!(loaded.config.sleep_velocity_threshold_set);
+        assert!(loaded.warnings.is_empty());
+        for raw in ["nope", "2", "0.0001", "-0.5"] {
+            let text = format!("[Jolt]\nSleepVelocityThreshold = {raw}\n");
+            let config = Config::parse(&text).unwrap();
+            let loaded = load(&config, 0.0909);
+            assert_eq!(
+                loaded.config.sleep_velocity_threshold.to_bits(),
+                0.03f32.to_bits(),
+                "{raw}"
+            );
+            assert!(!loaded.config.sleep_velocity_threshold_set, "{raw}");
+            let warning = format!(
+                "[Jolt] SleepVelocityThreshold = \"{raw}\" is invalid (expected a finite number in [0.001, 1]); using the threshold for the region's physics rate (0.03 at 45 Hz and above, 0.06 below)."
+            );
+            assert!(
+                loaded.warnings.contains(&warning),
+                "{raw}: {:?}",
+                loaded.warnings
+            );
         }
     }
 

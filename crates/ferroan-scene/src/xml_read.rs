@@ -984,6 +984,8 @@ pub(crate) fn blank_item(now: u32) -> InventoryItem {
         flags: 0,
         experience_id: Uuid::nil(),
         running: true,
+        perms_granter: Uuid::nil(),
+        perms_mask: 0,
     }
 }
 
@@ -1066,6 +1068,8 @@ pub fn blank_part() -> ObjectPart {
         inventory_serial: None,
         allow_unsit: true,
         scripted_sit_only: false,
+        // `SitFlagsStored` is runtime-only: the pin keeps no column for it.
+        sit_flags_stored: 0,
         from_user_inventory_item_id: Uuid::nil(),
     }
 }

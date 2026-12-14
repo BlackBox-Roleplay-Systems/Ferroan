@@ -671,6 +671,8 @@ mod tests {
             flags: recorded["flags"].as_u64().expect("flags") as u32,
             experience_id: fx_uuid(&recorded["experience_id"]),
             running: true,
+            perms_granter: Uuid::nil(),
+            perms_mask: 0,
         }
     }
 

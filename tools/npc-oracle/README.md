@@ -12,6 +12,18 @@ twice, once through the `[NPC]` block extracted from that file and once through
 the whole file, so the stock region is recorded from the pin's own bytes and not
 from a transcription.
 
+Q631 adds the third fixture, `session.txt`: twenty-one scenarios that run the
+pinned `BotManager` — `CreateBot`'s two doors (423–431, 434–446) over the shared
+body `CreateBotIn` (486–556), `RemoveBot` (558–574), `IsBot` (576–580),
+`GetBotOwner` (590–594), `GetBotName` (582–588), `OutfitKey` (323–327),
+`SaveOutfitToDatabase` (1594–1625) and `RemoveRegion` (229–250) — and record what
+each decided: the six `OutfitKey` literals beside the seven relations that tell
+the derivation apart, the seat and the stored record for each create, which of
+the pin's four appearance fallbacks (494–527) ran, the three refusal reasons, and
+the gate's four clauses and the state each remove left. Every drawn value is
+recorded as a relation, never as a value; see
+[the fixture README](../../fixtures/npc/README.md).
+
 Q628 adds the second fixture, `create.txt`: sixteen scenarios that run the
 pinned `CreateNPC` (151–244), `SetNPCAppearance` (121–149) and `DeleteNPC`
 (417–449) whole over the Q628 doubles, and record what each decided — the seat
@@ -27,6 +39,15 @@ oracle does not record the arrival's look and turn: the pinned
 `ScenePresence.cs` is not compiled here, and [DECISIONS.md](../../docs/DECISIONS.md)
 D193 records the cited constants instead.
 
+Q629 adds the third fixture, `move-sit-stand.txt`: sixteen scenarios that run
+the pinned `MoveToTarget` (246–266), `Sit` (329–340) and `Stand` (364–375) over
+the same doubles, and record the module's own verdicts — the two lookups and
+the seated/ground-sitting refusal, the arguments the presence move is handed,
+the zero offset the sit passes, and the three answers. The presence-level half
+of the row is not recorded here: `ScenePresence.cs` is not compiled, so the
+clamp, the terrain lift, the fly rule, the sit pose and the stand pose are
+ported constants cited in the tests, as D193 records.
+
 It is not part of `cargo xtask check`. Set `FERROAN_REF` to the absolute
 reference root:
 
@@ -35,10 +56,13 @@ FERROAN_REF=/abs/path/to/reference-root cargo xtask npc-oracle verify
 FERROAN_REF=/abs/path/to/reference-root cargo xtask npc-oracle generate
 ```
 
-`generate` rewrites `fixtures/npc/config.txt` and its `digest.txt`, and
-`fixtures/npc/create.txt` and its `create-digest.txt`; `verify`
-regenerates both into memory, compares each byte for byte, names the first
-differing line, and then checks each digest. The run is reproducible: two runs
+`generate` rewrites `fixtures/npc/config.txt` and its `digest.txt`,
+`fixtures/npc/create.txt` and its `create-digest.txt`,
+`fixtures/npc/move-sit-stand.txt` and its
+`move-sit-stand-digest.txt`, and `fixtures/npc/session.txt` and its
+`session-digest.txt`; `verify` regenerates all four into memory, compares each
+byte for byte, names the first differing line, and then checks each digest. The
+run is reproducible: two runs
 over the same pin write identical bytes. The fixtures record the pin, Nini
 0.9.2.16 and OpenMetaverse 1.2.9 but deliberately **no runtime line** — neither
 a Nini read, the module's field assignment nor a create verdict consults a
@@ -58,7 +82,10 @@ required to calculate version height". This oracle has **no pin
 `PresenceType.cs`, `IRegionModuleBase.cs` and `ISharedRegionModule.cs` from the
 reference checkout as single files (`NpcOracle.csproj`) against the NuGet
 packages and the world doubles in `Stubs.cs`, so the shared depth-1 reference
-root builds it as it stands. `xtask` still checks that the root's
+root builds it as it stands, and Q631 adds four more single files to that list —
+`BotManager.cs` and `IBotManager.cs`, the two the row ports, and
+`ColliderData.cs` and `ChatTypeEnum.cs`, the two `BotManager.cs` names by type
+(`NpcOracle.csproj`). `xtask` still checks that the root's
 `OpenSim-Tranquillity` HEAD equals the `REFERENCES.md` pin and is clean before
 it runs, and the program takes the 40-hex revision as an argument and rejects
 anything else.
@@ -93,7 +120,27 @@ as `NPCAvatar.cs` 80 does), its `Name` and its `Close` → `RemoveClient(AgentId
 false)`. What a double leaves out is noted at each member and carries no
 recording. The logger records only while a probe runs, so a configuration
 recording that reaches it still throws. The chat, move and sit paths are not
-driven — those are P5.42 to P5.44, and the bot module's session is P5.45.
+driven — those are P5.42 to P5.44.
+
+`BotStubs.cs` is Q631's: the world the pinned `BotManager.cs` names and `Stubs.cs`
+does not carry, so that file compiles as a single one and the Q631 scenarios run
+it. `ContactPoint`, `CollisionEventUpdate` and an abstract `PhysicsActor` with
+the one `OnCollisionUpdate` event the collision bridge subscribes to;
+`ICommands`, `ICommandConsole` and the `MainConsole` static holder
+`RegisterConsoleCommands` (1821–1834) writes through; `OSChatMessage`,
+`GridInstantMessage`, `EventManager` and the `scriptEvents` mask the typing and
+collision branches build; `IScene`, `IScriptModule`, `IAvatarService`,
+`AvatarData`, `SceneObjectPart`, `SceneObjectGroup`, `EntityIntersection`,
+`ITerrainChannel`, `ScenePresenceAnimator`, `ColliderData` and `ChatTypeEnum`;
+`PersistentBotRecord` and `BotPersistenceManager`, the two the persistence field
+(157) needs and P5.45a will replace; and a partial `Scene`, `ScenePresence`,
+`NPCAvatar`, `AvatarAppearance` and `RegionInfo` carrying the members
+`BotManager.cs` reads and `Stubs.cs`' copies do not. Each member's comment names
+the pin line it stands in for and says what it leaves out. Nothing in
+`BotStubs.cs` is copied from the reference tree, and no Q627 or Q628 verdict
+depends on a double here: `Stubs.cs` changes are five `partial` keywords, the
+appearance copy constructor carrying the Q631 marker so a recording can read
+which look a create took, and a counter on `ResetMoveToTarget`.
 
 The cap field `m_MaxNumberNPCperScene` (`NPCModule.cs` 48) is private, so the
 oracle reads it by reflection with `BindingFlags.Instance | BindingFlags.NonPublic`
@@ -175,8 +222,75 @@ appearance changes and five deletes:
   false, and a deleted id creates again. `delete-non-npc-presence` records that
   a presence the module does not know survives with its circuit.
 
+Twenty-one more run the pinned `BotManager` over the Q631 doubles:
+
+- `outfit-key` runs the pinned `OutfitKey` and records six literals plus the
+  seven relations — the fold, the owner in the key, the name in the key,
+  stability, the accented name against its ASCII spelling, and the two
+  characters that part `ToLowerInvariant` (326) from Rust's full special
+  casing, U+0130 and a word-final U+03A3 — which is what makes the
+  OpenMetaverse build's `Utils.MD5String` and `UUID.Parse` byte order recorded
+  facts rather than a reading of a transcription.
+- `create-bot-door` and `create-osnpc-door-flags` run the two `CreateBot` doors
+  and record the seat's identity, the stored record (bot id, owner, script item,
+  scene, path-event list), the sense flag, the owner's look the create copied and
+  the registration the `bot*` door gives the creating script.
+- `create-osnpc-door-unowned` records the `OS_NPC_NOT_OWNED` shape: a zero
+  record owner, a zero NPC owner, and a stranger admitted by the remove gate
+  because an unowned NPC admits anybody (484).
+- `create-outfit-used`, `create-outfit-empty-and-missing` and
+  `create-outfit-other-owner` record which of the pin's four fallbacks ran
+  (494–527): a saved outfit, the owner's own look, the avatar service's stored
+  appearance or the empty one — and that the owner's entry is keyed by the owner,
+  so a second owner's create takes its own look and the first still gets what it
+  saved. The save runs through the pin's own `SaveOutfitToDatabase`.
+- `create-child-owner-service` and `create-child-owner-no-service` seat the owner
+  as a child agent, the case that reaches the avatar-service step (515–527), with
+  and without a registered `IAvatarService`.
+- `create-owner-absent` creates for an owner the region does not hold, which
+  `FindSceneForRootAgent` (298–314) still answers with the first scene it holds.
+- `create-no-scene`, `create-no-npc-module` and `create-at-cap` record the three
+  refusals and their `reason` strings; `create-at-cap` runs the pinned
+  `CreateNPC` at its cap through the bot door.
+- `create-two-bots` records two creates differing in id, both seated, both bots
+  and both owned.
+- `remove-owner`, `remove-other-caller`, `remove-self` and `remove-zero-caller`
+  record the gate's four clauses (276–282 against `NPCModule.cs` 451–467 and
+  482–486) and the state each left: the presence, the record, the persistence
+  notification, the velocity and the move-stop count.
+- `remove-unknown` and `remove-npc-not-a-bot` record the two ids the session does
+  not hold — an id nothing knows, and a plain NPC the module holds but the
+  session does not — and that neither runs anything.
+- `remove-after-npc-door` records what the pin does when the NPC door already
+closed the bot: `DeleteNPC` (417–449) takes the id out of `m_avatars` and leaves
+`m_bots`, so `CheckPermissions`'s lookup misses and answers false (462–465)
+before any permission clause runs, and both the owner's `RemoveBot` and a zero
+caller's are refused — the record survives, the owner still answers, and no
+persistence notification is sent.
+
+`session_verdicts_match_the_session_oracle` and
+`create_and_remove_a_bot_writes_nothing_to_the_region_store` in
+`crates/ferroan-scene/src/frame.rs` run them through the Ferroan doors and
+compare every recorded verdict that has a counterpart; the skips and their
+reasons are at the tests.
+`the_remove_door_refuses_a_bot_whose_npc_is_already_gone` in the same file holds
+that last refusal as behaviour rather than as a fixture comparison, because
+Ferroan has no persistence call to compare yet.
+
 `create_verdicts_match_the_create_oracle`,
 `set_appearance_verdicts_match_the_create_oracle` and
 `delete_verdicts_match_the_create_oracle` in `crates/ferroan-scene/src/frame.rs`
 run every scenario through the Ferroan doors and compare every recorded verdict
 that has a counterpart; the skips and their reasons are at the tests.
+
+`move_sit_stand_verdicts_match_the_move_sit_stand_oracle` in
+`crates/ferroan-scene/src/frame.rs` runs all sixteen Q629 scenarios through the
+Ferroan doors and compares every recorded verdict that has a counterpart. The
+keys without one are skipped with the reasons recorded at the test: `no_fly`
+and `land_at_target`, which the doubled presence echoes as arguments while
+Ferroan's presence applies the pin's fly rule to them; `avatar_is_record` and
+`avatar_not_first`, reference equality between the pin's `NPCAvatar`
+instances; `agent_matches` and `part_matches`, whose scenario names a part no
+scene holds; the four zero-offset lines, structural in Ferroan's door because
+`npc_sit` takes no offset; and `sit_calls` and `stand_calls`, call counts the
+doubled presence keeps and a door with no tally of has.

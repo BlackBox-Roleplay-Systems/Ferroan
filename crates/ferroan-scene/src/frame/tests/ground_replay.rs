@@ -37,7 +37,7 @@
 //! `ground.sha256` covers the recording.
 
 use super::*;
-use ferroan_scripting::{RegionNote, SceneArgs};
+use ferroan_scripting::{RegionNote, SceneArgs, SessionId};
 
 /// The pin the recording is of (REFERENCES.md, `OpenSim-Tranquillity`).
 const GROUND_PIN: &str = "7dbaf74dd6d4c520d31875b7e37a31fade29323a";
@@ -603,7 +603,9 @@ fn a_gone_part_answers_the_pins_null_host() {
         &frame,
         SceneCall {
             func: SCENE_GROUND,
+            session: SessionId::Item(Uuid::nil()),
             owner: SceneOwner::Part(gone),
+            item: None,
             args: ground_args([1.0, 2.0, 3.0]),
         },
     );
@@ -615,7 +617,9 @@ fn a_gone_part_answers_the_pins_null_host() {
         &frame,
         SceneCall {
             func: SCENE_GROUND,
+            session: SessionId::Item(Uuid::nil()),
             owner: SceneOwner::Local(4242),
+            item: None,
             args: ground_args([1.0, 2.0, 3.0]),
         },
     );
@@ -626,7 +630,9 @@ fn a_gone_part_answers_the_pins_null_host() {
         &frame,
         SceneCall {
             func: SCENE_GROUND_SLOPE,
+            session: SessionId::Item(Uuid::nil()),
             owner: SceneOwner::Part(gone),
+            item: None,
             args: ground_args([1.0, 2.0, 3.0]),
         },
     );
@@ -637,7 +643,9 @@ fn a_gone_part_answers_the_pins_null_host() {
         &frame,
         SceneCall {
             func: SCENE_GROUND_NORMAL,
+            session: SessionId::Item(Uuid::nil()),
             owner: SceneOwner::Part(gone),
+            item: None,
             args: ground_args([1.0, 2.0, 3.0]),
         },
     );
@@ -649,7 +657,9 @@ fn a_gone_part_answers_the_pins_null_host() {
         &frame,
         SceneCall {
             func: SCENE_GROUND_CONTOUR,
+            session: SessionId::Item(Uuid::nil()),
             owner: SceneOwner::Part(gone),
+            item: None,
             args: ground_args([1.0, 2.0, 3.0]),
         },
     );
@@ -661,7 +671,9 @@ fn a_gone_part_answers_the_pins_null_host() {
         &frame,
         SceneCall {
             func: SCENE_WATER,
+            session: SessionId::Item(Uuid::nil()),
             owner: SceneOwner::Part(gone),
+            item: None,
             args: ground_args([1.0, 2.0, 3.0]),
         },
     );
@@ -687,7 +699,9 @@ fn a_frame_without_terrain_answers_what_a_null_world_answers() {
         &frame,
         SceneCall {
             func: SCENE_GROUND,
+            session: SessionId::Item(Uuid::nil()),
             owner: SceneOwner::Part(live),
+            item: None,
             args: ground_args([0.0, 0.0, 0.0]),
         },
     );
@@ -697,7 +711,9 @@ fn a_frame_without_terrain_answers_what_a_null_world_answers() {
         &frame,
         SceneCall {
             func: SCENE_GROUND_SLOPE,
+            session: SessionId::Item(Uuid::nil()),
             owner: SceneOwner::Part(live),
+            item: None,
             args: ground_args([0.0, 0.0, 0.0]),
         },
     );
@@ -707,7 +723,9 @@ fn a_frame_without_terrain_answers_what_a_null_world_answers() {
         &frame,
         SceneCall {
             func: SCENE_GROUND_NORMAL,
+            session: SessionId::Item(Uuid::nil()),
             owner: SceneOwner::Part(live),
+            item: None,
             args: ground_args([0.0, 0.0, 0.0]),
         },
     );
@@ -717,7 +735,9 @@ fn a_frame_without_terrain_answers_what_a_null_world_answers() {
         &frame,
         SceneCall {
             func: SCENE_GROUND_CONTOUR,
+            session: SessionId::Item(Uuid::nil()),
             owner: SceneOwner::Part(live),
+            item: None,
             args: ground_args([0.0, 0.0, 0.0]),
         },
     );
@@ -727,7 +747,9 @@ fn a_frame_without_terrain_answers_what_a_null_world_answers() {
         &frame,
         SceneCall {
             func: SCENE_WATER,
+            session: SessionId::Item(Uuid::nil()),
             owner: SceneOwner::Part(live),
+            item: None,
             args: ground_args([0.0, 0.0, 0.0]),
         },
     );

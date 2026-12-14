@@ -7,10 +7,11 @@
 //! `GridServerPostHandler` on a loopback server over the Null provider and
 //! over MySQL into `fixtures/grid/service.json` and `service-mysql.json`.
 //! These tests replay the recorded steps — the seed rows through the store the
-//! service holds, the POST bodies through the Rust handler on its router — and
-//! compare the status, the content type and the reply bytes. The fixture
-//! carries the realm and the behavior keys the run used, so the settings come
-//! from the recording and cannot drift beside it.
+//! service holds, the POST bodies through the Rust handler on its router, and
+//! each `NAME` form through [`RegionUri::parse`] field by field — and compare
+//! the status, the content type, the reply bytes and the parsed fields. The
+//! fixture carries the realm and the behavior keys the run used, so the
+//! settings come from the recording and cannot drift beside it.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::collections::BTreeMap;
@@ -22,7 +23,9 @@ use axum::http::{Request, header};
 use ferroan_config::Config;
 use ferroan_db::{Backend, Pool};
 use ferroan_http::MAX_QUERY_BYTES;
-use ferroan_services::grid::{GridHttp, GridService, GridSettings, SystemClock};
+use ferroan_services::grid::{
+    FAILURE_XML, GridHttp, GridService, GridSettings, RegionUri, SystemClock,
+};
 use ferroan_services::regions::{MySqlRegionData, NullRegionData, RegionData, RegionStore};
 use serde_json::Value;
 use tower::ServiceExt;
@@ -143,6 +146,17 @@ async fn replay(
     fixture: &Value,
 ) {
     let router = http.clone().into_router();
+    // The boundary the row names is `IsValid`, and not a throw: the pin's
+    // `Parse` carries no `throw` and every window read clamps
+    // (`region_uri.rs`), so `refused` is expected to stay at zero and a
+    // fixture of only accepted names would pass every assertion below while
+    // proving nothing about the refusals. `valid` and `invalid` have to be
+    // non-zero for the parse to be compared both ways.
+    let mut forms = 0usize;
+    let mut accepted = 0usize;
+    let mut refused = 0usize;
+    let mut invalid = 0usize;
+    let mut lookups = 0usize;
     for step in fixture["steps"].as_array().unwrap() {
         let label = step["label"].as_str().unwrap();
         match step["kind"].as_str().unwrap() {
@@ -221,10 +235,121 @@ async fn replay(
                     .unwrap();
                 let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
                 assert_eq!(hex, step["reply"].as_str().unwrap(), "{label}");
+                if step["body"].as_str().unwrap().contains("by_name") {
+                    lookups += 1;
+                }
+            }
+            "uri" => {
+                forms += 1;
+                let name = step["name"].as_str().unwrap();
+                match RegionUri::parse(name) {
+                    Err(fault) => {
+                        refused += 1;
+                        let threw = step["threw"].as_str().unwrap_or_else(|| {
+                            panic!(
+                                "{label}: the pin parsed {name:?} and the Rust parse refused it: {fault}"
+                            )
+                        });
+                        // The oracle records `error.GetType().Name`
+                        // (`tools/grid-oracle/ServiceMode.cs` 235), so the value
+                        // is a concrete type such as `ArgumentException`, and no
+                        // BCL exception type is named `Exception*`: the prefix
+                        // this arm used to require could not match a correctly
+                        // recorded pin exception, so a form that threw would have
+                        // failed the replay against a right answer. What the step
+                        // records is that the pin threw and named the type — the
+                        // shape the seed arm above reads — and the agreement under
+                        // test is the refusal itself, which the unwrap above
+                        // already enforces by panicking when the pin parsed the
+                        // form and this side refused it. No recorded `uri` form
+                        // throws today, so the arm is unreachable from the
+                        // committed fixture; the correction is for the next
+                        // regeneration that records one.
+                        assert!(
+                            !threw.is_empty(),
+                            "{label}: the pin recorded an empty throw name for {name:?} and the Rust parse refused it: {fault}"
+                        );
+                    }
+                    Ok(uri) => {
+                        accepted += 1;
+                        assert!(
+                            step["threw"].is_null(),
+                            "{label}: the pin threw {} for {name:?} and the Rust parse answered",
+                            step["threw"]
+                        );
+                        let is_valid = uri.is_valid();
+                        assert_eq!(
+                            is_valid,
+                            step["valid"].as_bool().unwrap(),
+                            "{label}: {name:?} is valid"
+                        );
+                        if !is_valid {
+                            invalid += 1;
+                        }
+                        assert_eq!(
+                            uri.flags,
+                            step["flags"].as_u64().unwrap() as u32,
+                            "{label}: {name:?} flags"
+                        );
+                        assert_eq!(
+                            uri.schema,
+                            step["schema"].as_str().unwrap(),
+                            "{label}: {name:?} schema"
+                        );
+                        assert_eq!(
+                            uri.host,
+                            step["host"].as_str().unwrap(),
+                            "{label}: {name:?} host"
+                        );
+                        assert_eq!(
+                            uri.port,
+                            step["port"].as_i64().unwrap() as i32,
+                            "{label}: {name:?} port"
+                        );
+                        assert_eq!(
+                            uri.region_name,
+                            step["regionName"].as_str().unwrap(),
+                            "{label}: {name:?} region name"
+                        );
+                        assert_eq!(
+                            uri.username,
+                            step["username"].as_str().unwrap(),
+                            "{label}: {name:?} username"
+                        );
+                        for (field, got, want) in [
+                            ("x", uri.x, step["x"].as_i64().unwrap() as i32),
+                            ("y", uri.y, step["y"].as_i64().unwrap() as i32),
+                            ("z", uri.z, step["z"].as_i64().unwrap() as i32),
+                        ] {
+                            assert_eq!(got, want, "{label}: {name:?} {field}");
+                        }
+                        assert_eq!(
+                            uri.host_url(),
+                            step["hostUrl"].as_str().unwrap(),
+                            "{label}: {name:?} host url"
+                        );
+                        assert_eq!(
+                            uri.region_host_port_space_name(),
+                            step["regionHostPortSpaceName"].as_str().unwrap(),
+                            "{label}: {name:?} space name"
+                        );
+                        assert_eq!(
+                            uri.is_local_grid(),
+                            step["isLocalGrid"].as_bool().unwrap(),
+                            "{label}: {name:?} is local"
+                        );
+                    }
+                }
             }
             other => panic!("{label}: unknown step kind {other}"),
         }
     }
+    assert!(
+        forms > 0 && invalid > 0 && accepted > invalid,
+        "the fixture recorded {forms} name forms, {accepted} the pin answered a URI for \
+         ({invalid} of them invalid) and {refused} threw"
+    );
+    assert!(lookups > 0, "the fixture recorded no name-lookup POST step");
 }
 
 /// `http.query-bytes`: a request body past the cap is refused before the
@@ -249,6 +374,90 @@ async fn a_grid_body_past_the_query_limit_is_refused() {
         refused(ferroan_diag::HTTP_QUERY_BYTES),
         "http.query-bytes reported the refusal, and the handler did not read the body"
     );
+}
+
+/// `grid.name-bytes` and `grid.search-max`, the two bounds the name lookups
+/// carry that the pin does not. The pin answers both — `MAX=1025` recorded a
+/// row in the first run of `service-generate` — so neither has a step in the
+/// fixture, and these two refusals are checked here with their readouts, the
+/// way the body bound above is. The counter is a delta around this test's own
+/// requests rather than a presence check: both ids are process-wide and the two
+/// assertions share one process with every other test in the binary.
+#[tokio::test]
+async fn the_name_and_max_bounds_refuse_and_report() {
+    let http = GridHttp::open(&null_config(false)).await.unwrap();
+    let router = http.into_router();
+
+    let name_before = limit_hits(ferroan_diag::GRID_NAME_BYTES);
+    let max_before = limit_hits(ferroan_diag::GRID_SEARCH_MAX);
+
+    // One byte past `MAXIMUM_NAME_BYTES`, 8 KiB.
+    let response = router
+        .clone()
+        .oneshot(
+            Request::post("/grid")
+                .body(Body::from(format!(
+                    "METHOD=get_region_by_name&NAME={}",
+                    "a".repeat(8 * 1024 + 1)
+                )))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        response.status(),
+        200,
+        "the refusal is a document, not a status"
+    );
+    let bytes = to_bytes(response.into_body(), MAX_QUERY_BYTES)
+        .await
+        .unwrap();
+    assert_eq!(bytes, FAILURE_XML, "a NAME past the bound");
+
+    // One past `MAXIMUM_SEARCH_RESULTS`, 1,024.
+    let response = router
+        .clone()
+        .oneshot(
+            Request::post("/grid")
+                .body(Body::from(
+                    "METHOD=get_regions_by_name&NAME=Ferroan&MAX=1025",
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        response.status(),
+        200,
+        "the refusal is a document, not a status"
+    );
+    let bytes = to_bytes(response.into_body(), MAX_QUERY_BYTES)
+        .await
+        .unwrap();
+    assert_eq!(bytes, FAILURE_XML, "a MAX past the bound");
+
+    assert_eq!(
+        limit_hits(ferroan_diag::GRID_NAME_BYTES),
+        name_before + 1,
+        "grid.name-bytes reported exactly this test's one refusal"
+    );
+    assert_eq!(
+        limit_hits(ferroan_diag::GRID_SEARCH_MAX),
+        max_before + 1,
+        "grid.search-max reported exactly this test's one refusal"
+    );
+}
+
+/// The refusal count of one limit id, read out of the metrics render and zero
+/// when the id has not been hit.
+fn limit_hits(id: &str) -> u64 {
+    let line = format!("ferroan_limit_hits_total{{limit=\"{id}\",action=\"refuse\"}}");
+    ferroan_diag::metrics()
+        .lines()
+        .find(|entry| entry.starts_with(&line))
+        .and_then(|entry| entry.rsplit(' ').next())
+        .and_then(|count| count.parse().ok())
+        .unwrap_or(0)
 }
 
 /// `AllowllHTTPRequestIn` in the section, which is where `ServiceAuth.Create`

@@ -1,0 +1,100 @@
+pin 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+engine InWorldz.Phlox
+script touch 25c2d7bf3221156e5e4d11a6dd47441ff523171e97b7c5be21779370760109dc
+script fold 2ff7e4defe0cf9a72a9ca252522c9734a52511387eee60839a75d01f90922ac8
+script repeat 032deb54f33db169268b5faae2ded5bef1d4ca8acdd46d660d9085a55372d0d4
+script collide 2fe4eb22e9e8527c2ea9a7e7304ed05df208fb83588f3731d29a743b864f7452
+script idle 6daaa6c11bf7724a8d726a077014f2c630b8be7d3e89d673b7fd249ca72a1c99
+script land 87f6a5a6cb9ba94944c7b16b94f33926e00fa4f1f373c1da713fa869a5313e81
+section touch
+toucher 00000000-0000-0000-0000-000000005555 at 12.5 50 23
+event STATE_ENTRY ran
+event TOUCH_START ran
+detect TOUCH_START 1
+record 0 key 00000000-0000-0000-0000-000000005555 name 7465737466697273746e616d6520746573746c6173746e616d65 type 1 pos 12.5 50 23 grab 0 0 0 link 0
+arg TOUCH_START 1
+said entry
+said tstart 1
+queue after 0
+section fold
+toucher 00000000-0000-0000-0000-000000005555 at 12.5 50 23
+grab-offset 1.5 -2.5 3.5
+event STATE_ENTRY ran
+event TOUCH_START ran
+detect TOUCH_START 1
+record 0 key 00000000-0000-0000-0000-000000005555 name 7465737466697273746e616d6520746573746c6173746e616d65 type 1 pos 12.5 50 23 grab 0 0 0 link 0
+arg TOUCH_START 1
+event TOUCH ran
+detect TOUCH 1
+record 0 key 00000000-0000-0000-0000-000000005555 name 7465737466697273746e616d6520746573746c6173746e616d65 type 1 pos 12.5 50 23 grab 0 0 0 link 0
+arg TOUCH 1
+event TOUCH dropped
+detect TOUCH 1
+record 0 key 00000000-0000-0000-0000-000000005555 name 7465737466697273746e616d6520746573746c6173746e616d65 type 1 pos 12.5 50 23 grab 1.5 -2.5 3.5 link 0
+arg TOUCH 1
+event TOUCH ran
+detect TOUCH 1
+record 0 key 00000000-0000-0000-0000-000000005555 name 7465737466697273746e616d6520746573746c6173746e616d65 type 1 pos 12.5 50 23 grab 1.5 -2.5 3.5 link 0
+arg TOUCH 1
+said entry
+said tstart
+said touch
+said touch
+folded 1
+queue after 0
+section repeat
+toucher 00000000-0000-0000-0000-000000005555 at 12.5 50 23
+touches at 99 0
+touches at 100 1
+touches at 199 1
+touches at 200 2
+touches after end 2
+touches at 400 2
+event STATE_ENTRY ran
+event TOUCH_START ran
+detect TOUCH_START 1
+record 0 key 00000000-0000-0000-0000-000000005555 name 7465737466697273746e616d6520746573746c6173746e616d65 type 1 pos 12.5 50 23 grab 0 0 0 link 0
+arg TOUCH_START 1
+event TOUCH ran
+detect TOUCH 1
+record 0 key 00000000-0000-0000-0000-000000005555 name 7465737466697273746e616d6520746573746c6173746e616d65 type 1 pos 12.5 50 23 grab 0 0 0 link 0
+arg TOUCH 1
+event TOUCH ran
+detect TOUCH 1
+record 0 key 00000000-0000-0000-0000-000000005555 name 7465737466697273746e616d6520746573746c6173746e616d65 type 1 pos 12.5 50 23 grab 0 0 0 link 0
+arg TOUCH 1
+event TOUCH_END ran
+detect TOUCH_END 1
+record 0 key 00000000-0000-0000-0000-000000005555 name 7465737466697273746e616d6520746573746c6173746e616d65 type 1 pos 12.5 50 23 grab 0 0 0 link 0
+arg TOUCH_END 1
+said entry
+said tstart
+said touch
+said touch
+said tend
+queue after 0
+section no-handler
+collider 00000000-0000-0000-0000-000000006666 name box at 1 2 3
+event collide STATE_ENTRY ran
+event collide COLLISION_START ran
+detect collide COLLISION_START 1
+record collide 0 key 00000000-0000-0000-0000-000000006666 name 626f78 type 0 pos 1 2 3 grab 0 0 0 link 0
+arg collide COLLISION_START 1
+event idle STATE_ENTRY ran
+event idle COLLISION_START dropped
+detect idle COLLISION_START 1
+record idle 0 key 00000000-0000-0000-0000-000000006666 name 626f78 type 0 pos 1 2 3 grab 0 0 0 link 0
+arg idle COLLISION_START 1
+said entry
+said collide 1
+queue collide after 0
+queue idle after 0
+section land
+prim at 12.5 40 23
+event STATE_ENTRY ran
+event LAND_COLLISION ran
+detect LAND_COLLISION 0
+arg LAND_COLLISION 12.5 40 23
+said entry
+said land
+queue after 0

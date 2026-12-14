@@ -27,7 +27,7 @@
 //   Source/OpenSim.Services.GridService/GridServiceBase.cs (the storage keys
 //     38–77)
 //   Source/OpenSim.Services.GridService/GridService.cs (the [GridService]
-//     settings 65–86)
+//     settings 65–86, with AllowHypergridMapSearch at 55 and 81)
 //   Source/OpenSim.Framework/ServiceAuth/ServiceAuth.cs (Create 39–67)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a (Pin10)
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
@@ -153,6 +153,20 @@ fn settings(config: &Config) -> Result<GridSettings, GridError> {
             region_flags.push((key.to_owned(), value.to_owned()));
         }
     }
+
+    // `AllowHypergridMapSearch` (`GridService.cs` 55 and 81). The pin's map
+    // search and `HypergridLinker.LinkRegion` (566–585, 688–723) need a
+    // hypergrid linker this build does not have before P1.14, so the value is
+    // read for the `GetBoolean` refusal it would earn and then dropped: a
+    // configuration that asks for it is warned about and hypergrid map search
+    // stays off, which is the recorded decision for Q29d (docs/DECISIONS.md).
+    // A host-bearing URI answers as C# answers a non-local host either way.
+    if section_bool(config, "AllowHypergridMapSearch", false)? {
+        tracing::warn!(
+            "grid: AllowHypergridMapSearch is set, but hypergrid map search stays off until P1.14"
+        );
+    }
+
     Ok(GridSettings {
         delete_on_unregister: section_bool(config, "DeleteOnUnregister", true)?,
         allow_duplicate_names: section_bool(config, "AllowDuplicateNames", false)?,

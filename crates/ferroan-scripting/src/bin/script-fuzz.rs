@@ -45,7 +45,8 @@ use std::io::{Read, Write};
 
 use ferroan_diag::{Kind, SCRIPT_EVAL_OPS, SCRIPT_EVENT_RETAIN, refuse};
 use ferroan_scripting::{
-    CHUNK_BYTES, EVENT_RETAIN, EventQueue, Posted, RegionClock, ScriptThread, admit_source_len,
+    CHUNK_BYTES, EVENT_RETAIN, EventQueue, Posted, PostedEvent, RegionClock, ScriptThread,
+    admit_source_len,
 };
 
 const GROW_SOURCE: &[u8] = include_bytes!("../../../../fixtures/script-memory/grow.lua");
@@ -183,7 +184,7 @@ fn queue_case(rest: &[u8]) {
             4 => Posted::Timer,
             _ => Posted::OtherAnswer,
         };
-        let _ = queue.push(event);
+        let _ = queue.push(PostedEvent::new(event));
         if queue.len() > EVENT_RETAIN {
             // The library's retain cap regressed: report it on
             // `script.event-retain` and stop posting. The check runs in every
