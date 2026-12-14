@@ -47,7 +47,7 @@
 use std::collections::{BTreeSet, HashMap};
 use std::env;
 use std::future::Future;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -64,6 +64,7 @@ use ferroan_region::fetch_caps::FetchCaps;
 use ferroan_region::grid::{GridClient, GridError, GridUserClient, PresenceClient};
 use ferroan_region::groups::GroupsClient;
 use ferroan_region::inventory::InventoryClient;
+use ferroan_region::remote_admin::{BindPolicy, RemoteAdmin};
 use ferroan_region::remote_asset::AssetClient;
 use ferroan_region::simulation::{
     AcceptedAgent, DISPATCH_CAPACITY, SimulationState, release_callback,
@@ -85,6 +86,12 @@ enum RunError {
     Arguments(&'static str),
     #[error(transparent)]
     Config(#[from] RegionConfigError),
+    /// `[RemoteAdmin] enabled_methods` names a method the plugin does not
+    /// register (TB242). The pin throws `KeyNotFoundException` out of
+    /// `Initialise`, because its catch is `NullReferenceException` only, so
+    /// startup stops here too.
+    #[error(transparent)]
+    RemoteAdmin(#[from] ferroan_region::remote_admin::UnknownMethod),
     #[error(transparent)]
     Log(#[from] ferroan_log::LogError),
     #[error(transparent)]
@@ -376,6 +383,63 @@ async fn install_region_values(
     }
 }
 
+/// The region's HTTP app mounted the way `serve` mounts it: the remote-admin
+/// middleware in front when the bind policy is `Shared`, the request counters
+/// behind it, and the connect-info carry the middleware's address check reads.
+///
+/// `serve` and this file's `the_shared_mount_dispatches_the_root` both go
+/// through here, the test over a real socket, so the two cannot drift apart:
+/// a removed layer or a dropped carry fails the test and not only production
+/// (Q688's first-pass review). The middleware answers the root for every
+/// method but OPTIONS and passes everything else on, so the caps fallback
+/// keeps answering `/` for OPTIONS as it does when remote admin is off.
+fn shared_http_service(
+    app: axum::Router,
+    admin: Option<Arc<RemoteAdmin>>,
+    meters: Arc<RegionMeters>,
+) -> axum::extract::connect_info::IntoMakeServiceWithConnectInfo<axum::Router, SocketAddr> {
+    let mut app = app;
+    if let Some(admin) = admin {
+        app = app.layer(axum::middleware::from_fn_with_state(
+            admin,
+            RemoteAdmin::middleware,
+        ));
+    }
+    with_request_counts(app, meters).into_make_service_with_connect_info::<SocketAddr>()
+}
+
+/// The dedicated remote-admin listener's whole mount (P5.74): the
+/// `BindPolicy::Listen` address and port resolved to the socket the policy
+/// chose — an empty `bind_ip_address` binds where `[Network] bind_ip_address`
+/// says, which is what `MainServer.DefaultListenIPAddress` holds
+/// (`MainServer.cs` 394) — bound, and the router served with the connect-info
+/// carry the dispatch reads the caller from. `serve` and this file's
+/// `the_dedicated_listener_mount_dispatches_the_root` both go through here,
+/// the test over a real socket, so the two cannot drift apart: a dropped
+/// carry, a swapped fallback address or a router no longer wrapped in the
+/// carry fails the test and not only production — the dedicated half of the
+/// gap Q688's first-pass review closed for the shared mount.
+async fn dedicated_admin_mount(
+    admin: Arc<RemoteAdmin>,
+    address: Option<IpAddr>,
+    port: u16,
+    http_ip: IpAddr,
+) -> Result<
+    (
+        TcpListener,
+        axum::extract::connect_info::IntoMakeServiceWithConnectInfo<axum::Router, SocketAddr>,
+    ),
+    RunError,
+> {
+    let socket = SocketAddr::new(address.unwrap_or(http_ip), port);
+    tracing::info!("ferroan-region: remote admin listening on {socket}");
+    let listener = TcpListener::bind(socket).await?;
+    Ok((
+        listener,
+        RemoteAdmin::router(admin).into_make_service_with_connect_info::<SocketAddr>(),
+    ))
+}
+
 async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     let log_guard = ferroan_log::install(&config.logs)?;
     if ferroan_region::config::prioritization_scheme_differs(
@@ -483,6 +547,41 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     let metrics_listener = match config.monitoring.metrics_listen {
         Some(listen) => Some(TcpListener::bind(listen).await?),
         None => None,
+    };
+    // [RemoteAdmin] (P5.74, Q688). `enabled` false binds nothing, and section 5
+    // item 4 of the Phase 5 region plan refuses to bind while the password is
+    // empty or still the shipped word. A whitelist name that is not a method
+    // stops startup on the binds this build makes, as the pin's does (TB242).
+    // The refused branch below reads no table: where the pin would have died
+    // on the name there — an empty or shipped password — Ferroan instead
+    // starts the region without a listener, which is the divergence
+    // docs/found/Q688.md records.
+    let remote_admin_policy =
+        RemoteAdmin::bind_policy(&config.remote_admin, config.http_bind.port());
+    let remote_admin_shared = match &remote_admin_policy {
+        // Port 0: the plugin gets the region's own HTTP server, so the dispatch
+        // goes on that server's root and no socket of its own is bound.
+        BindPolicy::Shared => Some(Arc::new(RemoteAdmin::new(&config.remote_admin)?)),
+        BindPolicy::Refused(refusal) => {
+            tracing::error!(
+                "ferroan-region: [RemoteAdmin] is enabled but {}; refusing to bind a remote-admin listener",
+                refusal.reason()
+            );
+            None
+        }
+        BindPolicy::Off | BindPolicy::Listen { .. } => None,
+    };
+    let remote_admin_listener = match &remote_admin_policy {
+        BindPolicy::Listen { address, port } => Some(
+            dedicated_admin_mount(
+                Arc::new(RemoteAdmin::new(&config.remote_admin)?),
+                *address,
+                *port,
+                config.http_bind.ip(),
+            )
+            .await?,
+        ),
+        BindPolicy::Off | BindPolicy::Refused(_) | BindPolicy::Shared => None,
     };
     // PresenceDetector.AddRegion and ActivityDetector.AddRegion clear users
     // stranded by a previous process. Finish before exposing admission: stale
@@ -993,17 +1092,14 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     if let Some(console) = log_guard.console_router() {
         app = app.merge(console);
     }
-    let app = with_request_counts(app, meters.clone());
+    let service = shared_http_service(app, remote_admin_shared.clone(), meters.clone());
     let (stop_http, stopped) = oneshot::channel();
     let mut http = tokio::spawn(async move {
-        axum::serve(
-            ferroan_http::accepted_nodelay(listener),
-            app.into_make_service_with_connect_info::<SocketAddr>(),
-        )
-        .with_graceful_shutdown(async {
-            let _ = stopped.await;
-        })
-        .await
+        axum::serve(ferroan_http::accepted_nodelay(listener), service)
+            .with_graceful_shutdown(async {
+                let _ = stopped.await;
+            })
+            .await
     });
     let (stop_metrics, mut metrics_task) = if let Some(listener) = metrics_listener {
         let metrics = metrics_router(meters.clone());
@@ -1019,6 +1115,20 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     } else {
         (None, None)
     };
+    let (stop_remote_admin, mut remote_admin_task) =
+        if let Some((listener, service)) = remote_admin_listener {
+            let (stop_remote_admin, stopped_remote_admin) = oneshot::channel();
+            let task = tokio::spawn(async move {
+                axum::serve(ferroan_http::accepted_nodelay(listener), service)
+                    .with_graceful_shutdown(async {
+                        let _ = stopped_remote_admin.await;
+                    })
+                    .await
+            });
+            (Some(stop_remote_admin), Some(task))
+        } else {
+            (None, None)
+        };
     let grid = GridClient::new(&config);
     if let Err(error) = grid.register(&config).await {
         if let Some(task) = child_drive.as_mut() {
@@ -1071,6 +1181,13 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
             let _ = stop.send(());
         }
         if let Some(task) = metrics_task.as_mut() {
+            task.abort();
+            let _ = task.await;
+        }
+        if let Some(stop) = stop_remote_admin {
+            let _ = stop.send(());
+        }
+        if let Some(task) = remote_admin_task.as_mut() {
             task.abort();
             let _ = task.await;
         }
@@ -1193,6 +1310,18 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         let _ = stop.send(());
     }
     if let Some(task) = metrics_task.as_mut()
+        && !task.is_finished()
+        && tokio::time::timeout(Duration::from_secs(5), &mut *task)
+            .await
+            .is_err()
+    {
+        task.abort();
+        let _ = task.await;
+    }
+    if let Some(stop) = stop_remote_admin {
+        let _ = stop.send(());
+    }
+    if let Some(task) = remote_admin_task.as_mut()
         && !task.is_finished()
         && tokio::time::timeout(Duration::from_secs(5), &mut *task)
             .await
@@ -3969,6 +4098,175 @@ mod tests {
             Err(other) => panic!("startup stopped somewhere else: {other}"),
             Ok(()) => panic!("a remote connector with no section started the region"),
         }
+    }
+
+    /// The shared mount driven the way `serve` drives it (Q688's first-pass
+    /// review): the same `shared_http_service` `serve` calls, over a real
+    /// socket, with an XML-RPC body posted to `/`. The body is one the dispatch
+    /// answers 200 for if it ever sees one with an address — the wrong-password
+    /// `admin_broadcast` `fixtures/remote-admin/http.json` records — so the 200
+    /// below can only come from the middleware and the connect-info carry
+    /// together: a removed layer answers the fallback's 404, and a dropped
+    /// carry answers the refusal's 404. The non-root path shows the layer
+    /// passes the region on, with no dispatch CORS header on the fallback's
+    /// reply.
+    #[tokio::test]
+    async fn the_shared_mount_dispatches_the_root() {
+        let settings = ferroan_region::config::RemoteAdminSettings {
+            enabled: true,
+            port: 0,
+            bind_ip_address: String::new(),
+            access_password: "s3cret-pass".to_owned(),
+            access_ip_addresses: Vec::new(),
+            enabled_methods: "all".to_owned(),
+        };
+        let admin = Arc::new(RemoteAdmin::new(&settings).expect("a listener"));
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let address = socket.local_addr().expect("the address");
+        // A stand-in for the region's own routers: the fallback answers 404
+        // with no body for a path the region does not serve, as the caps
+        // fallback does.
+        let base = axum::Router::new().fallback(region_fallback);
+        let service = shared_http_service(base, Some(admin), Arc::new(RegionMeters::new()));
+        tokio::spawn(async move {
+            axum::serve(socket, service)
+                .await
+                .expect("the listener serves");
+        });
+        let client = reqwest::Client::new();
+        // An empty or unparsable body answers 404 from the dispatch too, so
+        // only a body that would answer 200 tells the mount from no mount.
+        let dispatchable = "<methodCall><methodName>admin_broadcast</methodName><params><param><value><struct>\
+                            <member><name>password</name><value><string>nope</string></value></member>\
+                            </struct></value></param></params></methodCall>";
+
+        let wrong = client
+            .post(format!("http://{address}/"))
+            .header(reqwest::header::CONTENT_TYPE, "text/xml")
+            .body(dispatchable.to_owned())
+            .send()
+            .await
+            .expect("the root answers");
+        assert_eq!(
+            wrong.status().as_u16(),
+            200,
+            "the mount carried the root to the dispatch: a removed layer or a \
+             dropped connect-info carry answers 404 here"
+        );
+        let reply = wrong.bytes().await.expect("the reply");
+        assert!(
+            String::from_utf8_lossy(&reply).contains("wrong password"),
+            "the root reached the auth: {}",
+            String::from_utf8_lossy(&reply)
+        );
+
+        let elsewhere = client
+            .post(format!("http://{address}/simstatus"))
+            .header(reqwest::header::CONTENT_TYPE, "text/xml")
+            .body(dispatchable.to_owned())
+            .send()
+            .await
+            .expect("another path answers");
+        assert_eq!(
+            elsewhere.status().as_u16(),
+            404,
+            "a path that is not the root is passed on to the region (HandleRequest 639)"
+        );
+        assert!(
+            elsewhere
+                .headers()
+                .get(reqwest::header::ACCESS_CONTROL_ALLOW_ORIGIN)
+                .is_none(),
+            "the dispatch's CORS header is not on a reply the middleware passed on"
+        );
+    }
+
+    /// The stand-in fallback the mount test serves: 404 with no body, as the
+    /// caps fallback answers for a path the region does not serve.
+    async fn region_fallback() -> (axum::http::StatusCode, String) {
+        (axum::http::StatusCode::NOT_FOUND, String::new())
+    }
+
+    /// The dedicated listener's mount driven the way `serve` drives it (Q688's
+    /// self-review): the same `dedicated_admin_mount` `serve` calls, over a
+    /// real socket, in both directions of the address rule. The policy's
+    /// address wins over the region's own bind address, and an empty policy
+    /// address falls back to it; the decoy is TEST-NET-1, not a local address,
+    /// so a mount that swapped the two inputs fails to bind rather than
+    /// answering, and one that ignored the policy address binds the decoy. The
+    /// posted body then proves the carry: a root request with no connect-info
+    /// is refused 404 — `a_root_request_with_no_connect_info_is_refused`
+    /// records the pin's answer for it — so the 200 wrong-password fault below
+    /// can only come from the listener serving the router with the carry.
+    #[tokio::test]
+    async fn the_dedicated_listener_mount_dispatches_the_root() {
+        let decoy: IpAddr = "192.0.2.7".parse().expect("a TEST-NET-1 address");
+        let loopback: IpAddr = "127.0.0.1".parse().expect("a loopback address");
+        let settings = ferroan_region::config::RemoteAdminSettings {
+            enabled: true,
+            port: 0,
+            bind_ip_address: String::new(),
+            access_password: "s3cret-pass".to_owned(),
+            access_ip_addresses: Vec::new(),
+            enabled_methods: "all".to_owned(),
+        };
+        let admin = Arc::new(RemoteAdmin::new(&settings).expect("a listener"));
+
+        // The policy's address wins: with the decoy as the region's own
+        // address, a swapped pair binds an interface this host does not have.
+        let (listener, service) =
+            dedicated_admin_mount(Arc::clone(&admin), Some(loopback), 0, decoy)
+                .await
+                .expect("the policy address binds");
+        let bound = listener.local_addr().expect("the bound address");
+        assert_eq!(bound.ip(), loopback, "the policy's address wins the bind");
+        let serving = tokio::spawn(async move {
+            axum::serve(listener, service)
+                .await
+                .expect("the listener serves");
+        });
+
+        let client = reqwest::Client::new();
+        // The body `fixtures/remote-admin/http.json` records the dispatch
+        // answering 200 for with the pin's wrong-password fault.
+        let dispatchable = "<methodCall><methodName>admin_broadcast</methodName><params><param><value><struct>\
+                            <member><name>password</name><value><string>nope</string></value></member>\
+                            </struct></value></param></params></methodCall>";
+        let wrong = client
+            .post(format!("http://{bound}/"))
+            .header(reqwest::header::CONTENT_TYPE, "text/xml")
+            .body(dispatchable.to_owned())
+            .send()
+            .await
+            .expect("the root answers");
+        assert_eq!(
+            wrong.status().as_u16(),
+            200,
+            "the mount carried the root to the dispatch: a dropped carry \
+             answers the refusal's 404 here"
+        );
+        let reply = wrong.bytes().await.expect("the reply");
+        assert!(
+            String::from_utf8_lossy(&reply).contains("wrong password"),
+            "the root reached the auth: {}",
+            String::from_utf8_lossy(&reply)
+        );
+        serving.abort();
+
+        // The fallback direction: an empty policy address binds where the
+        // region's own bind address says, which is what
+        // `MainServer.DefaultListenIPAddress` holds.
+        let (listener, _service) = dedicated_admin_mount(Arc::clone(&admin), None, 0, loopback)
+            .await
+            .expect("the fallback address binds");
+        let bound = listener.local_addr().expect("the bound address");
+        assert_eq!(
+            bound.ip(),
+            loopback,
+            "an empty policy address falls back to the region's own"
+        );
     }
 
     /// The stored `AllowDamage` reaches the scene through the startup path the

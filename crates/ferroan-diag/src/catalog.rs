@@ -738,3 +738,6 @@ pub const LOGIN_ACCESS_CONTROL_BYTES: &str = "login.access-control-bytes";
 /// nothing — the pin ignores the send result at `LLLoginService.cs` 1270 — so
 /// a refusal stops the wait and the login proceeds. [D245](../../../docs/DECISIONS.md).
 pub const LOGIN_GOD_KILL_REPLY_BYTES: &str = "login.god-kill-reply-bytes";
+
+/// Bytes in one remote-admin XML-RPC request body.
+pub const REMOTE_ADMIN_REQUEST_BODY: &str = "remote-admin.request-body";
