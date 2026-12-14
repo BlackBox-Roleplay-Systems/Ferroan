@@ -4902,7 +4902,8 @@ impl StoredScene {
     /// and revising the block. This is the same commit
     /// [`Self::remove_task_items`] performs for the removal flows, for the one
     /// removal; the pin's other removal effects — the replaced item's script
-    /// stop, the `Scripted` bit reclaim, the permission invalidation — are the
+    /// stop (`RemoveScriptInstance`, 1050-1051), the `Scripted` bit reclaim
+    /// (1487) and the deep permission invalidation (1489) — are the
     /// no-counterpart set docs/found/Q452.md records.
     fn commit_exclusive_removal(
         &self,
