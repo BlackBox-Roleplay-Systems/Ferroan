@@ -50371,6 +50371,7 @@ mod tests {
         let mut uuids: Vec<(String, String)> = Vec::new();
         let mut vectors: Vec<(String, String)> = Vec::new();
         let mut tables: Vec<(&str, String)> = Vec::new();
+        let mut enum_rows: Vec<(u8, &str)> = Vec::new();
         for line in table.lines() {
             if let Some(id) = line.strip_prefix("case ") {
                 if let Some(done) = current.take() {
@@ -50387,6 +50388,9 @@ mod tests {
             } else if let Some(rest) = line.strip_prefix("vec3 ") {
                 let (label, text) = rest.split_once(' ').expect("vec3 line");
                 vectors.push((label.to_owned(), unescape_oracle_line(text)));
+            } else if let Some(rest) = line.strip_prefix("enum ") {
+                let (value, name) = rest.split_once(' ').expect("enum line");
+                enum_rows.push((value.parse().expect("enum value"), name));
             } else if let Some(rest) = line.strip_prefix("cdl-temporary ") {
                 tables.push(("cdl-temporary", unescape_oracle_line(rest)));
             } else if let Some(rest) = line.strip_prefix("cdl-from-item ") {
@@ -50443,14 +50447,23 @@ mod tests {
         // The pin's `ConsoleDisplayList` over both branches' rows: the
         // Temporary branch at Box's values and the From Item branch at
         // Shirt's, each at the fixture's own indent of 2. The point names
-        // and the vector text are the fixture's own recorded answers.
+        // are the fixture's own `enum` rows and the vector text its
+        // recorded strings, so this comparison is `display_table`'s layout
+        // alone — the name table answers for its own test.
         assert_eq!(tables.len(), 2, "the fixture lost a cdl line");
+        let enum_name = |value: u8| -> String {
+            enum_rows
+                .iter()
+                .find_map(|(v, name)| (*v == value).then_some(*name))
+                .map(str::to_owned)
+                .unwrap_or_else(|| panic!("the fixture lost enum {value}"))
+        };
         let box_rows: Vec<(&str, String)> = vec![
             ("Attachment Name", "Box".to_owned()),
             ("Local ID", "101".to_owned()),
             ("Item ID", "11111111-2222-4333-8444-555555555555".to_owned()),
             ("Temporary", String::new()),
-            ("Attach Point", crate::attachments::attachment_point_name(4)),
+            ("Attach Point", enum_name(4)),
             ("Prims", "2".to_owned()),
             ("Position", "<1.5, 2.25, 30>\n".to_owned()),
         ];
@@ -50462,7 +50475,7 @@ mod tests {
                 "From Item ID",
                 "dddddddd-eeee-4fff-8aaa-bbbbbbbbbbbb".to_owned(),
             ),
-            ("Attach Point", crate::attachments::attachment_point_name(0)),
+            ("Attach Point", enum_name(0)),
             ("Prims", "1".to_owned()),
             ("Position", "<0, 0, 0>\n".to_owned()),
         ];
@@ -50789,6 +50802,51 @@ mod tests {
         assert_eq!(
             out, "--- All attachments for region \n",
             "the empty region's walk"
+        );
+    }
+
+    /// `RemoveRegion` (95–104) and `Close` (153–158): both answer the pin's
+    /// own `Enabled` guard, undo the registration, and leave the property
+    /// as the pin leaves it — the two methods never touch it. The gate's
+    /// dark module keeps both halves false through the shells, and the wear
+    /// option survives them.
+    #[test]
+    fn the_lifecycle_shells_undo_the_registration_and_keep_enabled() {
+        let mut scene = report_scene();
+        let config = crate::attachments::AttachmentsModuleConfig::default();
+
+        assert!(install_attachments_module(&mut scene, config.clone(), true));
+        assert!(scene.attachments.registered());
+        assert!(scene.attachments.enabled());
+        scene.attachments.remove_region();
+        assert!(!scene.attachments.registered(), "RemoveRegion unregisters");
+        assert!(
+            scene.attachments.enabled(),
+            "the property stays as the pin leaves it"
+        );
+
+        assert!(install_attachments_module(&mut scene, config, true));
+        scene.attachments.close();
+        assert!(!scene.attachments.registered(), "Close removes the region");
+        assert!(scene.attachments.enabled());
+
+        let dark = crate::attachments::AttachmentsModuleConfig {
+            enabled: false,
+            wear_replaces_all: true,
+        };
+        assert!(!install_attachments_module(&mut scene, dark, true));
+        assert!(!scene.attachments.registered());
+        assert!(!scene.attachments.enabled());
+        scene.attachments.remove_region();
+        scene.attachments.close();
+        assert!(
+            !scene.attachments.registered(),
+            "the dark module stays dark"
+        );
+        assert!(!scene.attachments.enabled());
+        assert!(
+            scene.attachments.wear_replaces_all(),
+            "the wear option is no part of the lifecycle"
         );
     }
 
