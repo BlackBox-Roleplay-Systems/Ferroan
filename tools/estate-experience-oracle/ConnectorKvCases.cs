@@ -203,7 +203,8 @@ static class ConnectorKvCases
                 () => connector.GetKeyValue(Uuid(First), "gamma"));
 
             // The updates: the check off, the check on with the wrong original
-            // and with the right one, and a key that is not there.
+            // and with the right one, a key that is not there, and the check
+            // off with an original that is not empty.
             Case("update no check", "updatekeyvalue", Update(First, "alpha", "two", false, ""),
                 () => connector.UpdateKeyValue(Uuid(First), "alpha", "two", false, ""));
             Case("get alpha after update", "getkeyvalue", Key(First, "alpha"),
@@ -214,6 +215,16 @@ static class ConnectorKvCases
                 () => connector.UpdateKeyValue(Uuid(First), "alpha", "three", true, "two"));
             Case("update missing key", "updatekeyvalue", Update(First, "delta", "x", false, ""),
                 () => connector.UpdateKeyValue(Uuid(First), "delta", "x", false, ""));
+            // 385 blanks ORIGINAL when the check is off, and neither check-off
+            // case above can tell that apart from forwarding the argument: both
+            // pass an empty one, so the pin posts the bare key whatever it does
+            // with the parameter. This case passes a stale original with the
+            // check off, so its recorded form settles the reading. The value it
+            // writes is the one the store already holds, which leaves the
+            // aggregates below as the ones the walk above produces.
+            Case("update check off stale original", "updatekeyvalue",
+                Update(First, "alpha", "three", false, "one"),
+                () => connector.UpdateKeyValue(Uuid(First), "alpha", "three", false, "one"));
 
             // The three aggregate reads over the three keys above.
             Case("count", "getkeycount", Experience(First),

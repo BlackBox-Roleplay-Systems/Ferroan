@@ -1413,7 +1413,7 @@ mod tests {
     async fn the_kv_capture_pins_every_form_and_answer_the_row_names() {
         let fixture = connector_kv_fixture();
         let cases = fixture["cases"].as_array().expect("the cases");
-        assert_eq!(cases.len(), 31, "the recorded case count");
+        assert_eq!(cases.len(), 32, "the recorded case count");
 
         // The row names seven actions and two result texts. A capture that
         // missed one of them would still pass the loop below, so each is
@@ -1507,7 +1507,7 @@ mod tests {
     async fn the_kv_replies_pin_the_parse_rules_the_service_cannot_reach() {
         let fixture = replies_kv_fixture();
         let cases = fixture["cases"].as_array().expect("the cases");
-        assert_eq!(cases.len(), 32, "the recorded case count");
+        assert_eq!(cases.len(), 33, "the recorded case count");
         let (stub, port, task) = Stub::spawn().await;
         let client = ExperienceClient::open(&remote_config(&format!("http://127.0.0.1:{port}")))
             .await

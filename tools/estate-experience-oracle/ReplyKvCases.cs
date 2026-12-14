@@ -199,6 +199,15 @@ static class ReplyKvCases
             Case("update check on empty original", "updatekeyvalue", Update("alpha", "two", true, ""),
                 Doc(("result", "mismatch")),
                 () => connector.UpdateKeyValue(experience, "alpha", "two", true, ""));
+            // 385 blanks ORIGINAL when the check is off, and the two cases
+            // above cannot tell that apart from forwarding the argument: both
+            // pass an empty one, so the pin posts the bare key whatever it does
+            // with the parameter. This one passes a stale original with the
+            // check off, so its recorded form settles the reading.
+            Case("update check off stale original", "updatekeyvalue",
+                Update("alpha", "two", false, "stale"),
+                Doc(("result", "success")),
+                () => connector.UpdateKeyValue(experience, "alpha", "two", false, "stale"));
 
             // `GetKeyCount` (431-460) and `GetSize` (489-518): the number
             // under the ordinal `success`, `int.Parse`d, and 0 for every other
