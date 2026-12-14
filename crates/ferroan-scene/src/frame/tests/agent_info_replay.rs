@@ -699,3 +699,59 @@ fn agent_info_sha256(bytes: &[u8]) -> String {
         .map(|byte| format!("{byte:02x}"))
         .collect()
 }
+/// `cast_to_int`'s arms against the pin's own answers, the two shapes the
+/// recording cannot carry included.
+///
+/// The replay's `visual_index_casts` case covers the hex, decimal, no-match,
+/// empty, decimal-overflow and leading-`+` shapes, but not the **hex**
+/// overflow: no recorded index is a long hex run. The pin answers -1 for one
+/// (`Encoding.cs` 67-69 parses `v.Substring(2)` as a `HexNumber`, which throws
+/// `OverflowException` for eight `F`s, and 76-79 catches it to -1), and so
+/// does this row -- but nothing else would notice if it stopped being, so the
+/// arm is pinned here directly. Every expected value below is the pin's, read
+/// at `Encoding.cs` 45-83 and Pin10 `7dbaf74dd6`: the `+` strip at position 0
+/// only (50-54), the regex (55), the empty match's 0 (59-62), the hex arm's
+/// `Substring(2)` (67-69), the decimal arm (73) and the overflow's -1 (76-79).
+/// The one shape the pin cannot answer at all -- a hex run carrying a leading
+/// space, whose `Substring(2)` cuts into the `x` and throws a `FormatException`
+/// its `OverflowException`-only catch does not take -- is the recorded
+/// divergence in docs/found/Q483.md and is deliberately not asserted here.
+#[test]
+fn the_text_index_cast_matches_the_pins_answers() {
+    let cases: &[(&[u8], i32, &str)] = &[
+        // The pin's hex arm, which keys on `v.Contains("x")`.
+        (b"0x0", 0, "hex zero"),
+        (b"0X2", 2, "hex with an upper-case prefix"),
+        (b"0xff", 255, "hex with lower-case digits"),
+        // A hex run with no digit after the prefix fails the pin's hex arm,
+        // which needs one `[0-9A-Fa-f]`, and falls to its decimal arm, which
+        // matches the leading `0` and parses it.
+        (b"0x", 0, "hex prefix with no digit"),
+        (b"0X", 0, "upper-case hex prefix with no digit"),
+        // The pin's decimal arm.
+        (b"2", 2, "decimal"),
+        (b"-3", -3, "decimal with a minus"),
+        // The `+` strip fires only at position 0, so a `+` after a space
+        // reaches the regex, which then matches nothing and the empty value
+        // answers 0. docs/found/Q483.md records the shape.
+        (b"+3", 3, "plus at position zero"),
+        (b" +3", 0, "plus after a space matches nothing"),
+        // No match at all answers 0 through the empty value.
+        (b"abc", 0, "no digit anywhere"),
+        (b"", 0, "empty"),
+        // Both overflow arms answer the catch's -1. The decimal one the
+        // recording carries; the two hex ones only this test does.
+        (b"99999999999", -1, "decimal overflow"),
+        (b"-99999999999", -1, "decimal overflow with a minus"),
+        (b"0xFFFFFFFF", -1, "hex overflow"),
+        (b"0x100000000", -1, "hex overflow past eight digits"),
+    ];
+    for (text, expected, what) in cases {
+        assert_eq!(
+            Scene::cast_to_int(text),
+            *expected,
+            "the pin answers {expected} for {what}: {:?}",
+            String::from_utf8_lossy(text)
+        );
+    }
+}
