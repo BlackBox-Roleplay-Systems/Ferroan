@@ -49,7 +49,12 @@ fn is_number_white(c: char) -> bool {
 /// least one digit. Too large a number is infinity. Failing that, the
 /// culture's symbols are tried, ignoring case: on the ICU build the
 /// infinity symbol is `∞`, so the word `Infinity` is not a number.
-pub(crate) fn parse_double(text: &str) -> Option<f64> {
+///
+/// Public since Q279: the YEngine snapshot wrapper's vector, rotation and
+/// delay texts are parsed with the same call the pin's `LSL_Types` string
+/// constructors and `Double.TryParse` use, and the rule is checked against
+/// .NET 10 here rather than copied a second time.
+pub fn parse_double(text: &str) -> Option<f64> {
     let s = text.trim_matches(is_number_white);
     if is_float_syntax(s) {
         return s.parse().ok();
@@ -118,7 +123,11 @@ fn sextet(c: u8) -> Option<u8> {
 /// decoding it, so a reader can charge its budget before the bytes are
 /// allocated. Only the alphabet symbols count; for text that is not base64
 /// it is an upper bound.
-pub(crate) fn base64_decoded_len(text: &str) -> usize {
+///
+/// Public since Q279, with [`from_base64`]: the snapshot wrapper decodes its
+/// `<Snapshot>` element with `Convert.FromBase64String` semantics and needs
+/// the bound before the allocation, as the LLSD readers already do.
+pub fn base64_decoded_len(text: &str) -> usize {
     let symbols = text.bytes().filter(|&c| sextet(c).is_some()).count();
     symbols / 4 * 3
         + match symbols % 4 {
@@ -133,7 +142,9 @@ pub(crate) fn base64_decoded_len(text: &str) -> usize {
 /// alphabet, with at most two `=` and only at the end. Unused bits in the
 /// last group may be set. The output is allocated once, at the size
 /// [`base64_decoded_len`] gives.
-pub(crate) fn from_base64(text: &str) -> Option<Vec<u8>> {
+///
+/// Public since Q279, with [`base64_decoded_len`].
+pub fn from_base64(text: &str) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(base64_decoded_len(text));
     let mut group = 0u32;
     let mut in_group = 0usize;
@@ -169,6 +180,16 @@ pub(crate) fn from_base64(text: &str) -> Option<Vec<u8>> {
         out.extend_from_slice(&n.to_be_bytes()[1..in_group]);
     }
     Some(out)
+}
+
+/// OpenMetaverse `UUID.TryParse` over a `&str`, the shape callers outside
+/// this crate hold their text in (Q279). The rules are [`parse_uuid`]'s; the
+/// `UUID(string)` constructor of the same revision accepts exactly these
+/// texts and throws `FormatException` on anything else, so a reader that
+/// skips the record where this answers `None` matches the constructor's
+/// throw-and-catch.
+pub fn parse_uuid_str(text: &str) -> Option<uuid::Uuid> {
+    parse_uuid(&text.encode_utf16().collect::<Vec<u16>>())
 }
 
 /// OpenMetaverse `UUID.TryParse`: leading spaces are skipped, then either
