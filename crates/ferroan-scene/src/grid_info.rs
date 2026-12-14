@@ -36,8 +36,13 @@
 // string instead, the divergence `crates/ferroan-region/src/names.rs`
 // records for the same constructor's gatekeeper read. The scheme-aware
 // `HostUri` parse here is the URI-formatting twin of that file's
-// comparison-only `HttpHost`: the same `OSHHTPHost` rules, keeping the scheme
-// so `URI` formats the way the pin's does.
+// comparison-only `HttpHost`, keeping the scheme so `URI` formats the way
+// the pin's does. The two share the `OSHHTPHost` shape but not the port
+// rule: this file follows the pin's `int.TryParse` grammar as measured
+// (`fixtures/grid-port/measurements.txt`, written by
+// `tools/grid-port-oracle`), while `names.rs`'s full-Unicode `trim()`
+// over-accepts an NBSP-prefixed port and under-accepts a NUL-tailed one
+// against it — the divergence `docs/found/Q544.md` records.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
@@ -148,7 +153,11 @@ enum Parsed {
 
 impl HostUri {
     /// The `OSHHTPHost` constructor without the DNS resolution, following
-    /// `names.rs`'s `HttpHost::parse` rule for rule and keeping the scheme.
+    /// the pin's `OSHHTPHost` grammar — the `int.TryParse` port rule of
+    /// [`try_parse_port`], measured in `fixtures/grid-port/measurements.txt`
+    /// — and keeping the scheme. `names.rs`'s `HttpHost::parse` diverges
+    /// from this parse's port rule (its full-Unicode `trim()`), as
+    /// `docs/found/Q544.md` records.
     fn parse(url: &str) -> Parsed {
         if url.is_empty() {
             return Parsed::Empty;
