@@ -7,10 +7,12 @@
 //! `GridServerPostHandler` on a loopback server over the Null provider and
 //! over MySQL into `fixtures/grid/service.json` and `service-mysql.json`.
 //! These tests replay the recorded steps — the seed rows through the store the
-//! service holds, the POST bodies through the Rust handler on its router, and
+//! service holds, the POST bodies through the Rust handler on its router, the
+//! console commands through [`run_console_command`] on the same service, and
 //! each `NAME` form through [`RegionUri::parse`] field by field — and compare
-//! the status, the content type, the reply bytes and the parsed fields. The
-//! fixture carries the realm and the behavior keys the run used, so the
+//! the status, the content type, the reply bytes, the console output lines and
+//! the parsed fields. The fixture carries the realm and the behavior keys the
+//! run used and the ini dump the extra features were built from, so the
 //! settings come from the recording and cannot drift beside it.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -24,7 +26,8 @@ use ferroan_config::Config;
 use ferroan_db::{Backend, Pool};
 use ferroan_http::MAX_QUERY_BYTES;
 use ferroan_services::grid::{
-    FAILURE_XML, GridHttp, GridService, GridSettings, RegionUri, SystemClock,
+    COMMANDS, FAILURE_XML, GridHttp, GridService, GridSettings, RegionUri, SystemClock,
+    run_console_command,
 };
 use ferroan_services::regions::{MySqlRegionData, NullRegionData, RegionData, RegionStore};
 use serde_json::Value;
@@ -60,6 +63,10 @@ fn settings(fixture: &Value) -> GridSettings {
             .filter(|(key, _)| key.starts_with("Region_"))
             .map(|(key, value)| (key.clone(), value.as_str().unwrap().to_owned()))
             .collect(),
+        suppress_console_commands: config["SuppressConsoleCommands"]
+            .as_str()
+            .unwrap_or("false")
+            == "true",
     }
 }
 
@@ -99,8 +106,26 @@ fn service_http(store: &Arc<dyn RegionStore>, fixture: &Value) -> GridHttp {
         Arc::clone(store),
         Arc::new(SystemClock),
         settings(fixture),
+        // The extra features come from the `[LoginService]` and section reads
+        // of the recorded run; the `get_grid_extra_features` step below reads
+        // them back through the same builder the opener uses.
+        extra_features_from_fixture(fixture),
     );
     GridHttp::new(Arc::new(service), true)
+}
+
+/// The extra-features pairs the recorded run built: the fixture's `ini` dump
+/// through [`ferroan_services::grid::extra_features`], the same builder
+/// `GridHttp::open` runs, so the replay cannot drift from the recording.
+fn extra_features_from_fixture(fixture: &Value) -> Vec<(String, String)> {
+    let mut config = Config::default();
+    for entry in fixture["ini"].as_array().unwrap() {
+        let section = entry[0].as_str().unwrap();
+        let key = entry[1].as_str().unwrap();
+        let value = entry[2].as_str().unwrap();
+        config.set(section, key, value);
+    }
+    ferroan_services::grid::extra_features(&config)
 }
 
 #[tokio::test]
@@ -157,6 +182,8 @@ async fn replay(
     let mut refused = 0usize;
     let mut invalid = 0usize;
     let mut lookups = 0usize;
+    let mut console_steps = 0usize;
+    let mut throws = 0usize;
     for step in fixture["steps"].as_array().unwrap() {
         let label = step["label"].as_str().unwrap();
         match step["kind"].as_str().unwrap() {
@@ -341,6 +368,49 @@ async fn replay(
                     }
                 }
             }
+            "console" => {
+                console_steps += 1;
+                let words: Vec<&str> = step["cmd"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|word| word.as_str().unwrap())
+                    .collect();
+                // The command is the registration whose words spell the head of
+                // the array, as `CommandConsole.Resolve` resolves it; the
+                // handler receives the words behind them, which is what
+                // `ferroan-log` hands the closure.
+                let entry = COMMANDS
+                    .iter()
+                    .find(|entry| {
+                        words.len() >= entry.words.len()
+                            && entry
+                                .words
+                                .iter()
+                                .enumerate()
+                                .all(|(index, word)| *word == words[index])
+                    })
+                    .unwrap_or_else(|| panic!("{label}: no registered command spells {words:?}"));
+                let output =
+                    run_console_command(entry.command, http.service(), &words[entry.words.len()..])
+                        .await;
+                let want: Vec<&str> = step["outputs"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|line| line.as_str().unwrap())
+                    .collect();
+                assert_eq!(output, want, "{label}: the console output");
+                if let Some(threw) = step["threw"].as_str() {
+                    // The pin's handler threw and the exception escaped the
+                    // console dispatcher; Ferroan's closure cannot throw, logs
+                    // the failure and answers the rows written before it — the
+                    // list compared above. The recorded type is evidence for
+                    // `docs/found/Q29e.md`, not a value the replay compares.
+                    assert!(!threw.is_empty(), "{label}: an empty throw name");
+                    throws += 1;
+                }
+            }
             other => panic!("{label}: unknown step kind {other}"),
         }
     }
@@ -350,6 +420,11 @@ async fn replay(
          ({invalid} of them invalid) and {refused} threw"
     );
     assert!(lookups > 0, "the fixture recorded no name-lookup POST step");
+    assert!(
+        console_steps > 0 && throws > 0,
+        "the fixture recorded {console_steps} console steps, {throws} of them past a pin \
+         exception"
+    );
 }
 
 /// `http.query-bytes`: a request body past the cap is refused before the
@@ -445,6 +520,85 @@ async fn the_name_and_max_bounds_refuse_and_report() {
         limit_hits(ferroan_diag::GRID_SEARCH_MAX),
         max_before + 1,
         "grid.search-max reported exactly this test's one refusal"
+    );
+}
+
+/// `grid.range-area`, the bound the `get_region_range` box carries that the
+/// pin does not: `GetRegionRange` (`GridService.cs` 726–739) reads any four
+/// `Int32` coordinates and answers a world box, so the refusal has no step in
+/// the fixture, and it is checked here with its readout the way the name and
+/// max bounds above are. The coordinates are literals — 1024 by 1024 cells is
+/// the last box that answers and one cell wider on x is the first refusal — so
+/// the bound's own constant cannot move with this test. The store is the empty
+/// local one `GridHttp::open` builds for `!static`, which answers the passing
+/// box with the null document rather than a failure.
+#[tokio::test]
+async fn the_range_area_bound_refuses_and_reports() {
+    let http = GridHttp::open(&null_config(false)).await.unwrap();
+    let router = http.into_router();
+    let before = limit_hits(ferroan_diag::GRID_RANGE_AREA);
+
+    // One cell past the bound on x: 1,049,600 cells.
+    let response = router
+        .clone()
+        .oneshot(
+            Request::post("/grid")
+                .body(Body::from(
+                    "METHOD=get_region_range&XMIN=0&XMAX=262144&YMIN=0&YMAX=261888",
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        response.status(),
+        200,
+        "the refusal is a document, not a status"
+    );
+    let bytes = to_bytes(response.into_body(), MAX_QUERY_BYTES)
+        .await
+        .unwrap();
+    assert_eq!(bytes, FAILURE_XML, "a box one cell past the area bound");
+
+    // The world box: the two extents alone reach 2^32 and the i64 area is
+    // far past the bound; the refusal is the same and nothing overflows.
+    let response = router
+        .clone()
+        .oneshot(
+            Request::post("/grid")
+                .body(Body::from(
+                    "METHOD=get_region_range&XMIN=-2147483648&XMAX=2147483647&YMIN=-2147483648&YMAX=2147483647",
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let bytes = to_bytes(response.into_body(), MAX_QUERY_BYTES)
+        .await
+        .unwrap();
+    assert_eq!(bytes, FAILURE_XML, "the world box");
+
+    // The last box inside the bound answers — from the empty local store, the
+    // null document, and not the refusal.
+    let response = router
+        .oneshot(
+            Request::post("/grid")
+                .body(Body::from(
+                    "METHOD=get_region_range&XMIN=0&XMAX=261888&YMIN=0&YMAX=261888",
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let bytes = to_bytes(response.into_body(), MAX_QUERY_BYTES)
+        .await
+        .unwrap();
+    assert_ne!(bytes, FAILURE_XML, "1024 by 1024 cells is inside the bound");
+
+    assert_eq!(
+        limit_hits(ferroan_diag::GRID_RANGE_AREA),
+        before + 2,
+        "grid.range-area reported exactly this test's two refusals"
     );
 }
 

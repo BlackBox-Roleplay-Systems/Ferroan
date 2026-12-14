@@ -727,30 +727,81 @@ fn parse_flag_name(name: &str, ignore_case: bool) -> Option<i32> {
         return None;
     }
     let name = trimmed.trim_end_matches(char::is_whitespace);
-    let names: [(&str, i32); 11] = [
-        ("DefaultRegion", 1),
-        ("FallbackRegion", 2),
-        ("RegionOnline", 4),
-        ("NoDirectLogin", 8),
-        ("Persistent", 16),
-        ("LockedOut", 32),
-        ("NoMove", 64),
-        ("Reservation", 128),
-        ("Authenticate", 256),
-        ("Hyperlink", 512),
-        ("DefaultHgRegion", 1024),
-    ];
     if ignore_case {
-        names
+        FLAG_NAMES
             .iter()
             .find(|(candidate, _)| candidate.eq_ignore_ascii_case(name))
             .map(|(_, value)| *value)
     } else {
-        names
+        FLAG_NAMES
             .iter()
             .find(|(candidate, _)| *candidate == name)
             .map(|(_, value)| *value)
     }
+}
+
+/// `RegionFlags.cs` 40–50, in declaration order: the names `Enum.Parse`
+/// resolves and `region_flags_to_string` writes.
+const FLAG_NAMES: [(&str, i32); 11] = [
+    ("DefaultRegion", 1),
+    ("FallbackRegion", 2),
+    ("RegionOnline", 4),
+    ("NoDirectLogin", 8),
+    ("Persistent", 16),
+    ("LockedOut", 32),
+    ("NoMove", 64),
+    ("Reservation", 128),
+    ("Authenticate", 256),
+    ("Hyperlink", 512),
+    ("DefaultHGRegion", 1024),
+];
+
+/// `[Flags]` enum `ToString()` over `RegionFlags`, as the console writes it
+/// (`GridService.cs` 1040, 1068 and 1136): the names of the set bits in
+/// declaration order, joined with `", "`, and the leftover bits behind them as
+/// a number when the value carries a bit no member defines; `0` alone writes
+/// `"0"`. The recording in `fixtures/grid/service.json` measures the leftover
+/// arm (`the_set_flags_console_cases`), because the name list alone cannot
+/// tell it from a port that drops unknown bits.
+pub fn region_flags_to_string(flags: i32) -> String {
+    if flags == 0 {
+        return "0".to_owned();
+    }
+    let mut names: Vec<&'static str> = Vec::new();
+    let mut rest = flags;
+    for (name, bit) in FLAG_NAMES {
+        if rest & bit == bit {
+            names.push(name);
+            rest &= !bit;
+        }
+    }
+    match (names.is_empty(), rest) {
+        (true, _) => flags.to_string(),
+        (false, 0) => names.join(", "),
+        (false, _) => format!("{}, {rest}", names.join(", ")),
+    }
+}
+
+/// The `get_region_flags` document (`GridServerPostHandler.cs` 641–665): the
+/// flags integer as the `result` text.
+pub fn flags_document(flags: i32) -> Result<Vec<u8>, GridRegionError> {
+    let mut outer = FieldMap::new();
+    outer.insert("result".to_owned(), Field::Str(flags.to_string()));
+    document(&outer)
+}
+
+/// The `get_grid_extra_features` document (`GridServerPostHandler.cs`
+/// 667–681): the extra-features dictionary copied key for key into the reply
+/// and written by the same `BuildXmlResponse`. The pairs keep their insertion
+/// order, as the pin's `Dictionary<string, object>` does. An empty dictionary
+/// writes the self-closed `ServerResponse`, as the writer answers a map with
+/// no children.
+pub fn pairs_document(pairs: &[(String, String)]) -> Result<Vec<u8>, GridRegionError> {
+    let mut outer = FieldMap::new();
+    for (key, value) in pairs {
+        outer.insert(key.clone(), Field::Str(value.clone()));
+    }
+    document(&outer)
 }
 
 #[cfg(test)]
@@ -1291,5 +1342,23 @@ mod tests {
         assert_eq!(escape_for_like("foo_bar%baz\\"), "foo\\_bar\\%baz\\\\");
         assert_eq!(escape_for_like("plain"), "plain");
         assert_eq!(escape_for_like(""), "");
+    }
+
+    #[test]
+    fn the_flags_string_spells_the_pins_member_names() {
+        // The console writes `[Flags]` `ToString()` over the pin's
+        // `RegionFlags` (RegionFlags.cs 40–51): the member names in
+        // declaration order joined with ", ", the leftover bits behind
+        // them as a number, and `0` alone as "0". The spelling is the
+        // pin's own — `DefaultHGRegion` with its two capitals — and a
+        // regression keeps the bit while changing only the string, so
+        // the test asserts the whole of each answer.
+        assert_eq!(region_flags_to_string(0), "0");
+        assert_eq!(
+            region_flags_to_string(1028),
+            "RegionOnline, DefaultHGRegion"
+        );
+        assert_eq!(region_flags_to_string(513), "DefaultRegion, Hyperlink");
+        assert_eq!(region_flags_to_string(66560), "DefaultHGRegion, 65536");
     }
 }
