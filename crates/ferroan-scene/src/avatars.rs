@@ -239,7 +239,7 @@ pub enum AvatarPacket {
     /// `SendParcelInfo` (Q701b): the `ParcelInfoReply` the
     /// `ParcelInfoRequest` handler answers with, built by
     /// [`crate::parcels::info::reply_packet`] from the 30-second cache or a
-    /// fresh lookup (`LandManagementModule.cs` 2296-2372,
+    /// fresh lookup (`LandManagementModule.cs` 2296-2373,
     /// `LLClientView.cs` 3836-3868). The C# category is land, not avatar;
     /// this rides the avatar feed the way `ParcelOverlay` does, reliable and
     /// zero-coded as the template marks packet 55.

@@ -1461,7 +1461,7 @@ impl State {
                     encode_payload(&message)?
                 }
                 // `SendParcelInfo` writes the reply through `OutPacket` on
-                // the land category (`LLClientView.cs` 3867), which is
+                // the land category (`LLClientView.cs` 3868), which is
                 // reliable, and the template marks packet 55 `Zerocoded`, so
                 // `encode_payload`'s two default rules both apply as written.
                 // The category deviation is `ParcelOverlay`'s: the avatar

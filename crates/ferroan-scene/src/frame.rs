@@ -1933,7 +1933,7 @@ enum Inbound {
     },
     /// `ParcelInfoRequest` (Q701b): the requested parcel id, answered by a
     /// `ParcelInfoReply` from the 30-second cache or a fresh lookup
-    /// (`LandManagementModule.cs` 2296-2372). The zero id, a failed parse, a
+    /// (`LandManagementModule.cs` 2296-2373). The zero id, a failed parse, a
     /// foreign handle and an unmarked cell each answer nothing, three of
     /// them caching the pin's null.
     ParcelInfoRequest {
@@ -2322,7 +2322,7 @@ struct Scene {
     /// the region installs from its config at startup — the same word
     /// `RegionConfig::handle` packs and the handshake advertises. A fresh
     /// frame reports 0. The `ParcelInfoRequest` handler compares the parsed
-    /// handle against it (`LandManagementModule.cs` 2317) and derives the
+    /// handle against it (`LandManagementModule.cs` 2316) and derives the
     /// reply's `GlobalX/Y` from its world metres (Q701b).
     region_handle: u64,
     /// The `ParcelInfoRequest` reply cache (`LandManagementModule.cs` 99,
@@ -8232,8 +8232,8 @@ fn tick(scene: &mut Scene, map: Option<&Heightmap>, frames: u64) -> u64 {
     // row write. C#'s timer is a separate 500 ms loop; the frame's tick stands
     // in for it, so each fires at the first tick past its deadline.
     scene.appearance_due(Instant::now());
-    // `ExpiringCacheOS`'s 10 s purge timer (`ExpiringCacheOS.cs` 66-70,
-    // 104-143), for the `ParcelInfoRequest` reply cache (Q701b): the same
+    // `ExpiringCacheOS`'s 10 s purge timer (`ExpiringCacheOS.cs` 65-68,
+    // 101-144), for the `ParcelInfoRequest` reply cache (Q701b): the same
     // stand-in, each purge running at the first tick past its deadline.
     scene.parcel_info.purge(Instant::now());
     // `Scene.Update` counts the frame first, then tests it.
@@ -10856,7 +10856,7 @@ impl Scene {
         }
     }
 
-    /// `ClientOnParcelInfoRequest` (`LandManagementModule.cs` 2296-2372,
+    /// `ClientOnParcelInfoRequest` (`LandManagementModule.cs` 2296-2373,
     /// Q701b): the 30-second cache first, then the fake-id parse, the handle
     /// check, the clipped lookup, and the send path.
     ///
@@ -10866,7 +10866,7 @@ impl Scene {
     /// (`UpdateLandObject` 265), so a snapshot gone stale is the pin's own
     /// staleness, not a deviation. A miss parses the id
     /// (`Util.ParseFakeParcelID`, 2310-2313), compares the handle against
-    /// the region's (2317), and resolves the point with the clipped lookup;
+    /// the region's (2316), and resolves the point with the clipped lookup;
     /// a failed parse and a foreign handle each cache the pin's null and
     /// answer nothing.
     ///
@@ -10988,7 +10988,7 @@ impl Scene {
             region_access: data.region_access,
         };
         let reply = crate::parcels::info::reply_packet(&input);
-        // 3867: `OutPacket(reply, ThrottleOutPacketType.Land)`. The reply
+        // 3868: `OutPacket(reply, ThrottleOutPacketType.Land)`. The reply
         // rides the avatar feed the way `AvatarPacket::ParcelOverlay` does.
         self.send(&agent, AvatarPacket::ParcelInfoReply(Box::new(reply)));
     }
