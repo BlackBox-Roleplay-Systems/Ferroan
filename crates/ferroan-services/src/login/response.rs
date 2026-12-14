@@ -78,8 +78,11 @@ use chrono_tz::{OffsetComponents, Tz};
 use uuid::Uuid;
 
 use crate::agentprefs::model::float_text;
+use crate::friends::FriendInfo;
 use crate::inventory::{FolderBase, ItemBase};
 use crate::library::{Library, LibraryFolder};
+
+use super::buddy::{BuddyList, convert_friend_list_item};
 
 /// `InventoryFolderBase.ROOT_FOLDER_NAME` (InventoryFolderBase.cs 37): the
 /// name half of the root test at LLLoginResponse.cs 803.
@@ -355,6 +358,12 @@ pub struct ReplyInputs<'a> {
     /// `invSkel`. `None` is the null list whose `foreach` (801) throws, which
     /// the catch at 326–333 logs and ignores.
     pub skeleton: Option<&'a [FolderBase]>,
+    /// `friendsList`, the constructor's sixth argument (239), which 259 hands to
+    /// `ConvertFriendListItem` (777–794). `None` is the no-friends-service case
+    /// `LLLoginService.cs` 656–662 answers with `Array.Empty<FriendInfo>()`;
+    /// [`friends_list`] is that rule, and both spellings reach the same empty
+    /// list, so `buddy-list` is present and empty rather than absent.
+    pub friends: Option<&'a [FriendInfo]>,
     /// `libService`. `None` is no library service; a library that built no root
     /// folder answers `None` from [`library_root`] and skips the section the
     /// same way the pin's `libService.LibraryRootFolder != null` test (347)
@@ -870,6 +879,92 @@ pub fn assemble(inputs: &ReplyInputs<'_>, now: DateTime<Utc>) -> ReplySections {
     sections.dst = daylight_savings(inputs.dst_zone, now);
 
     sections
+}
+
+/// The reply `LLLoginService.cs` 673–689 constructs, ready for either
+/// serializer (P1.13f, Q36f).
+///
+/// [`build`] is the response construction: [`assemble`] runs the
+/// twenty-nine-argument constructor (238–316), and the two things the service
+/// does around it are the welcome message's replacement (664–667), which the
+/// caller has already applied to [`ReplyInputs::message`], and
+/// `AgentAppearanceServiceURL` (685), which the comment at 684 says is set
+/// after construction rather than threaded through the arguments.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Reply {
+    /// What the constructor leaves in the object.
+    pub sections: ReplySections,
+    /// `m_buddyList` (200). The constructor always answers a list here (259),
+    /// so [`build`] always sets it; `None` is the null the `BuddList` setter
+    /// (1117–1120) can leave and no path `LLLoginService` runs reaches. Both
+    /// serializers test it (586, 717) and omit `buddy-list` for it.
+    pub buddy_list: Option<BuddyList>,
+    /// `(Int32)(DateTime.UtcNow - new DateTime(1970, 1, 1)).TotalSeconds`,
+    /// which 525 and 631 read inside their own methods. [`build`] reads the
+    /// clock once, at the same instant as the DST switch, for the same reason
+    /// [`assemble`] takes it.
+    pub seconds_since_epoch: i32,
+}
+
+/// `LLLoginService.cs` 656–662: the friends list is the empty array when no
+/// friends service is configured, and `GetFriends` otherwise.
+///
+/// The pin's variable is never null, so `ConvertFriendListItem` (777–794) never
+/// sees one and `buddy-list` is present and empty for a grid with no friends
+/// service rather than absent. The harness account's list is empty on both
+/// sides, which is why the row adds no P1.8 dependency.
+pub fn friends_list(friends: Option<&[FriendInfo]>) -> &[FriendInfo] {
+    friends.unwrap_or(&[])
+}
+
+/// `LLLoginService.cs` 664–667: the pin's
+/// `m_WelcomeMessage.Replace("<USERNAME>", firstName + " " + lastName)`
+///
+/// .NET's `String.Replace` and Rust's `str::replace` both replace every
+/// occurrence in one pass, and neither revisits the text it wrote, so a name
+/// that itself carries `<USERNAME>` keeps it as written.
+/// `the_welcome_replacement_is_the_pins_one_pass` in
+/// `crates/ferroan-services/tests/login_keys.rs` drives that case and three
+/// others through the recording.
+pub fn welcome_message(template: &str, first: &str, last: &str) -> String {
+    template.replace("<USERNAME>", &format!("{first} {last}"))
+}
+
+/// `(Int32)(DateTime.UtcNow - new DateTime(1970, 1, 1)).TotalSeconds` (525,
+/// 631): the truncating cast, which saturates at both ends the way .NET's
+/// `double` to `int` conversion does. Measured on the runtime the oracle
+/// reports (`.NET 10.0.15`): `2147483648.0`, `3.0e9` and `double.MaxValue`
+/// each answer `2147483647`, `-2147483649.0`, `-3.0e9` and `double.MinValue`
+/// each answer `-2147483648`, and both infinities answer the end they point
+/// at. An instant past 2038 therefore answers [`i32::MAX`] here and one before
+/// 1901 [`i32::MIN`], which is the answer the pin gives; neither is a login.
+/// The one row the probe adds that this function cannot reach is `NaN`, which
+/// .NET answers `0`: `num_seconds` is an integer count of seconds and carries
+/// no NaN, so no instant produces one.
+fn epoch_seconds(now: DateTime<Utc>) -> i32 {
+    let seconds = (now - DateTime::UNIX_EPOCH).num_seconds();
+    i32::try_from(seconds).unwrap_or(if seconds < 0 { i32::MIN } else { i32::MAX })
+}
+
+/// The response construction (`LLLoginService.cs` 673–689).
+///
+/// `agent_appearance_service_url` is `m_AgentAppearanceServiceURL`, which the
+/// service assigns to the finished reply at 685 rather than passing to the
+/// constructor; [`assemble`] leaves the field at the empty text
+/// `SetDefaultValues` gave it (484) and this writes it afterwards, which is the
+/// same value at the same point.
+pub fn build(
+    inputs: &ReplyInputs<'_>,
+    agent_appearance_service_url: &str,
+    now: DateTime<Utc>,
+) -> Reply {
+    let mut sections = assemble(inputs, now);
+    sections.agent_appearance_service_url = agent_appearance_service_url.to_owned();
+    Reply {
+        sections,
+        buddy_list: Some(convert_friend_list_item(friends_list(inputs.friends))),
+        seconds_since_epoch: epoch_seconds(now),
+    }
 }
 
 /// `FillOutRegionData` (397–413) without the selector: `ExternalEndPoint`, then
