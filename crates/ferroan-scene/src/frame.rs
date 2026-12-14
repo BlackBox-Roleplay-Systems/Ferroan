@@ -39580,7 +39580,7 @@ mod tests {
     /// A refused owner list comes first in the task order and the actor's own
     /// list rides behind it: the pin's refusal log indexes the list the
     /// decision just emptied and throws while formatting it
-    /// (`LandManagementModule.cs` 2051-2053, TB351), so the fixture's
+    /// (`LandManagementModule.cs` 2051-2053, TB356), so the fixture's
     /// `minus-one-refused-then-kept` records the throw before any call — the
     /// iteration never reaches the actor's box. Ferroan logs the refusal and
     /// the later list still leaves (docs/found/Q657.md): this is the one

@@ -898,7 +898,7 @@ mod tests {
     // the pin's `ReturnObjectsInParcel` over a real scene graph, the real
     // `primsOverMe` maintenance and the real permissions module: the sets that
     // reach `Scene.returnObjects`, the pin's own god resolution and the
-    // exception a refused specific return throws while logging (TB351). The
+    // exception a refused specific return throws while logging (TB356). The
     // replay runs the same cases through [`returns_for`], [`group_by_owner`]
     // and [`can_return_objects`] and compares the canonical forms; the four
     // group-land cases the section 5 answer to question 14 changes assert
@@ -991,7 +991,7 @@ mod tests {
         calls: Vec<Vec<String>>,
         resolved_god: bool,
         /// The exception the pin's handler threw while logging a refusal
-        /// (TB351); Ferroan logs the count and the owner key instead, so the
+        /// (TB356); Ferroan logs the count and the owner key instead, so the
         /// replay asserts the calls and leaves the throw to
         /// [docs/found/Q657.md](../../../../docs/found/Q657.md).
         #[allow(dead_code)]
@@ -1038,7 +1038,7 @@ mod tests {
     /// and Ferroan asks each box's own bit alone; the neither box still needs
     /// `ReturnNonGroup`, as the answer keeps it, so the third case's plain box
     /// leaves in neither recording — and the refusal-first case, where the
-    /// pin's refusal log throws (TB351) before the iteration reaches the
+    /// pin's refusal log throws (TB356) before the iteration reaches the
     /// actor's own box while Ferroan logs the refusal and the later list
     /// leaves. The fixture records the pin's outcome — empty for all five;
     /// these are Ferroan's sets, asserted beside it (docs/found/Q657.md).

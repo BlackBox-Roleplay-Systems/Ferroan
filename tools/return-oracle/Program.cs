@@ -36,7 +36,7 @@
 // god rules — the permissions oracle already pins those. `expected.thrown`
 // carries the exception type the handler threw, when it threw one: the
 // `LocalID == -1` refusal log indexes the list the decision just emptied
-// (LandManagementModule.cs 2051–2053, TB351), so a refused specific return
+// (LandManagementModule.cs 2051–2053, TB356), so a refused specific return
 // throws while formatting its own warning, after the calls the iteration
 // reached. Ferroan logs the count and the owner key instead and never throws
 // (docs/found/Q657.md).
@@ -246,7 +246,7 @@ static class Program
         // resolves under each object's position, so an object over no land
         // never leaves (1725-1729) and the actor's own box leaves on the
         // owner rule wherever it sits. A refused list throws while logging
-        // (TB351) after the calls the iteration reached.
+        // (TB356) after the calls the iteration reached.
         new("minus-one-own-object-leaves", ReturnType: 1, LocalId: -1, TaskTags: ["agent"],
             Objects: [new("agent", "agent")]),
         new("minus-one-stranger-object-refused", ReturnType: 1, LocalId: -1, TaskTags: ["stranger"],
@@ -267,7 +267,7 @@ static class Program
         new("minus-one-two-owners-one-kept", ReturnType: 1, LocalId: -1,
             TaskTags: ["agent", "land"], Objects: OwnerBoxes),
         // The refusal first: the pin throws on the refused list's log line
-        // (TB351) before the iteration reaches the actor's own box, so its
+        // (TB356) before the iteration reaches the actor's own box, so its
         // recording carries no call; Ferroan logs the refusal and the later
         // list still leaves (docs/found/Q657.md). This is the one case whose
         // recording a stop-at-first-refusal implementation would match.
@@ -484,7 +484,7 @@ static class Program
         UUID[] tasks = [.. (c.TaskTags ?? []).Select(tag =>
             byTag.TryGetValue(tag, out var obj) ? obj.UUID : UUID.Random())];
         // The `LocalID == -1` refusal log indexes the list the decision just
-        // emptied (LandManagementModule.cs 2051–2053, TB351), so a refused
+        // emptied (LandManagementModule.cs 2051–2053, TB356), so a refused
         // specific return throws while formatting its own warning — the calls
         // recorded before the throw are the ones the pin made, and the throw
         // itself is part of the observation. Ferroan logs the count and the

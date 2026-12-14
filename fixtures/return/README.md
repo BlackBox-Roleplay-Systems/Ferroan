@@ -40,7 +40,7 @@ block) — and its `expected`:
 - `thrown`: the exception the handler threw. The `LocalID == -1` refusal throws
   `ArgumentOutOfRangeException` on every refusal it tries to write — its log line
   indexes the list the decision just emptied (`LandManagementModule.cs` 2051-2053,
-  TB351) — after the calls the iteration reached, so the recording keeps both.
+  TB356) — after the calls the iteration reached, so the recording keeps both.
 
 The case-level `settings` block repeats `input.settings`: the oracle's projection
 serializes the case record and its `Settings` property side by side. The replay reads
