@@ -40,8 +40,10 @@ fn hex(bytes: &[u8]) -> String {
 /// `fixtures/profiles/scalars.json`, compiled in so a fixture that is missing or
 /// moved fails the build rather than skipping the comparison.
 fn scalars() -> serde_json::Value {
-    serde_json::from_str(include_str!("../../../../../fixtures/profiles/scalars.json"))
-        .expect("scalars.json parses")
+    serde_json::from_str(include_str!(
+        "../../../../../fixtures/profiles/scalars.json"
+    ))
+    .expect("scalars.json parses")
 }
 
 /// One answer the pin gave, which is `{ok, value}` or the `{ok, error,
@@ -52,7 +54,10 @@ fn recorded(row: &serde_json::Value, key: &str, context: &str) -> String {
         answer["ok"].as_bool().unwrap_or(false),
         "{context}{key} threw: {answer}"
     );
-    answer["value"].as_str().unwrap_or_else(|| panic!("{context}{key}")).to_owned()
+    answer["value"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{context}{key}"))
+        .to_owned()
 }
 
 fn refuse_count(id: &str) -> u64 {
@@ -255,7 +260,10 @@ fn the_real_forms_match_the_pinned_runtime() {
             pin_as_string, PIN_TIE_TEXT,
             "{context}an unrecorded divergence: the pin answered {pin_as_string}"
         );
-        assert_eq!(pin_json, PIN_TIE_TEXT, "{context}the writer's text for the tie");
+        assert_eq!(
+            pin_json, PIN_TIE_TEXT,
+            "{context}the writer's text for the tie"
+        );
         assert_eq!(
             ours_as_string, OUR_TIE_TEXT,
             "{context}the tie this crate inherits, recorded not fixed"
@@ -270,7 +278,11 @@ fn the_real_forms_match_the_pinned_runtime() {
         diverged, 1,
         "the one recorded divergence is the one exact tie"
     );
-    assert_eq!(checked + diverged, reals.len(), "every recorded real is compared");
+    assert_eq!(
+        checked + diverged,
+        reals.len(),
+        "every recorded real is compared"
+    );
     assert!(
         reals.len() >= 26,
         "scalars.json carries the exponent window's edges, the subnormal, the \
@@ -308,7 +320,10 @@ fn the_uuid_texts_match_what_deserialize_members_answers() {
                 "{context}the field is TryParse's answer"
             );
         } else {
-            assert_eq!(expected, zero, "{context}a refused text leaves the zero UUID");
+            assert_eq!(
+                expected, zero,
+                "{context}a refused text leaves the zero UUID"
+            );
         }
 
         // And the path the wire layer actually runs: the string on the request
@@ -345,7 +360,9 @@ fn a_real_id_reaches_the_reply_as_the_pin_writes_it() {
     // either side of the exponent window, an exponential one, a negative zero
     // and a number past `double`'s range, which .NET's `double.Parse`
     // saturates to an infinity and Rust's parse does too.
-    let bodies = ["2.0", "1e15", "1e16", "1e17", "1e-5", "0.5", "-0.0", "1e400"];
+    let bodies = [
+        "2.0", "1e15", "1e16", "1e17", "1e-5", "0.5", "-0.0", "1e400",
+    ];
     for body in bodies {
         let text = format!("{{\"jsonrpc\":\"2.0\",\"id\":{body},\"method\":\"no_such\"}}");
         let request = deserialize_json(text.as_bytes(), MAX_RPC_DEPTH)

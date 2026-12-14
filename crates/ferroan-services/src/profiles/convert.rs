@@ -554,7 +554,10 @@ mod tests {
             let text = format!("{canonical}{tail}");
             assert!(dotnet_uuid_try_parse(&text).is_none(), "TryParse {tail:?}");
             assert_eq!(
-                dotnet_new_uuid(&text).map(|id| id.to_string()).ok().as_deref(),
+                dotnet_new_uuid(&text)
+                    .map(|id| id.to_string())
+                    .ok()
+                    .as_deref(),
                 Some(canonical),
                 "constructor {tail:?}"
             );
@@ -562,11 +565,16 @@ mod tests {
         // Two trailing spaces are spaces, so both readers take them.
         let padded = format!("{canonical}  ");
         assert_eq!(
-            dotnet_uuid_try_parse(&padded).map(|id| id.to_string()).as_deref(),
+            dotnet_uuid_try_parse(&padded)
+                .map(|id| id.to_string())
+                .as_deref(),
             Some(canonical)
         );
         assert_eq!(
-            dotnet_new_uuid(&padded).map(|id| id.to_string()).ok().as_deref(),
+            dotnet_new_uuid(&padded)
+                .map(|id| id.to_string())
+                .ok()
+                .as_deref(),
             Some(canonical)
         );
     }
