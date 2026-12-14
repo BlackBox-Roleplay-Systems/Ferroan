@@ -5,7 +5,7 @@
 Tranquillity `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) decides with the real
 `DefaultPermissionsModule.CanReturnObjects`
 (`Source/OpenSim.Region.CoreModules/World/Permissions/PermissionsModule.cs` 1684-1787)
-for 46 inputs. `tools/return-oracle` produces the file and its `revision` field is the
+for 47 inputs. `tools/return-oracle` produces the file and its `revision` field is the
 pin; `cargo xtask return verify` rebuilds the oracle from a clean scratch checkout of
 that revision and requires the same observations. Nothing here reimplements the
 decision.
@@ -53,7 +53,7 @@ a group-deeded box leaves on `ReturnGroupOwned` alone, a group-set box on
 `crates/ferroan-scene/src/parcels/returning.rs` asserts Ferroan's outcome beside the
 pin's recording for the four cases the answer changes (`group-land-group-owned-bit`,
 `group-land-group-set-bit`, `group-land-owned-and-set-without-nongroup`,
-`minus-one-group-land-deeded`), and that the two differ (docs/found/Q657.md).
+`minus-one-group-land-deeded`), and that the two differ (docs/found/Q657.md). The refusal-first case (`minus-one-refused-then-kept`) diverges differently: the pin's throw precedes any call, and Ferroan logs the refusal and the later list leaves (D245).
 
 `cargo test -p ferroan-scene parcels::returning` replays every case through
 `returns_for` and `can_return_objects`; the oracle's own rig is described in
