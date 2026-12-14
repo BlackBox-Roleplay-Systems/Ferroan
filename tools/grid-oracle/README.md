@@ -191,7 +191,14 @@ does for an exactly-spelled command: the same array, the same module, the same
 escape-to-the-caller failure. The run installs it as `MainConsole.Instance`
 before the first `GridService` construction, because the constructor registers
 only when no root instance exists yet, a console exists and
-`SuppressConsoleCommands` is off. The steps walk the set-flags mutation path
+`SuppressConsoleCommands` is off. Both service fixtures carry the six
+registrations beside the steps as `consoleCommands` — the words, the module,
+the shared flag and the three help strings, in registration order — and the
+replay compares the build's command table against them entry by entry,
+rebuilding each help XML fragment from the recorded fields the way
+`CommandConsole.ProcessTreeLevel` renders it, so the words and the help text
+are pinned by the capture rather than typed twice. The steps walk the
+set-flags mutation path
 over a seeded row and read it back, take the deregister branches — usage,
 junk, unknown, persistent, hyperlink, two ids, already-deregistered — and
 print both display tables before and after the mutations, so a port that

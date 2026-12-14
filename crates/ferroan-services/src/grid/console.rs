@@ -117,11 +117,6 @@ pub const COMMANDS: &[ConsoleCommand] = &[
         help_xml: r#"<Level Name="show"><Level Name="regions"><Command><Module>Regions</Module><Shared>True</Shared><HelpText>show regions</HelpText><LongHelp>Show details on all regions</LongHelp><Description></Description></Command></Level></Level>"#,
     },
     ConsoleCommand {
-        command: Command::ShowGridSize,
-        words: &["show", "grid", "size"],
-        help_xml: r#"<Level Name="show"><Level Name="grid"><Level Name="size"><Command><Module>General</Module><Shared>True</Shared><HelpText>show grid size</HelpText><LongHelp>Show the current grid size (excluding hyperlink references)</LongHelp><Description></Description></Command></Level></Level></Level>"#,
-    },
-    ConsoleCommand {
         command: Command::ShowRegionName,
         words: &["show", "region", "name"],
         help_xml: r#"<Level Name="show"><Level Name="region"><Level Name="name"><Command><Module>Regions</Module><Shared>True</Shared><HelpText>show region name &lt;Region name&gt;</HelpText><LongHelp>Show details on a region</LongHelp><Description></Description></Command></Level></Level></Level>"#,
@@ -130,6 +125,11 @@ pub const COMMANDS: &[ConsoleCommand] = &[
         command: Command::ShowRegionAt,
         words: &["show", "region", "at"],
         help_xml: r#"<Level Name="show"><Level Name="region"><Level Name="at"><Command><Module>Regions</Module><Shared>True</Shared><HelpText>show region at &lt;x-coord&gt; &lt;y-coord&gt;</HelpText><LongHelp>Show details on a region at the given co-ordinate.</LongHelp><Description>For example, show region at 1000 1000</Description></Command></Level></Level></Level>"#,
+    },
+    ConsoleCommand {
+        command: Command::ShowGridSize,
+        words: &["show", "grid", "size"],
+        help_xml: r#"<Level Name="show"><Level Name="grid"><Level Name="size"><Command><Module>General</Module><Shared>True</Shared><HelpText>show grid size</HelpText><LongHelp>Show the current grid size (excluding hyperlink references)</LongHelp><Description></Description></Command></Level></Level></Level>"#,
     },
     ConsoleCommand {
         command: Command::SetRegionFlags,

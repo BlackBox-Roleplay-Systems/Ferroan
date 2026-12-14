@@ -137,6 +137,56 @@
       "kg-alias.example.com"
     ]
   ],
+  "consoleCommands": [
+    {
+      "module": "Regions",
+      "shared": true,
+      "command": "deregister region id",
+      "help": "deregister region id \u003Cregion-id\u003E\u002B",
+      "longHelp": "Deregister a region manually.",
+      "description": ""
+    },
+    {
+      "module": "Regions",
+      "shared": true,
+      "command": "show regions",
+      "help": "show regions",
+      "longHelp": "Show details on all regions",
+      "description": ""
+    },
+    {
+      "module": "Regions",
+      "shared": true,
+      "command": "show region name",
+      "help": "show region name \u003CRegion name\u003E",
+      "longHelp": "Show details on a region",
+      "description": ""
+    },
+    {
+      "module": "Regions",
+      "shared": true,
+      "command": "show region at",
+      "help": "show region at \u003Cx-coord\u003E \u003Cy-coord\u003E",
+      "longHelp": "Show details on a region at the given co-ordinate.",
+      "description": "For example, show region at 1000 1000"
+    },
+    {
+      "module": "General",
+      "shared": true,
+      "command": "show grid size",
+      "help": "show grid size",
+      "longHelp": "Show the current grid size (excluding hyperlink references)",
+      "description": ""
+    },
+    {
+      "module": "Regions",
+      "shared": true,
+      "command": "set region flags",
+      "help": "set region flags \u003CRegion name\u003E \u003Cflags\u003E",
+      "longHelp": "Set database flags for region",
+      "description": ""
+    }
+  ],
   "steps": [
     {
       "label": "create the realm table",

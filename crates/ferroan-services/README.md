@@ -226,7 +226,10 @@ console commands — `deregister region id`, `show regions`, `show region
 name`, `show region at`, `show grid size` and `set region flags` — are
 registered on the remote console by `ferroan-robust` unless
 `[GridService] SuppressConsoleCommands` is true; the handlers and both
-display formats are in `grid/console.rs`. Where a pin handler throws, the
+display formats are in `grid/console.rs`, in the pin's registration order,
+and the replay compares the table's words and help XML against the
+registrations both service fixtures record from the pin's own run. Where a
+pin handler throws, the
 exception escapes the dispatcher and the recording captures the pre-throw
 lines and the type name; the Ferroan closure logs and answers those lines
 ([found record](../../docs/found/Q29e.md)). The grid info surface — the

@@ -12,8 +12,9 @@
 //! each `NAME` form through [`RegionUri::parse`] field by field — and compare
 //! the status, the content type, the reply bytes, the console output lines and
 //! the parsed fields. The fixture carries the realm and the behavior keys the
-//! run used and the ini dump the extra features were built from, so the
-//! settings come from the recording and cannot drift beside it.
+//! run used, the ini dump the extra features were built from and the six
+//! console registrations the pin's constructor made, so the settings and the
+//! command table come from the recording and cannot drift beside it.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::collections::BTreeMap;
@@ -163,6 +164,104 @@ fn ferroan_connection(ado: &str) -> String {
         .join(";")
 }
 
+/// The console command registrations the recorded run made, compared against
+/// [`COMMANDS`] entry by entry, in registration order: the words, the module,
+/// the shared flag and the three help strings the pin's `AddCommand` calls
+/// carry (`GridService.cs` 92–135). The help XML is rebuilt from the recorded
+/// fields, so the table the build registers is pinned by the capture rather
+/// than typed twice; the console arm below resolves through this same table.
+fn assert_command_registrations(fixture: &Value) {
+    let recorded = fixture["consoleCommands"]
+        .as_array()
+        .unwrap_or_else(|| panic!("the fixture records no console commands"));
+    assert_eq!(
+        recorded.len(),
+        COMMANDS.len(),
+        "the recording carries {} console registrations, the build {}",
+        recorded.len(),
+        COMMANDS.len()
+    );
+    for (index, (entry, command)) in recorded.iter().zip(COMMANDS).enumerate() {
+        let label = entry["command"].as_str().unwrap();
+        let words: Vec<&str> = label.split(' ').collect();
+        assert!(
+            command.words.iter().copied().eq(words.iter().copied()),
+            "registration {index}: the pin registered {words:?}, the build carries {:?}",
+            command.words
+        );
+        let expected = registration_help_xml(
+            entry["module"].as_str().unwrap(),
+            entry["shared"].as_bool().unwrap(),
+            &words,
+            entry["help"].as_str().unwrap(),
+            entry["longHelp"].as_str().unwrap(),
+            entry["description"].as_str().unwrap(),
+        );
+        assert_eq!(
+            command.help_xml, expected,
+            "registration {index} ({label:?}): the help XML"
+        );
+    }
+}
+
+/// The help XML the pin's console renders for one registration, rebuilt from
+/// the recorded fields: one `<Level Name="word">` per command word, the
+/// `<Command>` at the innermost carrying `Module`, `Shared` — the C# boolean's
+/// `True`/`False` — `HelpText`, `LongHelp` and `Description` in that order
+/// (`CommandConsole.cs` 556–584). The words are the identifiers the pin
+/// spells in `AddCommand`, so no `Name` attribute carries anything to escape.
+fn registration_help_xml(
+    module: &str,
+    shared: bool,
+    words: &[&str],
+    help: &str,
+    long_help: &str,
+    description: &str,
+) -> String {
+    let mut xml = String::new();
+    for word in words {
+        xml.push_str("<Level Name=\"");
+        xml.push_str(word);
+        xml.push_str("\">");
+    }
+    xml.push_str("<Command>");
+    for (name, text) in [
+        ("Module", module),
+        ("Shared", if shared { "True" } else { "False" }),
+        ("HelpText", help),
+        ("LongHelp", long_help),
+        ("Description", description),
+    ] {
+        xml.push('<');
+        xml.push_str(name);
+        xml.push('>');
+        xml.push_str(&xml_text(text));
+        xml.push_str("</");
+        xml.push_str(name);
+        xml.push('>');
+    }
+    xml.push_str("</Command>");
+    for _ in words {
+        xml.push_str("</Level>");
+    }
+    xml
+}
+
+/// `XmlDocument.CreateTextNode`'s text-node escaping: `&`, `<` and `>`, and
+/// nothing else — a quote in text is not an attribute delimiter.
+fn xml_text(text: &str) -> String {
+    let mut escaped = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '&' => escaped.push_str("&amp;"),
+            '<' => escaped.push_str("&lt;"),
+            '>' => escaped.push_str("&gt;"),
+            _ => escaped.push(ch),
+        }
+    }
+    escaped
+}
+
 async fn replay(
     store: &Arc<dyn RegionStore>,
     pool: Option<&Pool>,
@@ -184,6 +283,9 @@ async fn replay(
     let mut lookups = 0usize;
     let mut console_steps = 0usize;
     let mut throws = 0usize;
+    // The table the console arm resolves through comes from the recording,
+    // compared before any step runs.
+    assert_command_registrations(fixture);
     for step in fixture["steps"].as_array().unwrap() {
         let label = step["label"].as_str().unwrap();
         match step["kind"].as_str().unwrap() {

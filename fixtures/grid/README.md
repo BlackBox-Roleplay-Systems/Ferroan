@@ -57,6 +57,13 @@ the `Output` lines the pin wrote and, where the pin's handler threw, the
 exception's type name beside the lines written before the throw, because the
 pin's dispatcher carries no catch around a handler
 ([found record](../../docs/found/Q29e.md)).
+Both files also carry the six registrations themselves as `consoleCommands`,
+in registration order: the words, the module, the shared flag and the three
+help strings the pin's `AddCommand` calls carry (`GridService.cs` 92–135). The
+replay compares the build's command table against them entry by entry,
+rebuilding each help XML fragment from the recorded fields the way
+`CommandConsole.ProcessTreeLevel` renders it, so the words, the modules and
+the help text come from the capture rather than from a copy of the table.
 `null_grid_service_matches_the_pin` and `mysql_grid_service_matches_the_pin` in
 `crates/ferroan-services/tests/grid_service.rs` are the replay.
 

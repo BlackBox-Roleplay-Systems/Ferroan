@@ -574,6 +574,25 @@ static class ServiceMode
         // and no fixture may (AGENTS.md section 4). Nothing the replay builds
         // from the dump reads it.
         var ini = DumpIni(config, null);
+        // The six console registrations the pin's constructor made
+        // (GridService.cs 92–135), in registration order: the words, the
+        // module, the shared flag and the three help strings. The replay
+        // compares the build's command table against these rather than
+        // against a copy of itself, and the help XML it rebuilds from them
+        // is the shape CommandConsole.ProcessTreeLevel renders.
+        var consoleCommands = new List<JsonObject>();
+        foreach (CaptureCommand registration in console.Registrations)
+        {
+            consoleCommands.Add(new JsonObject
+            {
+                ["module"] = registration.Module,
+                ["shared"] = registration.Shared,
+                ["command"] = registration.Command,
+                ["help"] = registration.Help,
+                ["longHelp"] = registration.LongHelp,
+                ["description"] = registration.DescriptiveHelp,
+            });
+        }
         var json = JsonSerializer.Serialize(
             new
             {
@@ -583,6 +602,7 @@ static class ServiceMode
                 realm = mysql ? Realm : "regions",
                 config = configLines,
                 ini,
+                consoleCommands,
                 steps,
             },
             new JsonSerializerOptions { WriteIndented = true, NewLine = "\n" }) + "\n";
