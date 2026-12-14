@@ -202,7 +202,8 @@
 //! plugin, reading both directions over the six `UserProfiles` tables.
 //! `profiles cross mysql` does the same against the shared MySQL server with
 //! the pinned `MySQLUserProfilesData`, and its filter also runs the list
-//! bounds' refusal test. `groups
+//! bounds' refusal test. `profiles cross postgres` runs the same pair against
+//! the pinned PGSQL plugin on the local schema-server container. `groups
 //! cross sqlite` reads both directions over the eight `os_groups_Store`
 //! tables on SQLite, `groups cross mysql` does the same over version 5 on a
 //! throwaway MySQL container of its own, and `groups cross postgres` over the
@@ -366,6 +367,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask agentprefs cross
        cargo xtask profiles cross sqlite
        cargo xtask profiles cross mysql
+       cargo xtask profiles cross postgres
        cargo xtask estate service-generate|service-verify
        cargo xtask experience service-generate|service-verify
        cargo xtask experience connector-generate|connector-verify
