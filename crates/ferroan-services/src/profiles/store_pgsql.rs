@@ -123,7 +123,13 @@
 //! value stands, a write the pin answers `false` over answers `false` here, and
 //! a database failure this store reports rather than hides — the pin's `result`
 //! messages are the driver's and the server's own text where they are not one of
-//! the two constants above.
+//! the two constants above. Reporting the failure instead of the pin's swallowed
+//! `false` is the shape [D172](../../../../docs/DECISIONS.md) records, and the
+//! chain it names is the one this store joins: TB20 for the asset stores, D164
+//! for the PostgreSQL inventory store and D172 for the MySQL inventory store. The
+//! two constants are not a divergence from the pin but a reproduction of it, and
+//! what their doc comments carry is their scope — one string at Npgsql 10.0.4
+//! over PostgreSQL 16, and a different text under either.
 //!
 //! The bounds are the store's. The row bound and the running byte bound stay on
 //! the two list reads and the image-asset collection; the per-row oversize flag
