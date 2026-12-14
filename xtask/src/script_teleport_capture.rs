@@ -31,7 +31,7 @@ use ferroan_capture::{Kind, Record, read_capture, write_capture};
 use ferroan_protocol::msgs::{
     AgentMovementComplete, RegionHandshake, TeleportFailed, TeleportLocal, TeleportStart,
 };
-use ferroan_protocol::{Msg, field_str, parse_packet};
+use ferroan_protocol::{Msg, PacketFlags, field_str, parse_packet};
 use uuid::Uuid;
 
 use super::{MAX_CAPTURE, bounded};
@@ -59,6 +59,14 @@ const HOME_LANDING: [f32; 3] = [128.0, 128.0, 30.0];
 /// bits and `{:.1}` prints the value as 26.0. The cross arrivals keep their
 /// requested positions, so only the spawn carries this value.
 const SPAWN: [f32; 3] = [128.0, 128.0, 25.960001];
+/// The Ferroan run's own spawn arrival: `movement_z`
+/// (crates/ferroan-scene/src/height.rs) lifts with the no-appearance
+/// half height — 25 + 0.01 + 0.8 — while the pin's `MakeRootAgent`
+/// (`ScenePresence.cs` 1535-1536) uses `0.5 * Appearance.AvatarHeight`
+/// once the presence has one (1.9 for the default appearance, so
+/// 25 + 0.01 + 0.95). The gap is [docs/found/Q82.md](../../../docs/found/Q82.md)'s,
+/// recorded before this item, and the Ferroan run asserts its own value.
+const FERROAN_SPAWN: [f32; 3] = [128.0, 128.0, 25.81];
 const LEG_TARGET: [f32; 3] = [40.0, 200.0, 30.0];
 const LOOK: [f32; 3] = [1.0, 0.0, 0.0];
 
@@ -153,6 +161,12 @@ fn scan(records: &[Record], expect: &Expect, label: &str) -> Result<Hits, String
         }
         let packet =
             parse_packet(&record.bytes).map_err(|_| format!("{label} has an invalid datagram"))?;
+        // The circuit redelivers a datagram the viewer has not acked yet;
+        // the redelivery carries the same bytes, so the leg's shape counts
+        // each packet once and the RESENT copy never joins a collection.
+        if packet.flags & PacketFlags::RESENT != 0 {
+            continue;
+        }
         match packet.id {
             TeleportStart::ID => {
                 let start = packet
@@ -259,9 +273,10 @@ fn assert_legs(
         .arrivals
         .first()
         .ok_or("home capture has no AgentMovementComplete")?;
-    if spawn.position != SPAWN {
+    let spawn_expected = if expect.csharp_home { SPAWN } else { FERROAN_SPAWN };
+    if spawn.position != spawn_expected {
         return Err(format!(
-            "the home spawn arrival is at {}, expected {SPAWN:?}",
+            "the home spawn arrival is at {}, expected {spawn_expected:?}",
             fmt_position(spawn.position)
         ));
     }
@@ -396,8 +411,13 @@ fn assert_legs(
         );
     }
 
+    let spawn_note = if expect.csharp_home {
+        "spawn arrival (128.0,128.0,25.960001)"
+    } else {
+        "spawn arrival (128.0,128.0,25.81), Ferroan's login lift, the Q82 gap"
+    };
     Ok(format!(
-        "spawn arrival (128.0,128.0,25.960001); home leg TeleportStart {leg}; within pair flags {VIA_LOCATION} location {LOCATION_ID} at (40.0,200.0,30.0) look (1.0,0.0,0.0); cross leg {DISABLE_CANCEL} then {VIA_LOCATION} on the C# neighbour; cross-back arrival (40.0,200.0,30.0)"
+        "{spawn_note}; home leg TeleportStart {leg}; within pair flags {VIA_LOCATION} location {LOCATION_ID} at (40.0,200.0,30.0) look (1.0,0.0,0.0); cross leg {DISABLE_CANCEL} then {VIA_LOCATION} on the C# neighbour; cross-back arrival (40.0,200.0,30.0)"
     ))
 }
 
@@ -691,7 +711,7 @@ mod tests {
         // The pre-start on the Ferroan home fails the Ferroan assertion.
         let prestart = vec![
             handshake(),
-            arrival(owner, session, SPAWN, ferroan_channel()),
+            arrival(owner, session, FERROAN_SPAWN, ferroan_channel()),
             start(DISABLE_CANCEL),
             start(HOME_LEG_FLAGS),
             handshake(),
@@ -700,15 +720,29 @@ mod tests {
         let error =
             assert_legs(&prestart, &neighbour, &Expect::live(owner, false)).unwrap_err();
         assert!(error.contains("no pre-start"), "{error}");
-        // The Ferroan shape passes the Ferroan assertion.
+        // The Ferroan shape passes the Ferroan assertion, and its summary
+        // carries the run's own spawn lift.
         let ferroan_home = vec![
+            handshake(),
+            arrival(owner, session, FERROAN_SPAWN, ferroan_channel()),
+            start(HOME_LEG_FLAGS),
+            handshake(),
+            arrival(owner, Uuid::from_u128(9), LEG_TARGET, ferroan_channel()),
+        ];
+        let summary =
+            assert_legs(&ferroan_home, &neighbour, &Expect::live(owner, false)).unwrap();
+        assert!(summary.contains("25.81"), "{summary}");
+        // The C# spawn's lift on the Ferroan home fails that assertion.
+        let csharp_lift = vec![
             handshake(),
             arrival(owner, session, SPAWN, ferroan_channel()),
             start(HOME_LEG_FLAGS),
             handshake(),
             arrival(owner, Uuid::from_u128(9), LEG_TARGET, ferroan_channel()),
         ];
-        assert_legs(&ferroan_home, &neighbour, &Expect::live(owner, false)).unwrap();
+        let error =
+            assert_legs(&csharp_lift, &neighbour, &Expect::live(owner, false)).unwrap_err();
+        assert!(error.contains("spawn arrival"), "{error}");
     }
 
     #[test]
