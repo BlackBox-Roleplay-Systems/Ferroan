@@ -784,6 +784,7 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             | SceneCall::SitRequest { .. }
             | SceneCall::AgentSit
             | SceneCall::ObjectDuplicate { .. }
+            | SceneCall::ParcelBuy(_)
             | SceneCall::SetRegionInfo(_) => Ok(SceneReply::Applied),
             SceneCall::Departure => Ok(SceneReply::Departure(crate::circuit::SceneDeparture {
                 flying: false,
@@ -4274,6 +4275,84 @@ async fn the_parcel_packets_forward_and_the_update_bounds_its_text() {
         .unwrap();
     let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
     assert_eq!(calls.len(), 3, "the clean-time mismatch posted nothing");
+}
+
+/// `HandleParcelBuyRequest` (LLClientView.cs 8958-8966) reads the packet's
+/// `Data` and `ParcelData` blocks and passes the circuit's own agent id; the
+/// five fields no input carries keep `LandBuyArgs`' initializers
+/// (EventManager.cs 1117-1130), `authenticated` among them (hardcoded false
+/// at 8965). A mismatched session drops at the generic check, as it does for
+/// every id-carrying packet.
+#[tokio::test]
+async fn the_parcel_buy_forwards_the_packet_fields() {
+    let expect = identity(Uuid::from_u128(1));
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let store = Arc::clone(&seen);
+    state.login_scene = Some(Arc::new(move |_agent, call| {
+        store
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(call);
+        Ok(SceneReply::Applied).into()
+    }));
+    let io = FakeIo::default();
+
+    let mut buy = ferroan_protocol::msgs::ParcelBuy::default();
+    buy.agent_data.agent_id = expect.agent_id;
+    buy.agent_data.session_id = expect.session_id;
+    buy.data.group_id = Uuid::from_u128(0xb11ce);
+    buy.data.is_group_owned = true;
+    buy.data.remove_contribution = true;
+    buy.data.local_id = 7;
+    buy.data.final_ = true;
+    buy.parcel_data.price = 500;
+    buy.parcel_data.area = 768;
+    let bytes = wire(&buy, 1, &[]);
+    let packet = parse_packet(&bytes).unwrap();
+    assert!(valid_packet_ids(&packet, &expect), "the ids match");
+    state
+        .handle(&io, peer(), &expect, &packet, bytes.len())
+        .await
+        .unwrap();
+    {
+        let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+        assert_eq!(calls.len(), 1);
+        match &calls[0] {
+            SceneCall::ParcelBuy(args) => {
+                assert_eq!(args.agent_id, expect.agent_id);
+                assert_eq!(args.group_id, Uuid::from_u128(0xb11ce));
+                assert!(args.group_owned);
+                assert!(args.remove_contribution);
+                assert_eq!(args.parcel_local_id, 7);
+                assert!(args.final_);
+                assert_eq!(args.parcel_price, 500);
+                assert_eq!(args.parcel_area, 768);
+                assert!(!args.authenticated, "the handler hardcodes false");
+                assert_eq!(args.parcel_owner_id, Uuid::nil());
+                assert!(!args.land_validated, "the initializers carry");
+                assert!(!args.economy_validated);
+                assert_eq!(args.transaction_id, 0);
+                assert_eq!(args.amount_debited, 0);
+            }
+            other => panic!("expected a buy post, got {other:?}"),
+        }
+    }
+
+    let mut foreign = ferroan_protocol::msgs::ParcelBuy::default();
+    foreign.agent_data.agent_id = expect.agent_id;
+    foreign.agent_data.session_id = Uuid::from_u128(99);
+    foreign.parcel_data.price = 1;
+    let bytes = wire(&foreign, 2, &[]);
+    let packet = parse_packet(&bytes).unwrap();
+    assert!(!valid_packet_ids(&packet, &expect));
+    state
+        .handle(&io, peer(), &expect, &packet, bytes.len())
+        .await
+        .unwrap();
+    let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert_eq!(calls.len(), 1, "the buy mismatch posted nothing");
 }
 
 fn animation_blocks(expect: &CircuitExpect, sequence: u32, blocks: &[(u128, bool)]) -> Vec<u8> {
