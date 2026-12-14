@@ -16788,6 +16788,63 @@ mod tests {
         })
     }
 
+    /// The spin cap the cut reads comes from the config, the same source
+    /// C#'s `LimitTorque` reads off the module: `[Jolt]
+    /// BodyMaxAngularSpeed` (`JoltConfig.cs` 97–98) parses into the loaded
+    /// config, `from_load` carries it into `SceneSettings`, and
+    /// [`RegionScene::add_angular_force`] cuts against the value the
+    /// settings carry. A worker started at a non-default cap — 12.5 against
+    /// the shipped 47.12389 — with the rate-0 heartbeat storing the step
+    /// timing on its own path: the parse holds the configured value, and a
+    /// torque past the cut delivers the configured cap's spin. A port that
+    /// dropped the wiring would leave the shipped constant in place and turn
+    /// this box at 47 rad/s, and one that dropped the cut would turn it at
+    /// 60; the window holds neither.
+    #[test]
+    fn the_spin_cap_comes_from_the_config() {
+        let _hold = hold_jolt();
+        let dt = 1.0 / HEARTBEAT_HZ as f32;
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\nBodyMaxAngularSpeed = 12.5\n",
+        )
+        .expect("config");
+        let loaded = crate::jolt_config::load(&config, dt);
+        assert_eq!(
+            loaded.config.body_max_angular_speed.to_bits(),
+            12.5f32.to_bits(),
+            "the configured cap did not parse"
+        );
+        let physics = crate::Physics::start_unbudgeted(&config, dt).expect("physics thread");
+        let placed = vec![force_test_box(5321, 5321, [128.0, 128.0, 40.0], true)];
+        assert_eq!(
+            physics.sync_scene_prims(Vec::new(), placed).expect("sync"),
+            1
+        );
+        // The rate-0 heartbeat stores the step timing on its own path: the
+        // heartbeat's length, the scale left at 1.
+        physics.heartbeat(f64::from(dt)).expect("heartbeat");
+        let (last, scale) = physics.scene_step_timing().expect("timing");
+        assert_eq!(last.to_bits(), dt.to_bits(), "the step was not stored");
+        assert_eq!(scale.to_bits(), 1.0f32.to_bits(), "the scale moved");
+        // The ordinary torque past the cut: 100 N m over the step is
+        // 1100 N m, past 12.5 * (5/3) * 11 = 229.2, cut to it. The box is
+        // the 5/3 kg m² cube in free air, so the cut's spin is the cap
+        // itself for this isotropic body.
+        physics
+            .add_scene_prim_angular_force(5321, [0.0, 100.0, 0.0], false)
+            .expect("torque");
+        physics.heartbeat(f64::from(dt)).expect("heartbeat");
+        let state = physics
+            .scene_prim_state(5321)
+            .expect("read")
+            .expect("state");
+        let spin = state.angular[1].abs();
+        assert!(
+            (11.5..12.6).contains(&spin),
+            "the cut did not deliver the configured cap's spin: {spin}"
+        );
+    }
+
     /// The link-root delegation (`JoltPrim.cs` 2187, 2200): a force or a
     /// torque on a part that links to a root lands on the root, before any
     /// of the part's own guards — in the window before the weld (the part
