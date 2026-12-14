@@ -9122,6 +9122,61 @@ mod tests {
         });
     }
 
+    /// The region's `SceneFeed` copies the seat group's root local id from the
+    /// scene's seated avatar block into the viewer's update, as
+    /// `LLClientView.cs` 7537–7541 reads `ParentPart.ParentGroup.LocalId`. The
+    /// scene produces this block for a real sit and the client encodes
+    /// `parent_id` into the block, each asserted in its own crate; this is the
+    /// pass-through between them, so a `parent_id` that a literal `0` replaces
+    /// fails here.
+    #[test]
+    fn the_scene_feed_carries_a_seated_avatars_seat_group_root() {
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let feed = frame.new_feed();
+        let agent = Uuid::from_u128(62918);
+        let look = Arc::new(ferroan_scene::AvatarLook {
+            first_name: "Sitter".to_string(),
+            last_name: "Npc".to_string(),
+            title: String::new(),
+            visual_params: Vec::new(),
+            texture: Vec::new(),
+            height: 1.8,
+            hover: 0.0,
+        });
+        // The seated block the scene's sit test produces: the group-local offset
+        // and the seat's tilted rotation, with the seat group's root local id as
+        // the parent rather than the zero of a standing avatar.
+        let seated = ferroan_scene::AvatarFull {
+            agent,
+            local_id: 200,
+            look: Arc::clone(&look),
+            collision_plane: [0.0, 0.0, 0.0, 1.0],
+            position: [0.0, 0.035_355_34, 1.364_644_7],
+            velocity: [0.0; 3],
+            rotation: [0.382_683_4, 0.0, 0.0, 0.923_879_5],
+            parent: 112,
+        };
+        feed.send_avatar_packet(ferroan_scene::AvatarPacket::Full(seated));
+        let scene_feed = SceneFeed {
+            viewer: Uuid::from_u128(91),
+            object_animations: Arc::default(),
+            supports_pbr: Arc::default(),
+            viewer_objects_cache: false,
+            feed,
+            region_handle: 77,
+            events: None,
+        };
+        let packets = scene_feed.take_avatar_packets(usize::MAX);
+        assert_eq!(packets.len(), 1);
+        let ferroan_client::AvatarPacket::Full(update) = &packets[0] else {
+            panic!("the seated avatar's full update");
+        };
+        assert_eq!(
+            update.object_data[0].parent_id, 112,
+            "the seat group's root local id reaches the viewer"
+        );
+    }
+
     /// Q198a: the seated parent rides the bridge. A full update whose
     /// `AvatarFull.parent` is a linkset root's local id reaches the wire
     /// block's `ParentID` field (`CreateAvatarUpdateBlock` 7537-7541) through

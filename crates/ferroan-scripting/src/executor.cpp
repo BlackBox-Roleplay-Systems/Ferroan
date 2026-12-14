@@ -1799,6 +1799,25 @@ void ferroan_scene_key_refuse(uint64_t observed);
 
 // ── The scene argument readers (Q432c) ────────────────────────────────────
 
+// Renders 16 compressed key bytes as the engine's canonical UUID text:
+// lowercase 8-4-4-4-12 hex digits, 36 characters plus the NUL — the same
+// snprintf the engine's own `uuid_bytes_to_str` (llsl.cpp) writes, which is
+// static there and not exported. The caller's buffer is 37 bytes and the
+// format always writes 36 characters, so the NUL always fits.
+void render_uuid_text(const char *uuid, char *out) {
+    std::snprintf(
+        out, 37,
+        "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
+        static_cast<uint8_t>(uuid[0]), static_cast<uint8_t>(uuid[1]),
+        static_cast<uint8_t>(uuid[2]), static_cast<uint8_t>(uuid[3]),
+        static_cast<uint8_t>(uuid[4]), static_cast<uint8_t>(uuid[5]),
+        static_cast<uint8_t>(uuid[6]), static_cast<uint8_t>(uuid[7]),
+        static_cast<uint8_t>(uuid[8]), static_cast<uint8_t>(uuid[9]),
+        static_cast<uint8_t>(uuid[10]), static_cast<uint8_t>(uuid[11]),
+        static_cast<uint8_t>(uuid[12]), static_cast<uint8_t>(uuid[13]),
+        static_cast<uint8_t>(uuid[14]), static_cast<uint8_t>(uuid[15]));
+}
+
 // The text and integer readers are the pure path's own (`pure_string`,
 // `pure_int`): the same chunk cap and the same refusal shape. The key
 // reader answers the key argument's text, in the form the pin's boundary
@@ -1994,25 +2013,6 @@ extern "C" size_t ferroan_scene_arenas_in_flight() {
 void scene_list_refuse(lua_State *L, const char *msg) {
     scene_arena_drain();
     luaL_error(L, "%s", msg);
-}
-
-// Renders 16 compressed key bytes as the engine's canonical UUID text:
-// lowercase 8-4-4-4-12 hex digits, 36 characters plus the NUL — the same
-// snprintf the engine's own `uuid_bytes_to_str` (llsl.cpp) writes, which is
-// static there and not exported. The caller's buffer is 37 bytes and the
-// format always writes 36 characters, so the NUL always fits.
-void render_uuid_text(const char *uuid, char *out) {
-    std::snprintf(
-        out, 37,
-        "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
-        static_cast<uint8_t>(uuid[0]), static_cast<uint8_t>(uuid[1]),
-        static_cast<uint8_t>(uuid[2]), static_cast<uint8_t>(uuid[3]),
-        static_cast<uint8_t>(uuid[4]), static_cast<uint8_t>(uuid[5]),
-        static_cast<uint8_t>(uuid[6]), static_cast<uint8_t>(uuid[7]),
-        static_cast<uint8_t>(uuid[8]), static_cast<uint8_t>(uuid[9]),
-        static_cast<uint8_t>(uuid[10]), static_cast<uint8_t>(uuid[11]),
-        static_cast<uint8_t>(uuid[12]), static_cast<uint8_t>(uuid[13]),
-        static_cast<uint8_t>(uuid[14]), static_cast<uint8_t>(uuid[15]));
 }
 
 size_t walk_scene_list(lua_State *L, int idx, SceneArena &arena,
