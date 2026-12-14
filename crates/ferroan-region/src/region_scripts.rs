@@ -237,7 +237,7 @@ type SharedAudience = Arc<Mutex<Option<AudienceSource>>>;
 /// When the rez wiring lands, that row either opens the route before the
 /// first rez or keeps this drop: in a region whose walk started no item a
 /// rezzed script's whisper and shout find the slot empty, and the line is
-/// dropped, the shape the empty audience's.
+/// dropped, the shape the empty audience's (D240).
 type SharedChatTx = Arc<Mutex<Option<SyncSender<ChatMsg>>>>;
 
 /// The started items' chat route: the bounded queue their sinks feed, the
@@ -1519,7 +1519,8 @@ mod tests {
     /// empty slot and is dropped, the shape the empty audience's. No
     /// production caller of the rez path exists yet, so this pins the drop
     /// the future rez wiring inherits as an obligation: it opens the route
-    /// before the first rez, or the rezzed scripts' chat stays silent here.
+    /// before the first rez, or the rezzed scripts' chat stays silent here —
+    /// the divergence D240 records.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_region_that_started_no_item_drops_a_rezzed_scripts_whisper() {
         // A part with no LSL item: the walk starts nothing and opens no route.
