@@ -72,6 +72,8 @@
 //! recording carries is below the astral planes, as `functions/omv.rs`
 //! records for the same shape (docs/found/Q362.md).
 
+use std::collections::HashSet;
+
 use xml::common::XmlVersion;
 use xml::reader::{ParserConfig, XmlEvent};
 
@@ -636,18 +638,24 @@ fn build_dom(text: &str) -> Result<Node, DocumentError> {
                         id: SCRIPT_DOCUMENT_DEPTH,
                     });
                 }
-                // xml-rs does not check duplicate attributes; the pin's
-                // LoadXml does, and a duplicate is a form refusal.
-                let mut seen: Vec<&str> = Vec::with_capacity(attributes.len());
+                // The pin's LoadXml refuses a repeated attribute, and the
+                // document refuses it here too: xml-rs rejects the
+                // redefinition at parse time and the refusal rides as the
+                // well-formedness form refusal. The set is the second belt,
+                // for a duplicate the reader might not flag — and a hash set
+                // because one element's attribute count carries no bound but
+                // the document's own byte bound, where a linear-scan test
+                // would turn a near-bound document into an O(n²) walk on the
+                // script thread.
+                let mut seen: HashSet<&str> = HashSet::with_capacity(attributes.len());
                 for attribute in &attributes {
                     if attribute.name.namespace.is_none() {
-                        if seen.contains(&attribute.name.local_name.as_str()) {
+                        if !seen.insert(attribute.name.local_name.as_str()) {
                             return Err(DocumentError::Form(format!(
                                 "<{}> repeats the {} attribute",
                                 name.local_name, attribute.name.local_name
                             )));
                         }
-                        seen.push(&attribute.name.local_name);
                     }
                 }
                 stack.push(Partial {
@@ -1672,6 +1680,24 @@ mod tests {
         assert!(
             matches!(converted, Some(Clr::Long(i64::MIN))),
             "{converted:?}"
+        );
+    }
+
+    #[test]
+    fn plan_document_refuses_a_repeated_attribute_the_pins_loadxml_refuses() {
+        // The pin's LoadXml refuses the repeated attribute, and so does the
+        // document: xml-rs rejects the redefinition at parse time and the
+        // refusal rides as the well-formedness form refusal naming the
+        // attribute (build_dom's hash set is the second belt).
+        let document = "<State Engine=\"XEngine\" a=\"1\" a=\"2\"><ScriptState/></State>";
+        let error = plan_document(document.as_bytes(), &[], &[])
+            .expect_err("the repeated attribute is refused");
+        let DocumentError::Form(text) = error else {
+            panic!("expected the form refusal, got {error:?}");
+        };
+        assert!(
+            text.contains("Attribute 'a' is redefined"),
+            "the refusal should name the repeated attribute: {text}"
         );
     }
 
