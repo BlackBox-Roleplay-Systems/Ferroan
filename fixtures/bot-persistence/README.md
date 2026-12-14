@@ -119,8 +119,12 @@ comes from the table the pin created rather than from a list kept in step with i
 and `columns_dumped` names the nineteen that are not the run's four drawn
 timestamps and appearance. The insert at 318–364 names 22 of the table's 23
 columns and binds 21 parameters in a fixed order; the column it omits is
-`deactivation_reason`, and the 22nd column it writes is the literal `1` for
-`active` at 336. Nine of those binds come from the presence — the two names, the
+`deactivation_reason`, and the one of the 22 it does not bind is `active`, which
+takes the SQL literal `1` at 336. `tags` and `custom_data` are bound rather than
+literal even though both usually carry `DBNull.Value` (355–357) — a bound NULL
+still spends a placeholder and still needs its `AddWithValue` — so 22 named
+columns, 21 binds and one literal is the whole arithmetic, and the SQL text
+carries no `?` at all: the pin binds by name. Nine of those binds come from the presence — the two names, the
 three position components and the four rotation components — and the two creator
 keys come from the method's arguments, so this scenario's bot sits at an explicit
 position under explicit names, every value

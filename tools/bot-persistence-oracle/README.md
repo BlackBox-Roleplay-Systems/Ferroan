@@ -171,14 +171,16 @@ happens to agree with it.
   through `IDataReader.GetName`, so the column list comes from the table the pin
   created and not from a list this file keeps in step with it. The insert at
   318–364 names 22 of the table's 23 columns and binds 21 parameters in a fixed
-  order; the column it omits is `deactivation_reason`, and the 22nd column it
-  writes is the literal `1` for `active` at 336. Nine of those binds read from the
-  presence — the two names, the three position components and the four rotation
-  components — and the two creator keys come from the method's arguments, so this
-  scenario seats its bot at an
-  explicit position under explicit names, all distinct and all exactly representable
-  in a float, and records which column each landed in. The four columns the run
-  draws are skipped and `columns_dumped` shows the skip.
+  order; the column it omits is `deactivation_reason`, and the one of the 22 it
+  does not bind is `active`, which takes the SQL literal `1` at 336. `tags` and
+  `custom_data` are bound rather than literal even though both usually carry
+  `DBNull.Value` (355–357), so 22 named columns, 21 binds and one literal is the
+  whole arithmetic. Nine of those binds read from the presence — the two names,
+  the three position components and the four rotation components — and the two
+  creator keys come from the method's arguments, so this scenario seats its bot at
+  an explicit position under explicit names, all distinct and all exactly
+  representable in a float, and records which column each landed in. The four
+  columns the run draws are skipped and `columns_dumped` shows the skip.
 - `file-name-split` — the 149–150 split for the three names `dotfile-database` does
   not cover: `trailing.`, `a..b` and `..`. Each is the `Path.GetFileName` of the
   file that run created. The first two are names where Ferroan and the pin agree;

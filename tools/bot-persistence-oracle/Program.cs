@@ -569,9 +569,12 @@ static class BotPersistenceOracle
     /// <summary>
     /// Scenario 7d: every column of one row, dumped from the row the pinned
     /// `SetPersistent` wrote. The insert at 318-364 names 22 of the table's 23
-    /// columns — it omits `deactivation_reason` — and binds 21 parameters in a
-    /// fixed order, the 22nd column it writes being the literal `1` for `active`
-    /// at 336. Nine of those binds are read from the presence, the two names, the
+    /// columns — it omits `deactivation_reason` — and binds 21 of them in a
+    /// fixed order; the one it does not bind is `active`, which takes the SQL
+    /// literal `1` at 336. `tags` and `custom_data` are bound rather than literal
+    /// even though both usually carry `DBNull.Value` (355-357), so 22 named
+    /// columns, 21 binds and one literal is the whole arithmetic. Nine of those
+    /// binds are read from the presence, the two names, the
     /// three position components and the four rotation components, and are written
     /// to columns no other scenario here reads back; the two creator keys come
     /// from the method's arguments. A transposed bind keeps every one of those

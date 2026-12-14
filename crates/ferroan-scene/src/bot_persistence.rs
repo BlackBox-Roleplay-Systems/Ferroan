@@ -2354,8 +2354,11 @@ mod tests {
     /// The row the pinned `SetPersistent` wrote, column by column.
     ///
     /// The insert at 318–364 names 22 of the table's 23 columns — it omits
-    /// `deactivation_reason` — and binds 21 parameters in a fixed order, the
-    /// 22nd column it writes being the literal `1` for `active` at 336. Nine of
+    /// `deactivation_reason` — and binds 21 of them in a fixed order; the one it
+    /// does not bind is `active`, which takes the SQL literal `1` at 336, while
+    /// `tags` and `custom_data` are bound even though both usually carry
+    /// `DBNull.Value` (355–357), so 22 named columns, 21 binds and one literal is
+    /// the whole arithmetic and the SQL text carries no `?` at all. Nine of
     /// those binds are read from the presence, the two names, the three position
     /// components and the four rotation components, and are written to columns no
     /// other test in this file reads back; the two creator keys come from the
