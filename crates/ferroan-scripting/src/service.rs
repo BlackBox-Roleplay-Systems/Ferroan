@@ -343,7 +343,9 @@ pub(crate) mod bound_series {
 
     /// The series guard, held until dropped.
     pub(crate) fn take() -> MutexGuard<'static, ()> {
-        SERIES.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+        SERIES
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 }
 
