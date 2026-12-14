@@ -39624,6 +39624,82 @@ mod tests {
         assert!(frame.objects.describe(roots[1]).is_some(), "refused");
     }
 
+    /// A full copy queue refuses a return's job the way it refuses a take's:
+    /// the prim stays, no job rides, no viewer is told to kill it, and
+    /// `region.take-jobs` reports. The return's ordering is the pin's and the
+    /// derez path's — the per-candidate adjust runs before the single
+    /// enqueue (`Scene.Inventory.cs` 2924 ahead of 2962–2966 and the Return
+    /// case), so the adjust's recalculated flags and their queued full update
+    /// remain on the refusal, at the CRC the adjust advanced; what the refusal
+    /// strips is the next-owner narrowing, which the shared reservation lands
+    /// on the live part only once the job is in
+    /// (`a_full_take_queue_refuses_before_any_kill` asserts the same shape on
+    /// the take side, and a Return arms no narrowing at all).
+    #[test]
+    fn a_full_queue_refuses_the_return_and_keeps_the_adjust_s_update() {
+        use crate::parcels::returning::RETURN_TYPE_SPECIFIC;
+
+        let _limits = crate::parcels::limits_lock();
+        let owner = Uuid::from_u128(R_OWNER);
+        let stranger = Uuid::from_u128(R_STRANGER);
+        let deeder = Uuid::from_u128(R_DEEDER);
+        let (frame, feeds, mut inbox, roots) = return_scene(deeder, false, |_| {});
+        let crc_before = take_wire_crc(&frame, roots[0]);
+        let mask_before = frame.objects.view(roots[0]).unwrap().part.next_owner_mask;
+        // Sixteen stranger take-copies of the stranger's own box fill the
+        // queue; a take-copy leaves the prim, so the same filler rides again.
+        for _ in 0..TAKE_JOBS {
+            frame
+                .derez_take(stranger, true, Uuid::nil(), vec![roots[1]])
+                .unwrap();
+            let _ = frames(&frame);
+        }
+        assert_eq!(
+            frame.take_waiting.load(Ordering::Acquire),
+            TAKE_JOBS,
+            "the sixteen reservations hold the queue count"
+        );
+        let before = crate::parcels::limit_hits("region.take-jobs", "refuse");
+        // The owner's return of the owner's own box now refuses at the
+        // reservation, before any snapshot.
+        frame
+            .parcel_return_objects(
+                owner,
+                -1,
+                RETURN_TYPE_SPECIFIC,
+                Vec::new(),
+                vec![Uuid::from_u128(0x41)],
+            )
+            .unwrap();
+        let _ = frames(&frame);
+        assert!(
+            crate::parcels::limit_hits("region.take-jobs", "refuse") > before,
+            "the refusal reports the bound"
+        );
+        let jobs = return_jobs(&mut inbox);
+        assert_eq!(
+            jobs.len(),
+            TAKE_JOBS,
+            "the sixteen fillers remain and the return added nothing"
+        );
+        assert!(
+            jobs.iter()
+                .all(|job| !matches!(job.action, crate::take::DerezAction::Return)),
+            "no return job rides"
+        );
+        assert!(frame.objects.describe(roots[0]).is_some(), "the box stays");
+        for feed in &feeds {
+            assert_eq!(take_kills(feed, roots[0]), (0, 0));
+        }
+        // The refusal strips no narrowing: the mask is the fixture's, and the
+        // pending update is the adjust's, at the CRC the adjust advanced.
+        assert_eq!(
+            frame.objects.view(roots[0]).unwrap().part.next_owner_mask,
+            mask_before
+        );
+        assert_eq!(take_wire_crc(&frame, roots[0]), crc_before.wrapping_add(1));
+    }
+
     /// An unknown parcel local id answers nothing (1998-2003): no job, every
     /// box stays.
     #[test]
