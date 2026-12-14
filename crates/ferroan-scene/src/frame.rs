@@ -50915,7 +50915,19 @@ mod tests {
     /// back, so the refusal is the guard's and not the distance's. A mutant
     /// that dropped the guard turns the first half red, and one that moved
     /// the guard after the radius handling turns the kept-zero assertion red.
-    /// (docs/found/Q610.md F1.)
+    ///
+    /// The part is non-primitive on purpose: PCode 0 is not Primitive, so the
+    /// shape half of `IsAttachmentCheckFull` (816–820) is false before and
+    /// after the mark, and only the registry can answer for this part — the
+    /// writer's state byte moves in lockstep with the registry on a primitive
+    /// part (`set_attachment` writes both, `clear_attachment` lifts both), so
+    /// a primitive part here could not tell the two sources apart. A mutant
+    /// that reads the physics size rule instead of the registry serves the
+    /// marked part and turns the first half red; the pin refuses it too,
+    /// because `TriggerSound` reads `IsAttachment` — the flag — and not
+    /// `IsAttachmentCheckFull` (SoundModule.cs 181). The served half below is
+    /// the same trigger one mark later, so what flips the answer is the
+    /// registry and nothing else. (docs/found/Q610.md F1.)
     #[test]
     fn an_attached_part_sends_no_sound_because_no_wearer_is_tracked() {
         let prim = Uuid::from_u128(0x712);
@@ -50925,7 +50937,9 @@ mod tests {
         part.uuid = prim;
         part.owner_id = owner;
         part.group_position = at;
-        part.shape.pcode = 9;
+        // Not Primitive: the shape half of `IsAttachmentCheckFull` cannot see
+        // this part, so only the registry's mark can make the guard refuse.
+        part.shape.pcode = 0;
         part.shape.scale = [1.0, 1.0, 1.0];
         let groups = vec![crate::ObjectGroup {
             from_item_id: Uuid::nil(),
@@ -51003,6 +51017,98 @@ mod tests {
                 .sound_radius,
             100.0,
             "MaxDistance was written back on the served trigger"
+        );
+    }
+
+    /// The guard reads the registry, not the state byte. `TriggerSound` asks
+    /// `grp.IsAttachment` — the `m_isAttachment` flag (SoundModule.cs 181,
+    /// SceneObjectGroup.cs 319–331) — and a world prim carrying a nonzero
+    /// `Shape.State` byte without the mark is not an attachment to the pin:
+    /// `IsAttachmentCheckFull` (816–820) would call it one, and the pin's own
+    /// FIXME above that method says it should not. The byte without the mark is
+    /// reachable: the ObjectAdd circuit carries `State` off the viewer's packet
+    /// (`RezRequest::state`, `rez.rs` 328 writes it onto the part), and admitted
+    /// XML parses a `<State>` element (`xml_read.rs` 573). This part is a
+    /// primitive with the byte set and never marked, so a guard that reads
+    /// `IsAttachmentCheckFull`, or the shape half alone, refuses the trigger and
+    /// turns the served assertion red; the port serves it as the pin does, and
+    /// writes MaxDistance back the way every served trigger does. Together with
+    /// the sibling test — a marked non-primitive the shape half cannot see —
+    /// the two directions of the divergence are each pinned to the registry.
+    /// (docs/found/Q610.md F1, self-review round.)
+    #[test]
+    fn the_sound_guard_reads_the_registry_not_the_state_byte() {
+        let prim = Uuid::from_u128(0x713);
+        let owner = Uuid::from_u128(0x813);
+        let at = [128.0, 128.0, 30.0];
+        let mut part = crate::xml::blank_part();
+        part.uuid = prim;
+        part.owner_id = owner;
+        part.group_position = at;
+        // A primitive with the seat byte set and no registry mark: the shape
+        // half of `IsAttachmentCheckFull` answers true, the flag answers false.
+        part.shape.pcode = 9;
+        part.shape.state = 4;
+        part.shape.scale = [1.0, 1.0, 1.0];
+        let groups = vec![crate::ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        }];
+        let frame = TerrainFrame::with_objects(None, Arc::new(groups), None).unwrap();
+        let near = Uuid::from_u128(1);
+        let near_feed = attach(&frame, near).1;
+        // 10 m from the part; `reuse` gives the login pose the actor that
+        // makes it a root.
+        login(&frame, near, pose_at([138.0, 128.0, 30.0]));
+        reuse(&frame, near);
+        frame
+            .set_sound(100.0, 0x101_0000_0003)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+
+        let local_id = frame.objects.sound_target(prim).expect("the prim").local_id;
+        assert!(
+            !frame.objects.is_attachment(local_id),
+            "never marked: the flag the pin reads is false"
+        );
+        assert!(
+            frame.objects.attachment_check_full(local_id),
+            "the shape half alone would call this part an attachment"
+        );
+
+        frame
+            .trigger_sound(crate::sound::TriggerSound {
+                sound_id: Uuid::from_u128(0x513),
+                owner_id: owner,
+                object_id: prim,
+                parent_id: prim,
+                gain: 1.0,
+                position: at,
+                handle: 0x101_0000_0003,
+            })
+            .unwrap();
+        wait_frames(&frame, 2);
+        let served = sounds_in(&near_feed);
+        assert_eq!(served.len(), 1, "the flag is false, so the pin serves it");
+        assert_eq!(
+            served.into_iter().next().expect("one packet").object_id,
+            prim,
+            "the served packet names the prim"
+        );
+        assert_eq!(
+            frame
+                .objects
+                .sound_target(prim)
+                .expect("the prim")
+                .sound_radius,
+            100.0,
+            "the served path wrote MaxDistance back"
+        );
+        assert!(
+            !frame.objects.is_attachment(local_id),
+            "serving did not mark the part"
         );
     }
 
