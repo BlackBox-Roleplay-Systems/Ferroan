@@ -956,3 +956,73 @@ fn the_reset_releases_the_listens_the_fresh_state_rearms() {
         "the fresh state_entry did not re-arm the listen"
     );
 }
+
+/// The throttle's shout is once an hour (`LSLSystemAPI.ThrottleScriptResets`
+/// 867-891: the count rides the engine clock, but the warning gate is
+/// `DateTime.UtcNow > m_resetWarned.AddMinutes(60)` at 875-883, the shout at
+/// 881 and the gate's own clock move at 882 — the pin's wall clock). Ferroan
+/// carries the gate as the session's monotonic `Instant` (`RESET_WARN_EVERY`,
+/// an hour), so no test waits the hour — but `last_warned` is the session's
+/// own, and a second storm inside the hour reaches the suppression branch
+/// with the real instant: the first storm's sixth reset warns once, and the
+/// second storm's sixth reset sleeps again without shouting, the pin's
+/// silence. A throttle that shouted every storm reddens this at `warned`.
+/// The re-warn after the full hour stays undriven: it needs the gate's
+/// instant moved, a seam the row does not add for a branch the recording
+/// never reaches (`docs/found/Q245.md`).
+#[test]
+fn the_second_storm_inside_the_hour_warns_nothing() {
+    let mut run = Run::start(&script("reset-storm"), 0x0245_0009);
+    run.pump();
+
+    // Storm one: five unthrottled resets, then the sixth throttles and warns.
+    for _ in 1..=5 {
+        run.drive("d:reset");
+        run.pump();
+    }
+    run.drive("d:reset");
+    run.pump();
+    assert_eq!(run.warned, 1, "the first storm's sixth reset did not warn");
+    let state = run.pump();
+    assert_eq!(
+        state.reset_sleeps, 1,
+        "the first storm's sixth reset did not sleep"
+    );
+
+    // The wake runs the sixth reset's fresh state_entry.
+    run.step_to(5000);
+    run.pump();
+    assert_eq!(
+        run.said_count("entry"),
+        7,
+        "the first storm's sixth state_entry did not run at the wake"
+    );
+
+    // Storm two in the next frozen second: its sixth reset throttles and
+    // sleeps again, and the hour gate silences the second shout.
+    for _ in 1..=5 {
+        run.drive("d:reset");
+        run.pump();
+    }
+    run.drive("d:reset");
+    run.pump();
+    let state = run.pump();
+    assert_eq!(
+        state.reset_sleeps, 2,
+        "the second storm's sixth reset did not sleep"
+    );
+    assert_eq!(
+        state.runstate,
+        RunState::Sleeping,
+        "the second storm's throttled script is awake"
+    );
+    assert_eq!(
+        run.said_count("entry"),
+        12,
+        "the second storm's entries are not the start plus eleven"
+    );
+    assert_eq!(
+        run.warned, 1,
+        "the second storm warned again inside the hour"
+    );
+}
