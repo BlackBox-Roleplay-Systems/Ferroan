@@ -76,7 +76,7 @@ use ferroan_services::{
     network_port, open_authorization,
 };
 
-mod status;
+use ferroan_robust::status;
 use tokio::net::TcpListener;
 
 fn main() -> ExitCode {
@@ -280,6 +280,34 @@ fn run() -> Result<(), String> {
             let http = GridHttp::open(config)
                 .await
                 .map_err(|error| error.to_string())?;
+            // The six console commands the pin's `GridService` constructor
+            // registers when console commands are not suppressed
+            // (`GridService.cs` 92–135), on this process's remote console.
+            // The closure runs on a blocking thread, so it drives the
+            // service's future on the runtime handle captured here; the
+            // handler's `Output` lines join into the one entry the console
+            // shows. A row the pin's handler would throw on is logged and
+            // answered as the rows written before it (`grid/console.rs`).
+            if !http.service().settings().suppress_console_commands {
+                let service = http.service().clone();
+                let handle = tokio::runtime::Handle::current();
+                for entry in ferroan_services::grid::COMMANDS {
+                    let command = entry.command;
+                    let service = service.clone();
+                    let handle = handle.clone();
+                    log_guard.register_console_command(
+                        entry.words,
+                        entry.help_xml,
+                        move |args| {
+                            handle
+                                .block_on(ferroan_services::grid::run_console_command(
+                                    command, &service, args,
+                                ))
+                                .join("\n")
+                        },
+                    );
+                }
+            }
             pools = pools.grid(http.clone());
             router = router.merge(http.into_router());
             tracing::info!("ferroan-robust: grid service on {listen}:{port}");

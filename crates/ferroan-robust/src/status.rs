@@ -6,24 +6,33 @@
 //! Asset, account and alias connectors register no status route. `/get_grid_info`,
 //! `/json_grid_info` and `/get_grid_stats` follow
 //! `Source/OpenSim.Server.Handlers/Grid/GridInfoHandlers.cs` when
-//! `[GridInfoService]` is present. `/helo` follows `HeloServerGetAndHeadHandler`
+//! `[GridInfoService]` is present, and the root `POST /` XML-RPC dispatch
+//! follows `HandleXmlRpcRequests` in
+//! `Source/OpenSim.Framework.Servers.HttpServer/BaseHttpServer.cs` (1133–1287)
+//! over the one method `GridInfoServerInConnector.cs` 51 registers. The
+//! refusals' shapes are the pin server's own: the default content type and the
+//! closed connection come from `OSHttpServer/HttpResponse.cs` 10 and 255–288
+//! (docs/found/Q29e.md). `/helo` follows `HeloServerGetAndHeadHandler`
 //! when `[HeloService]` is present. C# loads that connector from `ServiceList`;
 //! this process has no service list, so the section is the switch.
 //! `/metrics`, `/healthz` and `/readyz` are off unless `[Monitoring] Metrics`
 //! is set. Logging stays on P0.13.
 
+use std::io::Read as _;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+use axum::body::Body;
 use axum::extract::{MatchedPath, Request, State};
-use axum::http::{HeaderValue, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::Response;
-use axum::routing::get;
+use axum::routing::{any, get};
 use axum::{Router, middleware};
 use ferroan_config::Config;
+use ferroan_http::{ReplyBody, XmlValue, parse_call, serialize_reply};
 use ferroan_services::{
     AccountHttp, AgentPreferencesHttp, AliasHttp, AssetHttp, AuthHttp, AvatarHttp, EstateHttp,
     ExperienceHttp, FriendsHttp, GridHttp, GridUserHttp, GroupsHttp, InventoryHttp, MuteListHttp,
@@ -406,9 +415,15 @@ pub fn status_router(config: &Config) -> Router {
     };
     let mut router = Router::new();
     if grid_info_enabled(config) {
+        // The connector's routes are `SimpleStreamHandler`s: they match every
+        // method and the handler answers a non-GET with the 405
+        // (`GridInfoHandlers.cs` 209–213, 254–258, 333–337), so axum's own
+        // method routing — a 405 with an `Allow` header and no content type —
+        // is not what the wire carries. The routes take any method and the
+        // handlers answer.
         router = router
-            .route("/get_grid_info", get(grid_xml))
-            .route("/json_grid_info", get(grid_json));
+            .route("/get_grid_info", any(grid_xml))
+            .route("/json_grid_info", any(grid_json));
         let disabled = matches!(
             config
                 .get("GridInfoService", "DisableStatsEndpoint")
@@ -416,11 +431,20 @@ pub fn status_router(config: &Config) -> Router {
             Some(true)
         );
         if !disabled {
-            router = router.route("/get_grid_stats", get(grid_stats_unavailable));
+            // The stats are unavailable in this build (no grid-user wiring —
+            // `docs/found/Q29e.md`), and `RestGridStatsHandler` answers 405
+            // for every method while they are (333–337).
+            router = router.route("/get_grid_stats", any(grid_stats_unavailable));
         }
+        // The connector's XML-RPC method on the root dispatch
+        // (`GridInfoServerInConnector.cs` 51). With no `[GridInfoService]`
+        // section the connector is not built at all and the root answers the
+        // listener's fallback, which the pin's root with no XML-RPC handlers
+        // registered does not — the gap `docs/found/Q29e.md` records.
+        router = router.route("/", any(root_xml_rpc));
     }
     if helo_enabled(config) {
-        router = router.route("/helo", axum::routing::any(helo));
+        router = router.route("/helo", any(helo));
     }
     router.with_state(app)
 }
@@ -508,7 +532,12 @@ fn grid_document_json(info: &[(String, String)]) -> String {
     body
 }
 
-async fn grid_xml(State(app): State<StatusApp>) -> Response {
+/// `RestGetGridInfoMethod` (`GridInfoHandlers.cs` 206–234): KeepAlive off,
+/// the non-GET 405, and the `<gridinfo>` document as `application/xml`.
+async fn grid_xml(method: Method, State(app): State<StatusApp>) -> Response {
+    if method != Method::GET {
+        return typed(StatusCode::METHOD_NOT_ALLOWED, DEFAULT_HTML, "");
+    }
     typed(
         StatusCode::OK,
         "application/xml",
@@ -516,7 +545,11 @@ async fn grid_xml(State(app): State<StatusApp>) -> Response {
     )
 }
 
-async fn grid_json(State(app): State<StatusApp>) -> Response {
+/// `JsonGetGridInfoMethod` (250–272): the same shape over the JSON document.
+async fn grid_json(method: Method, State(app): State<StatusApp>) -> Response {
+    if method != Method::GET {
+        return typed(StatusCode::METHOD_NOT_ALLOWED, DEFAULT_HTML, "");
+    }
     typed(
         StatusCode::OK,
         "application/json",
@@ -524,10 +557,170 @@ async fn grid_json(State(app): State<StatusApp>) -> Response {
     )
 }
 
+/// `RestGridStatsHandler` (330–362): 405 for every method while the stats are
+/// unavailable, which in this build they always are — the pin's stats path
+/// needs the grid service plus an `IGridUserData` plugin, and this build has
+/// no grid-user wiring yet (`docs/found/Q29e.md` records the gap). The
+/// handler sets no content type; OSWebServer fills the default.
 async fn grid_stats_unavailable() -> Response {
-    // stats_available is false without GridService plus IGridUserData.
-    // The handler sets no content type; OSWebServer fills the default.
     typed(StatusCode::METHOD_NOT_ALLOWED, DEFAULT_HTML, "")
+}
+
+/// The root XML-RPC dispatch (`BaseHttpServer.HandleXmlRpcRequests`
+/// 1133–1287) — the same dispatch the login listener carries over its own
+/// methods (`crates/ferroan-services/src/login/http.rs`), here over the one
+/// method `GridInfoServerInConnector.cs` 51 registers. The pin appends three
+/// params before it dispatches (1218–1233); `get_grid_info` reads none, and
+/// its handler copies a dictionary and cannot throw, so the `-32603` branch
+/// (1247–1262) has no case here. The two content types the root switch sends
+/// elsewhere (`application/llsd+xml`, `application/json-rpc`, 659–690) belong
+/// to surfaces this listener does not serve; `docs/found/Q29e.md` records
+/// that, and the bound is the login root's `http.post-body`.
+const MAX_ROOT_BODY: usize = 1024 * 1024;
+
+async fn root_xml_rpc(State(app): State<StatusApp>, headers: HeaderMap, body: Body) -> Response {
+    let gzip = headers
+        .get(header::CONTENT_ENCODING)
+        .is_some_and(|value| value == "gzip")
+        || headers
+            .get("x-content-encoding")
+            .is_some_and(|value| value == "gzip");
+    let bytes = match ferroan_http::read_body(body, MAX_ROOT_BODY).await {
+        Ok(bytes) => bytes,
+        Err(error) => return root_body_answer(error),
+    };
+    // 1143–1147: the empty stream is the 404.
+    if bytes.is_empty() {
+        return root_not_found();
+    }
+    let bytes = if gzip {
+        match root_gunzip(&bytes) {
+            Ok(decoded) => decoded,
+            Err(RootGunzip::TooLarge) => return root_payload_too_large(),
+            // 1176–1198: the decode failure is the logged 404. The pin's
+            // GZipStream constructor catch never fires on a stream the server
+            // handed it, so the corrupt body reaches the deserializer's catch.
+            Err(RootGunzip::Corrupt) => {
+                tracing::warn!("[BASE HTTP SERVER]: Fail to decode gzip XMLRPC request");
+                return root_not_found();
+            }
+        }
+    } else {
+        bytes.to_vec()
+    };
+    let Ok(call) = parse_call(&bytes) else {
+        // The pin logs the deserializer's own message; the shape is not wire,
+        // and the 404 is.
+        tracing::warn!("[BASE HTTP SERVER]: Fail to decode XMLRPC request");
+        return root_not_found();
+    };
+    // 1201–1203: a whitespace method name is the 404.
+    if call.method.trim().is_empty() {
+        return root_not_found();
+    }
+    match call.method.as_str() {
+        "get_grid_info" => {
+            // The handler copies `_info` into a `Hashtable` (190–204); the
+            // serializer writes the members in ordinal key order, the
+            // canonicalization the fixture records.
+            let members = app
+                .info
+                .iter()
+                .map(|(key, value)| (key.clone(), XmlValue::Text(value.clone())))
+                .collect();
+            root_reply(ReplyBody::Param(XmlValue::struct_of(members)), true)
+        }
+        // 1264–1271: the not-found fault, and no CORS header with it.
+        _ => root_reply(ReplyBody::method_not_found(&call.method), false),
+    }
+}
+
+/// The 200 reply: `text/xml`, KeepAlive off (the registration's `false`), and
+/// the CORS header on the found branch only (1261).
+fn root_reply(body: ReplyBody, cors: bool) -> Response {
+    let mut response = typed(StatusCode::OK, "text/xml", serialize_reply(&body));
+    if cors {
+        response.headers_mut().insert(
+            header::ACCESS_CONTROL_ALLOW_ORIGIN,
+            HeaderValue::from_static("*"),
+        );
+    }
+    response
+}
+
+/// The 404s the dispatch answers on the empty stream, the decode failures and
+/// the blank method: no content type set, so OSWebServer's default goes on the
+/// wire with them (`OSHttpServer/HttpResponse.cs` 262, `DefaultContentType` at
+/// 10 — `text/html;charset=UTF-8`, no space) and the non-2xx switch (286–288)
+/// closes the connection. The body is empty either way.
+fn root_not_found() -> Response {
+    typed(StatusCode::NOT_FOUND, DEFAULT_HTML, "")
+}
+
+/// The two refusals of this route's own bounds — the request body past the
+/// limit and the decompressed body past the gunzip cap — which the pin has no
+/// shape for (`docs/found/Q29e.md` records them). They carry the same default
+/// content type and closed connection as the 404s, the refusal family's shape.
+fn root_payload_too_large() -> Response {
+    typed(StatusCode::PAYLOAD_TOO_LARGE, DEFAULT_HTML, "")
+}
+
+/// The read's failure: the bound's own, reported at the size that breached
+/// it, or the transport's, which the pin logs and answers nothing on its
+/// `SocketException` and `IOException` paths while attempting the 500 on its
+/// generic one (`BaseHttpServer.cs` 855–870).
+fn root_body_answer(error: ferroan_http::HttpError) -> Response {
+    match error {
+        ferroan_http::HttpError::Limit { limit, got, .. } => {
+            ferroan_diag::refuse(
+                ferroan_diag::HTTP_POST_BODY,
+                ferroan_diag::Kind::Hard,
+                limit as u64,
+                got as u64,
+                "/",
+            );
+            root_payload_too_large()
+        }
+        _ => {
+            tracing::warn!(
+                "[BASE HTTP SERVER]: HandleRequest threw a failed request body read: {error}"
+            );
+            // The pin's attempted 500 goes through the same `Send`, so it
+            // carries the default content type and the closed connection
+            // (`BaseHttpServer.cs` 870–879).
+            typed(StatusCode::INTERNAL_SERVER_ERROR, DEFAULT_HTML, "")
+        }
+    }
+}
+
+/// The decompression failure, split the way the dispatch splits it.
+enum RootGunzip {
+    /// The decoder could not read the body: the pin's logged 404.
+    Corrupt,
+    /// The decoded body passed the bound: the 413, reported.
+    TooLarge,
+}
+
+fn root_gunzip(bytes: &[u8]) -> Result<Vec<u8>, RootGunzip> {
+    let mut decoded = Vec::new();
+    if flate2::read::GzDecoder::new(bytes)
+        .take((MAX_ROOT_BODY + 1) as u64)
+        .read_to_end(&mut decoded)
+        .is_err()
+    {
+        return Err(RootGunzip::Corrupt);
+    }
+    if decoded.len() > MAX_ROOT_BODY {
+        ferroan_diag::refuse(
+            ferroan_diag::HTTP_POST_BODY,
+            ferroan_diag::Kind::Hard,
+            MAX_ROOT_BODY as u64,
+            decoded.len() as u64,
+            "/",
+        );
+        return Err(RootGunzip::TooLarge);
+    }
+    Ok(decoded)
 }
 
 async fn helo(State(app): State<StatusApp>, request: Request) -> Response {
