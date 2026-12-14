@@ -4,7 +4,8 @@
 //! Grid services. This crate holds the asset service, the user-account
 //! service (including user aliases), authentication, the grid-user service,
 //! the friends and mute-list services, the Null, MySQL and PostgreSQL Presence
-//! stores, the agent preferences service, the raw avatar service, the viewer
+//! stores, the agent preferences service, the raw avatar service, the offline
+//! IM service, the viewer
 //! bake read, the Groups V2 store on SQLite, the Null, MySQL and PostgreSQL
 //! regions stores, the grid service, the SQLite profiles store, and the
 //! inventory service reads and their `POST /xinventory` forms on SQLite.
@@ -39,6 +40,7 @@ pub mod inventory;
 pub mod library;
 pub mod login;
 pub mod mutelist;
+pub mod offlineim;
 pub mod presence;
 pub mod profiles;
 pub mod regions;
@@ -65,6 +67,7 @@ pub use groups::{GroupData, GroupsHttp, GroupsStore, MysqlGroupsStore};
 pub use inventory::{InventoryError, InventoryHttp};
 pub use login::{LoginError, LoginHttp, LoginSetup};
 pub use mutelist::MuteListHttp;
+pub use offlineim::{OfflineImError, OfflineImHttp};
 pub use presence::PresenceHttp;
 
 pub use asset::{

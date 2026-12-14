@@ -476,8 +476,8 @@ pub fn bulk_update_element(agent: Uuid, transaction: Uuid, copy: &GiveCopy) -> S
 /// the creator id text, which leaves the zero uuid when the text does not
 /// parse. The inventory client keeps the same text the service stored.
 ///
-/// `objects::omv_uuid` is that `TryParse`, and it is used rather
-/// than `Uuid::parse_str` because the two do not accept the same strings. The
+/// `objects::omv_uuid` is that `TryParse`, and it is used rather than
+/// `Uuid::parse_str` because the two do not accept the same strings. The
 /// pinned `OpenMetaverse.Types` was probed over 22 candidate texts: it takes
 /// the hyphenated and the 32-digit form, in either case, with spaces trimmed
 /// from either end, and refuses braces, a `urn:uuid:` prefix, a tab, a
