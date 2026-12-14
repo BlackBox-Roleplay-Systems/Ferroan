@@ -206,9 +206,10 @@ pub use events::{
 };
 pub use functions::{
     IW_FORMAT_OVER_LIMIT_SHOUT, IwFormatOutcome, IwInt, IwList, IwListError, IwParseError,
-    LslValue, dotnet_long_date, dotnet_long_time, iw_format_string_with, iw_list_includes_elements,
-    iw_list_remove_duplicates, iw_list_remove_elements, iw_match_list, iw_parse_string2_list,
-    iw_reverse_list, os_format_string, pst_wallclock_at, pst_wallclock_now,
+    ListSortError, LslValue, dotnet_long_date, dotnet_long_time, iw_format_string_with,
+    iw_list_includes_elements, iw_list_remove_duplicates, iw_list_remove_elements, iw_match_list,
+    iw_parse_string2_list, iw_reverse_list, ll_list_sort, ll_list_sort_strided,
+    ll_sort_list_strided, os_format_string, pst_wallclock_at, pst_wallclock_now,
     try_parse_float_component, uuid_try_parse,
 };
 pub use json::{
@@ -254,12 +255,15 @@ pub use snapshot::{SNAPSHOT_BYTES, snapshot_globals};
 pub use stats::{
     FrameTicks, PHYSICS_STEP_MS, REGION_OBJECT_CAPACITY, RegionClock, RegionInputs, RegionReport,
     STATS_ID_ACTIVE_SCRIPTS, STATS_ID_SCRIPT_EPS, STATS_ID_SCRIPT_MS, ScriptInputs, ScriptWire,
-    VIEWER_SLOT_ACTIVE_PRIM, VIEWER_SLOT_ACTIVE_SCRIPTS, VIEWER_SLOT_AGENT_UPDATES,
-    VIEWER_SLOT_AGENTS, VIEWER_SLOT_CHILD_AGENTS, VIEWER_SLOT_PHYSICS_FPS,
+    VIEWER_SLOT_ACTIVE_PRIM, VIEWER_SLOT_ACTIVE_SCRIPTS, VIEWER_SLOT_AGENT_MS,
+    VIEWER_SLOT_AGENT_UPDATES, VIEWER_SLOT_AGENTS, VIEWER_SLOT_CHILD_AGENTS, VIEWER_SLOT_FRAME_MS,
+    VIEWER_SLOT_IMAGE_MS, VIEWER_SLOT_IN_PACKETS_PER_SECOND, VIEWER_SLOT_NET_MS,
+    VIEWER_SLOT_OTHER_MS, VIEWER_SLOT_OUT_PACKETS_PER_SECOND, VIEWER_SLOT_PENDING_DOWNLOADS,
+    VIEWER_SLOT_PENDING_UPLOADS, VIEWER_SLOT_PHYSICS_FPS, VIEWER_SLOT_PHYSICS_MS,
     VIEWER_SLOT_PHYSICS_STEP_MS, VIEWER_SLOT_SCRIPT_EPS, VIEWER_SLOT_SCRIPT_MS,
-    VIEWER_SLOT_SIM_FPS, VIEWER_SLOT_TIME_DILATION, VIEWER_SLOT_TOTAL_PRIM,
-    VIEWER_SLOT_UNACKED_BYTES, VIEWER_STAT_IDS, script_sim_stats_packet, script_stat_blocks,
-    script_stats, sim_stats_message,
+    VIEWER_SLOT_SIM_FPS, VIEWER_SLOT_SIM_SPARE_MS, VIEWER_SLOT_TIME_DILATION,
+    VIEWER_SLOT_TOTAL_PRIM, VIEWER_SLOT_UNACKED_BYTES, VIEWER_STAT_IDS, reported_viewer_stats,
+    script_sim_stats_packet, script_stat_blocks, script_stats, sim_stats_message,
 };
 pub use thread::{
     DEBUG_CHANNEL, MIN_DELAY_EVENTS, MIN_TIMER_INTERVAL_SECONDS, PERMS_SESSIONS, POSTED_EVENTS,
