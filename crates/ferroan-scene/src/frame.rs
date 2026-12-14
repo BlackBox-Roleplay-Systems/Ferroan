@@ -12398,10 +12398,11 @@ impl Scene {
     /// The prim a listen belongs to: the pin's `m_host.UUID`, which
     /// `llListen` and `osListenRegex` hand `Add` as `hostID`
     /// (`LSLSystemAPI.cs` 5329 and 14063 at Pin10), read back through the
-    /// stored scene from the drive's owner. `None` is the pin's null host,
-    /// which `osListenRegex` refuses at 14059 and `llListen` dereferences at
-    /// 5329, so a call that arrives without one stops the script the way the
-    /// dereference does.
+    /// stored scene from the drive's owner. `None` is the pin's null host, and
+    /// the two callers answer it differently because the pin does:
+    /// `osListenRegex` refuses it at 14059 with a kept -1 and no shout, while
+    /// `llListen` dereferences `m_host.UUID` at 5329 and so stops the script
+    /// the way a `NullReferenceException` does.
     fn scene_listen_host(&self, call: &SceneCall) -> Option<Uuid> {
         let local = self.scene_owner_local(&call.owner)?;
         self.objects.part_uuid(local)
@@ -12556,10 +12557,17 @@ impl Scene {
         ) else {
             return SceneAnswer::Failed("osListenRegex arrived without its arguments".into());
         };
-        let (Some(item), Some(host)) = (call.item, self.scene_listen_host(call)) else {
-            return SceneAnswer::Failed(
-                "osListenRegex arrived without its item or its part".into(),
-            );
+        // The two halves are not one case. 14059 refuses a null host with a
+        // kept -1 and no shout, and the script runs on, so that half answers
+        // the -1 and nothing else. A missing item has no pin analogue — every
+        // script the pin runs has an item id (Q443) — and `Add` keys the
+        // manager's per-item map by it, so that half is the internal mismatch
+        // the remote-data handlers refuse rather than a kept -1.
+        let Some(item) = call.item else {
+            return SceneAnswer::Failed("osListenRegex arrived without its item".into());
+        };
+        let Some(host) = self.scene_listen_host(call) else {
+            return SceneAnswer::Value(SceneValue::Int(-1));
         };
         // 14060: a key that does not parse answers -1 with no shout.
         let Some(key) = Self::scene_listen_key(id) else {

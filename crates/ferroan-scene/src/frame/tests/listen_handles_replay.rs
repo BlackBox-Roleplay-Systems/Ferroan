@@ -57,6 +57,11 @@ const CAP_PART: u128 = 0x366002;
 const REGEX_PART: u128 = 0x366003;
 const SPEAKER: u128 = 0x366005;
 
+/// A part no frame holds, reached by sending a call whose owner the stored
+/// scene does not know — the pin's null host. It is drawn from the same block
+/// and appears in no line of the file.
+const NO_PART: u128 = 0x366006;
+
 /// The asset the recording's gate script was rez'd under. The pin's kill shout
 /// names it, so the file carries it and the run checks the shout whole against
 /// it; the frame's own gate run rez's under [`ASSET`] instead, which is the one
@@ -601,7 +606,9 @@ fn the_listen_calls_answer_through_the_frame() {
     );
 
     // The shapes the generated arm's count check cannot produce: a call
-    // without its arguments, and one without the part its listen belongs to.
+    // without its arguments, and one without the item its script is stored
+    // in. The part is a different case and a different answer, and
+    // `a_missing_part_is_a_kept_minus_one_where_llListen_stops` reads it.
     assert!(matches!(
         listen_handles_scene_call(
             &frame,
@@ -904,6 +911,193 @@ fn the_denied_call_stops_the_script_through_the_frame() {
     // The asset the gate script was rez'd under, which is what makes the shout
     // above reproducible: the harness randomises it unless the run names one.
     assert_eq!(listen_handles_after(&lines, "gate asset "), [GATE_ASSET]);
+}
+
+/// The recording's own regex script through the frame's region start, on a
+/// region that allows the call: the shout path end to end, which is the one
+/// part of this row no other case reads. The handler answers
+/// [`SceneAnswer::Valued`] and `oslistenregex_answers_through_the_frame`
+/// inspects that answer, but the shout reaches the drive's outbox only through
+/// the shim's drain — `set_pending_shout`, `ferroan_scene_take_shout` and
+/// `host_shout` — and nothing else in the suite runs a script far enough to
+/// speak one. Here the file's two `shout` lines are decoded and compared
+/// whole against what the run said on the debug channel, the eight `reg` lines
+/// against the channel-0 says in the run's order, and the script is shown to
+/// have run on past both refusals to the bad key and the lines after it. A
+/// removed drain, a `set_pending_shout` that never runs, or a missing
+/// `Script error: ` prefix fails this and fails no other case.
+#[test]
+fn the_pattern_shouts_reach_the_debug_channel_through_a_real_run() {
+    let lines = listen_handles_lines();
+    let frame = listen_handles_frame(LISTEN_HANDLES_INI, REGEX_PART);
+    let notes = listen_handles_start(&frame, REGEX_PART, REGEX_LSL);
+    let says = listen_handles_says(&notes);
+
+    // The file's two shouts, decoded, each a whole DEBUG_CHANNEL line: the
+    // pin's `ShoutError` rides `Script error: ` beside the handler's sentence
+    // (`LSLSystemAPI.cs` 658-663), and the sentence alone is not the line.
+    let shouted: Vec<String> = listen_handles_after(&lines, "shout ")
+        .iter()
+        .map(|hex| listen_handles_text(hex))
+        .collect();
+    assert_eq!(
+        shouted,
+        [
+            "Script error: Name regex is invalid.".to_owned(),
+            "Script error: Message regex is invalid.".to_owned()
+        ],
+        "the file's two shouts are not the two the body's order gives"
+    );
+    let debug = |text: &str| {
+        says.iter()
+            .position(|say| {
+                say.channel == DEBUG_CHANNEL && String::from_utf8_lossy(&say.message) == text
+            })
+            .unwrap_or_else(|| panic!("the run never shouted {text:?}: {says:?}"))
+    };
+    let first = debug(&shouted[0]);
+    let second = debug(&shouted[1]);
+    assert!(
+        first < second,
+        "the run shouted the message's sentence before the name's: {says:?}"
+    );
+
+    // The script ran on: every channel-0 line the file's regex script said,
+    // in the run's order, the three refusals included. The family carries the
+    // handles script's five and the cap script's two ahead of them, so the
+    // slice is the last eight of fifteen.
+    let regs = listen_handles_after(&lines, "reg ");
+    assert_eq!(
+        regs.len(),
+        15,
+        "the file's reg family is not the three scripts' fifteen lines"
+    );
+    let spoken: Vec<String> = says
+        .iter()
+        .filter(|say| say.channel == 0)
+        .map(|say| String::from_utf8_lossy(&say.message).into_owned())
+        .collect();
+    assert_eq!(
+        spoken,
+        regs[7..]
+            .iter()
+            .map(|line| format!("reg {line}"))
+            .collect::<Vec<_>>(),
+        "the run's channel-0 lines are not the file's regex script lines"
+    );
+    // Each shout lands inside the call that raised it: the name's before the
+    // line the script said after that call, and the message's before the line
+    // after its own. A drain that spoke both after the run would fail here.
+    // Both positions are read out of `says`, the one list carrying the debug
+    // channel's lines too: a shout's index in `says` and a say's index in the
+    // channel-0 filter are different numbers for the same order.
+    let after = |text: &str| {
+        says.iter()
+            .position(|say| say.channel == 0 && String::from_utf8_lossy(&say.message) == text)
+            .unwrap_or_else(|| panic!("the run never said {text:?}: {says:?}"))
+    };
+    assert!(
+        first < after("reg badname -1"),
+        "the name's shout did not land inside its call: {says:?}"
+    );
+    assert!(
+        second < after("reg badmsg -1"),
+        "the message's shout did not land inside its call: {says:?}"
+    );
+    // The bad key's -1 carries no shout of its own (14060), and the session
+    // was never killed: the script ran to the end of its state.
+    assert!(
+        !says.iter().any(|say| say.channel == DEBUG_CHANNEL
+            && String::from_utf8_lossy(&say.message).contains("badkey")),
+        "the bad key shouted: {says:?}"
+    );
+    assert!(
+        !notes
+            .iter()
+            .any(|note| matches!(note, RegionNote::Killed { .. })),
+        "the script that ran on past both refusals was killed: {notes:?}"
+    );
+}
+
+/// The null host and the missing item, told apart because the pin tells them
+/// apart. 14059 refuses a null host with a kept -1 and no shout and the script
+/// runs on; 5329 dereferences `m_host.UUID`, so `llListen` on the same missing
+/// part stops the script. Both handlers answered either half with one refusal,
+/// which killed a script the pin keeps running.
+///
+/// The bad pattern in the `osListenRegex` calls is what fixes the order: 14059
+/// answers before 14061 compiles, so a call whose part is missing and whose
+/// name would shout answers the plain -1. A handler that ran the pattern check
+/// first answers `Valued` and fails here.
+#[test]
+fn a_missing_part_is_a_kept_minus_one_where_llListen_stops() {
+    let frame = listen_handles_frame(LISTEN_HANDLES_INI, REGEX_PART);
+    let name_bit = ferroan_scripting::OS_LISTEN_REGEX_NAME;
+    let regex = |part: u128, channel: i32, pattern: &str| {
+        listen_handles_scene_call(
+            &frame,
+            listen_handles_call(
+                SCENE_OS_LISTEN_REGEX,
+                part,
+                vec![
+                    pattern.as_bytes().to_vec(),
+                    NIL_KEY.as_bytes().to_vec(),
+                    Vec::new(),
+                ],
+                vec![channel, name_bit],
+            ),
+        )
+    };
+    // The part the frame holds answers a handle, so the call's shape is right
+    // and the two answers below are about the part and not the arguments.
+    match regex(REGEX_PART, 90, "Reg.*") {
+        SceneAnswer::Value(SceneValue::Int(handle)) => {
+            assert!(handle > 0, "the held part answered {handle}")
+        }
+        other => panic!("the held part answered {other:?}, not a handle"),
+    }
+    // The same call on a part the frame does not hold: the pin's 14059, and
+    // the bad pattern is what shows it answers before 14061.
+    match regex(NO_PART, 91, "(unclosed") {
+        SceneAnswer::Value(SceneValue::Int(-1)) => {}
+        other => panic!(
+            "a missing part answered {other:?}, not the pin's kept -1; a shout \
+             beside it would mean 14059 ran after 14061"
+        ),
+    }
+    // llListen dereferences the host, so the same missing part stops it.
+    match listen_handles_scene_call(
+        &frame,
+        listen_handles_call(
+            SCENE_LISTEN,
+            NO_PART,
+            vec![Vec::new(), NIL_KEY.as_bytes().to_vec(), Vec::new()],
+            vec![92],
+        ),
+    ) {
+        SceneAnswer::Failed(text) => assert!(
+            text.contains("llListen arrived without"),
+            "the missing part's stop text is not the handler's: {text}"
+        ),
+        other => panic!("llListen answered {other:?} a missing part, not a stop"),
+    }
+    // The missing item is Ferroan's own gap and not the pin's: every script
+    // the pin runs has an item id (Q443), and `Add` keys the manager's
+    // per-item map by it, so a registration cannot be made without one.
+    let mut itemless = listen_handles_call(
+        SCENE_OS_LISTEN_REGEX,
+        REGEX_PART,
+        vec![Vec::new(), NIL_KEY.as_bytes().to_vec(), Vec::new()],
+        vec![93, 0],
+    );
+    itemless.item = None;
+    match listen_handles_scene_call(&frame, itemless) {
+        SceneAnswer::Failed(text) => assert!(
+            text.contains("osListenRegex arrived without its item"),
+            "the missing item's stop text is not the handler's: {text}"
+        ),
+        other => panic!("osListenRegex answered {other:?} a missing item, not a stop"),
+    }
 }
 
 // ── The manager's own state ─────────────────────────────────────────────────
