@@ -572,6 +572,13 @@ pub(crate) struct LiveCount {
     pub parts: i32,
     pub temporary: bool,
     pub selected: bool,
+    /// `SceneObjectGroup.IsAttachment` for this root, read from the same
+    /// registry [`StoredScene::is_attachment`] answers. `PrimCountModule.AddObject`
+    /// (167-172) drops an attachment; [`crate::parcels::prim_counts`] does not
+    /// read this field, which is P5.12f's tally, and the object-owners recount
+    /// does (`LandManagementModule.cs` 1205 keeps an entity only when it
+    /// is neither deleted nor an attachment).
+    pub attachment: bool,
 }
 
 /// A prim rezzed after startup. The admitted groups stay the startup set.
@@ -5681,6 +5688,10 @@ impl StoredScene {
                 parts,
                 temporary: prim.part.flags & TEMPORARY_ON_REZ != 0,
                 selected: selected_flag,
+                // `id` is the root: the loop above has already skipped a member
+                // whose linkset has another root, and `IsAttachment` is written
+                // for the root alone.
+                attachment: runtime.attachments.contains_key(id),
             });
         }
         let shadowed = self

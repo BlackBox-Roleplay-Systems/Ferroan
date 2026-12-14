@@ -173,6 +173,12 @@ pub enum AvatarPacket {
     /// `ParcelOverlay`; the circuit encodes the chunk the way the arrival
     /// path stages its copies.
     ParcelOverlay { sequence_id: i32, data: Vec<u8> },
+    /// `SendLandObjectOwners` (Q655): the admitted viewer's parcel object
+    /// owners. The frame builds the packet
+    /// (`ferroan_scene::parcels::object_owner_reply`); `OutPacket` on the task
+    /// category writes it reliable and zero-coded
+    /// (`LLClientView.cs` 6975–7007, template 57).
+    ParcelObjectOwners(ferroan_protocol::msgs::ParcelObjectOwnersReply),
 }
 
 /// `SendAlertMessage`. The body is a NUL-terminated variable field. An empty

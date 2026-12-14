@@ -236,6 +236,13 @@ pub enum AvatarPacket {
         sequence_id: i32,
         data: Box<[u8; 1024]>,
     },
+    /// `SendLandObjectOwners` (Q655): the parcel's object owners for the one
+    /// viewer the permission check admitted, built by
+    /// [`crate::parcels::object_owner_reply`]. `LLClientView.SendLandObjectOwners`
+    /// (`LLClientView.cs` 6975–7007) sets `Header.Zerocoded` and writes the
+    /// packet with `OutPacket` on the task category (7006), so the circuit
+    /// encodes it reliable and zero-coded as the template marks 57.
+    ParcelObjectOwners(ferroan_protocol::msgs::ParcelObjectOwnersReply),
 }
 
 // Normalization follows OpenMetaverse.Types/Vector3.cs at a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b.

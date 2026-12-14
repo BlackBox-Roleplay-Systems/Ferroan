@@ -237,6 +237,11 @@ pub(crate) struct LivePrim {
     pub parts: i32,
     pub temporary: bool,
     pub selected: bool,
+    /// `SceneObjectGroup.IsAttachment` for this prim's root. `PrimCountModule`
+    /// reads the same flag and drops the prim with it; [`super::owners`] reads
+    /// it for the recount's own `!IsAttachment` test, so the record carries it
+    /// for both walks.
+    pub attachment: bool,
 }
 
 /// `PrimCountModule.Recount` over admitted groups and prims rezzed since startup.
@@ -1284,6 +1289,7 @@ mod tests {
                 parts: 1,
                 temporary: false,
                 selected: true,
+                attachment: false,
             },
             LivePrim {
                 position: [30.0, 30.0, 1.0],
@@ -1292,6 +1298,7 @@ mod tests {
                 parts: 1,
                 temporary: true,
                 selected: true,
+                attachment: false,
             },
         ];
         let counts = prim_counts(

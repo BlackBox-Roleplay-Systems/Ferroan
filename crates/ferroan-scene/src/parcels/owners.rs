@@ -1,0 +1,540 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
+//! `LandObject.SendLandObjectOwners`' two collections for one parcel: the
+//! owner-to-prim-count map and the group list the reply's `IsGroupOwned` bit
+//! reads (`LandObject.cs` 1792-1839 at Pin10 `7dbaf74dd6`).
+//!
+//! Both come from `primsOverMe`, the parcel's list of scene object groups. The
+//! object-owners request rebuilds it before the reply:
+//! `LandManagementModule.ClientOnParcelObjectOwnerRequest` (1711-1727) triggers
+//! `TriggerParcelPrimCountUpdate` at 1725, whose handler
+//! (1195-1211) clears every parcel's record (`ResetOverMeRecords`,
+//! 1125-1133), then adds every scene entity that is a `SceneObjectGroup` and
+//! is neither deleted nor an attachment to the parcel under its
+//! `AbsolutePosition` (`EventManagerOnParcelPrimCountAdd`, 1136-1144). That
+//! lookup is `GetLandObject((int)x, (int)y, true)` (972-975 and 1029-1055):
+//! the truncating form, which answers null for a point outside the region.
+//!
+//! This is not `PrimCountModule`'s walk, which [`super::properties::prim_counts`]
+//! ports. The pin's recount keeps a group whose root carries
+//! `PrimFlags.TemporaryOnRez`, which `PrimCountModule.AddObject` (167-171)
+//! drops, and it splits nothing into owner, group and other. The two filters
+//! differ at the pin, so they differ here; the tally below keeps the recount's.
+//!
+//! `!IsDeleted` needs no test of its own: a group the pin marks deleted is
+//! removed from the scene's entities, and Ferroan's admitted groups and runtime
+//! parts are removed with it. `IsAttachment` is read from the registry
+//! [`crate::StoredScene::is_attachment`] answers, passed in as `attached`.
+
+use std::collections::{HashMap, HashSet};
+
+use uuid::Uuid;
+
+use super::properties::LivePrim;
+use super::{Parcel, ParcelMap};
+use crate::objects::ObjectGroup;
+
+/// One parcel's owners, in the order the recount met them.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ParcelOwners {
+    /// One entry per distinct `SceneObjectGroup.OwnerID`, first appearance
+    /// first, each carrying that owner's summed `PrimCount`
+    /// (`LandObject.cs` 1811-1822).
+    pub owners: Vec<OwnerEntry>,
+    /// `groups`: every owner id that is its own group id, first appearance
+    /// first and each once (`LandObject.cs` 1828-1829).
+    pub groups: Vec<Uuid>,
+}
+
+/// One owner's row of the map `SendLandObjectOwners` hands the client.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OwnerEntry {
+    /// `SceneObjectGroup.OwnerID`, the root part's owner.
+    pub owner: Uuid,
+    /// The summed `SceneObjectGroup.PrimCount`, the group's part count
+    /// (`SceneObjectGroup.cs` 620-624).
+    pub parts: i32,
+}
+
+/// The recount over one parcel: [`ParcelOwners`] for every parcel an object
+/// lands on.
+///
+/// The inputs are the same three the [`super::properties::prim_counts`] walk
+/// takes, and the position rule is the same one: an admitted group reads the
+/// posed overlay where the frame has a pose for its root and the stored
+/// `GroupPosition` otherwise, and a runtime part reads its own position.
+/// `shadowed` holds the roots of admitted groups the runtime set has taken
+/// over, so those groups count through the live records instead (Q71).
+///
+/// `attached` answers `SceneObjectGroup.IsAttachment` for an admitted group's
+/// root local id; a runtime part carries the same answer on its own record,
+/// because [`crate::StoredScene::count_inputs`] reads it from the same
+/// registry while it walks.
+pub(crate) fn object_owners(
+    map: &ParcelMap,
+    groups: &[ObjectGroup],
+    live: &[LivePrim],
+    posed: &HashMap<u32, [f32; 3]>,
+    shadowed: &HashSet<u32>,
+    attached: &dyn Fn(u32) -> bool,
+) -> HashMap<Uuid, ParcelOwners> {
+    let mut owners: HashMap<Uuid, ParcelOwners> = HashMap::new();
+    for group in groups {
+        let Some(root) = group.parts.first() else {
+            continue;
+        };
+        if shadowed.contains(&root.local_id) || attached(root.local_id) {
+            continue;
+        }
+        add_owner(
+            &mut owners,
+            map,
+            posed
+                .get(&root.local_id)
+                .copied()
+                .unwrap_or(root.group_position),
+            root.owner_id,
+            root.group_id,
+            i32::try_from(group.parts.len()).unwrap_or(i32::MAX),
+        );
+    }
+    for prim in live {
+        if prim.attachment {
+            continue;
+        }
+        add_owner(
+            &mut owners,
+            map,
+            prim.position,
+            prim.owner,
+            prim.group,
+            prim.parts,
+        );
+    }
+    owners
+}
+
+/// One object's contribution, as `SendLandObjectOwners`' loop reads it
+/// (`LandObject.cs` 1806-1827): the parcel under its position, then the owner's
+/// running sum, then the group list.
+fn add_owner(
+    owners: &mut HashMap<Uuid, ParcelOwners>,
+    map: &ParcelMap,
+    position: [f32; 3],
+    owner: Uuid,
+    group: Uuid,
+    parts: i32,
+) {
+    // `GetLandObject((int)x, (int)y, true)`: off the region is null, and the
+    // object then belongs to no parcel's list.
+    let Some(land) = map.at_metres(position[0], position[1]) else {
+        return;
+    };
+    let parcel = owners.entry(land.id).or_default();
+    match parcel.owners.iter_mut().find(|entry| entry.owner == owner) {
+        Some(entry) => entry.parts = entry.parts.saturating_add(parts),
+        None => parcel.owners.push(OwnerEntry { owner, parts }),
+    }
+    if owner == group && !parcel.groups.contains(&owner) {
+        parcel.groups.push(owner);
+    }
+}
+
+/// `LLClientView.SendLandObjectOwners` (6975-7008): the reply packet for one
+/// admitted caller.
+///
+/// One `Data` block per owner, in the map's order, each with
+/// `OnlineStatus = true` — the pin's own literal, behind its
+/// `//TODO: fix me later` at 6993 — and `IsGroupOwned` true when the parcel's
+/// group id is that owner or the owner is in the group list (6994). A parcel
+/// with no objects still sends the packet, with no blocks (7000-7003).
+///
+/// The block count is the distinct owners over one parcel, so it is bounded by
+/// the region's object count (`region.objects`, `MAX_REGION_OBJECTS`) and not
+/// by anything the request carries: the request's only field is the parcel's
+/// local id. An encoded reply past `udp.datagram` is refused by the circuit
+/// (`crates/ferroan-client/src/circuit.rs` `encode_payload`), as every other
+/// packet is.
+pub fn object_owner_reply(
+    parcel: &Parcel,
+    owners: &ParcelOwners,
+) -> ferroan_protocol::msgs::ParcelObjectOwnersReply {
+    ferroan_protocol::msgs::ParcelObjectOwnersReply {
+        data: owners
+            .owners
+            .iter()
+            .map(
+                |entry| ferroan_protocol::msgs::parcel_object_owners_reply::Data {
+                    owner_id: entry.owner,
+                    is_group_owned: parcel.group == entry.owner
+                        || owners.groups.contains(&entry.owner),
+                    count: entry.parts,
+                    online_status: true,
+                },
+            )
+            .collect(),
+        omitted_trailing_blocks: 0,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ALICE: Uuid = uuid::uuid!("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa");
+    const BOB: Uuid = uuid::uuid!("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb");
+    const CLUB: Uuid = uuid::uuid!("cccccccc-cccc-cccc-cccc-cccccccccccc");
+
+    /// One stored group: `parts` parts with its root at `position`, owned by
+    /// `owner`, deeded to `group_id`, carrying `flags` and root local id `root`.
+    fn placed(
+        owner: Uuid,
+        group_id: Uuid,
+        position: [f32; 3],
+        parts: usize,
+        root: u32,
+        flags: u32,
+    ) -> ObjectGroup {
+        if parts == 0 {
+            return ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: Vec::new(),
+            };
+        }
+        let mut head = crate::xml::blank_part();
+        head.local_id = root;
+        head.owner_id = owner;
+        head.group_id = group_id;
+        head.group_position = position;
+        head.flags = flags;
+        let mut pieces = vec![head];
+        for index in 1..parts as u32 {
+            let mut piece = crate::xml::blank_part();
+            piece.local_id = root + index;
+            pieces.push(piece);
+        }
+        ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: pieces,
+        }
+    }
+
+    fn live(
+        position: [f32; 3],
+        owner: Uuid,
+        group: Uuid,
+        parts: i32,
+        attachment: bool,
+    ) -> LivePrim {
+        LivePrim {
+            position,
+            owner,
+            group,
+            parts,
+            temporary: false,
+            selected: false,
+            attachment,
+        }
+    }
+
+    fn rect(owner: Uuid, min_x: i32, max_x: i32, name: &str) -> crate::parcels::ParcelRect {
+        crate::parcels::ParcelRect {
+            min_x,
+            min_y: 0,
+            max_x,
+            max_y: 256,
+            owner,
+            group: Uuid::nil(),
+            group_owned: false,
+            name: name.to_owned(),
+        }
+    }
+
+    /// The local id a lookup answers, as the parcel's key in the returned map.
+    fn id_at(map: &ParcelMap, at: [f32; 2]) -> Uuid {
+        map.at_metres(at[0], at[1]).unwrap().id
+    }
+
+    /// One parcel's rows, empty when the recount put nothing there.
+    fn rows(
+        map: &ParcelMap,
+        owners: &HashMap<Uuid, ParcelOwners>,
+        at: [f32; 2],
+    ) -> Vec<OwnerEntry> {
+        owners
+            .get(&id_at(map, at))
+            .map(|parcel| parcel.owners.clone())
+            .unwrap_or_default()
+    }
+
+    fn nothing(_: u32) -> bool {
+        false
+    }
+
+    #[test]
+    fn a_temporary_root_stays_in_the_recount() {
+        let map = ParcelMap::test_cover(ALICE, 0);
+        let groups = [placed(
+            BOB,
+            Uuid::nil(),
+            [10.0, 10.0, 0.0],
+            2,
+            7,
+            crate::prim_flags::TEMPORARY_ON_REZ,
+        )];
+        let owners = object_owners(
+            &map,
+            &groups,
+            &[],
+            &HashMap::new(),
+            &HashSet::new(),
+            &nothing,
+        );
+        // `EventManagerOnParcelPrimCountUpdate`'s own test (1205) excludes a
+        // `SceneObjectGroup` that is `IsDeleted` or `IsAttachment` and nothing
+        // else, so a root carrying `TemporaryOnRez` is counted here. The
+        // fixture's `temporary-on-rez-counted` case records the pin doing the
+        // same, and `PrimCountModule.AddObject`'s incremental drop (171-172) is
+        // a different method on a different path.
+        assert_eq!(
+            rows(&map, &owners, [10.0, 10.0]),
+            vec![OwnerEntry {
+                owner: BOB,
+                parts: 2
+            }]
+        );
+    }
+
+    #[test]
+    fn an_attachment_leaves_both_walks() {
+        let map = ParcelMap::test_cover(ALICE, 0);
+        let groups = [placed(BOB, Uuid::nil(), [10.0, 10.0, 0.0], 2, 7, 0)];
+        let live = [live([20.0, 20.0, 0.0], CLUB, Uuid::nil(), 3, true)];
+        let attached = |root: u32| root == 7;
+        let owners = object_owners(
+            &map,
+            &groups,
+            &live,
+            &HashMap::new(),
+            &HashSet::new(),
+            &attached,
+        );
+        // The same test at 1205 excludes the stored attachment, and the live
+        // walk reads the same flag off the record `StoredScene::count_inputs`
+        // fills from its attachment registry.
+        assert!(owners.is_empty(), "{owners:?}");
+    }
+
+    #[test]
+    fn a_shadowed_root_counts_through_the_live_record() {
+        let map = ParcelMap::test_cover(ALICE, 0);
+        let groups = [placed(BOB, Uuid::nil(), [10.0, 10.0, 0.0], 2, 7, 0)];
+        let live = [live([10.0, 10.0, 0.0], CLUB, Uuid::nil(), 3, false)];
+        let shadowed = HashSet::from([7]);
+        let owners = object_owners(&map, &groups, &live, &HashMap::new(), &shadowed, &nothing);
+        // Q71: the runtime set took the group over through a link or a delink,
+        // so the stored group counts through the live record instead and
+        // contributes once. Dropping the `shadowed` test would sum 2 + 3.
+        assert_eq!(
+            rows(&map, &owners, [10.0, 10.0]),
+            vec![OwnerEntry {
+                owner: CLUB,
+                parts: 3
+            }]
+        );
+    }
+
+    #[test]
+    fn an_object_off_the_region_belongs_to_no_parcel() {
+        let map = ParcelMap::test_cover(ALICE, 0);
+        let groups = [
+            placed(BOB, Uuid::nil(), [300.0, 300.0, 0.0], 1, 7, 0),
+            placed(CLUB, Uuid::nil(), [-1.0, 10.0, 0.0], 1, 8, 0),
+        ];
+        let live = [live([300.0, 10.0, 0.0], ALICE, Uuid::nil(), 4, false)];
+        let owners = object_owners(
+            &map,
+            &groups,
+            &live,
+            &HashMap::new(),
+            &HashSet::new(),
+            &nothing,
+        );
+        // `GetLandObject(x, y, true)`'s bounds rule (1031-1039) answers null,
+        // and `EventManagerOnParcelPrimCountAdd` (1136-1144) adds nothing for a
+        // null land object. The fixture's `off-region-excluded` case records it.
+        assert!(owners.is_empty(), "{owners:?}");
+    }
+
+    #[test]
+    fn two_objects_of_one_owner_sum_onto_one_row() {
+        let map = ParcelMap::test_cover(ALICE, 0);
+        let groups = [
+            placed(BOB, Uuid::nil(), [10.0, 10.0, 0.0], 2, 7, 0),
+            placed(ALICE, Uuid::nil(), [20.0, 20.0, 0.0], 1, 20, 0),
+        ];
+        let live = [live([30.0, 30.0, 0.0], BOB, Uuid::nil(), 3, false)];
+        let owners = object_owners(
+            &map,
+            &groups,
+            &live,
+            &HashMap::new(),
+            &HashSet::new(),
+            &nothing,
+        );
+        // 1811-1822: one row per distinct `OwnerID`, first appearance first,
+        // each carrying the summed `PrimCount`. BOB's is one row of 5, not two.
+        assert_eq!(
+            rows(&map, &owners, [10.0, 10.0]),
+            vec![
+                OwnerEntry {
+                    owner: BOB,
+                    parts: 5
+                },
+                OwnerEntry {
+                    owner: ALICE,
+                    parts: 1
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_posed_root_reads_the_overlay_and_the_fallback_reads_the_stored_position() {
+        let map = crate::parcels::test_parcel_rects(&[
+            rect(ALICE, 0, 128, "west"),
+            rect(ALICE, 128, 256, "east"),
+        ]);
+        let west = id_at(&map, [10.0, 10.0]);
+        let east = id_at(&map, [200.0, 10.0]);
+        let groups = [placed(BOB, Uuid::nil(), [10.0, 10.0, 0.0], 1, 7, 0)];
+
+        let mut posed = HashMap::new();
+        posed.insert(7, [200.0, 10.0, 0.0]);
+        let owners = object_owners(&map, &groups, &[], &posed, &HashSet::new(), &nothing);
+        // The recount keys an object by where it is now, not where it was
+        // stored, so a moved root lands on the parcel it is over.
+        assert_eq!(
+            rows(&map, &owners, [200.0, 10.0]),
+            vec![OwnerEntry {
+                owner: BOB,
+                parts: 1
+            }]
+        );
+        assert!(!owners.contains_key(&west), "{owners:?}");
+
+        let owners = object_owners(
+            &map,
+            &groups,
+            &[],
+            &HashMap::new(),
+            &HashSet::new(),
+            &nothing,
+        );
+        // With no pose the stored `GroupPosition` is the position
+        // (`EventManagerOnParcelPrimCountAdd` 1136-1144 reads `AbsolutePosition`
+        // of an unposed group).
+        assert_eq!(
+            rows(&map, &owners, [10.0, 10.0]),
+            vec![OwnerEntry {
+                owner: BOB,
+                parts: 1
+            }]
+        );
+        assert!(!owners.contains_key(&east), "{owners:?}");
+    }
+
+    #[test]
+    fn the_group_bit_reads_both_halves_of_its_rule() {
+        let mut parcel = Parcel::estate_land(ALICE, 1);
+        parcel.group = CLUB;
+
+        // 6994: `land.GroupID.Equals(owner) || groups.Contains(owner)`. The
+        // parcel's own group id is the first half, the owner-deeded list
+        // (`LandObject.cs` 1828-1829) the second, and `OnlineStatus` is the
+        // pin's own `true` literal behind its `//TODO: fix me later` (6993).
+        let owners = ParcelOwners {
+            owners: vec![
+                OwnerEntry {
+                    owner: CLUB,
+                    parts: 2,
+                },
+                OwnerEntry {
+                    owner: BOB,
+                    parts: 1,
+                },
+                OwnerEntry {
+                    owner: ALICE,
+                    parts: 3,
+                },
+            ],
+            groups: vec![CLUB],
+        };
+        let reply = object_owner_reply(&parcel, &owners);
+        let blocks: Vec<(Uuid, bool, i32, bool)> = reply
+            .data
+            .iter()
+            .map(|block| {
+                (
+                    block.owner_id,
+                    block.is_group_owned,
+                    block.count,
+                    block.online_status,
+                )
+            })
+            .collect();
+        assert_eq!(
+            blocks,
+            vec![
+                (CLUB, true, 2, true),
+                (BOB, false, 1, true),
+                (ALICE, false, 3, true),
+            ]
+        );
+        assert_eq!(reply.omitted_trailing_blocks, 0);
+
+        // The second half alone: an owner deeded to its own group over a parcel
+        // with no group of its own. `deeded-object-sets-the-group-bit`.
+        parcel.group = Uuid::nil();
+        let deeded = ParcelOwners {
+            owners: vec![OwnerEntry {
+                owner: BOB,
+                parts: 1,
+            }],
+            groups: vec![BOB],
+        };
+        assert!(object_owner_reply(&parcel, &deeded).data[0].is_group_owned);
+
+        // The first half alone, with an empty list: the parcel's own group id.
+        // `group-owned-parcel-sets-the-group-bit`.
+        parcel.group = ALICE;
+        let owned = ParcelOwners {
+            owners: vec![OwnerEntry {
+                owner: ALICE,
+                parts: 1,
+            }],
+            groups: Vec::new(),
+        };
+        assert!(object_owner_reply(&parcel, &owned).data[0].is_group_owned);
+    }
+
+    #[test]
+    fn an_empty_tally_still_builds_a_packet_with_no_blocks() {
+        let parcel = Parcel::estate_land(ALICE, 1);
+        // 6999-7003 and 7006: an admitted caller over a parcel with nothing on
+        // it still gets the packet, with `Array.Empty<DataBlock>()`. This is
+        // the one thing that separates "admitted, nothing over it" from a
+        // refusal, which sends nothing at all
+        // (`empty-parcel-replies-with-no-blocks`).
+        let reply = object_owner_reply(&parcel, &ParcelOwners::default());
+        assert!(reply.data.is_empty());
+        assert_eq!(reply.omitted_trailing_blocks, 0);
+
+        let map = ParcelMap::test_cover(ALICE, 0);
+        let owners = object_owners(&map, &[], &[], &HashMap::new(), &HashSet::new(), &nothing);
+        assert!(owners.is_empty(), "{owners:?}");
+    }
+}

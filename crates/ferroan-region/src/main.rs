@@ -2096,6 +2096,9 @@ fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> SceneAnswer
         SceneCall::ParcelSetOtherCleanTime { local_id, seconds } => {
             queued(frame.parcel_clean_time(agent, local_id, seconds))
         }
+        SceneCall::ParcelObjectOwners { local_id } => {
+            queued(frame.parcel_object_owners(agent, local_id))
+        }
         SceneCall::ObjectDeselect(local_ids) => queued(frame.object_deselect(local_ids)),
         SceneCall::EconomyDataRequest => queued(frame.economy_data_request(agent)),
         SceneCall::MoneyBalance {
@@ -3123,6 +3126,9 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                         sequence_id,
                         data: data.to_vec(),
                     });
+                }
+                ferroan_scene::AvatarPacket::ParcelObjectOwners(packet) => {
+                    out.push(ferroan_client::AvatarPacket::ParcelObjectOwners(packet));
                 }
             }
         }

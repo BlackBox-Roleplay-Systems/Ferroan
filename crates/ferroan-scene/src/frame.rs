@@ -2055,6 +2055,13 @@ enum Inbound {
         local_id: i32,
         seconds: i32,
     },
+    /// `ParcelObjectOwnersRequest` (Q655): the parcel's local id. The gate, the
+    /// recount and the reply all run on the frame thread
+    /// (`LandManagementModule.cs` 1711-1727).
+    ParcelObjectOwners {
+        agent: Uuid,
+        local_id: i32,
+    },
     /// `ObjectDescription`. A later properties reply carries the text.
     ObjectDescription {
         agent: Uuid,
@@ -4451,6 +4458,13 @@ impl TerrainFrame {
         })
     }
 
+    /// `ParcelObjectOwnersRequest` (Q655). One inbound slot, no answer: the
+    /// reply goes to the requester's own feed, and a refused caller gets
+    /// nothing.
+    pub fn parcel_object_owners(&self, agent: Uuid, local_id: i32) -> Result<(), TerrainError> {
+        self.push(Inbound::ParcelObjectOwners { agent, local_id })
+    }
+
     /// `ObjectDeselect`. One inbound slot, no answer.
     pub fn object_deselect(&self, local_ids: Vec<u32>) -> Result<(), TerrainError> {
         self.push(Inbound::ObjectDeselect { local_ids })
@@ -5865,6 +5879,9 @@ fn apply(post: Inbound, scene: &mut Scene) {
             local_id,
             seconds,
         } => scene.apply_parcel_clean_time(agent, local_id, seconds),
+        Inbound::ParcelObjectOwners { agent, local_id } => {
+            scene.apply_parcel_object_owners(agent, local_id)
+        }
         Inbound::ObjectDeselect { local_ids } => scene.deselect_prims(&local_ids),
         Inbound::ObjectChange { agent, edits } => scene.change_objects(agent, &edits),
         Inbound::PrimAppearance { agent, edits } => scene.apply_appearances(agent, &edits),
@@ -10962,12 +10979,13 @@ impl Scene {
         parcels.parcel_properties(local_id, &self.parcel_region.element(prims))
     }
 
-    fn prim_tally(&self) -> HashMap<Uuid, crate::parcels::PrimCounts> {
-        let Some(parcels) = &self.parcels else {
-            return HashMap::new();
-        };
+    /// The three inputs both parcel tallies walk: the selection, the prims
+    /// rezzed since startup and the admitted roots the runtime set has shadowed
+    /// (Q71). One read of the runtime set, so the two tallies cannot disagree
+    /// about what the region holds.
+    fn tally_inputs(&self) -> (HashSet<u32>, Vec<crate::parcels::LivePrim>, HashSet<u32>) {
         let (selected, live, shadowed) = self.objects.count_inputs();
-        let live: Vec<crate::parcels::LivePrim> = live
+        let live = live
             .into_iter()
             .map(|prim| crate::parcels::LivePrim {
                 position: prim.position,
@@ -10976,10 +10994,36 @@ impl Scene {
                 parts: prim.parts,
                 temporary: prim.temporary,
                 selected: prim.selected,
+                attachment: prim.attachment,
             })
             .collect();
+        (selected, live, shadowed)
+    }
+
+    fn prim_tally(&self) -> HashMap<Uuid, crate::parcels::PrimCounts> {
+        let Some(parcels) = &self.parcels else {
+            return HashMap::new();
+        };
+        let (selected, live, shadowed) = self.tally_inputs();
         let posed = self.objects.posed_root_positions();
         crate::parcels::prim_counts(parcels, &self.groups, &selected, &live, &posed, &shadowed)
+    }
+
+    /// The recount `ClientOnParcelObjectOwnerRequest` triggers at
+    /// `LandManagementModule.cs` 1725, before the reply: every parcel's owner
+    /// map rebuilt from the region's objects. The filters are the recount's own
+    /// (1205), not `PrimCountModule`'s, so a `TemporaryOnRez` group counts
+    /// here and not in [`Self::prim_tally`]; [`crate::parcels::object_owners`]
+    /// carries that difference and cites it.
+    fn owner_tally(&self) -> HashMap<Uuid, crate::parcels::ParcelOwners> {
+        let Some(parcels) = &self.parcels else {
+            return HashMap::new();
+        };
+        let (_selected, live, shadowed) = self.tally_inputs();
+        let posed = self.objects.posed_root_positions();
+        crate::parcels::object_owners(parcels, &self.groups, &live, &posed, &shadowed, &|root| {
+            self.objects.is_attachment(root)
+        })
     }
 
     fn emit_parcel(&self, agent: Uuid, element: &[u8]) {
@@ -11094,6 +11138,71 @@ impl Scene {
         if let Some(next) = map.replaced(local_id, updated) {
             self.parcels = Some(Arc::new(next));
         }
+    }
+
+    /// `ClientOnParcelObjectOwnerRequest` (`LandManagementModule.cs`
+    /// 1711-1727), Q655: the parcel's local id, the LandOptions gate the pin's
+    /// call site passes `true` to and the helper drops (1722, TB233), then the
+    /// recount the trigger at 1725 runs, then
+    /// `LandObject.SendLandObjectOwners` (`LandObject.cs` 1792-1839) to the
+    /// requester alone.
+    ///
+    /// An unknown local id is silence, as `m_landList.TryGetValue`'s false
+    /// branch is (1716-1717); so is a caller the check refuses (1722-1723). The
+    /// pin asks the same question twice, here at 1722 and again inside
+    /// `SendLandObjectOwners` (`LandObject.cs` 1793-1794), and one answer decides
+    /// both: nothing between them changes the caller or the parcel.
+    ///
+    /// The recount's effect stops at the owner map. The trigger's handler ends
+    /// with `FinalizeLandPrimCountUpdate` (1157-1192), which writes
+    /// `LandData.SimwideArea` and `LandData.SimwidePrims` onto every parcel of
+    /// an owner; the parcel prim counts and the two simwide fields are P5.12f's
+    /// (Q656), which owns them and their evidence. This row sends the reply and
+    /// nothing else.
+    fn apply_parcel_object_owners(&mut self, agent: Uuid, local_id: i32) {
+        let Some(map) = self.parcels.clone() else {
+            return;
+        };
+        let Some(current) = map.by_local_id(local_id) else {
+            return;
+        };
+        // Key presence is membership, as `apply_parcel_properties` reads it
+        // (docs/found/Q647.md).
+        let groups = self.login_groups(agent);
+        let (administrator, estate_staff, estate, resell) = self.edit_answers(&map, agent);
+        let allowed = crate::parcels::edit::can_edit_parcel_properties(
+            &crate::parcels::edit::EditContext {
+                agent,
+                memberships: &|group| groups.get(&group).copied(),
+                administrator,
+                permissions: self.permission_mode,
+                estate_staff,
+                allow_land_resell: resell,
+                tax_free: estate.tax_free,
+                deny_minors: estate.deny_minors,
+                deny_anonymous: estate.deny_anonymous,
+                contains: &|x, y| map.contains_point(local_id, x, y),
+            },
+            current,
+            crate::parcels::edit::powers::LAND_OPTIONS,
+            // The pin's call site passes true (1722) and
+            // `CanEditParcelProperties` drops it (`PermissionsModule.cs`
+            // 1410), so an estate manager who is not the parcel owner and not
+            // an administrator is refused here too. The argument is kept so
+            // this line reads as the pin's does (TB233, section 5 question 11).
+            true,
+        );
+        if !allowed {
+            return;
+        }
+        // A parcel with nothing over it still answers: the pin sends the packet
+        // whatever the map holds (`LandObject.cs` 1838, and
+        // `LLClientView.cs` 6999-7003 builds the empty array).
+        let owners = self.owner_tally().remove(&current.id).unwrap_or_default();
+        self.send(
+            &agent,
+            AvatarPacket::ParcelObjectOwners(crate::parcels::object_owner_reply(current, &owners)),
+        );
     }
 
     /// `LandManagementModule.UpdateLandProperties` (1648-1680): to every
@@ -17766,6 +17875,7 @@ mod tests {
     mod keyframed_replay;
     mod object_animation_replay;
     mod object_details_replay;
+    mod object_owners_replay;
     mod ossl_info_replay;
     mod probes;
     mod region_identity_replay;
@@ -32868,8 +32978,11 @@ mod tests {
                 | AvatarPacket::EconomyData(_)
                 | AvatarPacket::MoneyBalanceReply(_)
                 // A given offer's instant message (Q625) falls on the
-                // recipient alone, never on an arrival.
+                // recipient alone, never on an arrival. So does an admitted
+                // caller's object-owner reply (Q655), which falls on the one
+                // viewer whose request produced it.
                 | AvatarPacket::InstantMessage(_)
+                | AvatarPacket::ParcelObjectOwners(_)
                 | AvatarPacket::Health(_)
                 | AvatarPacket::PayPriceReply(_)
                 | AvatarPacket::SitResponse(_)
