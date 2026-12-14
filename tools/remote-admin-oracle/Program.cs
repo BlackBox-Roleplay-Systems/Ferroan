@@ -1103,13 +1103,18 @@ static class Program
         node["double_probes"] = doubles;
 
         // The acceptance boundary of <dateTime.iso8601> member texts. The
-        // pinned deserializer parses with `DateTime.ParseExact(text,
-        // "yyyyMMdd\THH\:mm\:ss", CultureInfo.InvariantCulture)` — the format
-        // literal is carried in `Library/xmlrpc.dll` (`strings -el` finds it)
-        // — which is the compact date of the spec's own example,
-        // `19980717T14:14:55`, under ParseExact's strictness: a literal `T`,
-        // coloned time, exactly 17 characters, a real calendar moment from
-        // year 1 up. Dashed ISO-8601, a fraction, a zone designator, a
+        // pinned deserializer parses with `DateTime.ParseExact` under the
+        // format literal `yyyyMMdd\THH\:mm\:ss` carried in
+        // `Library/xmlrpc.dll` (`strings -el` finds it): every recorded
+        // answer matches that format's strictness — the surrounding-spaces
+        // refusal among them, which the lenient `DateTime.Parse` would not
+        // make, it trimming leading and trailing whitespace — while the
+        // culture argument is not readable from the binary and the probe
+        // runtime ran invariant globalization, so the boundary is recorded
+        // under invariant semantics. The format is the compact date of the
+        // spec's own example, `19980717T14:14:55`: a literal `T`, coloned
+        // time, exactly 17 characters, a real calendar moment from year 1
+        // up. Dashed ISO-8601, a fraction, a zone designator, a
         // lowercase `t`, short fields, out-of-range components, a year 0000
         // and empty text all throw rather than box, and the leap rule is
         // .NET's (1900 and 2000 sit on either side of the century exception).
