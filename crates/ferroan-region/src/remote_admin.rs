@@ -1036,12 +1036,17 @@ fn sample(text: &str) -> String {
 /// every one is stripped — `1,000`, `1,,000`, `12,34,567`, `1,000,` and
 /// `1,000e2` all convert — while a leading comma, a comma after the sign, a
 /// comma beside a space and any comma after the decimal point refuse, and
-/// `http.json` records three of those faces. The integer members take no
-/// comma at all and their parses refuse one.
+/// `http.json` records three of those faces. The decimal point is the
+/// member's own and stays where it sits: `7.5`, `0.5`, `1.5`, `1.000`, `.5`,
+/// `5.`, `1.e2`, `1.5e2`, `-.5`, `+7.5` and `1,000.5` convert to the values
+/// the dll boxes — 7.5, 0.5, 1.5, 1, 0.5, 5, 100, 150, -0.5, 7.5 and 1000.5
+/// — which the unit test pins, because a Double password member's cast fault
+/// names the type and never the value, so no recording can show it. The
+/// integer members take no comma at all and their parses refuse one.
 fn double_number(trimmed: &str) -> Result<f64, ()> {
     let (integer, rest) = match trimmed.split_once('.') {
-        Some((head, tail)) => (head, tail),
-        None => (trimmed, ""),
+        Some((head, tail)) => (head, Some(tail)),
+        None => (trimmed, None),
     };
     if integer.starts_with(',') {
         return Err(());
@@ -1050,13 +1055,14 @@ fn double_number(trimmed: &str) -> Result<f64, ()> {
     if unsigned.starts_with(',') {
         return Err(());
     }
-    if rest.contains(',') {
+    if rest.is_some_and(|tail| tail.contains(',')) {
         return Err(());
     }
-    format!("{integer}{rest}")
-        .replace(',', "")
-        .parse::<f64>()
-        .map_err(|_| ())
+    let integer = integer.replace(',', "");
+    match rest {
+        Some(tail) => format!("{integer}.{tail}").parse::<f64>().map_err(|_| ()),
+        None => integer.parse::<f64>().map_err(|_| ()),
+    }
 }
 
 /// A `methodResponse` carrying one struct.
@@ -1175,7 +1181,44 @@ fn write_value(out: &mut String, value: &Value) {
 
 #[cfg(test)]
 mod tests {
-    use super::sample;
+    use super::{double_number, sample};
+
+    /// The double member's conversion is pinned by value, not by fault: a
+    /// Double password member's cast fault names the type and never the
+    /// value, so no recorded case can show a wrongly converted number. Every
+    /// text here is one the dll boxes or refuses, measured by running it.
+    #[test]
+    fn the_double_member_converts_to_the_value_the_dll_boxes() {
+        for (text, value) in [
+            ("7.5", 7.5),
+            ("0.5", 0.5),
+            ("1.5", 1.5),
+            ("1.000", 1.0),
+            (".5", 0.5),
+            ("5.", 5.0),
+            ("1.e2", 100.0),
+            ("1.5e2", 150.0),
+            ("-.5", -0.5),
+            ("+7.5", 7.5),
+            ("1,000.5", 1000.5),
+            ("1,000", 1000.0),
+            ("1,000,", 1000.0),
+            ("1,,000", 1000.0),
+            ("12,34,567", 1234567.0),
+            ("1,000e2", 100000.0),
+        ] {
+            assert_eq!(double_number(text), Ok(value), "the text {text:?}");
+        }
+        for text in [
+            ",100", "-,100", "+,100", "1.000,5", ".5,", "1 ,000", "1, 000",
+        ] {
+            assert!(
+                double_number(text).is_err(),
+                "the text {text:?} must refuse"
+            );
+        }
+        assert_eq!(double_number("1e999"), Ok(f64::INFINITY));
+    }
 
     /// A parse error quotes a fixed prefix of the caller's text, cut on a
     /// character boundary, with the text's full length: the warning line
