@@ -14209,8 +14209,11 @@ impl Scene {
     ///
     /// `relative != 0` multiplies by `sp.Rotation * rot` — OpenMetaverse's
     /// `operator*`, whose identity short-circuit (`|W| > 0.999999f` answers
-    /// the other side) and term order [`quat_mul`] reproduces bit for bit;
-    /// the measurement is in `docs/found/Q482.md`. The write is the
+    /// the other side) and term order [`quat_mul`] reproduces bit for bit at
+    /// the committed `agent-rot` recording's relative products (`r2`'s order,
+    /// `r4`'s short circuit, `r11`'s overflow refusal), which
+    /// `cargo xtask script-oracle verify` re-runs; the session's wider probe
+    /// is recorded in `docs/found/Q482.md`. The write is the
     /// presence's `Rotation` setter (`ScenePresence.cs` 951-983): its
     /// `IsUsableRotation` (965 and 987-991, ported as [`usable_rotation`])
     /// keeps the previous rotation for a value that is not finite or whose
