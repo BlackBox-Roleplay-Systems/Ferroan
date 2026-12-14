@@ -214,6 +214,7 @@ pub const GROUPS_STORE_ROW_BYTES: &str = "groups.store-row-bytes";
 pub const GROUPS_MAX_BANS: &str = "groups.max-bans";
 pub const GROUPS_BAN_ENTRIES: &str = "groups.ban-entries";
 pub const GROUPS_NOTICE_REPLY_BYTES: &str = "groups.notice-reply-bytes";
+pub const GROUPS_GATHER_PENDING: &str = "groups.gather-pending";
 pub const REGION_PARCEL_ACCESS: &str = "region.parcel-access";
 pub const REGION_PARCEL_BYTES: &str = "region.parcel-bytes";
 pub const REGION_OBJECTS: &str = "region.objects";

@@ -104,6 +104,18 @@ pub const POST_TIMEOUT: Duration = Duration::from_secs(5);
 /// bounded before the copy (`docs/LIMITS.md`).
 pub const NOTICE_REPLY_BYTES: usize = 4096;
 
+/// `groups.gather-pending`: the most distinct groups and the most distinct
+/// avatars one gather window accumulates. The pin's `Changed` adds to its
+/// pending sets without a cap (`GroupsChangeNotice.cs` 223-232 over the
+/// unbounded dictionaries at 201-202), and the window is fed once per
+/// authenticated `POST /groups` tell-branch call (`http.rs`'s `tell_of_change`),
+/// so the count a 250 ms window holds is otherwise unbounded and both dedupe
+/// checks scan it linearly. Ferroan bounds the count: a change past it is
+/// dropped and reported, and an avatar's bytes stay bounded by
+/// `groups.request-bytes`, so neither the memory nor the scan grows with the
+/// request rate (`docs/LIMITS.md`).
+const GATHER_MAX_PENDING: usize = 4096;
+
 /// The content type every reply this file's handler answers carries:
 /// `BaseRequestHandler.cs` 36-39 answers `application/xml` and the server sets
 /// it before `Handle` runs, so the 403 keeps it as the 200 does
@@ -590,7 +602,11 @@ impl GroupsChangeNotifier {
     }
 
     /// `Changed` (223-232): remember the group, and the avatar when given,
-    /// and open a gather window when none is open.
+    /// and open a gather window when none is open. A window holds at most
+    /// GATHER_MAX_PENDING distinct groups and that many distinct avatars; a
+    /// change past either is dropped and reported through
+    /// `groups.gather-pending`, not refused to the caller — the notice is
+    /// fire-and-forget and the request has already answered.
     pub fn changed(&self, group_id: Uuid, agent_id: Option<&str>) {
         if self.disposed.load(Ordering::SeqCst) || group_id.is_nil() {
             return;
@@ -598,12 +614,32 @@ impl GroupsChangeNotifier {
         {
             let mut pending = self.inner.pending.lock().unwrap_or_else(|e| e.into_inner());
             if !pending.groups.contains(&group_id) {
-                pending.groups.push(group_id);
+                if pending.groups.len() < GATHER_MAX_PENDING {
+                    pending.groups.push(group_id);
+                } else {
+                    ferroan_diag::drop_bound(
+                        ferroan_diag::GROUPS_GATHER_PENDING,
+                        ferroan_diag::Kind::Hard,
+                        GATHER_MAX_PENDING as u64,
+                        GATHER_MAX_PENDING as u64 + 1,
+                        "groups",
+                    );
+                }
             }
             if let Some(agent) = agent_id.filter(|a| !a.is_empty()) {
                 let key = agent.to_ascii_lowercase();
                 if !pending.agents.iter().any(|(seen, _)| *seen == key) {
-                    pending.agents.push((key, agent.to_string()));
+                    if pending.agents.len() < GATHER_MAX_PENDING {
+                        pending.agents.push((key, agent.to_string()));
+                    } else {
+                        ferroan_diag::drop_bound(
+                            ferroan_diag::GROUPS_GATHER_PENDING,
+                            ferroan_diag::Kind::Hard,
+                            GATHER_MAX_PENDING as u64,
+                            GATHER_MAX_PENDING as u64 + 1,
+                            "groups",
+                        );
+                    }
                 }
             }
         }
@@ -1068,6 +1104,66 @@ mod tests {
             expected.sort();
             assert_eq!(groups, expected, "the gathered groups, {post_body}");
         }
+    }
+
+    #[tokio::test]
+    async fn the_gather_window_drops_changes_past_its_cap() {
+        // `groups.gather-pending`: one window holds at most GATHER_MAX_PENDING
+        // distinct groups and that many distinct avatars. Told one more than the
+        // cap of each, the post carries the cap and the excess is dropped and
+        // reported. The pin's notifier has no such cap (223-232 over the
+        // unbounded dictionaries at 201-202).
+        let recording = Arc::new(Recording::default());
+        let notifier = GroupsChangeNotifier::new(
+            recording_lister(vec![Ok("http://sim.example:9000/".to_string())]),
+            KEY,
+            Some(recording_poster(&recording)),
+            Some(Duration::from_millis(50)),
+        );
+        for i in 1..=(GATHER_MAX_PENDING + 1) {
+            let agent = format!("agent-{i}");
+            notifier.changed(Uuid::from_u128(i as u128), Some(agent.as_str()));
+        }
+        let mut waited = Duration::from_millis(0);
+        while recording.posts.lock().unwrap().is_empty() && waited < Duration::from_secs(5) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            waited += Duration::from_millis(20);
+        }
+        let posts = recording.posts.lock().unwrap().clone();
+        assert_eq!(posts.len(), 1, "one post to the one server");
+        let mut groups = groups_of(&posts[0].1);
+        groups.sort();
+        assert_eq!(
+            groups.len(),
+            GATHER_MAX_PENDING,
+            "the window holds at most the cap of groups"
+        );
+        let mut agents = agents_of(&posts[0].1);
+        agents.sort();
+        assert_eq!(
+            agents.len(),
+            GATHER_MAX_PENDING,
+            "the window holds at most the cap of avatars"
+        );
+        // The drops are reported, not silent: a bound whose report could be
+        // dropped without a test noticing is the defect `groups.notice-reply-
+        // bytes`'s first review round fixed. The group past the cap and the
+        // avatar past the cap each report under this one id, so the count is
+        // exactly two — read from the metric line the way the integration
+        // probe reads a refusal count, a missing line reading as zero.
+        let prefix = format!(
+            "ferroan_limit_hits_total{{limit=\"{}\",action=\"drop\"}} ",
+            ferroan_diag::GROUPS_GATHER_PENDING
+        );
+        let drops: u64 = ferroan_diag::metrics()
+            .lines()
+            .find_map(|line| line.strip_prefix(&prefix))
+            .and_then(|count| count.parse().ok())
+            .unwrap_or(0);
+        assert_eq!(
+            drops, 2,
+            "the group and the avatar past the cap each reported one drop"
+        );
     }
 
     #[tokio::test]
