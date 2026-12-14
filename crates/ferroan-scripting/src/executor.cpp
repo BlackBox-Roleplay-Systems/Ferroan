@@ -1732,6 +1732,16 @@ struct FerroanSceneResult {
     size_t text_len;
     size_t text_cap;
     FerroanSceneList *list;
+    /// The milliseconds a value answer leaves the script asleep (Q375); 0
+    /// leaves it alone.
+    int32_t sleep_ms;
+    /// The shout a value answer runs inside the call (Q375), cut and prefixed
+    /// as the pin's `ShoutError` cuts and prefixes it; null when the answer
+    /// carries none. `ferroan_scene_free_result` frees it after the shim
+    /// spoke it, the way the text block rides.
+    uint8_t *shout;
+    size_t shout_len;
+    size_t shout_cap;
 };
 
 /// The status codes `ferroan_scene_call` returns, matching `SCENE_*` in
@@ -2387,6 +2397,65 @@ int scene_push_entry(lua_State *L) {
 // `scene_invoke`, which is its only writer.
 thread_local std::string t_scene_kill;
 
+// The pause a value answer carries (Q375, P4.F3.11's notecard reads): the
+// shout the pin's body runs inside the call — `ShoutError` on DEBUG_CHANNEL
+// (LSLSystemAPI.cs 657-662 at Pin10) — spoken first, protected the way the
+// result push is, and then the sleep `ScriptSleep` (241-252) leaves, set the
+// way `format_invoke`'s answer sets it: the pin's `ScriptSleep` replaces
+// `NextWakeup`, so this writes the sleep without the add. The pin's order is
+// the shout's, then the sleep's, then the return; the stack is left as this
+// function found it, and an environment without an `ll.Say` (the quanta print
+// record) drops the shout the way `say_on_debug_channel` drops it. A refused
+// shout — the call frame is the VM's allocation, and a memory refusal at the
+// script's limit is a longjmp — frees the answer's blocks, restores the
+// stack, drains the list arena and re-raises the VM's own error, as the
+// result push's refusal does, so the script dies as the engine's memory error
+// kills it and not as a new failure of the shim's.
+void scene_answer_pause(lua_State *L, int top, FerroanSceneResult *result) {
+    if (result->shout != nullptr) {
+        lua_getglobal(L, "ll");
+        if (lua_istable(L, -1)) {
+            lua_rawgetfield(L, -1, "Say");
+            if (lua_isfunction(L, -1)) {
+                luaSL_pushnativeinteger(L, kDebugChannel);
+                lua_pushlstring(L, reinterpret_cast<const char *>(result->shout),
+                                result->shout_len);
+                int shouted = lua_pcall(L, 2, 0, 0);
+                if (shouted != 0) {
+                    // The refusal left the VM's error object on the stack.
+                    // Read its text, drop it and the closure with the stack
+                    // restore, free the blocks the longjmp would skip, drain
+                    // the arena and re-raise — the push refusal below's shape.
+                    char msg[512];
+                    msg[0] = '\0';
+                    size_t msg_len = 0;
+                    if (lua_type(L, -1) == LUA_TSTRING) {
+                        const char *text = lua_tolstring(L, -1, &msg_len);
+                        if (text != nullptr) {
+                            size_t n = msg_len < sizeof(msg) - 1 ? msg_len : sizeof(msg) - 1;
+                            std::memcpy(msg, text, n);
+                            msg[n] = '\0';
+                        }
+                    }
+                    lua_settop(L, top);
+                    ferroan_scene_free_result(result);
+                    scene_arena_drain();
+                    luaL_error(L, "%s", msg[0] != '\0' ? msg : "scene shout failed");
+                }
+            } else {
+                lua_pop(L, 1);
+            }
+        }
+        lua_pop(L, 1);
+    }
+    if (result->sleep_ms > 0) {
+        Script *script = Script::fromLuaState(L);
+        if (script != nullptr) {
+            script->setSleep(static_cast<float>(result->sleep_ms) / 1000.0f);
+        }
+    }
+}
+
 // Calls one Rust scene entry and pushes the answer. A throw or an internal
 // error raises a Lua error, which stops the script the way the pin's kill
 // stops it. The heap blocks are freed after the push copied their bytes —
@@ -2407,6 +2476,12 @@ int scene_invoke(lua_State *L, int32_t func, const FerroanSceneArgs &args) {
     int top = lua_gettop(L);
     lua_pushcfunction(L, scene_push_entry, "scene_push_entry");
     int32_t status = ferroan_scene_call(func, &args, &result, err, sizeof(err));
+    // A value status may carry the answer's pause (Q375): the shout and the
+    // sleep run inside the call, the way the pin's bodies run them, before
+    // the result pushes.
+    if (status >= FERROAN_SCENE_VOID && status <= FERROAN_SCENE_LIST) {
+        scene_answer_pause(L, top, &result);
+    }
     switch (status) {
     case FERROAN_SCENE_VOID:
         // A void answer pushes nothing; the stack goes back where it was

@@ -1296,7 +1296,18 @@ fn apply_timer_request(
     }
 }
 
-/// The clock ticks one engine sleep of seconds makes, whole milliseconds up.
+/// The clock ticks one engine sleep of seconds makes, in whole
+/// milliseconds — rounded, not counted up. The engine's sleep field is
+/// float seconds and the host's sleeps write integer milliseconds through
+/// it (`ms / 1000.0f`), so the float's own error lands half the values a
+/// hair above their exact reading: 100 ms comes back as 100.000000149 and
+/// 25 ms as 25.000000373, while 15 ms comes back as 14.999999665. The
+/// pin's `ScriptSleep` adds the exact integer to `NextWakeup`
+/// (`LSLSystemAPI.cs` 248 at Pin10), so the round recovers the millisecond
+/// the host wrote for every value the rows carry; the ceil would over-tick
+/// the values that land above by one. A raw `llSleep` fraction the pin
+/// truncates (`(int)(sec * 1000)`, 2824) rounds the same way for every
+/// value its recordings hold.
 fn sleep_ms(sleep: f32) -> u64 {
     let millis = f64::from(sleep) * 1000.0;
     if !millis.is_finite() || millis <= 0.0 {
@@ -1304,7 +1315,7 @@ fn sleep_ms(sleep: f32) -> u64 {
     }
     // The float-to-int cast saturates, so an absurdly large sleep saturates
     // at `i128::MAX` and `try_from` falls back to `u64::MAX`.
-    u64::try_from(millis.ceil() as i128).unwrap_or(u64::MAX)
+    u64::try_from(millis.round() as i128).unwrap_or(u64::MAX)
 }
 
 /// Milliseconds on the script thread's own monotonic clock since `epoch`.

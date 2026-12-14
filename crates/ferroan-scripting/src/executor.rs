@@ -4975,7 +4975,12 @@ pub(crate) struct FerroanSceneList {
 
 /// The result slot [`ferroan_scene_call`] writes, mirroring
 /// `FerroanSceneResult` in `executor.cpp`. The shim zero-fills it; the
-/// status the call returns says which fields carry the answer.
+/// status the call returns says which fields carry the answer. The pause
+/// fields (Q375) ride every value status: `sleep_ms` the milliseconds the
+/// pin's `ScriptSleep` leaves on the script — 0 leaves it alone — and the
+/// `shout` block the pin's `ShoutError` runs inside the call, already cut
+/// and prefixed as the pin cuts and prefixes it; the shim frees it with
+/// [`ferroan_scene_free_result`] after it spoke it, the way the text block.
 #[repr(C)]
 pub(crate) struct FerroanSceneResult {
     pub integer: c_int,
@@ -4986,6 +4991,10 @@ pub(crate) struct FerroanSceneResult {
     pub text_len: usize,
     pub text_cap: usize,
     pub list: *mut FerroanSceneList,
+    pub sleep_ms: c_int,
+    pub shout_ptr: *mut u8,
+    pub shout_len: usize,
+    pub shout_cap: usize,
 }
 
 /// The status codes [`ferroan_scene_call`] returns. A text, key or list
@@ -5036,6 +5045,24 @@ pub(crate) const SCENE_KIND_LIST: c_int = 7;
 // most one block anyway.
 thread_local! {
     static SCENE_BLOCKS_IN_FLIGHT: Cell<u64> = const { Cell::new(0) };
+}
+
+/// The pause a [`SceneAnswer::ValueDelayed`] answer carried (Q375): the
+/// sleep's milliseconds and the shout's bytes. The generated arm is a
+/// pass-through expression with no room to answer twice, so the slot the
+/// [`scene_arm`] sets carries the pause to [`ferroan_scene_call`], which
+/// reads it back into the result slot right after the dispatch — the
+/// thread's own, as [`SCENE_BLOCKS_IN_FLIGHT`] is, and safe on the same
+/// rule: one call is in flight per thread ([`SceneBridge`] refuses a
+/// second concurrent caller), and the drive-facts pattern
+/// ([`set_drive_facts`]) covers the same shape.
+struct ScenePause {
+    sleep_ms: u32,
+    shout: Option<Vec<u8>>,
+}
+
+thread_local! {
+    static SCENE_PAUSE: RefCell<Option<ScenePause>> = const { RefCell::new(None) };
 }
 
 /// Test-only: the blocks this thread handed to the shim and not yet freed,
@@ -5099,6 +5126,10 @@ pub unsafe extern "C" fn ferroan_scene_call(
     // readers produced. The shim calls this on the script thread and blocks
     // in it, so no other thread writes the block while this reads it.
     let args = unsafe { &*args };
+    // The pause slot belongs to the call in flight: a previous call on this
+    // thread left nothing in it, and the arm below sets it only for a
+    // `ValueDelayed` answer this call reads back below.
+    SCENE_PAUSE.with(|slot| *slot.borrow_mut() = None);
     // The thread's host context: the bridge the region frame installed and
     // the part the driven session belongs to. A script the region did not
     // start on a part — an eval, a quanta session, a restored script until
@@ -5123,7 +5154,19 @@ pub unsafe extern "C" fn ferroan_scene_call(
         return SCENE_INTERNAL;
     };
     match answer {
-        Ok(value) => encode_scene_result(value, result, err, err_cap),
+        Ok(value) => {
+            let status = encode_scene_result(value, result, err, err_cap);
+            // A value status carries the answer's pause when the bridge's
+            // answer set one (Q375): the sleep's milliseconds and the shout's
+            // block into the slot the shim reads next. A refusal — the key
+            // cap, the malformed argument — fails the call loudly and leaves
+            // the pause behind: the pin's call did not return a key to pause
+            // for either.
+            if (SCENE_VOID..=SCENE_LIST).contains(&status) {
+                write_scene_pause(result);
+            }
+            status
+        }
         Err(status) => status,
     }
 }
@@ -5178,6 +5221,33 @@ fn scene_arm(
     }) {
         SceneAnswer::Value(value) if value.expect() == expect => Ok(value),
         SceneAnswer::Value(_) => {
+            write_err(
+                err,
+                err_cap,
+                "scene call answered a value the binding does not name",
+            );
+            Err(SCENE_INTERNAL)
+        }
+        // Q375's notecard answers: the value rides as its own kind does, and
+        // the pause the pin's body runs inside the call — its `ScriptSleep`
+        // and its `ShoutError` — goes to the thread's slot, which
+        // [`ferroan_scene_call`] reads back into the result slot right after
+        // the dispatch. A value the binding does not name is the refusal
+        // below's, pause and all: nothing of it reaches the script.
+        SceneAnswer::ValueDelayed {
+            value,
+            sleep_ms,
+            shout,
+        } if value.expect() == expect => {
+            SCENE_PAUSE.with(|slot| {
+                *slot.borrow_mut() = Some(ScenePause {
+                    sleep_ms,
+                    shout: shout.map(String::into_bytes),
+                });
+            });
+            Ok(value)
+        }
+        SceneAnswer::ValueDelayed { .. } => {
             write_err(
                 err,
                 err_cap,
@@ -5412,6 +5482,43 @@ fn encode_scene_result(
     }
 }
 
+/// Fills the result slot with the pause the call's answer carried (Q375):
+/// the sleep's milliseconds and, when the answer had one, the shout's heap
+/// block — written the way [`write_scene_text`] writes a text answer's, and
+/// freed by the shim with [`ferroan_scene_free_result`] after it spoke the
+/// shout. The slot the thread's arm set is taken here, so a second read of
+/// it finds nothing. The result slot is the one [`encode_scene_result`]
+/// just wrote a value status into: it checked the null itself, and a null
+/// slot answered [`SCENE_INTERNAL`], outside the range this runs for.
+fn write_scene_pause(result: *mut FerroanSceneResult) {
+    let Some(pause) = SCENE_PAUSE.with(|slot| slot.borrow_mut().take()) else {
+        return;
+    };
+    let sleep_ms = i32::try_from(pause.sleep_ms).unwrap_or(i32::MAX);
+    // SAFETY: the caller passes the writable result slot of the call that is
+    // in flight, and the shim reads the slot and frees the shout block with
+    // `ferroan_scene_free_result` on this same thread. The call runs on the
+    // script thread alone, so no other thread reads or frees the slot while
+    // this writes it.
+    unsafe {
+        (*result).sleep_ms = sleep_ms;
+        if let Some(shout) = pause.shout {
+            let mut block = std::mem::ManuallyDrop::new(shout);
+            // The free rebuilds a Vec from the recorded pointer, so an empty
+            // shout reserves a byte the way an empty text answer does; the
+            // pin's shout texts are never empty, and the reservation keeps
+            // the empty case from crossing a dangling pointer either way.
+            if block.is_empty() {
+                block.reserve(1);
+            }
+            (*result).shout_ptr = block.as_mut_ptr();
+            (*result).shout_len = block.len();
+            (*result).shout_cap = block.capacity();
+            SCENE_BLOCKS_IN_FLIGHT.with(|count| count.set(count.get() + 1));
+        }
+    }
+}
+
 /// Writes a text or key answer as the heap block the shim frees with
 /// [`ferroan_scene_free_result`] after its push copied the bytes.
 fn write_scene_text(bytes: Vec<u8>, result: *mut FerroanSceneResult, status: c_int) -> c_int {
@@ -5569,6 +5676,17 @@ pub unsafe extern "C" fn ferroan_scene_free_result(result: *mut FerroanSceneResu
             slot.text_ptr = ptr::null_mut();
             slot.text_len = 0;
             slot.text_cap = 0;
+            SCENE_BLOCKS_IN_FLIGHT.with(|count| count.set(count.get() - 1));
+        }
+        if !slot.shout_ptr.is_null() {
+            drop(Vec::from_raw_parts(
+                slot.shout_ptr,
+                slot.shout_len,
+                slot.shout_cap,
+            ));
+            slot.shout_ptr = ptr::null_mut();
+            slot.shout_len = 0;
+            slot.shout_cap = 0;
             SCENE_BLOCKS_IN_FLIGHT.with(|count| count.set(count.get() - 1));
         }
         if !slot.list.is_null() {
@@ -9967,6 +10085,10 @@ seen = 1
                 text_len: 0,
                 text_cap: 0,
                 list: ptr::null_mut(),
+                sleep_ms: 0,
+                shout_ptr: ptr::null_mut(),
+                shout_len: 0,
+                shout_cap: 0,
             };
             let mut err = [0 as c_char; 512];
             let got = encode_scene_result(answer, &mut result, err.as_mut_ptr(), err.len());
@@ -10033,6 +10155,10 @@ seen = 1
             text_len: 0,
             text_cap: 0,
             list: ptr::null_mut(),
+            sleep_ms: 0,
+            shout_ptr: ptr::null_mut(),
+            shout_len: 0,
+            shout_cap: 0,
         };
         let mut err = [0 as c_char; 512];
         let over = vec![
@@ -10190,6 +10316,10 @@ seen = 1
             text_len: 0,
             text_cap: 0,
             list: ptr::null_mut(),
+            sleep_ms: 0,
+            shout_ptr: ptr::null_mut(),
+            shout_len: 0,
+            shout_cap: 0,
         };
         let mut err = [0 as c_char; 512];
         // SAFETY: this test thread installs no scene context, which is the
