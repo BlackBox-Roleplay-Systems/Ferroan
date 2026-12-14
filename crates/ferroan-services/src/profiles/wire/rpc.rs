@@ -78,7 +78,9 @@ const ERROR_INTERNAL: i32 = -32604;
 const ERROR_INVALID_REQUEST: i32 = -32600;
 
 /// The bytes one request body may carry. Ferroan bound; the pin reads the stream
-/// with no cap.
+/// with no cap. `deserialize_json` refuses a body past this cap itself, before
+/// it reserves from the body; the check in `handle_json_rpc` is the path that
+/// reports the refusal through `profiles.rpc-bytes`.
 pub const MAX_RPC_BODY_BYTES: usize = 1024 * 1024;
 
 /// The nesting one request body may reach. Ferroan bound; the pin's reader has
@@ -226,9 +228,14 @@ fn handle_json_rpc(
             response.error_message = Some(message);
             return WireReply::ok(response.serialize());
         }
-        // An empty body reads as no value, and a number only `ulong` holds fails
-        // the `(long)` cast in the reader. Neither is caught: 500, no body.
-        Err(JsonError::NoValue | JsonError::Overflow) => return WireReply::empty(500),
+        // An empty body reads as no value, a number only `ulong` holds fails the
+        // `(long)` cast in the reader, and an over-cap body is refused by the
+        // check above before the parse runs, so `TooLarge` — the bound inside
+        // `deserialize_json` itself, for callers that did not check first —
+        // cannot reach this arm. None is caught: 500, no body.
+        Err(JsonError::NoValue | JsonError::Overflow | JsonError::TooLarge) => {
+            return WireReply::empty(500);
+        }
         Err(JsonError::Depth) => {
             ferroan_diag::refuse(
                 PROFILES_RPC_DEPTH,

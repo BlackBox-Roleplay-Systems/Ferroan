@@ -55,11 +55,14 @@
 //! `long`, a fraction, an exponent and a number past `ulong` all become a real,
 //! which is answered. The capture's `number past long` step is the evidence.
 //!
-//! Ferroan adds two bounds the pin has none of. The body byte cap is checked by
-//! the caller before this runs; the nesting cap is checked here, because the pin
-//! would recurse until the stack overflows where Ferroan refuses and reports
+//! Ferroan adds two bounds the pin has none of. The body byte cap is checked
+//! here, before the first reservation is sized from the body, and again by the
+//! caller, whose check is the path that reports the refusal through
+//! `profiles.rpc-bytes`; the nesting cap is checked here, because the pin would
+//! recurse until the stack overflows where Ferroan refuses and reports
 //! `profiles.rpc-depth`.
 
+use super::rpc::MAX_RPC_BODY_BYTES;
 use super::value::Osd;
 use indexmap::IndexMap;
 
@@ -82,13 +85,30 @@ pub enum JsonError {
     /// Ferroan's nesting cap. The pin has none and would recurse until the stack
     /// overflows; Ferroan refuses and reports `profiles.rpc-depth`.
     Depth,
+    /// The body is past [`MAX_RPC_BODY_BYTES`], the cap [`deserialize_json`]
+    /// enforces itself before its first reservation. The production caller
+    /// checks the same cap first and reports the refusal through
+    /// `profiles.rpc-bytes`, so on that path this arm is unreachable; it is the
+    /// bound of last resort for any other caller of this `pub` function, so the
+    /// reservations inside the decoder are sized from a body the cap bounds.
+    TooLarge,
 }
 
-/// `OSDParser.DeserializeJson`, over a body already bounded by the caller.
+/// `OSDParser.DeserializeJson`.
 ///
-/// `max_depth` is the nesting cap. The returned value is the top-level OSD; the
-/// wire layer casts it to a map and answers 500 when it is not one.
+/// `max_depth` is the nesting cap; a cap of 0 refuses every container with
+/// [`JsonError::Depth`]. A body past [`MAX_RPC_BODY_BYTES`] is refused with
+/// [`JsonError::TooLarge`] before the first reservation is sized from it; the
+/// production caller checks the same cap first and reports the refusal through
+/// `profiles.rpc-bytes`. The returned value is the top-level OSD; the wire layer
+/// casts it to a map and answers 500 when it is not one.
 pub fn deserialize_json(body: &[u8], max_depth: usize) -> Result<Osd, JsonError> {
+    // The byte cap is checked here, before the decoder reserves anything from
+    // the body, so this `pub` function's allocations are bounded by the cap
+    // itself and not only by a check another module's caller is trusted to make.
+    if body.len() > MAX_RPC_BODY_BYTES {
+        return Err(JsonError::TooLarge);
+    }
     let chars = decode(body);
     let mut parser = Parser {
         chars: &chars,
@@ -629,6 +649,36 @@ mod tests {
         // The capture's eighty-deep params parse under the cap.
         let ok = format!("{}1{}", "[".repeat(80), "]".repeat(80));
         assert!(deserialize_json(ok.as_bytes(), 256).is_ok());
+    }
+
+    /// A zero nesting cap refuses every container with `Depth` rather than
+    /// panicking: the counter starts at 0, its first increment is 1, and 1 is
+    /// already past the cap, so the increment cannot overflow. A body that
+    /// never enters a container answers before the cap is reached.
+    #[test]
+    fn a_zero_cap_refuses_containers_and_nothing_else() {
+        assert_eq!(deserialize_json(b"{}", 0), Err(JsonError::Depth));
+        assert_eq!(deserialize_json(b"[1]", 0), Err(JsonError::Depth));
+        // The top-level scalar throws where the cast would otherwise run, and
+        // the empty body reads as no value: neither reaches the cap.
+        assert_eq!(
+            deserialize_json(b"5", 0),
+            Err(JsonError::Invalid(PARSE_ERROR.to_string()))
+        );
+        assert_eq!(deserialize_json(b"", 0), Err(JsonError::NoValue));
+    }
+
+    /// A body past the byte cap is refused before the decoder reserves anything
+    /// from it, so the bound holds inside this function and not only at the
+    /// caller whose check reports it; a body at the cap is read.
+    #[test]
+    fn an_over_cap_body_is_refused_before_decoding() {
+        let over = vec![b'x'; MAX_RPC_BODY_BYTES + 1];
+        assert_eq!(deserialize_json(&over, 256), Err(JsonError::TooLarge));
+        // Exactly at the cap the body is read: whitespace-only is no value, and
+        // the guard refuses one byte past, not the cap itself.
+        let at = vec![b' '; MAX_RPC_BODY_BYTES];
+        assert_eq!(deserialize_json(&at, 256), Err(JsonError::NoValue));
     }
 
     /// A top-level array parses to an array; the wire layer's map cast is what
