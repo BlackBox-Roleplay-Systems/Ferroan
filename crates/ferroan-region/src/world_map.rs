@@ -198,7 +198,7 @@ pub const MAP_LAYER_IMAGE: Uuid = Uuid::from_bytes([
 /// (`OSHttpServer/HttpResponse.cs` 10). `MapLayerRequest` (284–295) sets only
 /// `RawBuffer` and `StatusCode`, so the pin's HTTP layer writes this default
 /// beside the body, as it does for every caps answer that names no content type
-/// (`crates/ferroan-region/src/object_media.rs` 96–106 and the caps capture
+/// (`crates/ferroan-region/src/object_media.rs` 98–107 and the caps capture
 /// manifest beside it).
 const DEFAULT_MIME: &str = "text/html;charset=UTF-8";
 
