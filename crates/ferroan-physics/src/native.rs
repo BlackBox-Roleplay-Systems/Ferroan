@@ -17473,8 +17473,7 @@ mod tests {
             assert_eq!(scene.sync_prims(&[], &[prim(5151, 5150)]), 1);
             scene.drain_dirty_links();
             assert_ne!(
-                scene.prims[&5150].id,
-                old_body,
+                scene.prims[&5150].id, old_body,
                 "the rebuild did not replace the root's body"
             );
             assert!(
