@@ -554,9 +554,18 @@ fn im_frame(
     )
     .unwrap();
 
-    let mut model = crate::region_info::RegionInfoModel::default();
-    model.sim_name = section.region_name.clone();
-    model.estate.parent_estate_id = section.estate;
+    // The three scene values the rig sets, in one literal: clippy's
+    // `field_reassign_with_default` refuses the default-then-assign shape this
+    // started as, and the literal says the same two values beside the one the
+    // section carries.
+    let model = crate::region_info::RegionInfoModel {
+        sim_name: section.region_name.clone(),
+        estate: crate::region_info::EstateInfo {
+            parent_estate_id: section.estate,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
     frame
         .set_region_info_model(model)
         .unwrap()
