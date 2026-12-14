@@ -969,11 +969,7 @@ mod tests {
             let (gate, level, agent) = captured_gate(case);
             let recorded = case["expected"]["isGod"].as_bool().unwrap();
             answered[usize::from(recorded)] += 1;
-            assert_eq!(
-                gate.is_god_mode(agent, level),
-                recorded,
-                "{name}: IsGod"
-            );
+            assert_eq!(gate.is_god_mode(agent, level), recorded, "{name}: IsGod");
         }
         // A recording where every case answered the same would compare
         // nothing, so both answers have to be in it.

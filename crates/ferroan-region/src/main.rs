@@ -3712,10 +3712,7 @@ mod tests {
     /// is true for that owner at the implicit level 220 and false for a
     /// stranger, who has neither the identity nor an account level.
     fn god_gate(agent: Uuid) -> StaffGate {
-        staff_gate_with_permissions(
-            agent,
-            "region_owner_is_god=true\nimplicit_gods=true\n",
-        )
+        staff_gate_with_permissions(agent, "region_owner_is_god=true\nimplicit_gods=true\n")
     }
 
     /// The shipped `[Permissions]` section: `allow_grid_gods` true and both

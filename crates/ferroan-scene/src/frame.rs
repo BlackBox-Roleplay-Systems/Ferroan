@@ -35187,7 +35187,8 @@ mod tests {
         let mut scene = scene_with(&map);
         let sent = record_parcels_by_agent(&mut scene);
         let (plain_feed, _) = open_viewer_flags(&mut scene, administrator, true, 1 << 7);
-        let (ui_god_feed, _) = open_viewer_god_flags(&mut scene, viewer_god_agent, true, 1 << 7, true);
+        let (ui_god_feed, _) =
+            open_viewer_god_flags(&mut scene, viewer_god_agent, true, 1 << 7, true);
         arrive_in(&mut scene, administrator, [128.0, 128.0, 25.0]);
         arrive_in(&mut scene, viewer_god_agent, [6.0, 2.0, 30.0]);
         assert!(
