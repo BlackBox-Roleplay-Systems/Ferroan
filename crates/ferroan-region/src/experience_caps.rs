@@ -1174,4 +1174,189 @@ mod tests {
         assert_eq!(at.status, StatusCode::OK);
         assert_eq!(at.body.len(), MAX_LLSD);
     }
+
+    /// The real path, end to end: `ExperienceCaps::new` over the off connector
+    /// and the shipped default groups client, driven through `service` with a
+    /// `CapExchange` — the same closure `main.rs::serve` puts in the region's
+    /// caps chain, so these tests cross the dispatch, the method rule and the
+    /// name table and not only the body builders.
+    ///
+    /// The expectations are the pin's own literals, transcribed from the
+    /// handler lines each doc comment cites. They are transcriptions and not
+    /// captures: the byte comparison against a recording of the pinned
+    /// handlers is outstanding, and nothing here stands in for it.
+    fn off_caps() -> Arc<ExperienceCaps> {
+        Arc::new(ExperienceCaps::new(
+            ExperienceClient::off(),
+            GroupsClient::default(),
+        ))
+    }
+
+    fn exchange(name: &str, method: &str, query: &str) -> CapExchange {
+        CapExchange {
+            name: name.to_owned(),
+            path: format!("/caps/{name}"),
+            method: method.to_owned(),
+            query: query.to_owned(),
+            range: None,
+            body: Vec::new(),
+            agent_id: Uuid::nil(),
+            peer: None,
+        }
+    }
+
+    async fn ask(caps: &Arc<ExperienceCaps>, name: &str, method: &str, query: &str) -> CapAnswer {
+        (caps.service())(exchange(name, method, query)).await
+    }
+
+    fn body_of(answer: &CapAnswer) -> String {
+        String::from_utf8(answer.body.clone()).expect("a reply a cap wrote is UTF-8")
+    }
+
+    /// `RegionExperiencesGetHandler` 1228–1283 and `GroupExperiencesGetHandler`
+    /// 928–947: the two caps that read no service and no estate store answer
+    /// their whole body with the connector off — every estate list `<undef />`
+    /// and `default` the empty uuid, which is what the pin writes for an estate
+    /// that stores none, and the group cap the always-empty array whatever the
+    /// query carries, because the group id is read from a `Query` key
+    /// `BuildQueryHashtable` never populates (TB349).
+    #[tokio::test]
+    async fn the_two_caps_that_read_no_service_answer_their_whole_body() {
+        let caps = off_caps();
+
+        let region = ask(&caps, REGION_EXPERIENCES, "GET", "").await;
+        assert!(region.handled);
+        assert_eq!(region.status, StatusCode::OK);
+        assert_eq!(
+            body_of(&region),
+            concat!(
+                "<llsd><map><key>allowed</key><undef />",
+                "<key>blocked</key><undef />",
+                "<key>default</key><uuid /><key>disabled</key><undef />",
+                "<key>trusted</key><undef />",
+                "</map></llsd>",
+            )
+        );
+
+        for query in [
+            "",
+            "group_id=00000000-0000-0000-0000-0000000000b1",
+            "00000000-0000-0000-0000-0000000000b1",
+            "=00000000-0000-0000-0000-0000000000b1",
+        ] {
+            let group = ask(&caps, GROUP_EXPERIENCES, "GET", query).await;
+            assert!(group.handled, "{query:?}");
+            assert_eq!(group.status, StatusCode::OK, "{query:?}");
+            assert_eq!(
+                body_of(&group),
+                "<llsd><map><key>experience_ids</key><array></array></map></llsd>",
+                "{query:?}"
+            );
+        }
+    }
+
+    /// `ExperienceQueryGetHandler` 890–906, the behaviour the row names: every
+    /// id that parses answers `true` and nothing else does, so the viewer
+    /// clears nothing. The csv is split on `,`, each part trimmed with
+    /// `String.Trim`, and read with `UUID.TryParse`; a part that does not parse
+    /// contributes no key and the rest still do. An absent or empty `experiences`
+    /// writes the empty inner map, which is the same document the pin writes.
+    #[tokio::test]
+    async fn experience_query_answers_true_for_every_id_that_parses() {
+        let caps = off_caps();
+        let one = Uuid::from_u128(0x1000);
+        let two = Uuid::from_u128(0x2000);
+        let head = "<?xml version=\"1.0\" ?><llsd><map><key>experiences</key><map>";
+        let tail = "</map></map></llsd>";
+        let entry = |id: Uuid| format!("<key>{id}</key><boolean>true</boolean>");
+
+        let cases = [
+            ("", format!("{head}{tail}")),
+            ("experiences=", format!("{head}{tail}")),
+            ("experiences=not-a-uuid", format!("{head}{tail}")),
+            (
+                &format!("experiences={one}"),
+                format!("{head}{}{tail}", entry(one)),
+            ),
+            (
+                &format!("experiences={one},{two}"),
+                format!("{head}{}{}{tail}", entry(one), entry(two)),
+            ),
+            // The pin trims with `String.Trim`, so the spaces around the second
+            // id do not stop it parsing.
+            (
+                &format!("experiences={one},%20{two}"),
+                format!("{head}{}{}{tail}", entry(one), entry(two)),
+            ),
+            // A malformed part contributes no key; the parts either side do.
+            (
+                &format!("experiences={one},not-a-uuid,{two}"),
+                format!("{head}{}{}{tail}", entry(one), entry(two)),
+            ),
+        ];
+        for (query, expected) in cases {
+            let answer = ask(&caps, EXPERIENCE_QUERY, "GET", query).await;
+            assert!(answer.handled, "{query:?}");
+            assert_eq!(answer.status, StatusCode::OK, "{query:?}");
+            assert_eq!(body_of(&answer), expected, "{query:?}");
+        }
+    }
+
+    /// The seven caps that read the connector answer the 404 a request to an
+    /// unregistered cap path takes when the connector is off: `service_error`
+    /// maps `ExperienceClientError::Disabled` to `CapAnswer::miss`, with no
+    /// body and the listener's own content type. At the pin the module
+    /// registers nothing at all without a connector (`RegionLoaded` 98–103
+    /// returns), so the viewer's request to the path finds no handler and the
+    /// listener answers 404 there too; the two agree. The three caps that do
+    /// not agree are the two above and `ExperienceQuery`, and deviation 1 in
+    /// `docs/found/Q643.md` records the difference.
+    #[tokio::test]
+    async fn the_seven_caps_that_read_the_connector_answer_404_when_it_is_off() {
+        let caps = off_caps();
+        let id = "00000000-0000-0000-0000-000000001000";
+        let cases = [
+            (GET_EXPERIENCES, ""),
+            (GET_ADMIN_EXPERIENCES, ""),
+            (GET_CREATOR_EXPERIENCES, ""),
+            (GET_EXPERIENCE_INFO, &format!("public_id={id}")),
+            (IS_EXPERIENCE_ADMIN, &format!("experience_id={id}")),
+            (IS_EXPERIENCE_CONTRIBUTOR, &format!("experience_id={id}")),
+            (FIND_EXPERIENCE_BY_NAME, "query=alpha"),
+        ];
+        for (name, query) in cases {
+            let answer = ask(&caps, name, "GET", query).await;
+            assert!(!answer.handled, "{name} {query:?}");
+            assert_eq!(answer.status, StatusCode::NOT_FOUND, "{name} {query:?}");
+            assert!(answer.body.is_empty(), "{name} {query:?}");
+        }
+    }
+
+    /// The pin registers all ten for GET only: each read handler's second
+    /// constructor passes `"GET"` to `BaseStreamHandler` — the ten
+    /// `base("GET", path, null, null)` lines at 784, 882, 922, 1148, 1184,
+    /// 1222, 1298, 1364, 1411 and 1461, against the two write handlers'
+    /// `base("POST", path)` at 965 and 1035 — so a request of any other method
+    /// finds no handler on the path. Ferroan answers the same miss before it
+    /// dispatches on the name, and a name it does not know takes the same
+    /// branch: the four write caps are P5.51c and P5.52, and this row grants
+    /// none of them.
+    #[tokio::test]
+    async fn a_method_that_is_not_get_and_an_unknown_name_miss() {
+        let caps = off_caps();
+        let names = READ_CAPS.iter().copied().chain([
+            "AgentExperiences",
+            "UpdateExperience",
+            "GetMetadata",
+            "NotACap",
+        ]);
+        for name in names {
+            for method in ["POST", "PUT", "DELETE", "HEAD", "PATCH", ""] {
+                let answer = ask(&caps, name, method, "experiences=").await;
+                assert!(!answer.handled, "{name} {method}");
+                assert_eq!(answer.status, StatusCode::NOT_FOUND, "{name} {method}");
+                assert!(answer.body.is_empty(), "{name} {method}");
+            }
+        }
+    }
 }
