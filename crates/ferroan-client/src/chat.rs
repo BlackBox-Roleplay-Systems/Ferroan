@@ -1007,7 +1007,11 @@ mod tests {
             &chat(ferroan_scripting::CHAT_WHISPER, 0, "w"),
         )
         .expect("channel 0 builds a viewer packet");
-        assert_eq!(packet.chat_data.chat_type, WHISPER);
+        // The literals are the pin's own (`ChatTypeEnum.cs` 30-42: Whisper 0,
+        // DebugChannel 6), not this crate's constants: a wrong mapping in the
+        // packet builder must not be able to satisfy the assertion it ships
+        // with.
+        assert_eq!(packet.chat_data.chat_type, 0);
         assert_eq!(packet.chat_data.owner_id, owner);
         assert_eq!(packet.chat_data.source_id, source);
         assert_eq!(chat_of(&take(&mut owner_seat.rx)).len(), 1);
@@ -1038,7 +1042,9 @@ mod tests {
             ),
         )
         .expect("DEBUG_CHANNEL builds a viewer packet");
-        assert_eq!(debug.chat_data.chat_type, DEBUG_CHAT_TYPE);
+        // The literal is the pin's own (`ChatTypeEnum.cs` 30-42:
+        // DebugChannel 6), not the crate's constant, for the reason above.
+        assert_eq!(debug.chat_data.chat_type, 6);
         assert_eq!(debug.chat_data.owner_id, owner);
         assert_eq!(
             chat_of(&take(&mut owner_seat.rx)).len(),
