@@ -375,8 +375,9 @@ fn compare_service(service: &str, db: Database, backend: AssetBackend) -> ExitCo
         "griduser" => crate::form_compare::compare_griduser(),
         "agentprefs" => crate::form_compare::compare_agentprefs(),
         "avatar" => crate::avatar_live::compare(),
+        "groups" => crate::form_compare::compare_groups(),
         _ => live::finish(Err(format!(
-            "live compare serves assets, accounts, auth, griduser, presence, agentprefs and avatar; {service} is not wired yet"
+            "live compare serves assets, accounts, auth, griduser, presence, agentprefs, avatar and groups; {service} is not wired yet"
         ))),
     }
 }

@@ -25,6 +25,8 @@ Each `live run` records one localhost request latency with the accepted socket's
 
 `live compare avatar` compares avatar HTTP the same way, and `live avatar` is that same command.
 
+`live compare groups` compares the groups HTTP the same way: each side is a process of its own over its own copies of the groups and grid-user fixtures — the C# GridServer with `GroupsServiceConnector` in its `[ServiceList]`, and `ferroan-robust` with the `[Groups]` section that selects its connector — posting the recording's reads and the selected writes with their readbacks, and requiring the same status, content type and body with nothing folded.
+
 The FSAssets live comparison runs both HTTP services with separate file stores and compares the catalog rows and published content after ordinary and forced imports. `live compare griduser`, `live compare agentprefs` and `live compare presence` fold the current time and compare those HTTP forms with the C# connectors. An impossible calendar day stays as written. A hop identifies the owner from the destination’s full avatar update and checks the landing height before logout. The owner’s `LastPosition` Z may differ by up to 0.05 m between runs. All other folded fields and rows must match exactly.
 
 `--rust griduser` and `--rust agentprefs` point login and the regions at `ferroan-robust` on separate SQLite files. On SQLite, `--rust presence` leaves presence in the C# process. MySQL and PostgreSQL presence compares share one table, and login stays in C#.

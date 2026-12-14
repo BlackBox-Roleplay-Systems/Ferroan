@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
-//! HTTP A/B for grid user, presence and agent preferences.
+//! HTTP A/B for grid user, presence, agent preferences and groups.
 //!
 //! Each compare follows `live compare accounts`: the C# connector and
 //! `ferroan-robust` answer the same forms, and fields that are the current
@@ -1647,11 +1647,334 @@ fn read_capped(mut reader: impl Read, cap: usize) -> Result<Vec<u8>, String> {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Groups (Q33f): the recorded forms to the pinned connector and to
+// `ferroan-robust`, on copies of one store each.
+//
+// The forms come from the recording itself — `fixtures/groups/service.json`
+// — so both sides receive byte-identical bodies: every step before the first
+// write (the reads over the pristine seed), then a selected write sequence
+// with its readbacks. Every selected step is explicit-id and every reply is
+// fixed by the seed or the request, so nothing folds and every comparison is
+// exact: the `PUTGROUP` creations are out (the server draws the group's ids),
+// the notice and ban readbacks after their writes are out (the rows carry the
+// run's clock), and the replies themselves are the result and nothing else
+// for those writes. The pin's invites carry the client's own `InviteID`, so
+// the selected invite steps are safe to compare exactly.
+//
+// Each side is a process of its own over its own copies of
+// `fixtures/db/sqlite/os_groups_Store.db` and `GridUserStore.db`: the C# side
+// is the pinned GridServer with `GroupsServiceConnector` in its
+// `[ServiceList]`, the Rust side is `ferroan-robust` with the `[Groups]`
+// section that selects the connector, and both name their `[GridUserService]`
+// so each side's members read the same seeded rows. The compare needs
+// `cargo xtask live build` (the pinned GridServer) and the grid state claim,
+// like the others.
+// ---------------------------------------------------------------------------
+
+pub(crate) fn compare_groups() -> ExitCode {
+    finish("groups", compare_groups_inner())
+}
+
+fn compare_groups_inner() -> Result<String, String> {
+    #[cfg(target_os = "linux")]
+    {
+        let records = compare_groups_sides()?;
+        Ok(format!("groups: match ({} http records)", records))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Err("cargo xtask live compare groups runs on Linux".to_string())
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn compare_groups_sides() -> Result<usize, String> {
+    if let Some(pid) = live::standalone_is_up()? {
+        return Err(format!(
+            "the harness is already up (pid {pid}); run cargo xtask live down first"
+        ));
+    }
+    let _state = crate::grid_state::claim()?;
+    live::ensure_region_built()?;
+    let forms = groups_forms()?;
+    let csharp = run_groups_side("csharp", &forms)?;
+    let ferroan = run_groups_side("ferroan", &forms)?;
+    if csharp.len() != ferroan.len() {
+        return Err(format!(
+            "HTTP count differs: csharp {}, ferroan {}",
+            csharp.len(),
+            ferroan.len()
+        ));
+    }
+    for (index, (left, right)) in csharp.iter().zip(ferroan.iter()).enumerate() {
+        if left != right {
+            return Err(format!(
+                "HTTP differs at form {}\ncsharp:\n{}\nferroan:\n{}",
+                index + 1,
+                clip(left),
+                clip(right)
+            ));
+        }
+    }
+    Ok(csharp.len())
+}
+
+/// The write sequence after the reads, with the readbacks it earns, in the
+/// order the recording ran them and the state needs: the self-join and the
+/// owner's join before the member list that shows them; the two roles added
+/// before the officer self-joins and the owner gives the officer a role —
+/// the pin lets only a member hold one of the group's roles — and that
+/// officer updates the mentor role's permissions before it is deleted, whose
+/// memberships are then orphans; the active-group change before the reads of
+/// it; the membership change before the membership read; the invite added and
+/// replaced before it is read and deleted; the bans and the notices whose
+/// replies are the result and nothing else; and the self removal before the
+/// member list that no longer shows it. Every id in these forms is the
+/// client's own, so no reply carries a server-drawn id, and no reply carries
+/// the run's clock: the writes answer the result and nothing else, the reads
+/// answer the rows these writes left, and the invite read answers an invite
+/// whose every field the adds fixed.
+#[cfg(any(target_os = "linux", test))]
+const GROUP_FORM_LABELS: &[&str] = &[
+    "addagent self open",
+    "addagent owner adds newbie with role and token",
+    "addagent banned",
+    "addagent existing member unchanged",
+    "members member requester",
+    "putrole add ejectors",
+    "putrole add mentor",
+    "addagent officer self join",
+    "agentrole add by owner",
+    "putrole update partial perms",
+    "roles",
+    "removerole everyone refused",
+    "removerole delete orphans memberships",
+    "roles",
+    "setactive group self",
+    "membership active",
+    "membership all",
+    "setactive role held",
+    "updatemembership self",
+    "membership one",
+    "invite add by owner",
+    "invite add replaces pending",
+    "invite get",
+    "invite delete by invitee",
+    "ban already banned",
+    "ban case distinct",
+    "addnotice plain",
+    "addnotice no perms",
+    "removeagent self",
+    "members member requester",
+];
+
+/// The compare's forms: every recorded read step, then [`GROUP_FORM_LABELS`],
+/// each looked up by its label so a renamed step fails loudly instead of
+/// posting the wrong body.
+#[cfg(any(target_os = "linux", test))]
+fn groups_forms() -> Result<Vec<String>, String> {
+    let path = repo_root().join("fixtures/groups/service.json");
+    if !path.is_file() {
+        return Err(format!("missing {}", path.display()));
+    }
+    let text = fs::read_to_string(&path)
+        .map_err(|error| format!("could not read {}: {error}", path.display()))?;
+    let fixture: serde_json::Value = serde_json::from_str(&text)
+        .map_err(|error| format!("could not parse {}: {error}", path.display()))?;
+    let steps = fixture["steps"]
+        .as_array()
+        .ok_or("the fixture carries no steps")?;
+    let first_write = steps
+        .iter()
+        .position(|step| step.get("dump").is_some())
+        .ok_or("the fixture carries no write steps")?;
+    if !steps[first_write]["body"]
+        .as_str()
+        .is_some_and(|body| body.starts_with("METHOD=PUTGROUP"))
+    {
+        return Err("the fixture's first write step is not a PUTGROUP".to_string());
+    }
+    let mut forms: Vec<String> = Vec::new();
+    for step in &steps[..first_write] {
+        forms.push(
+            step["body"]
+                .as_str()
+                .ok_or("a read step carries no body")?
+                .to_string(),
+        );
+    }
+    for label in GROUP_FORM_LABELS {
+        let step = steps
+            .iter()
+            .find(|step| step["label"].as_str() == Some(label))
+            .ok_or_else(|| format!("the fixture carries no step labelled {label:?}"))?;
+        forms.push(
+            step["body"]
+                .as_str()
+                .ok_or("a selected step carries no body")?
+                .to_string(),
+        );
+    }
+    Ok(forms)
+}
+
+#[cfg(target_os = "linux")]
+fn run_groups_side(name: &str, forms: &[String]) -> Result<Vec<String>, String> {
+    let run = live::scratch_run();
+    fs::create_dir_all(&run)
+        .map_err(|error| format!("could not create {}: {error}", run.display()))?;
+    let groups = require_groups_fixture("fixtures/db/sqlite/os_groups_Store.db")?;
+    let groups_copy = run.join(format!("groups-{name}.db"));
+    copy_database(&groups, &groups_copy)?;
+    let griduser = require_groups_fixture("fixtures/db/sqlite/GridUserStore.db")?;
+    let griduser_copy = run.join(format!("griduser-{name}.db"));
+    copy_database(&griduser, &griduser_copy)?;
+    let port = live::allocate_port()?;
+    let log = run.join(format!("groups-{name}.log"));
+    let mut server = if name == "csharp" {
+        start_csharp_groups(port, &groups_copy, &griduser_copy, &log)?
+    } else if name == "ferroan" {
+        start_robust_groups(port, &groups_copy, &griduser_copy, &log)?
+    } else {
+        return Err(format!("unknown side {name}"));
+    };
+    if let Err(error) = wait_listen(&mut server, name, port, &log) {
+        stop_running(&mut server);
+        return Err(error);
+    }
+    if name == "csharp"
+        && let Err(error) = wait_for_log(
+            &mut server,
+            &log,
+            "GroupsServiceRobustConnector loaded successfully",
+        )
+    {
+        stop_running(&mut server);
+        return Err(error);
+    }
+    println!("live: groups {name} on http://127.0.0.1:{port}");
+    let mut records = Vec::new();
+    for body in forms {
+        match post_form(port, "/groups", body) {
+            Ok(reply) => records.push(canonical(&reply, fold_none)),
+            Err(error) => {
+                stop_running(&mut server);
+                return Err(format!("form failed: {error}\n{}", tail(&log)));
+            }
+        }
+    }
+    stop_running(&mut server);
+    Ok(records)
+}
+
+#[cfg(target_os = "linux")]
+fn require_groups_fixture(relative: &str) -> Result<std::path::PathBuf, String> {
+    let path = repo_root().join(relative);
+    if !path.is_file() {
+        return Err(format!("missing {}", path.display()));
+    }
+    Ok(path)
+}
+
+#[cfg(target_os = "linux")]
+fn start_csharp_groups(
+    port: u16,
+    groups: &Path,
+    griduser: &Path,
+    log: &Path,
+) -> Result<Running, String> {
+    let binary = live::grid_server_binary();
+    if !binary.is_file() {
+        return Err("run cargo xtask live build first".to_string());
+    }
+    let run = live::scratch_run();
+    let empty = run.join("groups-empty-csharp");
+    fs::create_dir_all(&empty)
+        .map_err(|error| format!("could not create {}: {error}", empty.display()))?;
+    let ini_path = run.join("groups-csharp.ini");
+    let groups_section = groups_storage(groups, "Groups")?;
+    let griduser_section = groups_storage(griduser, "GridUserService")?;
+    let ini = format!(
+        "[Const]\n    BaseHostname = \"127.0.0.1\"\n    PublicPort = \"{port}\"\n    \
+         PrivatePort = \"{port}\"\n\n[Startup]\n    RegistryLocation = \".\"\n    \
+         ConsoleHistoryFileEnabled = false\n    EnableRobustSelfsignedCertSupport = false\n\n\
+         [Network]\n    port = {port}\n    bind_ip_address = \"127.0.0.1\"\n\n\
+         [ServiceList]\n    GroupsServiceConnector = \
+         \"{port}/OpenSim.Addons.Groups.dll:GroupsServiceRobustConnector\"\n\n\
+         {groups_section}{griduser_section}",
+    );
+    live::write_secret(&ini_path, &ini)?;
+    spawn_running(
+        &binary,
+        &[
+            "--inimaster",
+            ini_path.to_str().ok_or("service ini path is not utf-8")?,
+            "--inidirectory",
+            empty.to_str().ok_or("service config path is not utf-8")?,
+            "--console",
+            "basic",
+        ],
+        binary.parent().unwrap_or(Path::new(".")),
+        log,
+        true,
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn start_robust_groups(
+    port: u16,
+    groups: &Path,
+    griduser: &Path,
+    log: &Path,
+) -> Result<Running, String> {
+    let binary = live::build_binary("ferroan-robust")?;
+    let run = live::scratch_run();
+    let empty = run.join("groups-empty-rust");
+    fs::create_dir_all(&empty)
+        .map_err(|error| format!("could not create {}: {error}", empty.display()))?;
+    let ini_path = run.join("groups-rust.ini");
+    let groups_section = groups_storage(groups, "Groups")?;
+    let griduser_section = groups_storage(griduser, "GridUserService")?;
+    let ini = format!(
+        "[Network]\n    port = {port}\n    bind_ip_address = \"127.0.0.1\"\n\n\
+         {groups_section}{griduser_section}",
+    );
+    live::write_secret(&ini_path, &ini)?;
+    spawn_running(
+        &binary,
+        &[
+            "--inimaster",
+            ini_path.to_str().ok_or("service ini path is not utf-8")?,
+            "--inidirectory",
+            empty.to_str().ok_or("service config path is not utf-8")?,
+        ],
+        &repo_root(),
+        log,
+        false,
+    )
+}
+
+/// One store section: the provider the tree carries and the copy this side
+/// opened. The realm keys stay absent, so both sides read the `os_groups` and
+/// `GridUser` defaults the recording was made under.
+#[cfg(target_os = "linux")]
+fn groups_storage(database: &Path, section: &str) -> Result<String, String> {
+    let db = database
+        .to_str()
+        .ok_or_else(|| "database path is not utf-8".to_string())?;
+    Ok(format!(
+        "[{section}]\n    \
+         StorageProvider = \"OpenSim.Data.SQLite.dll\"\n    \
+         ConnectionString = \"Data Source={db};Version=3;\"\n\n"
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        agentprefs_forms, clip, fold_griduser_xml, griduser_forms, presence_database_names,
-        presence_null_forms, time_token, valid_db_name,
+        GROUP_FORM_LABELS, agentprefs_forms, clip, fold_griduser_xml, griduser_forms, groups_forms,
+        presence_database_names, presence_null_forms, time_token, valid_db_name,
     };
 
     #[test]
@@ -1698,6 +2021,68 @@ mod tests {
             presence
                 .iter()
                 .any(|body| body.contains("METHOD=getagents"))
+        );
+    }
+
+    #[test]
+    fn the_groups_compare_posts_the_recorded_reads_then_the_write_sequence() {
+        let forms = groups_forms().expect("the committed fixture selects");
+        // The 84 recorded reads, then the selected writes and readbacks.
+        assert_eq!(forms.len(), 84 + GROUP_FORM_LABELS.len());
+        // The recording's malformed-request steps lead the reads.
+        assert_eq!(forms[0], "");
+        // Group creation is out: the server draws the new group's ids.
+        assert!(!forms.iter().any(|body| body.starts_with("METHOD=PUTGROUP")));
+        let writes = &forms[84..];
+        // The clock-carrying readbacks are out: the bans and notices these
+        // writes leave answer with the run's BanTime and Timestamp.
+        assert!(!writes.iter().any(|body| body.starts_with("METHOD=GETBANS")));
+        assert!(
+            !writes
+                .iter()
+                .any(|body| body.starts_with("METHOD=GETNOTICES"))
+        );
+        let position = |needle: &str| {
+            writes
+                .iter()
+                .position(|body| body.contains(needle))
+                .unwrap_or_else(|| panic!("no selected form contains {needle}"))
+        };
+        // The officer's self-join precedes the owner's assignment of a role
+        // to the officer, which precedes the officer's update of the mentor
+        // role, and the delete that follows the update.
+        let join = position(
+            "AgentID=00000000-0000-4000-8000-0000000000c3&GroupID=00000000-0000-4000-8000-00000000000a&RoleID=00000000-0000-0000-0000-000000000000",
+        );
+        let assign = position(
+            "METHOD=AGENTROLE&OP=ADD&RequestingAgentID=00000000-0000-4000-8000-000000000002&AgentID=00000000-0000-4000-8000-0000000000c3",
+        );
+        let mentor = position("Name=Mentor&");
+        let update = position(
+            "METHOD=PUTROLE&OP=UPDATE&RequestingAgentID=00000000-0000-4000-8000-0000000000c3",
+        );
+        let remove = position(
+            "METHOD=REMOVEROLE&RequestingAgentID=00000000-0000-4000-8000-000000000002&GroupID=00000000-0000-4000-8000-00000000000a&RoleID=00000000-0000-4000-8000-0000000000d4",
+        );
+        assert!(join < assign, "the officer joins before it is assigned");
+        assert!(mentor < update, "the mentor role exists before its update");
+        assert!(update < remove, "the update precedes the delete");
+        // The invite read follows the invite it reads, and the delete follows
+        // the read.
+        let invite_add = position("InviteID=00000000-0000-4000-8000-0000000000e6");
+        let invite_get = position(
+            "METHOD=INVITE&OP=GET&RequestingAgentID=00000000-0000-4000-8000-000000000002&InviteID=00000000-0000-4000-8000-0000000000e6",
+        );
+        let invite_delete = position(
+            "METHOD=INVITE&OP=DELETE&RequestingAgentID=00000000-0000-4000-8000-0000000000c2",
+        );
+        assert!(invite_add < invite_get, "the invite is read after the add");
+        assert!(invite_get < invite_delete, "the read precedes the delete");
+        // The compare ends on the member list the writes leave.
+        assert!(
+            forms
+                .last()
+                .is_some_and(|body| body.starts_with("METHOD=GETGROUPMEMBERS"))
         );
     }
 
