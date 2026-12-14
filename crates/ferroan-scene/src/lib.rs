@@ -266,9 +266,9 @@ pub use take::{
 pub use viewer_environment::ViewerEnvironment;
 pub use walk::AVATAR_SIZE_Z;
 pub use water::WaterData;
-pub use xml::blank_part;
 pub use xml::{
     CreatorNames, ObjectXmlOptions, from_coalesced_xml, from_coalesced_xml_data, from_original_xml,
     from_xml2, to_coalesced_xml, to_original_xml, to_original_xml_in_region, to_xml2,
     to_xml2_in_region, to_xml2_in_region_with, to_xml2_with,
 };
+pub use xml::{blank_item, blank_part};
