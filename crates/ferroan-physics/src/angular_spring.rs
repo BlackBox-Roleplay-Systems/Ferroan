@@ -783,6 +783,46 @@ mod tests {
         );
     }
 
+    /// `ClampRotLookAt` (`HalcyonBasicForces.cs` 261-266, the bounds at 94-95)
+    /// at the values the recording's `halcyon-clamp` phase drives the law with:
+    /// 2.0 and 0.01 are outside both bounds, so the law runs at the clamped 1.0
+    /// and 0.1, and a request inside the bounds is kept as `Math.Clamp` keeps
+    /// it. The expected values are the pin's literals, not the constants, so a
+    /// bound changed in the port turns this red as well as the replay. The
+    /// recording holds what the clamped law did to the body; this holds the
+    /// clamp itself.
+    #[test]
+    fn the_clamp_holds_the_laws_request_to_its_bounds() {
+        let mut strength = 2.0f32;
+        let mut damping = 0.01f32;
+        clamp_rot_look_at(&mut strength, &mut damping);
+        assert_eq!(
+            (strength, damping),
+            (1.0, 0.1),
+            "the out-of-range request was not held to the bounds"
+        );
+        let mut strength = 0.3f32;
+        let mut damping = 0.3f32;
+        clamp_rot_look_at(&mut strength, &mut damping);
+        assert_eq!((strength, damping), (0.3, 0.3), "an in-range request moved");
+        let mut strength = 1.5f32;
+        let mut damping = 250.0f32;
+        clamp_rot_look_at(&mut strength, &mut damping);
+        assert_eq!(
+            (strength, damping),
+            (1.0, 100.0),
+            "an over-bound was not cut"
+        );
+        let mut strength = 0.05f32;
+        let mut damping = 0.001f32;
+        clamp_rot_look_at(&mut strength, &mut damping);
+        assert_eq!(
+            (strength, damping),
+            (0.1, 0.1),
+            "an under-bound was not raised"
+        );
+    }
+
     /// The Second Life spring's cap. A 90 degree turn at strength 0.2 asks for
     /// about a third of a radian per second, so a cap under that bites: the command
     /// comes back at the cap and the spring's virtual state is dropped, so the next

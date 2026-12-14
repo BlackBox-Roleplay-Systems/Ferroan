@@ -1087,7 +1087,9 @@ mod tests {
     const MAX_PHASES: usize = 32;
     const MAX_STEPS: u32 = 96;
     const MAX_SLICES: u32 = 16;
-    const MAX_SAMPLES: usize = 128;
+    /// The angular fixture's clamp phases took it from 119 samples to 157; the
+    /// bound keeps a wrong file from being read whole, not the sample count.
+    const MAX_SAMPLES: usize = 192;
 
     fn settings(measure: HoverMeasure, cap: f32) -> TargetSettings {
         TargetSettings {
@@ -1870,8 +1872,10 @@ mod tests {
     /// trace, which the loop has proved is the Rust one: the 90 degree spring
     /// against the critically damped rule, the cancelled command exact at the
     /// seam, the strength under the minimum acting nothing and keeping the
-    /// request, the InWorldz law stopping inside its tolerance, and the spin a
-    /// script wrote given back.
+    /// request, the InWorldz law stopping inside its tolerance, the Halcyon
+    /// clamp at a strength and damping outside its bounds, the spring's
+    /// timescale at a damping that clamps above the strength and at a strength
+    /// the timescale takes unclamped, and the spin a script wrote given back.
     #[test]
     fn a_body_follows_the_pinned_rotation_trajectory() {
         let path = concat!(
@@ -1887,8 +1891,10 @@ mod tests {
         assert!(text.contains("vehicle not_used\n"));
         assert!(text.contains("native stepped\n"));
         let lines: Vec<&str> = text.lines().collect();
+        // The clamp phases took the fixture from 1472 lines to 1933; the bound
+        // keeps a wrong file from being read whole, not the phase count.
         assert!(
-            lines.len() <= 1600,
+            lines.len() <= 2048,
             "angular target fixture has too many lines"
         );
 
@@ -2238,6 +2244,159 @@ mod tests {
             "the body crept inside its tolerance"
         );
 
+        // ---- the Halcyon clamp at an out-of-range request -----------------------
+        // The phase above settled at 89.1 degrees. This one asks for 85 at a
+        // strength of 2.0 and a damping of 0.01, both outside ClampRotLookAt's
+        // 0.1..1 and 0.1..100 (HalcyonBasicForces.cs 262-266), so the law runs
+        // at the clamped 1.0 and 0.1 and closes the 4 degree turn-back inside
+        // AtRotTolerance, the tail frozen with the spin at zero.
+        let clamp = of_phase("halcyon-clamp");
+        assert_eq!(clamp.len(), 12);
+        let clamp_phase = phases
+            .iter()
+            .find(|phase| phase.name == "halcyon-clamp")
+            .expect("the clamp phase");
+        assert_eq!(
+            (clamp_phase.strength, clamp_phase.damping),
+            (Some(2.0), Some(0.01)),
+            "the fixture does not drive the law out of range"
+        );
+        let clamp_goal = goal_of("halcyon-clamp");
+        assert!(
+            clamp
+                .iter()
+                .all(|sample| sample.angular_on && sample.inworldz)
+        );
+        let clamped: Vec<f32> = clamp
+            .iter()
+            .map(|sample| angle_degrees(sample.rotation, clamp_goal))
+            .collect();
+        assert!(
+            clamped[0] > 2.0,
+            "the turn-back the clamp closes is too small to show: {}",
+            clamped[0]
+        );
+        assert!(
+            clamped.windows(2).all(|pair| pair[1] <= pair[0] + 1.0e-3),
+            "the clamped law did not close: {clamped:?}"
+        );
+        assert!(
+            clamped[clamped.len() - 1] < 1.0,
+            "the clamped law stopped outside AtRotTolerance: {}",
+            clamped[clamped.len() - 1]
+        );
+        assert_eq!(
+            clamp[clamp.len() - 1].angular.map(f32::to_bits),
+            [0u32; 3],
+            "the clamped law did not set zero inside its tolerance"
+        );
+        assert_eq!(
+            clamp[clamp.len() - 1].rotation,
+            clamp[clamp.len() - 2].rotation,
+            "the body crept inside its tolerance"
+        );
+
+        // ---- the spring's timescale at a clamped damping above the strength -----
+        // The mode switch back to Second Life resumes the spring from the
+        // virtual state the strong phase left: ten degrees behind the body and
+        // inside ResyncAngle, so the spring runs from it, and the mode sample
+        // carries the transient the pin produces, the command held at
+        // MaxAngularSpeed while the body falls from 86 degrees toward the
+        // identity. The spring-clamp phase starts in that spin and bleeds it
+        // at the clamped damping's timescale, max(0.2, clamp(5.0, 0, 1)) = 1.0
+        // (BasicForcesStepProvider.cs 448), five times the 90 degree look-at's.
+        let spring = of_phase("spring-clamp");
+        assert_eq!(spring.len(), 12);
+        let spring_phase = phases
+            .iter()
+            .find(|phase| phase.name == "spring-clamp")
+            .expect("the spring-clamp phase");
+        assert_eq!(
+            (spring_phase.strength, spring_phase.damping),
+            (Some(0.2), Some(5.0)),
+            "the fixture does not set the strength under the clamped damping"
+        );
+        assert_eq!(
+            goal_of("spring-clamp"),
+            identity,
+            "the spring turns back to the identity"
+        );
+        assert!(
+            spring
+                .iter()
+                .all(|sample| sample.angular_on && !sample.inworldz)
+        );
+        let spun: Vec<f32> = spring
+            .iter()
+            .map(|sample| sample.angular[2].abs())
+            .collect();
+        assert!(
+            spun[0] > 40.0,
+            "the phase did not start in the mode-switch spin: {}",
+            spun[0]
+        );
+        assert!(
+            spun.windows(2).all(|pair| pair[1] <= pair[0] + 1.0e-4),
+            "the spring did not bleed the spin monotonically: {spun:?}"
+        );
+        let bled = spun[0] - spun[spring.len() - 1];
+        assert!(
+            bled > 15.0,
+            "the clamped-damping spring barely bled the spin: {bled}"
+        );
+
+        // ---- the timescale takes an unclamped strength ---------------------------
+        // The same damping under a strength of 2.0: the clamped 1.0 is below the
+        // strength, so the timescale is the strength itself, twice the phase
+        // above's, and the spin bleeds off about three times slower over the
+        // same twelve samples.
+        let uncapped = of_phase("spring-uncapped");
+        assert_eq!(uncapped.len(), 12);
+        let uncapped_phase = phases
+            .iter()
+            .find(|phase| phase.name == "spring-uncapped")
+            .expect("the spring-uncapped phase");
+        assert_eq!(
+            (uncapped_phase.strength, uncapped_phase.damping),
+            (Some(2.0), Some(5.0)),
+            "the fixture does not set the strength above the clamped damping"
+        );
+        assert_eq!(
+            goal_of("spring-uncapped"),
+            identity,
+            "the spring turns back to the identity"
+        );
+        assert!(
+            uncapped
+                .iter()
+                .all(|sample| sample.angular_on && !sample.inworldz)
+        );
+        let slower: Vec<f32> = uncapped
+            .iter()
+            .map(|sample| sample.angular[2].abs())
+            .collect();
+        assert!(
+            slower.windows(2).all(|pair| pair[1] <= pair[0] + 1.0e-4),
+            "the softer spring did not bleed the spin monotonically: {slower:?}"
+        );
+        let slower_bled = slower[0] - slower[uncapped.len() - 1];
+        assert!(
+            bled > 2.5 * slower_bled,
+            "the timescales did not separate the two phases: {bled} against {slower_bled}"
+        );
+        for pair in spring.windows(2) {
+            assert_ne!(
+                pair[0].rotation, pair[1].rotation,
+                "the body stopped turning"
+            );
+        }
+        for pair in uncapped.windows(2) {
+            assert_ne!(
+                pair[0].rotation, pair[1].rotation,
+                "the body stopped turning"
+            );
+        }
+
         // ---- the spin a script wrote is given back -----------------------------
         let spin = of_phase("spin-off");
         assert_eq!(spin.len(), 6);
@@ -2312,6 +2471,7 @@ mod tests {
         /// when the phase sets a look-at.
         goal: Option<[f32; 4]>,
         strength: Option<f32>,
+        damping: Option<f32>,
     }
 
     struct AngularSample {
@@ -2349,6 +2509,9 @@ mod tests {
                 Some("weak") => "weak",
                 Some("strong") => "strong",
                 Some("halcyon") => "halcyon",
+                Some("halcyon-clamp") => "halcyon-clamp",
+                Some("spring-clamp") => "spring-clamp",
+                Some("spring-uncapped") => "spring-uncapped",
                 Some("spin-off") => "spin-off",
                 other => panic!("unknown phase {line} ({other:?})"),
             };
@@ -2359,6 +2522,7 @@ mod tests {
                 spin: None,
                 goal: None,
                 strength: None,
+                damping: None,
             };
             match name {
                 "mode" => {
@@ -2376,7 +2540,8 @@ mod tests {
                         .commands
                         .push(TargetCommand::RotActive { active: false });
                 }
-                "look" | "weak" | "halcyon" => {
+                "look" | "weak" | "halcyon" | "halcyon-clamp" | "spring-clamp"
+                | "spring-uncapped" => {
                     assert_eq!(words.len(), 9, "{name} {body}");
                     assert_eq!(words[5], "strength");
                     assert_eq!(words[7], "damping");
@@ -2393,8 +2558,9 @@ mod tests {
                     phase.commands.push(TargetCommand::RotStrength {
                         strength: phase.strength.expect("the strength was just set"),
                     });
+                    phase.damping = Some(hex1(words[8]));
                     phase.commands.push(TargetCommand::RotDamping {
-                        damping: hex1(words[8]),
+                        damping: phase.damping.expect("the damping was just set"),
                     });
                     phase
                         .commands

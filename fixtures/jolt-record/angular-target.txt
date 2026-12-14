@@ -31,7 +31,7 @@ half 3F000000 3F000000 3F000000
 terrain not_off_grid
 vehicle not_used
 native stepped
-phases 9
+phases 14
 phase mode SecondLife steps 1
 phase wake steps 1
 phase look 00000000 00000000 3F3504F4 3F3504F4 strength 3E4CCCCD damping 3E4CCCCD steps 72
@@ -40,8 +40,13 @@ phase weak 00000000 00000000 00000000 3F800000 strength 3D23D70A damping 3F00000
 phase strong 3E4CCCCD steps 16
 phase mode InWorldz steps 1
 phase halcyon 00000000 00000000 3F3504F4 3F3504F4 strength 3E99999A damping 3E99999A steps 12
+phase halcyon-clamp 00000000 00000000 3F2CF37B 3F3CBE35 strength 40000000 damping 3C23D70A steps 12
+phase mode SecondLife steps 1
+phase spring-clamp 00000000 00000000 00000000 3F800000 strength 3E4CCCCD damping 40A00000 steps 12
+phase spring-uncapped 00000000 00000000 00000000 3F800000 strength 40000000 damping 40A00000 steps 12
+phase mode InWorldz steps 1
 phase spin-off 00000000 00000000 40000000 steps 6
-samples 119
+samples 157
 sample 0 phase mode
 position 43000000 43000000 43160000
 velocity 00000000 00000000 00000000
@@ -1398,11 +1403,467 @@ hover 0
 grab 0
 rot_acting 1
 inworldz 1
-sample 113 phase spin-off
+sample 113 phase halcyon-clamp
+position 43000000 43000000 43160000
+velocity 00000000 00000000 00000000
+angular 00000000 00000000 BF15CC6F
+rotation 00000000 00000000 3F329A23 3F37679C
+gravity 00000000
+awake 1
+move 0
+hover 0
+grab 0
+rot_acting 1
+inworldz 1
+sample 114 phase halcyon-clamp
+position 43000000 43000000 43160000
+velocity 00000000 00000000 00000000
+angular 00000000 00000000 BF097598
+rotation 00000000 00000000 3F316FB7 3F388862
+gravity 00000000
+awake 1
+move 0
+hover 0
+grab 0
+rot_acting 1
+inworldz 1
+sample 115 phase halcyon-clamp
+position 43000000 43000000 43160000
+velocity 00000000 00000000 00000000
+angular 00000000 00000000 BEDBD77D
+rotation 00000000 00000000 3F30764A 3F3976F5
+gravity 00000000
+awake 1
+move 0
+hover 0
+grab 0
+rot_acting 1
+inworldz 1
+sample 116 phase halcyon-clamp
+position 43000000 43000000 43160000
+velocity 00000000 00000000 00000000
+angular 00000000 00000000 BEABF97C
+rotation 00000000 00000000 3F2FB103 3F3A31E2
+gravity 00000000
+awake 1
+move 0
+hover 0
+grab 0
+rot_acting 1
+inworldz 1
+sample 117 phase halcyon-clamp
+position 43000000 43000000 43160000
+velocity 00000000 00000000 00000000
+angular 00000000 00000000 BE8602CF
+rotation 00000000 00000000 3F2F168F 3F3AC325
+gravity 00000000
+awake 1
+move 0
+hover 0
+grab 0
+rot_acting 1
+inworldz 1
+sample 118 phase halcyon-clamp
+position 43000000 43000000 43160000
+velocity 00000000 00000000 00000000
+angular 00000000 00000000 BE50B64C
+rotation 00000000 00000000 3F2E9DF1 3F3B33F0
+gravity 00000000
+awake 1
+move 0
+hover 0
+grab 0
+rot_acting 1
+inworldz 1
+sample 119 phase halcyon-clamp
+position 43000000 43000000 43160000
+velocity 00000000 00000000 00000000
+angular 00000000 00000000 00000000
+rotation 00000000 00000000 3F2E8C97 3F3B441F
+gravity 00000000
+awake 1
+move 0
+hover 0
+grab 0
+rot_acting 1
+inworldz 1
+sample 120 phase halcyon-clamp
+position 43000000 43000000 43160000
+velocity 00000000 00000000 00000000
+angular 00000000 00000000 00000000
+rotation 00000000 00000000 3F2E8C97 3F3B441F
+gravity 00000000
+awake 1
+move 0
+hover 0
+grab 0
+rot_acting 1
+inworldz 1
+sample 121 phase halcyon-clamp
+position 43000000 43000000 43160000
+velocity 00000000 00000000 00000000
+angular 00000000 00000000 00000000
+rotation 00000000 00000000 3F2E8C97 3F3B441F
+gravity 00000000
+awake 1
+move 0
+hover 0
+grab 0
+rot_acting 1
+inworldz 1
+sample 122 phase halcyon-clamp
+position 43000000 43000000 43160000
+velocity 00000000 00000000 00000000
+angular 00000000 00000000 00000000
+rotation 00000000 00000000 3F2E8C97 3F3B441F
+gravity 00000000
+awake 1
+move 0
+hover 0
+grab 0
+rot_acting 1
+inworldz 1
+sample 123 phase halcyon-clamp
+position 43000000 43000000 43160000
+velocity 00000000 00000000 00000000
+angular 00000000 00000000 00000000
+rotation 00000000 00000000 3F2E8C97 3F3B441F
+gravity 00000000
+awake 1
+move 0
+hover 0
+grab 0
+rot_acting 1
+inworldz 1
+sample 124 phase halcyon-clamp
+position 43000000 43000000 43160000
+velocity 00000000 00000000 00000000
+angular 00000000 00000000 00000000
+rotation 00000000 00000000 3F2E8C97 3F3B441F
+gravity 00000000
+awake 1
+move 0
+hover 0
+grab 0
+rot_acting 1
+inworldz 1
+sample 125 phase mode
+position 43000000 43000000 43160000
+velocity 00000000 00000000 00000000
+angular 00000000 00000000 C239562C
+rotation 00000000 00000000 3E6A3BE2 3F79366C
+gravity 00000000
+awake 1
+move 0
+hover 0
+grab 0
+rot_acting 1
+inworldz 0
+sample 126 phase spring-clamp
+position 43000000 43000000 43160000
+velocity 00000000 00000000 00000000
+angular 00000000 00000000 C2319B48
+rotation 00000000 00000000 BE8979A5 3F769963
+gravity 00000000
+awake 1
+move 0
+hover 0
+grab 0
+rot_acting 1
+inworldz 0
+sample 127 phase spring-clamp
+position 43000000 43000000 43160000
+velocity 00000000 00000000 00000000
+angular 00000000 00000000 C229CD93
+rotation 00000000 00000000 BF2EF723 3F3AE095
+gravity 00000000
+awake 1
+move 0
+hover 0
+grab 0
+rot_acting 1
+inworldz 0
+sample 128 phase spring-clamp
+position 43000000 43000000 43160000
+velocity 00000000 00000000 00000000
+angular 00000000 00000000 C22241C4
+rotation 00000000 00000000 BF6FAFEC 3EB3D84D
+gravity 00000000
+awake 1
+move 0
+hover 0
+grab 0
+rot_acting 1
+inworldz 0
+sample 129 phase spring-clamp
+position 43000000 43000000 43160000
+velocity 00000000 00000000 00000000
+angular 00000000 00000000 C21B01AC
+rotation 00000000 00000000 BF7F2EB7 BDA38AE3
+gravity 00000000
+awake 1
+move 0
+hover 0
+grab 0
+rot_acting 1
+inworldz 0
+sample 130 phase spring-clamp
+position 43000000 43000000 43160000
+velocity 00000000 00000000 00000000
+angular 00000000 00000000 C2147F1D
+rotation 00000000 00000000 BF60ABDE BEF56DAF
+gravity 00000000
+awake 1
+move 0
+hover 0
+grab 0
+rot_acting 1
+inworldz 0
+sample 131 phase spring-clamp
+position 43000000 43000000 43160000
+velocity 00000000 00000000 00000000
+angular 00000000 00000000 C20E3299
+rotation 00000000 00000000 BF1EB32C BF48DFBD
+gravity 00000000
+awake 1
+move 0
+hover 0
+grab 0
+rot_acting 1
+inworldz 0
+sample 132 phase spring-clamp
+position 43000000 43000000 43160000
+velocity 00000000 00000000 00000000
+angular 00000000 00000000 C2081AAF
+rotation 00000000 00000000 BE8F3FB8 BF75C6B4
+gravity 00000000
+awake 1
+move 0
+hover 0
+grab 0
+rot_acting 1
+inworldz 0
+sample 133 phase spring-clamp
+position 43000000 43000000 43160000
+velocity 00000000 00000000 00000000
+angular 00000000 00000000 C20235A9
+rotation 00000000 00000000 3DADAC75 BF7F13EE
+gravity 00000000
+awake 1
+move 0
+hover 0
+grab 0
+rot_acting 1
+inworldz 0
+sample 134 phase spring-clamp
+position 43000000 43000000 43160000
+velocity 00000000 00000000 00000000
+angular 00000000 00000000 C1F9045D
+rotation 00000000 00000000 3ED8D64A BF67E882
+gravity 00000000
+awake 1
+move 0
+hover 0
+grab 0
+rot_acting 1
+inworldz 0
+sample 135 phase spring-clamp
+position 43000000 43000000 43160000
+velocity 00000000 00000000 00000000
+angular 00000000 00000000 C1EDFD89
+rotation 00000000 00000000 3F32FB07 BF37090F
+gravity 00000000
+awake 1
+move 0
+hover 0
+grab 0
+rot_acting 1
+inworldz 0
+sample 136 phase spring-clamp
+position 43000000 43000000 43160000
+velocity 00000000 00000000 00000000
+angular 00000000 00000000 C1E353E2
+rotation 00000000 00000000 3F63B09E BEEA096B
+gravity 00000000
+awake 1
+move 0
+hover 0
+grab 0
+rot_acting 1
+inworldz 0
+sample 137 phase spring-clamp
+position 43000000 43000000 43160000
+velocity 00000000 00000000 00000000
+angular 00000000 00000000 C1D904DA
+rotation 00000000 00000000 3F7C6BF7 BE2A9C90
+gravity 00000000
+awake 1
+move 0
+hover 0
+grab 0
+rot_acting 1
+inworldz 0
+sample 138 phase spring-uncapped
+position 43000000 43000000 43160000
+velocity 00000000 00000000 00000000
+angular 00000000 00000000 C1D3C2FB
+rotation 00000000 00000000 3F7DDB83 3E04347A
+gravity 00000000
+awake 1
+move 0
+hover 0
+grab 0
+rot_acting 1
+inworldz 0
+sample 139 phase spring-uncapped
+position 43000000 43000000 43160000
+velocity 00000000 00000000 00000000
+angular 00000000 00000000 C1CF3947
+rotation 00000000 00000000 3F69C2F8 3ED0B992
+gravity 00000000
+awake 1
+move 0
+hover 0
+grab 0
+rot_acting 1
+inworldz 0
+sample 140 phase spring-uncapped
+position 43000000 43000000 43160000
+velocity 00000000 00000000 00000000
+angular 00000000 00000000 C1CAC28F
+rotation 00000000 00000000 3F431FEC 3F25B7BC
+gravity 00000000
+awake 1
+move 0
+hover 0
+grab 0
+rot_acting 1
+inworldz 0
+sample 141 phase spring-uncapped
+position 43000000 43000000 43160000
+velocity 00000000 00000000 00000000
+angular 00000000 00000000 C1C65EAF
+rotation 00000000 00000000 3F0E2515 3F54E911
+gravity 00000000
+awake 1
+move 0
+hover 0
+grab 0
+rot_acting 1
+inworldz 0
+sample 142 phase spring-uncapped
+position 43000000 43000000 43160000
+velocity 00000000 00000000 00000000
+angular 00000000 00000000 C1C20D54
+rotation 00000000 00000000 3E9F6F14 3F73459A
+gravity 00000000
+awake 1
+move 0
+hover 0
+grab 0
+rot_acting 1
+inworldz 0
+sample 143 phase spring-uncapped
+position 43000000 43000000 43160000
+velocity 00000000 00000000 00000000
+angular 00000000 00000000 C1BDCE2B
+rotation 00000000 00000000 3D4F229E 3F7FAC26
+gravity 00000000
+awake 1
+move 0
+hover 0
+grab 0
+rot_acting 1
+inworldz 0
+sample 144 phase spring-uncapped
+position 43000000 43000000 43160000
+velocity 00000000 00000000 00000000
+angular 00000000 00000000 C1B9A0FC
+rotation 00000000 00000000 BE551901 3F7A6537
+gravity 00000000
+awake 1
+move 0
+hover 0
+grab 0
+rot_acting 1
+inworldz 0
+sample 145 phase spring-uncapped
+position 43000000 43000000 43160000
+velocity 00000000 00000000 00000000
+angular 00000000 00000000 C1B58576
+rotation 00000000 00000000 BEE53044 3F64EB67
+gravity 00000000
+awake 1
+move 0
+hover 0
+grab 0
+rot_acting 1
+inworldz 0
+sample 146 phase spring-uncapped
+position 43000000 43000000 43160000
+velocity 00000000 00000000 00000000
+angular 00000000 00000000 C1B17B68
+rotation 00000000 00000000 BF277107 3F41A5C1
+gravity 00000000
+awake 1
+move 0
+hover 0
+grab 0
+rot_acting 1
+inworldz 0
+sample 147 phase spring-uncapped
+position 43000000 43000000 43160000
+velocity 00000000 00000000 00000000
+angular 00000000 00000000 C1AD8283
+rotation 00000000 00000000 BF51285F 3F139C78
+gravity 00000000
+awake 1
+move 0
+hover 0
+grab 0
+rot_acting 1
+inworldz 0
+sample 148 phase spring-uncapped
+position 43000000 43000000 43160000
+velocity 00000000 00000000 00000000
+angular 00000000 00000000 C1A99A95
+rotation 00000000 00000000 BF6E0B89 3EBC5E07
+gravity 00000000
+awake 1
+move 0
+hover 0
+grab 0
+rot_acting 1
+inworldz 0
+sample 149 phase spring-uncapped
+position 43000000 43000000 43160000
+velocity 00000000 00000000 00000000
+angular 00000000 00000000 C1A5C34F
+rotation 00000000 00000000 BF7D56BF 3E1343AE
+gravity 00000000
+awake 1
+move 0
+hover 0
+grab 0
+rot_acting 1
+inworldz 0
+sample 150 phase mode
+position 43000000 43000000 43160000
+velocity 00000000 00000000 00000000
+angular 00000000 00000000 BFDB79A9
+rotation 00000000 00000000 BF7F5471 3D941729
+gravity 00000000
+awake 1
+move 0
+hover 0
+grab 0
+rot_acting 1
+inworldz 1
+sample 151 phase spin-off
 position 43000000 43000000 43160000
 velocity 00000000 00000000 00000000
 angular 00000000 00000000 3FFFB737
-rotation 00000000 00000000 3F37894A 3F327788
+rotation 00000000 00000000 BF7EDB18 3DC169AD
 gravity 00000000
 awake 1
 move 0
@@ -1410,11 +1871,11 @@ hover 0
 grab 0
 rot_acting 0
 inworldz 1
-sample 114 phase spin-off
+sample 152 phase spin-off
 position 43000000 43000000 43160000
 velocity 00000000 00000000 00000000
 angular 00000000 00000000 3FFF6E82
-rotation 00000000 00000000 3F3B7322 3F2E5A18
+rotation 00000000 00000000 BF7E41C2 3DEE96EC
 gravity 00000000
 awake 1
 move 0
@@ -1422,11 +1883,11 @@ hover 0
 grab 0
 rot_acting 0
 inworldz 1
-sample 115 phase spin-off
+sample 153 phase spin-off
 position 43000000 43000000 43160000
 velocity 00000000 00000000 00000000
 angular 00000000 00000000 3FFF25E2
-rotation 00000000 00000000 3F3F444C 3F2A27E7
+rotation 00000000 00000000 BF7D889E 3E0DCCA9
 gravity 00000000
 awake 1
 move 0
@@ -1434,11 +1895,11 @@ hover 0
 grab 0
 rot_acting 0
 inworldz 1
-sample 116 phase spin-off
+sample 154 phase spin-off
 position 43000000 43000000 43160000
 velocity 00000000 00000000 00000000
 angular 00000000 00000000 3FFEDD56
-rotation 00000000 00000000 3F42FC5F 3F25E18E
+rotation 00000000 00000000 BF7CAFDD 3E2435AE
 gravity 00000000
 awake 1
 move 0
@@ -1446,11 +1907,11 @@ hover 0
 grab 0
 rot_acting 0
 inworldz 1
-sample 117 phase spin-off
+sample 155 phase spin-off
 position 43000000 43000000 43160000
 velocity 00000000 00000000 00000000
 angular 00000000 00000000 3FFE94DF
-rotation 00000000 00000000 3F469AFB 3F2187A6
+rotation 00000000 00000000 BF7BB7B7 3E3A83C2
 gravity 00000000
 awake 1
 move 0
@@ -1458,11 +1919,11 @@ hover 0
 grab 0
 rot_acting 0
 inworldz 1
-sample 118 phase spin-off
+sample 156 phase spin-off
 position 43000000 43000000 43160000
 velocity 00000000 00000000 00000000
 angular 00000000 00000000 3FFE4C7D
-rotation 00000000 00000000 3F4A1FC1 3F1D1ACB
+rotation 00000000 00000000 BF7AA066 3E50B434
 gravity 00000000
 awake 1
 move 0

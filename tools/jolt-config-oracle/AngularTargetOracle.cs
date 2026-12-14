@@ -16,6 +16,15 @@
 // request (JoltPrim.AngularTarget.cs 186-193); the strength raised to 0.2, which
 // starts the kept request; the mode back to InWorldz, where the same request
 // acts at once (HalcyonBasicForces.RotLook); a fresh 90 degree look-at there;
+// the same law under a strength of 2.0 and a damping of 0.01, both outside
+// ClampRotLookAt's 0.1..1 and 0.1..100 (HalcyonBasicForces.cs 262-266), so the
+// law runs at the clamped 1.0 and 0.1 and closes a 4 degree turn-back inside its
+// tolerance; the mode back to Second Life for the spring's own timescale
+// max(strength, clamp(damping, 0, 1)) (BasicForcesStepProvider.cs 448): a
+// damping of 5.0, whose clamped 1.0 is above the 0.2 strength, so the clamped
+// damping is the timescale and the spring runs five times slower than the 0.2
+// one above, and the same damping under a strength of 2.0, which the timescale
+// takes unclamped, the spring's strength not being held to the Halcyon bounds;
 // and a script spin switched off in the same boundary, which keeps the spin the
 // script wrote instead of zeroing it (JoltPrim.AngularTarget.cs 231-246, the
 // core llTargetOmega give-back).
@@ -105,6 +114,33 @@ static partial class RecordOracle
             // 0.3 and 0.3 are inside both, and AtRotTolerance stops the turn.
             ("halcyon", 12, (actor, _) => LookAt(actor, AsPrim(TurnS(90f)), 0.3f, 0.3f),
                 Goal(90f) + " strength " + F(0.3f) + " damping " + F(0.3f)),
+            // The clamp's own case: 2.0 and 0.01 are outside ClampRotLookAt's
+            // 0.1..1 and 0.1..100, so the law runs at the clamped 1.0 and 0.1.
+            // A 4 degree turn-back from where the law above settled (89.1 down
+            // to the 85 degree goal), stiff enough to close it inside
+            // AtRotTolerance within the phase, the tail showing the stop.
+            ("halcyon-clamp", 12, (actor, _) => LookAt(actor, AsPrim(TurnS(85f)), 2.0f, 0.01f),
+                Goal(85f) + " strength " + F(2.0f) + " damping " + F(0.01f)),
+            ("mode", 1, (_, scene) => SetBasicForces(scene, "SecondLife"), "SecondLife"),
+            // The spring's timescale is max(strength, clamp(damping, 0, 1))
+            // (BasicForcesStepProvider.cs 448). The 5.0 damping clamps to 1.0,
+            // above the 0.2 strength, so the clamped damping is the timescale:
+            // the spring runs five times slower than the 0.2 one above. The
+            // switch back to Second Life resumes the spring from the virtual
+            // state the strong phase left, ten degrees behind the body and
+            // inside ResyncAngle, so the mode sample carries the capped-spin
+            // transient the pin produces and this phase starts in that spin
+            // and bleeds it at the clamped rate.
+            ("spring-clamp", 12, (actor, _) => LookAt(actor, AsPrim(TurnS(0f)), 0.2f, 5.0f),
+                Goal(0f) + " strength " + F(0.2f) + " damping " + F(5.0f)),
+            // The same damping under a strength of 2.0: the clamped 1.0 is below
+            // the strength, and the timescale takes the strength unclamped, the
+            // spring's half of the request not being held to MaxLookAtDamping
+            // nor to the Halcyon bounds. The timescale is twice the phase above's
+            // and the spin bleeds off about three times slower.
+            ("spring-uncapped", 12, (actor, _) => LookAt(actor, AsPrim(TurnS(0f)), 2.0f, 5.0f),
+                Goal(0f) + " strength " + F(2.0f) + " damping " + F(5.0f)),
+            ("mode", 1, (_, scene) => SetBasicForces(scene, "InWorldz"), "InWorldz"),
             // A spin written and the target switched off in the same boundary:
             // core gives llTargetOmega's speed back (JoltPrim.AngularTarget.cs 45-48).
             ("spin-off", 6, (actor, _) =>
@@ -116,7 +152,9 @@ static partial class RecordOracle
         int counted = 0;
         foreach (var phase in phases)
             counted += phase.Count;
-        if (counted < 1 || counted > 128)
+        // The sanity bound on the whole run: 256 steps is about 5.7 s of
+        // harness at 45 Hz. The clamp phases took it from 128 to 157.
+        if (counted < 1 || counted > 256)
             throw new InvalidOperationException("angular phases were " + counted.ToString(CultureInfo.InvariantCulture));
 
         PhysicsActor actor = null;
