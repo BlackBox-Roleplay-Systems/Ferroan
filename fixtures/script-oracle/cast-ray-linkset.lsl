@@ -56,7 +56,7 @@ default
     {
         llSay(0, "default_nearest_other " + Dump(llCastRay(<128,128,52>, <128,128,20>, [])));
         llSay(0, "root_key_linknum " + Dump(llCastRay(<128,128,52>, <128,128,20>, [2, 6])));
-        llSay(0, "count_two_asks_three " + Dump(llCastRay(<128,128,52>, <128,128,20>, [3, 2])));
+        llSay(0, "count_two_asks_four " + Dump(llCastRay(<128,128,52>, <128,128,20>, [3, 2])));
         llSay(0, "child_root_key_linknum " + Dump(llCastRay(<128,128,52>, <128,128,20>, [2, 6, 3, 4])));
         llSay(0, "reject_land_child " + Dump(llCastRay(<128,128,52>, <128,128,20>, [0, 8, 3, 4])));
         llSay(0, "self_only_ray " + Dump(llCastRay(<128,128,49>, <128,128,46.2>, [])));

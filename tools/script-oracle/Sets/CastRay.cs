@@ -222,9 +222,11 @@ internal static partial class Program
         // The two-part group's root carries LinkNum 1 (SceneObjectGroup.cs
         // 2912-2915), so the link number element is 1, not the single-prim 0.
         ("root_key_linknum", $"Dump(llCastRay({MainRay}, [2, 6]))"),
-        // Count two, asked three: the own two hits take two places, so one
-        // survivor answers and the count says 1.
-        ("count_two_asks_three", $"Dump(llCastRay({MainRay}, [3, 2]))"),
+        // Count two over the two-prim host: asked is min(256, count +
+        // ownPrims), 2 + 2 at 17649-17651 — the recording's cast line carries
+        // asked 4 answered 4, the own two hits take two of the four places,
+        // and two survivors answer with the count saying 2.
+        ("count_two_asks_four", $"Dump(llCastRay({MainRay}, [3, 2]))"),
         // The target child: the root key is its group's root, the link number
         // 2, and the terrain hit answers the zero key with a link number of 0
         // under the flag (the pin adds it for every hit).
