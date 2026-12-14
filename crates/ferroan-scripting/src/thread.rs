@@ -3709,7 +3709,10 @@ impl ScriptThread {
     /// answer came from. [`POST_DATASERVER_BYTES`] refuses a longer one
     /// before the command queues, reported under
     /// `script.dataserver-post-bytes`; the readout's observed value is the
-    /// byte length that would have been copied.
+    /// byte length that would have been copied. The notecard fan-out checks
+    /// the same bound before it copies the answer for each script, so one
+    /// over-bound answer reports once rather than once per script; this
+    /// check stays as the API's own backstop for any other caller.
     pub fn post_dataserver(&self, item: Uuid, post: DataserverPost) -> Result<(), ScheduleError> {
         let data_len = u64::try_from(post.data.len()).unwrap_or(u64::MAX);
         if data_len > count(POST_DATASERVER_BYTES) {

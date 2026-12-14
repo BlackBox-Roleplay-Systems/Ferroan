@@ -79,7 +79,7 @@ use ferroan_diag::{
     Action, Hit, Kind, PHYSICS_REQUEST_QUEUE, REGION_APPEARANCE_SAVES, REGION_BUY_JOBS,
     REGION_CHILD_NOTICES, REGION_CROSS_JOBS, REGION_GIVE_JOBS, REGION_INVENTORY_REZ_JOBS,
     REGION_NOTECARD_FETCH_JOBS, REGION_SCENE_INBOUND, REGION_TAKE_JOBS, SCRIPT_CHAT_BYTES,
-    SCRIPT_CHAT_NAME, SCRIPT_REZ_REQUESTS, hit, refuse,
+    SCRIPT_CHAT_NAME, SCRIPT_DATASERVER_POST, SCRIPT_REZ_REQUESTS, hit, refuse,
 };
 use ferroan_llsd::{Llsd, format_real};
 use ferroan_physics::{
@@ -114,10 +114,10 @@ use ferroan_scripting::scene_ids::{
 };
 use ferroan_scripting::{
     CallContext, DataserverPost, EngineLayout, EngineThrottles, ExecError, HostSay, ListValue,
-    NoWorld, OsslGate, RegionClock, RegionSink, RemoteDataPost, RezError, RezRouting, SceneAnswer,
-    SceneBridge, SceneCall, SceneOwner, SceneValue, ScriptThread, SharedRuntime, ThreatLevel,
-    WallNow, WallclockZone, ZoneLookup, date_text, gmt_seconds, lookup_zone, timestamp_text,
-    unix_seconds, wallclock_seconds,
+    NoWorld, OsslGate, POST_DATASERVER_BYTES, RegionClock, RegionSink, RemoteDataPost, RezError,
+    RezRouting, SceneAnswer, SceneBridge, SceneCall, SceneOwner, SceneValue, ScriptThread,
+    SharedRuntime, ThreatLevel, WallNow, WallclockZone, ZoneLookup, date_text, gmt_seconds,
+    lookup_zone, timestamp_text, unix_seconds, wallclock_seconds,
 };
 use glam::Vec3;
 use tokio::sync::oneshot;
@@ -13639,6 +13639,28 @@ impl Scene {
             .filter(|item| item.asset_type == ASSET_TYPE_LSL_TEXT)
             .collect();
         scripts.sort_by_key(|item| (item.name.as_str(), item.item_id.as_u128()));
+        // The cap lands before the copies, not after them: the thread's own
+        // check would refuse an over-bound answer once per script — the
+        // allocation it bounds made as many times as the prim holds scripts,
+        // and as many readouts — so the fan-out checks the same bound once
+        // here and posts nothing. The readout carries the thread's limit id,
+        // kind and route and the same observed byte length; the call still
+        // answers its query and no script hears an event, exactly as the
+        // per-script refusals left it. An empty prim posts nothing either
+        // way and reports nothing.
+        if !scripts.is_empty() && text.len() > POST_DATASERVER_BYTES {
+            refuse(
+                SCRIPT_DATASERVER_POST,
+                Kind::Hard,
+                POST_DATASERVER_BYTES as u64,
+                text.len() as u64,
+                "dataserver-post",
+            );
+            log::warn!(
+                "ferroan-scene: a notecard answer over the dataserver post cap was refused before the fan-out; no script of the prim hears it"
+            );
+            return;
+        }
         for item in scripts {
             let post = DataserverPost {
                 other_script: item.item_id != asker,

@@ -29,7 +29,7 @@
 
 use super::*;
 use crate::notecard::{ASSET_TYPE_NOTECARD, Card};
-use ferroan_scripting::{DEBUG_CHANNEL, RegionNote, RunState, SessionState};
+use ferroan_scripting::{DEBUG_CHANNEL, POST_DATASERVER_BYTES, RegionNote, RunState, SessionState};
 use std::time::{Duration, Instant};
 
 /// The frozen clock's base, nonzero as the timer replay's is, so every wake
@@ -131,6 +131,18 @@ const SCRIPT_SEGMENT: &[u8] = br#"default {
         else { llSay(0, "asked-false"); }
     }
     dataserver(key query_id, string data) { llSay(0, "seg: [" + data + "]"); }
+}"#;
+
+/// The over-cap segment reader: a segment of `card`'s line 0 naming more
+/// units than the line carries, so the answer is the whole line — the test
+/// hands in a card whose line runs past the dataserver post cap.
+const SCRIPT_SEGMENT_BIG: &[u8] = br#"default {
+    state_entry() {
+        key q = iwGetNotecardSegment("card", 0, 0, 2000000);
+        if (q != NULL_KEY) { llSay(0, "asked"); }
+        else { llSay(0, "asked-false"); }
+    }
+    dataserver(key query_id, string data) { llSay(0, "seg-heard: " + data); }
 }"#;
 
 /// The empty-name reader: the segment call's silent gate (5832) — NULL_KEY
@@ -847,6 +859,109 @@ fn a_segment_read_answers_the_substring_it_named() {
         .expect("the answer posts");
     run.step_to(T0 + 100);
     run.wait_say("seg: [ne ]");
+    run.assert_quiet();
+}
+
+/// The post cap's place: before the copies, not after them. An over-bound
+/// segment answer refuses once — one readout under `script.dataserver-post-bytes`
+/// instead of one per script — while the call still answers its query and no
+/// script of the prim hears an event: the script's observables are what the
+/// per-script refusals left them, and the prim's allocation and the readout
+/// count are what the move buys. The counter delta is sound in this binary:
+/// the id is raised only by `post_dataserver`'s refusal, reachable here only
+/// through the fan-out, and no other test of this file posts an over-bound
+/// answer (the thread's own cap tests live in another binary).
+#[test]
+fn an_over_cap_segment_answer_is_refused_once_before_the_fanout_copies() {
+    let readouts = |metrics: &str| -> u64 {
+        metrics
+            .lines()
+            .find(|l| {
+                l.starts_with(
+                    "ferroan_limit_hits_total{limit=\"script.dataserver-post-bytes\",action=\"refuse\"}",
+                )
+            })
+            .and_then(|l| l.rsplit(' ').next())
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0)
+    };
+    let before = readouts(&ferroan_diag::metrics());
+    // The line runs 4 KiB past the cap; the segment names twice that, and
+    // `notecard_segment_answer` clamps it to the whole line.
+    let big = "x".repeat(POST_DATASERVER_BYTES + 4096);
+    let mut part = notecard_part();
+    part.items.push(script_row(NC_ITEM_SECOND, "aaa"));
+    let frame = notecard_frame(notecard_config(""), vec![part]);
+    let (thread, notes, tx) = Run::open(&frame);
+    let mut run = Run::at(Arc::clone(&thread), notes, NC_ITEM_MAIN);
+    // The second script first, as the fan-out test holds it: both sessions
+    // are held before the answer posts, so the prim holds two scripts' worth
+    // of refusal the pre-check replaces.
+    run.start(
+        &frame,
+        script_item(NC_ITEM_SECOND, Uuid::from_u128(NC_ROOT_UUID)),
+        SCRIPT_SECOND,
+        tx.clone(),
+    );
+    run.start(
+        &frame,
+        script_item(NC_ITEM_MAIN, Uuid::from_u128(NC_ROOT_UUID)),
+        SCRIPT_SEGMENT_BIG,
+        tx,
+    );
+    run.drain();
+    assert!(
+        run.says.contains(&(0, "second-entered".to_string())),
+        "the second script did not enter: {:?}",
+        run.says
+    );
+    let mut inbox = frame.notecard_inbox().expect("the inbox is there");
+    let job = inbox.try_recv().expect("the read queued its fetch");
+    assert_eq!(
+        job.read,
+        NotecardRead::Segment {
+            line: 0,
+            start_offset: 0,
+            max_length: 2_000_000,
+        },
+        "the segment read's numbers are not the call's"
+    );
+    frame
+        .notecard_fetched(job, NotecardFetch::Card(Arc::new(Card::new(&big))))
+        .expect("the answer posts");
+    run.step_to(T0 + 100);
+    run.wait_say("asked");
+    // The refusal rides the frame's request loop, not this call — the post
+    // only promises the frame took it — so wait for the readout the way the
+    // replay waits for its says, let it settle, and count it. One readout
+    // for the one answer: the per-script refusal the pre-check replaced would
+    // have read two here, the prim holding two scripts, both landing in the
+    // frame's one fan-out pass; the settle keeps a mid-pass observation from
+    // standing in for the finished one.
+    let deadline = Instant::now() + NC_WAIT;
+    loop {
+        if readouts(&ferroan_diag::metrics()).saturating_sub(before) >= 1 {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the over-bound answer never reported"
+        );
+        std::thread::sleep(NC_TICK);
+    }
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(
+        readouts(&ferroan_diag::metrics()).saturating_sub(before),
+        1,
+        "the over-bound answer did not report exactly once"
+    );
+    assert!(
+        !run.says
+            .iter()
+            .any(|(_, s)| s.starts_with("seg-heard") || s.starts_with("second-heard")),
+        "an over-bound answer reached a script: {:?}",
+        run.says
+    );
     run.assert_quiet();
 }
 
