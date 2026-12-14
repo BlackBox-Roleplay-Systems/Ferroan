@@ -440,12 +440,17 @@ mod tests {
     #[test]
     fn the_post_bound_counts_the_four_texts_together() {
         assert!(admit_email_post(&mail(64)), "an ordinary mail passes");
-        // The three short texts together carry 30 bytes, so the message may
-        // reach the cap and one byte less: 16,384 - 30.
-        let at = mail(EMAIL_POST_BYTES - 30);
+        // The three short texts are the pin suite's own stand-in's — 10 bytes of
+        // time, 18 of sender and 4 of subject — so the message is what reaches
+        // the cap, and the bound counts the four together and not the message
+        // alone. The count is read off an empty-message mail rather than written
+        // down twice, and the writing-down is what the last line holds.
+        let fixed = mail(0).text_bytes();
+        assert_eq!(fixed, 32, "the three short texts' own count");
+        let at = mail(EMAIL_POST_BYTES - fixed);
         assert_eq!(at.text_bytes(), EMAIL_POST_BYTES);
         assert!(admit_email_post(&at), "the cap itself passes");
-        let over = mail(EMAIL_POST_BYTES - 29);
+        let over = mail(EMAIL_POST_BYTES - fixed + 1);
         assert_eq!(over.text_bytes(), EMAIL_POST_BYTES + 1);
         assert!(!admit_email_post(&over), "one byte past is dropped");
     }
