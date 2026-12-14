@@ -1,5 +1,5 @@
 // Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Root-transition ordering and cancellation through the actual circuit handler.
 //! C# sources and their licences are recorded in circuit.rs.
@@ -276,6 +276,7 @@ async fn held_reporting_keeps_transport_running_and_allows_completion_logout_or_
                     chat: None,
                     login_scene: None,
                     names: None,
+                    world_map: None,
                     throttles: None,
                     seated: None,
                 },
@@ -333,6 +334,174 @@ async fn held_reporting_keeps_transport_running_and_allows_completion_logout_or_
             }
         }
     }
+}
+
+/// The source the serve-path test below runs its installed map on: one row per
+/// cell of the metre rectangle it was asked for, named after the cell as the
+/// grid service lists the regions inside a requested range.
+struct ServeCells;
+
+fn cell(value: i32) -> i32 {
+    value / 256
+}
+
+impl crate::MapBlockSource for ServeCells {
+    fn range(
+        &self,
+        _scope: Uuid,
+        min_x: i32,
+        max_x: i32,
+        min_y: i32,
+        max_y: i32,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Vec<crate::MapBlockRow>> + Send + '_>>
+    {
+        let rows = (cell(min_x)..=cell(max_x))
+            .flat_map(move |x| {
+                (cell(min_y)..=cell(max_y)).map(move |y| crate::MapBlockRow {
+                    region_name: format!("{x},{y}"),
+                    loc_x: x * 256,
+                    loc_y: y * 256,
+                    size_x: 256,
+                    size_y: 256,
+                    access: 13,
+                    terrain_image: Uuid::from_u128(0x11),
+                    parcel_image: Uuid::from_u128(0xaa),
+                })
+            })
+            .collect();
+        Box::pin(std::future::ready(rows))
+    }
+}
+
+/// The serve path hands the circuit the region's world map and the map answers
+/// a `MapBlockRequest` off the wire. This drives `serve_socket_reporting` with
+/// the `ServeExtra.world_map` slot filled — production's one construction site
+/// for it — sends a real request and waits for the `MapBlockReply` on Land.
+/// The circuit-level test in `circuit_tests.rs` assigns `state.map_blocks` by
+/// hand and the State-level harnesses here pass `world_map: None`, so this is
+/// the only test the assignment in the serve path has: remove it, and no
+/// request is ever answered.
+#[tokio::test(start_paused = true)]
+async fn a_served_circuit_answers_a_map_block_request_on_land() {
+    use ferroan_protocol::msgs::MapBlockReply;
+
+    let (incoming, receiver) = tokio::sync::mpsc::channel(8);
+    let io = Arc::new(QueuedIo {
+        incoming: tokio::sync::Mutex::new(receiver),
+        outgoing: RecordedIo::default(),
+    });
+    let (notify, notification) = oneshot::channel();
+    let source = Arc::new(ServeCells);
+    let world = WorldMap::start(
+        Arc::clone(&source) as Arc<dyn crate::MapBlockSource>,
+        identity().region_id,
+    );
+    let serving_io = Arc::clone(&io);
+    let serving = tokio::spawn(async move {
+        serve_socket_reporting(
+            serving_io.as_ref(),
+            identity(),
+            HandshakeConfig::for_region(identity().region_id),
+            ArrivalConfig::default(),
+            CircuitTiming {
+                ack_timeout: Duration::from_secs(10),
+                ..CircuitTiming::default()
+            },
+            None,
+            SceneThrottle::stock(),
+            ServeExtra {
+                root_arrival: Some(notify),
+                connected: None,
+                pending: None,
+                stop: None,
+                chat: None,
+                login_scene: None,
+                names: None,
+                world_map: Some(world),
+                throttles: None,
+                seated: None,
+            },
+        )
+        .await
+    });
+    let mut login = UseCircuitCode::default();
+    login.circuit_code.id = identity().agent_id;
+    login.circuit_code.session_id = identity().session_id;
+    login.circuit_code.code = identity().circuit_code;
+    enqueue(&incoming, &login, 1).await;
+    enqueue(&incoming, &movement(), 2).await;
+    let token = notification.await.unwrap();
+    // The root visit completes as it does in production: the notification's
+    // token is completed and the arrival's own land packets go out beside the
+    // map reply, which the filter below picks out by message number.
+    token.complete();
+
+    let mut request = MapBlockRequest::default();
+    request.agent_data.agent_id = identity().agent_id;
+    request.agent_data.session_id = identity().session_id;
+    request.agent_data.flags = 0x10002;
+    request.position_data.min_x = 16;
+    request.position_data.max_x = 17;
+    request.position_data.min_y = 32;
+    request.position_data.max_y = 32;
+    enqueue(&incoming, &request, 3).await;
+
+    // The worker answers on its own pass; the serve loop drains the answer and
+    // sends it on Land on a later iteration, which the clock advance wakes.
+    tokio::time::advance(Duration::from_millis(500)).await;
+    for _ in 0..128 {
+        let replies: Vec<_> = io
+            .outgoing
+            .0
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|bytes| parse_packet(bytes).unwrap())
+            .filter(|packet| packet.id == MapBlockReply::ID)
+            .collect();
+        if !replies.is_empty() {
+            assert_eq!(replies.len(), 1, "one reply for a two-cell rectangle");
+            let decoded = replies[0]
+                .decode::<MapBlockReply>()
+                .expect("the reply decodes");
+            assert_eq!(decoded.agent_data.agent_id, identity().agent_id);
+            assert_eq!(
+                decoded.agent_data.flags, 2,
+                "the reply carries the low 16 bits of the request's flag"
+            );
+            let names: Vec<String> = decoded
+                .data
+                .iter()
+                .map(|block| {
+                    // The field carries its terminator (LLClientView.cs
+                    // 2167-2170), as in the circuit-level test.
+                    let mut name = block.name.clone();
+                    name.pop();
+                    String::from_utf8_lossy(&name).into_owned()
+                })
+                .collect();
+            assert_eq!(
+                names,
+                ["16,32", "17,32"],
+                "one block per region in the rectangle, from the installed map"
+            );
+            assert!(
+                decoded
+                    .data
+                    .iter()
+                    .all(|block| block.access == 13 && block.map_image_id == Uuid::from_u128(0xaa)),
+                "the blocks carry the row's access and, under flag 2, its parcel image"
+            );
+            assert!(
+                !serving.is_finished(),
+                "the circuit is still serving after the reply"
+            );
+            return;
+        }
+        tokio::time::advance(Duration::from_millis(250)).await;
+        tokio::task::yield_now().await;
+    }
+    panic!("no MapBlockReply came back on Land");
 }
 
 fn handshakes(io: &RecordedIo) -> usize {

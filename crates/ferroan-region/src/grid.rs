@@ -25,9 +25,12 @@
 //
 // Ported to Rust for Ferroan from
 //   Source/OpenSim.Services.Connectors/Grid/GridServicesConnector.cs
-//   Source/OpenSim.Services.Interfaces/IGridService.cs (GridRegion.ToKeyValuePairs)
+//     (GetRegionRange 425-474)
+//   Source/OpenSim.Services.Interfaces/IGridService.cs
+//     (GridRegion.ToKeyValuePairs 411-439, the dictionary constructor 326-409)
 //   Source/OpenSim.Server.Base/ProtocolVersions.cs
 //   Read with Source/OpenSim.Server.Handlers/Grid/GridServerPostHandler.cs
+//     (GetRegionRange 414-461, which answers the range)
 //   and Source/OpenSim.Region.CoreModules/ServiceConnectorsOut/Grid/RegionGridServiceConnector.cs
 //   Source/OpenSim.Services.Connectors/Presence/PresenceServicesConnector.cs
 //   Source/OpenSim.Services.Connectors/GridUser/GridUserServicesConnector.cs
@@ -43,12 +46,19 @@
 //   (account names and the GridUser UserID read at c401bceecd1684832ae8ba86a31b5ee01a4ded7b)
 // The getaccount locality field follows Source/OpenSim.Services.Interfaces/IUserAccountService.cs
 // at c401bceecd1684832ae8ba86a31b5ee01a4ded7b.
+// The grid range read and the dictionary constructor it mirrors follow
+// OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+// (Pin10, docs/REFERENCES.md).
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! Region registration, presence verification and logout through C# Robust.
 //! Transport has a 30 second deadline and ferroan-http's bounded XML reader.
-//! No retries: startup fails when registration is refused or unconfirmed.
+//! Registration is not retried: startup fails when it is refused or
+//! unconfirmed. Serve-end Presence logout retries a transport failure up to
+//! [`LOGOUT_ATTEMPTS`] times (Q269): the pinned side makes one best-effort
+//! attempt and ignores the result, so one dropped POST would leave the
+//! session row until the next login or a region restart.
 
 mod neighbours;
 pub use neighbours::{VisibleNeighbour, VisibleNeighbours};
@@ -58,7 +68,8 @@ use std::io;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::Duration;
 
-use ferroan_diag::{Kind, NEIGHBOUR_DNS};
+use ferroan_client::{MapBlockRow, REGION_SIZE};
+use ferroan_diag::{Kind, NEIGHBOUR_DNS, REGION_PRESENCE_LOGOUT};
 use ferroan_http::{Field, FieldMap};
 use uuid::Uuid;
 
@@ -67,10 +78,25 @@ use uuid::Uuid;
 const NEIGHBOUR_DNS_WAIT: Duration = Duration::from_secs(2);
 
 use crate::config::RegionConfig;
+// The pin's number readers trim ASCII whitespace only, measured over seventeen
+// code points and recorded with `crate::xmlrpc::trim_pin_whitespace` (Q568).
+// `IGridService.cs` 331-352 reads these cells through the same `Convert`
+// methods, and one cell it refuses empties the whole range.
+use crate::xmlrpc::trim_pin_whitespace;
 
 const MAX_SERVICE_REPLY: usize = 1024 * 1024;
 /// Account level lookup during admission. A miss or a timeout is not a god.
 const ACCOUNT_LEVEL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+/// Transport attempts one serve-end Presence logout may make (Q269). The
+/// pinned C# detector attempts once and ignores the result
+/// (`PresenceDetector.cs` 94); a dropped POST leaves the session row until
+/// the next login or a region restart. Each attempt keeps the shared 30
+/// second transport deadline and opens a fresh connection, so a stalled
+/// socket does not carry over to the retry. A refused reply is not retried:
+/// it is the service's verdict, and for `logout` the row is already absent.
+const LOGOUT_ATTEMPTS: u64 = 3;
+/// Pause between Presence logout attempts.
+const LOGOUT_RETRY_DELAY: Duration = Duration::from_millis(250);
 
 #[derive(Debug, thiserror::Error)]
 pub enum GridError {
@@ -132,8 +158,44 @@ impl PresenceClient {
         }
     }
 
+    /// Scene's PresenceDetector.OnConnectionClose logout (`PresenceDetector.cs`
+    /// 89-95). The pinned connector makes one attempt and swallows the
+    /// failure (`PresenceServicesConnector.cs` 124-161), and the detector
+    /// ignores the bool; Ferroan retries a transport failure on a fresh
+    /// connection up to [`LOGOUT_ATTEMPTS`] times and reports the exhausted
+    /// bound under `region.presence-logout` (Q269). A refused reply is the
+    /// service's verdict — for `logout` the row is already absent
+    /// (`PresenceServerPostHandler.cs` 129-143) — and is returned as-is.
     pub async fn logout(&self, session_id: Uuid) -> Result<(), GridError> {
-        service_result(&service_form(&self.endpoint, &presence_fields("logout", session_id)).await?)
+        let fields = presence_fields("logout", session_id);
+        let mut attempt = 0;
+        loop {
+            attempt += 1;
+            let posted = service_form(&self.endpoint, &fields)
+                .await
+                .and_then(|reply| service_result(&reply));
+            match posted {
+                Ok(()) => return Ok(()),
+                Err(error @ GridError::Http(_)) if attempt < LOGOUT_ATTEMPTS => {
+                    tracing::warn!(
+                        "ferroan-region: presence logout transport failure on attempt {attempt} of {LOGOUT_ATTEMPTS}: {error}; retrying on a fresh connection"
+                    );
+                    tokio::time::sleep(LOGOUT_RETRY_DELAY).await;
+                }
+                Err(error) => {
+                    if matches!(error, GridError::Http(_)) {
+                        ferroan_diag::refuse(
+                            REGION_PRESENCE_LOGOUT,
+                            Kind::Hard,
+                            LOGOUT_ATTEMPTS,
+                            attempt,
+                            "presence",
+                        );
+                    }
+                    return Err(error);
+                }
+            }
+        }
     }
 
     /// PresenceDetector.AddRegion and RemoveRegion. The connector sends no SessionID.
@@ -281,7 +343,11 @@ pub(crate) async fn account_user_level(
     scope: Uuid,
     agent: Uuid,
 ) -> Option<crate::staff::AccountLevel> {
-    let result = get_account(uri, scope, agent, ACCOUNT_LEVEL_TIMEOUT).await?;
+    let result = match get_account(uri, scope, agent, ACCOUNT_LEVEL_TIMEOUT).await {
+        Ok(Some(result)) => result,
+        // A failed call is not a god, the same as a miss.
+        Ok(None) | Err(_) => return None,
+    };
     let level = match result.get("UserLevel") {
         Some(Field::Str(text)) => text.trim().parse().ok(),
         Some(Field::Int(value)) => Some(*value),
@@ -301,46 +367,64 @@ pub(crate) async fn account_user_level(
 }
 
 /// `UserAccountServicesConnector.GetUserAccount`: the account's first and
-/// last name. A missing service, a failed call or no account is `None`.
-pub async fn account_name(uri: &str, scope: Uuid, agent: Uuid) -> Option<(String, String)> {
-    let result = get_account(uri, scope, agent, std::time::Duration::from_secs(30)).await?;
+/// last name, as `Result<Option<..>, GridError>`. A failed call — a transport
+/// error, a non-2xx status or a reply that is not valid utf-8 — is `Err`;
+/// C#'s connector catches that, logs it and hands its caller a null account.
+/// A missing service or a reply without a `result` map is `Ok(None)`, the C#
+/// null account too, whose branch in the 386 handler answers
+/// `Unknown`/`Unknown`.
+pub async fn account_name(
+    uri: &str,
+    scope: Uuid,
+    agent: Uuid,
+) -> Result<Option<(String, String)>, GridError> {
+    let Some(result) = get_account(uri, scope, agent, std::time::Duration::from_secs(30)).await?
+    else {
+        return Ok(None);
+    };
     let text = |key: &str| match result.get(key) {
         Some(Field::Str(value)) => value.clone(),
         _ => String::new(),
     };
-    Some((text("FirstName"), text("LastName")))
+    Ok(Some((text("FirstName"), text("LastName"))))
 }
 
 /// `UserAccountService.GetUserAccount` is not null. An empty service URI, the
 /// zero id, a failed call or a missing account is false. The reply body is
 /// not logged.
 pub async fn user_exists(uri: &str, scope: Uuid, agent: Uuid) -> bool {
-    get_account(uri, scope, agent, std::time::Duration::from_secs(30))
-        .await
-        .is_some()
+    matches!(
+        get_account(uri, scope, agent, std::time::Duration::from_secs(30)).await,
+        Ok(Some(_))
+    )
 }
 
-/// The `result` map of `METHOD=getaccount`. The reply body is not logged.
+/// The `result` map of `METHOD=getaccount`, or `Err` when the call itself
+/// failed: a transport error, a non-2xx status or an unreadable reply (a
+/// size limit or bytes that are not utf-8). The C# connector's
+/// `SendAndGetReply` catches those (`WebUtil.MakeRequest` throws, and
+/// `ParseXmlResponse` never does), logs them and answers a null account. A
+/// reply without a `result` map is a miss, `Ok(None)`; a malformed XML body
+/// parses as an empty map, a miss too, as C#'s `[]` is. The reply body is not
+/// logged.
 async fn get_account(
     uri: &str,
     scope: Uuid,
     agent: Uuid,
     timeout: std::time::Duration,
-) -> Option<FieldMap> {
+) -> Result<Option<FieldMap>, GridError> {
     if uri.is_empty() || agent.is_nil() {
-        return None;
+        return Ok(None);
     }
     let endpoint = format!("{}/accounts", uri.trim_end_matches('/'));
     let mut fields = service_fields("getaccount");
     fields.insert("ScopeID".into(), Field::Str(scope.to_string()));
     fields.insert("UserID".into(), Field::Str(agent.to_string()));
-    let mut reply = service_form_within(&endpoint, &fields, timeout)
-        .await
-        .ok()?;
-    match reply.shift_remove("result")? {
-        Field::Map(result) => Some(result),
+    let mut reply = service_form_within(&endpoint, &fields, timeout).await?;
+    Ok(match reply.shift_remove("result") {
+        Some(Field::Map(result)) => Some(result),
         _ => None,
-    }
+    })
 }
 
 pub(crate) fn service_fields(method: &str) -> FieldMap {
@@ -469,6 +553,188 @@ impl GridClient {
         let port = located.endpoint.port();
         located.endpoint = endpoint_for(&host, port).await;
         Ok(Some(located))
+    }
+
+    /// `GetRegionRange` (GridServicesConnector.cs 425-474): every grid region
+    /// whose cell falls in the rectangle, in the order the service listed them.
+    ///
+    /// The handler answers one `region<i>` map per region, or `result` = "null"
+    /// for none (GridServerPostHandler.cs 444-457), so a value that is not a map
+    /// is not a row. One row that cannot be read empties the whole answer: the
+    /// connector's `try` wraps the loop and its catch answers `[]`
+    /// (GridServicesConnector.cs 438-473), which is what the world map sees as
+    /// an empty range.
+    pub async fn region_range(
+        &self,
+        scope: Uuid,
+        min_x: i32,
+        max_x: i32,
+        min_y: i32,
+        max_y: i32,
+    ) -> Result<Vec<MapBlockRow>, GridError> {
+        let mut fields = FieldMap::new();
+        for (key, value) in [
+            ("SCOPEID", scope.to_string()),
+            ("XMIN", min_x.to_string()),
+            ("XMAX", max_x.to_string()),
+            ("YMIN", min_y.to_string()),
+            ("YMAX", max_y.to_string()),
+            ("METHOD", "get_region_range".to_string()),
+        ] {
+            fields.insert(key.to_owned(), Field::Str(value));
+        }
+        let reply = grid_form(&self.endpoint, &fields).await?;
+        let mut rows = Vec::new();
+        for value in reply.values() {
+            let Field::Map(map) = value else {
+                continue;
+            };
+            let Some(row) = parse_range_row(map) else {
+                // The connector's catch logs before it answers `[]`
+                // (GridServicesConnector.cs 468-473, `m_log.LogDebug` naming the
+                // grid URI and the exception), and the sibling `Err` arm in
+                // `world_map.rs` 90-102 logs the transport case with
+                // `tracing::warn!` and cites the same lines. A row that cannot
+                // be read empties the whole range and the world map answers
+                // every click with `NonExistent`, so the refusal has to be
+                // visible or the map simply goes quiet.
+                // The pin's level is debug; this warns, because a reply that
+                // arrived and was refused is a different case from one that
+                // never did, and because the sibling already set that level for
+                // the grid's other refusal. No bound is reported here: the pin
+                // counts nothing on this path and there is no cap to report
+                // against, so this is a log line and not a `ferroan_diag` id.
+                tracing::warn!(
+                    scope = %scope,
+                    min_x,
+                    max_x,
+                    min_y,
+                    max_y,
+                    rows_read = rows.len(),
+                    "grid region range row refused: the range is empty"
+                );
+                return Ok(Vec::new());
+            };
+            rows.push(row);
+        }
+        Ok(rows)
+    }
+}
+
+/// `new GridRegion(Dictionary)` (IGridService.cs 326-409), read for the fields
+/// `MapBlockFromGridRegion` (WorldMapModule.cs 1110-1140) copies.
+///
+/// A key that is present but cannot be read is `None`, which empties the range
+/// as the connector's catch does. A key that is absent takes the constructor's
+/// own default. `uuid` is read and dropped: a block carries no region id.
+/// The eight keys the constructor hard-reads and can throw on are `uuid`,
+/// `locX`, `locY`, `sizeX`, `sizeY`, `access`, `flags` (357-358) and
+/// `owner_uuid` (396-397); `flags` and `owner_uuid` are read and dropped like
+/// `uuid`, because a block carries neither. What the constructor reads
+/// leniently is not validated: `serverPort` and `serverHttpPort` go through
+/// `TryParse` (370-383), the two textures through `UUID.TryParse` (388, 391),
+/// and `serverIP`, `serverURI`, `regionSecret`, `Token` and
+/// `viewerLocalAddress` are string values the reply's parser only ever yields
+/// as strings, so none of them can throw here.
+fn parse_range_row(map: &FieldMap) -> Option<MapBlockRow> {
+    match map.get("uuid") {
+        // `new UUID((string)kvp["uuid"])` (328-329): a malformed id throws.
+        // The acceptance is the constructor's and not `Uuid::parse_str`'s: the
+        // constructor reads a leading id out of a longer text and refuses a
+        // braced or `urn:uuid:` cell outright, where `parse_str` reads both
+        // (IGridService.cs 329; the probe behind `omv_uuid_ctor` records the
+        // two apart over 78 spellings). A cell the pin throws on empties the
+        // whole range through the connector's catch, so this refuses it too.
+        None => {}
+        Some(Field::Str(text)) => {
+            ferroan_services::groups::omv_uuid_ctor(text).ok()?;
+        }
+        _ => return None,
+    }
+    let loc_x = taken_i32(map, "locX", 0)?;
+    let loc_y = taken_i32(map, "locY", 0)?;
+    let mut size_x = taken_i32(map, "sizeX", REGION_SIZE)?;
+    // 342-345: the `else` branch assigns RegionSizeX, not RegionSizeY, so a row
+    // with no sizeY overwrites a parsed sizeX with 256 and leaves RegionSizeY at
+    // its zero default. The fixture's `sizeX-512-without-sizeY` row records it.
+    let size_y = if map.contains_key("sizeY") {
+        taken_i32(map, "sizeY", 0)?
+    } else {
+        size_x = REGION_SIZE;
+        0
+    };
+    let name = match map.get("regionName") {
+        None => String::new(),
+        Some(Field::Str(text)) => text.clone(),
+        _ => return None,
+    };
+    // `Convert.ToByte` (352): decimal, and a value outside 0..=255 is refused.
+    let access = match map.get("access") {
+        None => 0,
+        Some(Field::Str(text)) => {
+            u8::try_from(trim_pin_whitespace(text).parse::<i64>().ok()?).ok()?
+        }
+        _ => return None,
+    };
+    // `Convert.ToInt32` (357-358), behind the constructor's null test: a
+    // malformed flags cell throws, and the connector's catch empties the
+    // range, so the row is refused like the other throws. The block copy
+    // never carries the flags, and the pin reads them anyway.
+    match map.get("flags") {
+        None => {}
+        Some(Field::Str(text)) => {
+            trim_pin_whitespace(text).parse::<i32>().ok()?;
+        }
+        _ => return None,
+    }
+    // `new UUID(kvp["owner_uuid"].ToString())` (396-397): the throw the
+    // `uuid` key makes on the same malformed id, refused the same way, and by
+    // the same constructor acceptance the braced and `urn:uuid:` spellings
+    // refuse here as they do there.
+    match map.get("owner_uuid") {
+        None => {}
+        Some(Field::Str(text)) => {
+            ferroan_services::groups::omv_uuid_ctor(text).ok()?;
+        }
+        _ => return None,
+    }
+    Some(MapBlockRow {
+        region_name: name,
+        loc_x,
+        loc_y,
+        size_x,
+        size_y,
+        access,
+        // `UUID.TryParse` (387-391) leaves the field at zero when it fails.
+        terrain_image: image(map, "regionMapTexture"),
+        parcel_image: image(map, "parcelMapTexture"),
+    })
+}
+
+/// One map image key. A missing or malformed id is the zero uuid: the pin
+/// reads both through `UUID.TryParse` (IGridService.cs 388, 391), which
+/// leaves the field at zero on any cell it refuses rather than reading an id
+/// out of it. A braced or `urn:uuid:` spelling is one it refuses and
+/// `Uuid::parse_str` does not, so a cell the pin leaves at zero would
+/// otherwise be copied into the block's map-image id.
+/// [`ferroan_scene::omv_uuid`] is the pin's acceptance.
+fn image(map: &FieldMap, key: &str) -> Uuid {
+    match map.get(key) {
+        Some(Field::Str(text)) => ferroan_scene::omv_uuid(text),
+        _ => Uuid::nil(),
+    }
+}
+
+/// `Convert.ToInt32` with the constructor's own default for an absent key
+/// (IGridService.cs 331-340). Unlike [`taken_u32`], a negative position is
+/// readable: a region west of the origin is a real row. The trim is the pin's
+/// five ASCII whitespace code points, not `str::trim`'s seventeen.
+fn taken_i32(map: &FieldMap, key: &str, default: i32) -> Option<i32> {
+    match map.get(key) {
+        None => Some(default),
+        Some(Field::Str(text)) => trim_pin_whitespace(text).parse::<i32>().ok(),
+        Some(Field::Int(number)) => Some(*number),
+        _ => None,
     }
 }
 
@@ -987,6 +1253,270 @@ mod tests {
             }))
         ));
         serving.abort();
+    }
+
+    /// Read one complete HTTP request: the headers to the blank line, then
+    /// the `Content-Length` body. A truncated request reddens instead of
+    /// being recorded half.
+    async fn read_request(socket: &mut tokio::net::TcpStream) -> String {
+        use tokio::io::AsyncReadExt;
+        let mut buffer = Vec::new();
+        let mut chunk = [0u8; 1024];
+        loop {
+            let read = socket.read(&mut chunk).await.unwrap();
+            assert!(read > 0, "the client closed before a complete request");
+            buffer.extend_from_slice(&chunk[..read]);
+            let Some(head_end) = buffer.windows(4).position(|window| window == b"\r\n\r\n") else {
+                continue;
+            };
+            let head = String::from_utf8_lossy(&buffer[..head_end]).to_string();
+            let mut length = 0;
+            for line in head.lines() {
+                if let Some((name, value)) = line.split_once(':')
+                    && name.eq_ignore_ascii_case("content-length")
+                {
+                    length = value.trim().parse().unwrap_or(0);
+                }
+            }
+            while buffer.len() < head_end + 4 + length {
+                let read = socket.read(&mut chunk).await.unwrap();
+                assert!(read > 0, "the request body was cut short");
+                buffer.extend_from_slice(&chunk[..read]);
+            }
+            return String::from_utf8_lossy(&buffer).into_owned();
+        }
+    }
+
+    /// Q269: the CI `live services (grid)` failure. A logout POST that does
+    /// not answer leaves the session row, and the pinned detector's single
+    /// best-effort attempt cannot recover; the Ferroan side retries the same
+    /// failure on a fresh connection. The first two POSTs here are dropped
+    /// without a reply and the third succeeds.
+    #[tokio::test]
+    async fn presence_logout_retries_a_transport_failure_and_succeeds() {
+        use std::sync::{Arc, Mutex};
+        use tokio::io::AsyncWriteExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let seen = requests.clone();
+        let serving = tokio::spawn(async move {
+            for index in 0..3 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let request = read_request(&mut socket).await;
+                seen.lock().unwrap().push(request);
+                if index < 2 {
+                    // No reply: the dropped-socket failure the settle window
+                    // used to give up on.
+                    drop(socket);
+                    continue;
+                }
+                let body = "<ServerResponse><result>Success</result></ServerResponse>";
+                let reply = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                socket.write_all(reply.as_bytes()).await.unwrap();
+                drop(socket);
+            }
+        });
+        let session = Uuid::from_u128(4);
+        let result = tokio::time::timeout(Duration::from_secs(5), async {
+            PresenceClient::new(&base).logout(session).await
+        })
+        .await
+        .expect("the retry bound keeps the logout fast");
+        assert!(matches!(result, Ok(())), "{result:?}");
+        serving.await.unwrap();
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 3, "two dropped POSTs, then the success");
+        for request in requests.iter() {
+            assert!(request.starts_with("POST /presence "), "{request}");
+            assert!(request.contains("METHOD=logout"), "{request}");
+            assert!(
+                request.contains(&format!("SessionID={session}")),
+                "{request}"
+            );
+        }
+    }
+
+    /// The bound is the readout: three dropped POSTs exhaust the retries,
+    /// the logout answers the transport failure, and `region.presence-logout`
+    /// reports the exhaustion with the attempts it spent.
+    #[tokio::test]
+    async fn presence_logout_reports_the_exhausted_bound_after_three_transport_failures() {
+        use std::sync::{Arc, Mutex};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let seen = requests.clone();
+        let serving = tokio::spawn(async move {
+            for _ in 0..3 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let request = read_request(&mut socket).await;
+                seen.lock().unwrap().push(request);
+                drop(socket);
+            }
+        });
+        let result = tokio::time::timeout(Duration::from_secs(5), async {
+            PresenceClient::new(&base).logout(Uuid::from_u128(5)).await
+        })
+        .await
+        .expect("an unbounded retry would hang here");
+        assert!(matches!(result, Err(GridError::Http(_))), "{result:?}");
+        // Assert on the recorded requests before awaiting the server: a
+        // logout that stops early leaves the mock waiting for a connection
+        // that never comes, and awaiting it would hang the mutant instead of
+        // reddening it. The lock is block-scoped: clippy's await-holding-lock
+        // follows the binding's scope, not the explicit drop, to the await.
+        {
+            let requests = requests.lock().unwrap();
+            assert_eq!(requests.len(), 3, "the bound stops after three attempts");
+        }
+        serving.abort();
+        let _ = serving.await;
+        let report = ferroan_diag::render();
+        assert!(
+            report.contains(
+                "limit region.presence-logout hard refuse configured=3 observed=3 route=presence"
+            ),
+            "{report}"
+        );
+    }
+
+    /// A refused reply is the service's verdict, not a transport failure:
+    /// `PresenceServerPostHandler.LogoutAgent` answers Failure exactly when
+    /// the row is already absent, so the logout returns without a retry.
+    #[tokio::test]
+    async fn presence_logout_refusal_is_a_verdict_and_is_not_retried() {
+        use std::sync::{Arc, Mutex};
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let seen = requests.clone();
+        let app = axum::Router::new().fallback(move |body: String| {
+            seen.lock().unwrap().push(body);
+            async { "<ServerResponse><result>Failure</result></ServerResponse>" }
+        });
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", socket.local_addr().unwrap());
+        let serving = tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
+        let session = Uuid::from_u128(6);
+        let result = tokio::time::timeout(Duration::from_secs(5), async {
+            PresenceClient::new(&base).logout(session).await
+        })
+        .await
+        .expect("a verdict returns without a retry");
+        assert!(
+            matches!(result, Err(GridError::Rejected { .. })),
+            "{result:?}"
+        );
+        serving.abort();
+        let requests = requests.lock().unwrap();
+        assert_eq!(requests.len(), 1, "a verdict is not retried");
+        assert!(requests[0].contains("METHOD=logout"));
+        assert!(requests[0].contains(&format!("SessionID={session}")));
+    }
+
+    #[tokio::test]
+    async fn the_account_lookup_separates_a_failed_call_from_a_miss() {
+        use std::collections::VecDeque;
+        use std::sync::{Arc, Mutex};
+        let scope = Uuid::from_u128(7);
+        let agent = Uuid::from_u128(8);
+        let replies = Arc::new(Mutex::new(VecDeque::<(u16, String)>::from([
+            (
+                200,
+                "<ServerResponse><result type=\"List\"><FirstName>Ann</FirstName><LastName>Smith</LastName></result></ServerResponse>".into(),
+            ),
+            (200, "<ServerResponse><result>null</result></ServerResponse>".into()),
+            (200, "<ServerResponse/>".into()),
+            (200, "not XML".into()),
+            (500, "<ServerResponse><result type=\"List\"/></ServerResponse>".into()),
+        ])));
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let seen = requests.clone();
+        let app = axum::Router::new().route(
+            "/accounts",
+            axum::routing::post(move |body: String| {
+                seen.lock().unwrap().push(body);
+                let (status, reply) = replies.lock().unwrap().pop_front().unwrap();
+                async move { (axum::http::StatusCode::from_u16(status).unwrap(), reply) }
+            }),
+        );
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", socket.local_addr().unwrap());
+        let serving = tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
+        assert!(matches!(
+            account_name(&base, scope, agent).await,
+            Ok(Some((first, last))) if first == "Ann" && last == "Smith"
+        ));
+        // C#'s `ParseXmlResponse` never throws: a null result, an empty reply
+        // and garbage all hand `GetUserAccount` a null account, a miss that
+        // Ferroan answers `Ok(None)` and its callers paint as Unknown/Unknown.
+        assert!(matches!(account_name(&base, scope, agent).await, Ok(None)));
+        assert!(matches!(account_name(&base, scope, agent).await, Ok(None)));
+        assert!(matches!(account_name(&base, scope, agent).await, Ok(None)));
+        // A non-2xx status is a failed call: `MakeRequest` throws, the C#
+        // connector catches and logs it, and Ferroan returns the error.
+        assert!(matches!(
+            account_name(&base, scope, agent).await,
+            Err(GridError::Http(ferroan_http::HttpError::Status {
+                status: 500
+            }))
+        ));
+        serving.abort();
+        for request in requests.lock().unwrap().iter() {
+            assert_eq!(
+                request,
+                &format!(
+                    "VERSIONMIN=1&VERSIONMAX=1&METHOD=getaccount&ScopeID={scope}&UserID={agent}"
+                )
+            );
+        }
+        // A refused connection is the other half of a failed call.
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let closed = format!("http://{}", socket.local_addr().unwrap());
+        drop(socket);
+        assert!(matches!(
+            account_name(&closed, scope, agent).await,
+            Err(GridError::Http(ferroan_http::HttpError::Transport(_)))
+        ));
+    }
+
+    #[tokio::test]
+    async fn user_exists_is_true_only_for_a_result_map() {
+        use std::collections::VecDeque;
+        use std::sync::{Arc, Mutex};
+        let scope = Uuid::from_u128(7);
+        let agent = Uuid::from_u128(8);
+        let replies = Arc::new(Mutex::new(VecDeque::<(u16, String)>::from([
+            (
+                200,
+                "<ServerResponse><result type=\"List\"><FirstName>Ann</FirstName></result></ServerResponse>".to_string(),
+            ),
+            (200, "<ServerResponse/>".to_string()),
+            (500, "<ServerResponse><result>Success</result></ServerResponse>".to_string()),
+        ])));
+        let remaining = replies.clone();
+        let app = axum::Router::new().route(
+            "/accounts",
+            axum::routing::post(move || {
+                let (status, reply) = replies.lock().unwrap().pop_front().unwrap();
+                async move { (axum::http::StatusCode::from_u16(status).unwrap(), reply) }
+            }),
+        );
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", socket.local_addr().unwrap());
+        let serving = tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
+        assert!(user_exists(&base, scope, agent).await);
+        // A failed call is false here as in C#, where GetUserAccount returns
+        // null and the caller's `!= null` check fails.
+        assert!(!user_exists(&base, scope, agent).await);
+        assert!(!user_exists(&base, scope, agent).await);
+        serving.abort();
+        // An empty service URI and the zero id never reach the wire.
+        assert!(!user_exists("", scope, agent).await);
+        assert!(!user_exists(&base, scope, Uuid::nil()).await);
+        assert!(remaining.lock().unwrap().is_empty());
     }
 
     #[test]
@@ -1525,6 +2055,169 @@ mod tests {
         serving.abort();
     }
 
+    /// `GetRegionRange` over the wire: the form the connector posts and the
+    /// rows read back out of the XML Robust answers, both taken from
+    /// `fixtures/world-map`'s recorded envelope. One row the pin's constructor
+    /// refuses empties the whole answer, as the connector's catch does.
+    #[tokio::test]
+    async fn region_range_reads_the_recorded_envelope() {
+        use std::sync::{Arc, Mutex};
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../../../fixtures/world-map/blocks.json")).unwrap();
+        let envelopes: Vec<serde_json::Value> = fixture["envelopes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|entry| entry["query"].is_string())
+            .cloned()
+            .collect();
+        assert!(
+            envelopes.len() >= 5,
+            "only {} recorded envelopes",
+            envelopes.len()
+        );
+        let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+        let recorded = Arc::clone(&seen);
+        let bodies = Arc::new(Mutex::new(
+            envelopes
+                .iter()
+                .map(|entry| entry["xml"].as_str().unwrap().to_owned())
+                .collect::<Vec<_>>(),
+        ));
+        let queued = Arc::clone(&bodies);
+        let app = axum::Router::new().fallback(move |body: String| {
+            recorded.lock().unwrap().push(body);
+            let next = queued.lock().unwrap().remove(0);
+            async move {
+                (
+                    axum::http::StatusCode::OK,
+                    [(axum::http::header::CONTENT_TYPE, "application/xml")],
+                    next,
+                )
+            }
+        });
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", socket.local_addr().unwrap());
+        let serving = tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
+        let client = GridClient {
+            endpoint: format!("{base}/grid"),
+        };
+        for entry in &envelopes {
+            let request = entry["request"].as_object().unwrap();
+            let scope = Uuid::parse_str(request["SCOPEID"].as_str().unwrap()).unwrap();
+            let number = |key: &str| request[key].as_str().unwrap().parse::<i32>().unwrap();
+            let rows = client
+                .region_range(
+                    scope,
+                    number("XMIN"),
+                    number("XMAX"),
+                    number("YMIN"),
+                    number("YMAX"),
+                )
+                .await
+                .unwrap();
+            let want: Vec<MapBlockRow> = entry["regions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|region| MapBlockRow {
+                    region_name: region["region_name"].as_str().unwrap().to_owned(),
+                    loc_x: region["loc_x"].as_i64().unwrap() as i32,
+                    loc_y: region["loc_y"].as_i64().unwrap() as i32,
+                    size_x: region["size_x"].as_i64().unwrap() as i32,
+                    size_y: region["size_y"].as_i64().unwrap() as i32,
+                    access: region["access"].as_u64().unwrap() as u8,
+                    terrain_image: Uuid::parse_str(region["terrain_image"].as_str().unwrap())
+                        .unwrap(),
+                    parcel_image: Uuid::parse_str(region["parcel_image"].as_str().unwrap())
+                        .unwrap(),
+                })
+                .collect();
+            assert_eq!(rows, want, "{}", entry["note"].as_str().unwrap());
+        }
+        let posted = seen.lock().unwrap().clone();
+        assert_eq!(posted.len(), envelopes.len());
+        for (body, entry) in posted.iter().zip(&envelopes) {
+            assert_eq!(body, entry["query"].as_str().unwrap(), "the posted form");
+        }
+        serving.abort();
+    }
+
+    /// Every key set `fixtures/world-map` recorded, read the way the connector
+    /// reads one: a row of strings out of the XML reply. Two of them carry no
+    /// `sizeY`, and `IGridService.cs` 342-345 assigns `RegionSizeX` in that
+    /// `else`, so a 512-wide row without a `sizeY` reads back 256 x 0 and the
+    /// same row with one reads back 512 x 256; the pair is what tells the
+    /// overwrite apart from a plain default. Ten key sets throw in the
+    /// constructor and a throw empties the whole range: four malformed cells,
+    /// two carrying a leading U+00A0 that `Convert.ToInt32` and
+    /// `Convert.ToByte` refuse because they trim the five ASCII whitespace code
+    /// points and no more, the two keys the block copy never carries — a
+    /// malformed `flags` cell and a malformed `owner_uuid` — and the braced
+    /// `uuid` and `owner_uuid` cells, which `new UUID(string)` (329, 397)
+    /// refuses where a parser reading the braced form accepts. The braced
+    /// `regionMapTexture` and `urn:uuid:` `parcelMapTexture` rows are the other
+    /// half and do not throw: `UUID.TryParse` (388, 391) leaves the image at
+    /// zero, so a reader that took either spelling would copy an id the pin
+    /// never read into the block's map-image field. `tailed-uuid` is the
+    /// constructor's other face and the one row that tells it apart from
+    /// `TryParse`: a valid id followed by a tail is constructed, the tail
+    /// ignored and the region read back as the leading id, where `TryParse`'s
+    /// whole-text acceptance would refuse the same cell and empty the range.
+    #[test]
+    fn a_recorded_key_set_reads_the_row_the_pin_read() {
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../../../fixtures/world-map/blocks.json")).unwrap();
+        let mut read = 0;
+        let mut refused = 0;
+        for entry in fixture["rows"].as_array().unwrap() {
+            let Some(pairs) = entry["pairs"].as_object() else {
+                continue; // `null-region` is a null region, not a key set
+            };
+            let mut map = FieldMap::new();
+            for (key, value) in pairs {
+                map.insert(key.clone(), Field::Str(value.as_str().unwrap().to_owned()));
+            }
+            let id = entry["id"].as_str().unwrap();
+            if entry["parsed"].is_null() {
+                assert!(
+                    entry["thrown"].is_string(),
+                    "{id} was refused with nothing thrown"
+                );
+                assert!(parse_range_row(&map).is_none(), "{id} threw at the pin");
+                refused += 1;
+                continue;
+            }
+            let row = parse_range_row(&map).unwrap_or_else(|| panic!("{id} read at the pin"));
+            let parsed = &entry["parsed"];
+            let field = |key: &str| parsed[key].as_str().unwrap();
+            let number = |key: &str| parsed[key].as_i64().unwrap() as i32;
+            assert_eq!(row.region_name, field("region_name"), "{id} name");
+            assert_eq!(row.loc_x, number("loc_x"), "{id} locX");
+            assert_eq!(row.loc_y, number("loc_y"), "{id} locY");
+            assert_eq!(row.size_x, number("size_x"), "{id} sizeX");
+            assert_eq!(row.size_y, number("size_y"), "{id} sizeY");
+            assert_eq!(
+                row.access,
+                parsed["access"].as_u64().unwrap() as u8,
+                "{id} access"
+            );
+            assert_eq!(
+                row.terrain_image.to_string(),
+                field("terrain_image"),
+                "{id} terrain"
+            );
+            assert_eq!(
+                row.parcel_image.to_string(),
+                field("parcel_image"),
+                "{id} parcel"
+            );
+            read += 1;
+        }
+        assert!(read >= 22, "only {read} key sets read");
+        assert_eq!(refused, 10, "the key sets the constructor throws on");
+    }
+
     #[tokio::test]
     async fn a_dns_name_resolves_to_ipv4_and_an_empty_host_does_not() {
         assert_eq!(
@@ -1606,5 +2299,115 @@ mod tests {
         serving.abort();
         assert_eq!(found.endpoint, "127.0.0.1:9100".parse().unwrap());
         assert_eq!(found.server_uri, "http://localhost:9200/");
+    }
+
+    /// splitmix64, the generator the other fuzz rounds use: seeded once, so
+    /// every run replays the same maps and a finding names its iteration.
+    struct FuzzRng(u64);
+
+    impl FuzzRng {
+        fn next(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^ (z >> 31)
+        }
+
+        fn below(&mut self, n: usize) -> usize {
+            (self.next() % n as u64) as usize
+        }
+    }
+
+    /// Random text from the characters the reply parsers disagree about.
+    fn fuzz_text(rng: &mut FuzzRng, max: usize) -> String {
+        let len = rng.below(max + 1);
+        let mut out = String::with_capacity(len);
+        for _ in 0..len {
+            match rng.below(6) {
+                0 => out.push(char::from(rng.next() as u8)),
+                1 => out.push(' '),
+                2 => out.push('%'),
+                3 => out.push('-'),
+                4 => out.push(char::from(b'0' + (rng.next() % 10) as u8)),
+                _ => out.push('x'),
+            }
+        }
+        out
+    }
+
+    /// One grid reply value: a string from the shapes the parsers reach (uuid
+    /// spellings, integers, hosts, ports, empty, junk, huge), or another
+    /// `Field` variant the reply never carries and the parsers must still
+    /// survive.
+    fn fuzz_field(rng: &mut FuzzRng) -> Field {
+        match rng.below(10) {
+            0 => Field::Str(Uuid::from_u128(rng.next() as u128).to_string()),
+            1 => Field::Str(format!("{}", (rng.next() % 385) as i32 - 128)),
+            2 => Field::Str(String::new()),
+            3 => Field::Str("  ".to_string()),
+            4 => Field::Str("http://127.0.0.1:9100/".to_string()),
+            5 => Field::Str(fuzz_text(rng, 64)),
+            6 => Field::Str("x".repeat(1 + rng.below(100_000))),
+            7 => Field::Int((rng.next() % 1_000) as i32 - 500),
+            8 => Field::List(vec![fuzz_text(rng, 8)]),
+            _ => match rng.below(3) {
+                0 => Field::Null,
+                1 => Field::Bool(rng.below(2) == 0),
+                _ => Field::Uuid(Uuid::from_u128(rng.next() as u128).to_string()),
+            },
+        }
+    }
+
+    /// Seeded fuzz (Q579): the grid reply readers under random maps. A grid
+    /// server answers `get_region_by_position` with a result map, and
+    /// `parse_located`, `located_host`, `taken_u32` and `endpoint_port` read
+    /// it. Every map carries the nine keys the reader knows, sometimes with
+    /// the wrong variant, sometimes with text no parser accepts; the readers
+    /// must answer `None` or a structurally sound region and never panic.
+    #[test]
+    fn the_grid_reply_readers_survive_fuzzed_result_maps() {
+        let mut rng = FuzzRng(0x0579_0000_0000_0004);
+        let keys = [
+            "uuid",
+            "locX",
+            "locY",
+            "sizeX",
+            "sizeY",
+            "regionName",
+            "serverIP",
+            "serverPort",
+            "serverURI",
+        ];
+        for iteration in 0..5_000usize {
+            let mut map = FieldMap::new();
+            for key in keys {
+                if rng.below(8) == 0 {
+                    continue; // a missing key takes the reader's default
+                }
+                map.insert(key.to_owned(), fuzz_field(&mut rng));
+            }
+            // An unkeyed entry must not disturb the readers either.
+            if rng.below(4) == 0 {
+                map.insert(
+                    fuzz_text(&mut rng, 12),
+                    Field::Str(Uuid::from_u128(rng.next() as u128).to_string()),
+                );
+            }
+            if let Some(region) = parse_located(&map) {
+                assert!(
+                    region.server_uri.is_empty() || region.server_uri.ends_with('/'),
+                    "iteration {iteration}: uri {:?}",
+                    region.server_uri
+                );
+            }
+            for key in keys {
+                // A missing key answers the default; a wrong variant or junk
+                // text answers `None`. Either is a structured answer.
+                let _ = taken_u32(&map, key, 7);
+            }
+            let _ = located_host(&map);
+            let _ = endpoint_port(&map);
+        }
     }
 }

@@ -55,7 +55,7 @@
 // libopenmetaverse LLSDxmlEncode.cs uintToByteArray is lines 961–969.
 
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 
 //! The `ParcelProperties` event element `EndEventToBytes` returns.
 //!
@@ -240,12 +240,16 @@ pub(crate) struct LivePrim {
 }
 
 /// `PrimCountModule.Recount` over admitted groups and prims rezzed since startup.
+/// `shadowed` holds the roots of admitted groups the runtime set has taken
+/// over through a link or a delink; those groups count through the `live`
+/// records instead (Q71).
 pub(crate) fn prim_counts(
     map: &ParcelMap,
     groups: &[ObjectGroup],
     selected: &HashSet<u32>,
     live: &[LivePrim],
     posed: &HashMap<u32, [f32; 3]>,
+    shadowed: &HashSet<u32>,
 ) -> HashMap<Uuid, PrimCounts> {
     let mut counts: HashMap<Uuid, PrimCounts> = HashMap::new();
     let mut simwide: HashMap<Uuid, i32> = HashMap::new();
@@ -257,6 +261,9 @@ pub(crate) fn prim_counts(
         let Some(root) = group.parts.first() else {
             continue;
         };
+        if shadowed.contains(&root.local_id) {
+            continue;
+        }
         if root.flags & TEMPORARY_ON_REZ != 0 {
             continue;
         }
@@ -1048,6 +1055,7 @@ mod tests {
     use crate::objects::ObjectGroup;
     use crate::parcels::open_parcels_at;
     use crate::test_store::CopiedStore;
+    use std::sync::Arc;
 
     const REGION: Uuid = uuid::uuid!("11111111-1111-1111-1111-111111111111");
     /// The harness estate owner. The capture's default parcel is claimed by it.
@@ -1216,7 +1224,14 @@ mod tests {
             placed(alice, Uuid::nil(), [1.0, 1.0, 0.0], 0, 0, 0),
             placed(alice, Uuid::nil(), [-1.0, 1.0, 0.0], 5, 0, 0),
         ];
-        let counts = prim_counts(&map, &groups, &HashSet::new(), &[], &HashMap::new());
+        let counts = prim_counts(
+            &map,
+            &groups,
+            &HashSet::new(),
+            &[],
+            &HashMap::new(),
+            &HashSet::new(),
+        );
         let west_id = map.at_metres(1.0, 1.0).unwrap().id;
         let east_id = map.at_metres(5.0, 1.0).unwrap().id;
         assert_eq!(
@@ -1279,7 +1294,14 @@ mod tests {
                 selected: true,
             },
         ];
-        let counts = prim_counts(&map, &groups, &selected, &live, &HashMap::new());
+        let counts = prim_counts(
+            &map,
+            &groups,
+            &selected,
+            &live,
+            &HashMap::new(),
+            &HashSet::new(),
+        );
         let id = map.at_metres(10.0, 10.0).unwrap().id;
         assert_eq!(
             counts[&id],
@@ -1781,7 +1803,7 @@ mod tests {
         // A scan that selects one parcel stays under the multi-parcel cap, even at zero.
         let only = narrow.parcels[0].local_id as u32;
         narrow.parcels.pop();
-        narrow.cells.fill(only);
+        Arc::make_mut(&mut narrow.cells).fill(only);
         let one = narrow.properties_request(ESTATE, span(32.0), 0, &mut last);
         assert_eq!(one.len(), 1);
         assert_eq!(hits("parcel.reply", "drop"), replies + 1);
