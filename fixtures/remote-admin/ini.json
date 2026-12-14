@@ -405,5 +405,119 @@
       "text": "1, 000",
       "throw": "FormatException"
     }
+  ],
+  "dateTime_probes": [
+    {
+      "text": "20261214T01:00:00",
+      "boxed": "DateTime = [2026-12-14T01:00:00.0000000]"
+    },
+    {
+      "text": "19980717T14:14:55",
+      "boxed": "DateTime = [1998-07-17T14:14:55.0000000]"
+    },
+    {
+      "text": "20240229T01:00:00",
+      "boxed": "DateTime = [2024-02-29T01:00:00.0000000]"
+    },
+    {
+      "text": "20261214T00:00:00",
+      "boxed": "DateTime = [2026-12-14T00:00:00.0000000]"
+    },
+    {
+      "text": "99991231T23:59:59",
+      "boxed": "DateTime = [9999-12-31T23:59:59.0000000]"
+    },
+    {
+      "text": "19000229T12:00:00",
+      "throw": "FormatException"
+    },
+    {
+      "text": "20000229T12:00:00",
+      "boxed": "DateTime = [2000-02-29T12:00:00.0000000]"
+    },
+    {
+      "text": "00010101T00:00:00",
+      "boxed": "DateTime = [0001-01-01T00:00:00.0000000]"
+    },
+    {
+      "text": "2026-12-14T01:00:00",
+      "throw": "FormatException"
+    },
+    {
+      "text": "20261214T010000",
+      "throw": "FormatException"
+    },
+    {
+      "text": "20261214T01:00:00.000",
+      "throw": "FormatException"
+    },
+    {
+      "text": "20261214T01:00:00Z",
+      "throw": "FormatException"
+    },
+    {
+      "text": " 20261214T01:00:00 ",
+      "throw": "FormatException"
+    },
+    {
+      "text": "20261214t01:00:00",
+      "throw": "FormatException"
+    },
+    {
+      "text": "20261214T01:00",
+      "throw": "FormatException"
+    },
+    {
+      "text": "2026121T01:00:00",
+      "throw": "FormatException"
+    },
+    {
+      "text": "not a date",
+      "throw": "FormatException"
+    },
+    {
+      "text": "",
+      "throw": "ArgumentNullException"
+    },
+    {
+      "text": "20261214T01X00:00",
+      "throw": "FormatException"
+    },
+    {
+      "text": "20261214T01:00X00",
+      "throw": "FormatException"
+    },
+    {
+      "text": "X0261214T01:00:00",
+      "throw": "FormatException"
+    },
+    {
+      "text": "20261314T01:00:00",
+      "throw": "FormatException"
+    },
+    {
+      "text": "20260229T01:00:00",
+      "throw": "FormatException"
+    },
+    {
+      "text": "20261214T24:00:00",
+      "throw": "FormatException"
+    },
+    {
+      "text": "20261214T01:60:00",
+      "throw": "FormatException"
+    },
+    {
+      "text": "20261214T01:00:60",
+      "throw": "FormatException"
+    },
+    {
+      "text": "20260100T01:00:00",
+      "throw": "FormatException"
+    },
+    {
+      "text": "00000101T00:00:00",
+      "throw": "FormatException"
+    }
   ]
 }

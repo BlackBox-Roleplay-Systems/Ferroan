@@ -958,7 +958,23 @@ impl Value {
                 };
                 Self::Double(value)
             }
-            "dateTime.iso8601" => Self::DateTime(kind.text()),
+            // The pinned deserializer parses this member's text with
+            // `DateTime.ParseExact(text, "yyyyMMdd\THH\:mm\:ss", ...)`, the
+            // format literal carried in `Library/xmlrpc.dll` itself: the
+            // spec's example compact date under ParseExact's strictness, and
+            // nothing else boxes. [`iso8601_exact`] validates the text and a
+            // member the pin's parse refuses refuses the body too — the throw
+            // lands in the deserialize block at 1176–1189 and the answer is
+            // the 404 `http.json` records for a deserializer throw.
+            // `ini.json`'s `dateTime_probes` record the boundary from the
+            // deserializer, and the unit test compares every probed text
+            // against that capture through this arm.
+            "dateTime.iso8601" => {
+                let text = kind.text();
+                iso8601_exact(&text)
+                    .map_err(|_| format!("'{}' is not an ISO 8601 date and time", sample(&text)))?;
+                Self::DateTime(text)
+            }
             // The deserializer hands the plugin decoded bytes and not the
             // text, so the member is decoded here: `auth.json` records the
             // cast fault the bytes make at 2440, and a member the pin's
@@ -1064,6 +1080,68 @@ fn double_number(trimmed: &str) -> Result<f64, ()> {
         Some(tail) => format!("{integer}.{tail}").parse::<f64>().map_err(|_| ()),
         None => integer.parse::<f64>().map_err(|_| ()),
     }
+}
+
+/// The exact acceptance boundary of a `<dateTime.iso8601>` member text in the
+/// pinned deserializer: `DateTime.ParseExact(text, "yyyyMMdd\THH\:mm\:ss",
+/// CultureInfo.InvariantCulture)`, the format literal lifted out of
+/// `Library/xmlrpc.dll`. The spec's example compact date under ParseExact's
+/// strictness: exactly 17 bytes, a literal `T`, coloned time, every field
+/// ASCII digits, and a real calendar moment from year 1 up — .NET's `DateTime`
+/// starts at year 1, validates month and day against a Gregorian calendar with
+/// the century leap exception, and refuses hour 24, minute 60 and second 60.
+/// `ini.json`'s `dateTime_probes` record the boundary from the deserializer
+/// itself, four of the probes placing one non-conforming character at each
+/// position that decides acceptance.
+fn iso8601_exact(text: &str) -> Result<(), ()> {
+    let bytes = text.as_bytes();
+    if bytes.len() != 17 {
+        return Err(());
+    }
+    let field = |range: std::ops::Range<usize>| -> Result<u32, ()> {
+        let mut value = 0u32;
+        for byte in &bytes[range] {
+            if !byte.is_ascii_digit() {
+                return Err(());
+            }
+            value = value * 10 + u32::from(*byte - b'0');
+        }
+        Ok(value)
+    };
+    let year = field(0..4)?;
+    let month = field(4..6)?;
+    let day = field(6..8)?;
+    let hour = field(9..11)?;
+    let minute = field(12..14)?;
+    let second = field(15..17)?;
+    if bytes[8] != b'T' || bytes[11] != b':' || bytes[14] != b':' {
+        return Err(());
+    }
+    if year == 0 || !(1..=12).contains(&month) {
+        return Err(());
+    }
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let days = [
+        31,
+        if leap { 29 } else { 28 },
+        31,
+        30,
+        31,
+        30,
+        31,
+        31,
+        30,
+        31,
+        30,
+        31,
+    ];
+    if day < 1 || day as usize > days[(month - 1) as usize] {
+        return Err(());
+    }
+    if hour > 23 || minute > 59 || second > 59 {
+        return Err(());
+    }
+    Ok(())
 }
 
 /// A `methodResponse` carrying one struct.
@@ -1182,7 +1260,7 @@ fn write_value(out: &mut String, value: &Value) {
 
 #[cfg(test)]
 mod tests {
-    use super::{double_number, sample};
+    use super::{MethodCall, Value, double_number, sample};
 
     /// Every `<double>` text the oracle probes, compared against the value the
     /// pinned deserializer boxes for it: `ini.json`'s `double_probes` carry
@@ -1232,6 +1310,60 @@ mod tests {
             } else {
                 assert_eq!(converted, expected, "the text {text:?}");
             }
+        }
+    }
+
+    /// Every `<dateTime.iso8601>` text the oracle probes, through
+    /// `MethodCall::parse` — the same call `dispatch` makes — compared against
+    /// what the pinned deserializer boxes for it: `ini.json`'s
+    /// `dateTime_probes` carry the capture. Driving the arm rather than the
+    /// validator alone is the point: a change that unwires the validation
+    /// fails here as a change that guts the validator does, and the accepted
+    /// text's own spelling is required to survive the arm unchanged.
+    #[test]
+    fn the_date_time_member_accepts_exactly_what_the_dll_parses() {
+        let fixtures: serde_json::Value =
+            serde_json::from_str(include_str!("../../../fixtures/remote-admin/ini.json"))
+                .expect("the ini fixture");
+        let probes = fixtures["dateTime_probes"]
+            .as_array()
+            .expect("the dateTime probes");
+        // An empty or short section would satisfy every assert below while
+        // comparing nothing, so the count is asserted first.
+        assert_eq!(probes.len(), 28, "the fixture carries 28 dateTime probes");
+        for probe in probes {
+            let text = probe["text"].as_str().expect("a probe text");
+            let body = format!(
+                "<methodCall><methodName>m</methodName><params><param><value><struct>\
+                 <member><name>password</name><value><dateTime.iso8601>{text}\
+                 </dateTime.iso8601></value></member>\
+                 </struct></value></param></params></methodCall>"
+            );
+            if let Some(throw) = probe.get("throw").and_then(serde_json::Value::as_str) {
+                assert!(
+                    MethodCall::parse(body.as_bytes()).is_err(),
+                    "the pin refuses {text:?} with {throw} and the arm must refuse it too"
+                );
+                continue;
+            }
+            let boxed = probe["boxed"].as_str().expect("a boxed value");
+            assert!(
+                boxed.starts_with("DateTime = ["),
+                "the probe records {boxed:?}, which is not a boxed DateTime"
+            );
+            let request = MethodCall::parse(body.as_bytes())
+                .unwrap_or_else(|error| panic!("the pin boxes {boxed:?} for {text:?}: {error}"));
+            let Value::Struct(members) = request.params.first().expect("the parameter") else {
+                panic!("the first parameter is not a struct");
+            };
+            let (_, member) = members
+                .iter()
+                .find(|(name, _)| name == "password")
+                .expect("the password member");
+            assert!(
+                matches!(member, Value::DateTime(kept) if kept.as_str() == text),
+                "the arm keeps the caller's own text: {member:?}"
+            );
         }
     }
 

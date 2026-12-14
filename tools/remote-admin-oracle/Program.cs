@@ -1094,6 +1094,40 @@ static class Program
                  })
             doubles.Add(DoubleProbe(text));
         node["double_probes"] = doubles;
+
+        // The acceptance boundary of <dateTime.iso8601> member texts. The
+        // pinned deserializer parses with `DateTime.ParseExact(text,
+        // "yyyyMMdd\THH\:mm\:ss", CultureInfo.InvariantCulture)` — the format
+        // literal is carried in `Library/xmlrpc.dll` (`strings -el` finds it)
+        // — which is the compact date of the spec's own example,
+        // `19980717T14:14:55`, under ParseExact's strictness: a literal `T`,
+        // coloned time, exactly 17 characters, a real calendar moment from
+        // year 1 up. Dashed ISO-8601, a fraction, a zone designator, a
+        // lowercase `t`, short fields, out-of-range components, a year 0000
+        // and empty text all throw rather than box, and the leap rule is
+        // .NET's (1900 and 2000 sit on either side of the century exception).
+        // The strictness probes place one non-conforming character at each
+        // position that decides acceptance — an `X` where a colon belongs, a
+        // non-digit year, a day of 0 — so every check the arm's validator
+        // makes is pinned by a recorded refusal. `ini.json` records the
+        // boundary, so Ferroan's arm validation is compared against the
+        // capture and not against a reading of it.
+        var dateTimes = new JsonArray();
+        foreach (var text in new[]
+                 {
+                     "20261214T01:00:00", "19980717T14:14:55", "20240229T01:00:00",
+                     "20261214T00:00:00", "99991231T23:59:59",
+                     "19000229T12:00:00", "20000229T12:00:00", "00010101T00:00:00",
+                     "2026-12-14T01:00:00", "20261214T010000", "20261214T01:00:00.000",
+                     "20261214T01:00:00Z", " 20261214T01:00:00 ", "20261214t01:00:00",
+                     "20261214T01:00", "2026121T01:00:00", "not a date", "",
+                     "20261214T01X00:00", "20261214T01:00X00", "X0261214T01:00:00",
+                     "20261314T01:00:00", "20260229T01:00:00", "20261214T24:00:00",
+                     "20261214T01:60:00", "20261214T01:00:60", "20260100T01:00:00",
+                     "00000101T00:00:00",
+                 })
+            dateTimes.Add(DateTimeProbe(text));
+        node["dateTime_probes"] = dateTimes;
         return node;
     }
 
@@ -1199,6 +1233,34 @@ static class Program
             node["boxed"] = value is null
                 ? "<null>"
                 : $"{value.GetType().Name} = [{Convert.ToString(value, CultureInfo.InvariantCulture)}]";
+        }
+        catch (Exception error)
+        {
+            node["throw"] = error.GetType().Name;
+        }
+        return node;
+    }
+
+    /// <summary>
+    /// The value the pinned deserializer boxes for a <c>&lt;dateTime.iso8601&gt;</c>
+    /// member text: the boxed <c>DateTime</c> in its round-trip spelling, or
+    /// the exception the format parse throws. The arm validation in
+    /// <c>remote_admin.rs</c> is compared against this capture.
+    /// </summary>
+    static JsonNode DateTimeProbe(string text)
+    {
+        var node = new JsonObject { ["text"] = text };
+        try
+        {
+            var body = "<methodCall><methodName>m</methodName><params><param><value><struct>"
+                + "<member><name>password</name><value><dateTime.iso8601>" + text + "</dateTime.iso8601></value></member>"
+                + "</struct></value></param></params></methodCall>";
+            var request = Parse(Encoding.UTF8.GetBytes(body));
+            var table = (Hashtable)request.Params[0]!;
+            var value = table["password"];
+            node["boxed"] = value is null
+                ? "<null>"
+                : $"{value.GetType().Name} = [{((DateTime)value).ToString("O", CultureInfo.InvariantCulture)}]";
         }
         catch (Exception error)
         {
