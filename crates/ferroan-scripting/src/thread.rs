@@ -6689,6 +6689,14 @@ print(ll.UnescapeURL(\"%FF%41\"))
         }
     }
 
+    /// What the three short texts of a [`FixedDoor`] mail carry together: the
+    /// time, the sender and the subject, which `EMAIL_POST_BYTES` counts in the
+    /// same total as the message. Derived from the literals the door answers
+    /// with rather than written as a number, so the two cannot drift apart the
+    /// way the cap test's own comment once did.
+    const FIXED_HEAD_BYTES: usize =
+        b"1700000000".len() + b"sender@example.com".len() + b"subj".len();
+
     /// What a fixed door answers. The message is chosen by the host, so a test
     /// tells one prim's post from another's and one item's door from another's
     /// by the line that comes back.
@@ -6700,6 +6708,10 @@ print(ll.UnescapeURL(\"%FF%41\"))
         ByItem,
         /// A mail whose four texts are one byte past `EMAIL_POST_BYTES`.
         Oversize,
+        /// A mail whose four texts total exactly `EMAIL_POST_BYTES`: the bound's
+        /// own cap, which the post admits and the packed wire reaches without
+        /// crossing.
+        AtCap,
     }
 
     /// A door source over fixed mails, recording the host every door was boxed
@@ -6708,6 +6720,70 @@ print(ll.UnescapeURL(\"%FF%41\"))
     struct FixedSource {
         asked: Arc<std::sync::Mutex<Vec<ServiceHost>>>,
         mail: FixedMail,
+        /// Held by every door until the test opens it, so that no answer — and
+        /// therefore no prim-wide post — fires at a prim whose sessions are not
+        /// all held yet. `None` leaves the doors ungated, which is right for one
+        /// caller, or for callers on different prims that a test starts in two
+        /// phases.
+        gate: Option<Arc<Gate>>,
+    }
+
+    /// A gate a test opens once every session of a prim is registered.
+    ///
+    /// The post is prim-wide and fires on the lane's own threads, which under a
+    /// loaded host outrun the registrations on a test's thread: a caller answered
+    /// before the prim's other sessions are held posts at a prim that is not yet
+    /// whole, and the scripts registered after it never see the mail. Holding the
+    /// *answer* — not the script, and not the registration — until the test has
+    /// held every session closes that window without touching what is under test.
+    ///
+    /// The wait is bounded. A door that blocked forever would keep a lane worker
+    /// out of the pool for the rest of the test binary's run, contaminating every
+    /// later lane test; a test that fails its own counts on a timed-out gate is
+    /// the better signal.
+    struct Gate {
+        open: std::sync::Mutex<bool>,
+        released: std::sync::Condvar,
+    }
+
+    impl Gate {
+        fn new() -> Arc<Self> {
+            Arc::new(Self {
+                open: std::sync::Mutex::new(false),
+                released: std::sync::Condvar::new(),
+            })
+        }
+
+        /// Holds one caller until the test opens the gate, or until the wait runs
+        /// out, whichever comes first.
+        fn hold(&self) {
+            let mut open = self
+                .open
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let until = Instant::now() + Duration::from_secs(10);
+            while !*open {
+                let left = until.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    break;
+                }
+                let (next, _) = self
+                    .released
+                    .wait_timeout(open, left)
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                open = next;
+            }
+        }
+
+        /// Opens the gate, releasing every caller waiting on it.
+        fn release(&self) {
+            let mut open = self
+                .open
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            *open = true;
+            self.released.notify_all();
+        }
     }
 
     impl FixedSource {
@@ -6717,8 +6793,31 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 Arc::new(Self {
                     asked: Arc::clone(&asked),
                     mail,
+                    gate: None,
                 }),
                 asked,
+            )
+        }
+
+        /// A source whose doors hold on a gate, with the gate handed back so the
+        /// test can open it once every session of the prim is registered.
+        fn gated(
+            mail: FixedMail,
+        ) -> (
+            Arc<Self>,
+            Arc<std::sync::Mutex<Vec<ServiceHost>>>,
+            Arc<Gate>,
+        ) {
+            let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let gate = Gate::new();
+            (
+                Arc::new(Self {
+                    asked: Arc::clone(&asked),
+                    mail,
+                    gate: Some(Arc::clone(&gate)),
+                }),
+                asked,
+                gate,
             )
         }
     }
@@ -6729,6 +6828,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 host,
                 asked: Arc::clone(&self.asked),
                 mail: self.mail,
+                gate: self.gate.clone(),
             })
         }
     }
@@ -6737,6 +6837,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
         host: ServiceHost,
         asked: Arc<std::sync::Mutex<Vec<ServiceHost>>>,
         mail: FixedMail,
+        gate: Option<Arc<Gate>>,
     }
 
     impl ServiceDoor for FixedDoor {
@@ -6745,6 +6846,12 @@ print(ll.UnescapeURL(\"%FF%41\"))
         }
 
         fn email_next(&self, _sender: &[u8], _subject: &[u8]) -> Option<ServiceMail> {
+            // The gate, when there is one: a caller whose answer is held here
+            // has not posted yet, so the prim's other callers can still be
+            // registered before the post fires.
+            if let Some(gate) = &self.gate {
+                gate.hold();
+            }
             self.asked
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -6764,10 +6871,24 @@ print(ll.UnescapeURL(\"%FF%41\"))
                         b"second".to_vec()
                     }
                 }
-                // The three short texts carry 32 bytes, so this mail's four
-                // together are one byte past the bound (`service.rs`'s own unit
-                // test holds the cap and the byte below it).
-                FixedMail::Oversize => vec![b'x'; EMAIL_POST_BYTES - 31],
+                // The three short texts carry `FIXED_HEAD_BYTES` bytes, so this
+                // mail's four together are one byte past the bound
+                // (`service.rs`'s own unit test holds the cap and the byte
+                // below it).
+                FixedMail::Oversize => vec![b'x'; EMAIL_POST_BYTES - FIXED_HEAD_BYTES + 1],
+                // The bound's own cap: the four texts together are exactly
+                // `EMAIL_POST_BYTES`, so the packed wire is exactly
+                // `FERROAN_EXECUTOR_EMAIL_POST_BYTES + kEmailWireOverhead` and
+                // the boundary accepts it at its limit. The message's two ends
+                // carry different bytes, so a wire that reached the handler
+                // whole is told from one that was cut at either end.
+                FixedMail::AtCap => {
+                    let mut message = vec![b'x'; EMAIL_POST_BYTES - FIXED_HEAD_BYTES];
+                    let last = message.len() - 1;
+                    message[0] = b'a';
+                    message[last] = b'z';
+                    message
+                }
             };
             Some(ServiceMail {
                 time: b"1700000000".to_vec(),
@@ -6817,6 +6938,27 @@ print(ll.UnescapeURL(\"%FF%41\"))
         format!("default {{\nstate_entry() {{ llSay(0, \"{tag} quiet\"); }}\n}}").into_bytes()
     }
 
+    /// A script that makes the call and says what the message itself was: its
+    /// length, its first byte, its middle byte and its last byte, and `numLeft`.
+    /// The message is ASCII, so each slice is one UTF-16 code unit and
+    /// `llGetSubString` — which slices over code units (15588-15601) — reads the
+    /// byte the wire carried at that index, and `llStringLength` (15568) counts
+    /// the same bytes.
+    fn cap_source() -> Vec<u8> {
+        let middle = (EMAIL_POST_BYTES - FIXED_HEAD_BYTES) / 2;
+        format!(
+            "default {{\n\
+             state_entry() {{ llGetNextEmail(\"\", \"\"); llSay(0, \"asked\"); }}\n\
+             email(string t, string a, string s, string m, integer n) {{\n\
+             llSay(0, \"cap \" + (string)llStringLength(m) + \" \" + \
+             llGetSubString(m, 0, 0) + \" \" + llGetSubString(m, {middle}, {middle}) + \" \" + \
+             llGetSubString(m, -1, -1) + \" \" + (string)n);\n\
+             }}\n\
+             }}"
+        )
+        .into_bytes()
+    }
+
     /// A sink that records every say's text into one list shared by every
     /// session of a test, so the says of several sessions land in one order.
     fn recording_sink(notes: Arc<std::sync::Mutex<Vec<String>>>) -> RegionSink {
@@ -6840,6 +6982,28 @@ print(ll.UnescapeURL(\"%FF%41\"))
         })
     }
 
+    /// Waits for one particular line to be recorded. A session's first frame
+    /// says something, and until it has the session is not held, so this is how
+    /// a test orders its own starts against the script thread.
+    fn said(notes: &Arc<std::sync::Mutex<Vec<String>>>, line: &str) {
+        let until = Instant::now() + NOTE_WAIT;
+        loop {
+            let seen = notes
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .iter()
+                .any(|recorded| recorded == line);
+            if seen {
+                return;
+            }
+            assert!(
+                Instant::now() < until,
+                "{line:?} never arrived, so the session that says it never ran"
+            );
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
     /// The recorded lines once `count` of them are there, and then the window
     /// that proves nothing more arrives. The absence a dropped or a
     /// cross-prim post leaves is only evidence after a wait, as every other
@@ -6854,10 +7018,13 @@ print(ll.UnescapeURL(\"%FF%41\"))
             if seen >= count {
                 break;
             }
-            assert!(
-                Instant::now() < until,
-                "only {seen} of {count} lines arrived"
-            );
+            if Instant::now() >= until {
+                let arrived = notes
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .clone();
+                panic!("only {seen} of {count} lines arrived: {arrived:?}");
+            }
             std::thread::sleep(Duration::from_millis(2));
         }
         let window = Instant::now() + Duration::from_millis(300);
@@ -6901,13 +7068,39 @@ print(ll.UnescapeURL(\"%FF%41\"))
         let a_silent = silent_source("a");
         let b_driver = mail_source("b");
         let b_hearer = hearer_source("b");
-        for (id, part, src) in [
-            (11u128, prim(1), &a_driver),
-            (12, prim(1), &a_hearer),
-            (13, prim(1), &a_silent),
-            (21, prim(2), &b_driver),
-            (22, prim(2), &b_hearer),
+
+        // Every session of a prim is held, and has run, before any script of
+        // that prim can make its call. The post is prim-wide and fires on the
+        // lane's own threads, which under a loaded host outrun the registrations
+        // on this one: a caller answered before the prim's other sessions are
+        // held posts at a prim that is not yet whole, and the scripts registered
+        // after it never see the mail. That is how this test first failed — one
+        // "a mail from a" instead of two, the hearer's — with eight of nine
+        // lines and no implementation wrong. The pin cannot hit this: it rezzes
+        // the prim's scripts and only then pumps (`PhloxEngine.DrainPrimLane`
+        // walks the whole task inventory of a prim that is already complete).
+        for (id, part, src, line) in [
+            (12u128, prim(1), &a_hearer, "a ready"),
+            (13, prim(1), &a_silent, "a quiet"),
+            (22, prim(2), &b_hearer, "b ready"),
         ] {
+            thread
+                .region_start(
+                    item(id),
+                    asset(id),
+                    src,
+                    executor::CHANGED_REGION_START,
+                    true,
+                    recording_sink(Arc::clone(&notes)),
+                    routing_at(part),
+                    None,
+                )
+                .unwrap();
+            said(&notes, line);
+        }
+
+        // The two callers, each on a prim that is already whole.
+        for (id, part, src) in [(11u128, prim(1), &a_driver), (21, prim(2), &b_driver)] {
             thread
                 .region_start(
                     item(id),
@@ -6968,9 +7161,16 @@ print(ll.UnescapeURL(\"%FF%41\"))
     /// call are answered by two bodies over two host facts and not by one entry
     /// the thread-level registration map would have had them fight over. Each
     /// post is prim-wide, so each script says both mails.
+    ///
+    /// Both callers are on one prim, so the source's gate holds each answer
+    /// until the test has registered both: without it the first caller's post can
+    /// fire before the second session is held, and the four mail lines become
+    /// three. That is the same race the prim-wide test orders away by starting in
+    /// two phases, and here the two callers are the subject of the test, so they
+    /// cannot be split across phases.
     #[test]
     fn each_script_of_a_prim_is_boxed_its_own_door() {
-        let (source, asked) = FixedSource::new(FixedMail::ByItem);
+        let (source, asked, gate) = FixedSource::gated(FixedMail::ByItem);
         let mut thread = ScriptThread::start().unwrap();
         thread.set_service_source(source).unwrap();
         let notes: Arc<std::sync::Mutex<Vec<String>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -6990,6 +7190,9 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 )
                 .unwrap();
         }
+        // Both sessions are held, so the prim is whole and the two posts can
+        // fire at all of it.
+        gate.release();
 
         // Two callers each say their own "asked", and each of the two posts
         // reaches both scripts, so four mail lines: two of each.
@@ -7066,6 +7269,50 @@ print(ll.UnescapeURL(\"%FF%41\"))
             limit_hits(ferroan_diag::SCRIPT_EMAIL_POST, "drop"),
             before + 1,
             "the dropped mail did not report on script.email-post-bytes"
+        );
+        thread.stop().unwrap();
+    }
+
+    /// The bound's own cap, driven end to end through the real path. A mail
+    /// whose four texts total exactly `EMAIL_POST_BYTES` is admitted, packed
+    /// into a wire of exactly `FERROAN_EXECUTOR_EMAIL_POST_BYTES +
+    /// kEmailWireOverhead` bytes, and accepted by the boundary *at* its limit:
+    /// `email_wire_fits` refuses a buffer longer than that, so one byte either
+    /// side of the agreement between the two constants would lose this line.
+    /// Nothing else probes it — the drop test above never packs a wire, and
+    /// every replayed mail is tens of bytes. This is also the only reachable
+    /// probe of that agreement: a mail past the cap cannot reach the boundary
+    /// at all, because the post refuses it first, so the boundary's refusal
+    /// path is defence in depth rather than something a test can drive.
+    #[test]
+    fn a_mail_at_the_post_bound_reaches_its_handler_whole() {
+        let (source, _asked) = FixedSource::new(FixedMail::AtCap);
+        let mut thread = ScriptThread::start().unwrap();
+        thread.set_service_source(source).unwrap();
+        let notes: Arc<std::sync::Mutex<Vec<String>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
+        thread
+            .region_start(
+                item(51),
+                asset(51),
+                &cap_source(),
+                executor::CHANGED_REGION_START,
+                true,
+                recording_sink(Arc::clone(&notes)),
+                routing_at(prim(5)),
+                None,
+            )
+            .unwrap();
+
+        // The caller's own line and the mail's arrive in whichever order the
+        // two frames are driven, so the pair is compared as a set, as the drop
+        // test above does.
+        let mut says = settled(&notes, 2);
+        says.sort();
+        let length = EMAIL_POST_BYTES - FIXED_HEAD_BYTES;
+        assert_eq!(
+            says,
+            vec!["asked".to_owned(), format!("cap {length} a x z 2")],
+            "the mail at the bound did not reach its handler whole"
         );
         thread.stop().unwrap();
     }
