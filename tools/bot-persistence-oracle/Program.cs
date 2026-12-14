@@ -53,7 +53,10 @@ static class BotPersistenceOracle
     static readonly UUID RegionID = UUID.Parse("00000632-0000-4000-8000-000000a00001");
     const string RegionName = "Q632-Oracle";
 
-    // The `[BotPersistence]` section text each scenario hands the real Nini.
+    // The `[BotPersistence]` section text each scenario hands the real Nini. The
+    // six configuration scenarios record it into the fixture as `section_text`, so
+    // a consumer compares its own resolver against the text the pin actually ran
+    // on rather than against a transcription of it.
     const string SectionAbsent = "[Terrain]\n    InitialTerrain = \"pinhead-island\"\n";
     const string EnabledFalseSection = "[BotPersistence]\n    Enabled = false\n";
     const string EnabledKeyAbsent = "[BotPersistence]\n\n[Terrain]\n    InitialTerrain = \"pinhead-island\"\n";
@@ -111,6 +114,15 @@ static class BotPersistenceOracle
     const string TrailingDatabaseFile = "trailing.";
     const string DotsDatabaseFile = "a..b";
     const string ParentDatabaseFile = "..";
+
+    // The two configured names D247 records as divergences for which the pin
+    // creates no file, so neither leaves a base name to read off disk: the empty
+    // value makes the join at 151-152 build a path above the base directory, and
+    // `data/` one inside a directory SQLite will not create. Their pin-side column
+    // is recorded from the four `Path` calls 147-150 makes, replayed here on the
+    // runtime the pin runs on.
+    const string EmptyDatabaseFile = "";
+    const string TrailingSeparatorDatabaseFile = "data/";
 
     /// <summary>
     /// The four columns the run draws at runtime. They are recorded as relations by
@@ -348,6 +360,7 @@ static class BotPersistenceOracle
     {
         using Rig rig = NewRig(SectionAbsent);
         lines.Scenario("section-missing");
+        lines.Value("section_text", Escape(SectionAbsent));
         lines.Flag("enabled", rig.Enabled);
         lines.Flag("file_created", rig.FileCreated);
         lines.Value("log_messages", rig.LogCount);
@@ -364,6 +377,7 @@ static class BotPersistenceOracle
     {
         using Rig rig = NewRig(EnabledFalseSection);
         lines.Scenario("enabled-false");
+        lines.Value("section_text", Escape(EnabledFalseSection));
         lines.Flag("enabled", rig.Enabled);
         lines.Flag("file_created", rig.FileCreated);
         lines.Value("log_messages", rig.LogCount);
@@ -381,6 +395,7 @@ static class BotPersistenceOracle
     {
         using Rig rig = NewRig(EnabledKeyAbsent);
         lines.Scenario("enabled-key-missing");
+        lines.Value("section_text", Escape(EnabledKeyAbsent));
         lines.Flag("enabled", rig.Enabled);
         lines.Flag("file_created", rig.FileCreated);
         lines.Value("log_messages", rig.LogCount);
@@ -399,6 +414,7 @@ static class BotPersistenceOracle
     {
         using Rig rig = NewRig(SectionLowerMissSection);
         lines.Scenario("section-lower-miss");
+        lines.Value("section_text", Escape(SectionLowerMissSection));
         lines.Flag("enabled", rig.Enabled);
         lines.Flag("file_created", rig.FileCreated);
         lines.Value("log_messages", rig.LogCount);
@@ -419,6 +435,7 @@ static class BotPersistenceOracle
         using Rig rig = NewRig(Defaults);
         Require(rig.Enabled && rig.Initialized, "the defaults section did not initialise the manager");
         lines.Scenario("defaults");
+        lines.Value("section_text", Escape(Defaults));
         WriteNine(lines, rig);
         lines.Flag("enabled", rig.Enabled);
         lines.Flag("initialized", rig.Initialized);
@@ -439,6 +456,7 @@ static class BotPersistenceOracle
         using Rig rig = NewRig(Explicit, CustomDatabaseFile);
         Require(rig.Enabled && rig.Initialized, "the explicit section did not initialise the manager");
         lines.Scenario("explicit-values");
+        lines.Value("section_text", Escape(Explicit));
         WriteNine(lines, rig);
         lines.Flag("enabled", rig.Enabled);
         lines.Flag("initialized", rig.Initialized);
@@ -613,13 +631,15 @@ static class BotPersistenceOracle
     }
 
     /// <summary>
-    /// Scenario 7e: the 149-150 stem and extension split for the three names
-    /// `dotfile-database` does not cover, each read off the file the pinned
-    /// `Initialize` really created rather than from a measurement of .NET's
-    /// `Path` API taken apart. `trailing.` and `a..b` are names where Ferroan and
-    /// the pin agree, so the recorded base name is the value
-    /// `region_database_file` has to produce; `..` is one of the three D247
-    /// records as a divergence, and its base name here is the pin's column.
+    /// Scenario 7e: the 149-152 path arithmetic for the five awkward configured
+    /// names. The three that create a file have their base name read off the file
+    /// the pinned `Initialize` really wrote, not derived; the two that create none
+    /// — an empty value and `data/` — have their pin-side column taken from a
+    /// replay of the same four `Path` calls, cross-checked at generation time
+    /// against the three files that were created. `trailing.` and `a..b` are names
+    /// where Ferroan and the pin agree; `..`, the empty value and `data/` are the
+    /// three D247 records as divergences, and their directory and file name are
+    /// the pin's column.
     /// </summary>
     static void FileNameSplit(Lines lines)
     {
@@ -629,6 +649,12 @@ static class BotPersistenceOracle
         string dots;
         bool parentCreated;
         string parent;
+        (string TrailingDirname, string TrailingFilename) = PinPathParts(TrailingDatabaseFile);
+        (string DotsDirname, string DotsFilename) = PinPathParts(DotsDatabaseFile);
+        (string ParentDirname, string ParentFilename) = PinPathParts(ParentDatabaseFile);
+        (string EmptyDirname, string EmptyFilename) = PinPathParts(EmptyDatabaseFile);
+        (string SeparatorDirname, string SeparatorFilename) =
+            PinPathParts(TrailingSeparatorDatabaseFile);
         using (Rig rig = NewRig(SectionFor(TrailingDatabaseFile), TrailingDatabaseFile))
         {
             Require(rig.Enabled && rig.Initialized, "the trailing-dot sub-run did not initialise");
@@ -648,16 +674,93 @@ static class BotPersistenceOracle
             parent = rig.CreatedBaseName;
         }
 
+        // The replayed arithmetic is cross-checked against the three files the pin
+        // really created: its join has to name the file `Initialize` wrote, which
+        // is what makes its directory column trustworthy for the two names that
+        // create none and so leave nothing to check it against.
+        Require(
+            TrailingFilename == trailing,
+            $"the replayed join for {TrailingDatabaseFile} answers {TrailingFilename}, the pin created {trailing}");
+        Require(
+            DotsFilename == dots,
+            $"the replayed join for {DotsDatabaseFile} answers {DotsFilename}, the pin created {dots}");
+        Require(
+            ParentFilename == parent,
+            $"the replayed join for {ParentDatabaseFile} answers {ParentFilename}, the pin created {parent}");
+
         lines.Scenario("file-name-split");
         lines.Value("trailing_file", TrailingDatabaseFile);
         lines.Flag("trailing_created", trailingCreated);
         lines.Value("trailing_basename", trailing);
+        lines.Value("trailing_dirname", TrailingDirname);
         lines.Value("dots_file", DotsDatabaseFile);
         lines.Flag("dots_created", dotsCreated);
         lines.Value("dots_basename", dots);
+        lines.Value("dots_dirname", DotsDirname);
         lines.Value("parent_file", ParentDatabaseFile);
         lines.Flag("parent_created", parentCreated);
         lines.Value("parent_basename", parent);
+
+        // D247's pin-side column for all three divergences: the directory the join
+        // at 151 uses, relative to the base directory, and the file name that join
+        // produces. `parent_filename` is `parent_basename` read two ways, one off
+        // the file the pin created and one off its own arithmetic, so the two
+        // agreeing is a check on this helper and not a second opinion.
+        lines.Value("parent_dirname", ParentDirname);
+        lines.Value("parent_filename", ParentFilename);
+        lines.Value("empty_dirname", EmptyDirname);
+        lines.Value("empty_filename", EmptyFilename);
+        lines.Value("trailingsep_file", TrailingSeparatorDatabaseFile);
+        lines.Value("trailingsep_dirname", SeparatorDirname);
+        lines.Value("trailingsep_filename", SeparatorFilename);
+    }
+
+    /// <summary>
+    /// The pin's 147-152 lexical arithmetic over one configured name, on the
+    /// runtime the pin runs on, returned as the two parts this fixture can hold
+    /// without a runtime literal: the directory the join at 151 uses, expressed
+    /// relative to the base directory, and the file name that join produces.
+    /// </summary>
+    /// <remarks>
+    /// `Initialize` is not run for the two names that create no file, because both
+    /// would make the pin write outside its own run directory. The four calls are
+    /// the pin's own — `Path.Combine`, `Path.GetDirectoryName`,
+    /// `Path.GetFileNameWithoutExtension` and `Path.GetExtension` — over the same
+    /// inputs, which is what D247's divergence turns on: .NET's lexical rules
+    /// against Rust's `Path` decomposition.
+    /// </remarks>
+    static (string Dirname, string Filename) PinPathParts(string databaseFile)
+    {
+        string baseDir = AppDomain.CurrentDomain.BaseDirectory;
+        string dir = Path.GetDirectoryName(Path.Combine(baseDir, databaseFile)) ?? ".";
+        string stem = Path.GetFileNameWithoutExtension(databaseFile);
+        string ext = Path.GetExtension(databaseFile);
+        string joined = Path.Combine(dir, $"{stem}_{RegionID}{ext}");
+        return (RelativeToBase(baseDir, dir), Path.GetFileName(joined));
+    }
+
+    /// <summary>
+    /// A directory expressed relative to the base directory: `.` for the base
+    /// itself, `..` for anything above it, and the path below it otherwise. The
+    /// base directory is a runtime path, so the fixture can hold neither it nor
+    /// anything built from it.
+    /// </summary>
+    static string RelativeToBase(string baseDir, string dir)
+    {
+        char[] separators = new[] { Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar };
+        string b = baseDir.TrimEnd(separators);
+        string d = dir.TrimEnd(separators);
+        if (d == b)
+        {
+            return ".";
+        }
+
+        if (d.StartsWith(b + Path.DirectorySeparatorChar, StringComparison.Ordinal))
+        {
+            return d.Substring(b.Length + 1);
+        }
+
+        return "..";
     }
 
     /// <summary>

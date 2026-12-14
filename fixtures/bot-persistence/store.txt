@@ -17,30 +17,35 @@ region_cap -5
 disabled -6
 already -7
 scenario section-missing
+section_text [Terrain]\n    InitialTerrain = "pinhead-island"\n
 enabled false
 file_created false
 log_messages 1
 log_is_missing_section true
 log_is_disabled_in_config false
 scenario enabled-false
+section_text [BotPersistence]\n    Enabled = false\n
 enabled false
 file_created false
 log_messages 1
 log_is_disabled_in_config true
 log_is_missing_section false
 scenario enabled-key-missing
+section_text [BotPersistence]\n\n[Terrain]\n    InitialTerrain = "pinhead-island"\n
 enabled false
 file_created false
 log_messages 1
 log_is_disabled_in_config true
 log_is_missing_section false
 scenario section-lower-miss
+section_text [botpersistence]\n    Enabled = true\n
 enabled false
 file_created false
 log_messages 1
 log_is_missing_section true
 log_is_disabled_in_config false
 scenario defaults
+section_text [BotPersistence]\n    Enabled = true\n
 database_file botpersistence.db
 max_per_parcel 10
 max_per_owner 15
@@ -57,6 +62,7 @@ journal_mode wal
 db_basename botpersistence_00000632-0000-4000-8000-000000a00001.db
 db_dir_matches_resolved true
 scenario explicit-values
+section_text [BotPersistence]\n    Enabled = true\n    DatabaseFile = custom.db\n    MaxPerParcel = 3\n    MaxPerOwner = 4\n    MaxPerRegion = 5\n    SeparateAgentPool = true\n    DefaultTTL = 600\n    PositionSaveInterval = 7\n    CleanupInterval = 8\n    RespawnRate = 9\n
 database_file custom.db
 max_per_parcel 3
 max_per_owner 4
@@ -115,12 +121,21 @@ scenario file-name-split
 trailing_file trailing.
 trailing_created true
 trailing_basename trailing_00000632-0000-4000-8000-000000a00001
+trailing_dirname .
 dots_file a..b
 dots_created true
 dots_basename a._00000632-0000-4000-8000-000000a00001.b
+dots_dirname .
 parent_file ..
 parent_created true
 parent_basename ._00000632-0000-4000-8000-000000a00001
+parent_dirname .
+parent_filename ._00000632-0000-4000-8000-000000a00001
+empty_dirname .
+empty_filename _00000632-0000-4000-8000-000000a00001
+trailingsep_file data/
+trailingsep_dirname data
+trailingsep_filename _00000632-0000-4000-8000-000000a00001
 scenario schema-columns
 column_bot_id TEXT 0 none 1
 column_owner_id TEXT 1 none 0

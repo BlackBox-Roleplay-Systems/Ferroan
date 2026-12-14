@@ -125,6 +125,13 @@ namespace, with a note at the type about what it leaves out:
 
 ## The sixteen scenarios
 
+The six scenarios that hand the pin an ini — `section-missing`, `enabled-false`,
+`enabled-key-missing`, `section-lower-miss`, `defaults` and `explicit-values` — each
+also record `section_text`, the exact text they handed Nini, with newlines escaped
+`\n` and tabs `\t` the way `schema-columns` escapes its index SQL. It is there so
+the Rust side replays the input the pin actually saw instead of rebuilding one that
+happens to agree with it.
+
 - `error-codes` — the eight `BotPersistError` constants (33–43) read out of the
   compiled pin by reflection, not transcribed.
 - `section-missing` — an ini with no `[BotPersistence]` section: the pin takes
@@ -175,8 +182,21 @@ namespace, with a note at the type about what it leaves out:
 - `file-name-split` — the 149–150 split for the three names `dotfile-database` does
   not cover: `trailing.`, `a..b` and `..`. Each is the `Path.GetFileName` of the
   file that run created. The first two are names where Ferroan and the pin agree;
-  `..` is the one [D247](../../docs/DECISIONS.md) records as a divergence, and its
-  recorded base name is the pin's column.
+  `..` is one of [D247](../../docs/DECISIONS.md)'s three divergences, and its
+  recorded base name is the pin's column. The scenario also replays 147–152 over
+  all five awkward names through `PinPathParts`, which takes the directory off the
+  combined path's last separator and the stem and extension off the configured
+  string exactly as the pin does, and records nine keys beside the three basenames:
+  a `<name>_dirname` for each of the three it runs (all `.`, the base directory
+  itself) and a `<name>_filename` for `..`, plus a `<name>_dirname`/`<name>_filename`
+  pair for each of the two it does not run — the empty value and `data/`. Those two
+  are the reason the replay exists: an empty `DatabaseFile` resolves against the
+  base directory and `data/` needs a directory SQLite will not create, so neither
+  leaves a file to read and their columns come from the arithmetic alone. The three
+  that do are what makes that arithmetic trustworthy: `Require` compares each
+  replayed file name against the basename read off the file the pin really created,
+  so a `PinPathParts` that drifted from the pin fails the generation rather than
+  recording a wrong column.
 - `schema-columns` — the created file's real schema, dumped from SQLite. See
   "Two counts that differ from the brief" below.
 - `caps-defaults` — the three boundary pairs at the field defaults 10/15/50, each

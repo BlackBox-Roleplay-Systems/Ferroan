@@ -1301,40 +1301,48 @@ mod tests {
     }
 
     /// Three configured `DatabaseFile` values where this port builds a different
-    /// path from the pin, recorded rather than chased. Both columns are measured
-    /// against .NET 10, running the pin's own 147–152 join over the base
-    /// directory `/opt/regionserver`:
+    /// path from the pin, recorded rather than chased. Both columns are committed
+    /// evidence. The pin's is the directory and the file name its own 147–152 join
+    /// produces, recorded by the oracle relative to
+    /// `AppDomain.CurrentDomain.BaseDirectory` and cross-checked there against the
+    /// files the pinned `Initialize` really created; this port's is
+    /// `region_database_file` over `/opt/regionserver`.
     ///
     /// | `DatabaseFile` | the pin builds | this port builds |
     /// | --- | --- | --- |
     /// | `..` | `/opt/regionserver/._REGION` | `/opt/regionserver/_REGION` |
-    /// | *(empty)* | `/opt/_REGION` | `/opt/regionserver_REGION` |
+    /// | *(empty)* | `/opt/regionserver/_REGION` | `/opt/regionserver_REGION` |
     /// | `data/` | `/opt/regionserver/data/_REGION` | `/opt/regionserver/data_REGION` |
     ///
-    /// The other nine names the measurement covers agree, `data/bot.db`,
-    /// `/var/db/bot.db` and `/` among them, and the oracle covers four of them
-    /// from the file the pin created: `.hidden` and `trailing.` and `a..b`, which
-    /// agree, in `the_last_dot_wins_and_a_leading_one_is_an_extension`, and `..`,
-    /// which does not, in this test. The
-    /// difference is where each side reads the name from: 149–150 take the stem
-    /// and the extension off the *configured string* and 147–148 take the
-    /// directory off the combined path's last separator, while this port takes
-    /// all three off Rust's `Path` decomposition of the combined path. The two
-    /// rules coincide for every name that is not a parent reference, an empty
-    /// string or a trailing separator.
+    /// The empty row's pin column read `/opt/_REGION` until 14 December 2026, taken
+    /// from a scratch probe that has since been discarded. The oracle now replays
+    /// the same four calls over the real base directory, which always ends in a
+    /// separator, and answers the base itself. The divergence stands; the recorded
+    /// column did not, which is what moving the measurement into the oracle found.
+    ///
+    /// The other names the probe covered agree, `data/bot.db`, `/var/db/bot.db` and
+    /// `/` among them, and the oracle covers four from the files the pin created:
+    /// `.hidden` and `trailing.` and `a..b`, which agree, in
+    /// `the_last_dot_wins_and_a_leading_one_is_an_extension`. The difference is
+    /// where each side reads the name from: 149–150 take the stem and the extension
+    /// off the *configured string* and 147–148 take the directory off the combined
+    /// path's last separator, while this port takes all three off Rust's `Path`
+    /// decomposition of the combined path. The two rules coincide for every name
+    /// that is not a parent reference, an empty string or a trailing separator.
     ///
     /// Mirroring .NET would mean hand-rolling `Path.Combine` (its absolute and
     /// empty second-argument cases), `GetDirectoryName` (the text before the last
     /// separator, null when that is empty) and the file-name rule (the text after
-    /// the last separator, with no trimming of trailing separators), which is a
-    /// new surface for three names no operator sets on purpose. All three still
-    /// produce a database the pin would open, and the difference is where it
-    /// lands.
+    /// the last separator, with no trimming of trailing separators), which is a new
+    /// surface for three names no operator sets on purpose. This port's three paths
+    /// are all files in a directory that exists, so all three still produce a
+    /// database; the difference is where it lands. The pin's `data/` path is not
+    /// one of them, because SQLite will not create the directory, which is why the
+    /// oracle records that column from the arithmetic and not from a file.
     /// [D247](../../../docs/DECISIONS.md) keeps the decision and
-    /// [docs/found/Q632.md](../../../docs/found/Q632.md) the measurement. This
-    /// test is the record: a fix to either column makes it fail, and whoever
-    /// makes it has to update the table, D247, the found entry and the oracle
-    /// together.
+    /// [docs/found/Q632.md](../../../docs/found/Q632.md) the measurement. This test
+    /// is the record: a fix to either column makes it fail, and whoever makes it has
+    /// to update the table, D247, the found entry and the oracle together.
     #[test]
     fn three_configured_names_build_a_different_file_than_the_pin() {
         let base = Path::new("/opt/regionserver");
@@ -1353,24 +1361,68 @@ mod tests {
             ),
             "the three recorded divergences from the pin's 147–152 join"
         );
-        // The pin's column for `..`, which the oracle read off the file the pinned
-        // `Initialize` created. The other two are not in the fixture: an empty
-        // value makes the pin build a path above its own base directory, and `data/`
-        // makes it build one inside a directory SQLite cannot create, so neither
-        // produces a file to read a base name off. Both rest on the .NET 10
-        // measurement in the table above and in D247.
+        // The pin's column for all three, from the oracle's replay of 147–152.
+        // That replay is cross-checked inside the oracle against the files the
+        // pinned `Initialize` really created, and `parent_basename` is a fourth
+        // reading of the `..` name, so a helper that drifted would fail there
+        // before it could reach this comparison.
         let table = oracle();
-        let pin = recorded(&table, "file-name-split", "parent_basename");
+        let id = oracle_region_id(&table);
         assert!(
             recorded_bool(&table, "file-name-split", "parent_created"),
             "the oracle did not create the pin's file for `..`"
         );
-        assert_eq!(pin, format!("._{}", oracle_region_id(&table)));
-        assert_ne!(
-            region_database_file(base, "..", oracle_region_id(&table)),
-            base.join(pin.as_str()),
-            "the two sides agree on `..`, so D247 no longer records a divergence"
+        assert_eq!(
+            recorded(&table, "file-name-split", "parent_filename"),
+            recorded(&table, "file-name-split", "parent_basename"),
+            "the oracle's two readings of the `..` name disagree"
         );
+        // The directory the oracle records is relative to its own base, so `.` is
+        // the base itself and not a component to join: `base.join(".")` would carry
+        // a literal `.` component and make the comparison below differ for that
+        // reason alone, which is a vacuous divergence.
+        let pin_path = |dirname_key: &str, filename_key: &str| -> PathBuf {
+            let dirname = recorded(&table, "file-name-split", dirname_key);
+            let filename = recorded(&table, "file-name-split", filename_key);
+            let dir = if dirname == "." {
+                base.to_path_buf()
+            } else {
+                base.join(dirname)
+            };
+            dir.join(filename)
+        };
+        for (configured, dirname_key, filename_key, expected) in [
+            (
+                "..",
+                "parent_dirname",
+                "parent_filename",
+                format!("/opt/regionserver/._{id}"),
+            ),
+            (
+                "",
+                "empty_dirname",
+                "empty_filename",
+                format!("/opt/regionserver/_{id}"),
+            ),
+            (
+                "data/",
+                "trailingsep_dirname",
+                "trailingsep_filename",
+                format!("/opt/regionserver/data/_{id}"),
+            ),
+        ] {
+            let pin = pin_path(dirname_key, filename_key);
+            assert_eq!(
+                pin,
+                PathBuf::from(expected),
+                "the oracle's pin column for {configured:?} is not the table's"
+            );
+            assert_ne!(
+                region_database_file(base, configured, id),
+                pin,
+                "the two sides agree on {configured:?}, so D247 no longer records a divergence"
+            );
+        }
     }
 
     #[test]

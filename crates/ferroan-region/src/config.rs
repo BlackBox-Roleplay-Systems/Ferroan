@@ -2158,17 +2158,29 @@ mod tests {
         );
     }
 
+    /// The oracle escapes a recorded newline as `\n` and a tab as `\t`, the same
+    /// convention `table_sql` and the index statements use, so a section text comes
+    /// back as one line and has to be put back before Nini sees it.
+    fn unesc(value: &str) -> String {
+        value.replace("\\n", "\n").replace("\\t", "\t")
+    }
+
     /// Q632's closing comparison for the section: every verdict the pinned
     /// `BotPersistenceManager.Initialize` recorded in
-    /// `fixtures/bot-persistence/store.txt` is reproduced by the resolver, from
-    /// the section text that scenario ran on.
+    /// `fixtures/bot-persistence/store.txt` is reproduced by the resolver, on the
+    /// section text that scenario ran on.
     ///
-    /// The fixture records the verdicts and not the section text, so the text is
-    /// rebuilt here from what each scenario names: no section, `Enabled = false`,
-    /// a section with no `Enabled` key, and `[botpersistence]` spelled in lower
-    /// case. The oracle ran the pin's own Nini over that text and read the
-    /// module's private fields back by reflection; this runs `Initialize`'s reads
-    /// through `RegionConfig::from_configs` and compares all nine.
+    /// That text is the oracle's own. Each of the six configuration scenarios
+    /// records the ini section it handed the real Nini as `section_text`, escaped
+    /// the way `table_sql` and the index statements are, and this test unescapes
+    /// it and appends it to the base the other resolver tests use. It used to
+    /// rebuild the text by hand and differ from the run: `enabled-key-missing`
+    /// carried `MaxPerParcel = 3` where the oracle ran a section with no such key
+    /// and a `[Terrain]` section besides, and `section-missing` carried nothing
+    /// where the oracle ran a `[Terrain]`-only ini. The oracle ran the pin's own
+    /// Nini over the recorded text and read the module's private fields back by
+    /// reflection; this runs `Initialize`'s reads through
+    /// `RegionConfig::from_configs` and compares all nine.
     #[test]
     fn bot_persistence_verdicts_match_the_persistence_oracle() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -2216,20 +2228,15 @@ mod tests {
                 .bot_persistence
         };
 
-        // The four ways persistence stays off (121–134).
+        // The four ways persistence stays off (121–134), each on the section text
+        // the oracle recorded for that scenario.
         for scenario in [
             "section-missing",
             "enabled-false",
             "enabled-key-missing",
             "section-lower-miss",
         ] {
-            let section = match scenario {
-                "section-missing" => "",
-                "enabled-false" => "[BotPersistence]\nEnabled = false\n",
-                "enabled-key-missing" => "[BotPersistence]\nMaxPerParcel = 3\n",
-                _ => "[botpersistence]\nEnabled = true\n",
-            };
-            let resolved = read(section);
+            let resolved = read(&unesc(&recorded(scenario, "section_text")));
             assert!(!resolved.enabled, "{scenario} should leave it off");
             assert_eq!(
                 resolved.database_file, None,
@@ -2266,23 +2273,10 @@ mod tests {
             "true"
         );
 
-        // The nine defaults (136–144), and the nine explicit values.
+        // The nine defaults (136–144), and the nine explicit values, each on the
+        // section text the oracle recorded for it.
         for scenario in ["defaults", "explicit-values"] {
-            let mut lines = vec!["[BotPersistence]".to_owned(), "Enabled = true".to_owned()];
-            if scenario == "explicit-values" {
-                lines.extend([
-                    "DatabaseFile = custom.db".to_owned(),
-                    "MaxPerParcel = 3".to_owned(),
-                    "MaxPerOwner = 4".to_owned(),
-                    "MaxPerRegion = 5".to_owned(),
-                    "SeparateAgentPool = true".to_owned(),
-                    "DefaultTTL = 600".to_owned(),
-                    "PositionSaveInterval = 7".to_owned(),
-                    "CleanupInterval = 8".to_owned(),
-                    "RespawnRate = 9".to_owned(),
-                ]);
-            }
-            let resolved = read(&format!("{}\n", lines.join("\n")));
+            let resolved = read(&unesc(&recorded(scenario, "section_text")));
             assert!(resolved.enabled, "{scenario}");
             for (field, key) in [
                 ("database_file", "database_file"),

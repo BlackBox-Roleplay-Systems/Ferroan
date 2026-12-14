@@ -28,7 +28,10 @@ created file's *base* name — `botpersistence_00000632-0000-4000-8000-000000a00
 `custom_00000632-0000-4000-8000-000000a00001.db` and
 `_00000632-0000-4000-8000-000000a00001.hidden` — and their directory only as
 `db_dir_matches_resolved true`; `file-name-split` records the base names of its own
-three the same way and no directory line. The region id in all of them is a fixed
+three the same way and no directory line for them. The `*_dirname` keys further
+down that scenario are a different thing: the directory the pin's own arithmetic
+*computed* for each name, recorded rather than read off disk, and two of them belong
+to names that create no file at all. The region id in all of them is a fixed
 literal this tool chooses. Every UUID in the run is likewise a fixed
 literal, so no scenario draws one.
 
@@ -52,6 +55,13 @@ found no section" from "Nini found a section whose `Enabled` defaulted false". A
 four record `enabled false` and `file_created false`: neither branch reaches the
 database.
 
+Those four, plus `defaults` and `explicit-values`, also record `section_text`: the
+exact ini text the run handed Nini, with newlines escaped as `\n` and tabs as `\t`
+by the same escaping `schema-columns` uses for its index SQL. It is there so the
+Rust side reads the input the pin actually saw instead of rebuilding one that
+happens to agree — the four "off" scenarios and the two resolved-value scenarios in
+`crates/ferroan-region/src/config.rs` all take their section from this key.
+
 `defaults` and `explicit-values` read the nine resolved values back out of the
 private fields the reads at 136–144 assign. The nine are the same keys in both,
 and the second sets every one to a distinct non-default value — `MaxPerParcel = 3`
@@ -71,20 +81,22 @@ as part of the name would find no such file and fail `file_created`.
 `file-name-split` below records the other three awkward names the split has to get
 right.
 
-The pin's split was measured against .NET 10 rather than assumed, and the same
-measurement answers three names where the pin and Ferroan build *different* paths —
-`..`, an empty value and `data/` — because the pin reads the
-name parts off the configured string (149–150) while Ferroan reads them off Rust's
-`Path` decomposition of the combined path. Only `..` produces a file to read a base
-name off, and `file-name-split` records it, so
-`three_configured_names_build_a_different_file_than_the_pin` holds this port's column
-for all three, the pin's column for `..` off that recorded base name, and asserts the
-two disagree. The pin's other two are not in the fixture and cannot be: an empty
-value makes the pin build a path above its own base directory, and `data/` one inside
-a directory SQLite cannot create, so neither leaves a file to read. Both rest on the
-measured table in that test's doc comment. [D247](../../docs/DECISIONS.md) keeps the
+The pin's side of the split is recorded, not measured by a probe:
+`file-name-split` replays 147–152 for every awkward name and cross-checks the
+replay at generation time against the three files the pinned `Initialize` really
+creates, so a helper that drifted fails there before any test sees it. The replay
+answers three names where the pin and Ferroan build *different* paths — `..`, an
+empty value and `data/` — because the pin reads the name parts off the configured
+string (149–150) while Ferroan reads them off Rust's `Path` decomposition of the
+combined path. Each has a committed pin-side column, as `<name>_dirname` relative
+to the base directory (`.` for the base itself) and `<name>_filename`, and
+`three_configured_names_build_a_different_file_than_the_pin` holds both columns
+and asserts the two disagree. All three come from the replay rather than from
+disk; `data/` could not come from disk, because the pin would put its file inside
+a directory SQLite will not create. [D247](../../docs/DECISIONS.md) keeps the
 decision and [docs/found/Q632.md](../../docs/found/Q632.md) the measurement,
-including the migration consequence of the empty-value case.
+including the empty-value case's pin column, which read `/opt/_REGION` until a
+discarded probe's measurement was replaced by this one on 14 December.
 
 `remove-persistent` is the only scenario that runs the pinned `RemovePersistent`
 (385–422), and it counts rows *per bot* rather than counting the table: three bots
@@ -126,8 +138,14 @@ one column that moved.
 Ferroan and the pin agree, so `the_last_dot_wins_and_a_leading_one_is_an_extension`
 compares them directly; the third is one of [D247](../../docs/DECISIONS.md)'s three
 divergences, so `three_configured_names_build_a_different_file_than_the_pin`
-asserts that the two sides *disagree* about it and holds this value as the pin's
-column.
+asserts that the two sides *disagree* about it. The scenario carries nine more keys
+beside those three basenames: a `<name>_dirname` for each of the three names it
+creates (all `.` — the pin builds its file inside its own base directory for every
+one), a `<name>_filename` for `..`, and a full `<name>_dirname`/`<name>_filename`
+pair for each of the two that create nothing, the empty value and `data/`. The
+three `Require` calls at the end of `FileNameSplit` check each replayed file name
+against the basename read off the file the pinned `Initialize` actually created, so
+the arithmetic and the disk cannot drift apart without the generation failing.
 
 `schema-columns` dumps the created file from SQLite itself rather than from the
 `CREATE TABLE` text at 186–221: one `column_<name> <type> <notnull>
@@ -258,15 +276,16 @@ trailing newline, the same convention `fixtures/npc` uses. The fixture records n
 runtime line on purpose: no Nini read, no field assignment, no schema dump, no
 capacity COUNT and no TTL difference consults a runtime table, so a .NET 10 patch
 change alters no byte and `verify` stays green across one. The run is
-reproducible at this revision: two fresh generations over the committed files both
-wrote `c8f758a35a3eb9240b5c660650940eb54b5cf23bcbcc0b04a0a72d71a2d403ef` into
-`store-digest.txt`, which is also the SHA-256 of `store.txt` itself — the file
-already ends in the newline the convention adds — and both left `git status` clean
-for the fixture. The six-run measurement an earlier revision of this paragraph
-reported belongs to the twelve-scenario fixture, whose digest began `2a682762`; it
-is not a claim about this one and is not carried over. The one relation that could
-in principle be timing-sensitive, `heartbeat_advances_updated_at`, held true in
-both generations above.
+reproducible at this revision: two fresh generations both wrote
+`dae56d435c489df82e2dddfc7596ba451bcdaf867ac19bdc3526abf68e6c23fb` into
+`store-digest.txt` and reproduced `store.txt` byte for byte, which is also the
+SHA-256 of `store.txt` itself — the file already ends in the newline the convention
+adds. The digests an earlier revision of this paragraph reported are not claims
+about this one and are not carried over: `c8f758a3…` was the same sixteen scenarios
+before `file-name-split` gained its nine path keys and the six ini scenarios gained
+`section_text`, and `2a682762…` was the twelve-scenario fixture. The one relation
+that could in principle be timing-sensitive, `heartbeat_advances_updated_at`, is
+byte-identical in both generations above, which is stronger than holding true.
 
 The database files the run creates are deleted before the next scenario and after
 it, and the build output goes to `.scratch`, so no database file is ever left in
