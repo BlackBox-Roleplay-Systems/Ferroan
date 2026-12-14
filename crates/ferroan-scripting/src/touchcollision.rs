@@ -568,8 +568,9 @@ mod tests {
     use crate::events::ObjectEvent;
     use crate::routing::EngineLayout;
     use crate::{
-        CHANGED_REGION_START, ObjectPost, POSTED_EVENTS, PostedObjectEvent, PostedOutcome,
-        RanEvent, RegionNote, RegionSink, ScriptThread, StartRouting,
+        CHANGED_REGION_START, ObjectPost, POST_DETECT_KEY_BYTES, POST_DETECT_NAME_BYTES,
+        POST_DETECT_RECORDS, POSTED_EVENTS, PostedObjectEvent, PostedOutcome, RanEvent, RegionNote,
+        RegionSink, ScheduleError, ScriptThread, StartRouting,
     };
 
     /// The recording's digest-checked file, its five sections and its six
@@ -1445,6 +1446,250 @@ mod tests {
             compare_event(event, entry, None);
         }
         compare_queues(&thread, &facts, &[item(27206)]);
+        thread.stop().unwrap();
+    }
+
+    /// Q272's bounds on the post seam, each refused by the public seam
+    /// before the command queues. The review's point: every bound the row
+    /// adds gets a kill of its own here — a check deleted from
+    /// `post_object` answers a different text or nothing at all. The record
+    /// count and the record texts report under `script.object-post-detect`;
+    /// the two caller faults — a land event whose ground position is not
+    /// finite and a `grab_update` on any event but `touch` — carry no
+    /// readout, the shape the `remote_data` kind check takes. The caps' own
+    /// edges prove the bounds are not off by one: a post at a cap passes
+    /// the bounds and is refused only by the unheld item, so an off-by-one
+    /// refusal answers the cap's text instead.
+    #[test]
+    fn an_object_post_past_its_bounds_is_refused_before_it_queues() {
+        let mut thread = ScriptThread::start().unwrap();
+        // The record count: one past the cap.
+        let error = thread
+            .post_object(
+                item(27208),
+                ObjectPost {
+                    event: ObjectEvent::Collision,
+                    grab_update: false,
+                    pos: [0.0; 3],
+                    detect: DetectVars::many(vec![
+                        DetectRecord::default();
+                        POST_DETECT_RECORDS + 1
+                    ]),
+                },
+            )
+            .unwrap_err();
+        assert!(
+            matches!(
+                &error,
+                ScheduleError::Engine(text)
+                    if text.contains("the post's detect records exceed the cap")
+            ),
+            "the over-cap record count was not refused on its own bound: {error}"
+        );
+        assert!(
+            ferroan_diag::metrics().contains("script.object-post-detect"),
+            "the record count's refusal left no readout"
+        );
+        // The count at the cap itself: the bounds pass, and the unheld
+        // item's refusal is what answers.
+        let error = thread
+            .post_object(
+                item(27208),
+                ObjectPost {
+                    event: ObjectEvent::Collision,
+                    grab_update: false,
+                    pos: [0.0; 3],
+                    detect: DetectVars::many(vec![DetectRecord::default(); POST_DETECT_RECORDS]),
+                },
+            )
+            .unwrap_err();
+        assert!(
+            matches!(
+                &error,
+                ScheduleError::Engine(text) if text.contains("the item is not held")
+            ),
+            "a post at the record cap was refused on a bound instead of the held check: {error}"
+        );
+        // The text caps: a key, an owner, a group and a name one byte past
+        // theirs, each refused on its own bound.
+        for record in [
+            DetectRecord {
+                key: "k".repeat(POST_DETECT_KEY_BYTES + 1),
+                ..DetectRecord::default()
+            },
+            DetectRecord {
+                owner: "o".repeat(POST_DETECT_KEY_BYTES + 1),
+                ..DetectRecord::default()
+            },
+            DetectRecord {
+                group: "g".repeat(POST_DETECT_KEY_BYTES + 1),
+                ..DetectRecord::default()
+            },
+            DetectRecord {
+                name: "n".repeat(POST_DETECT_NAME_BYTES + 1),
+                ..DetectRecord::default()
+            },
+        ] {
+            let error = thread
+                .post_object(
+                    item(27208),
+                    ObjectPost {
+                        event: ObjectEvent::Collision,
+                        grab_update: false,
+                        pos: [0.0; 3],
+                        detect: DetectVars::one(record),
+                    },
+                )
+                .unwrap_err();
+            assert!(
+                matches!(
+                    &error,
+                    ScheduleError::Engine(text)
+                        if text.contains("a detect record's text exceeds the cap")
+                ),
+                "the over-cap record text was not refused on its own bound: {error}"
+            );
+        }
+        // A record at both text caps: the bounds pass.
+        let error = thread
+            .post_object(
+                item(27208),
+                ObjectPost {
+                    event: ObjectEvent::Collision,
+                    grab_update: false,
+                    pos: [0.0; 3],
+                    detect: DetectVars::one(DetectRecord {
+                        key: "k".repeat(POST_DETECT_KEY_BYTES),
+                        name: "n".repeat(POST_DETECT_NAME_BYTES),
+                        ..DetectRecord::default()
+                    }),
+                },
+            )
+            .unwrap_err();
+        assert!(
+            matches!(
+                &error,
+                ScheduleError::Engine(text) if text.contains("the item is not held")
+            ),
+            "a record at the text caps was refused on a bound instead of the held check: {error}"
+        );
+        // The land event's ground position must be finite: the head's
+        // floats cross the boundary into the engine's vector push.
+        for pos in [[f32::NAN, 0.0, 0.0], [0.0, f32::INFINITY, 0.0]] {
+            let error = thread
+                .post_object(
+                    item(27208),
+                    ObjectPost {
+                        event: ObjectEvent::LandCollision,
+                        grab_update: false,
+                        pos,
+                        detect: DetectVars::empty(),
+                    },
+                )
+                .unwrap_err();
+            assert!(
+                matches!(
+                    &error,
+                    ScheduleError::Engine(text)
+                        if text.contains("the land event's ground position is not finite")
+                ),
+                "a non-finite ground position was not refused: {error}"
+            );
+        }
+        // A `grab_update` is a touch event's flag.
+        let error = thread
+            .post_object(
+                item(27208),
+                ObjectPost {
+                    event: ObjectEvent::Collision,
+                    grab_update: true,
+                    pos: [0.0; 3],
+                    detect: DetectVars::empty(),
+                },
+            )
+            .unwrap_err();
+        assert!(
+            matches!(
+                &error,
+                ScheduleError::Engine(text) if text.contains("a grab update is a touch event")
+            ),
+            "a grab update on a collision was not refused: {error}"
+        );
+        thread.stop().unwrap();
+    }
+
+    /// The posted-object-event log's bound and its readout: the log cut is
+    /// a bound like any other, and a check deleted from `PostedLog::push`
+    /// leaves every other test green. A handlerless session driven past
+    /// [`POSTED_EVENTS`] completions keeps the first 64 drops and counts
+    /// the cut under `script.posted-events`, in the shape the permission
+    /// sessions' observation log takes: the bound cuts new entries and
+    /// counts them, and the readout drains both.
+    #[test]
+    fn the_posted_event_log_cuts_at_its_bound_and_counts_the_cut() {
+        let mut thread = ScriptThread::start().unwrap();
+        // The idle script: no handler, so every collision delivery drops
+        // it and the log fills with drops.
+        let source = b"default { state_entry() { } }";
+        let (sink, _notes) = channel_sink();
+        let t0 = 5_000u64;
+        thread.set_region_clock(Some(t0)).unwrap();
+        let start = thread
+            .region_start(
+                item(27209),
+                asset(27209),
+                source,
+                CHANGED_REGION_START,
+                true,
+                sink,
+                test_routing(),
+                None,
+            )
+            .unwrap();
+        assert!(start.finished);
+        let collider = collider_record(
+            "00000000-0000-0000-0000-000000006666",
+            "box",
+            [1.0, 2.0, 3.0],
+        );
+        for _ in 0..=POSTED_EVENTS {
+            thread
+                .post_object(
+                    item(27209),
+                    ObjectPost {
+                        event: ObjectEvent::Collision,
+                        grab_update: false,
+                        pos: [0.0; 3],
+                        detect: DetectVars::one(collider.clone()),
+                    },
+                )
+                .unwrap();
+            // The frozen drain delivers the post: the session is driven,
+            // the delivery drops it for the handlerless state and logs the
+            // drop before the next post joins the queue.
+            thread.set_region_clock(Some(t0)).unwrap();
+        }
+        let log = thread
+            .posted_events(item(27209))
+            .unwrap()
+            .expect("the session is held");
+        assert_eq!(
+            log.events.len(),
+            POSTED_EVENTS,
+            "the log kept past its bound"
+        );
+        assert_eq!(log.dropped, 1, "the bound's cut was not counted");
+        assert_eq!(log.bound, POSTED_EVENTS as u64);
+        assert!(
+            ferroan_diag::metrics().contains("script.posted-events"),
+            "the log's cut left no readout"
+        );
+        for entry in &log.events {
+            assert_eq!(entry.event, ObjectEvent::Collision);
+            assert_eq!(entry.outcome, PostedOutcome::Dropped);
+            assert_eq!(entry.count, 1);
+            assert_eq!(entry.detect.len(), 1);
+        }
         thread.stop().unwrap();
     }
 }

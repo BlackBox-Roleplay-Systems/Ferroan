@@ -282,6 +282,14 @@ impl DetectVars {
         Self(vec![record])
     }
 
+    /// The array a post carries, in the order the post built it: the
+    /// collision kinds' one record per filtered collider (`FilteredColliders`
+    /// builds the array with no cap of its own, `PhloxEngine.cs` 1257-1276),
+    /// which is where the post seam's record-count bound comes from (Q272).
+    pub fn many(records: Vec<DetectRecord>) -> Self {
+        Self(records)
+    }
+
     /// How many records the event carries.
     pub fn len(&self) -> usize {
         self.0.len()
