@@ -33,8 +33,8 @@ internal static partial class Program
     // The avatar that grabs the prim, as SceneHelpers.GenerateAgentData names it:
     // "testfirstname testlastname". Its detect record carries the key, name, type
     // and position BuildTouchDetectParams fills from the scene presence.
-    private static readonly UUID ToucherId = new("00000000-0000-0000-0000-000000005555");
-    private static readonly Vector3 ToucherAt = new(12.5f, 50f, 23f);
+    private static readonly UUID CollisionToucherId = new("00000000-0000-0000-0000-000000005555");
+    private static readonly Vector3 CollisionToucherAt = new(12.5f, 50f, 23f);
 
     // The grab update's offset, and the collider the collision sections post: a
     // detected object that is not in the scene, so the engine keeps what physics
@@ -180,16 +180,16 @@ internal static partial class Program
             "touch_start was posted with arguments [" + string.Join(",", start.Evt.Args ?? Array.Empty<object>()) + "]");
         DetectVariables[] vars = start.Evt.DetectVars ?? Array.Empty<DetectVariables>();
         Require(vars.Length == 1, "touch_start carries " + vars.Length + " detect records, not one");
-        Require(vars[0].Key == ToucherId.ToString(), "touch_start detected " + vars[0].Key + ", not the toucher");
+        Require(vars[0].Key == CollisionToucherId.ToString(), "touch_start detected " + vars[0].Key + ", not the toucher");
         Require(vars[0].Name == client.Name, "touch_start detected the name [" + vars[0].Name + "]");
         Require(vars[0].Type == DetectParams.AGENT, "touch_start detected type " + vars[0].Type);
-        Require(SamePoint(vars[0].Pos, ToucherAt), "touch_start detected the position " + V(vars[0].Pos));
+        Require(SamePoint(vars[0].Pos, CollisionToucherAt), "touch_start detected the position " + V(vars[0].Pos));
         Require(IsZero(vars[0].Grab), "touch_start detected the grab " + V(vars[0].Grab) + ", not a zero offset");
         Require(vars[0].LinkNumber == h.Prim.LinkNum, "touch_start detected link " + vars[0].LinkNumber);
 
         var sb = new StringBuilder();
         Line(sb, "section touch");
-        Line(sb, "toucher " + ToucherId + " at " + V(ToucherAt));
+        Line(sb, "toucher " + CollisionToucherId + " at " + V(CollisionToucherAt));
         AppendEvents(sb, tap);
         foreach (string s in ScriptLines(h)) Line(sb, "said " + s);
         Line(sb, "queue after " + tap.Queue().Count);
@@ -249,7 +249,7 @@ internal static partial class Program
 
         var sb = new StringBuilder();
         Line(sb, "section fold");
-        Line(sb, "toucher " + ToucherId + " at " + V(ToucherAt));
+        Line(sb, "toucher " + CollisionToucherId + " at " + V(CollisionToucherAt));
         Line(sb, "grab-offset " + V(FoldOffset));
         AppendEvents(sb, tap);
         foreach (string s in ScriptLines(h)) Line(sb, "said " + s);
@@ -315,7 +315,7 @@ internal static partial class Program
 
         var sb = new StringBuilder();
         Line(sb, "section repeat");
-        Line(sb, "toucher " + ToucherId + " at " + V(ToucherAt));
+        Line(sb, "toucher " + CollisionToucherId + " at " + V(CollisionToucherAt));
         Line(sb, "touches at 99 0");
         Line(sb, "touches at 100 1");
         Line(sb, "touches at 199 1");
@@ -450,10 +450,10 @@ internal static partial class Program
     /// <summary>The grabbing avatar, placed where the detect record says it is.</summary>
     private static TestClient Toucher(SchedulerHarness h)
     {
-        var sp = SceneHelpers.AddScenePresence(h.Scene, ToucherId);
-        sp.AbsolutePosition = ToucherAt;
-        if (Vector3.Distance(sp.AbsolutePosition, ToucherAt) > 0.01f)
-            throw new InvalidOperationException("the toucher is at " + sp.AbsolutePosition + ", not " + ToucherAt);
+        var sp = SceneHelpers.AddScenePresence(h.Scene, CollisionToucherId);
+        sp.AbsolutePosition = CollisionToucherAt;
+        if (Vector3.Distance(sp.AbsolutePosition, CollisionToucherAt) > 0.01f)
+            throw new InvalidOperationException("the toucher is at " + sp.AbsolutePosition + ", not " + CollisionToucherAt);
         return (TestClient)sp.ControllingClient;
     }
 
