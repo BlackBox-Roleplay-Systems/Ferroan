@@ -478,7 +478,11 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     // [RemoteAdmin] (P5.74, Q688). `enabled` false binds nothing, and section 5
     // item 4 of the Phase 5 region plan refuses to bind while the password is
     // empty or still the shipped word. A whitelist name that is not a method
-    // stops startup, as the pin's does (TB242).
+    // stops startup on the binds this build makes, as the pin's does (TB242).
+    // The refused branch below reads no table: where the pin would have died
+    // on the name there — an empty or shipped password — Ferroan instead
+    // starts the region without a listener, which is the divergence
+    // docs/found/Q688.md records.
     let remote_admin_policy =
         RemoteAdmin::bind_policy(&config.remote_admin, config.http_bind.port());
     let remote_admin_shared = match &remote_admin_policy {
