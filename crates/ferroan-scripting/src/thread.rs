@@ -446,7 +446,9 @@ enum Command {
     },
     /// One fresh region start of a loaded prim's LSL item, kept by `item`.
     /// `run` false is the parcel-paused start: compiled and queued, not run.
-    /// `sink` takes every drive's says.
+    /// `sink` takes every drive's says. `url` is the region's URL module for
+    /// the session's four URL calls (P4.F3.9, Q373); `None` is the missing
+    /// module.
     RegionStart {
         item: Uuid,
         asset: Uuid,
@@ -460,6 +462,7 @@ enum Command {
         /// The host and item facts the OSSL gate reads for this session's
         /// gated calls (Q347). `None` drives with the nil host and no item.
         facts: Option<GateFacts>,
+        url: Option<Arc<dyn executor::UrlHost>>,
         /// Runs on this worker with the record, after the start ran or was
         /// refused. A completion, not a reply channel (Q432c): the region
         /// frame answers its own request loop while the start runs, so a
@@ -2521,6 +2524,15 @@ impl ScriptThread {
     /// carries `ScriptAsset.AssetId` (`PhloxExecutionScheduler.cs` 3475,
     /// Q336).
     ///
+    /// `url` is the region's URL module for the session's four URL calls
+    /// (`llGetFreeURLs`, `llRequestURL`, `llRequestSecureURL`,
+    /// `llReleaseURL` — P4.F3.9, Q373); `None` is the missing module, and
+    /// the calls answer the pin's no-module returns
+    /// (`LSLSystemAPI.cs` 15393-15422). The bridge runs on the script
+    /// thread inside the calls, as the pin's inline shims run
+    /// (`SyscallShim.cs` 4397-4428), and the module's `http_request` posts
+    /// ride this thread's event queue, not the service lane.
+    ///
     /// The started instance is kept by `item` until the thread stops or the
     /// script faults, as the pin keeps the interpreter in `m_AllScripts`;
     /// `ActiveScripts` does not count it. The length is checked before the
@@ -2546,6 +2558,7 @@ impl ScriptThread {
         run: bool,
         sink: RegionSink,
         routing: StartRouting,
+        url: Option<Arc<dyn executor::UrlHost>>,
     ) -> Result<RegionStart, ScheduleError> {
         let (reply, rx) = mpsc::channel();
         self.region_start_async(
@@ -2557,6 +2570,7 @@ impl ScriptThread {
             sink,
             routing,
             None,
+            url,
             Box::new(move |result| {
                 let _ = reply.send(result);
             }),
@@ -2598,6 +2612,7 @@ impl ScriptThread {
             sink,
             routing,
             facts,
+            None,
             Box::new(move |result| {
                 let _ = reply.send(result);
             }),
@@ -2618,6 +2633,10 @@ impl ScriptThread {
     /// `facts` are the OSSL gate's host and item facts for the session
     /// (Q347), which the thread holds for every drive; `None` drives with
     /// the nil host and no item, as [`Self::region_start`] does.
+    ///
+    /// `url` is the region's URL module for the session's four URL calls
+    /// (P4.F3.9, Q373); `None` is the missing module, and the calls answer
+    /// the pin's no-module returns, as they do on [`Self::region_start`].
     #[allow(clippy::too_many_arguments)]
     pub fn region_start_async(
         &self,
@@ -2629,6 +2648,7 @@ impl ScriptThread {
         sink: RegionSink,
         routing: StartRouting,
         facts: Option<GateFacts>,
+        url: Option<Arc<dyn executor::UrlHost>>,
         done: Box<dyn FnOnce(Result<RegionStart, ScheduleError>) + Send>,
     ) -> Result<(), ScheduleError> {
         let len = u64::try_from(source.len()).unwrap_or(u64::MAX);
@@ -2652,6 +2672,7 @@ impl ScriptThread {
             sink,
             routing,
             facts,
+            url,
             done,
         })?;
         // The send fails only once the receiver — which rides inside the
@@ -3522,6 +3543,7 @@ fn script_main(
                 mut sink,
                 routing,
                 facts,
+                url,
                 done,
             } => {
                 let result = match source.recv() {
@@ -3568,7 +3590,7 @@ fn script_main(
                                     SessionId::Item(item),
                                     Some(item),
                                 );
-                                executor::region_open(&source, change, run, clock, facts)
+                                executor::region_open(&source, change, run, clock, facts, url)
                             };
                             match opened {
                                 Ok((mut session, mut state)) => {
@@ -4567,6 +4589,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 true,
                 none(),
                 test_routing(),
+                None,
             )
             .unwrap();
         assert!(start.finished, "the region start ran to its end");
@@ -4620,6 +4643,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 true,
                 none(),
                 test_routing(),
+                None,
             )
             .unwrap();
         assert!(start.finished, "the region start ran to its end");
@@ -4789,6 +4813,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 true,
                 none(),
                 test_routing(),
+                None,
             )
             .unwrap();
         assert!(start.queued_state_entry);
@@ -4826,6 +4851,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 true,
                 none(),
                 test_routing(),
+                None,
             )
             .unwrap();
         assert!(start.queued_state_entry);
@@ -4902,6 +4928,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 true,
                 none(),
                 test_routing(),
+                None,
             )
             .unwrap();
         assert!(start.lane_parked, "the lane call did not park the script");
@@ -4992,6 +5019,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 true,
                 none(),
                 test_routing(),
+                None,
             )
             .unwrap();
         // Wait until a worker is inside the body, so the stop below waits for
@@ -5091,6 +5119,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                     true,
                     collect(),
                     test_routing(),
+                    None,
                 )
                 .unwrap();
         }
@@ -5169,6 +5198,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 true,
                 sink,
                 test_routing(),
+                None,
             )
             .unwrap();
         // A refused answer faults the session instead of resuming the handler,
@@ -5337,6 +5367,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 true,
                 sink,
                 test_routing(),
+                None,
             )
             .unwrap();
         let until = Instant::now() + NOTE_WAIT;
@@ -5420,6 +5451,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 true,
                 sink,
                 test_routing(),
+                None,
             )
             .unwrap();
         let says = collect_says(&notes, 3);
@@ -5502,6 +5534,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 true,
                 sink,
                 test_routing(),
+                None,
             )
             .unwrap();
         assert!(start.lane_parked, "the lane call did not park the script");
@@ -5628,6 +5661,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 true,
                 sink,
                 test_routing(),
+                None,
             )
             .unwrap();
         let says = collect_says(&notes, 4);
@@ -5710,6 +5744,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 true,
                 sink,
                 test_routing(),
+                None,
             )
             .unwrap();
         // The published cap, not the constant under test: the same shape as the
@@ -5820,6 +5855,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 true,
                 sink,
                 test_routing(),
+                None,
             )
             .unwrap();
         // The published cap, not the constant under test, as the count cap's
@@ -5941,6 +5977,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 true,
                 sink,
                 test_routing(),
+                None,
             )
             .unwrap();
         // The published cap, not the constant under test, as the other two
@@ -6043,6 +6080,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 true,
                 sink,
                 test_routing(),
+                None,
             )
             .unwrap();
         let mut expected = vec![say(0, b"done")];
@@ -6094,6 +6132,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                     true,
                     sink,
                     test_routing(),
+                    None,
                 )
                 .expect_err("a call with no registered body must fault the session");
             match &error {
@@ -6235,6 +6274,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                     true,
                     sink,
                     test_routing(),
+                    None,
                 )
                 .expect("the parked start opens");
         }
@@ -6362,6 +6402,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 true,
                 none(),
                 test_routing(),
+                None,
             )
             .unwrap();
         assert!(start.ran_state_entry);
@@ -6383,6 +6424,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 false,
                 none(),
                 test_routing(),
+                None,
             )
             .unwrap();
         assert!(start.queued_state_entry);
@@ -6424,6 +6466,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                     true,
                     none(),
                     routing(flags),
+                    None,
                 )
                 .unwrap_err();
             let ScheduleError::Refused(refusal) = error else {
@@ -6458,6 +6501,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 true,
                 none(),
                 routing(0),
+                None,
             )
             .unwrap_err();
         assert!(matches!(phlox, ScheduleError::Engine(_)), "{phlox:?}");
@@ -6472,6 +6516,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 true,
                 none(),
                 routing(0),
+                None,
             )
             .unwrap_err();
         assert!(matches!(fault, ScheduleError::Engine(_)), "{fault:?}");
@@ -6490,6 +6535,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 true,
                 none(),
                 test_routing(),
+                None,
             )
             .unwrap_err();
         assert!(matches!(error, ScheduleError::Engine(_)), "{error}");
@@ -6505,6 +6551,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 false,
                 none(),
                 test_routing(),
+                None,
             )
             .unwrap_err();
         assert!(matches!(paused, ScheduleError::Engine(_)), "{paused}");
@@ -6525,6 +6572,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 true,
                 none(),
                 test_routing(),
+                None,
             )
             .unwrap_err();
         assert!(matches!(error, ScheduleError::Chunk));
@@ -6740,6 +6788,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 true,
                 sink,
                 test_routing(),
+                None,
             )
             .unwrap();
         assert!(start.finished);
@@ -6809,6 +6858,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 true,
                 none(),
                 test_routing(),
+                None,
             )
             .unwrap();
         assert!(thread.region_state(item(247)).unwrap().is_some());
@@ -6837,6 +6887,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 true,
                 sink,
                 test_routing(),
+                None,
             )
             .unwrap();
         assert!(start.finished);
@@ -6886,6 +6937,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 true,
                 none(),
                 test_routing(),
+                None,
             )
             .unwrap();
         let kept = thread.region_state(item(8)).unwrap();
@@ -6899,6 +6951,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
             true,
             none(),
             test_routing(),
+            None,
         );
         assert!(matches!(again, Err(ScheduleError::Engine(_))), "{again:?}");
         // The held session survived the refused second start.
@@ -6932,6 +6985,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 true,
                 none(),
                 test_routing(),
+                None,
             )
             .unwrap();
         assert!(start.ran_state_entry);
@@ -6978,6 +7032,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 true,
                 sink,
                 test_routing(),
+                None,
             )
             .unwrap();
         assert_eq!(start.says, vec![say(0, b"a")]);
@@ -7015,6 +7070,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 true,
                 sink,
                 test_routing(),
+                None,
             )
             .unwrap();
         assert!(start.ran_state_entry);
@@ -7049,6 +7105,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 true,
                 sink,
                 test_routing(),
+                None,
             )
             .unwrap();
         // The slice cap stopped the first drive. A loaded host can also make
@@ -7114,6 +7171,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 true,
                 sink,
                 test_routing(),
+                None,
             )
             .unwrap();
         assert!(
@@ -7200,6 +7258,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                     true,
                     sink,
                     test_routing(),
+                    None,
                 )
                 .unwrap();
             assert!(
@@ -7284,6 +7343,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 true,
                 sink,
                 test_routing(),
+                None,
             )
             .unwrap();
         assert!(start.ran_state_entry);
@@ -7336,6 +7396,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 false,
                 sink,
                 test_routing(),
+                None,
             )
             .unwrap();
         assert!(start.paused);
@@ -7352,6 +7413,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 true,
                 busy_sink,
                 test_routing(),
+                None,
             )
             .unwrap();
         assert_eq!(collect_says(&busy_notes, 1), vec![say(0, b"busy")]);
@@ -7382,6 +7444,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 true,
                 sink,
                 test_routing(),
+                None,
             )
             .unwrap();
         let note = notes.recv_timeout(NOTE_WAIT).unwrap();
@@ -7409,6 +7472,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 true,
                 sink,
                 test_routing(),
+                None,
             )
             .unwrap();
         match notes.recv_timeout(NOTE_WAIT).unwrap() {
@@ -7438,6 +7502,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 true,
                 sink,
                 test_routing(),
+                None,
             )
             .unwrap_err();
         assert!(matches!(error, ScheduleError::Engine(_)), "{error}");
@@ -7465,9 +7530,15 @@ print(ll.UnescapeURL(\"%FF%41\"))
             time_dilation: account.region_time_dilation(),
         };
         let open = |source: &[u8]| {
-            let (session, state) =
-                executor::region_open(source, executor::CHANGED_REGION_START, true, clock, None)
-                    .unwrap();
+            let (session, state) = executor::region_open(
+                source,
+                executor::CHANGED_REGION_START,
+                true,
+                clock,
+                None,
+                None,
+            )
+            .unwrap();
             assert!(state.sleep > 0.0, "the first drive did not sleep");
             (session, state)
         };
@@ -7621,6 +7692,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 true,
                 none(),
                 test_routing(),
+                None,
             )
             .unwrap_err();
         assert!(matches!(error, ScheduleError::Engine(_)), "{error}");
@@ -7645,6 +7717,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                     false,
                     none(),
                     test_routing(),
+                    None,
                 )
                 .unwrap_or_else(|error| panic!("start {id} refused: {error}"));
         }
@@ -7657,6 +7730,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 false,
                 none(),
                 test_routing(),
+                None,
             )
             .unwrap_err();
         assert!(matches!(error, ScheduleError::Held), "{error}");
@@ -7681,6 +7755,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 true,
                 none(),
                 test_routing(),
+                None,
             )
             .unwrap();
         assert!(start.says_truncated);
@@ -8257,6 +8332,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                     true,
                     none(),
                     test_routing(),
+                    None,
                 )
                 .unwrap_or_else(|error| panic!("session {k} refused: {error}"));
         }
@@ -8271,6 +8347,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 true,
                 none(),
                 test_routing(),
+                None,
             )
             .unwrap_or_else(|error| panic!("session 32 refused: {error}"));
         let state = thread

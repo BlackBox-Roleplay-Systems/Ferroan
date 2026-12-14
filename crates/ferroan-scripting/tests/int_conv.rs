@@ -424,6 +424,7 @@ fn a_region_start_sees_the_phlox_int_values() {
             true,
             sink,
             routing(),
+            None,
         )
         .unwrap();
     assert!(start.finished, "the region start did not finish");
@@ -495,6 +496,7 @@ fn the_modulus_zero_kill_matches_the_phlox_recording() {
         true,
         sink,
         routing(),
+        None,
     );
     match result {
         Err(ScheduleError::Engine(message)) => assert_eq!(
@@ -584,6 +586,7 @@ fn a_kill_on_a_later_drive_matches_the_phlox_recording() {
         true,
         sink,
         routing(),
+        None,
     ) {
         Ok(start) => start,
         Err(other) => panic!("the start that parks on its sleep refused: {other}"),
