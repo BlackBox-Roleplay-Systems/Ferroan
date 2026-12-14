@@ -202,14 +202,17 @@ pub struct SimulatorEnv {
 
 impl SimulatorEnv {
     /// The config-resolved strings, or the refusal a bad `[Chat]` distance
-    /// raises: Nini's `GetInt` is `Convert.ToInt32` of the trimmed text
-    /// (config.rs's `csharp_int` convention), and its throw fails region
-    /// startup at the pin.
+    /// raises: the pin reads them through Nini's `GetInt`, and its throw fails
+    /// region startup at the pin. The conversion is
+    /// [`ferroan_services::parse_i32`], the pinned runtime's measured integer
+    /// rule — the one `config.rs`'s `csharp_int` takes over the same
+    /// parser-stored text — so a trailing NUL parses and a leading U+00A0 or
+    /// U+2000 refuses the open, as the probe in `docs/found/Q460.md` measured.
     pub fn from_config(config: &Config) -> Result<Self, TerrainError> {
         let chat_int = |key: &str, fallback: i32| -> Result<i32, TerrainError> {
             match config.get("Chat", key) {
                 None => Ok(fallback),
-                Some(text) => text.trim().parse().map_err(|_| {
+                Some(text) => ferroan_services::parse_i32(text).ok_or_else(|| {
                     TerrainError::SimulatorConfig(format!(
                         "[Chat] {key} is not a signed 32-bit integer"
                     ))
@@ -699,6 +702,51 @@ mod tests {
         assert!(SimulatorEnv::from_config(&bad).is_err());
         let empty = Config::parse("[Chat]\nsay_distance =\n").unwrap();
         assert!(SimulatorEnv::from_config(&empty).is_err());
+    }
+
+    /// The `[Chat]` reads are the pin's Nini `GetInt` over the text Nini's
+    /// parser stored, measured on the pin's own `nini-core.dll` under .NET
+    /// 10.0.15 (the probe in `docs/found/Q460.md`): a trailing NUL parses, a
+    /// leading U+00A0 or U+2000 throws `FormatException` and fails the start,
+    /// and the parser's trims — the leading ASCII white space and the
+    /// trailing Unicode white space, which both parsers apply — leave the
+    /// value the pin answers. `ferroan-config`'s parser stores the same text
+    /// Nini's does for these spellings, so the conversion alone decides.
+    #[test]
+    fn the_chat_distances_take_the_pinned_nini_getint_edges() {
+        // nbsp_lead and u2000_lead: the leading Unicode space survives the
+        // parser and GetInt throws, so the start fails.
+        let nbsp = Config::parse("[Chat]\nsay_distance = \u{a0}22\n").unwrap();
+        assert!(SimulatorEnv::from_config(&nbsp).is_err());
+        let u2000 = Config::parse("[Chat]\nsay_distance = \u{2000} 22\n").unwrap();
+        assert!(SimulatorEnv::from_config(&u2000).is_err());
+        // nul_tail: "23\0" is stored "23\0" and GetInt answers 23.
+        let nul = Config::parse("[Chat]\nsay_distance = 22\u{0}\n").unwrap();
+        assert_eq!(SimulatorEnv::from_config(&nul).unwrap().say_distance, 22);
+        // nul_tail_space: "24\0 " is stored "24\0" — the parser trims the
+        // trailing space and keeps the NUL — and answers 24.
+        let nul_space = Config::parse("[Chat]\nsay_distance = 22\u{0} \n").unwrap();
+        assert_eq!(
+            SimulatorEnv::from_config(&nul_space).unwrap().say_distance,
+            22
+        );
+        // nul_lead and nul_inside throw as well.
+        let nul_lead = Config::parse("[Chat]\nsay_distance = \u{0}22\n").unwrap();
+        assert!(SimulatorEnv::from_config(&nul_lead).is_err());
+        let nul_inside = Config::parse("[Chat]\nsay_distance = 2\u{0}2\n").unwrap();
+        assert!(SimulatorEnv::from_config(&nul_inside).is_err());
+        // spaces: "  22  " is stored "22" and answers 22 — the parser's own
+        // trims, which the conversion must not undo.
+        let padded = Config::parse("[Chat]\nsay_distance =   22  \n").unwrap();
+        assert_eq!(SimulatorEnv::from_config(&padded).unwrap().say_distance, 22);
+        // nbsp_tail: "22\u{a0}" is stored "22" — the parser trims the
+        // trailing Unicode space the conversion alone would refuse — and
+        // answers 22.
+        let nbsp_tail = Config::parse("[Chat]\nsay_distance = 22\u{a0}\n").unwrap();
+        assert_eq!(
+            SimulatorEnv::from_config(&nbsp_tail).unwrap().say_distance,
+            22
+        );
     }
 
     #[test]
