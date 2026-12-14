@@ -4080,6 +4080,60 @@ mod tests {
         );
     }
 
+    /// The handle the region installs at startup is the word its config
+    /// packs, read back through the frame's own request (Q701b). The whole
+    /// `ParcelInfoRequest` answer hangs on the handler comparing the parsed
+    /// id's handle against what the scene holds (`LandManagementModule.cs`
+    /// 2316): a region whose install dropped the `set_region_handle` call, or
+    /// passed it anything but `config.handle()`, answers every request as
+    /// foreign — caching the stock connector's null and replying nothing
+    /// (2330-2336) — while the frame test of the install path drives the
+    /// setter directly and every other parcel-info test writes the scene's
+    /// field itself. Measured before this test: with the call deleted, the
+    /// crate's 788 tests over 14 result sections stayed green at rc 0. This
+    /// drives `serve`'s own install helper and reads the word back through
+    /// the frame's request. The literal between the two reads is what keeps
+    /// the comparison from passing vacuously: the config must pack the
+    /// non-zero word `Location = 1000,1001` names, so the post-install read
+    /// proves the wiring carried it rather than a second reading of zero.
+    #[tokio::test]
+    async fn the_startup_installs_the_config_handle_on_the_frame() {
+        let server = ferroan_config::Config::parse(
+            "[Network]\nhttp_listener_port=9100\nbind_ip_address=127.0.0.2\n\
+             [GridService]\nGridServerURI=http://127.0.0.1:8003\n\
+             [PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n\
+             [GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n\
+             [Map]\nGenerateMaptiles=false\n\
+             [DatabaseService]\n\
+             ConnectionString=Data Source=127.0.0.1;Database=ferroan;User ID=ferroan;Password=unused\n",
+        )
+        .unwrap();
+        let regions = ferroan_config::Config::parse(
+            "[Ferroan Test]\nRegionUUID=44444444-4444-4444-4444-444444444444\n\
+             Location=1000,1001\nInternalAddress=127.0.0.1\nInternalPort=9100\n\
+             ExternalHostName=127.0.0.1\n",
+        )
+        .unwrap();
+        let config = RegionConfig::from_configs(&server, &regions).unwrap();
+        assert_eq!(
+            config.handle(),
+            (256_000u64 << 32) | 256_256,
+            "Location 1000,1001 packs to the world metres 256000 and 256256"
+        );
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        assert_eq!(
+            frame.region_handle().unwrap().wait().await.unwrap(),
+            0,
+            "a fresh frame reports 0, as the setter's document says"
+        );
+        install_region_values(&frame, &config, None, None).await;
+        assert_eq!(
+            frame.region_handle().unwrap().wait().await.unwrap(),
+            config.handle(),
+            "the install passes the config's handle to the frame"
+        );
+    }
+
     /// The estate word the report sends is computed from the rows the install
     /// was given, not from fresh defaults: a stored settings row and a stored
     /// estate produce the word `estate_region_flags` computes for exactly

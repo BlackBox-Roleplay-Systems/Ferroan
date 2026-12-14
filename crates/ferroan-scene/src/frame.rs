@@ -1791,6 +1791,11 @@ enum Request {
         handle: u64,
         reply: oneshot::Sender<()>,
     },
+    /// The `RegionInfo.RegionHandle` the scene holds, read back through the
+    /// frame's own request (Q701b).
+    RegionHandleRead {
+        reply: oneshot::Sender<u64>,
+    },
     /// `RegionInfo.ExternalHostName`, for `llGetSimulatorHostname` (Q459).
     /// Installed by the region from its `ExternalHostName` config key before
     /// logins.
@@ -5195,6 +5200,17 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// The `RegionInfo.RegionHandle` the scene holds, read back through the
+    /// door [`set_region_handle`](Self::set_region_handle) installs with, as
+    /// [`allow_land_resell`](Self::allow_land_resell) reads its own. The
+    /// region's startup install test reads the word its config packs back
+    /// through this (Q701b). A fresh frame answers 0.
+    pub fn region_handle(&self) -> Result<Pending<u64>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::RegionHandleRead { reply })?;
+        Ok(answer)
+    }
+
     /// `RegionInfo.ExternalHostName`, the host name `llGetSimulatorHostname`
     /// answers (Q459). The region installs it from its `ExternalHostName`
     /// config key beside [`set_region_location`](Self::set_region_location),
@@ -6888,6 +6904,9 @@ fn answer(
         Request::RegionHandle { handle, reply } => {
             scene.region_handle = handle;
             let _ = reply.send(());
+        }
+        Request::RegionHandleRead { reply } => {
+            let _ = reply.send(scene.region_handle);
         }
         Request::SimulatorHostname { hostname, reply } => {
             scene.external_hostname = hostname;
