@@ -68,21 +68,18 @@ fn avatar_parent(packet: &ferroan_protocol::IncomingPacket, agent: Uuid) -> Opti
     })
 }
 
-async fn arrive(
-    http: &reqwest::Client,
-    h: &Harness,
-    account: &super::Account,
-) -> Result<Session, String> {
-    let (mut session, _) = enter(http, h, account, START).await?;
+/// Send the arrival camera update once the region is confirmed. This lives in
+/// `run`'s result chain rather than in an arrival helper so a failed send still
+/// ends in the shared logout instead of dropping the session.
+async fn send_arrival(rider: &mut Session) -> Result<(), String> {
     let camera = Vec3::new(140.0, SEAT_Y, 35.0);
-    session
+    rider
         .send(
-            &super::world::agent_update(session.agent(), camera, glam::Quat::IDENTITY, 0),
+            &super::world::agent_update(rider.agent(), camera, glam::Quat::IDENTITY, 0),
             true,
         )
         .await
-        .map_err(|e| e.to_string())?;
-    Ok(session)
+        .map_err(|e| e.to_string())
 }
 
 /// Wait for the seeded prim's full update and read its local id and position.
@@ -170,13 +167,15 @@ async fn exchange(rider: &mut Session, prim_local: u32) -> Result<(), String> {
 }
 
 pub(super) async fn run(http: &reqwest::Client, h: &Harness) -> Result<String, String> {
-    let mut rider = arrive(http, h, &h.owner).await?;
-    // The region check and the exchange both land in `result`, so the logout
-    // below releases the rider even when the arrival came up on the wrong
-    // region — an early return here would drop the session without logging
-    // out, the very leak the shared logout exists to prevent.
+    let (mut rider, _) = enter(http, h, &h.owner, START).await?;
+    // The region check, the arrival camera update and the exchange all land in
+    // `result`, so the logout below releases the rider even when an early step
+    // fails — an early return here would drop the session without logging out,
+    // the very leak the shared logout exists to prevent.
     let result = if rider.region_id() != Some(h.region_id) {
         Err("the seeded sit viewer arrived on the wrong region".to_string())
+    } else if let Err(error) = send_arrival(&mut rider).await {
+        Err(error)
     } else {
         match wait_for_prim(&mut rider).await {
             Ok((prim_local, _)) => exchange(&mut rider, prim_local).await,
