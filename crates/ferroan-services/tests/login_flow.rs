@@ -409,6 +409,35 @@ async fn the_startup_reads_match_the_recording() {
             FIELD_TO_FIELD.len(),
             "{id}: not every field the recording carries was compared"
         );
+
+        // The welcome message the constructor leaves when no `MessageUrl` is
+        // set: the configured text or `DEFAULT_WELCOME_MESSAGE` at 120, and
+        // the 193 replacement over whichever answered (192). The four
+        // `welcome-*` cases configure a URL and belong to the download test,
+        // which answers them from a listener of its own.
+        if !text_of(&case, "config").contains("MessageUrl") {
+            let stored = opened.welcome_message.as_bytes();
+            assert_eq!(
+                case["welcome_bytes"].as_u64(),
+                Some(stored.len() as u64),
+                "{id}: the stored message is not the length the pin stored"
+            );
+            assert_eq!(
+                text_of(&case, "welcome_sha256"),
+                sha256_of(stored),
+                "{id}: the stored message is not the bytes the pin stored"
+            );
+            assert_eq!(
+                case["welcome_truncated"].as_bool(),
+                Some(opened.welcome_message.chars().count() > 256),
+                "{id}: the recording's truncation flag does not follow its own rule"
+            );
+            assert_eq!(
+                text_of(&case, "welcome_text"),
+                opened.welcome_message,
+                "{id}: the configured or default welcome message differs, so the default or the 193 replacement is wrong"
+            );
+        }
         checked += 1;
     }
     assert_eq!(checked, 14, "the startup recording changed shape");
