@@ -110,6 +110,7 @@ fn start(
             run,
             sink,
             test_routing(),
+            None,
         )
         .map(|_| ());
     (result, notes(&rx))
@@ -140,6 +141,7 @@ fn start_paused(
             false,
             sink,
             test_routing(),
+            None,
         )
         .map(|_| ())
 }

@@ -374,6 +374,7 @@ fn start(
             true,
             sink,
             test_routing(),
+            None,
         )
         .map(|_| ());
     (result, notes(&rx))
@@ -734,6 +735,7 @@ fn the_compile_cases_match_the_phlox_recording() {
             false,
             sink,
             test_routing(),
+            None,
         );
         if *compiled {
             assert!(
