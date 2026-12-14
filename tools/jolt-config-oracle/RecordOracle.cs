@@ -21,6 +21,13 @@
 // It also writes targets.txt: one physical box, stepped through a move, a
 // cancel, hover and repel at two heights, a grab, a grab that starts with
 // spin, a hover-only Second Life interval, and a move held until the box rests.
+// It also writes angular-target.txt: one air box under the rotation look-at,
+// the Second Life 90 degree spring, a cancel, a sub-minimum strength that acts
+// nothing, the kept request started, the InWorldz Halcyon law, the same law at
+// a strength and damping outside ClampRotLookAt's bounds, the spring's timescale
+// at a clamped damping above the strength and at an unclamped strength, and a
+// script spin switched off with the target in the same boundary
+// (AngularTargetOracle.cs).
 // It also writes toggle.txt: a live physical recreate, a phantom pass, and
 // volume detect winning over phantom.
 // It also writes resize.txt: an uncut resize, a sphere reshape, and the size hold.
@@ -240,6 +247,7 @@ static partial class RecordOracle
         manifest.Append("scene-rays").Append('\n');
         manifest.Append("scene-settings").Append('\n');
         manifest.Append("targets").Append('\n');
+        manifest.Append("angular-target").Append('\n');
         manifest.Append("hover-ground").Append('\n');
         manifest.Append("hover-ground-east").Append('\n');
         manifest.Append("toggle").Append('\n');
@@ -329,6 +337,9 @@ static partial class RecordOracle
         string targets = TargetTrajectoryText();
         RejectMachinePaths(targets, reference);
         File.WriteAllText(Path.Combine(directory, "targets.txt"), targets);
+        string angularTarget = AngularTargetText();
+        RejectMachinePaths(angularTarget, reference);
+        File.WriteAllText(Path.Combine(directory, "angular-target.txt"), angularTarget);
         string hoverGround = HoverGroundText(false);
         RejectMachinePaths(hoverGround, reference);
         File.WriteAllText(Path.Combine(directory, "hover-ground.txt"), hoverGround);

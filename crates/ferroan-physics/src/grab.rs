@@ -237,6 +237,9 @@ mod tests {
                         script_gravity: header.script_gravity,
                         max_linear_speed: header.max_linear,
                         linear_damping: header.damping,
+                        // The pin's defaults; the grab replay does not turn the body.
+                        angular_damping: 0.05,
+                        max_angular_speed: 47.12389,
                         measure: HoverMeasure::Ground,
                         volume_detect: false,
                     },
