@@ -108,7 +108,7 @@
 //! default scripts plus kept quanta sessions, as `SceneGraph.AddActiveScripts`
 //! counts a script from rez to removal.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::error::Error;
 use std::fmt;
 use std::sync::mpsc::{
@@ -120,22 +120,24 @@ use std::time::{Duration, Instant};
 
 use ferroan_diag::{
     Action, Hit, Kind, SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME, SCRIPT_CHUNK_BYTES,
-    SCRIPT_COMMAND_QUEUE, SCRIPT_PERMS_SESSIONS, SCRIPT_REGION_HELD, SCRIPT_REGION_PUMP_DRIVES,
-    SCRIPT_REGION_PUMP_PASSES, SCRIPT_REGION_START_SLICES, SCRIPT_REMOTE_DATA_POST, SCRIPT_REZZED,
-    SCRIPT_RUN_QUEUE, SCRIPT_SLEEP_HEAP, SCRIPT_SNAPSHOT_BYTES, SCRIPT_THREAD_MAILBOX, hit, refuse,
+    SCRIPT_COMMAND_QUEUE, SCRIPT_MIN_DELAY_EVENTS, SCRIPT_PERMS_SESSIONS, SCRIPT_REGION_HELD,
+    SCRIPT_REGION_PUMP_DRIVES, SCRIPT_REGION_PUMP_PASSES, SCRIPT_REGION_START_SLICES,
+    SCRIPT_REMOTE_DATA_POST, SCRIPT_REZZED, SCRIPT_RUN_QUEUE, SCRIPT_SLEEP_HEAP,
+    SCRIPT_SNAPSHOT_BYTES, SCRIPT_THREAD_MAILBOX, drop_bound, hit, refuse,
 };
 use uuid::Uuid;
 
 use crate::events::{
-    ControlPost, ListenPost, POST_DATA_BYTES, POST_KEY_BYTES, POST_MESSAGE_BYTES, POST_NAME_BYTES,
-    PostRef, PostedQueue, RemoteDataPost, SessionPost,
+    ControlPost, EVENT_QUEUE_DEPTH, EventQueue, ListenPost, POST_DATA_BYTES, POST_KEY_BYTES,
+    POST_MESSAGE_BYTES, POST_NAME_BYTES, PostRef, Posted, PostedEvent, PostedQueue, RemoteDataPost,
+    SessionPost,
 };
 use crate::executor::{
     self, CHUNK_BYTES, ExecError, Executor, HeadOutcome, HostSay, HostScriptRun, MemoryFault,
-    MemoryGrow, MemoryHost, MemoryPair, PermsRun, QuantaRun, QuantaSlice, REGION_START_SLICES,
-    RanEvent, RegionSession, RegionStart, admit_memory_grow, admit_source_len, admit_state_len,
-    memory_fault, memory_grow, memory_host, memory_pair, run_script, run_script_says,
-    run_snapshot_script,
+    MemoryGrow, MemoryHost, MemoryPair, PermsRun, QuantaRun, QuantaSlice, RAN_CHANGED,
+    RAN_TOUCH_START, REGION_START_SLICES, RanEvent, RegionDrive, RegionSession, RegionStart,
+    admit_memory_grow, admit_source_len, admit_state_len, memory_fault, memory_grow, memory_host,
+    memory_pair, run_script, run_script_says, run_snapshot_script,
 };
 #[cfg(feature = "conformance")]
 use crate::executor::{ConformanceCase, ConformanceRun, admit_conformance_name, run_conformance};
@@ -198,6 +200,216 @@ pub const REZZED: usize = 64;
 pub const REGION_HELD: usize = 64;
 
 const _: () = assert!(REGION_HELD <= RUN_QUEUE && REGION_HELD <= SLEEP_HEAP);
+
+/// Trace lines one held session's minimum event delay readout keeps (P4.10).
+///
+/// Pin10 has no such log; the pin's harness taps the engine's events. The
+/// readout is a Ferroan observation, so a line past the cap is dropped and
+/// reported once on `script.min-delay-events`, the shape
+/// `script.perms-events` gives a permission session's log.
+pub const MIN_DELAY_EVENTS: usize = 64;
+
+/// One event the region posts to a held region-start session (P4.10).
+///
+/// The pin's scene raises these through the engine's per-prim lane: a touch
+/// through the grab path (`PhloxEngine.cs` `OnObjectGrab` ->
+/// `PostTouchEvent`, which posts the detected count 1), a scale or position
+/// change through the part's `Scale` setter and the group's
+/// `AbsolutePosition` setter (`Changed.SCALE` 8, `Changed.POSITION` 32768).
+/// The detect records a touch carries are the detect row's (P4.5), not this
+/// one's: the handler's one integer argument is the count the pin posts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RegionEvent {
+    /// `touch_start(integer number)`: the detected count, which the pin
+    /// posts as 1 (`PostTouchEvent`'s `new object[] { 1 }`).
+    TouchStart,
+    /// `changed(integer mask)`: the changed mask the scene posted.
+    Changed(i32),
+}
+
+impl RegionEvent {
+    /// The ran-event code the shim's post entry and the drive report carry
+    /// ([`RAN_TOUCH_START`] / [`RAN_CHANGED`] in the executor).
+    fn kind(self) -> i32 {
+        match self {
+            Self::TouchStart => RAN_TOUCH_START,
+            Self::Changed(_) => RAN_CHANGED,
+        }
+    }
+
+    /// The handler's one integer argument.
+    fn arg(self) -> i32 {
+        match self {
+            Self::TouchStart => 1,
+            Self::Changed(mask) => mask,
+        }
+    }
+}
+
+/// The minimum event delay state of one held region-start session (P4.10).
+///
+/// The readout [`ScriptThread::region_delay`] returns: the floor the
+/// script's last `llMinEventDelay` left, the armed deadline, the events the
+/// window holds, the wakes on the sleep heap, the trace log and whether the
+/// session is waiting, the pin's `RunState.Waiting` counterpart.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RegionDelay {
+    /// The floor in milliseconds; zero is no floor. The engine holds this
+    /// after `llMinEventDelay` (`RuntimeState.MinEventDelayMs`).
+    pub floor_ms: u64,
+    /// The deadline the floor is armed to: no handler starts before it
+    /// (`RuntimeState.NextEventAllowedOn`). Zero is not armed.
+    pub next_allowed_on: u64,
+    /// The events the window holds, front first, as the engine holds them.
+    pub held: Vec<RegionEvent>,
+    /// The minimum-delay wakes on the sleep heap for this session: zero or
+    /// one (`TrackMinDelayWake` arms at most one).
+    pub wakes: usize,
+    /// The trace log, as `(event name, ran)` pairs in completion order. The
+    /// names are the pin's tap's and the ran-event vocabulary's:
+    /// `STATE_ENTRY`, `STATE_EXIT`, `CHANGED`, `TOUCH_START`, `TIMER`,
+    /// `LISTEN`, `REMOTE_DATA`. The flag is the tap's `ran` and reads
+    /// `true` for every kept line: the scheduler drops an event with no
+    /// handler before it queues it, as the pin's `ProcessEventQueue` does,
+    /// so a dropped event never reaches the trace.
+    pub events: Vec<(String, bool)>,
+    /// Trace lines the cap dropped, reported on `script.min-delay-events`.
+    pub events_dropped: u64,
+    /// The session is waiting: its start ran to its end and it is on
+    /// neither the run queue nor the sleep heap, as the pin's
+    /// `RunState.Waiting` reads.
+    pub waiting: bool,
+}
+
+/// One event a held session's window queues, with the payload the shim
+/// dispatches (kind code, argument).
+///
+/// The admission is [`EventQueue`]'s — the pin's `QueueEvent` gate
+/// (`RuntimeState.cs` 477-485): one queue, 64 ordinary events, the four
+/// overflow kinds past it, Ferroan's retention cap on top — and a touch or
+/// a changed is an ordinary post, the kind the pin's `MIN_EVENT_DELAY`
+/// hold queues like any other event.
+struct HeldQueue {
+    queue: EventQueue,
+    payloads: VecDeque<(i32, i32)>,
+}
+
+impl HeldQueue {
+    fn new() -> Self {
+        Self {
+            queue: EventQueue::new(),
+            payloads: VecDeque::new(),
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.queue.len()
+    }
+
+    fn is_empty(&self) -> bool {
+        self.queue.is_empty()
+    }
+
+    /// Whether an ordinary post passes the flood pre-check the pin's
+    /// delivery loop runs before its floor branch
+    /// (`queueDepth >= MAX_EVENT_QUEUE_DEPTH && !OverflowsQueueLimit`):
+    /// the queue holds ordinary events only, so the depth gate is the
+    /// whole check. A post that fails it is dropped with the queue's own
+    /// readout, as the pin's `CountQueueFullDrop` counts it.
+    fn admits(&self) -> bool {
+        self.len() < EVENT_QUEUE_DEPTH
+    }
+
+    /// Queue one event. False when the admission dropped it, which the
+    /// queue reported.
+    fn push(&mut self, kind: i32, arg: i32) -> bool {
+        if self.queue.push(PostedEvent::new(Posted::Ordinary)) {
+            self.payloads.push_back((kind, arg));
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Take the oldest event, the delivery order the pin's queue runs.
+    fn pop(&mut self) -> Option<(i32, i32)> {
+        let posted = self.queue.pop()?;
+        debug_assert_eq!(posted.kind(), Posted::Ordinary);
+        self.payloads.pop_front()
+    }
+
+    /// The oldest event without taking it: what the drain's floor check
+    /// reads before it decides, the pin's `TransitionToWait` dequeuing and
+    /// putting the held event back at the front (`InsertFirst`,
+    /// `PhloxExecutionScheduler.cs` 1536-1543 at Pin10 `7dbaf74dd6`) without
+    /// the round trip.
+    fn peek(&self) -> Option<(i32, i32)> {
+        self.payloads.front().copied()
+    }
+
+    /// The held events, front first, for the readout.
+    fn events(&self) -> Vec<RegionEvent> {
+        self.payloads
+            .iter()
+            .map(|&(kind, arg)| match kind {
+                RAN_CHANGED => RegionEvent::Changed(arg),
+                _ => RegionEvent::TouchStart,
+            })
+            .collect()
+    }
+}
+
+/// The minimum event delay state one held session carries (P4.10).
+struct DelayState {
+    /// The floor in milliseconds, mirrored from the engine after every
+    /// drive (`StartRecord::min_delay_ms`).
+    floor_ms: u64,
+    /// The armed deadline: no handler starts before it.
+    next_allowed_on: u64,
+    /// The events the window holds.
+    held: HeldQueue,
+    /// The trace log's cap drops, reported once per line.
+    events_dropped: u64,
+    /// The trace log, as `(event, ran)` pairs. The names resolve at the
+    /// readout from the ran-event vocabulary.
+    events: Vec<(RanEvent, bool)>,
+}
+
+impl DelayState {
+    fn new() -> Self {
+        Self {
+            floor_ms: 0,
+            next_allowed_on: 0,
+            held: HeldQueue::new(),
+            events_dropped: 0,
+            events: Vec::new(),
+        }
+    }
+
+    /// The pin's `MinDelayHolds` (`PhloxExecutionScheduler.cs`
+    /// 3157-3159 at Pin10 `7dbaf74dd6`): a positive floor whose deadline
+    /// has not passed.
+    fn holds(&self, now: u64) -> bool {
+        self.floor_ms > 0 && now < self.next_allowed_on
+    }
+
+    /// One trace line, bounded by [`MIN_DELAY_EVENTS`]; a line past the cap
+    /// is dropped and reported, as a permission session's event log does.
+    fn trace(&mut self, event: RanEvent) {
+        if self.events.len() >= MIN_DELAY_EVENTS {
+            self.events_dropped = self.events_dropped.saturating_add(1);
+            drop_bound(
+                SCRIPT_MIN_DELAY_EVENTS,
+                Kind::Hard,
+                count(MIN_DELAY_EVENTS),
+                count(MIN_DELAY_EVENTS).saturating_add(1),
+                "script min-delay trace",
+            );
+            return;
+        }
+        self.events.push((event, true));
+    }
+}
 
 /// What one drive of a held region-start session hands its sink.
 #[derive(Debug, Clone, PartialEq)]
@@ -306,8 +518,11 @@ pub enum Wake {
     Timer,
     /// A touch repeat. This row does not post `touch`.
     Touch,
-    /// The minimum event delay. Expiry does not run the script. An event
-    /// queued afterwards, or a later plain wake, does.
+    /// The minimum event delay. On the injected-clock lists, expiry does
+    /// not run the script: an event queued afterwards, or a later plain
+    /// wake, does. On the region sessions' host a [`Self::MinDelay`] wake
+    /// is collected at expiry and delivered by the minimum event delay's
+    /// hold (`CheckSleepingScripts`' MinDelay case, P4.10).
     MinDelay,
 }
 
@@ -474,6 +689,20 @@ enum Command {
     RegionState {
         item: Uuid,
         reply: Sender<Option<RegionStart>>,
+    },
+    /// Post one event to the region-start session `item` keeps (P4.10): the
+    /// pin's delivery decision for a stimulus runs on this thread — queue,
+    /// hold behind the floor's wake, or deliver now.
+    RegionPost {
+        item: Uuid,
+        event: RegionEvent,
+        reply: Sender<Result<(), ScheduleError>>,
+    },
+    /// The minimum event delay state of the region-start session `item`
+    /// keeps, if it is held (P4.10).
+    RegionDelayState {
+        item: Uuid,
+        reply: Sender<Option<RegionDelay>>,
     },
     /// Save every held script's thread. The command runs on this thread's
     /// command loop, which only runs between execute calls, so the save
@@ -873,6 +1102,14 @@ struct Host {
     /// Non-plain wakes reserve a waiting slot at admission. Expiry can
     /// therefore always remove a due entry from the sleep heap.
     waiting: Vec<u64>,
+    /// The region sessions' host collects due [`Wake::MinDelay`] entries
+    /// into [`Self::fired_min_delay`] for the minimum event delay's
+    /// delivery (`CheckSleepingScripts`' MinDelay case, P4.10). The
+    /// injected-clock lists keep the reservation shape above: an expired
+    /// non-plain wake leaves the script ineligible until an event is queued.
+    collect_min_delay: bool,
+    /// The minimum-delay wakes this pass's [`Self::tick`] consumed.
+    fired_min_delay: Vec<u64>,
 }
 
 impl Host {
@@ -1011,6 +1248,16 @@ impl Host {
                 break;
             }
             let entry = self.sleeping.remove(index);
+            if entry.wake == Wake::MinDelay && self.collect_min_delay {
+                // The pin's CheckSleepingScripts removes the entry and,
+                // when the script waits with held events, delivers the next
+                // one (1598-1608 at Pin10 `7dbaf74dd6`). The delivery is
+                // the pass's work; the id is what it needs. The entry is
+                // consumed whatever the hold's guards read, as the heap
+                // removed it before its switch (1577-1579).
+                self.fired_min_delay.push(entry.id);
+                continue;
+            }
             if entry.wake == Wake::Timer {
                 fired.push(entry.id);
             }
@@ -1046,6 +1293,30 @@ impl Host {
 
     fn asleep(&self, id: u64) -> bool {
         self.sleeping.iter().any(|entry| entry.id == id)
+    }
+
+    /// Whether a [`Wake::MinDelay`] entry for `id` is on the heap: the
+    /// truth [`DelayState`]'s wake arming reads (`TrackMinDelayWake`'s
+    /// `m_MinDelayHandles.ContainsKey`, `PhloxExecutionScheduler.cs`
+    /// 3169-3176 at Pin10 `7dbaf74dd6`).
+    fn min_delay_armed(&self, id: u64) -> bool {
+        self.sleeping
+            .iter()
+            .any(|entry| entry.id == id && entry.wake == Wake::MinDelay)
+    }
+
+    /// How many [`Wake::MinDelay`] entries for `id` the heap holds, for
+    /// the readout: zero or one.
+    fn min_delay_count(&self, id: u64) -> usize {
+        self.sleeping
+            .iter()
+            .filter(|entry| entry.id == id && entry.wake == Wake::MinDelay)
+            .count()
+    }
+
+    /// Take the minimum-delay wakes the last [`Self::tick`] consumed.
+    fn take_fired_min_delay(&mut self) -> Vec<u64> {
+        std::mem::take(&mut self.fired_min_delay)
     }
 
     /// Whether a plain sleep parks the script: the pin's
@@ -1144,6 +1415,14 @@ struct RegionHeld {
     facts: Option<GateFacts>,
     posted: PostedQueue,
     timer: TimerState,
+    /// The minimum event delay state the session carries (P4.10): the
+    /// floor, the armed deadline, the window's held events and the trace
+    /// log. The scheduler owns them, as the pin's scheduler owns
+    /// `MinEventDelayMs`, `NextEventAllowedOn`, the `EventQueue` and the
+    /// `m_MinDelayHandles` wake. A restored session starts with an empty
+    /// state: the payload carries no queue, and the next drive's report
+    /// mirrors the engine's floor back.
+    delay: DelayState,
 }
 
 /// One held session's timer state (P4.6), as the pin carries it: the
@@ -1454,11 +1733,7 @@ fn drive_held(
     runtime: &SharedRuntime,
     held_id: u64,
 ) {
-    let Some(item) = started
-        .iter()
-        .find(|(_, held)| held.held_id == held_id)
-        .map(|(item, _)| *item)
-    else {
+    let Some(item) = find_item_by_held_id(started, held_id) else {
         host.forget(held_id);
         return;
     };
@@ -1489,7 +1764,7 @@ fn drive_held(
         executor::region_continue(&mut held.session, clock, held.facts, held.posted.front())
     };
     match continued {
-        Ok(mut state) => {
+        Ok((mut state, drive)) => {
             state.paused = false;
             // The queue moves with the outcome the drive reported: a
             // delivered or dropped event leaves it, and a timer request
@@ -1509,6 +1784,12 @@ fn drive_held(
             hand_says(&mut held.sink, &state);
             hand_ran(&mut held.sink, &state);
             let now = runtime.now_ms();
+            // The drive's minimum event delay observations fold in (P4.10):
+            // the floor the script left, the deadline its handler starts
+            // armed, the trace's lines and a state change's cleared queue.
+            sync_delay(&mut held.delay, &state, &drive, now);
+            let idle = state.finished;
+            let sleep = state.sleep;
             let mut lane_fault: Option<String> = None;
             let mut handed = false;
             if state.lane_parked {
@@ -1582,37 +1863,516 @@ fn drive_held(
             }
             schedule_held(host, held_id, false, &state, now, !held.posted.is_empty());
             held.state = state;
+            // The pin's drain runs right behind a drive that left the
+            // script idle with nothing to sleep on (Q244): the window's
+            // held events come out at the same instant, and TB258's exempt
+            // start belongs to that delivery. A drive that left work, a
+            // sleep or a lane hold drains on its next one.
+            if idle && sleep <= 0.0 {
+                drain_held(lane, started, host, account, bridge, item, runtime);
+            }
         }
         Err(fault) => {
-            host.forget(held_id);
-            // The killed or faulted session is gone, so its run-time mark
-            // is retired with it (Q510), as the pin's stopped script keeps
-            // no run time to answer.
-            runtime.forget(SessionId::Item(item));
-            if let Some(mut gone) = started.remove(&item) {
-                if !fault.says.is_empty() {
-                    (gone.sink)(RegionNote::Says(fault.says));
-                }
-                if fault.killed {
-                    // The pin's order: the script's own says ran first,
-                    // then TerminateWithError's shout on DEBUG_CHANNEL,
-                    // and the script is stopped with the engine's message
-                    // (Q336).
-                    let message = fault.error.to_string();
-                    (gone.sink)(RegionNote::Says(vec![kill_shout(gone.asset, &message)]));
-                    (gone.sink)(RegionNote::Killed { message });
-                } else {
-                    (gone.sink)(RegionNote::Fault(fault.error.to_string()));
-                }
-            }
-            lane.forget(item);
+            close_faulted(lane, started, host, runtime, item, fault);
         }
     }
 }
 
+/// The item a sleep-heap id belongs to, the lookup every wake-side path
+/// starts from: a stale id — a session that faulted or was removed while
+/// its wake was on the heap — reads `None` and the wake is consumed with
+/// nothing delivered.
+fn find_item_by_held_id(started: &HashMap<Uuid, RegionHeld>, held_id: u64) -> Option<Uuid> {
+    started
+        .iter()
+        .find(|(_, held)| held.held_id == held_id)
+        .map(|(item, _)| *item)
+}
+
+/// Close a session a drive faulted or the engine refused (P4.10): the id
+/// leaves the lists, the says the drive made before the fault hand over, a
+/// kill reports itself as the pin's shout then [`RegionNote::Killed`]
+/// (Q336), the run-time mark is retired with it (Q510), and the lane
+/// forgets the item. A faulted start leaves nothing held, and every
+/// delivery path faults the same way.
+fn close_faulted(
+    lane: &mut Lane,
+    started: &mut HashMap<Uuid, RegionHeld>,
+    host: &mut Host,
+    runtime: &SharedRuntime,
+    item: Uuid,
+    fault: executor::RegionFault,
+) {
+    let Some(mut gone) = started.remove(&item) else {
+        return;
+    };
+    host.forget(gone.held_id);
+    // The killed or faulted session is gone, so its run-time mark
+    // is retired with it (Q510), as the pin's stopped script keeps
+    // no run time to answer.
+    runtime.forget(SessionId::Item(item));
+    if !fault.says.is_empty() {
+        (gone.sink)(RegionNote::Says(fault.says));
+    }
+    if fault.killed {
+        // The pin's order: the script's own says ran first, then
+        // TerminateWithError's shout on DEBUG_CHANNEL, and the script is
+        // stopped with the engine's message (Q336).
+        let message = fault.error.to_string();
+        (gone.sink)(RegionNote::Says(vec![kill_shout(gone.asset, &message)]));
+        (gone.sink)(RegionNote::Killed { message });
+    } else {
+        (gone.sink)(RegionNote::Fault(fault.error.to_string()));
+    }
+    lane.forget(item);
+}
+
+/// Fold one drive's minimum event delay observations into the session's
+/// [`DelayState`] (P4.10), as the pin's scheduler keeps its state across
+/// the drives: the floor the script left, the deadline its handler starts
+/// armed, the trace's lines and a state change's cleared window.
+fn sync_delay(delay: &mut DelayState, state: &RegionStart, drive: &RegionDrive, now: u64) {
+    sync_delay_from(delay, state, drive, now, None);
+}
+
+/// [`sync_delay`] for a delivery, where the pin's `DeliverNextQueuedEvent`
+/// runs the event's handler without arming the floor (TB258): `exempt` is
+/// the delivered event's ran code, and the first start carrying it arms
+/// nothing. Every other start in the drive arms as `ArmMinDelay` does.
+fn sync_delay_from(
+    delay: &mut DelayState,
+    state: &RegionStart,
+    drive: &RegionDrive,
+    now: u64,
+    exempt: Option<i32>,
+) {
+    delay.floor_ms = drive.min_delay_ms;
+    let mut exempted = false;
+    for &(code, floor) in &drive.starts {
+        if exempt == Some(code) && !exempted {
+            exempted = true;
+            continue;
+        }
+        if floor > 0 {
+            delay.next_allowed_on = now.saturating_add(floor);
+        }
+    }
+    // A cleared floor leaves no deadline to hold the next start (the pin's
+    // `SetMinEventDelay` at 0 stores 0, and the hold check reads the
+    // positive floor first).
+    if delay.floor_ms == 0 {
+        delay.next_allowed_on = 0;
+    }
+    // The trace keeps the drive's completions, honest names and all: the
+    // pin's tap records what the engine reports it ran.
+    for &event in &state.ran {
+        delay.trace(event);
+    }
+    // The pin's `StateChangePrep` clears the queued events but not the
+    // floor or its deadline (`PhloxExecutionScheduler.cs` at Pin10
+    // `7dbaf74dd6`): a state change takes the held events with it.
+    if drive.state_changed {
+        delay.held = HeldQueue::new();
+    }
+}
+
+/// Deliver one held event through the session's own post entry (P4.10):
+/// the pin's `StartEvent` for a queued event, with the floor exempted when
+/// the wake's delivery runs it (TB258). The event leaves the window before
+/// this call — [`drain_held`] and [`min_delay_wake`] popped it — so a fault
+/// here closes the session with the event gone, as the pin's faulted start
+/// does. Returns whether the delivery ran to the session's end: the caller
+/// drains the rest of the window at the same instant when it did.
+#[allow(clippy::too_many_arguments)]
+fn run_delivery(
+    lane: &mut Lane,
+    started: &mut HashMap<Uuid, RegionHeld>,
+    host: &mut Host,
+    account: &ScriptAccount,
+    bridge: Option<&Arc<dyn SceneBridge>>,
+    item: Uuid,
+    kind: i32,
+    arg: i32,
+    exempt: Option<i32>,
+    runtime: &SharedRuntime,
+) -> bool {
+    let Some(held_id) = started.get(&item).map(|held| held.held_id) else {
+        return false;
+    };
+    let clock = RegionClock {
+        sim_fps: account.region_fps(),
+        time_dilation: account.region_time_dilation(),
+    };
+    let Some(held) = started.get_mut(&item) else {
+        return false;
+    };
+    // The drive runs under the session's scene-call context (Q432c), as
+    // `drive_held`'s does: a scene call the delivered handler makes is
+    // answered by the region frame's bridge for this session's part.
+    let posted = {
+        let _context = drive_context(bridge, held.owner, SessionId::Item(item), Some(item));
+        executor::region_post(&mut held.session, kind, arg, clock, held.facts)
+    };
+    match posted {
+        Ok((mut state, drive)) => {
+            state.paused = false;
+            hand_says(&mut held.sink, &state);
+            hand_ran(&mut held.sink, &state);
+            let now = runtime.now_ms();
+            sync_delay_from(&mut held.delay, &state, &drive, now, exempt);
+            let idle = state.finished;
+            let sleep = state.sleep;
+            let mut lane_fault: Option<String> = None;
+            let mut handed = false;
+            if state.lane_parked {
+                // The delivery stopped in a lane host call (P4.21): hand the
+                // request it packed to the lane, as `drive_held` does.
+                match hand_parked_call(lane, &mut held.session, item) {
+                    Ok(LanePark::Handed) => handed = true,
+                    Ok(LanePark::Inline(Ok(outcome))) => {
+                        let event = outcome
+                            .event
+                            .as_ref()
+                            .map(|e| (e.key.as_slice(), e.data.as_slice()));
+                        match executor::lane_answer(
+                            &mut held.session,
+                            outcome.value.kind(),
+                            outcome.value.bytes(),
+                            event,
+                        ) {
+                            Ok(()) => state.lane_parked = false,
+                            Err(error) => lane_fault = Some(error.to_string()),
+                        }
+                    }
+                    Ok(LanePark::Inline(Err(fault))) | Err(fault) => {
+                        lane_fault = Some(fault.message);
+                    }
+                }
+            }
+            if let Some(message) = lane_fault {
+                host.forget(held_id);
+                if let Some(mut gone) = started.remove(&item) {
+                    (gone.sink)(RegionNote::Fault(message));
+                }
+                // The session is gone, so its run-time mark is retired
+                // with it (Q510), as `drive_held`'s lane-fault path does.
+                runtime.forget(SessionId::Item(item));
+                lane.forget(item);
+                return false;
+            }
+            // The timer request applies after the drive, as in
+            // `drive_held`: this drive delivered the event it was handed,
+            // not the posted queue's head, so no head timer moved.
+            apply_timer_request(
+                &mut held.timer,
+                host,
+                held_id,
+                &mut held.posted,
+                state.timer_request,
+                false,
+                now,
+            );
+            if handed {
+                host.settle(held_id);
+                held.state = state;
+                return false;
+            }
+            held.state = state;
+            // A posted queue still holding an event makes the session
+            // runnable for its own head drive (P4.6), even when the
+            // delivery itself ran to the end: the two queues deliver
+            // independently, and the head's drive re-runs this session's
+            // drain gate.
+            let queued = !held.posted.is_empty();
+            if sleep > 0.0 || !idle || queued {
+                schedule_held(host, held_id, false, &held.state, runtime.now_ms(), queued);
+            }
+            idle && sleep <= 0.0
+        }
+        Err(fault) => {
+            close_faulted(lane, started, host, runtime, item, fault);
+            false
+        }
+    }
+}
+
+/// The window's drain (P4.10): the pin's `TransitionToWait` queued-start
+/// loop (`PhloxExecutionScheduler.cs` 1516-1562 at Pin10 `7dbaf74dd6`) —
+/// take the held events in post order, drop the handlerless ones, hold
+/// behind the floor with the wake armed, and deliver the rest through
+/// [`run_delivery`] while the session runs to its end. The loop stops when
+/// a delivery left the session runnable, sleeping or lane-held: the rest
+/// of the window waits for its next drive, as the pin's drain does.
+#[allow(clippy::too_many_arguments)]
+fn drain_held(
+    lane: &mut Lane,
+    started: &mut HashMap<Uuid, RegionHeld>,
+    host: &mut Host,
+    account: &ScriptAccount,
+    bridge: Option<&Arc<dyn SceneBridge>>,
+    item: Uuid,
+    runtime: &SharedRuntime,
+) {
+    let Some(held_id) = started.get(&item).map(|held| held.held_id) else {
+        return;
+    };
+    loop {
+        let now = runtime.now_ms();
+        let event = {
+            let Some(held) = started.get_mut(&item) else {
+                return;
+            };
+            if held.paused {
+                return;
+            }
+            let Some(front) = held.delay.held.peek() else {
+                return;
+            };
+            match executor::region_handles(&held.session, front.0) {
+                Ok(true) => {}
+                // The pin's drop: an event whose handler the state does not
+                // carry never runs (FindEventHandler, 1810-1812), and a
+                // handler removed after the queueing leaves here.
+                Ok(false) => {
+                    held.delay.held.pop();
+                    continue;
+                }
+                // The engine refuses the query: the session stays held and
+                // the drain waits for its next drive, as a refused drive's
+                // wake does.
+                Err(_) => return,
+            }
+            if held.delay.holds(now) {
+                // The pin puts the event back at the front and goes idle
+                // with the wake armed (`InsertFirst` 1536-1543,
+                // `ArmMinDelay` 3162-3167 at Pin10 `7dbaf74dd6`): a wake
+                // already on the heap is left alone, `TrackMinDelayWake`'s
+                // once-guard reading.
+                if !host.min_delay_armed(held_id) {
+                    let ready = held.delay.next_allowed_on;
+                    if host.sleep(held_id, ready, Wake::MinDelay).is_err() {
+                        // The heap refused the wake: the session goes on
+                        // the run queue and retries on its drive, as a
+                        // refused plain sleep does.
+                        let _ = host.enqueue(held_id);
+                    }
+                }
+                return;
+            }
+            match held.delay.held.pop() {
+                Some(event) => event,
+                None => return,
+            }
+        };
+        if !run_delivery(
+            lane, started, host, account, bridge, item, event.0, event.1, None, runtime,
+        ) {
+            return;
+        }
+    }
+}
+
+/// The fired minimum-delay wake's delivery (P4.10): the pin's
+/// `CheckSleepingScripts` MinDelay case (`PhloxExecutionScheduler.cs`
+/// 1598-1608 at Pin10 `7dbaf74dd6`) — the entry is already consumed with
+/// the heap's removal (1577-1579), the script delivers its next held event
+/// when it is idle and holds events, and the rest drains behind it. A
+/// stale wake — the session woke on its own first, or a state change
+/// emptied the window — is consumed with nothing delivered.
+#[allow(clippy::too_many_arguments)]
+fn min_delay_wake(
+    lane: &mut Lane,
+    started: &mut HashMap<Uuid, RegionHeld>,
+    host: &mut Host,
+    account: &ScriptAccount,
+    bridge: Option<&Arc<dyn SceneBridge>>,
+    held_id: u64,
+    runtime: &SharedRuntime,
+) {
+    let Some(item) = find_item_by_held_id(started, held_id) else {
+        return;
+    };
+    let holds = started
+        .get(&item)
+        .is_some_and(|held| held.state.finished && !held.delay.held.is_empty());
+    if holds && let Some((kind, arg)) = pop_deliverable(started, &item) {
+        // The wake's delivery runs the event without arming the floor —
+        // the pin's TB258: `DeliverNextQueuedEvent` goes through
+        // `DoEvent`, not `StartEvent` (2189-2216) — so a window holding
+        // two or more events releases the second at the same instant as
+        // the first ([D237](../../../docs/DECISIONS.md)).
+        if run_delivery(
+            lane,
+            started,
+            host,
+            account,
+            bridge,
+            item,
+            kind,
+            arg,
+            Some(kind),
+            runtime,
+        ) {
+            drain_held(lane, started, host, account, bridge, item, runtime);
+        }
+    }
+    // The pin's single queue would deliver a listen or timer event waiting
+    // here too — `DeliverNextQueuedEvent` takes the queue's front whatever
+    // kind it is — but the region's posted queue is Ferroan's own (P4.6),
+    // and a post that arrived inside the window had its pending mark ride
+    // the MinDelay entry the heap just consumed. A wake that left an
+    // idle session's posted queue non-empty nudges it runnable, and the
+    // next drive's head delivers the event.
+    if let Some(held) = started.get(&item)
+        && held.state.finished
+        && !held.paused
+        && !held.posted.is_empty()
+        && !host.asleep(held_id)
+        && !host.running.contains(&held_id)
+    {
+        let _ = host.enqueue(held_id);
+    }
+}
+
+/// Pop the window's next event the state still handles, dropping the
+/// handlerless ones as the pin's delivery loop does (FindEventHandler's
+/// drop, 1810-1812). `None` when the window is empty or the engine
+/// refuses the query; the session stays held either way.
+fn pop_deliverable(started: &mut HashMap<Uuid, RegionHeld>, item: &Uuid) -> Option<(i32, i32)> {
+    let held = started.get_mut(item)?;
+    loop {
+        let (kind, arg) = held.delay.held.pop()?;
+        match executor::region_handles(&held.session, kind) {
+            Ok(true) => return Some((kind, arg)),
+            Ok(false) => continue,
+            Err(_) => return None,
+        }
+    }
+}
+
+/// One event the region posts to a held session (P4.10): the pin's
+/// `ProcessEventQueue` delivery decision (`PhloxExecutionScheduler.cs`
+/// 1760-1868 at Pin10 `7dbaf74dd6`) runs here, on the script thread —
+/// a paused parcel drops the stimulus, a handlerless event is dropped, a
+/// full queue drops it with the queue's readout, a busy or sleeping
+/// session queues it, an idle session inside its floor's window queues it
+/// and arms the heap wake once, and an idle session outside the window
+/// delivers it now and drains the rest of the window behind it.
+#[allow(clippy::too_many_arguments)]
+fn post_region_event(
+    lane: &mut Lane,
+    started: &mut HashMap<Uuid, RegionHeld>,
+    host: &mut Host,
+    account: &ScriptAccount,
+    bridge: Option<&Arc<dyn SceneBridge>>,
+    item: Uuid,
+    event: RegionEvent,
+    runtime: &SharedRuntime,
+) -> Result<(), ScheduleError> {
+    let Some(held_id) = started.get(&item).map(|held| held.held_id) else {
+        return Err(ScheduleError::Engine(
+            "the item is not held on the script thread".to_owned(),
+        ));
+    };
+    let now = runtime.now_ms();
+    let deliver = {
+        let Some(held) = started.get_mut(&item) else {
+            return Ok(());
+        };
+        // The pin drops a paused parcel's stimuli (`!Enabled`,
+        // 1801-1805): the post is refused, not queued.
+        if held.paused {
+            return Ok(());
+        }
+        // The pin's handler lookup runs before every branch
+        // (FindEventHandler, 1810-1812): an event with no handler in the
+        // state is dropped, not queued.
+        match executor::region_handles(&held.session, event.kind()) {
+            Ok(true) => {}
+            Ok(false) => return Ok(()),
+            Err(error) => return Err(from_exec(error)),
+        }
+        // The pin's flood pre-check (1820-1833): a full queue drops the
+        // post, and the queue reports the drop with its own readout.
+        if !held.delay.held.admits() {
+            let _ = held.delay.held.push(event.kind(), event.arg());
+            return Ok(());
+        }
+        let idle = held.state.finished;
+        if !idle {
+            // A running or sleeping session queues the event; its next
+            // idle drive delivers it (the pin's else branch,
+            // 1862-1864).
+            held.delay.held.push(event.kind(), event.arg());
+            return Ok(());
+        }
+        if held.delay.holds(now) {
+            // The idle session inside its floor's window queues the event
+            // and arms the heap wake once (1846-1857), as the pin's floor
+            // branch does.
+            held.delay.held.push(event.kind(), event.arg());
+            if !host.min_delay_armed(held_id)
+                && host
+                    .sleep(held_id, held.delay.next_allowed_on, Wake::MinDelay)
+                    .is_err()
+            {
+                let _ = host.enqueue(held_id);
+            }
+            return Ok(());
+        }
+        // The idle session outside the window delivers now (StartEvent,
+        // 3138-3152), arming the floor at the start.
+        true
+    };
+    if deliver
+        && run_delivery(
+            lane,
+            started,
+            host,
+            account,
+            bridge,
+            item,
+            event.kind(),
+            event.arg(),
+            None,
+            runtime,
+        )
+    {
+        drain_held(lane, started, host, account, bridge, item, runtime);
+    }
+    Ok(())
+}
+
+/// The [`RegionDelay`] readout of one held session (P4.10).
+fn region_delay_state(
+    started: &HashMap<Uuid, RegionHeld>,
+    host: &Host,
+    item: Uuid,
+) -> Option<RegionDelay> {
+    let held = started.get(&item)?;
+    Some(RegionDelay {
+        floor_ms: held.delay.floor_ms,
+        next_allowed_on: held.delay.next_allowed_on,
+        held: held.delay.held.events(),
+        wakes: host.min_delay_count(held.held_id),
+        events: held
+            .delay
+            .events
+            .iter()
+            .map(|&(event, ran)| (event.to_string(), ran))
+            .collect(),
+        events_dropped: held.delay.events_dropped,
+        waiting: held.state.finished
+            && !held.paused
+            && !host.asleep(held.held_id)
+            && !host.running.contains(&held.held_id),
+    })
+}
+
 /// The region sessions' share of the pin's `DoWork`: wake the sleepers due
 /// at `now` (`CheckSleepingScripts`), post the fired timer wakes' events
-/// and make their sessions runnable (P4.6), then give every session that
+/// and make their sessions runnable (P4.6), deliver the fired
+/// minimum-delay wakes' held events (P4.10), then give every session that
 /// was runnable one drive, in run-queue order (`DoTimeslices`). A session
 /// its drive left runnable joins the back of the queue for the next pass.
 /// The wake check reads the clock once at the pass's start, as
@@ -1650,6 +2410,14 @@ fn region_work(
                 let _ = host.enqueue(fired_id);
             }
         }
+    }
+    // The fired minimum-delay wakes deliver here (P4.10), before the run
+    // queue's drives: the pin's CheckSleepingScripts runs its switch over
+    // the consumed entry before DoTimeslices takes the pass's scripts
+    // (1577-1608 at Pin10 `7dbaf74dd6`), and TB258's exempt start belongs
+    // to that delivery, not to a later drive's.
+    for fired_id in host.take_fired_min_delay() {
+        min_delay_wake(lane, started, host, account, bridge, fired_id, runtime);
     }
     let runnable = std::mem::take(&mut host.running);
     let drives = runnable.len();
@@ -2719,6 +3487,31 @@ impl ScriptThread {
         rx.recv().map_err(|_| ScheduleError::Closed)
     }
 
+    /// Post one event to the region-start session `item` keeps (P4.10): the
+    /// pin's scene raises a touch or a scale/position change through the
+    /// engine, and the scheduler's `ProcessEventQueue` decides whether the
+    /// stimulus queues, holds behind the floor's wake or delivers at once.
+    /// The decision runs on this thread, and a delivery drives the session's
+    /// own post entry. The pin's drop cases answer `Ok` — a paused parcel, a
+    /// state without the handler, a full queue — and the error is the item
+    /// not held or the engine refusing the drive.
+    pub fn region_post(&self, item: Uuid, event: RegionEvent) -> Result<(), ScheduleError> {
+        let (reply, rx) = mpsc::channel();
+        self.submit(Command::RegionPost { item, event, reply })?;
+        rx.recv().map_err(|_| ScheduleError::Closed)?
+    }
+
+    /// The minimum event delay state of the region-start session `item`
+    /// keeps, or `None` when the item is not held (P4.10): the floor, the
+    /// armed deadline, the window's held events, the wakes on the heap, the
+    /// trace log and whether the session is waiting — the pin's
+    /// `RunState.Waiting` counterpart and the pin's harness taps' readout.
+    pub fn region_delay(&self, item: Uuid) -> Result<Option<RegionDelay>, ScheduleError> {
+        let (reply, rx) = mpsc::channel();
+        self.submit(Command::RegionDelayState { item, reply })?;
+        rx.recv().map_err(|_| ScheduleError::Closed)
+    }
+
     /// Register the body an LSL function's lane call runs (P4.21). The body
     /// is the seam the service wiring sits behind: a lane call to a function
     /// with no registered body faults the script's session. The registration
@@ -3464,6 +4257,11 @@ fn script_main(
         running: Vec::new(),
         sleeping: Vec::new(),
         waiting: Vec::new(),
+        // The injected-clock lists keep the schedule commands' reading of
+        // a fired minimum-delay wake: the entry is consumed with its old
+        // semantics and reported nowhere (P4.10).
+        collect_min_delay: false,
+        fired_min_delay: Vec::new(),
     };
     let mut sessions = HashMap::new();
     let mut perms_sessions: HashMap<u64, executor::PermsSession> = HashMap::new();
@@ -3481,6 +4279,11 @@ fn script_main(
         running: Vec::new(),
         sleeping: Vec::new(),
         waiting: Vec::new(),
+        // The region sessions' heap collects the fired minimum-delay wakes
+        // for the pass's delivery (P4.10), as CheckSleepingScripts runs its
+        // switch over each consumed entry.
+        collect_min_delay: true,
+        fired_min_delay: Vec::new(),
     };
     // The service-call lane's script-thread side (P4.21): the outstanding
     // service calls, the parked map, the registrations, the mode and the
@@ -3656,7 +4459,7 @@ fn script_main(
                                 executor::region_open(&source, change, run, clock, facts, url)
                             };
                             match opened {
-                                Ok((mut session, mut state)) => {
+                                Ok((mut session, mut state, drive)) => {
                                     let held_id = next_held;
                                     next_held = next_held.wrapping_add(1);
                                     state.paused = !run;
@@ -3713,6 +4516,17 @@ fn script_main(
                                         let mut posted = PostedQueue::new();
                                         let mut timer = TimerState::default();
                                         let now = runtime.now_ms();
+                                        // The start's own minimum event delay
+                                        // observations fold in (P4.10): the
+                                        // floor `state_entry`'s
+                                        // `llMinEventDelay` left, the deadline
+                                        // its handler starts armed, and the
+                                        // trace's lines. A paused start ran
+                                        // nothing and its state stays empty;
+                                        // the first drive's report mirrors it
+                                        // back either way.
+                                        let mut delay = DelayState::new();
+                                        sync_delay(&mut delay, &state, &drive, now);
                                         // The first drive's request applies here,
                                         // as the pin's SetTimer runs inside the
                                         // call during state_entry
@@ -3761,6 +4575,7 @@ fn script_main(
                                                 facts,
                                                 posted,
                                                 timer,
+                                                delay,
                                             },
                                         );
                                         Ok(state)
@@ -3823,6 +4638,26 @@ fn script_main(
             }
             Command::RegionState { item, reply } => {
                 let _ = reply.send(started.get(&item).map(|held| held.state.clone()));
+            }
+            Command::RegionPost { item, event, reply } => {
+                note(&ran);
+                // The pin's delivery decision runs on the scheduler's
+                // thread (P4.10): the command takes the loop between
+                // passes, so the decision reads the session as its last
+                // drive left it.
+                let _ = reply.send(post_region_event(
+                    &mut lane,
+                    &mut started,
+                    &mut region_host,
+                    &account,
+                    scene_bridge.as_ref(),
+                    item,
+                    event,
+                    &runtime,
+                ));
+            }
+            Command::RegionDelayState { item, reply } => {
+                let _ = reply.send(region_delay_state(&started, &region_host, item));
             }
             Command::SaveAll { reply } => {
                 note(&ran);
@@ -3928,6 +4763,14 @@ fn script_main(
                                             facts: None,
                                             posted: PostedQueue::new(),
                                             timer: TimerState::default(),
+                                            // The restored session starts
+                                            // with an empty minimum event
+                                            // delay state (P4.10): the
+                                            // payload carries no queue, no
+                                            // floor and no trace, and the
+                                            // next drive's report mirrors
+                                            // the engine's floor back.
+                                            delay: DelayState::new(),
                                         },
                                     );
                                     Ok(state)
@@ -7623,7 +8466,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
             time_dilation: account.region_time_dilation(),
         };
         let open = |source: &[u8]| {
-            let (session, state) = executor::region_open(
+            let (session, state, _drive) = executor::region_open(
                 source,
                 executor::CHANGED_REGION_START,
                 true,
@@ -7660,6 +8503,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 facts: None,
                 posted: PostedQueue::new(),
                 timer: TimerState::default(),
+                delay: DelayState::new(),
             },
         );
         started.insert(
@@ -7675,6 +8519,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 facts: None,
                 posted: PostedQueue::new(),
                 timer: TimerState::default(),
+                delay: DelayState::new(),
             },
         );
         // Both sleeps were served: both sessions are runnable, the slow one
@@ -7683,6 +8528,8 @@ print(ll.UnescapeURL(\"%FF%41\"))
             running: vec![1, 2],
             sleeping: Vec::new(),
             waiting: Vec::new(),
+            collect_min_delay: false,
+            fired_min_delay: Vec::new(),
         };
         let epoch = Instant::now();
         // No call is deferred on this lane, so no worker is started and the
@@ -7742,6 +8589,11 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 },
             ],
             waiting: Vec::new(),
+            // The injected-clock lists' reading of a fired minimum-delay
+            // wake: the entry goes on the waiting list, as this test reads
+            // (P4.10 gives the region sessions' heap its own collection).
+            collect_min_delay: false,
+            fired_min_delay: Vec::new(),
         };
         // The pass at 50: script 1's timer wake and script 2's minimum
         // delay both expire; both ids go on the waiting list, as a fired
