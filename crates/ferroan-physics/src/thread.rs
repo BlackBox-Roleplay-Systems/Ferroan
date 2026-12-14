@@ -488,6 +488,12 @@ struct Engine {
     /// The loaded `[Jolt] Gravity` and `MaxBodies` the scene is created with.
     /// `None` when the loaded gravity is not finite; the scene is then refused.
     scene_settings: Option<SceneSettings>,
+    /// The loaded `[Jolt]` vehicle settings (`JoltScene.VehicleSettings`,
+    /// `JoltScene.cs` 406) and `[Jolt] VehicleGroundGravityFactor`
+    /// (`JoltScene.cs` 85), which the scene is created with before its first
+    /// vehicle (Q161).
+    vehicle_settings: crate::vehicle_laws::VehicleSettings,
+    vehicle_ground_gravity: f32,
     collision_steps: i32,
     accumulator: Option<SubstepAccumulator>,
     total_steps: i64,
@@ -985,6 +991,112 @@ impl Physics {
     /// (`JoltScene.cs` 195-210) reads it. A scene with no field reads 0.
     pub fn scene_terrain_height_at(&self, x: f32, y: f32) -> Result<f32, NativeError> {
         self.with_scene(move |scene| Ok(scene.terrain_height_at(x, y)))
+    }
+
+    /// `JoltPrim.VehicleType` (`JoltPrim.cs` 2303-2332): the script's vehicle
+    /// type on a placed prim. A type that leaves the controller active registers
+    /// the prim with the per-frame drive and builds its controller; one that
+    /// leaves it inactive unwinds the registration and destroys the controller
+    /// with it (2324-2331), as the C# does. `false` for a local the scene does
+    /// not hold as a placed prim.
+    pub fn scene_vehicle_type(&self, local: u32, code: i32) -> Result<bool, NativeError> {
+        self.with_scene(move |scene| Ok(scene.set_prim_vehicle_type(local, code)))
+    }
+
+    /// `JoltPrim.VehicleFloatParam` (2335-2340): a script's float vehicle
+    /// setting. A non-finite value is ignored and the stored one stays, as the
+    /// C# ignores it (`VehicleController.process_float_param`). The body wakes,
+    /// so a sleeping controller steps with it (2740-2745).
+    pub fn scene_vehicle_float(
+        &self,
+        local: u32,
+        code: i32,
+        value: f32,
+    ) -> Result<bool, NativeError> {
+        self.with_scene(move |scene| Ok(scene.set_prim_vehicle_float(local, code, value)))
+    }
+
+    /// `JoltPrim.VehicleVectorParam` (2342-2347): a script's vector vehicle
+    /// setting, which is how a motor direction is set. A non-finite component is
+    /// ignored and the stored one stays.
+    pub fn scene_vehicle_vector(
+        &self,
+        local: u32,
+        code: i32,
+        value: [f32; 3],
+    ) -> Result<bool, NativeError> {
+        self.with_scene(move |scene| Ok(scene.set_prim_vehicle_vector(local, code, value)))
+    }
+
+    /// `JoltPrim.VehicleRotationParam` (2349-2354): a script's rotation vehicle
+    /// setting, the motor's reference frame.
+    pub fn scene_vehicle_rotation(
+        &self,
+        local: u32,
+        code: i32,
+        value: [f32; 4],
+    ) -> Result<bool, NativeError> {
+        self.with_scene(move |scene| Ok(scene.set_prim_vehicle_rotation(local, code, value)))
+    }
+
+    /// `JoltPrim.VehicleFlags` (2356-2361): `llSetVehicleFlags`, with `remove`
+    /// telling the set and the remove apart.
+    pub fn scene_vehicle_flags(
+        &self,
+        local: u32,
+        script: i32,
+        remove: bool,
+    ) -> Result<bool, NativeError> {
+        self.with_scene(move |scene| Ok(scene.set_prim_vehicle_flags(local, script, remove)))
+    }
+
+    /// A mouse drag of a vehicle (core's `SteerGrab`, `JoltPrim.Grabbed`
+    /// 1833-1843). Under InWorldz the drag's target runs in place of the
+    /// controller, so nothing steps while the drag is on (2586); under Second
+    /// Life it does not suppress it. A prim that is not a vehicle keeps nothing.
+    pub fn scene_vehicle_grabbed(&self, local: u32, grabbed: bool) -> Result<(), NativeError> {
+        self.with_scene(move |scene| {
+            scene.set_vehicle_grabbed(local, grabbed);
+            Ok(())
+        })
+    }
+
+    /// Whether a prim is kept still, for a build-tool selection or a hold for
+    /// riders (`JoltPrim.Selected`, 1874-1881). A vehicle kept still does not
+    /// step at all (2578).
+    pub fn scene_vehicle_selected(&self, local: u32, selected: bool) -> Result<(), NativeError> {
+        self.with_scene(move |scene| {
+            scene.set_vehicle_selected(local, selected);
+            Ok(())
+        })
+    }
+
+    /// `JoltScene.VehicleClock`'s reading for this scene's controllers, in ticks
+    /// (1e7 to the second): what a controller's motor reset clock reads
+    /// (`vehicle_step.rs`'s `VehicleController::check_reset_motors`, which
+    /// releases the motors after a gap of over a second, `VehicleController.cs`
+    /// 1644). The harness sets it before every heartbeat
+    /// (`Harness.cs` 1872, 1913-1917) so it can step faster than real time; a
+    /// region leaves the C# field null and its controllers read the wall clock
+    /// (`JoltScene.cs` 165-167), so the region's feed is its own clock. A
+    /// controller made before the call reads what it holds.
+    pub fn set_scene_vehicle_clock(&self, ticks: i64) -> Result<(), NativeError> {
+        self.with_scene(move |scene| {
+            scene.set_vehicle_ticks(ticks);
+            Ok(())
+        })
+    }
+
+    /// What one vehicle's last Update left: the drive's record and the state of
+    /// its step force provider. `None` for a local the scene does not host as a
+    /// vehicle. This is the subject of the `vehiclestatus` diagnostic
+    /// (`JoltScene.VehicleStatus`, 854-866) and of the vehicle channel's tests.
+    /// The read drains the provider's collision-step count.
+    pub fn scene_vehicle_status(
+        &self,
+        local: u32,
+    ) -> Result<Option<crate::VehicleStatus>, NativeError> {
+        self.with_scene(move |scene| Ok(scene.vehicle_status(local)))
     }
 
     /// Add a wood box to the same native scene that the frame heartbeat advances.
@@ -1542,7 +1654,16 @@ impl Physics {
                 let result = (|| {
                     if engine.scene.is_none() {
                         let settings = engine.scene_settings.ok_or(NativeError::Bounds)?;
-                        engine.scene = Some(RegionScene::new(settings)?);
+                        let mut scene = RegionScene::new(settings)?;
+                        // Q161: the region's vehicle settings and the
+                        // ground-gravity fudge, read once as
+                        // `JoltScene.Initialise` reads them (`JoltScene.cs`
+                        // 406), before any vehicle is registered.
+                        scene.with_vehicle_settings(
+                            engine.vehicle_settings.clone(),
+                            engine.vehicle_ground_gravity,
+                        );
+                        engine.scene = Some(scene);
                     }
                     work(engine.scene.as_mut().ok_or(NativeError::System)?)
                 })();
@@ -1611,6 +1732,8 @@ impl Engine {
         );
         Self {
             scene: None,
+            vehicle_settings: crate::vehicle_laws::VehicleSettings::from_config(&loaded.config),
+            vehicle_ground_gravity: loaded.config.vehicle_ground_gravity_factor,
             scene_settings: SceneSettings::new(loaded.config.gravity, loaded.config.max_bodies)
                 .ok()
                 .map(|settings| {

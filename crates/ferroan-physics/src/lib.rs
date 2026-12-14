@@ -60,6 +60,19 @@
 //! parameter changes for both behaviour modes. The clamps, the per-axis times,
 //! and flag add and remove are the stored result. No body is stepped. The
 //! replay is P3.20a.
+//! P3.20b steps that controller from the region scene: `JoltScene.StepVehicles`
+//! runs ahead of the solve, `JoltPrim.StepVehicle`'s guards and its three
+//! branches decide what runs, and `StepVehicleInEngine` arms the step force
+//! provider the engine calls once per collision step and the last step
+//! disarms. The provider is `VehicleStepProvider.cs` 35-179 over a native view
+//! of the body, the controller and its snapshot live in the hub's entry while
+//! attached and in the prim's host while a destroyed body hands them back, and
+//! a vehicle the provider list's cap refuses gets the whole step now. The
+//! channel is the pin's own harness boat scenario
+//! (`fixtures/jolt-record/boat.txt`), which the replay matches bit for bit on
+//! linux-x64 and inside the row's 2 percent and 3 percent vehicle envelope
+//! everywhere; what the row does not port is in
+//! [docs/found/Q161.md](../../../docs/found/Q161.md).
 //! P3.27 records the twelve `jolt` command names, capacity text and metrics
 //! text from fixed counts. Process RSS and the process thread count are
 //! masked. `charframe` keeps a step window. P3.62 records the three terrain
@@ -238,7 +251,7 @@ pub use native::{
     JOLTC_COMMIT, JOLTC_EXT_REVISION, NativeError, PhysicsSystem, PrimBodyState, PrimCookKind,
     PrimDynamics, PrimToggle, ProfilePrim, SceneBodyState, SceneCharacterState, SceneContactPhase,
     SceneContactReport, SceneCounts, ScenePrim, ScenePrimShape, ScenePrimState, SceneRayHit,
-    ShapeId, ShapeStore,
+    ShapeId, ShapeStore, VehicleBranch, VehicleDrive, VehicleStatus,
 };
 pub use physical_limits::{PhysicalVerdict, check_extent, include_part, reported_shape_cost};
 pub use physics_enabled::{

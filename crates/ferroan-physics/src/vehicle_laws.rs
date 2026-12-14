@@ -929,6 +929,41 @@ pub const DEFAULT_SLED_ASSIST: f32 = 0.045;
 pub const DEFAULT_REST_SPEED: f32 = 0.1;
 
 impl VehicleSettings {
+    /// `JoltConfig.ToVehicleSettings` (`JoltConfig.cs` 330-353, Pin9): the
+    /// settings every vehicle controller in a region with this configuration
+    /// shares. The preset set is the effective one (`VehiclePresets` where the
+    /// configuration set it, else the legacy set under InWorldz's behaviour and
+    /// the documented set under Second Life's, `JoltConfig.cs` 305-308). The
+    /// enablement and debug switches keep their defaults: the configuration
+    /// carries none of them.
+    #[must_use]
+    pub fn from_config(config: &crate::jolt_config::JoltConfig) -> Self {
+        Self {
+            presets: config.effective_presets(),
+            behaviour: config.vehicle_behaviour,
+            max_linear_speed: config.vehicle_max_linear_speed,
+            reference_speed: config.vehicle_reference_speed,
+            max_angular_speed: config.vehicle_max_angular_speed,
+            angular_limiter_floor: config.vehicle_angular_limiter_floor,
+            min_timescale: config.vehicle_min_timescale,
+            max_timescale: config.vehicle_max_timescale,
+            max_decay_timescale: config.vehicle_max_decay_timescale,
+            max_decay_timescale_set: config.vehicle_max_decay_timescale_set,
+            max_hover_timescale: config.vehicle_max_hover_timescale,
+            max_attract_timescale: config.vehicle_max_attract_timescale,
+            max_motor_offset: config.vehicle_max_motor_offset,
+            min_hover_height: config.vehicle_min_hover_height,
+            max_hover_height: config.vehicle_max_hover_height,
+            sled_assist: config.vehicle_sled_assist,
+            contact_friction: config.vehicle_contact_friction,
+            sled_contact_friction: config.sled_contact_friction,
+            rest_speed: config.vehicle_rest_speed,
+            motor_target_on_undriven_axes: config.vehicle_motor_target_on_undriven_axes,
+            spike_mitigation: config.vehicle_spike_mitigation,
+            ..Self::default()
+        }
+    }
+
     /// The longest motor decay timescale a script can set under this region's
     /// behaviour: `max_decay_timescale` where the configuration set it, else
     /// 120 s under Second Life's behaviour and 1000 s under InWorldz's.

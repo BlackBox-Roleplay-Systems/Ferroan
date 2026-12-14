@@ -100,6 +100,9 @@
 // It also writes push-box.txt: the harness push-box scenario on the backend
 // itself - an impulse push, the same push as a force, a rotation-locked box
 // and a watched step-listener attach, wake and detach (ForcesOracle.cs).
+// It also writes boat.txt (Q161, P3.20b): the harness boat scenario at physics
+// rate 0 with the shipped [Jolt] section - the vehicle envelope's C# side, the
+// integrated channel and the pin's own summary figures (BoatOracle.cs).
 // The pinned checkout is not modified.
 
 using System.Globalization;
@@ -290,6 +293,7 @@ static partial class RecordOracle
         manifest.Append("fast-body").Append('\n');
         manifest.Append("shape-type").Append('\n');
         manifest.Append("push-box").Append('\n');
+        manifest.Append("boat").Append('\n');
         File.WriteAllText(Path.Combine(directory, "manifest.txt"), manifest.ToString());
         string caseDir = Path.Combine(directory, ScenarioName);
         Directory.CreateDirectory(caseDir);
@@ -489,6 +493,10 @@ static partial class RecordOracle
         string pushBox = PushBoxText();
         RejectMachinePaths(pushBox, reference);
         File.WriteAllText(Path.Combine(directory, "push-box.txt"), pushBox);
+        // Q161 (P3.20b): the boat channel, the vehicle envelope's C# side.
+        string boat = BoatText();
+        RejectMachinePaths(boat, reference);
+        File.WriteAllText(Path.Combine(directory, "boat.txt"), boat);
     }
 
 
