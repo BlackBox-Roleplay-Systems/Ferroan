@@ -178,6 +178,9 @@ use crate::terse::{
 };
 use crate::{ObjectGroup, ObjectPart, PhysicsScaleLimits, PrimScaleLimits, walk};
 
+// The figures the region's status layer publishes (Q700).
+pub use crate::sim_stats::StatsSnapshot;
+
 // The face and link selectors the Q505 render-material bindings answer with
 // (`LSL_Constants.cs`; `ALL_SIDES` and `LINK_SET` share the value -1, as in
 // the pin). The handlers cite them where the pin's bodies do.
@@ -3099,6 +3102,11 @@ pub struct TerrainFrame {
     /// handle side exists for the tests alone.
     #[cfg(test)]
     wall_override: Arc<Mutex<Option<i64>>>,
+    /// The reporter's shared sums, the same [`Arc`] the frame thread holds and
+    /// the stats timer publishes into. The region's status layer reads the
+    /// last published figures and the last frame's scene counts through it
+    /// (Q700); the frame holds the lock only for one frame's sums.
+    stats: Arc<Mutex<StatsShared>>,
 }
 
 impl TerrainFrame {
@@ -3415,6 +3423,9 @@ impl TerrainFrame {
         // bridge the script thread installs (Q432c): a script's inline scene
         // call rides the channel the frame already answers.
         let bridge_tx = tx.clone();
+        // The status layer's handle on the reporter's sums (Q700), taken here
+        // before the scene moves to the frame thread so both hold one `Arc`.
+        let stats = Arc::clone(&scene.script_clock.stats);
         let thread = std::thread::Builder::new()
             .name("ferroan-scene".to_owned())
             .spawn(move || {
@@ -3464,6 +3475,7 @@ impl TerrainFrame {
             rez_waiting: Arc::new(AtomicUsize::new(0)),
             #[cfg(test)]
             wall_override,
+            stats,
         })
     }
 
@@ -3997,6 +4009,18 @@ impl TerrainFrame {
         let (reply, answer) = pending();
         self.request(Request::StatsRegionFlags { flags, reply })?;
         Ok(answer)
+    }
+
+    /// The figures `/monitorstats/<region id>`, the managed stats and
+    /// `monitor report` publish (P5.79, Q700).
+    ///
+    /// This reads the reporter's own lock, not the frame's request queue: the
+    /// figures are plain numbers the timer thread and the frame already share,
+    /// and a status page must not wait for a frame. Before the first report
+    /// every viewer slot is 0 and the counts are the ones the first frame has
+    /// not set yet, which is what the pin publishes in the same window.
+    pub fn stats_snapshot(&self) -> StatsSnapshot {
+        crate::sim_stats::lock(&self.stats).snapshot()
     }
 
     /// Install the region's money module from the resolved `[Economy]`
@@ -8888,6 +8912,8 @@ impl Scene {
             object_capacity: self.parcel_region.object_capacity as u32,
             root_agents,
             child_agents,
+            // `SceneGraph.GetRootNPCCount`: every NPC record is a root.
+            npcs: i32::try_from(self.npcs.len()).unwrap_or(i32::MAX),
             total_prims: i32::try_from(self.objects.live_prim_count()).unwrap_or(i32::MAX),
             active_prims: i32::try_from(self.objects.physical_part_count()).unwrap_or(i32::MAX),
             feeds,
@@ -19360,6 +19386,24 @@ mod tests {
         }
     }
 
+    /// Wait for the frame loop to run one more tick. The loop ticks every
+    /// `frame_wait` (91 ms at `FRAME_TIME`), and the deadline is the same five
+    /// seconds the physics waits use, so a loaded host slows this test rather
+    /// than failing it.
+    fn wait_for_frames(frame: &TerrainFrame, at_least: u64) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            if frames(frame) >= at_least {
+                return;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the frame never reached {at_least} ticks"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     #[test]
     fn the_frame_steps_follow_the_substep_fixture() {
         let counts = substep_counts();
@@ -27970,6 +28014,78 @@ mod tests {
         );
         assert!(frame.delete_npc(npc).unwrap().blocking_wait().unwrap());
         assert!(!frame.delete_npc(npc).unwrap().blocking_wait().unwrap());
+    }
+
+    /// Q700 first-pass review: the managed `NPCs` stat publishes the scene's
+    /// NPC count, and the only production source of that figure is
+    /// `live_stats`' `self.npcs.len()` (`crates/ferroan-scene/src/frame.rs`
+    /// 8582), which `note_script_frame` writes into the reporter's shared sums
+    /// every frame (8119, `set_live` at `sim_stats.rs` 287) and
+    /// `TerrainFrame::stats_snapshot` reads out (3764–3766). Nothing else
+    /// exercises the leg: the region's recording tests build a `StatsSnapshot`
+    /// by hand (`crates/ferroan-region/src/status.rs` 1219) and
+    /// `the_published_array_is_the_packet_the_viewer_receives` sets `npcs: 4`
+    /// directly (`sim_stats.rs` 721), so a wrong collection or a stale record
+    /// would publish a number the pin's `SceneGraph.GetRootNPCCount`
+    /// (`MonitorModule.cs` 408, over the root list `SceneGraph.cs` 832–854
+    /// walks and 869–872 returns) never returns, with every test in the
+    /// workspace green. One viewer is arrived beside the NPCs on purpose: the
+    /// pin's `Scene.GetRootNPCCount` returns the root-agent count
+    /// (`Scene.cs` 5708–5711, [TB308](../../../docs/TRANQUILLITY_BUGS.md)), so
+    /// a figure that read the roots or the presences instead of the NPC
+    /// records would match in a scene holding nothing else. It arrives rather
+    /// than only logging in because `is_child` is `child || !actor`
+    /// (`motion.rs` 559–561): a login holds its actor until the arrival
+    /// samples it, so an unarrived viewer is a child agent and joins neither
+    /// count. Two NPCs through the real create path, one frame past them, the
+    /// snapshot reads two; one deleted, another frame, one.
+    #[test]
+    fn the_published_npc_count_is_the_scene_s_npc_records() {
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let viewer = Uuid::from_u128(62879);
+        frame
+            .arrive(viewer, pose_at([128.0, 128.0, 25.0]), EAST)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        let first = Uuid::from_u128(62880);
+        let second = Uuid::from_u128(62881);
+        assert_eq!(
+            frame
+                .create_npc(npc_input(
+                    Some(first),
+                    "Snapshot",
+                    "Npc",
+                    [130.0, 172.0, 25.0]
+                ))
+                .unwrap()
+                .blocking_wait()
+                .unwrap(),
+            Some(first)
+        );
+        assert_eq!(
+            frame
+                .create_npc(npc_input(
+                    Some(second),
+                    "Snapshot",
+                    "Npc",
+                    [132.0, 172.0, 25.0]
+                ))
+                .unwrap()
+                .blocking_wait()
+                .unwrap(),
+            Some(second)
+        );
+        // The count read is answered after the creates, and the tick that
+        // carries the count past it runs `note_script_frame` with them in the
+        // scene, so the snapshot below is the figure the frame left.
+        let before = frames(&frame);
+        wait_for_frames(&frame, before + 1);
+        assert_eq!(frame.stats_snapshot().npcs, 2, "the published NPC count");
+        assert!(frame.delete_npc(first).unwrap().blocking_wait().unwrap());
+        let before = frames(&frame);
+        wait_for_frames(&frame, before + 1);
+        assert_eq!(frame.stats_snapshot().npcs, 1, "the deleted NPC leaves it");
     }
 
     /// Q628: a disabled module has no create path — `AddRegion` registered no
