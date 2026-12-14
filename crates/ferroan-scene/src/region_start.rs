@@ -256,6 +256,10 @@ impl RegionScriptOutcome {
 /// Nine arguments: the gate facts are the eighth, the completion callback
 /// the ninth, and every one of them names a different part of the frame's
 /// view of one item's start.
+///
+/// The URL module is `None` until the region opens one with the
+/// session (P4.F3.9, Q373): the frame's starts answer the pin's no-module
+/// returns until the listener integration hands a bridge down.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn decide_async(
     thread: &ScriptThread,
@@ -282,6 +286,7 @@ pub(crate) fn decide_async(
         sink,
         routing,
         facts,
+        None,
         Box::new(move |start| {
             let outcome = match start {
                 Ok(start) => RegionScriptOutcome::from_start(start, parcel_allows),

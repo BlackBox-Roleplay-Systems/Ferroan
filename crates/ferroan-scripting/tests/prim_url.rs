@@ -242,6 +242,9 @@ fn the_prim_url_run_matches_the_phlox_recording() {
             true,
             sink,
             test_routing(),
+            // No URL module: the prim URL and particle burst row's script
+            // never calls the four `ll*` URL calls (P4.F3.9, Q373).
+            None,
         )
         .map(|_| ());
     assert!(

@@ -1295,6 +1295,7 @@ mod tests {
                 true,
                 sink,
                 test_routing(),
+                None,
             )
             .expect("the start opens");
         lane_poll("the fault to reach the sink", || {
@@ -1446,6 +1447,7 @@ mod tests {
                 true,
                 sink,
                 test_routing(),
+                None,
             )
             .expect("the parked start opens");
         assert!(start.lane_parked, "the parked call did not park the script");
@@ -1628,6 +1630,7 @@ mod tests {
                 true,
                 sink,
                 test_routing(),
+                None,
             )
             .expect("the deadline-first start opens");
         lane_poll("the first call to reach the gate", || {
@@ -1808,6 +1811,7 @@ mod tests {
                     true,
                     sink,
                     test_routing(),
+                    None,
                 )
                 .expect("an async start opens");
         }
