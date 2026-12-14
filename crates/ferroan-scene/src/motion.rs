@@ -810,6 +810,18 @@ impl Body {
         self.actor
     }
 
+    /// Ground contact from the last kinematic step, as
+    /// `ScenePresence.IsColliding` reads it (`ScenePresence.cs` 338-343 at
+    /// Pin10): the pin's property is `PhysicsActor != null &&
+    /// PhysicsActor.IsColliding`, and the actor half is [`Self::has_actor`],
+    /// which the callers that read both (`llGetAgentInfo`'s in-air branch,
+    /// Q483) test beside this one. A fresh actor is not colliding; the
+    /// ground snap in `walk::integrate` sets it every step a grounded
+    /// presence takes.
+    pub(crate) fn colliding(&self) -> bool {
+        self.colliding
+    }
+
     pub(crate) fn view(&self) -> Motion {
         self.motion
     }

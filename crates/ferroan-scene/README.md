@@ -16,6 +16,46 @@ The frame owns the region's single local-id counter (`SceneBase.AllocateLocalId`
 
 Each presence carries `ScenePresenceAnimator` (`animation.rs`): `AddNewMovement`, a finish-anim packet and every second `RegionHeartbeatEnd` choose the movement state from the held controls and the stand-in's flight, ground contact and vertical speed, and a new state sets the default animation with the next sequence number. A hop completion applies the returning `UpdateAgent`'s animator fields (`CopyFrom`), and a hop away that arrived resets the set (`MakeChildAgent`). The 250 ms delayed stop ends in the animator, a local teleport stands a sitter up first (`TeleportWithMomentum`), through the seat-clearing helper so an object sitter's seat and claim leave with it, `[Startup] enableflyslow` plays `FLYSLOW` for a flight with a direction, and a set holds at most 254 animations besides the default (`region.agent-animations`). The serve's end removes the presence, also on a panic, and answers the walked position and the flattened camera look GridUser's logout reports.
 
+## Agent information
+
+The frame's six scene handlers (ids 48300-48305) answer Q483's (P4.G9.9) calls.
+`llGetAgentInfo` assembles the pin's flag word in the pin's order
+(`LSLSystemAPI.cs` 4188-4251): always-run, attachments, the two stale control
+literals the pin's comments misname (0x00400000 and 0x00020000 — TB349),
+typing from the viewer state byte, the animator's BUSY and movement animations,
+the ground-sit implicit default and the object seat for sitting, and flying or
+in-air only when not sitting. `llGetAgentSize` answers the fixed footprint
+`<0.45, 0.6, h>` with the look's height and the 1.8 fallback (4261-4268).
+`llGetAgentLanguage` answers the empty text on every path, as the pin's body
+does (4252-4259). `llGetAgentList` (11657-11672, `AgentListScope`
+11680-11704) answers the scope's list — `INVALID_SCOPE` for a scope the pin
+does not know, child and deleted presences filtered, the NPC filtered under
+OpenSim's 0x4000000 flag, a god presence in its own place as the zero key, the
+parcel scopes comparing the land under the calling part's root against the land
+under each presence, and the list capped at 100 entries after the add — walked
+sorted by agent id, the deterministic order Ferroan's unordered presence map
+answers in, where the pin walks its dictionary in insertion order
+(docs/found/Q483.md records the divergence a live region with out-of-order
+arrivals would show). `llIsFriend` answers 0 on every path: the pin's body
+answers 0 when the region holds no `IFriendsModule`, Ferroan registers none,
+and the stage-2 plan's module rule makes that the row's answer until a Phase 5
+row supplies one. `llGetVisualParams` (5048-5066) answers the look's bytes at
+the converted indices and -1 out of range, reading no child state where the
+other two presence reads refuse a child. The recording
+(`fixtures/script-oracle/agentinfo.txt`, two sections — the pin's
+`FriendsModule` registered and not — 31 identical lines) is replayed by
+`frame/tests/agent_info_replay.rs` through the region-start entry: the replay
+seats the fifteen presences and the two prims, drives the flag cases through
+Ferroan's own paths — the state byte and control flags on an agent update, the
+animation add, the walk integration and heartbeat the pin's harness never
+runs, and the sit request onto a plain part — waits frames for the ground snap
+and the animator heartbeats before the script starts, and ties Ferroan's
+animation table to the pin's through the recording's `busy-animation` line.
+`docs/found/Q483.md` records the stale literals, the flags neither side's
+harness can raise, the list order, the byte-boxed visual parameters the
+recording reads with `llList2String`, the harness's ground-contact seam, and
+the `CastToInt` hex divergence.
+
 ## Sit
 
 `AgentRequestSit` runs the pin's sit path on the frame thread. `ScenePresence.SendSitResponse` (`ScenePresence.cs` 3483–3565) ends by calling `HandleAgentSit` (3561) inline, so the seat (the parent, the pose and the broadcast) happens inside the `AgentRequestSit` handling, and the viewer's own `AgentSit` (3795) then meets the `IsSitting` guard (3800) and changes nothing; Ferroan mirrors that with `sit_request` seating and answering, and `agent_sit` holding only the child and already-seated guards. A child agent gets `SendCantSitBecauseChildAgentResponse` ("Can't sit on object because it is not in the same region as you.", `LLClientView.cs` 9482) and seats nothing. `PRIM_SCRIPTED_SIT_ONLY` refuses a manual sit on the pin's two operands (`ScenePresence.cs` 3579-3583): the clicked part's own `ScriptedSitOnly`, or `ScriptedSitOnlyRefusesManualSit` (3636-3647) over the clicked part's linkset, which refuses when some part is flagged and no unflagged part has a sit target — a flagged part's own target does not exempt the linkset, and only an unflagged part's does (`sit.rs` `scripted_sit_only_refuses_manual_sit`, with the per-part skip in `FindNextAvailableSitTarget` no substitute for the early return). The experience half, `ExperienceHoldsSeat` (3613-3629), has no Ferroan module and stays false. `sit.rs` is the pure seat maths, ported at Pin10: `FindNextAvailableSitTarget` (3438–3481) over the linkset's parts, the `AvatarSitResponse` transform from `SendSitResponse` (3483), the explicit-target seat pose from `HandleAgentSit` (3817–3919) with `SIT_TARGET_ADJUSTMENT` (0, 0, 0.4), the seated `AbsolutePosition` getter (786–822), and the engine seat height `m_sitAvatarHeight = PhysicsActor.Size.Z * 0.5` (3500–3501) from the avatar box `AvatarAppearance.SetSize` builds (`AvatarAppearance.cs` 488–514). The explicit pose's lift is the `LegacySitOffsets` choice — the fixed 0.05 legacy, or the avatar height times 0.02638 (`ScenePresence.cs` 3835–3897) — which the region installs from `[Startup] LegacySitOffsets` (`Scene.cs` 236, 985) before logins, as every presence copies the scene's value at its login (`ScenePresence.cs` 1205). Both seats read that height through one guard, `seated_avatar_height`, so a zero or non-finite height takes the 1.9 default on either and the two cannot disagree about an input: the pin's own chain carries a non-finite height through — both of `AvatarAppearance.SetSize`'s clamp comparisons (499–503) are false for NaN — and [D210](../../docs/DECISIONS.md) records the divergence and why the guard ships here rather than the pin's pass-through, the offset being what the seated `AbsolutePosition` getter (786–822) and the camera derive from. `the_non_legacy_pose_guards_the_height_the_engine_seat_guards` holds the non-legacy pose to the default's 1.450122 on NaN, on either infinity and on zero, and to a finite 2.0's own 0.05276 lift; `the_engine_seat_height_takes_the_default_for_zero_and_nan` holds the engine seat's 1.05.
