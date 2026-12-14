@@ -23,7 +23,7 @@ Each presence carries `ScenePresenceAnimator` (`animation.rs`): `AddNewMovement`
 The frame's six scene handlers (ids 48300-48305) answer Q483's (P4.G9.9) calls.
 `llGetAgentInfo` assembles the pin's flag word in the pin's order
 (`LSLSystemAPI.cs` 4188-4251): always-run, attachments, the two stale control
-literals the pin's comments misname (0x00400000 and 0x00020000 — TB355),
+literals the pin's comments misname (0x00400000 and 0x00020000 — TB358),
 typing from the viewer state byte, the animator's BUSY and movement animations,
 the ground-sit implicit default and the object seat for sitting, and flying or
 in-air only when not sitting. `llGetAgentSize` answers the fixed footprint
