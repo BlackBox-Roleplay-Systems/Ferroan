@@ -16187,7 +16187,10 @@ impl Scene {
                     self.land_queue.dropped_warned = true;
                     log::warn!(
                         "ferroan-scene: dropped the pending land write for parcel {}: the backup writer is gone",
-                        queued.land.as_ref().map_or(Uuid::nil(), |land| land.parcel.id)
+                        queued
+                            .land
+                            .as_ref()
+                            .map_or(Uuid::nil(), |land| land.parcel.id)
                     );
                 }
             }
@@ -33950,7 +33953,10 @@ mod tests {
         let owner = west_owner();
         let current = parcels.by_local_id(1).cloned().unwrap();
         assert_eq!(current.name, "West", "the fixture's default parcel");
-        let mut args = echo_args(&current, current.flags ^ crate::parcels::edit::flags::SOUND_LOCAL);
+        let mut args = echo_args(
+            &current,
+            current.flags ^ crate::parcels::edit::flags::SOUND_LOCAL,
+        );
         args.name = "Edited West".into();
 
         apply(
@@ -33990,18 +33996,9 @@ mod tests {
         assert_eq!(
             access,
             vec![
-                (
-                    uuid::uuid!("00000000-0000-0000-0000-000000000011"),
-                    1
-                ),
-                (
-                    uuid::uuid!("00000000-0000-0000-0000-000000000012"),
-                    2
-                ),
-                (
-                    uuid::uuid!("00000000-0000-0000-0000-000000000011"),
-                    2
-                ),
+                (uuid::uuid!("00000000-0000-0000-0000-000000000011"), 1),
+                (uuid::uuid!("00000000-0000-0000-0000-000000000012"), 2),
+                (uuid::uuid!("00000000-0000-0000-0000-000000000011"), 2),
             ],
             "the loader's deduplication, in first-occurrence order"
         );
@@ -34051,7 +34048,10 @@ mod tests {
             .by_local_id(generated)
             .cloned()
             .unwrap();
-        let mut args = echo_args(&current, current.flags ^ crate::parcels::edit::flags::SOUND_LOCAL);
+        let mut args = echo_args(
+            &current,
+            current.flags ^ crate::parcels::edit::flags::SOUND_LOCAL,
+        );
         args.name = "Generated edit".into();
 
         apply(
@@ -34098,7 +34098,13 @@ mod tests {
             &mut scene,
         );
 
-        let after = scene.parcels.as_ref().unwrap().by_local_id(1).cloned().unwrap();
+        let after = scene
+            .parcels
+            .as_ref()
+            .unwrap()
+            .by_local_id(1)
+            .cloned()
+            .unwrap();
         assert_eq!(after.name, "West");
         assert!(take_queued(&mut scene).is_none());
     }
@@ -34145,7 +34151,10 @@ mod tests {
 
         scene.flush_pending_land();
         let queued = take_queued(&mut scene).expect("the flush delivers the pending write");
-        assert_eq!(queued.land.expect("the land write").parcel.other_clean_time, 77);
+        assert_eq!(
+            queued.land.expect("the land write").parcel.other_clean_time,
+            77
+        );
         assert!(scene.land_queue.pending.is_none());
         assert!(take_queued(&mut scene).is_none());
     }
@@ -34198,7 +34207,10 @@ mod tests {
             .by_local_id(1)
             .cloned()
             .unwrap();
-        let mut args = echo_args(&current, current.flags ^ crate::parcels::edit::flags::SOUND_LOCAL);
+        let mut args = echo_args(
+            &current,
+            current.flags ^ crate::parcels::edit::flags::SOUND_LOCAL,
+        );
         args.name = "Fresh region".into();
 
         apply(
@@ -34216,6 +34228,64 @@ mod tests {
         assert_eq!(
             land.bitmap, None,
             "a generated parcel has no stored row bytes"
+        );
+    }
+
+    /// Q648: the heartbeat flushes a land write the full channel kept
+    /// pending. The edit's own flush found the writer's channel full, and
+    /// nothing else delivers the write in a region that never shuts down:
+    /// the next heartbeat puts it on the channel behind the fillers, and
+    /// the writer's FIFO runs it before anything queued after it. This
+    /// drives the real frame thread; the scene-level tests above drive the
+    /// doors' own code.
+    #[test]
+    fn the_heartbeat_flushes_a_pending_land_write() {
+        let owner = Uuid::from_u128(78);
+        let frame = TerrainFrame::with_object_settings(
+            None,
+            Some(crate::parcels::ParcelMap::test_cover(owner, 0)),
+            Arc::new(vec![]),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            String::new(),
+            default_jolt_config().unwrap(),
+        )
+        .unwrap();
+        let mut backup = frame.take_backup_inbox().expect("backup inbox");
+        for _ in 0..4 {
+            frame
+                .backup_sender()
+                .try_send(crate::persist::QueuedBackup {
+                    batch: crate::persist::BackupBatch::default(),
+                    land: None,
+                    done: None,
+                    finish: false,
+                })
+                .expect("the four-slot channel takes its fillers");
+        }
+        frame.parcel_clean_time(owner, 1, 55).unwrap();
+
+        // The fillers leave; the heartbeat delivers the write behind them.
+        let mut seen = None;
+        for _ in 0..200 {
+            while let Ok(job) = backup.try_recv() {
+                if job.land.is_some() {
+                    seen = Some(job);
+                    break;
+                }
+            }
+            if seen.is_some() {
+                break;
+            }
+            let _ = frames(&frame);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let job = seen.expect("the heartbeat flushed the pending land write");
+        assert_eq!(
+            job.land.expect("the land write").parcel.other_clean_time,
+            55
         );
     }
 
