@@ -521,6 +521,13 @@ pub const SCRIPT_URL_EVENTS: &str = "script.url-events";
 /// The engine's answer buffers for one URL call (P4.F3.9): the key, the
 /// status word and the event body the module's post carries.
 pub const SCRIPT_URL_ANSWER: &str = "script.url-answer";
+/// The detect records one touch or collision post may carry (Q272):
+/// Ferroan's own per-event count bound and the text cap on each record's
+/// key, owner, group and name, refused before the copy.
+pub const SCRIPT_OBJECT_POST_DETECT: &str = "script.object-post-detect";
+/// The entries one held session's posted-object-event log keeps (Q272):
+/// the recording's readback of what its touch and collision events became.
+pub const SCRIPT_POSTED_EVENTS: &str = "script.posted-events";
 /// Binary operations the `script-fuzz` eval case will run in one chunk.
 pub const SCRIPT_EVAL_OPS: &str = "script.eval-ops";
 /// Octaves `osPerlinNoise2D` runs for one call (Q345).
