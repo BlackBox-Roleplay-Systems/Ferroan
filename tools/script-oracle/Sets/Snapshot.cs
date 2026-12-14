@@ -4,7 +4,7 @@
 // snapshot.txt: P4.24c's snapshot wrapper recording (Q279), and the two runs that need
 // YEngine on the scene whatever --yengine asked for. The row is the .state file wrapper:
 // the XML document XMRInstance.GetExecutionState (XMRInstCapture.cs 57-218) writes around
-// the codec's blob, and what XMRInstance.LoadScriptState (XMRInstCtor.cs 609-751) reads
+// the codec's blob, and what XMRInstance.LoadScriptState (XMRInstCtor.cs 606-752) reads
 // back off it. Neither section seeds a document: both rez a script fresh on YEngine by
 // name (CreateScriptInstances resolves the requested engine, Scene.Inventory.cs's
 // ResolveScriptEngine, and YEngine holds no saved state for it), let the script run to a
@@ -17,9 +17,9 @@
 //   "entry", then is suspended (SuspendScript) and handed two touches through the scene's
 //   own grab path (EventManager.TriggerObjectGrab into XMREvents.touch_start, XMREvents.cs
 //   124-181). A suspended script answers RunOne with SUSPENDED before it looks at its queue
-//   (XMRInstRun.cs 255-259), so both touches sit on m_EventQueue with their parameters and
+//   (XMRInstRun.cs 257-261), so both touches sit on m_EventQueue with their parameters and
 //   their detect records, and m_DetectParams — which RunOne's finally clause clears whenever
-//   the script is idle (XMRInstRun.cs 409-411) — is null, so the capture carries no
+//   the script is idle (XMRInstRun.cs 410-414) — is null, so the capture carries no
 //   top-level <DetectArray>. The capture is taken between events with no handler in flight:
 //   GetExecutionState sets suspendOnCheckRunHold and snapshots under m_RunLock
 //   (XMRInstCapture.cs 75-90), and nothing hibernates here, so the blob carries no stack
@@ -27,14 +27,28 @@
 //   is not, because a frames capture is the other section's subject. Ferroan's side parses
 //   this document, decodes its blob and compares every field against the lines below.
 //
-//   frames — a running script whose touch_start says "spin start" and then spins on the
-//   wall clock for two seconds. The run waits for that say, suspends the script so the
-//   hibernate the capture forces cannot be resumed away before the truth reads (ResumeEx is
-//   reached only past RunOne's m_SuspendCount test, XMRInstRun.cs 255-259 and 302-310), and
-//   captures while the handler is in flight: suspendOnCheckRunHold makes CheckRun throw
-//   StackHibernateException (XMRInstRun.cs 955), the unwind captures the frames
-//   (XMRScriptUThread.cs 44-66) and MigrateOutEventHandler writes them after the arrays,
-//   terminated by the empty string (XMRInstAbstract.cs 1497-1507). The run reads the
+//   frames — a running script whose touch_start says "spin start" and then spins in an
+//   empty infinite loop. The compiler generates CheckRunQuick at every loop back-edge —
+//   "called in each iteration of a loop to see if running too long" (MMRScriptCodeGen.cs
+//   3508, XMRInstAbstract.cs 629-633) — and the handler's one other is the say's own, so
+//   the loop is the capture's only reachable hibernate point: the run waits for the say,
+//   pumps a quarter second so the handler is past the say's CheckRun and deep in the loop
+//   before the hold is set, suspends the script so the hibernate the capture forces cannot
+//   be resumed away before the truth reads (ResumeEx is reached only past RunOne's
+//   m_SuspendCount test, XMRInstRun.cs 257-261 and 303-320), and captures while the
+//   handler is in flight. The capture sets suspendOnCheckRunHold before it takes m_RunLock
+//   (XMRInstCapture.cs 75-79 — the pin's own comment: the hold makes CheckRun "suspend and
+//   return out so RunOne() will release the lock asap"), and RunOne holds that lock while
+//   the handler runs, so the freeze always completes before the capture reads anything:
+//   CheckRunWork turns the hold into callMode SAVE and a thrown StackHibernateException
+//   (XMRInstRun.cs 932-968), the unwind captures the frames via CaptureStackFrame
+//   (XMRInstAbstract.cs 645) as StartEx swallows the hibernate (XMRScriptUThread.cs 50-54),
+//   and MigrateOutEventHandler writes them after the arrays, terminated by the empty string
+//   (XMRInstAbstract.cs 1497-1507). The frozen frame sits at the loop's one back-edge call
+//   label — a codegen constant — and the only values its save slots hold are constants (the
+//   touch's count), so the recording's frames are identical run to run; a loop with a
+//   changing counter could not do that, for the back-edge label saves the live counter at
+//   whatever value the machine's speed had it at when the hold landed. The run reads the
 //   stackFrames chain back (a public field, XMRInstAbstract.cs 449) and fails unless it
 //   holds at least one frame and the instance is in touch_start (eventcode 21,
 //   MMRScriptEventCode.cs 68): the refusal Ferroan owes is proved against a capture that
@@ -63,7 +77,7 @@
 //                                  attribute carries, XMRInstCapture.cs 69)
 //   perms-granter, perms-mask      m_Item.PermsGranter and .PermsMask — what the wrapper's
 //                                  <Permissions> carries and what the capture writes
-//                                  (XMRInstCapture.cs 127-136)
+//                                  (XMRInstCapture.cs 126-135)
 //   eh-args, eh-arg                the instance's ehArgs — the arguments of the last event
 //                                  the run loop started a handler for — as a count (or
 //                                  "null") and one line per element: its CLR type and its
@@ -78,10 +92,10 @@
 //                                  <DetectArray> carries (XMRInstCapture.cs 253-301), in the
 //                                  writer's order: key, offset, link number, group, name,
 //                                  owner, position, rotation, type, velocity
-//   arraynull, arraylen, held      the instance's own global arrays (glblVars,
+//   arraynull, arraylen, kept      the instance's own global arrays (glblVars,
 //                                  XMRInstAbstract.cs 43-63): one arraynull or arraylen line
 //                                  per each of the eleven slots in SendArrays' order, and one
-//                                  held line per entry the run considers held — every
+//                                  kept line per entry the run considers held — every
 //                                  non-zero integer, every non-zero float, every non-null
 //                                  string and every non-zero vector — as array, index and
 //                                  text. The seven slot kinds a small script holds nothing
@@ -100,7 +114,7 @@
 //                                  qdetect per detect record in the ten fields above
 //   scrp-time                      "normalized": the capture's <scrpTime> text is the wall
 //                                  clock (Util.GetTimeStampMS minus the script's timer base,
-//                                  XMRInstCapture.cs 112-117), so the run replaces it with
+//                                  XMRInstCapture.cs 110-116), so the run replaces it with
 //                                  0 before recording. It is the one element of the capture
 //                                  that moves between runs; the run requires it present, so
 //                                  a capture without it fails rather than recording a
@@ -114,11 +128,16 @@
 // The queued section's script (snapshot.lsl) declares an integer, a float, a string and a
 // vector global, sets them in state_entry, arms one listen and says "entry"; its
 // touch_start says "touch <count>" and never runs, the touches only queueing. The frames
-// section's script (snapshot-frames.lsl) declares nothing, says "entry" in state_entry and
-// spins in touch_start. Both are rezzed under pinned item and asset ids no other set of
-// this tool pins, and the touches come from a pinned presence the scene knows, so
-// BuildTouchDetectParams' Populate path fills the detect record's name, group, owner,
-// position, rotation, type and velocity off it (XMREvents.cs 158-172, Helpers.cs).
+// section's script (snapshot-frames.lsl) declares no globals, says "entry" in state_entry
+// and spins in touch_start. Both declare an empty changed(integer) handler: a fresh instance on
+// StateSource.RegionStart posts the region-start changed itself (XMRInstCtor.cs 419-420),
+// and PostEvent drops an event the script declares no handler for in any state
+// (XMRInstRun.cs 56-60) — the handler is what puts the engine's own event on the queue, and
+// it says nothing, so the recording's said lines stay the handlers that run their own. Both
+// scripts are rezzed under pinned item and asset ids no other set of this tool pins, and the
+// touches come from a pinned presence the scene knows, so BuildTouchDetectParams' Populate
+// path fills the detect record's name, group, owner, position, rotation, type and velocity
+// off it (XMREvents.cs 158-172, Helpers.cs).
 //
 // The capture's remaining elements are the pin's own and move with it: SourceHash is the
 // compiled object's (the run records the instance's, and the capture's must equal it —
@@ -188,6 +207,13 @@ internal static partial class Program
     /// touch handler exists and says, but never runs in this section — the touches only queue.
     /// The values are the ones exactly representable at the round-trip text both sides write,
     /// as the fixture rules require.
+    ///
+    /// The empty changed handler is the engine's own region-start event's ticket in: a fresh
+    /// instance on StateSource.RegionStart posts the changed itself (XMRInstCtor.cs 419-420),
+    /// and PostEvent drops an event the script declares no handler for in any state
+    /// (XMRInstRun.cs 56-60, m_HaveEventHandlers) — without the handler the changed is never
+    /// queued and the run loop takes one event off the queue, not two. The handler says
+    /// nothing, so the section's said lines stay the handlers that run their own.
     /// </summary>
     private const string SnapshotScript =
         "integer gCount = 0;\n"
@@ -206,6 +232,9 @@ internal static partial class Program
         + "        llListen(8, \"\", NULL_KEY, \"\");\n"
         + "        llSay(0, \"entry\");\n"
         + "    }\n"
+        + "    changed(integer mask)\n"
+        + "    {\n"
+        + "    }\n"
         + "    touch_start(integer count)\n"
         + "    {\n"
         + "        llSay(0, \"touch \" + (string)count);\n"
@@ -214,9 +243,21 @@ internal static partial class Program
 
     /// <summary>
     /// The frames section's script: no globals, one say in state_entry, and a touch handler
-    /// that says "spin start" and then spins on the wall clock for two seconds — long enough
-    /// that the capture always lands with the handler in flight, and bounded by the clock
-    /// rather than by a machine's speed.
+    /// that says "spin start" and then spins in an empty infinite loop. Every loop
+    /// back-edge carries a generated CheckRun (MMRScriptCodeGen.cs 3508), so while the
+    /// handler spins the capture's hold — set before the capture takes the run lock, and
+    /// taken by the engine's own liveness point, the back-edge CheckRun that exists to
+    /// suspend a spinning script (XMRInstAbstract.cs 629-633) — can land nowhere else, and
+    /// the only values the frame saved at that one constant call label holds are constants
+    /// (the touch's count), so the recorded frame and its blob are identical run to run. A
+    /// wall-clock spin could not do that — every call offered its own weave point, so the
+    /// hold landed wherever the machine happened to be, and the live wall-clock temporaries
+    /// went into the saved objects; a counting loop could not either — its back-edge label
+    /// saves the live counter at whatever value the machine's speed had it at when the hold
+    /// landed. The spin lasts from the first say to the freeze: the run's quarter-second
+    /// pump bounds it, and the engine suspends the script the moment the hold lands. The
+    /// empty changed handler is the region-start event's ticket in, as the queued section's
+    /// doc says.
     /// </summary>
     private const string FramesScript =
         "default\n"
@@ -225,14 +266,15 @@ internal static partial class Program
         + "    {\n"
         + "        llSay(0, \"entry\");\n"
         + "    }\n"
+        + "    changed(integer mask)\n"
+        + "    {\n"
+        + "    }\n"
         + "    touch_start(integer count)\n"
         + "    {\n"
         + "        llSay(0, \"spin start\");\n"
-        + "        float start = llGetWallclock();\n"
-        + "        while (llGetWallclock() - start < 2.0)\n"
+        + "        while (1)\n"
         + "        {\n"
         + "        }\n"
-        + "        llSay(0, \"spin done\");\n"
         + "    }\n"
         + "}\n";
 
@@ -421,6 +463,10 @@ internal static partial class Program
         if (!h.PumpUntil(() => SnapshotSaid(h, "spin start"), Cap))
             throw new InvalidOperationException(
                 "the frames-section touch never started: " + h.Diagnose(FramesItem));
+        // Let the handler take the first say's own CheckRun and get deep into the loop before
+        // the hold is set: the back-edge CheckRun is the one point the hold can then be taken
+        // at, and a quarter second of spinning leaves no doubt the say's point is behind us.
+        h.PumpFor(TimeSpan.FromMilliseconds(250));
 
         // Suspend before the capture: the hibernate the capture forces leaves the handler
         // hibernated, and a suspended script's RunOne answers SUSPENDED at its first test, so
@@ -637,10 +683,10 @@ internal static partial class Program
     /// <summary>
     /// The instance's own global arrays as their lines: one arraynull or arraylen line per
     /// each of the eleven slots in SendArrays' order (XMRInstAbstract.cs, SendArrays), and one
-    /// held line per entry the four script-typed slots hold that is not their default — every
+    /// kept line per entry the four script-typed slots hold that is not their default — every
     /// non-zero integer, every non-zero float, every non-null string and every non-zero vector.
     /// The seven slot kinds a small script holds nothing of are required null or empty: if the
-    /// compiler put anything in them, the run fails here rather than recording a held shape the
+    /// compiler put anything in them, the run fails here rather than recording a kept shape the
     /// Rust side would have to guess.
     /// </summary>
     private static void SnapshotGlobalsLines(StringBuilder sb, XMRInst instance)
@@ -654,7 +700,7 @@ internal static partial class Program
             SnapshotSlot(sb, "floats", false, arrays.iarFloats.Length);
             for (int i = 0; i < arrays.iarFloats.Length; i++)
                 if (arrays.iarFloats[i] != 0)
-                    Line(sb, "held\tfloats\t" + i.ToString(CultureInfo.InvariantCulture)
+                    Line(sb, "kept\tfloats\t" + i.ToString(CultureInfo.InvariantCulture)
                         + "\t" + Num(arrays.iarFloats[i]));
         }
         else SnapshotSlot(sb, "floats", true, 0);
@@ -663,7 +709,7 @@ internal static partial class Program
             SnapshotSlot(sb, "integers", false, arrays.iarIntegers.Length);
             for (int i = 0; i < arrays.iarIntegers.Length; i++)
                 if (arrays.iarIntegers[i] != 0)
-                    Line(sb, "held\tintegers\t" + i.ToString(CultureInfo.InvariantCulture)
+                    Line(sb, "kept\tintegers\t" + i.ToString(CultureInfo.InvariantCulture)
                         + "\t" + arrays.iarIntegers[i].ToString(CultureInfo.InvariantCulture));
         }
         else SnapshotSlot(sb, "integers", true, 0);
@@ -679,7 +725,7 @@ internal static partial class Program
                 {
                     RequireSnapshot(arrays.iarStrings[i].IndexOf('\t') < 0,
                         "a global string carries a tab");
-                    Line(sb, "held\tstrings\t" + i.ToString(CultureInfo.InvariantCulture)
+                    Line(sb, "kept\tstrings\t" + i.ToString(CultureInfo.InvariantCulture)
                         + "\t" + arrays.iarStrings[i]);
                 }
         }
@@ -692,7 +738,7 @@ internal static partial class Program
             {
                 LSLVec v = arrays.iarVectors[i];
                 if (v.x != 0 || v.y != 0 || v.z != 0)
-                    Line(sb, "held\tvectors\t" + i.ToString(CultureInfo.InvariantCulture)
+                    Line(sb, "kept\tvectors\t" + i.ToString(CultureInfo.InvariantCulture)
                         + "\t" + Vec(v));
             }
         }
@@ -718,7 +764,7 @@ internal static partial class Program
 
     /// <summary>
     /// The capture as the recording carries it: GetXMLState's answer, with the <scrpTime>
-    /// text — the wall clock at the capture, XMRInstCapture.cs 112-117 — replaced by 0. That
+    /// text — the wall clock at the capture, XMRInstCapture.cs 110-116 — replaced by 0. That
     /// is the one element that moves between runs; the element itself is required present, so
     /// a capture without it fails rather than recording a shape the pin never writes. The
     /// result must be one line: the recording separates fields by tabs and the capture is one
@@ -752,7 +798,7 @@ internal static partial class Program
     }
 
     /// <summary>The stackFrames chain, outermost first: the same order MigrateOut walks it
-    /// (XMRInstAbstract.cs 1501-1507).</summary>
+    /// (XMRInstAbstract.cs 1501-1506).</summary>
     private static List<SnapshotFrame> SnapshotFrames(XMRInst instance)
     {
         var frames = new List<SnapshotFrame>();
@@ -766,8 +812,8 @@ internal static partial class Program
     private static Detect[] SnapshotTopDetect(XMRInst instance)
     {
         FieldInfo field = typeof(XMRInst).GetField(
-            "m_DetectParams", BindingFlags.NonPublic | BindingFlags.Instance)!;
-        return (Detect[]?)field.GetValue(instance);
+            "m_DetectParams", BindingFlags.NonPublic | BindingFlags.Instance);
+        return (Detect[])field.GetValue(instance);
     }
 
     /// <summary>Whether the script said the line on channel 0.</summary>
