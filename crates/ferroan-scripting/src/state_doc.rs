@@ -1662,7 +1662,7 @@ mod tests {
 
     #[test]
     fn missing_required_children_fail_the_load() {
-        let b64 = STANDARD.encode(&minimal_blob());
+        let b64 = STANDARD.encode(minimal_blob());
         let cases = [
             (
                 format!(r#"<ScriptState Engine="YEngine"><Running>True</Running><DoGblInit>False</DoGblInit><Permissions granter="{GRANTER}" mask="7"/><Plugins/></ScriptState>"#),
@@ -1744,7 +1744,7 @@ mod tests {
 
     #[test]
     fn permissions_reject_bad_texts() {
-        let b64 = STANDARD.encode(&minimal_blob());
+        let b64 = STANDARD.encode(minimal_blob());
         for granter in ["zz", "", "00000000-0000-0000-0000-00000000000"] {
             let text = format!(r#"<ScriptState Engine="YEngine"><Snapshot>{b64}</Snapshot><Running>True</Running><DoGblInit>False</DoGblInit><Permissions granter="{granter}" mask="7"/><Plugins/></ScriptState>"#);
             assert!(
