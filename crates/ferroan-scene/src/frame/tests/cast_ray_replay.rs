@@ -80,6 +80,14 @@ const CAST_GONE: u128 = 0x4710_0000_0099;
 const CAST_ITEM_BOXES: u128 = 0x4710_0000_0101;
 const CAST_ITEM_LINKSET: u128 = 0x4710_0000_0102;
 
+/// The calling script's session for the replay's synthetic calls. The
+/// production bridge resolves `SceneCall.session` from the drive's installed
+/// context (Q510), and the value being distinct from the nil default is the
+/// point: the throttle's wiring test asserts its entry under this session, so
+/// a handler that keyed the log on a constant rather than on `call.session`
+/// fails the test instead of matching it by coincidence.
+const CAST_SCRIPT_SESSION: u128 = 0x4710_0000_0103;
+
 /// The part centres and the linkset offsets, as CastRay.cs's stand-in
 /// scripts its boxes: the ray runs down through (128, 128) from z 52 to
 /// z 20, and every box is a 2 m cube centred on that line. The host root
@@ -567,7 +575,7 @@ fn scene_call_answer(frame: &TerrainFrame, call: SceneCall) -> SceneAnswer {
 fn cast_call(owner: SceneOwner, options: Vec<ListValue>) -> SceneCall {
     SceneCall {
         func: SCENE_CAST_RAY,
-        session: SessionId::Item(Uuid::nil()),
+        session: SessionId::Item(Uuid::from_u128(CAST_SCRIPT_SESSION)),
         owner,
         item: None,
         args: SceneArgs {
@@ -704,7 +712,7 @@ fn the_answers_before_the_host_need_no_live_part() {
     // The short ray: 0.0005 m squared is under the pin's 1e-6 bound.
     let short = SceneCall {
         func: SCENE_CAST_RAY,
-        session: SessionId::Item(Uuid::nil()),
+        session: SessionId::Item(Uuid::from_u128(CAST_SCRIPT_SESSION)),
         owner: SceneOwner::Part(host),
         item: None,
         args: SceneArgs {
@@ -820,10 +828,12 @@ fn the_throttle_state_map_is_bounded_and_a_clear_is_reported() {
 #[test]
 fn the_handler_routes_its_refusals_through_the_throttle() {
     // The wiring, not just the rule: two refused casts through the real
-    // path — the gone owner's -3 twice — leave the throttle's state behind,
-    // the second refusal counted into the shut window rather than written.
-    // A handler that logged every refusal would leave the map empty, and
-    // the recording cannot show a throttle the log never answers to.
+    // path — the gone owner's -3 twice — leave the throttle's state behind
+    // under the call's own session, the second refusal counted into the shut
+    // window rather than written. A handler that logged every refusal would
+    // leave the map empty, a handler that keyed the log on a constant rather
+    // than on `call.session` would leave it under another key, and the
+    // recording cannot show a throttle the log never answers to.
     let frame = boxes_frame();
     let gone = Uuid::from_u128(CAST_GONE);
     for _ in 0..2 {
@@ -837,8 +847,8 @@ fn the_handler_routes_its_refusals_through_the_throttle() {
         assert_int_list(&answer, &[-3]);
     }
     let (written, since_line) = frame
-        .cast_refused_state(SessionId::Item(Uuid::nil()))
-        .expect("the refusals entered the throttle's map");
+        .cast_refused_state(SessionId::Item(Uuid::from_u128(CAST_SCRIPT_SESSION)))
+        .expect("the refusals entered the throttle's map under the call's own session");
     assert!(written, "the first refusal wrote its line");
     assert_eq!(since_line, 1, "the second was counted into the shut window");
 }
