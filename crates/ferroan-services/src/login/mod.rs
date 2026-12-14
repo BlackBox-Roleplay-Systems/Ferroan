@@ -63,9 +63,11 @@
 
 pub mod buddy;
 pub mod failed;
+pub mod god_kill;
 pub mod handlers;
 pub mod http;
 pub mod keys;
+pub mod native;
 pub mod open;
 pub mod response;
 pub mod service;
@@ -73,9 +75,14 @@ pub mod startup;
 
 pub use buddy::{BuddyInfo, BuddyList, convert_friend_list_item};
 pub use failed::FailedLoginResponse;
+pub use god_kill::{GOD_KILL_DIALOG, GOD_KILL_MESSAGE, Outcome as GodKillOutcome, god_kill_body};
 pub use handlers::{Appended, LLLoginHandlers};
 pub use http::LoginHttp;
 pub use keys::{HashValue, ReplyHash, array_list_to_osd_array, to_hashtable, to_osd_map};
+pub use native::{
+    AccountRow, Admission, Admitted, AuthToken, Failure, GridUserInfoRow, LLLoginService, LoginStores,
+    RegionRow,
+};
 pub use open::{CONNECTOR, DosOptions, LoginError, LoginSetup, PIN_MODULE, SECTION};
 pub use response::{Reply, ReplyInputs, ReplySections, build, friends_list, welcome_message};
 pub use service::{LoginFuture, LoginReply, LoginRequest, LoginService};

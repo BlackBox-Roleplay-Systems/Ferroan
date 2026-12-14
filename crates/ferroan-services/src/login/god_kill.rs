@@ -1,0 +1,487 @@
+// Copyright (c) Contributors, http://opensimulator.org/
+// See CONTRIBUTORS.TXT for a full list of copyright holders.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//     * Redistributions of source code must retain the above copyright
+//       notice, this list of conditions and the following disclaimer.
+//     * Redistributions in binary form must reproduce the above copyright
+//       notice, this list of conditions and the following disclaimer in the
+//       documentation and/or other materials provided with the distribution.
+//     * Neither the name of the OpenSimulator Project nor the
+//       names of its contributors may be used to endorse or promote products
+//       derived from this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE DEVELOPERS ``AS IS'' AND ANY
+// EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+// WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE CONTRIBUTORS BE LIABLE FOR ANY
+// DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+// (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+// LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+// ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+// (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+// SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// Ported to Rust for Ferroan from
+//   Source/OpenSim.Services.Connectors/InstantMessage/InstantMessageServiceConnector.cs (48-113)
+//   Source/OpenSim.Services.LLLoginService/LLLoginService.cs (1234-1276)
+//   Source/OpenSim.Framework/Constants.cs (88-89)
+//   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+// Ferroan changes: Copyright (c) 2026 Ferroan contributors,
+// SPDX-License-Identifier: MIT
+
+//! The god-kill sender: the `grid_instant_message` XML-RPC client the login
+//! service calls when the grid user record says the agent is online and the
+//! presence service has no session for them.
+//!
+//! `InstantMessageServiceConnector.SendInstantMessage` (48–75) builds the
+//! struct `ConvertGridInstantMessageToXMLRPC` (84–113) writes, adds
+//! `region_handle = 0` (51), posts a `grid_instant_message` request to the
+//! region's `ServerURI` verbatim (54) on `WebUtil.GetNewGlobalHttpClient(10000)`
+//! (56), casts the reply's value to a `Hashtable` (58) and answers whether
+//! `success` is the string `"TRUE"` (60–66). A reply with no `success` key is
+//! logged at debug and answers false (63–65); a throwing send is logged at
+//! error and answers false (70–74).
+//!
+//! `LLLoginService.SendAgentGodKillToRegion` (1242–1276) builds the message
+//! and **discards that bool** (1270), then logs the agent out and answers
+//! true. So no reply, status, timeout or refusal changes the login: the
+//! caller's own branch answers `AlreadyLoggedInProblem` either way
+//! (519–520). What the sender answers here is therefore a readout, not a
+//! decision, and [`Outcome`] names what happened for the log.
+//!
+//! Two things are Ferroan's own and join [D245](../../../docs/DECISIONS.md):
+//!
+//! - the reply is bounded at [`GOD_KILL_REPLY_BYTE_CAP`], 64 KiB, reported
+//!   under `login.god-kill-reply-bytes`. The pin parses it at any size within
+//!   its client's `MaxResponseContentBufferSize` of 250 MiB (`WebUtil.cs`
+//!   298) and then ignores it, so the bound refuses nothing the login
+//!   depends on.
+//! - the request carries the pin's own fixed timeout, 10 s
+//!   (`WebUtil.GetNewGlobalHttpClient(10000)` at 56, whose `Timeout` is
+//!   `TimeSpan.FromMilliseconds(timeout)` at `WebUtil.cs` 297). On timeout,
+//!   error or refusal the client stops waiting with nothing left running:
+//!   the deadline is per request and the read is bounded chunk by chunk, so a
+//!   region that holds the connection open ends at the deadline with no task
+//!   and no buffer behind it.
+//!
+//! The member order the request writes is ordinal. The pin's is a live
+//! `Hashtable`'s enumeration order, which .NET randomizes per process, so no
+//! recording can fix it and the wire tests fold it; `region_id` is assigned
+//! twice in the pin's initializer (94 and 101) and appears once here, as it
+//! does there.
+//!
+//! [`crates/ferroan-region/src/instant_message.rs`] holds the same field
+//! spelling for the region's own outbound instant messages and the inbound
+//! decision for the trusted-caller dialog 250 this message reaches. The two
+//! do not share code: `ferroan-region` depends on `ferroan-services`, so the
+//! login service cannot name it, and the region's takes a
+//! `GridInstantMessage` the login service has no use for. The inbound side is
+//! what makes this sender observable — a Ferroan region answers dialog 250
+//! only from a trusted caller (`instant_message.rs` 658–675), which is the
+//! grid service's own address.
+
+use std::time::Duration;
+
+use ferroan_diag::{self, Kind};
+use ferroan_llsd::xml;
+use uuid::Uuid;
+
+/// `WebUtil.GetNewGlobalHttpClient(10000)` at `InstantMessageServiceConnector.cs`
+/// 56: the pin's own fixed request timeout for the god-kill send.
+pub const GOD_KILL_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// `docs/LIMITS.md`'s `login.god-kill-reply-bytes`: 64 KiB.
+pub const GOD_KILL_REPLY_BYTE_CAP: usize = 64 * 1024;
+
+/// `Constants.servicesAgentIDString` (`Constants.cs` 88), the sender of the
+/// god-kill (`LLLoginService.cs` 1256).
+pub const SERVICES_GOD_AGENT_ID: &str = "6571e388-6218-4574-87db-f9379718315e";
+
+/// `dialog = 250, // God kick` (`LLLoginService.cs` 1261).
+pub const GOD_KILL_DIALOG: u8 = 250;
+
+/// `message = string.Format("New login detected")` (`LLLoginService.cs` 1260).
+pub const GOD_KILL_MESSAGE: &str = "New login detected";
+
+/// `fromAgentName = "GRID"` (`LLLoginService.cs` 1259).
+pub const GOD_KILL_FROM_NAME: &str = "GRID";
+
+/// The method the request names (`InstantMessageServiceConnector.cs` 54).
+pub const METHOD: &str = "grid_instant_message";
+
+/// What the send answered. Every variant leaves the login where the pin's
+/// leaves it, because the pin discards the bool at 1270.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    /// The region answered `success` as the string `"TRUE"` (60–64).
+    Delivered,
+    /// The region answered, and `success` was anything else (64).
+    Refused,
+    /// The region answered a struct with no `success` key (63–65).
+    NoAnswer,
+    /// The region's reply was past [`GOD_KILL_REPLY_BYTE_CAP`], reported
+    /// under `login.god-kill-reply-bytes` [D245].
+    ReplyPastBound,
+    /// The send timed out at [`GOD_KILL_TIMEOUT`], or the transport or the
+    /// reply failed; the text is the scrubbed reason (70–74).
+    Failed(String),
+}
+
+impl Outcome {
+    /// The pin's `SendInstantMessage` bool: true only for `Delivered`.
+    pub fn delivered(&self) -> bool {
+        matches!(self, Self::Delivered)
+    }
+}
+
+/// The struct `ConvertGridInstantMessageToXMLRPC` (84–113) writes for the
+/// god-kill, plus the `region_handle = 0` the connector adds at 51.
+///
+/// `timestamp` is `(uint)Util.UnixTimeSinceEpoch()` (1258) and the caller
+/// supplies it, so a recording can fix the one member that reads the clock.
+/// `scope` is the message's `RegionID` (1265), which the pin spells with
+/// `scopeID.Guid` — the login's scope, not the region's id.
+pub fn god_kill_fields(
+    agent: Uuid,
+    scope: Uuid,
+    timestamp: u32,
+    message_key: &str,
+) -> Vec<(String, String)> {
+    let god = Uuid::parse_str(SERVICES_GOD_AGENT_ID)
+        .expect("the pin's services god agent id is a uuid literal");
+    let mut fields = vec![
+        ("from_agent_id".to_string(), god.to_string()),
+        // "Kept for compatibility" (InstantMessageServiceConnector.cs 89).
+        ("from_agent_session".to_string(), Uuid::nil().to_string()),
+        ("to_agent_id".to_string(), agent.to_string()),
+        ("im_session_id".to_string(), Uuid::nil().to_string()),
+        ("timestamp".to_string(), timestamp.to_string()),
+        ("from_agent_name".to_string(), GOD_KILL_FROM_NAME.to_string()),
+        ("message".to_string(), GOD_KILL_MESSAGE.to_string()),
+        ("from_group".to_string(), "FALSE".to_string()),
+        ("parent_estate_id".to_string(), 0_u32.to_string()),
+        ("position_x".to_string(), "0".to_string()),
+        ("position_y".to_string(), "0".to_string()),
+        ("position_z".to_string(), "0".to_string()),
+        ("region_id".to_string(), scope.to_string()),
+        ("binary_bucket".to_string(), base64_one(0)),
+        ("dialog".to_string(), base64_one(GOD_KILL_DIALOG)),
+        ("offline".to_string(), base64_one(0)),
+        ("region_handle".to_string(), "0".to_string()),
+    ];
+    // 110–111: the key is sent only when it is not empty.
+    if !message_key.is_empty() {
+        fields.push(("message_key".to_string(), message_key.to_string()));
+    }
+    fields.sort_by(|left, right| left.0.cmp(&right.0));
+    fields
+}
+
+/// The `methodCall` body for one god-kill, in the ordinal member order the
+/// wire tests fold to.
+pub fn god_kill_body(
+    agent: Uuid,
+    scope: Uuid,
+    timestamp: u32,
+    message_key: &str,
+) -> Vec<u8> {
+    let mut out = Vec::with_capacity(512);
+    out.extend_from_slice(b"<?xml version=\"1.0\" encoding=\"utf-8\"?>\r\n<methodCall><methodName>");
+    out.extend_from_slice(METHOD.as_bytes());
+    out.extend_from_slice(b"</methodName><params><param><value><struct>");
+    for (name, value) in god_kill_fields(agent, scope, timestamp, message_key) {
+        out.extend_from_slice(b"<member><name>");
+        out.extend_from_slice(escape(&name).as_bytes());
+        out.extend_from_slice(b"</name><value><string>");
+        out.extend_from_slice(escape(&value).as_bytes());
+        out.extend_from_slice(b"</string></value></member>");
+    }
+    out.extend_from_slice(b"</struct></value></param></params></methodCall>");
+    out
+}
+
+/// One POST of the god-kill to a region's `ServerURI`, bounded and timed.
+///
+/// The URL is the region's own `ServerURI` verbatim: the connector posts to
+/// it as written (54) and trims no trailing slash, and the grid store's
+/// `serverURI` already carries one.
+pub async fn send(
+    http: &reqwest::Client,
+    url: &str,
+    body: &[u8],
+) -> Outcome {
+    let response = match http
+        .post(url)
+        .timeout(GOD_KILL_TIMEOUT)
+        .header(reqwest::header::CONTENT_TYPE, "text/xml")
+        .body(body.to_vec())
+        .send()
+        .await
+    {
+        Ok(response) => response,
+        Err(error) => return failed(&error.without_url().to_string()),
+    };
+    let mut buf = Vec::new();
+    let mut response = response;
+    loop {
+        let chunk = match response.chunk().await {
+            Ok(Some(chunk)) => chunk,
+            Ok(None) => break,
+            Err(error) => return failed(&error.without_url().to_string()),
+        };
+        let next = buf.len().saturating_add(chunk.len());
+        if next > GOD_KILL_REPLY_BYTE_CAP {
+            ferroan_diag::refuse(
+                ferroan_diag::LOGIN_GOD_KILL_REPLY_BYTES,
+                Kind::Hard,
+                GOD_KILL_REPLY_BYTE_CAP as u64,
+                next as u64,
+                "god-kill",
+            );
+            return Outcome::ReplyPastBound;
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    read_reply(&buf)
+}
+
+/// The reply's `success` member (58–66): the string `"TRUE"` and nothing
+/// else delivers. A document that is not a `methodResponse`, a fault, a value
+/// that is not a string and a struct with no `success` key all answer
+/// [`Outcome::NoAnswer`] or [`Outcome::Refused`], which the pin's own cast and
+/// `ContainsKey` reach through an exception the connector catches (70–74) or
+/// through the missing-key branch (63–65); the login cannot tell them apart
+/// because it discards the answer.
+fn read_reply(bytes: &[u8]) -> Outcome {
+    let root = match xml::parse(bytes) {
+        Ok(root) => root,
+        Err(_) => return Outcome::NoAnswer,
+    };
+    if root.name != "methodResponse" {
+        return Outcome::NoAnswer;
+    }
+    let Some(param) = root
+        .child("params")
+        .and_then(|params| params.elements().next())
+    else {
+        return Outcome::NoAnswer;
+    };
+    let Some(value) = param.child("value") else {
+        return Outcome::NoAnswer;
+    };
+    // A fault carries its own structure and no struct member.
+    if value.child("struct").is_none() {
+        return Outcome::NoAnswer;
+    }
+    let struct_value = value.child("struct").expect("checked above");
+    // An XML-RPC struct's members are its direct children; there is no
+    // <members> wrapper (the reply MessageTransferModule.cs 441-448 writes).
+    for member in struct_value.elements() {
+        if member.name != "member" {
+            continue;
+        }
+        if member
+            .child("name")
+            .map(|name| name.text())
+            .as_deref()
+            != Some("success")
+        {
+            continue;
+        }
+        let Some(text) = member
+            .child("value")
+            .and_then(|value| value.child("string"))
+            .map(|string| string.text())
+        else {
+            // 61–64: `(string)responseData["success"]` on a non-string throws,
+            // which the connector catches; the login cannot see the
+            // difference, so this answers the same refusal.
+            return Outcome::Refused;
+        };
+        return if text == "TRUE" {
+            Outcome::Delivered
+        } else {
+            Outcome::Refused
+        };
+    }
+    Outcome::NoAnswer
+}
+
+fn failed(text: &str) -> Outcome {
+    let mut scrubbed = text.replace(['\n', '\r'], " ");
+    scrubbed.truncate(500);
+    Outcome::Failed(scrubbed)
+}
+
+/// `Convert.ToBase64String(new byte[] { value }, Base64FormattingOptions.None)`
+/// (104–105), which for one byte is its four-character base64 spelling.
+fn base64_one(value: u8) -> String {
+    const TABLE: [u8; 64] = *b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let first = TABLE[(value >> 2) as usize & 0x3f];
+    let second = TABLE[((value & 0x03) << 4) as usize];
+    format!("{}{}==", first as char, second as char)
+}
+
+/// The XML-RPC text escaping `XmlRpcRequestSerializer` writes: the three
+/// entities, and a control character XML 1.0 forbids as an uppercase hex
+/// reference.
+fn escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '\r' => out.push_str("&#xD;"),
+            '\n' => out.push_str("&#xA;"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("&#x{:X};", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// `OnlineFlagIsStale` (`LLLoginService.cs` 1234–1240): true when the grid
+/// user record says the agent is online but the presence service has no
+/// session for them. A null presence service answers false, and so does a
+/// service that answers sessions; only an empty answer makes the flag stale.
+///
+/// The pin's own comment is the reason the method exists: a simulator that
+/// stops without logging an agent out leaves the record online, and the next
+/// login was refused "already logged in" until the record was cleared.
+pub fn online_flag_is_stale(sessions: Option<&[Session]>) -> bool {
+    match sessions {
+        None => false,
+        Some(sessions) => sessions.is_empty(),
+    }
+}
+
+/// One `PresenceInfo` the staleness check reads. The pin asks
+/// `GetAgents(new[] { userID })` (1238) and reads only the array's length, so
+/// this carries nothing the decision needs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Session {
+    /// `PresenceInfo.userID`.
+    pub user_id: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const AGENT: &str = "00000000-0000-4000-8000-000000000001";
+    const SCOPE: &str = "00000000-0000-4000-8000-000000000010";
+
+    #[test]
+    fn the_fields_are_the_pins_and_the_key_is_conditional() {
+        let fields = god_kill_fields(
+            Uuid::parse_str(AGENT).unwrap(),
+            Uuid::parse_str(SCOPE).unwrap(),
+            1796000000,
+            "",
+        );
+        let names: Vec<&str> = fields.iter().map(|(name, _)| name.as_str()).collect();
+        // region_id is assigned twice in the pin's initializer (94 and 101)
+        // and appears once here, as it does there.
+        assert_eq!(names.iter().filter(|name| **name == "region_id").count(), 1);
+        assert!(!names.contains(&"message_key"), "{names:?}");
+        let map: std::collections::BTreeMap<_, _> = fields.iter().cloned().collect();
+        assert_eq!(map["from_agent_id"], SERVICES_GOD_AGENT_ID);
+        assert_eq!(map["from_agent_session"], Uuid::nil().to_string());
+        assert_eq!(map["to_agent_id"], AGENT);
+        assert_eq!(map["im_session_id"], Uuid::nil().to_string());
+        assert_eq!(map["timestamp"], "1796000000");
+        assert_eq!(map["from_agent_name"], "GRID");
+        assert_eq!(map["message"], "New login detected");
+        assert_eq!(map["from_group"], "FALSE");
+        assert_eq!(map["parent_estate_id"], "0");
+        assert_eq!(map["position_x"], "0");
+        assert_eq!(map["region_id"], SCOPE);
+        assert_eq!(map["binary_bucket"], "AA==");
+        assert_eq!(map["dialog"], "+g==");
+        assert_eq!(map["offline"], "AA==");
+        assert_eq!(map["region_handle"], "0");
+        // The key is sent only when it is not empty (110–111).
+        let keyed = god_kill_fields(
+            Uuid::parse_str(AGENT).unwrap(),
+            Uuid::parse_str(SCOPE).unwrap(),
+            1,
+            "k",
+        );
+        assert_eq!(
+            keyed.iter().find(|(name, _)| name == "message_key"),
+            Some(&("message_key".to_string(), "k".to_string()))
+        );
+    }
+
+    #[test]
+    fn the_body_is_a_grid_instant_message_call() {
+        let body = String::from_utf8(god_kill_body(
+            Uuid::parse_str(AGENT).unwrap(),
+            Uuid::parse_str(SCOPE).unwrap(),
+            1796000000,
+            "k",
+        ))
+        .unwrap();
+        assert!(body.starts_with("<?xml version=\"1.0\" encoding=\"utf-8\"?>\r\n<methodCall>"));
+        assert!(body.contains("<methodName>grid_instant_message</methodName>"));
+        assert!(body.contains("<member><name>dialog</name><value><string>+g==</string></value></member>"));
+        assert!(body.contains("<member><name>message_key</name><value><string>k</string></value></member>"));
+        assert!(body.ends_with("</struct></value></param></params></methodCall>"));
+    }
+
+    #[test]
+    fn the_escaping_is_the_serializers() {
+        assert_eq!(escape("a&b<c>d"), "a&amp;b&lt;c&gt;d");
+        assert_eq!(escape("a\r\nb"), "a&#xD;&#xA;b");
+        assert_eq!(escape("\u{b}"), "&#xB;");
+    }
+
+    #[test]
+    fn a_reply_delivers_only_on_the_string_true() {
+        let reply = |inner: &str| {
+            format!(
+                "<?xml version=\"1.0\"?><methodResponse><params><param><value><struct>{inner}</struct></value></param></params></methodResponse>"
+            )
+        };
+        let member = |text: &str| {
+            format!("<member><name>success</name><value><string>{text}</string></value></member>")
+        };
+        assert_eq!(read_reply(reply(&member("TRUE")).as_bytes()), Outcome::Delivered);
+        assert_eq!(read_reply(reply(&member("FALSE")).as_bytes()), Outcome::Refused);
+        assert_eq!(read_reply(reply(&member("true")).as_bytes()), Outcome::Refused);
+        // No success key: the connector's 63–65 branch.
+        assert_eq!(
+            read_reply(reply("<member><name>other</name><value><string>x</string></value></member>").as_bytes()),
+            Outcome::NoAnswer
+        );
+        // A fault, a non-struct value and a non-document all answer NoAnswer.
+        assert_eq!(
+            read_reply(b"<methodResponse><fault><value><struct></struct></value></fault></methodResponse>"),
+            Outcome::NoAnswer
+        );
+        assert_eq!(read_reply(b"<methodCall/>"), Outcome::NoAnswer);
+        assert_eq!(read_reply(b"not xml at all"), Outcome::NoAnswer);
+    }
+
+    #[test]
+    fn the_stale_flag_reads_only_the_array_length() {
+        // 1234–1240: a null presence service answers false, and an empty
+        // array is the only answer that makes the flag stale.
+        assert!(!online_flag_is_stale(None));
+        assert!(online_flag_is_stale(Some(&[])));
+        assert!(!online_flag_is_stale(Some(&[Session {
+            user_id: AGENT.to_string()
+        }])));
+    }
+
+    #[test]
+    fn the_base64_of_one_byte_is_the_pins_four_characters() {
+        // Convert.ToBase64String(new byte[] { 250 }) is "+g==".
+        assert_eq!(base64_one(250), "+g==");
+        assert_eq!(base64_one(0), "AA==");
+        assert_eq!(base64_one(19), "Ew==");
+    }
+}
