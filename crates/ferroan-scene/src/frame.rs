@@ -36389,10 +36389,14 @@ mod tests {
     fn the_terrain_interval_reads_the_key_and_refuses_what_it_cannot_divide_by() {
         let _limits = crate::parcels::limits_lock();
         let empty = Config::parse("[Startup]\nphysics = Jolt\n").unwrap();
+        // The literal, not the constant: expecting
+        // `DEFAULT_UPDATE_TERRAIN_FRAMES` here would still pass when the
+        // constant drifts from the pin's 1000 (`Scene.cs` 388), and
+        // pinning the pin is what this assertion is for.
         assert_eq!(
             terrain_interval(&empty).unwrap(),
-            DEFAULT_UPDATE_TERRAIN_FRAMES,
-            "the pin's default"
+            1000,
+            "the pin's default (`Scene.cs` 388)"
         );
         let set = Config::parse("[Startup]\nUpdateTerrainEveryNFrames = 50\n").unwrap();
         assert_eq!(
@@ -36426,10 +36430,11 @@ mod tests {
             );
         }
         let readout = ferroan_diag::render();
+        // The literal again: the readout must carry the bound the
+        // `region.terrain-frames` row in `docs/LIMITS.md` documents, not
+        // whatever the constant has drifted to.
         assert!(
-            readout.contains(&format!(
-                "limit region.terrain-frames hard refuse configured={MAX_TERRAIN_FRAMES}"
-            )),
+            readout.contains("limit region.terrain-frames hard refuse configured=1000000"),
             "the readout carries the documented limit\n{readout}"
         );
     }
