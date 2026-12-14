@@ -12,8 +12,9 @@
 //     (Array.IntrosortSizeThreshold)
 //   src/libraries/System.Private.CoreLib/src/System/Collections/Generic/List.cs
 //     (List<T>.Sort(Comparison<T>))
-//   dotnet/runtime @ release/10.0, the runtime the pin's script oracle runs on
-//     (.NET 10.0.15 on the host the Q357 probes ran)
+//   dotnet/runtime @ 145807f53251a716459278d9481304bb98378956 (release/10.0,
+//     the .NET 10.0.15 runtime the pin's script oracle runs on, on the host the
+//     Q357 probes ran)
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
