@@ -5,7 +5,7 @@
 
 use super::*;
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use tokio::sync::Notify;
@@ -4686,7 +4686,9 @@ async fn estate_owner_message_set_region_info_posts_converted_arguments() {
 /// which the job queue drops), and the other method name — the two cases are
 /// mutually exclusive, and `setregioninfo` wants nine blocks.
 /// `HandleEstateOwnerMessage`'s `setregiondebug` case is
-/// `LLClientView.cs` 11202–11214.
+/// `LLClientView.cs` 11202–11214. The post is awaited on the circuit's own
+/// task, and the answer's flag is what records it: `post_scene` drops the
+/// answer unpolled, so a post that discards it never runs the write at all.
 #[tokio::test]
 async fn estate_owner_message_set_region_debug_posts_converted_words() {
     let expect = identity(Uuid::from_u128(1));
@@ -4694,12 +4696,22 @@ async fn estate_owner_message_set_region_debug_posts_converted_words() {
     state.peer = Some(peer());
     let seen = Arc::new(Mutex::new(Vec::new()));
     let store = Arc::clone(&seen);
+    // The answer records that the circuit polled it. `post_scene` drops the
+    // answer unpolled and a future that is never polled never runs, so a
+    // discarded post leaves this false; the frame owns the three flags and the
+    // work *is* the answer, so this request has to be awaited.
+    let awaited = Arc::new(AtomicBool::new(false));
+    let polled = Arc::clone(&awaited);
     state.login_scene = Some(Arc::new(move |_agent, call| {
         store
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
             .push(call);
-        Ok(SceneReply::Applied).into()
+        let polled = Arc::clone(&polled);
+        SceneAnswer::wait(async move {
+            polled.store(true, Ordering::Relaxed);
+            Ok(SceneReply::Applied)
+        })
     }));
     let io = FakeIo::default();
     let mut message = ferroan_protocol::msgs::EstateOwnerMessage::default();
@@ -4744,6 +4756,10 @@ async fn estate_owner_message_set_region_debug_posts_converted_words() {
         )
         .await
         .unwrap();
+    assert!(
+        awaited.load(Ordering::Relaxed),
+        "the circuit awaits this post: a discarded answer would never run it"
+    );
     // Fewer than three blocks post nothing: the pin reads `ParamList[2]` and
     // throws, and the job queue logs and continues.
     message.param_list.pop();
