@@ -6831,6 +6831,59 @@ print(ll.UnescapeURL(\"%FF%41\"))
         thread.stop().unwrap();
     }
 
+    /// The link-message text cap at its recorded size (Q243):
+    /// docs/LIMITS.md's `script.link-message-bytes` row holds 1,048,576 bytes,
+    /// the script-chunk buffer bound, and this test pins that number by literal
+    /// — a bound test built from the constant itself follows the constant up and
+    /// down and kills no mutation of it. The pin caps no link-message text:
+    /// `llMessageLinked` builds its `EventParams` from the caller's string
+    /// (`LSLSystemAPI.cs` 3076-3089 at Pin10) and the engine's script memory
+    /// limit is the only ceiling it has, so this is Ferroan's own bound on the
+    /// copy the frame makes once per posted prim. A post at the cap is accepted
+    /// (the item is not held, so the command loop drops it as the pin's pump
+    /// drops an unregistered item's post, `XmlRequest.cs` 121-126), one byte
+    /// past the cap is refused before the command queues on its own text, and
+    /// the refusal reports on `script.link-message-bytes` with the length that
+    /// would have been copied.
+    #[test]
+    fn the_link_message_text_cap_holds_at_its_recorded_size() {
+        assert_eq!(POST_LINK_TEXT_BYTES, 1_048_576);
+        let mut thread = ScriptThread::start().unwrap();
+        thread
+            .post_link_message(
+                item(243),
+                LinkMessagePost {
+                    sender_link: 1,
+                    num: 42,
+                    text: vec![b'h'; 1_048_576],
+                    key: [0x42; 16],
+                },
+            )
+            .unwrap_or_else(|error| panic!("a post at the recorded cap was refused: {error}"));
+        let before = limit_hits("script.link-message-bytes", "refuse");
+        let error = thread
+            .post_link_message(
+                item(243),
+                LinkMessagePost {
+                    sender_link: 1,
+                    num: 42,
+                    text: vec![b'h'; 1_048_577],
+                    key: [0x42; 16],
+                },
+            )
+            .unwrap_err();
+        assert!(
+            matches!(&error, ScheduleError::Engine(text)
+                if text.contains("link_message text exceeds the cap")),
+            "the byte-past-cap post was not refused on its own cap: {error}"
+        );
+        assert!(
+            limit_hits("script.link-message-bytes", "refuse") > before,
+            "the refused post must report on script.link-message-bytes"
+        );
+        thread.stop().unwrap();
+    }
+
     /// A posted `remote_data` event reaches the held session's handler with
     /// its arguments (Q443): the pin's pump posts the module's completed
     /// requests to the one script they are for (`XmlRequest.cs` 55-112 at

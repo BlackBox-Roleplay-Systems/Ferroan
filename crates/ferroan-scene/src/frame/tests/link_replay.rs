@@ -1081,3 +1081,86 @@ fn every_script_of_the_targeted_prim_takes_the_message() {
     );
     assert_eq!(ran, 2, "both scripts did not run their handler");
 }
+
+/// A part id no stored group holds. The replay's own prims and items take
+/// `0x2430_0001`-`0x2430_0003` and `0x2430_0011`-`0x2430_0022`, and the
+/// recording's two prims carry the file's own ids, so this is absent from
+/// every scene the tests build; `a_part_the_scene_does_not_hold_offers_nothing`
+/// asserts it is absent from the two the recording names before it uses it.
+const LINK_PART_ABSENT: u128 = 0x2430_0009;
+
+/// A part the stored scene does not hold offers nothing (Q243): the frame's
+/// walk finds no such prim, posts to no item and answers 0, as the pin's
+/// `PostObjectEvent` answers false for a part the world has not
+/// (`PhloxEngine.cs` 1970-1971 at Pin10) and its pump ignores that answer
+/// (`XmlRequest.cs` 121-126). Nothing is queued at any of the three scripts and
+/// none of them runs a handler, so a walk that fell through to every part of
+/// the scene, or that posted to a prim it could not read, fails here beside the
+/// three compares above.
+#[test]
+fn a_part_the_scene_does_not_hold_offers_nothing() {
+    let recording = link_recording();
+    let (root, _) = recording.prim("root");
+    let (child, _) = recording.prim("child");
+    let frame = link_frame(&recording);
+    let linkset = start_linkset(&frame, &recording);
+
+    let absent = Uuid::from_u128(LINK_PART_ABSENT);
+    assert_ne!(absent, root, "the 'absent' part is the linkset's root");
+    assert_ne!(absent, child, "the 'absent' part is the linkset's child");
+
+    let offered = frame
+        .post_link_message(absent, recording.args("target").post())
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
+    assert_eq!(
+        offered, 0,
+        "a part the scene does not hold offered scripts of its own"
+    );
+
+    let thread = link_thread(&frame);
+    let report = thread.set_region_clock(Some(1_000)).unwrap();
+    assert!(!report.capped, "the drain hit a cap");
+
+    for (tag, held) in [
+        ("sender", linkset.sender.0),
+        ("target", linkset.target.0),
+        ("plain", linkset.plain.0),
+    ] {
+        let state = thread
+            .session_state(held)
+            .unwrap()
+            .unwrap_or_else(|| panic!("the {tag} session is gone"));
+        assert!(
+            state.queue.is_empty(),
+            "the {tag} script holds {:?} after a post to a part the scene does not hold",
+            state.queue
+        );
+    }
+
+    let sender_run = ScriptRun::from_notes(&drain_notes(&linkset.sender.1));
+    let target_run = ScriptRun::from_notes(&drain_notes(&linkset.target.1));
+    let plain_run = ScriptRun::from_notes(&drain_notes(&linkset.plain.1));
+    for (tag, run, entry) in [
+        ("sender", &sender_run, &linkset.sender.2),
+        ("target", &target_run, &linkset.target.2),
+        ("plain", &plain_run, &linkset.plain.2),
+    ] {
+        assert!(
+            run.faults.is_empty(),
+            "the {tag} script faulted: {:?}",
+            run.faults
+        );
+        assert!(
+            !run.ran_link_message(),
+            "the {tag} script ran a message posted to a part the scene does not hold: {:?}",
+            run.ran
+        );
+        assert_eq!(
+            run.says,
+            vec![entry.clone()],
+            "the {tag} script said more than its entry"
+        );
+    }
+}
