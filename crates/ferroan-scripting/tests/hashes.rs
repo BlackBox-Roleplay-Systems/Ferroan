@@ -679,6 +679,7 @@ fn a_region_start_sees_the_phlox_hash_values() {
             true,
             sink,
             routing(),
+            None,
         )
         .unwrap();
     assert!(start.finished, "the region start did not finish");
@@ -775,6 +776,7 @@ fn a_region_start_outbox_stops_the_shouts_at_the_says_cap() {
             true,
             sink,
             routing(),
+            None,
         )
         .unwrap();
     assert!(start.finished, "the region start did not finish");

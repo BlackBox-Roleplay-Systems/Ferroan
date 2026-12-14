@@ -8135,6 +8135,33 @@ struct LaneEventData {
     std::vector<uint8_t> data;
 };
 
+// ── The URL calls' host state (P4.F3.9, Q373) ─────────────────────────────
+
+// The pin's UrlModule posts its http_request event through the engine's
+// PostScriptEvent, and the scheduler's per-script queue holds the post
+// (UrlModule.cs 227-230, 279, 308-310). The region session keeps its own
+// queue for the posts a URL call made: the engine's pending-event set is a
+// bitmask and carries no arguments, so the payloads live here and the drive
+// loop dispatches one at a time. The depth is the pin's EventQueue depth
+// for an ordinary event (RuntimeState.cs QueueEvent, the 64 the flood
+// recording shows); a post past it is dropped and counted for the caller's
+// readout, as the pin drops it.
+constexpr size_t kUrlEvents = 64;
+
+// One posted http_request: the key, the status word and the event body,
+// the three arguments the pin's PostScriptEvent carries (UrlModule.cs
+// 227-230: urlcode, URL_REQUEST_GRANTED/DENIED, the URL with the legacy
+// ending slash or the denial reason).
+struct PendingUrlEvent {
+    std::string code;
+    std::string status;
+    std::string body;
+};
+
+// The key the pin's no-module returns carry: UUID.Zero.ToString()
+// (LSLSystemAPI.cs 15397-15399, 15405-15407), the NULL_KEY text.
+const char kUrlNullKey[] = "00000000-0000-0000-0000-000000000000";
+
 // The says one drive of a region-start session produced: the drive's
 // outbox. The caller takes it after every drive and routes each say once,
 // so the outbox is emptied at the start of the next drive. It stops at the
@@ -8233,6 +8260,19 @@ struct StartRecord : HostRecord {
         lane_event_bytes -= event.key.size() + event.data.size();
         lane_events.erase(lane_events.begin());
     }
+
+    // The region's URL module (P4.F3.9), copied from the open's bridge. A
+    // null `user` is the missing module: the four URL calls answer the
+    // pin's no-module returns and post nothing (LSLSystemAPI.cs
+    // 15393-15422). The struct is copied at the open; `user` stays alive
+    // for the session, and only the script thread calls through it.
+    FerroanUrlBridge bridge = {};
+    // The http_request events the URL calls posted, in post order, and the
+    // posts the depth dropped. The caller reads the count after every
+    // drive; the record drains it with the read, as the say truncation
+    // flags drain.
+    std::vector<PendingUrlEvent> url_events;
+    uint64_t url_dropped = 0;
 
     // Empty the outbox for the next drive. The caller took the last one.
     void begin_drive() {
@@ -8719,6 +8759,202 @@ void register_start_say(lua_State *L, const char *table) {
     lua_pop(L, 1);
 }
 
+// ── The four URL calls (P4.F3.9, Q373) ────────────────────────────────────
+//
+// The pin's shims are inline (SyscallShim.cs 4397-4428: the table ids 341
+// to 344), each calling LSLSystemAPI's body (LSLSystemAPI.cs
+// 15393-15422): the missing module answers llRequestURL and
+// llRequestSecureURL the zero key, llGetFreeURLs 0 and llReleaseURL
+// returns; with the module the call runs inline and the module's
+// http_request post rides the engine's event queue, not the service lane
+// (the row says so, and P4.21 is not a dependency). The bodies below are
+// that shape: the bridge is the module, and the post is queued here for
+// the drive loop to dispatch when the script is idle, as the pin's
+// scheduler delivers a post between handlers.
+
+// The record a URL call may run on: the region session's, on its owning
+// thread. Null off the session or off the thread - a path a real session
+// never takes, the bindings existing only in the region-start environment -
+// where the caller answers no value and the flags make a faulted drive's
+// copy-out skip the record, as the say callback's do.
+StartRecord *url_record(lua_State *L) {
+    Script *script = Script::fromLuaState(L);
+    if (script == nullptr) {
+        return nullptr;
+    }
+    auto *record = static_cast<StartRecord *>(script->getHostContext());
+    if (record == nullptr || std::this_thread::get_id() != record->owner) {
+        if (record != nullptr) {
+            record->off_thread = true;
+            record->bad = true;
+        }
+        return nullptr;
+    }
+    return record;
+}
+
+// Posts one http_request the module answered (UrlModule.cs 227-230, 279,
+// 308-310). False when the queue is at the pin's depth: the post is
+// dropped and counted, and the caller reports the count through the
+// drive's readout.
+bool url_event_push(StartRecord &record, const char *code, const char *status, const char *body,
+                    size_t body_len) {
+    if (record.url_events.size() >= kUrlEvents) {
+        record.url_dropped += 1;
+        return false;
+    }
+    record.url_events.push_back(
+        PendingUrlEvent{code, status, std::string(body, body_len)});
+    return true;
+}
+
+// llRequestURL and llRequestSecureURL (LSLSystemAPI.cs 15396-15413): the
+// inline call, the zero key without the module, and with it the answer the
+// module gives — the key the call returns, and the post the module made.
+int url_request(lua_State *L, int secure) {
+    StartRecord *record = url_record(L);
+    if (record == nullptr) {
+        return 0;
+    }
+    if (record->bridge.user == nullptr) {
+        // The missing module: UUID.Zero.ToString(), and no post — the pin
+        // returns before the module could post (15397-15399). The key
+        // crosses as the engine's uuid value, the declared type (builtins
+        // `key llRequestURL()`): a plain string would fault the compiler's
+        // key-in-condition rule — `lsl.is_key_truthy` typeerrors for
+        // anything that is not uuid userdata — and carry a string into a
+        // key global's state snapshot.
+        luaSL_pushuuidstring(L, kUrlNullKey);
+        return 1;
+    }
+    char code[FERROAN_URL_CODE_BYTES];
+    char status[FERROAN_URL_STATUS_BYTES];
+    char body[FERROAN_URL_BODY_BYTES];
+    size_t body_len = 0;
+    char err[256];
+    err[0] = '\0';
+    if (record->bridge.request(record->bridge.user, secure, code, sizeof(code), status,
+                               sizeof(status), body, sizeof(body), &body_len, err,
+                               sizeof(err)) != 0) {
+        // The bridge refused: an internal bound the pin has no path for.
+        // The refusal reported its readout on the Rust side; the script
+        // faults here, as any engine refusal faults a run.
+        luaL_error(L, "url module refused the request: %s", err);
+    }
+    url_event_push(*record, code, status, body, body_len);
+    // The granted key crosses as the engine's uuid value, as the no-module
+    // answer above does: the call's declared type is `key`, and the value
+    // the script holds must be one for the condition, list and snapshot
+    // rules that read a key.
+    luaSL_pushuuidstring(L, code);
+    return 1;
+}
+
+int ll_request_url(lua_State *L) {
+    return url_request(L, 0);
+}
+
+int ll_request_secure_url(lua_State *L) {
+    return url_request(L, 1);
+}
+
+// llGetFreeURLs (LSLSystemAPI.cs 15420-15425): the module's free count,
+// the total minus the map count (UrlModule.cs 453-456), and 0 without the
+// module.
+int ll_get_free_urls(lua_State *L) {
+    StartRecord *record = url_record(L);
+    if (record == nullptr) {
+        return 0;
+    }
+    if (record->bridge.user == nullptr) {
+        luaSL_pushnativeinteger(L, 0);
+        return 1;
+    }
+    int32_t free_count = 0;
+    char err[256];
+    err[0] = '\0';
+    if (record->bridge.free_urls(record->bridge.user, &free_count, err, sizeof(err)) != 0) {
+        luaL_error(L, "url module refused the free count: %s", err);
+    }
+    luaSL_pushnativeinteger(L, free_count);
+    return 1;
+}
+
+// llReleaseURL (LSLSystemAPI.cs 15411-15415): the shim pops one string
+// (SyscallShim.cs 4421-4428) and the missing module returns (the pin's
+// `urlMod?.ReleaseURL`). The argument is bounded before the bridge sees
+// it; over the bound it is the pin's lookup-miss no-op, never a fault:
+// the module's own URL bound is orders of magnitude smaller than the
+// executor's, so its map can never hold a URL over either. The module
+// bounds the URL itself before it copies or looks it up.
+int ll_release_url(lua_State *L) {
+    StartRecord *record = url_record(L);
+    if (record == nullptr) {
+        return 0;
+    }
+    if (lua_type(L, 1) != LUA_TSTRING) {
+        luaL_error(L, "llReleaseURL: argument is not a string");
+    }
+    size_t url_len = 0;
+    const char *url = lua_tolstring(L, 1, &url_len);
+    if (url == nullptr) {
+        luaL_error(L, "llReleaseURL: argument is not a usable string");
+    }
+    if (url_len > FERROAN_EXECUTOR_CHUNK_BYTES) {
+        // The pin's ReleaseURL has no failure path at all: it trims the
+        // argument, misses and returns (UrlModule.cs 354-377), and a URL
+        // over the executor's bound is far over the module's own 8 KiB URL
+        // bound, so the map can never hold it - the pin's answer is the
+        // lookup-miss no-op, and url_host.rs's release says the same. The
+        // bridge is not reached: the chunk bound is the FFI's own argument
+        // bound. No running script can hand over such an argument - the
+        // VM's own memory stop (the pin's MemoryInfo.MAX_MEMORY, the same
+        // 131,072 bytes as MEMORY_LIMIT_BYTES) faults the growth first -
+        // so this branch guards the boundary against a restored payload,
+        // which the 8 MiB state cap admits, and answers it the way the pin
+        // answers every length: a miss no-op, the script surviving.
+        return 0;
+    }
+    if (record->bridge.user == nullptr) {
+        return 0;
+    }
+    char err[256];
+    err[0] = '\0';
+    if (record->bridge.release(record->bridge.user, url, url_len, err, sizeof(err)) != 0) {
+        luaL_error(L, "url module refused the release: %s", err);
+    }
+    return 0;
+}
+
+// The http_request arguments the module's post carries, in the pin's order
+// (UrlModule.cs 227-230): the key, the status word and the URL or the
+// denial reason. The handler's three parameters read them off the stack.
+void push_url_event(lua_State *handler, void *ctx) {
+    const PendingUrlEvent *event = static_cast<const PendingUrlEvent *>(ctx);
+    // The id crosses as the engine's uuid value, as the two requests'
+    // returns do: the handler's declared parameter is `key request_id`
+    // (builtins 1646), and `if (id)` reads it through the compiler's
+    // key-in-condition rule. The status and the body are strings.
+    luaSL_pushuuidlstring(handler, event->code.c_str(), event->code.size());
+    lua_pushlstring(handler, event->status.c_str(), event->status.size());
+    lua_pushlstring(handler, event->body.c_str(), event->body.size());
+}
+
+void register_url(lua_State *L, const char *table) {
+    lua_getglobal(L, table);
+    if (lua_istable(L, -1)) {
+        lua_pushcfunction(L, ll_get_free_urls, "GetFreeURLs");
+        lua_rawsetfield(L, -2, "GetFreeURLs");
+        lua_pushcfunction(L, ll_request_url, "RequestURL");
+        lua_rawsetfield(L, -2, "RequestURL");
+        lua_pushcfunction(L, ll_request_secure_url, "RequestSecureURL");
+        lua_rawsetfield(L, -2, "RequestSecureURL");
+        lua_pushcfunction(L, ll_release_url, "ReleaseURL");
+        lua_rawsetfield(L, -2, "ReleaseURL");
+    }
+    lua_pop(L, 1);
+}
+
 // The timer row's two bindings, in the region-start environment: the
 // llSetTimerEvent request the host applies after the drive, and the llListen
 // registration seam (P4.6, Q240).
@@ -8736,13 +8972,16 @@ void register_start_timer(lua_State *L, const char *table) {
 // A region-start script sees the say pair, the sleep binding, the memory
 // functions, the region clock pair, the P4.F1.7 string bindings, the F1.2,
 // F1.3, F1.5, F1.6, F1.9, F1.11 and structural list and search families, the five JSON functions of P4.F2.6 and
-// P4.F2.7 and the scene-call bindings of Q432c — the same bindings the
+// P4.F2.7, the scene-call bindings of Q432c and the four URL calls (P4.F3.9,
+// Q373) — the same bindings the
 // default-script run installs beside the sleep — plus the timer row's two
 // bindings the region-start environment adds and the service-call lane's
 // host functions. The scene calls are the only ones this environment
 // answers from the region frame: the start's session carries its part
 // (D39), so a `state_entry` that reads or writes scene state is answered
-// here. The region start is the production path for a loaded prim's
+// here. The URL calls answer the pin's no-module returns until the region's
+// URL module is opened with the session.
+// The region start is the production path for a loaded prim's
 // scripts (ferroan_executor_region_open), and a script there calls the
 // same functions the default run does: the review's fault was a region
 // start calling llStringLength or iwReverseString faulting with "runtime
@@ -8764,6 +9003,8 @@ void populate_start(IEnvironment &environment, lua_State *L) {
     populate_memory(environment, L);
     register_start_say(L, "ll");
     register_start_say(L, "llcompat");
+    register_url(L, "ll");
+    register_url(L, "llcompat");
     register_pure(L, "ll");
     register_scene(L, "ll");
     register_iw(L);
@@ -9069,11 +9310,25 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
                 // (PostDataserverEvent) and delivers them the next time the
                 // script runs, after the queued events, in order.
                 event = Luau::LSLEvent::Dataserver;
+            } else if (!session.record.url_events.empty()) {
+                // The URL posts wait behind the start's own events, in post
+                // order, as the pin's queue holds them: the start posted
+                // state_entry and changed first, and a URL call posts while
+                // the handler runs.
+                event = Luau::LSLEvent::HttpRequest;
             } else {
                 out.finished = true;
                 return 0;
             }
-            if (event == Luau::LSLEvent::StateExit || event == Luau::LSLEvent::StateEntry ||
+            if (event == Luau::LSLEvent::HttpRequest) {
+                if ((script->getEventHandlers() & Luau::LSLEventBit::HttpRequest) == 0) {
+                    // A post the state has no handler for is dropped, as
+                    // the pin's delivery drops it (FindEventHandler null,
+                    // PhloxExecutionScheduler.cs).
+                    session.record.url_events.erase(session.record.url_events.begin());
+                    continue;
+                }
+            } else if (event == Luau::LSLEvent::StateExit || event == Luau::LSLEvent::StateEntry ||
                 event == Luau::LSLEvent::Dataserver) {
                 const uint64_t bit = Luau::lslEventBit(event);
                 if ((script->getEventHandlers() & bit) == 0) {
@@ -9094,6 +9349,22 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
         RunResult result;
         if (event == Luau::LSLEvent::Changed) {
             result = script->callEventHandler(event, push_start_change, &session.change);
+        } else if (event == Luau::LSLEvent::HttpRequest) {
+            // The delivered event's bit is raised as the pin's dispatch
+            // raises it, and the push carries the post's three arguments
+            // (UrlModule.cs 227-230). The handler start consumes them, so
+            // the queue pops whatever the run returns: a resume continues
+            // on the arguments already on the handler's stack. The push
+            // reads the payload and does not write it; the engine's
+            // context parameter is the non-const pointer its contract
+            // states.
+            PendingUrlEvent *payload = &session.record.url_events.front();
+            script->setCurrentEvents(
+                script->getCurrentEvents() | Luau::LSLEventBit::HttpRequest);
+            result = script->callEventHandler(event, push_url_event, payload);
+            session.record.url_events.erase(session.record.url_events.begin());
+            script->setCurrentEvents(
+                script->getCurrentEvents() & ~Luau::LSLEventBit::HttpRequest);
         } else if (event == Luau::LSLEvent::Listen) {
             result = script->callEventHandler(event, push_listen_args, &head);
         } else if (event == Luau::LSLEvent::RemoteData) {
@@ -9125,8 +9396,11 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
         if (result.status == HandlerRunStatus::StateChange) {
             // The handler ran to completion and requested the change. The
             // pin's OnStateChange already cleared the queue the start's
-            // events were posted to, so the posted changed is gone with it.
+            // events were posted to, so the posted changed is gone with it,
+            // and the URL posts waiting on it go with it (StateChangePrep
+            // clears the pending queue, PhloxExecutionScheduler.cs).
             session.changed_owed = false;
+            session.record.url_events.clear();
         }
         if (result.status == HandlerRunStatus::Ok || result.status == HandlerRunStatus::StateChange) {
             if (session.last_event == Luau::LSLEvent::StateEntry) {
@@ -9171,7 +9445,8 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
                (script->getCurrentEvents() &
                    (Luau::LSLEventBit::StateExit | Luau::LSLEventBit::StateEntry)) != 0 ||
                (session.changed_owed && session.has_changed) || head.kind != FERROAN_HEAD_NONE ||
-               !session.record.lane_events.empty();
+               !session.record.lane_events.empty() ||
+               !session.record.url_events.empty();
     out.finished = !out.more;
     return 0;
 }
@@ -10476,13 +10751,16 @@ extern "C" FerroanRegion *ferroan_executor_region_open(const uint8_t *source, si
                                                        int *killed, int *timer_requested,
                                                        double *timer_seconds, int *ran_count,
                                                        int *ran_kinds, int *compile_refused,
-                                                       int *lane_parked, char *err, size_t err_cap) {
+                                                       int *lane_parked, char *err, size_t err_cap,
+                                                       const FerroanUrlBridge *bridge,
+                                                       uint64_t *url_dropped) {
     if (says_len == nullptr || truncated == nullptr || trunc_says == nullptr || trunc_bytes == nullptr ||
         trunc_observed == nullptr || queued_state_entry == nullptr || queued_changed == nullptr ||
         ran_state_entry == nullptr || ran_changed == nullptr || sleep == nullptr || finished == nullptr ||
         killed == nullptr || timer_requested == nullptr || timer_seconds == nullptr ||
         ran_count == nullptr || ran_kinds == nullptr || compile_refused == nullptr ||
-        lane_parked == nullptr) {
+        lane_parked == nullptr ||
+        url_dropped == nullptr) {
         write_cstr(err, err_cap, "missing start record");
         return nullptr;
     }
@@ -10501,6 +10779,7 @@ extern "C" FerroanRegion *ferroan_executor_region_open(const uint8_t *source, si
     *killed = 0;
     *timer_requested = 0;
     *timer_seconds = 0.0;
+    *url_dropped = 0;
     // *ran_count is not zeroed here: it arrives as the caller's array
     // capacity, and copy_ran writes the count written back over it.
     *lane_parked = 0;
@@ -10514,6 +10793,13 @@ extern "C" FerroanRegion *ferroan_executor_region_open(const uint8_t *source, si
     }
     if (run != 0 && run != 1) {
         write_cstr(err, err_cap, "unknown run flag");
+        return nullptr;
+    }
+    if (bridge != nullptr &&
+        (bridge->user == nullptr || bridge->request == nullptr || bridge->free_urls == nullptr ||
+         bridge->release == nullptr)) {
+        // A bridge answers all four calls or it is the missing module.
+        write_cstr(err, err_cap, "url bridge is incomplete");
         return nullptr;
     }
     auto *session = new RegionSession();
@@ -10540,6 +10826,12 @@ extern "C" FerroanRegion *ferroan_executor_region_open(const uint8_t *source, si
         // drive's outbox in order (LSLSystemAPI.cs 658-662).
         session->record.chat_sink = ChatSink::Outbox;
         session->change = change;
+        if (bridge != nullptr) {
+            // The struct is copied; `user` and the entries belong to the
+            // bridge's owner, which keeps them alive for the session and
+            // frees them after this handle closes (executor.rs).
+            session->record.bridge = *bridge;
+        }
         HostCallbacks callbacks;
         callbacks.interruptInstallPolicy = InterruptInstallPolicy::Resident;
         callbacks.populateEnvironment = populate_start;
@@ -10588,6 +10880,10 @@ extern "C" FerroanRegion *ferroan_executor_region_open(const uint8_t *source, si
             // is the engine's own pending bits.
             HeadEvent head;
             int code = drive_region_start(*session, head, out, err, err_cap);
+            // The dropped posts leave with the drive, as the say truncation
+            // flags do: the caller reports them and the record drains.
+            *url_dropped = session->record.url_dropped;
+            session->record.url_dropped = 0;
             if (code != 0) {
                 // The says the drive made before the fault leave the shim
                 // with it, as the pin's llSay has already published them
@@ -10660,13 +10956,14 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
                                                 int *head_outcome, int *timer_requested,
                                                 double *timer_seconds, int *ran_count,
                                                 int *ran_kinds, int *lane_parked,
-                                                char *err, size_t err_cap) {
+                                                char *err, size_t err_cap,
+                                                uint64_t *url_dropped) {
     if (handle == nullptr || says_len == nullptr || truncated == nullptr || trunc_says == nullptr ||
         trunc_bytes == nullptr || trunc_observed == nullptr || queued_state_entry == nullptr ||
         queued_changed == nullptr || ran_state_entry == nullptr || ran_changed == nullptr ||
         sleep == nullptr || finished == nullptr || head_outcome == nullptr ||
         timer_requested == nullptr || timer_seconds == nullptr || ran_count == nullptr ||
-        ran_kinds == nullptr || lane_parked == nullptr) {
+        ran_kinds == nullptr || lane_parked == nullptr || url_dropped == nullptr) {
         write_cstr(err, err_cap, "missing start record");
         return 1;
     }
@@ -10684,6 +10981,7 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
     *head_outcome = FERROAN_HEAD_STAYS;
     *timer_requested = 0;
     *timer_seconds = 0.0;
+    *url_dropped = 0;
     // *ran_count is not zeroed here: it arrives as the caller's array
     // capacity, and copy_ran writes the count written back over it.
     // The posted head is the boundary's input: its kind and lengths are
@@ -10744,6 +11042,10 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
         session->finished = out.finished;
         session->more = out.more;
         *head_outcome = out.head_outcome;
+        // The dropped posts leave with the drive, as the say truncation
+        // flags do: the caller reports them and the record drains.
+        *url_dropped = session->record.url_dropped;
+        session->record.url_dropped = 0;
         if (code != 0) {
             // The says the drive made before the fault leave the shim with
             // it, as the pin's llSay has already published them
