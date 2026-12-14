@@ -294,11 +294,15 @@ fn tuple_string(components: &[f32]) -> Vec<u8> {
 /// top-level conversion uses, because the fall-through reaches `ToString`
 /// and not the `Encoding` helpers.
 ///
-/// .NET spells an extreme float with an exponent (`1.0E+20`) where Rust
-/// writes the digits out, and the two agree on every value between them; no
-/// recorded call reaches the difference and docs/found/Q537.md records the
-/// edge. The non-finite spellings are .NET's (`Infinity`, `NaN`), which
-/// Rust's `Display` does not carry.
+/// .NET spells a float whose shortest spelling's exponent leaves [-4, +8]
+/// with an exponent — `1E+20` for the float nearest 1e20 — where Rust's
+/// `Display` writes the digits out, and inside that range the two agree on
+/// every value except an exact tie between two equal-length shortest
+/// spellings, where .NET keeps the even last digit and Rust steps away from
+/// zero (`176071.125` reads `176071.12` there and `176071.13` here). No
+/// recorded call reaches either difference, and docs/found/Q537.md records
+/// both, measured. The non-finite spellings are .NET's (`Infinity`, `NaN`),
+/// which Rust's `Display` does not carry.
 fn nested_list_string(items: &[ListValue]) -> String {
     let parts: Vec<String> = items.iter().map(shortest_string).collect();
     format!("[{}]", parts.join(","))
