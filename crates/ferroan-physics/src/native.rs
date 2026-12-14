@@ -27346,8 +27346,13 @@ mod tests {
     /// the step passed.
     #[test]
     fn the_step_turns_the_step_up_off_for_a_loose_box() {
-        // `CharacterDesc.Default` (IPhysicsBackend.cs 346-360): the capsule,
-        // the 80 kg, the 50 degrees and the 0.45 m step the probe settles on.
+        // `CharacterDesc.Default` (IPhysicsBackend.cs 346-360) for the
+        // capsule, the 80 kg and the 50 degrees. The step height is 0.31
+        // instead of the default 0.45 on purpose: no other field of the
+        // descriptor carries 0.31, so the assertions below name the record's
+        // `StepHeight` and not the capsule's half-height (0.45) or any other
+        // read, and 0.31 still lifts the sweep's roof from its floor 0.05
+        // above the feet to 0.36, over the feet-path box's z 0.125-0.425.
         let desc = crate::MarkerDesc {
             position: [0.0, 0.0, 0.76],
             orientation: [0.0, 0.0, 0.0, 1.0],
@@ -27356,7 +27361,7 @@ mod tests {
             mass: 80.0,
             friction: 0.5,
             max_slope_angle: 50.0 * std::f32::consts::PI / 180.0,
-            step_height: 0.45,
+            step_height: 0.31,
             push_strength: 1.0,
             jump_speed: 4.0,
             wants_contact_events: false,
@@ -27364,9 +27369,9 @@ mod tests {
         };
         let dt = (1.0 / HEARTBEAT_HZ) as f32;
         for (name, kind, expected) in [
-            ("the empty path", 0, 0.45f32),
+            ("the empty path", 0, 0.31f32),
             ("the dynamic box", 1, 0.0),
-            ("the static box", 2, 0.45),
+            ("the static box", 2, 0.31),
         ] {
             let config = ferroan_config::Config::parse(
                 "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
