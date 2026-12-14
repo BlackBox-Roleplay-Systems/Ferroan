@@ -829,3 +829,86 @@ default {
     );
     assert_eq!(run.warned, 1, "the throttled reset did not warn once");
 }
+
+/// The reset releases the session's listens (`LSLSystemAPI.OnScriptReset`
+/// 691-696 calls `ReleaseScriptResources(ScriptEnd.Reset)`, which at 807-811
+/// runs `listens?.Remove(m_itemID)` for every end but the unload's `Forget`;
+/// the doc bullet at 785 lists listens first among "every end"), and the
+/// fresh state's own `llListen` arms the count again. The recording never
+/// reads the count across a reset — the state-change section's `listens
+/// armed`/`listens after` are the state change's release — so this bound
+/// drives the reset's own release on the recorded storm script, whose
+/// `state_entry` arms one listen and whose listen handler resets: each of
+/// the five unthrottled resets releases the count and the fresh
+/// `state_entry` re-arms it, so the count reads 1 after each; and the
+/// sixth, throttled into its 5 s sleep before the fresh `state_entry` runs,
+/// is the window the release shows — the reset has run, the new
+/// `state_entry` has not, and `SessionState.listens` reads 0. A drain
+/// converges an unthrottled reset through its re-enqueue into the fresh
+/// `state_entry` in one pump, so without that window the release would not
+/// be observable; removing the reset branch's zeroing (`executor.cpp`'s
+/// `active_listens = 0`, the engine half of `ReleaseScriptResources`)
+/// leaves the count climbing — 2, 3, … through the loop and 6 at the
+/// window — and reddens this test.
+#[test]
+fn the_reset_releases_the_listens_the_fresh_state_rearms() {
+    let mut run = Run::start(&script("reset-storm"), 0x0245_0008);
+
+    // The start ran the state_entry, which armed one listen.
+    let state = run.pump();
+    assert_eq!(state.listens, 1, "the start did not arm its listen");
+
+    // Five resets in the frozen second: each release zeroes the count and
+    // the fresh state_entry's own llListen arms it again, so the count never
+    // drifts past the one registration.
+    for index in 1..=5 {
+        run.drive("d:reset");
+        run.pump();
+        assert_eq!(
+            run.said_count("entry"),
+            index + 1,
+            "reset {index} did not run a fresh state_entry"
+        );
+        assert_eq!(
+            run.state().listens,
+            1,
+            "reset {index} did not release the listen and let the fresh state re-arm it"
+        );
+    }
+
+    // The sixth in the same frozen second trips the throttle: it sleeps 5 s
+    // before its fresh state_entry, which is the window the pin's release
+    // shows — the count reads 0 while the reset has run and the new
+    // state_entry waits behind the sleep.
+    run.drive("d:reset");
+    run.pump();
+    let state = run.pump();
+    assert_eq!(state.reset_sleeps, 1, "the sixth reset was not throttled");
+    assert_eq!(
+        state.runstate,
+        RunState::Sleeping,
+        "the throttled script is awake"
+    );
+    assert_eq!(
+        run.said_count("entry"),
+        6,
+        "the sixth reset's fresh state_entry ran before its sleep"
+    );
+    assert_eq!(
+        state.listens, 0, "the reset did not release the session's listens"
+    );
+
+    // The wake runs the fresh state_entry, which arms its listen again.
+    run.step_to(5000);
+    run.pump();
+    assert_eq!(
+        run.said_count("entry"),
+        7,
+        "the fresh state_entry did not run at the wake"
+    );
+    assert_eq!(
+        run.state().listens,
+        1,
+        "the fresh state_entry did not re-arm the listen"
+    );
+}
