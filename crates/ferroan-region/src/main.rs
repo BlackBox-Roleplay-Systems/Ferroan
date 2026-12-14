@@ -3735,9 +3735,7 @@ mod tests {
             ..Default::default()
         };
         args.name = "Stored by the writer".into();
-        frame
-            .parcel_properties_update(owner, 1, args)
-            .unwrap();
+        frame.parcel_properties_update(owner, 1, args).unwrap();
         frame.parcel_clean_time(owner, 1, 4242).unwrap();
 
         // The arrival overlay reads the live map after the inbound drain: the

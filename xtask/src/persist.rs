@@ -255,7 +255,10 @@ fn run_inner(generate: bool) -> Result<(), String> {
             &work,
         ));
     }
-    block_on(land_direction_b(&land_back, &snapshot_land(&land_back_before)?))?;
+    block_on(land_direction_b(
+        &land_back,
+        &snapshot_land(&land_back_before)?,
+    ))?;
     let land_back_after = oracle(
         &root,
         &reference,
@@ -442,7 +445,13 @@ fn snapshot_land(snapshot: &str) -> Result<serde_json::Value, String> {
 /// are what Ferroan's edit port reads — one table, two readers.
 fn build_edit(
     land: &serde_json::Value,
-) -> Result<(serde_json::Value, ferroan_scene::parcels::edit::LandUpdateArgs), String> {
+) -> Result<
+    (
+        serde_json::Value,
+        ferroan_scene::parcels::edit::LandUpdateArgs,
+    ),
+    String,
+> {
     let value = |name: &str| -> Result<serde_json::Value, String> {
         land.get(name)
             .cloned()
@@ -691,21 +700,25 @@ fn compare_land(
     )?;
     same_text("owner", &parcel.owner.to_string(), &want_text("owner")?)?;
     same_text("group", &parcel.group.to_string(), &want_text("group")?)?;
-    same_bool(
-        "group_owned",
-        parcel.group_owned,
-        want_bool("group_owned")?,
-    )?;
+    same_bool("group_owned", parcel.group_owned, want_bool("group_owned")?)?;
     same_num("area", parcel.area as f64, want_num("area")?)?;
     same_num("auction_id", parcel.auction as f64, want_num("auction_id")?)?;
     same_num("category", parcel.category as f64, want_num("category")?)?;
-    same_num("claim_date", parcel.claim_date as f64, want_num("claim_date")?)?;
+    same_num(
+        "claim_date",
+        parcel.claim_date as f64,
+        want_num("claim_date")?,
+    )?;
     same_num(
         "claim_price",
         parcel.claim_price as f64,
         want_num("claim_price")?,
     )?;
-    same_num("sale_price", parcel.sale_price as f64, want_num("sale_price")?)?;
+    same_num(
+        "sale_price",
+        parcel.sale_price as f64,
+        want_num("sale_price")?,
+    )?;
     same_num("status", parcel.status as f64, want_num("status")?)?;
     same_num("flags", parcel.flags as f64, want_num("flags")?)?;
     same_num(
@@ -730,7 +743,11 @@ fn compare_land(
         f64::from(parcel.pass_hours),
         want_num("pass_hours")?,
     )?;
-    same_num("pass_price", parcel.pass_price as f64, want_num("pass_price")?)?;
+    same_num(
+        "pass_price",
+        parcel.pass_price as f64,
+        want_num("pass_price")?,
+    )?;
     same_text(
         "snapshot_id",
         &parcel.snapshot.to_string(),
@@ -795,7 +812,11 @@ fn compare_land(
         want_bool("group_av_sounds")?,
     )?;
     let bytes = bitmap.ok_or_else(|| "the loaded parcel carries no stored bitmap".to_owned())?;
-    same_text("bitmap_sha256", &sha256_hex(bytes), &want_text("bitmap_sha256")?)?;
+    same_text(
+        "bitmap_sha256",
+        &sha256_hex(bytes),
+        &want_text("bitmap_sha256")?,
+    )?;
     let rows = want("access_rows")?
         .as_array()
         .cloned()
@@ -979,7 +1000,12 @@ struct FixtureText {
     readme: String,
 }
 
-fn fixture_text(snapshot: &str, revision: &str, edited_columns: &str, land_after: &str) -> FixtureText {
+fn fixture_text(
+    snapshot: &str,
+    revision: &str,
+    edited_columns: &str,
+    land_after: &str,
+) -> FixtureText {
     let snapshot = format!("{snapshot}\n");
     let digest = format!("{}\n", sha256_hex(snapshot.as_bytes()));
     let land_after = format!("{land_after}\n");
@@ -1286,9 +1312,7 @@ mod tests {
         assert_eq!(
             record["stored"]["flags"].as_u64(),
             Some(
-                value["land"][0]["flags"]
-                    .as_u64()
-                    .expect("seeded flags")
+                value["land"][0]["flags"].as_u64().expect("seeded flags")
                     ^ u64::from(ferroan_scene::parcels::edit::flags::SOUND_LOCAL)
             ),
             "the stored flags are the seeded flags with SoundLocal toggled"

@@ -447,10 +447,7 @@ pub async fn store_land_object(
         .bind(parcel.dwell.round_ties_even() as i64)
         .bind(&parcel.media_type)
         .bind(&parcel.media_description)
-        .bind(format!(
-            "{},{}",
-            parcel.media_size[0], parcel.media_size[1]
-        ))
+        .bind(format!("{},{}", parcel.media_size[0], parcel.media_size[1]))
         .bind(bit(parcel.media_loop))
         .bind(bit(parcel.obscure_music))
         .bind(bit(parcel.obscure_media))
@@ -1453,7 +1450,10 @@ mod tests {
                 .fetch_one(sqlite)
                 .await
                 .unwrap();
-        assert_eq!(media_size, "1024,768", "the pin's comma-joined width,height");
+        assert_eq!(
+            media_size, "1024,768",
+            "the pin's comma-joined width,height"
+        );
         let environment: String =
             sqlx::query_scalar("SELECT environment FROM land WHERE UUID = ?1 COLLATE NOCASE")
                 .bind(land_id)
