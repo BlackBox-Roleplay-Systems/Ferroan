@@ -782,9 +782,24 @@ impl ListenManager {
     /// (`PhloxListenManager.cs` 361–367). Ferroan needs no flag: the
     /// delivery snapshots the `(item, handle)` pairs and looks each one up
     /// again before it posts, so a removed registration is simply not found.
-    /// The pin's rate record outlives the removal — only `Forget` (429–438)
-    /// frees it, with the script's unload — and so does this one, until
-    /// P4.11 (Q245) wires the reset and the unload.
+    /// The pin's rate record outlives the removal — only `Forget` (429–439)
+    /// frees it, with the script's unload — and so does this one. Nor does this
+    /// manager release a whole item's registrations when its script leaves, as
+    /// the pin releases them on every end: `ReleaseScriptResources` calls
+    /// `Forget` on an unload and `Remove(UUID)` (416–423, "on a reset, a state
+    /// change, when it stops and when it unloads") on the rest
+    /// (`LSLSystemAPI.cs` 810–811). What the gap costs is the region's budget.
+    /// A script that leaves — de-rezzed, faulted or reset — spends its listens
+    /// for the life of the region, so the 1000 the shipped ini allows are taken
+    /// for good by every script that ever held one and `llListen` answers -1
+    /// region-wide while the count stands at the cap, with no readout naming
+    /// the scripts that spent it. P4.11 (Q245) owns the reset and the unload
+    /// and P4.13c (Q249) the saved record. The trigger is not where this
+    /// manager is: a session closes on the script thread, at `close_faulted`
+    /// (`thread.rs` 1876–1906, whose `lane.forget(item)` at 1905 is the same
+    /// moment), and [D6](../../docs/DECISIONS.md) keeps the frame's thread and
+    /// the script thread's apart, so releasing them from there is a hand-off
+    /// and not a line. `docs/found/Q366.md` carries the observation.
     pub fn remove(&mut self, item: Uuid, handle: i32) {
         let Some(by_handle) = self.by_item.get_mut(&item) else {
             return;
