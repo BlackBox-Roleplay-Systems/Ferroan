@@ -343,7 +343,20 @@ infinity is, over an exponent window fixed from -4 to 16 and exponential below
 pin refuses the `{…}` and `urn:uuid:` forms, refuses a 36-character body whose
 hyphens are not at indexes 8, 13, 18 and 23, and accepts the space-padded ones.
 
-The envelope cases are replayed from [fixtures/profiles/service.json](../../fixtures/profiles/service.json), the member forms from [fixtures/profiles/members.json](../../fixtures/profiles/members.json) and those two scalar forms from [fixtures/profiles/scalars.json](../../fixtures/profiles/scalars.json), all written by `tools/profiles-oracle` at the pin; [docs/found/Q34d.md](../../docs/found/Q34d.md) records what each settles, including the one exact-tie divergence the wire layer inherits from `ferroan_llsd` and the second reading of `UUID.TryParse` that `profiles/convert.rs` carried until the same measurement replaced it.
+`OSD.DeserializeMembers` reads a field by the type the field declares, so a
+member of another OSD type is coerced and not skipped, and the coercion is
+measured cell by cell rather than assumed: an `int` field reads `" 42"` and
+`"+42"` as 42, `"42.5"` as 42 and `1.5` or `2.5` as 2, `NaN` as 0 and an
+infinity as the end of the range it saturates to; a `byte` field takes the same
+rule and then the cast, so `-1` is 255 and `300` is 44; a `bool` field reads a
+text as false only when it is empty, `"0"` or `"false"` in either case, and a
+number as false only when it is zero — `NaN` included; a `string` field takes
+whatever the value's own text is, so a boolean is `"1"` and an infinity is
+U+221E. A JSON number past an `int` is not an `OSDInteger` at all, which is
+thirty-two bits wide, but a Long, and the pin's cast truncates it: `4294967301`,
+the `expirationdate` the profiles store reads back, arrives as `5`.
+
+The envelope cases are replayed from [fixtures/profiles/service.json](../../fixtures/profiles/service.json), the member forms — including the coercion record — from [fixtures/profiles/members.json](../../fixtures/profiles/members.json) and those scalar forms from [fixtures/profiles/scalars.json](../../fixtures/profiles/scalars.json), all written by `tools/profiles-oracle` at the pin; [docs/found/Q34d.md](../../docs/found/Q34d.md) records what each settles, including the one exact-tie divergence the wire layer inherits from `ferroan_llsd`, the second reading of `UUID.TryParse` that `profiles/convert.rs` carried until the same measurement replaced it, and the wrong-type defaults the member forms answered until `coerce` measured what the pin does instead.
 
 ## Presence rows
 
