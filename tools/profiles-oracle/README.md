@@ -70,7 +70,7 @@ trips to them.
 dotnet .scratch/profiles-oracle/artifacts/bin/ProfilesOracle/release/ProfilesOracle.dll scalars
 ```
 
-`scalars` writes one JSON object with three arrays and needs no database, no
+`scalars` writes one JSON object with four arrays and needs no database, no
 server and no stdin: every value is a literal in `ScalarCases.cs`, so the run is
 deterministic and [`fixtures/profiles/scalars.json`](../../fixtures/profiles/scalars.json)
 is its stdout byte for byte.
@@ -93,16 +93,25 @@ and 23 are there because they decide between the two readings of the rule, and
 the tab, newline, NUL and space tails because they decide which characters are
 trimmed.
 
-`json_id` gives, for each `id` number a request body can send, what
-`OSDParser.DeserializeJson` — the call `BaseHttpServer.cs` 1433 makes — boxes it
-as and what `OSD.AsString` of that value is, which is the text
-`HandleJsonRpcRequests` copies into the reply's `id`. A body the reader refuses
-is recorded as `{ok: false, error, message}` together with `json_exception`,
-whether the throw is the one type the catch clause names; that flag is what
-decides between the `-32604` a caught throw answers and the 500 with no body an
-escaping one does, and the array carries the literal `service.json`'s "number
-past long" step already records so the mapping is checked against the capture
-rather than assumed.
+`json_id` gives, for each of the sixteen `id` literals a request body can send,
+what `OSDParser.DeserializeJson` — the call `BaseHttpServer.cs` 1433 makes — boxes
+it as and what `OSD.AsString` of that value is, which is the text
+`HandleJsonRpcRequests` copies into the reply's `id`. Nine are numbers spanning
+.NET's exponent window and one past `double`'s range; seven are the forms that
+are not a Real — a boolean both ways, an integer, a JSON string, and the `null`,
+`{}` and `[]` bodies — because the handler calls `AsString` whatever the value
+turned out to be, and the port's model of that call is per OSD type. A body the
+reader refuses is recorded as `{ok: false, error, message}` together with
+`json_exception`, whether the throw is the one type the catch clause names; that
+flag is what decides between the `-32604` a caught throw answers and the 500 with
+no body an escaping one does, and the array carries the literal `service.json`'s
+"number past long" step already records so the mapping is checked against the
+capture rather than assumed.
+
+`osd_as_string` gives `OSD.AsString` of each OSD type a body can carry, beside
+the JSON the same value writes as, with the Real's `bits` where a decimal text
+would not round trip. The row that decides the port's Boolean arm is the first
+one: the pin answers `"1"` and `"0"`, not Rust's word for it.
 
 ```sh
 # One IProfilesData call against a database Tranquillity already migrated.

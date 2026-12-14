@@ -116,8 +116,9 @@ The one text the pin's cast throws on, `9223372036854775808`, is recorded as
 long" step carries, and the capture answers it 500 with no body.
 
 `scalars.json` is `ProfilesOracle.dll scalars` at the same revision: the two
-texts a Real goes out as, the answer to a UUID text, and what the pin's own JSON
-reader makes of an `id` number. Every value is a
+texts a Real goes out as, the answer to a UUID text, what the pin's own JSON
+reader makes of an `id`, and what `OSD.AsString` answers for each OSD type a
+body can carry. Every value is a
 literal in `ScalarCases.cs`, so the file is that mode's stdout byte for byte and
 carries no clock, no database and no server. `reals` is
 
@@ -139,9 +140,13 @@ and `uuid_text` is
 | `new_uuid` | the same of `new UUID(string)` |
 | `field` | what `OSD.DeserializeMembers` leaves in a fresh `UserClassifiedAdd`'s `ClassifiedId` after reading `input` as a map member |
 
-and `json_id` is the bodies the wire layer's end-to-end test posts, read by the
-pin's own `OSDParser.DeserializeJson` — the call `BaseHttpServer.cs` 1433 makes
-inside a `try` that catches only `LitJson.JsonException`:
+and `json_id` is the sixteen bodies the wire layer's end-to-end test posts, read
+by the pin's own `OSDParser.DeserializeJson` — the call `BaseHttpServer.cs` 1433
+makes inside a `try` that catches only `LitJson.JsonException`. Nine of them are
+numbers, spanning .NET's exponent window and a literal past `double`'s range; the
+other seven are the `id` forms that are not a Real — a boolean both ways, an
+integer, a JSON string, and the `null`, `{}` and `[]` bodies — because the
+handler copies `val.AsString()` whatever the value turned out to be:
 
 | field | meaning |
 | --- | --- |
@@ -156,6 +161,30 @@ inside a `try` that catches only `LitJson.JsonException`:
 assuming it: the one body it is false for, `9223372036854775808`, throws
 `System.InvalidCastException`, escapes the catch clause, and answers the 500 with
 no body that `service.json` records for the same literal.
+
+Three of those bodies — `null`, `{}` and `[]` — answer the empty string, and the
+reply therefore carries **no `id` member at all**: `JsonRpcResponse.Serialize()`
+ends in `OSDParser.SerializeJsonString` of the reply map, and that writer drops a
+member whose value is the empty string. `service.json`'s "null id" step is the
+capture of the same rule, answering `{"jsonrpc":"2.0","result":[]}`.
+
+`osd_as_string` is `OSD.AsString` of each OSD type a body can carry, recorded
+beside the JSON the same value writes as:
+
+| field | meaning |
+| --- | --- |
+| `label` | the form, as it is written in `ScalarCases.cs` |
+| `type` | the `OSDType` the pin boxed it as |
+| `as_string` | `{ok, value}` of `OSD.AsString` |
+| `json` | the same of `OSDParser.SerializeJsonString` |
+| `bits` | for the five Reals, its IEEE-754 bits in lower-case hex, since `NaN` and the two infinities have no JSON number that round trips to them |
+
+The row that matters is the first: a boolean answers **`"1"` or `"0"`**, not
+Rust's word for it, and `wire/value.rs`'s `as_string` models that call while
+`wire/members.rs`'s `text_of` delegates to it, so one measurement covers both.
+The empty-string row is the other one: its `json` is the two quote characters,
+which is what `SerializeJsonString` writes for a bare empty string, the drop
+being a rule about map members and not about a value written on its own.
 
 `as_string` and `json` are **not** the same text for the same value. Over the
 thirty-two values the record shows the exponent letter's case (`1e-05` against

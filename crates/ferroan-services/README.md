@@ -329,10 +329,11 @@ A password reset creates a missing principal with account type `UserAccount` and
 The content type is compared exactly, so `application/json-rpc; charset=utf-8` and `application/json` are both the pin's 404 with its `text/html; charset=UTF-8` default and an empty body. A request that reaches the handler is parsed by `wire/parse.rs`, which ports the same LitJson lexer and OpenMetaverse OSDJson reader — at OpenSim-NGC/libopenmetaverse `a3596616` — that `crates/ferroan-client/src/json_rpc_root.rs` ports to tell a JSON-RPC POST's status apart; that port builds no value, while this one builds the value and the envelope behind the same lexer boundaries. A LitJson `JsonException` is answered `-32604` with no `id`, while a value that is not a map, a positive integer only `ulong` holds and an empty body fail the way the pin's uncaught exceptions do and answer 500 with no body. `wire/value.rs` carries the OSD value — an ordered map and an `i64` integer, because `ferroan_llsd::Llsd` narrows an integer to an `i32` and a request number past `int` must survive the reader to reach the `(long)` cast that refuses it — and `wire/members.rs` the member forms of the six `UserProfiles` model classes, `OSD.SerializeMembers` putting every field in the map and `OSDParser.SerializeJsonString` dropping a member whose value is `false`, the integer `0`, the empty string, the zero UUID or undef.
 
 Ferroan bounds what the pin does not: a body past `profiles.rpc-bytes` (1 MiB) or nesting past `profiles.rpc-depth` (128) is refused through `ferroan-diag` and answered 500, both recorded in [LIMITS.md](../../docs/LIMITS.md). A Real goes out as two different texts and the layer keeps them apart.
-`Osd::as_string` — what the reply's `id` carries when the request sent a number,
-`BaseHttpServer.cs` 1449 copying it out before the version is tested — is
-`OSDReal.AsString`, whose exponent letter is lowercase and whose infinities are
-U+221E, so it calls `ferroan_llsd::format_real`. `OSDParser.SerializeJsonString`
+`Osd::as_string` — what the reply's `id` carries, `BaseHttpServer.cs` 1448
+copying it out before the version is tested — is `OSD.AsString`: a boolean is
+`"1"` or `"0"` and not Rust's word for it, and a Real is `OSDReal.AsString`,
+whose exponent letter is lowercase and whose infinities are U+221E, so it calls
+`ferroan_llsd::format_real`. `OSDParser.SerializeJsonString`
 is .NET's `double.ToString(invariant)` with `.0` appended when that text carries
 neither a decimal point nor an exponent, so `2.0` goes out as `2.0` and `NaN` as
 `NaN.0`; the two texts differ only in the exponent letter's case and what an
@@ -356,7 +357,7 @@ U+221E. A JSON number past an `int` is not an `OSDInteger` at all, which is
 thirty-two bits wide, but a Long, and the pin's cast truncates it: `4294967301`,
 the `expirationdate` the profiles store reads back, arrives as `5`.
 
-The envelope cases are replayed from [fixtures/profiles/service.json](../../fixtures/profiles/service.json), the member forms — including the coercion record — from [fixtures/profiles/members.json](../../fixtures/profiles/members.json) and those scalar forms from [fixtures/profiles/scalars.json](../../fixtures/profiles/scalars.json), all written by `tools/profiles-oracle` at the pin; [docs/found/Q34d.md](../../docs/found/Q34d.md) records what each settles, including the one exact-tie divergence the wire layer inherits from `ferroan_llsd`, the second reading of `UUID.TryParse` that `profiles/convert.rs` carried until the same measurement replaced it, and the wrong-type defaults the member forms answered until `coerce` measured what the pin does instead.
+The envelope cases are replayed from [fixtures/profiles/service.json](../../fixtures/profiles/service.json), the member forms — including the coercion record — from [fixtures/profiles/members.json](../../fixtures/profiles/members.json) and those scalar forms from [fixtures/profiles/scalars.json](../../fixtures/profiles/scalars.json), all written by `tools/profiles-oracle` at the pin; [docs/found/Q34d.md](../../docs/found/Q34d.md) records what each settles, including the one exact-tie divergence the wire layer inherits from `ferroan_llsd`, the second reading of `UUID.TryParse` that `profiles/convert.rs` carried until the same measurement replaced it, and the wrong-type defaults the member forms answered until `coerce` measured what the pin does instead. The same array records `osd_as_string`, which is what showed `Osd::as_string` answering a boolean with Rust's word for it where the pin answers `"1"` and `"0"`; because the reply's `id` is that same call's answer, the three bodies whose `AsString` is empty (`null`, `{}`, `[]`) leave the reply with no `id` member at all, which is the shape `service.json`'s "null id" step answers.
 
 ## Presence rows
 
