@@ -30,9 +30,9 @@
 // core llTargetOmega give-back).
 //
 // Every sample carries the pose, both velocities, the body's gravity factor, the
-// awake count and the plan flags, the orientation included so a port that turns
-// the other way round or drops the short-way sign cannot produce it. The run is
-// read twice and the two reads must be equal.
+// addressed body's own awake state and the plan flags, the orientation included
+// so a port that turns the other way round or drops the short-way sign cannot
+// produce it. The run is read twice and the two reads must be equal.
 //
 // The sources are the rotation target's own: JoltPrim.AngularTarget.cs (the
 // setters, PrepareAngularTarget, AngularLetGo, AngleBetween and the constants),
@@ -45,6 +45,7 @@
 // no axis correction, so BodyOrientationOf is the identity here.
 
 using System.Globalization;
+using System.Reflection;
 using System.Text;
 using OpenMetaverse;
 using OpenSim.Framework;
@@ -292,9 +293,27 @@ static partial class RecordOracle
         Quaternion orientation = actor.Orientation;
         text.Append("rotation ").Append(F(orientation.X)).Append(' ').Append(F(orientation.Y)).Append(' ').Append(F(orientation.Z)).Append(' ').Append(F(orientation.W)).Append('\n');
         text.Append("gravity ").Append(F(GravityFactorOf(actor))).Append('\n');
-        text.Append("awake ").Append(run.AwakeBodies.ToString(CultureInfo.InvariantCulture)).Append('\n');
+        text.Append("awake ").Append(BodyAwake(actor)).Append('\n');
         AppendAngularPlan(text, actor);
         return text.ToString();
+    }
+
+    // The addressed body's own sleep state, read the way KeyframedOracle 285-286
+    // and MaterialsOracle 471-472 read it: the backend's IsBodyAwake over the
+    // actor's own body. `Run.AwakeBodies` (Harness.cs 506, `ActiveBodies(Scene)`)
+    // is the scene's count of active bodies, which is this body's state only for
+    // as long as the scene holds the one body this recording makes; the replay
+    // compares the field against the placed body's own awake flag, so writing the
+    // count there would pin that state only by the coincidence of the scene size.
+    static string BodyAwake(PhysicsActor actor)
+    {
+        object backend = Member(actor, "_backend");
+        object body = Member(actor, "_body");
+        MethodInfo awake = backend.GetType().GetMethod("IsBodyAwake")
+            ?? throw new InvalidOperationException("IsBodyAwake is missing");
+        if (awake.Invoke(backend, new[] { body }) is not bool isAwake)
+            throw new InvalidOperationException("IsBodyAwake did not return a bool");
+        return isAwake ? "1" : "0";
     }
 
     // The plan flags as targets.txt reads them, plus the rotation target's own
