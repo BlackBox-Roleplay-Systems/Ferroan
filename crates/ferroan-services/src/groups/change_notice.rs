@@ -167,7 +167,11 @@ pub trait ChangeNotifier: Send + Sync {
 pub fn body(groups: &[Uuid], agents: &[String]) -> String {
     let ids: Vec<String> = groups.iter().map(|g| g.to_string()).collect();
     let mut out = format!("GroupIDs={}", url_encode(&ids.join(",")));
-    let who: Vec<&str> = agents.iter().map(String::as_str).filter(|a| !a.is_empty()).collect();
+    let who: Vec<&str> = agents
+        .iter()
+        .map(String::as_str)
+        .filter(|a| !a.is_empty())
+        .collect();
     if !who.is_empty() {
         out.push_str("&AgentIDs=");
         out.push_str(&url_encode(&who.join(",")));
@@ -339,10 +343,7 @@ pub fn forget_groups(groups: &[Uuid]) -> usize {
 pub fn forget(groups: &[Uuid], agents: &[String]) -> usize {
     let live: Vec<Arc<dyn GroupsCache + Send + Sync>> = {
         let caches = caches().lock().unwrap_or_else(|e| e.into_inner());
-        caches
-            .iter()
-            .filter_map(Weak::upgrade)
-            .collect()
+        caches.iter().filter_map(Weak::upgrade).collect()
     };
     for cache in &live {
         for group in groups {
@@ -503,7 +504,8 @@ impl GroupsChangeNotifier {
         post: Option<Poster>,
         gather: Option<Duration>,
     ) -> Arc<Self> {
-        let default_post: Poster = Arc::new(|_url, _body, _key| Box::pin(std::future::ready(Ok(false))));
+        let default_post: Poster =
+            Arc::new(|_url, _body, _key| Box::pin(std::future::ready(Ok(false))));
         Arc::new(Self {
             inner: Arc::new(Inner {
                 servers,
@@ -550,11 +552,7 @@ impl GroupsChangeNotifier {
                 // a not-`OK` this notifier can answer differently.
                 let mut bytes = Vec::new();
                 let mut stream = response;
-                while let Some(chunk) = stream
-                    .chunk()
-                    .await
-                    .map_err(|error| error.to_string())?
-                {
+                while let Some(chunk) = stream.chunk().await.map_err(|error| error.to_string())? {
                     bytes.extend_from_slice(&chunk);
                     if bytes.len() > NOTICE_REPLY_BYTES {
                         ferroan_diag::refuse(
@@ -590,7 +588,10 @@ impl GroupsChangeNotifier {
             }
             if let Some(agent) = agent_id.filter(|a| !a.is_empty()) {
                 let key = agent.to_ascii_lowercase();
-                pending.agents.entry(key).or_insert_with(|| agent.to_string());
+                pending
+                    .agents
+                    .entry(key)
+                    .or_insert_with(|| agent.to_string());
             }
         }
         if !self.inner.scheduled.swap(true, Ordering::SeqCst) {
@@ -662,12 +663,12 @@ async fn send_soon(inner: Arc<Inner>) {
             let post = (inner.post)(url.clone(), body.clone(), inner.key.clone()).await;
             match post {
                 Ok(true) => {}
-                Ok(false) => tracing::debug!(
-                    "[Groups]: {server} did not take the notice of group changes"
-                ),
-                Err(error) => tracing::debug!(
-                    "[Groups]: could not tell {server} of group changes: {error}"
-                ),
+                Ok(false) => {
+                    tracing::debug!("[Groups]: {server} did not take the notice of group changes")
+                }
+                Err(error) => {
+                    tracing::debug!("[Groups]: could not tell {server} of group changes: {error}")
+                }
             }
         }
     }))
@@ -730,8 +731,10 @@ mod tests {
                 assert_eq!(encoded, format!("%{byte:02X}"), "{byte:#04x}");
             }
         }
-        assert_eq!(url_encode("uuid;http://grid.example:8002/;Visiting Person"),
-                   "uuid%3Bhttp%3A%2F%2Fgrid.example%3A8002%2F%3BVisiting+Person");
+        assert_eq!(
+            url_encode("uuid;http://grid.example:8002/;Visiting Person"),
+            "uuid%3Bhttp%3A%2F%2Fgrid.example%3A8002%2F%3BVisiting+Person"
+        );
         assert_eq!(url_encode("é"), "%C3%A9");
         assert_eq!(url_encode("A-B_C.D~E!F(G)H*I'J"), "A-B_C.D%7EE!F(G)H*I%27J");
     }
@@ -774,7 +777,9 @@ mod tests {
         assert_eq!(groups_of(&both), vec![a, b]);
         // A malformed id, the zero id and another field are left out.
         assert_eq!(
-            groups_of(&format!("GroupIDs={a},not-a-uuid,00000000-0000-0000-0000-000000000000&Other={b}")),
+            groups_of(&format!(
+                "GroupIDs={a},not-a-uuid,00000000-0000-0000-0000-000000000000&Other={b}"
+            )),
             vec![a]
         );
         // An encoded CSV parses back.
@@ -795,7 +800,10 @@ mod tests {
         assert!(!key_matches(KEY, None));
         assert!(!key_matches(KEY, Some("not the key")));
         assert!(!key_matches(KEY, Some("the groups key ")));
-        assert!(!key_matches("", Some(KEY)), "an empty expected key never matches");
+        assert!(
+            !key_matches("", Some(KEY)),
+            "an empty expected key never matches"
+        );
         assert!(!key_matches("", None));
         assert!(fixed_time_eq(b"abc", b"abc"));
         assert!(!fixed_time_eq(b"abc", b"abd"));
@@ -817,7 +825,20 @@ mod tests {
         ] {
             assert!(changes_a_group(method), "{method}");
         }
-        for method in ["INVITE", "GETGROUP", "GETMEMBERSHIP", "GETNOTICES", "FINDGROUPS", "BAN", "GETBANS", "GETGROUPMEMBERS", "GETGROUPROLES", "GETROLEMEMBERS", "GETAGENTROLES", "NOTAMETHOD"] {
+        for method in [
+            "INVITE",
+            "GETGROUP",
+            "GETMEMBERSHIP",
+            "GETNOTICES",
+            "FINDGROUPS",
+            "BAN",
+            "GETBANS",
+            "GETGROUPMEMBERS",
+            "GETGROUPROLES",
+            "GETROLEMEMBERS",
+            "GETAGENTROLES",
+            "NOTAMETHOD",
+        ] {
             assert!(!changes_a_group(method), "{method}");
         }
     }
@@ -860,10 +881,7 @@ mod tests {
             Uuid::parse_str("00000000-0000-4000-8000-0000000000a2").unwrap()
         );
         let other = Uuid::parse_str("00000000-0000-4000-8000-0000000000a3").unwrap();
-        let reply = handler.handle(
-            Some(KEY),
-            &body(&[other], &[agent.to_uppercase()]),
-        );
+        let reply = handler.handle(Some(KEY), &body(&[other], &[agent.to_uppercase()]));
         assert_eq!(reply.status, 200);
         assert_eq!(
             *cache.agents.lock().unwrap(),
@@ -906,8 +924,9 @@ mod tests {
 
     fn failing_lister() -> ServerLister {
         Arc::new(|| {
-            Box::pin(std::future::ready(Err("the grid service is down".to_string())))
-                as Boxed<Result<Vec<String>, String>>
+            Box::pin(std::future::ready(Err(
+                "the grid service is down".to_string()
+            ))) as Boxed<Result<Vec<String>, String>>
         })
     }
 
@@ -916,14 +935,16 @@ mod tests {
         Arc::new(move |url, body, key| {
             let recording = recording.clone();
             Box::pin(async move {
-                if recording.fail.lock().unwrap().iter().any(|f| url.starts_with(f.as_str())) {
-                    return Err("down".to_string());
-                }
-                recording
-                    .posts
+                if recording
+                    .fail
                     .lock()
                     .unwrap()
-                    .push((url, body, key));
+                    .iter()
+                    .any(|f| url.starts_with(f.as_str()))
+                {
+                    return Err("down".to_string());
+                }
+                recording.posts.lock().unwrap().push((url, body, key));
                 Ok(true)
             }) as Boxed<Result<bool, String>>
         })
@@ -985,7 +1006,11 @@ mod tests {
     async fn a_region_server_that_cannot_be_reached_does_not_stop_the_others() {
         // The pin's `ARegionServerThatCannotBeReachedDoesNotStopTheOthers`.
         let recording = Arc::new(Recording::default());
-        recording.fail.lock().unwrap().push("http://down".to_string());
+        recording
+            .fail
+            .lock()
+            .unwrap()
+            .push("http://down".to_string());
         let notifier = GroupsChangeNotifier::new(
             recording_lister(vec![
                 Ok("http://down.example/".to_string()),

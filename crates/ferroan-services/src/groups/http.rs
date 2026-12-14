@@ -163,7 +163,9 @@ impl GroupsHttp {
 
     /// The notifier the key selected (84-111), when one was built.
     #[cfg(test)]
-    pub(crate) fn notifier(&self) -> Option<&std::sync::Arc<dyn super::change_notice::ChangeNotifier>> {
+    pub(crate) fn notifier(
+        &self,
+    ) -> Option<&std::sync::Arc<dyn super::change_notice::ChangeNotifier>> {
         self.notifier.as_ref()
     }
 

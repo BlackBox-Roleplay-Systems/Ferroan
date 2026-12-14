@@ -81,9 +81,9 @@ mod tests;
 mod wire;
 
 pub use change_notice::{
-    agents_of, body, changes_a_group, forget, forget_groups, groups_of, key_matches, listen,
-    register_cache, ChangeNotifier, GroupsCache, GroupsChangedHandler, GroupsChangeNotifier,
-    GATHER, KEY_HEADER, NOTICE_REPLY_BYTES, NoticeReply, PATH, Poster, ServerLister,
+    ChangeNotifier, GATHER, GroupsCache, GroupsChangeNotifier, GroupsChangedHandler, KEY_HEADER,
+    NOTICE_REPLY_BYTES, NoticeReply, PATH, Poster, ServerLister, agents_of, body, changes_a_group,
+    forget, forget_groups, groups_of, key_matches, listen, register_cache,
 };
 pub use http::{BAN_ENTRIES, GroupsHttp, QUERY_BYTES, REQUEST_BYTES};
 pub use model::{

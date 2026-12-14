@@ -90,8 +90,9 @@ impl GroupsHttp {
         }
         connector::require_http(config).map_err(GroupsOpenError::Config)?;
         connector::require_no_auth(config, SECTION).map_err(GroupsOpenError::Config)?;
-        let secret_key =
-            connector::nonempty(config, SECTION, "SecretKey").unwrap_or("").to_string();
+        let secret_key = connector::nonempty(config, SECTION, "SecretKey")
+            .unwrap_or("")
+            .to_string();
 
         // `GroupsServiceBase` 46-92: `[Groups]` overrides `[DatabaseService]`,
         // and `[GridUserService]` then overrides what `[Groups]` left. A key
@@ -160,7 +161,9 @@ async fn change_notifier(
     // fails.
     if !matches!(
         grid_dll.as_str(),
-        "GridService" | "OpenSim.Services.GridService.dll" | "OpenSim.Services.GridService.dll:GridService"
+        "GridService"
+            | "OpenSim.Services.GridService.dll"
+            | "OpenSim.Services.GridService.dll:GridService"
     ) {
         tracing::warn!(
             "[Groups.RobustConnector]: could not load {grid_dll}: regions will not be told of group changes"
@@ -226,8 +229,7 @@ async fn online_region_servers(
         if flags & RegionFlag::Hyperlink as i32 != 0 {
             continue;
         }
-        let region = crate::grid::GridRegion::from_row(row)
-            .map_err(|error| error.to_string())?;
+        let region = crate::grid::GridRegion::from_row(row).map_err(|error| error.to_string())?;
         mapped += 1;
         let uri = region.server_uri_text();
         if !uri.is_empty() {
@@ -423,7 +425,8 @@ mod tests {
         let groups_db = dir.path().join("os_groups_Store.db");
         let user_db = dir.path().join("GridUserStore.db");
         let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/db/sqlite");
-        std::fs::copy(fixtures.join("os_groups_Store.db"), &groups_db).expect("copy groups fixture");
+        std::fs::copy(fixtures.join("os_groups_Store.db"), &groups_db)
+            .expect("copy groups fixture");
         std::fs::copy(fixtures.join("GridUserStore.db"), &user_db).expect("copy grid user fixture");
         Stores {
             dir,
@@ -517,7 +520,11 @@ mod tests {
 
         let stores = sealed_stores("ferroan-groups-foreign");
         let mut config = config_for(&stores, Some("the groups key"));
-        config.set("Groups", "GridService", "SomeOther.GridService.dll:GridService");
+        config.set(
+            "Groups",
+            "GridService",
+            "SomeOther.GridService.dll:GridService",
+        );
         let http = GroupsHttp::open(&config)
             .await
             .expect("the connector opens without a notifier");
