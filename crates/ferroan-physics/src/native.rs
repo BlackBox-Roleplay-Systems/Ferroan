@@ -5864,6 +5864,20 @@ impl RegionScene {
         let Some(held) = self.prims.remove(&local) else {
             return self.unlink_child(local, dirty);
         };
+        // The part's hold leaves with the part: this is the pin's `Destroy`
+        // (`JoltPrim.cs` 987–1011) and `_pendingForce`, `_pendingTorque`,
+        // `_rebuildPending` and `_rebuildMarks` are fields of the `JoltPrim`
+        // that carries them (2281–2284, Pin10), so they go with it. The table
+        // here is scene-side and keyed by the local, and the local is what this
+        // function gives up: a `sync_prims` re-place takes this route and puts a
+        // new body in the seat, and a later part can take the local altogether.
+        // Either way the pair a later drain would spend names a body that no
+        // longer exists and a part that never received the force. A shape or
+        // size edit does not come here — `recook_prims` keeps the entry and
+        // replaces the body, as the pin's `RecreateBody` keeps `_pendingForce`
+        // for the body that replaces it (`ReleaseHeldForces` re-reads `_body`,
+        // 2333–2336) — and that hold is delivered.
+        self.held_forces.remove(&local);
         if let Some(law) = self.sink.law() {
             law.clear_parts(held.id);
         }
@@ -17312,24 +17326,96 @@ mod tests {
         })
     }
 
-    /// The bound on the hold table, on the path a region runs. Every mark
+    /// The hold leaves with the part it was given to, and the drain cannot put
+    /// it back: the pair names the body that was live when the force arrived.
+    ///
+    /// Two identical roots in free air, each marked and each holding the same
+    /// two linear actions. Root A is then removed inside the window and placed
+    /// again in the same seat, which is what a `sync_prims` re-place does —
+    /// `remove_prim` is the pin's `Destroy` (`JoltPrim.cs` 987–1011), and the
+    /// pin's `_pendingForce` is a field of the `JoltPrim` object that carries it
+    /// (2281–2284, Pin10), so the pin's hold does not survive it either. The
+    /// drain rebuilds both and spends both holds. A's entry went with A, so the
+    /// rebuild has nothing to give the body placed in its seat and A falls under
+    /// gravity alone; B's entry is spent and B moves. A port without the discard
+    /// lands A's pair on the new body, and a part that took A's local afterwards
+    /// would receive a force given to a part that is gone.
+    ///
+    /// A shape or size edit is not this route: `recook_prims` keeps the entry
+    /// and replaces the body, as the pin's `RecreateBody` keeps `_pendingForce`
+    /// for the body that replaces it, and that hold is delivered.
+    #[test]
+    fn a_removed_root_takes_its_held_force_with_it() {
+        run_scene(|scene| {
+            let placed = scene.sync_prims(
+                &[],
+                &[
+                    force_test_box(5471, 5471, [160.0, 128.0, 40.0], true),
+                    force_test_box(5472, 5472, [200.0, 128.0, 40.0], true),
+                ],
+            );
+            assert_eq!(placed, 2);
+            // Both roots marked, the way `MarkLinksetDirty` marks one
+            // (`JoltScene.cs` 2881, Pin10), and both holding: the window is open
+            // on each.
+            scene.mark_dirty(5471, Vec::new());
+            scene.mark_dirty(5472, Vec::new());
+            assert_eq!(scene.add_force(5471, [20.0, 0.0, 0.0], false), Ok(()));
+            assert_eq!(scene.add_force(5471, [5.0, 0.0, 0.0], false), Ok(()));
+            assert_eq!(scene.add_force(5472, [20.0, 0.0, 0.0], false), Ok(()));
+            assert_eq!(scene.add_force(5472, [5.0, 0.0, 0.0], false), Ok(()));
+            // A leaves the scene inside the window; B stays.
+            assert!(scene.remove_prim(5471, &mut Vec::new()));
+            assert!(
+                !scene.held_forces.contains_key(&5471),
+                "a root removed inside the hold window left its held force in the table"
+            );
+            assert!(
+                scene.held_forces.contains_key(&5472),
+                "a root that stayed in the scene lost its held force"
+            );
+            // A placed again in the same seat, as a `sync_prims` re-place does.
+            let re_placed = scene.sync_prims(
+                &[],
+                &[force_test_box(5471, 5471, [160.0, 128.0, 40.0], true)],
+            );
+            assert_eq!(re_placed, 1);
+            // The drain rebuilds both roots: A's has nothing held for it, B's
+            // spends the pair its mark waited for.
+            scene.drain_dirty_links();
+            scene.advance(1, 1.0 / 11.0, 6)?;
+            let replaced = scene.prim_body_state(5471).expect("A's new body");
+            let held = scene.prim_body_state(5472).expect("B's body");
+            assert!(
+                held.velocity[0] > 0.5,
+                "the force held by the root that stayed did not move it: {:?}",
+                held.velocity
+            );
+            assert!(
+                replaced.velocity[0].abs() < 1e-4,
+                "the force held by the removed root reached the body placed in \
+                 its seat: {:?}",
+                replaced.velocity
+            );
+            Ok(())
+        })
+    }
+
+    /// The bound on the hold table, on the path a region runs: every mark
     /// queues the root it notes — `mark_dirty` adds it to `dirty_links`, the
     /// density route to `dirty_roots` — and the drain rebuilds each queued root
-    /// once and spends its hold, so an entry cannot outlive the drain that
-    /// follows the mark that made it, whatever became of the part in between.
-    /// The case that would leak is a root taken out of the scene inside the
-    /// window: the drain's rebuild finds no part, the release has nothing to
-    /// give the pair to, and the entry has to go anyway. The pin's value lives
-    /// on the `JoltPrim` that carries it (`JoltPrim.cs` 2281–2284, Pin10) and
-    /// that prim's `Destroy` takes it with it; this is the table's own version
-    /// of the same bound, and it holds the table to the roots one drain is
-    /// working through.
+    /// once, spends its hold and removes its entry, so the table holds at most
+    /// the roots marked since the last drain. The pin gets the same bound from
+    /// the value living on the `JoltPrim` that carries it
+    /// (`JoltPrim.cs` 2281–2284, Pin10); the table has to earn it.
     ///
-    /// The second root is the control: it stays, its rebuild spends its pair on
-    /// the body that rebuild made, and it moves. A release that looked the body
-    /// up before it removed the entry would leave the removed root's pair in the
-    /// table for good, and a table that kept an entry for a part that never came
-    /// back would grow with every root a region ever marked.
+    /// Two roots are marked and both hold. One is then taken out of the scene
+    /// inside the window, and the drain still has to leave the table empty: the
+    /// removed root's queued mark rebuilds nothing and spends nothing, and the
+    /// root that stayed spends its pair on the body its rebuild made and moves.
+    /// A release that applied without removing its entry would leave the table
+    /// holding every root a region ever marked, which is the one wrong
+    /// implementation no velocity comparison can see.
     #[test]
     fn the_drain_spends_a_removed_root_s_hold() {
         run_scene(|scene| {
