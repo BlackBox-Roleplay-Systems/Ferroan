@@ -13361,7 +13361,7 @@ impl RegionScene {
             return;
         };
         let awake = view.awake;
-        // 2624-2632: the ground check is not this row's (the host's
+        // 2616-2636: the ground check is not this row's (the host's
         // `is_colliding` keeps its last reading), and the sleep allowance the
         // drive asks for has no joltc switch behind it.
         let idle = with_controller(hub, hosts, index, |controller| {
@@ -13373,7 +13373,7 @@ impl RegionScene {
             hosts[index].may_sleep = idle;
         }
         if !awake && idle {
-            // 2633-2637: asleep and idle, the controller only lets time pass.
+            // 2637-2641: asleep and idle, the controller only lets time pass.
             hosts[index].held_time = 0.0;
             with_controller(hub, hosts, index, |controller| {
                 controller.rest(dt, &mut view)
@@ -13382,8 +13382,14 @@ impl RegionScene {
             return;
         }
         if idle && !pushed {
-            // 2638-2655: the rest rule holds it still, and held for the
-            // engine's time before sleep it is put to sleep.
+            // 2642-2655: the rest rule holds it still, and held for the
+            // engine's time before sleep it is put to sleep. The rule opens
+            // with `body.has_collision()` (`VehicleController::holds_at_rest`,
+            // `vehicle_step.rs` 1687-1698, answering `JoltPrim.cs` 2642's
+            // `_vehicle.HoldsAtRest`), and the flag the view is given is the
+            // host's un-ported `is_colliding`, so this path is inert for every
+            // vehicle this port hosts until `BodyHadContact` lands.
+            // docs/found/Q161.md records it and the equivalent mutant it leaves.
             let holds = with_controller(hub, hosts, index, |controller| {
                 controller.holds_at_rest(&mut view)
             })
@@ -37026,7 +37032,7 @@ mod tests {
                 let mass = scene.prim_mass(local).expect("the box has a mass");
                 let inertia =
                     scene.prim_inertia_diagonal(scene.prim_body_id(local).expect("a body"));
-                let (armed_mass, armed_inertia, has_collision) = status
+                let (armed_mass, armed_inertia, _has_collision) = status
                     .arm
                     .expect("the drive armed it with the body's numbers");
                 assert!(
@@ -37040,10 +37046,13 @@ mod tests {
                         .all(|(got, want)| (got - want).abs() <= want.abs() * 1e-4),
                     "the arm carried the body's inertia: {armed_inertia:?} against {inertia:?}"
                 );
-                assert!(
-                    !has_collision,
-                    "the boat touches nothing: 10.25 m of air under its keel"
-                );
+                // The arm's third field is the host's `is_colliding`, which
+                // nothing writes yet — `BodyHadContact` is not this row's — so
+                // it reads false, and asserting it here would assert a constant,
+                // the shape the envelope test's contact flag used to have. The
+                // evidence that the boat touches nothing is the recording's own
+                // `touching=0` at all 330 samples, which
+                // `assert_boat_never_touched` reads.
                 // One collision step: the provider runs once, and the last step
                 // disarms it.
                 scene.update(heartbeat, 1).expect("one collision step");
@@ -37348,6 +37357,73 @@ mod tests {
             (6, VehicleBranch::Stepped),
         ];
         assert_eq!(watched, expected, "every heartbeat's own answer");
+    }
+
+    /// A vehicle the engine has put to sleep and the controller calls idle takes
+    /// the rest branch (`JoltPrim.cs` 2637-2641): the controller only lets time
+    /// pass, the provider is not armed and not one collision step runs. The
+    /// recording's own boat is driven, so this is the same box with its motor
+    /// left off: it floats, the engine sleeps it, and the drive stops stepping
+    /// it. The hold branch under it (2642-2655) is inert until `BodyHadContact`
+    /// is ported, because `holds_at_rest` opens with `body.has_collision()`, so
+    /// the rest branch a floating boat can reach is the one this test reaches.
+    #[test]
+    fn an_asleep_idle_vehicle_takes_the_rest_branch() {
+        let _hold = hold_jolt();
+        let text =
+            std::fs::read_to_string(fixture("jolt-record/boat.txt")).expect("the boat recording");
+        let mut run = parse_boat(&text);
+        // The motor off. The recording's press schedule is what drives the boat;
+        // the rest rule needs a vehicle nothing is driving.
+        run.motor_heartbeats.clear();
+        run.motor_release_heartbeat = u32::MAX;
+        let local = 1u32;
+        let (_, watched) = boat_steps(
+            run,
+            local,
+            60,
+            SceneSettings::SHIPPED,
+            |_| {},
+            move |scene, _index, _heartbeat| {
+                let status = scene.vehicle_status(local).expect("the drive");
+                (
+                    status.drive.branch,
+                    status.steps_run,
+                    status.armed,
+                    status.drive.idle,
+                )
+            },
+        );
+        let rest = (VehicleBranch::Rest, 0u64, false, true);
+        assert_eq!(watched.len(), 60, "the run is sixty heartbeats");
+        let first = watched
+            .iter()
+            .position(|got| *got == rest)
+            .expect("a box nothing drives comes to rest");
+        assert!(
+            first > 0,
+            "the body starts awake, so the first heartbeat steps it"
+        );
+        for (index, got) in watched.iter().enumerate() {
+            if index < first {
+                assert_eq!(
+                    got.0,
+                    VehicleBranch::Stepped,
+                    "heartbeat {index}: awake, and the engine steps it"
+                );
+                assert_eq!(got.1, 6, "heartbeat {index}: its six collision steps ran");
+                assert!(
+                    !got.2,
+                    "heartbeat {index}: the last collision step disarmed the provider"
+                );
+            } else {
+                assert_eq!(*got, rest, "heartbeat {index}: asleep and idle, it rests");
+            }
+            assert!(
+                got.3,
+                "heartbeat {index}: the controller is idle, nothing driving it"
+            );
+        }
     }
 
     /// The whole-step fallback (`JoltPrim.cs` 2667-2671): a vehicle whose
