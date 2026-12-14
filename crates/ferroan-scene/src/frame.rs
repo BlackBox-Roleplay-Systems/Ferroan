@@ -12457,18 +12457,6 @@ impl Scene {
         }
     }
 
-    /// `llSetScale` (Q432c): the pin's body at `LSLSystemAPI.cs`
-    /// 2039-2049. The null host returns; the physical prim does nothing
-    /// (`ParentGroup.UsesPhysics`, the root's `PrimFlags.Physics` bit,
-    /// `SceneObjectGroup.cs` 510-514 — the pin's `PhySleep` after it and
-    /// after the resize is a no-op at the harness's physics settings and
-    /// has no Ferroan counterpart); each axis is clamped into [0.01, 64]
-    /// and the part resizes. `Resize` (`SceneObjectPart.cs` 3304) clamps
-    /// again to the scene's nonphysical limits, which `apply_change` runs
-    /// with the same defaults (`Scene.cs` 206/211), and schedules the full
-    /// update, which `offer_edit` hands the viewers. The pin checks no
-    /// permission here, and the decision says so; the move and entry bits
-    /// do not apply to a scale-only change.
     /// The pin's `Changed.SCALE` flag (`SceneObjectPart.cs` 47-67's enum;
     /// the scale setter's trigger at 1273). The flags the pin's writes fire
     /// ride this shape one caller at a time — Q507's `changed` channel is
@@ -12519,6 +12507,18 @@ impl Scene {
         }
     }
 
+    /// `llSetScale` (Q432c): the pin's body at `LSLSystemAPI.cs`
+    /// 2039-2049. The null host returns; the physical prim does nothing
+    /// (`ParentGroup.UsesPhysics`, the root's `PrimFlags.Physics` bit,
+    /// `SceneObjectGroup.cs` 510-514 — the pin's `PhySleep` after it and
+    /// after the resize is a no-op at the harness's physics settings and
+    /// has no Ferroan counterpart); each axis is clamped into [0.01, 64]
+    /// and the part resizes. `Resize` (`SceneObjectPart.cs` 3304) clamps
+    /// again to the scene's nonphysical limits, which `apply_change` runs
+    /// with the same defaults (`Scene.cs` 206/211), and schedules the full
+    /// update, which `offer_edit` hands the viewers. The pin checks no
+    /// permission here, and the decision says so; the move and entry bits
+    /// do not apply to a scale-only change.
     fn scene_set_scale(&self, call: &SceneCall) -> SceneAnswer {
         // The pin's answer for the null host and for the physical prim:
         // nothing runs, and the call answers as it answers everywhere.
