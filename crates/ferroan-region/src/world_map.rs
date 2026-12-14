@@ -37,6 +37,12 @@
 //     MapLayerRequest's body is serialized by; those five are read, not copied
 //   Source/OpenSim.Framework.Servers.HttpServer/OSHttpServer/HttpResponse.cs
 //     (10, the default content type the handler's answer carries)
+//   Source/OpenSim.Framework.Servers.HttpServer/BaseHttpServer.cs
+//     (IndexPHPHandler 2286-2346, whose ProcessRequest 2296-2345 is the
+//     dispatcher index_php ports, and the method table's
+//     AddIndexPHPMethodHandler 522 and TryGetIndexPHPMethodHandler 532)
+//   Source/OpenSim.Data.PGSQL/PGSQLSimulationData.cs (1129 and 1682, the
+//     regionsettings map_tile_ID column behind TerrainImageID)
 //   Source/OpenSim.Framework/Util.cs (2154-2174, GetConfigVarFromSections)
 //   Source/OpenSim.Services.HypergridService/GatekeeperService.cs (277-279,
 //     the same method name the linking grid builds)
