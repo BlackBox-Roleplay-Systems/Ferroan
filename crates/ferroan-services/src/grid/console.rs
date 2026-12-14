@@ -683,8 +683,11 @@ mod tests {
     /// The summary table's columns are the pin's five widths with two spaces
     /// between them (`OutputRegionsToConsoleSummary` 1054–1058), and a cell
     /// past its column overflows it, as .NET's left format does. The recording
-    /// in `fixtures/grid/service.json` carries the exact bytes of the real
-    /// table; this checks the widths the port builds them with.
+    /// in `fixtures/grid/service-mysql.json` carries the exact bytes of the
+    /// real table and of the size lines; the Null run's `show regions` and
+    /// `show grid size` steps throw before writing anything (D242), so its
+    /// replay exercises neither, and this checks the widths the port builds
+    /// them with.
     #[test]
     fn the_summary_table_carries_the_pins_columns() {
         let mut table = DisplayTable::new();

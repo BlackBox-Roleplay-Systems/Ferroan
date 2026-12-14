@@ -760,9 +760,13 @@ const FLAG_NAMES: [(&str, i32); 11] = [
 /// (`GridService.cs` 1040, 1068 and 1136): the names of the set bits in
 /// declaration order, joined with `", "`, and the leftover bits behind them as
 /// a number when the value carries a bit no member defines; `0` alone writes
-/// `"0"`. The recording in `fixtures/grid/service.json` measures the leftover
-/// arm (`the_set_flags_console_cases`), because the name list alone cannot
-/// tell it from a port that drops unknown bits.
+/// `"0"`. The recording in `fixtures/grid/service.json` measures the
+/// named-bits arm only: every value the recorded `set region flags` steps
+/// render is fully named ("DefaultRegion, RegionOnline, NoMove" and its
+/// successors), so no capture carries an undefined bit. The leftover arm is
+/// pinned by `the_flags_string_spells_the_pins_member_names` alone,
+/// hand-derived from .NET's `[Flags]` `ToString()` behaviour — the number of
+/// the leftover bits behind the names — which no recorded step measures.
 pub fn region_flags_to_string(flags: i32) -> String {
     if flags == 0 {
         return "0".to_owned();
