@@ -310,3 +310,60 @@ fn the_linear_requests_report_too() {
         "an admissible request reports nothing"
     );
 }
+
+/// The two public placed-body setters refuse a non-finite value the same way: a
+/// gravity factor is one float and a spin three, and the pin guards both
+/// (`JoltPrim.cs` 1441, 1599). They are the entry points the row's exclusion of
+/// the owner's `set_gravity_factor` and `set_angular_velocity` rests on, so the
+/// refusal reports here rather than at the owner.
+#[test]
+fn a_refused_placed_setter_reports_the_limit() {
+    let _refusals = refusal_lock();
+    let physics = Physics::for_frame(1.0 / 45.0).expect("physics");
+    physics
+        .create_placed(PlacedBody {
+            flags: FlagBody {
+                physical: true,
+                phantom: false,
+                volume_detect: false,
+                selected: false,
+                kinematic: false,
+            },
+            position: [128.0, 128.0, 40.0],
+            half: [0.5, 0.5, 0.5],
+        })
+        .expect("placed");
+
+    let before = limit_hits();
+    assert!(
+        !physics
+            .set_placed_gravity(0, f32::NAN)
+            .expect("gravity factor")
+    );
+    assert_eq!(
+        limit_hits(),
+        before + 1,
+        "a non-finite gravity factor reports"
+    );
+    assert!(
+        !physics
+            .set_placed_angular(0, [0.0, f32::INFINITY, 0.0])
+            .expect("spin")
+    );
+    assert_eq!(
+        limit_hits(),
+        before + 2,
+        "a non-finite spin component reports"
+    );
+    assert!(physics.set_placed_gravity(0, 1.0).expect("gravity factor"));
+    assert!(
+        physics
+            .set_placed_angular(0, [0.0, 1.0, 0.0])
+            .expect("spin")
+    );
+    assert_eq!(
+        limit_hits(),
+        before + 2,
+        "an admissible value reports nothing"
+    );
+}

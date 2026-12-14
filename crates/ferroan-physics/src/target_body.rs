@@ -1778,6 +1778,92 @@ mod tests {
         assert!(!drive.plan_angular, "and the plan stays off");
     }
 
+    /// An InWorldz mouse drag overrides the rotation target: the request is kept
+    /// and acts again when the drag ends, and the drag takes the spin away itself
+    /// (`JoltPrim.AngularTarget.cs` 171–175). No phase of `angular-target.txt`
+    /// grabs under a rotation request, so the branch is pinned here: without it
+    /// the law would act and the controller would own the spin again.
+    #[test]
+    fn an_inworldz_drag_overrides_the_rotation_request() {
+        let mut drive = super::TargetDrive::new(settings(HoverMeasure::Ground, 250.0));
+        assert!(drive.apply(super::TargetCommand::RotActive { active: true }));
+        assert!(drive.apply(super::TargetCommand::RotStrength { strength: 0.2 }));
+        assert!(drive.apply(super::TargetCommand::RotTarget {
+            rotation: [0.0, 0.0, 0.0, 1.0]
+        }));
+        let pose = super::TargetPose {
+            position: [0.0; 3],
+            velocity: [0.0; 3],
+            angular: [0.0; 3],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            awake: true,
+        };
+        let mut write = super::TargetWrite::default();
+        assert!(drive.prepare_angular(pose, false, false, &mut write));
+        assert!(drive.plan_angular, "the request acts before the drag");
+        assert!(drive.ang_acting, "and the controller owns the spin");
+
+        // A mouse drag: InWorldz by default, grabbed, with a spin a script wrote.
+        assert!(drive.apply(super::TargetCommand::SpinGrab {
+            angular: [0.0, 0.0, 2.0]
+        }));
+        let mut write = super::TargetWrite::default();
+        assert!(
+            drive.prepare_angular(pose, false, false, &mut write),
+            "the drag answers true: the request is kept, not dropped"
+        );
+        assert!(!drive.ang_acting, "and the controller has let go");
+        assert!(
+            write.angular.is_none(),
+            "the drag takes the spin away itself, so the let-go keeps it"
+        );
+    }
+
+    /// An asleep body the rotation request has not reached is woken, and the
+    /// spring starts again from it (`JoltPrim.AngularTarget.cs` 206–213). The
+    /// recorded box is awake in all 119 samples, so the branch is pinned here,
+    /// and the body acts once awake first so that `fresh` can only come from the
+    /// wake.
+    #[test]
+    fn an_asleep_body_away_from_its_goal_is_woken() {
+        let mut drive = super::TargetDrive::new(settings(HoverMeasure::Ground, 250.0));
+        assert!(drive.apply(super::TargetCommand::RotActive { active: true }));
+        assert!(drive.apply(super::TargetCommand::RotStrength { strength: 0.2 }));
+        // The goal is the identity; the body is a quarter turn away from it.
+        assert!(drive.apply(super::TargetCommand::RotTarget {
+            rotation: [0.0, 0.0, 0.0, 1.0]
+        }));
+        let quarter = super::TargetPose {
+            position: [0.0; 3],
+            velocity: [0.0; 3],
+            angular: [0.0; 3],
+            rotation: [
+                0.0,
+                0.0,
+                std::f32::consts::FRAC_1_SQRT_2,
+                std::f32::consts::FRAC_1_SQRT_2,
+            ],
+            awake: true,
+        };
+        let mut write = super::TargetWrite::default();
+        assert!(drive.prepare_angular(quarter, false, false, &mut write));
+        assert!(!write.wake, "an awake body is not woken");
+        // A collision slice would have consumed the reset the spring was given.
+        drive.ang.reset_angular = false;
+
+        let mut asleep = quarter;
+        asleep.awake = false;
+        let mut write = super::TargetWrite::default();
+        assert!(drive.prepare_angular(asleep, false, false, &mut write));
+        assert!(write.wake, "an asleep body away from its goal is woken");
+        assert!(
+            drive.ang.reset_angular,
+            "and the spring starts again from the body"
+        );
+        assert!(drive.plan_angular, "and the plan acts");
+        assert!(drive.ang_acting, "with the controller owning the spin");
+    }
+
     /// The rotation look-at on one air box, replayed from `angular-target.txt`
     /// (P3.48). Every sample is compared bit for bit, as the move and hover
     /// trajectory above is; the row's own criteria are then read off the same

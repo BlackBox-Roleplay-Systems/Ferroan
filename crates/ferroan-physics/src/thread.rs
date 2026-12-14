@@ -902,9 +902,14 @@ impl Physics {
 
     /// Write the gravity factor one stored body carries, as the pin writes it from
     /// buoyancy and the gravity modifier (`JoltPrim.cs` 891, 1813–1820). A missing
-    /// body or a factor that is not finite returns false and writes nothing.
+    /// body returns false; a factor that is not finite also reports
+    /// `physics.prim-finite` and writes nothing.
     pub fn set_placed_gravity(&self, index: usize, factor: f32) -> Result<bool, Refusal> {
         if !factor.is_finite() {
+            // One script-settable float, guarded by the pin at `JoltPrim.cs` 1441.
+            // The refusal reports `physics.prim-finite` as the row names
+            // (`docs/LIMITS.md`), on the script route this value arrives on.
+            crate::target_body::report_refused(1, 1);
             return Ok(false);
         }
         self.share.call(move |reply| Job::PlacedGravitySet {
@@ -917,9 +922,13 @@ impl Physics {
     /// Write a spin on one stored body the way a script's `RotationalVelocity`
     /// does (`JoltPrim.cs` 1594–1604): the rotation target takes such a spin as
     /// the speed it starts from, and gives it back when it is let go. A missing
-    /// body or a component that is not finite returns false and writes nothing.
+    /// body returns false; a component that is not finite also reports
+    /// `physics.prim-finite` and writes nothing.
     pub fn set_placed_angular(&self, index: usize, angular: [f32; 3]) -> Result<bool, Refusal> {
-        if !angular.iter().all(|component| component.is_finite()) {
+        let failed = crate::native::unusable_floats(&angular, false);
+        if failed > 0 {
+            // Three floats, guarded by the pin at `JoltPrim.cs` 1599.
+            crate::target_body::report_refused(3, failed);
             return Ok(false);
         }
         self.share.call(move |reply| Job::PlacedAngular {
