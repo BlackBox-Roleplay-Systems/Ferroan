@@ -229,6 +229,7 @@ fn the_fresh_start_matches_the_trace_event_order_and_lifetime() {
             true,
             sink,
             routing(),
+            None,
         )
         .unwrap();
     assert_eq!(start.says, trace.says(), "the actual event order");
@@ -268,6 +269,7 @@ fn a_state_change_matches_the_trace_and_drops_the_changed() {
             true,
             sink,
             routing(),
+            None,
         )
         .unwrap();
     assert_eq!(start.says, trace.says(), "the actual event order");
@@ -312,6 +314,7 @@ fn a_paused_start_matches_the_trace_outcome() {
             false,
             sink,
             routing(),
+            None,
         )
         .unwrap();
     assert!(start.paused);
@@ -356,6 +359,7 @@ fn a_sleep_parks_and_resumes_like_the_trace() {
             true,
             sink,
             routing(),
+            None,
         )
         .unwrap();
     assert_eq!(
@@ -402,6 +406,7 @@ fn a_sleeping_changed_handler_runs_once_like_the_trace() {
             true,
             sink,
             routing(),
+            None,
         )
         .unwrap();
     let says = says_then_settle(&notes, trace.said.len());
@@ -436,6 +441,7 @@ fn a_long_start_finishes_like_the_trace() {
             true,
             sink,
             routing(),
+            None,
         )
         .unwrap();
     assert_eq!(
