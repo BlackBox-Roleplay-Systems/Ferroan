@@ -211,6 +211,122 @@
       }
     },
     {
+      "label": "a base64 password member that decodes to bytes, not to text",
+      "method": "POST",
+      "path": "/",
+      "content_type": "text/xml",
+      "content_encoding": "",
+      "encoding_header": "",
+      "request_hex": "3c6d6574686f6443616c6c3e3c6d6574686f644e616d653e61646d696e5f62726f6164636173743c2f6d6574686f644e616d653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e70617373776f72643c2f6e616d653e3c76616c75653e3c6261736536343e626d39304c58526f5a53317759584e7a643239795a413d3d3c2f6261736536343e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f6443616c6c3e",
+      "status": 200,
+      "reply_content_type": "text/xml",
+      "connection": "close",
+      "access_control_allow_origin": "*",
+      "reply_length": 344,
+      "fault_string_hex": "",
+      "reply": {
+        "root": "methodResponse",
+        "root_attributes": {},
+        "params": [
+          {
+            "type": "struct",
+            "members": [
+              {
+                "name": "error",
+                "value": {
+                  "type": "string",
+                  "text": "Unable to cast object of type \u0027System.Byte[]\u0027 to type \u0027System.String\u0027."
+                }
+              },
+              {
+                "name": "success",
+                "value": {
+                  "type": "boolean",
+                  "text": "0"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "label": "a base64 password member that is not base64",
+      "method": "POST",
+      "path": "/",
+      "content_type": "text/xml",
+      "content_encoding": "",
+      "encoding_header": "",
+      "request_hex": "3c6d6574686f6443616c6c3e3c6d6574686f644e616d653e61646d696e5f62726f6164636173743c2f6d6574686f644e616d653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e70617373776f72643c2f6e616d653e3c76616c75653e3c6261736536343e6e6f742d76616c6964213c2f6261736536343e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f6443616c6c3e",
+      "status": 404,
+      "reply_content_type": "text/html; charset=UTF-8",
+      "connection": "close",
+      "access_control_allow_origin": "",
+      "reply_length": 0,
+      "fault_string_hex": "",
+      "reply": {
+        "empty": true
+      }
+    },
+    {
+      "label": "a base64 password member with no padding",
+      "method": "POST",
+      "path": "/",
+      "content_type": "text/xml",
+      "content_encoding": "",
+      "encoding_header": "",
+      "request_hex": "3c6d6574686f6443616c6c3e3c6d6574686f644e616d653e61646d696e5f62726f6164636173743c2f6d6574686f644e616d653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e70617373776f72643c2f6e616d653e3c76616c75653e3c6261736536343e61476b3c2f6261736536343e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f6443616c6c3e",
+      "status": 404,
+      "reply_content_type": "text/html; charset=UTF-8",
+      "connection": "close",
+      "access_control_allow_origin": "",
+      "reply_length": 0,
+      "fault_string_hex": "",
+      "reply": {
+        "empty": true
+      }
+    },
+    {
+      "label": "a base64 password member whose trailing bits are not zero",
+      "method": "POST",
+      "path": "/",
+      "content_type": "text/xml",
+      "content_encoding": "",
+      "encoding_header": "",
+      "request_hex": "3c6d6574686f6443616c6c3e3c6d6574686f644e616d653e61646d696e5f62726f6164636173743c2f6d6574686f644e616d653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e70617373776f72643c2f6e616d653e3c76616c75653e3c6261736536343e61476c3d3c2f6261736536343e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f6443616c6c3e",
+      "status": 200,
+      "reply_content_type": "text/xml",
+      "connection": "close",
+      "access_control_allow_origin": "*",
+      "reply_length": 344,
+      "fault_string_hex": "",
+      "reply": {
+        "root": "methodResponse",
+        "root_attributes": {},
+        "params": [
+          {
+            "type": "struct",
+            "members": [
+              {
+                "name": "error",
+                "value": {
+                  "type": "string",
+                  "text": "Unable to cast object of type \u0027System.Byte[]\u0027 to type \u0027System.String\u0027."
+                }
+              },
+              {
+                "name": "success",
+                "value": {
+                  "type": "boolean",
+                  "text": "0"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
       "label": "no content type at all",
       "method": "POST",
       "path": "/",

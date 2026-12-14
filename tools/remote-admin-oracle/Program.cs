@@ -44,7 +44,9 @@ using OpenSim.Framework.Servers.HttpServer;
 /// <c>ini.json</c> reads the shipped <c>RegionServerDefaults.ini</c> with the
 /// pin's own Nini, and probes Nini's <c>GetBoolean</c>, <c>GetInt</c> and
 /// <c>GetString</c> so the config reader Ferroan writes is checked against the
-/// reader the pin uses rather than against a guess.
+/// reader the pin uses rather than against a guess. It also records the address
+/// list <c>Initialise</c> builds at 102-115 from those <c>GetString</c> values,
+/// through the pin's own <c>Util.SplitCommaArray</c>.
 ///
 /// A reply's struct members are written in ordinal key order. A <c>Hashtable</c>
 /// of strings enumerates in a per-process order because .NET randomises string
@@ -343,6 +345,25 @@ static class Program
                 + "<member><name>message</name><value><string>hello</string></value></member>"
             ),
         };
+
+        // What a `<base64>` member becomes in the `Hashtable` the cast at 224
+        // produces is decided by `XmlRpcRequestDeserializer`, whose source is
+        // not in the checkout, so the recording says: the member arrives as the
+        // decoded bytes of its text, and the cast at 2440 to `string` makes of
+        // them what it makes of the integer member above. A reader that kept
+        // the base64 text instead would answer `wrong password` here, a reply
+        // no recording contains.
+        yield return new AuthCase
+        {
+            Label = "the password member is base64, which the deserializer decodes to bytes",
+            ConfiguredPassword = good,
+            AccessIps = [],
+            Body = RawCall(
+                FixtureMethod,
+                "<member><name>password</name><value><base64>" + B64("not-the-password") + "</base64></value></member>"
+                + "<member><name>message</name><value><string>hello</string></value></member>"
+            ),
+        };
     }
 
     /// <summary>
@@ -355,6 +376,9 @@ static class Program
     static byte[] RawCall(string method, string members) => Encoding.UTF8.GetBytes(
         "<methodCall><methodName>" + method + "</methodName><params><param><value><struct>"
         + members + "</struct></value></param></params></methodCall>");
+
+    /// <summary>The base64 text of <c>text</c>, which a <c>&lt;base64&gt;</c> member carries.</summary>
+    static string B64(string text) => Convert.ToBase64String(Encoding.UTF8.GetBytes(text));
 
     /// <summary>
     /// An uninitialised plugin carrying the two fields the checks read. The
@@ -599,6 +623,26 @@ static class Program
                 RawCall(FixtureMethod,
                     "<member><name>password</name><value><string>not-the-password</string></value></member>"
                     + "<member><name>password</name><value><string>s3cret-pass</string></value></member>"));
+            // What a `<base64>` member becomes is decided by the pin's
+            // deserializer, whose source is not in the checkout, so all four
+            // outcomes are recorded rather than read: a member the deserializer
+            // decodes reaches the plugin as bytes and takes the answer the cast
+            // at 2440 and the catch at 232-239 write, one it refuses takes the
+            // 404 path the repeated-member cases above record, and the
+            // trailing-bits member separates a decoder that ignores non-zero
+            // trailing bits from one that refuses them.
+            Post("a base64 password member that decodes to bytes, not to text", "/", "text/xml",
+                RawCall(FixtureMethod,
+                    "<member><name>password</name><value><base64>" + B64("not-the-password") + "</base64></value></member>"));
+            Post("a base64 password member that is not base64", "/", "text/xml",
+                RawCall(FixtureMethod,
+                    "<member><name>password</name><value><base64>not-valid!</base64></value></member>"));
+            Post("a base64 password member with no padding", "/", "text/xml",
+                RawCall(FixtureMethod,
+                    "<member><name>password</name><value><base64>aGk</base64></value></member>"));
+            Post("a base64 password member whose trailing bits are not zero", "/", "text/xml",
+                RawCall(FixtureMethod,
+                    "<member><name>password</name><value><base64>aGl=</base64></value></member>"));
             Post("no content type at all", "/", null, Encoding.UTF8.GetBytes(Call("s3cret-pass")));
             Post("application/xml", "/", "application/xml", Encoding.UTF8.GetBytes(Call("s3cret-pass")));
             Post("text/html", "/", "text/html", Encoding.UTF8.GetBytes(Call("s3cret-pass")));
@@ -918,6 +962,23 @@ static class Program
         foreach (var text in new[] { "", "  spaced  ", "a,b , c", "unknown" })
             strings.Add(StringProbe(text));
         node["string_probes"] = strings;
+
+        // The address list `Initialise` builds at 102-115 from the key the
+        // probes above read. The recording runs the construction as written:
+        // the empty guard that skips the split, the split on the pin's own
+        // `Util.SplitCommaArray` (Util.cs 166), the trim per part and the
+        // non-empty parts kept in split order. The pin adds what it keeps to a
+        // `HashSet`, so a repeated address collapses to one membership; the
+        // recorded entries keep the split order with repeats visible.
+        var addressLists = new JsonArray();
+        foreach (var text in new[]
+                 {
+                     "", "  spaced  ", "a,b , c", "unknown",
+                     " 127.0.0.1 , 192.0.2.7 ,", "192.0.2.7",
+                     ",,", " , , ", "127.0.0.1,,127.0.0.1", "192.0.2.7 , 127.0.0.1",
+                 })
+            addressLists.Add(AddressListProbe(text));
+        node["address_list_probes"] = addressLists;
         return node;
     }
 
@@ -967,6 +1028,38 @@ static class Program
         section.Set("access_ip_addresses", text);
         var node = Read(section, "access_ip_addresses", "");
         node["text"] = text;
+        return node;
+    }
+
+    /// <summary>
+    /// One <c>access_ip_addresses</c> value through the construction at
+    /// <c>RemoteAdminPlugin.Initialise</c> 102-115: <c>GetString</c> with the
+    /// empty default, the <c>String.Empty</c> guard, the split on the pin's own
+    /// <c>Util.SplitCommaArray</c>, a <c>Trim</c> per part and the non-empty
+    /// parts kept in split order.
+    /// </summary>
+    static JsonNode AddressListProbe(string text)
+    {
+        var config = new IniConfigSource();
+        var section = config.AddConfig("RemoteAdmin");
+        section.Set("access_ip_addresses", text);
+        string accessIP = section.GetString("access_ip_addresses", String.Empty);
+        var node = new JsonObject { ["text"] = text };
+        var split = new JsonArray();
+        var entries = new JsonArray();
+        string[] parts = [];
+        if (accessIP != String.Empty)
+            parts = accessIP.Split(OpenSim.Framework.Util.SplitCommaArray);
+        foreach (string part in parts)
+            split.Add(part);
+        foreach (string part in parts)
+        {
+            string current = part.Trim();
+            if (current != String.Empty)
+                entries.Add(current);
+        }
+        node["split"] = split;
+        node["entries"] = entries;
         return node;
     }
 

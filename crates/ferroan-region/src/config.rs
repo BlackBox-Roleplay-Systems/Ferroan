@@ -4369,4 +4369,49 @@ mod tests {
         assert_eq!(shipped["section_present"].as_bool(), Some(true));
         assert_eq!(shipped["keys"].as_array().expect("an array").len(), 7);
     }
+
+    /// The address list `Initialise` builds at 102–115 from the `GetString`
+    /// value: the empty guard, the split on the pin's own comma, the trim per
+    /// part and the non-empty parts kept in split order, compared entry by
+    /// entry against what the oracle recorded. The pin adds what it keeps to a
+    /// `HashSet`, so a repeated address collapses to one membership;
+    /// Ferroan's list keeps the repeat and the membership is the same, which
+    /// is all the check at 246 reads.
+    #[test]
+    fn the_address_list_reader_builds_what_initialise_builds() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../fixtures/remote-admin/ini.json"
+        );
+        let text = fs::read_to_string(path).expect("the fixture");
+        let fixture: serde_json::Value = serde_json::from_str(&text).expect("the fixture parses");
+        let probes = fixture["address_list_probes"]
+            .as_array()
+            .unwrap_or_else(|| panic!("address_list_probes is an array"))
+            .clone();
+        assert!(!probes.is_empty(), "the fixture records the construction");
+        for probe in probes {
+            let written = probe["text"].as_str().expect("text");
+            let recorded: Vec<&str> = probe["entries"]
+                .as_array()
+                .unwrap_or_else(|| panic!("entries is an array"))
+                .iter()
+                .map(|entry| entry.as_str().expect("an entry"))
+                .collect();
+            let mut server = server();
+            // 91–92 gates the section, so the construction at 103–115 runs
+            // only inside an enabled one.
+            server.set("RemoteAdmin", "enabled", "true");
+            server.set("RemoteAdmin", "access_ip_addresses", written);
+            let loaded = RegionConfig::from_configs(&server, &regions())
+                .expect("the section loads")
+                .remote_admin;
+            let built: Vec<&str> = loaded
+                .access_ip_addresses
+                .iter()
+                .map(String::as_str)
+                .collect();
+            assert_eq!(built, recorded, "{written:?}");
+        }
+    }
 }

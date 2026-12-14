@@ -866,6 +866,20 @@ pub enum Value {
     Endpoint,
 }
 
+/// The `<base64>` decode engine: the standard alphabet, padding required and
+/// non-zero trailing bits ignored — the rules the pinned deserializer applies,
+/// each recorded in `fixtures/remote-admin/http.json`: a member that is not
+/// base64 answers 404, a member with no padding answers 404, and a member
+/// whose trailing bits are not zero decodes exactly as a canonical one does.
+/// `Convert.FromBase64String` on the pinned runtime answers all three inputs
+/// the same way the recording does.
+const REMOTE_ADMIN_BASE64: base64::engine::general_purpose::GeneralPurpose =
+    base64::engine::general_purpose::GeneralPurpose::new(
+        &base64::alphabet::STANDARD,
+        base64::engine::general_purpose::GeneralPurposeConfig::new()
+            .with_decode_allow_trailing_bits(true),
+    );
+
 impl Value {
     /// The .NET type name the pinned deserializer boxes this value as, which is
     /// what its cast exception names.
@@ -906,12 +920,23 @@ impl Value {
                     .map_err(|_| format!("'{}' is not a number", kind.text()))?,
             ),
             "dateTime.iso8601" => Self::DateTime(kind.text()),
+            // The deserializer hands the plugin decoded bytes and not the
+            // text, so the member is decoded here: `auth.json` records the
+            // cast fault the bytes make at 2440, and a member the pin's
+            // decoder refuses refuses the body too — the throw lands in the
+            // deserialize block at 1176–1189 and the answer is the 404
+            // `http.json` records for it. Whitespace is stripped first,
+            // which the decoder ignores anyway.
             "base64" => Self::Base64(
-                kind.text()
-                    .chars()
-                    .filter(|character| !character.is_whitespace())
-                    .collect::<String>()
-                    .into_bytes(),
+                REMOTE_ADMIN_BASE64
+                    .decode(
+                        kind.text()
+                            .chars()
+                            .filter(|character| !character.is_whitespace())
+                            .collect::<String>()
+                            .as_bytes(),
+                    )
+                    .map_err(|_| format!("'{}' is not base64", kind.text()))?,
             ),
             "nil" => Self::Nil,
             "array" => {
