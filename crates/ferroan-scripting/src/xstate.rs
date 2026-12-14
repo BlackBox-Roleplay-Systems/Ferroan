@@ -93,6 +93,9 @@ use crate::snapshot::SNAPSHOT_BYTES;
 /// bound ([`SNAPSHOT_BYTES`]) — the encoded globals this document produces
 /// are capped the same — and a document past it is refused on
 /// `script.document-bytes` and starts fresh, as every read failure does.
+/// The bound authorises the document's DOM rather than the DOM's own
+/// allocation — the `docs/LIMITS.md` row carries the expansion factor and
+/// why it is acceptable.
 pub const DOCUMENT_BYTES: u64 = 8 * 1024 * 1024;
 
 /// The element nesting depth one state document may carry.

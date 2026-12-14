@@ -11,9 +11,10 @@
 //! script's own slot and state-name tables — is checked line for line against
 //! the recording here, and the wrong implementations the checklist asks for
 //! are checked against the same lines: a restore by name alone answers 99 for
-//! the second `gi`, a restore that keeps `state_entry` says "entry two", and a
+//! the second `gi`, a restore that keeps `state_entry` says "entry two", a
 //! reader that drops the routed list's null item restores a document the pin
-//! fails.
+//! fails, and a reader that drops an unparsable UUID's entry answers an empty
+//! key where the pin answers the canonical zero.
 //!
 //! The engine stage — [`ferroan_scripting::ScriptThread::region_start_document`]'s
 //! start through the pinned engine's state import — is checked against the
@@ -44,6 +45,13 @@ const DOCUMENT: &str = include_str!("../../../fixtures/script-oracle/variables.x
 const STOPPED: &str = include_str!("../../../fixtures/script-oracle/variables-stopped.xml");
 /// The recording itself.
 const RECORDING: &str = include_str!("../../../fixtures/script-oracle/variables.txt");
+/// The recording's gk entry UUID text.
+const RECORDED_GK_UUID: &str = "00000000-0000-0000-0000-000000003333";
+/// The canonical zero a failed `UUID.TryParse` answers: the TryParse the pin
+/// calls initializes its out parameter to a zero UUID and every failure path
+/// returns it (`UUID.cs` 851-857), and `ReadXTypedValue` returns the out
+/// parameter whatever the bool said (`XMRInstCtor.cs` 1198-1202).
+const ZERO_UUID: &str = "00000000-0000-0000-0000-000000000000";
 
 /// The script's slot map and state-name table, from its own tokens.
 fn tables() -> (Vec<Global>, Vec<String>) {
@@ -158,7 +166,10 @@ fn say_text(say: &HostSay) -> String {
 /// the same way. Frozen here so neither a recording edit nor a test-code
 /// edit can move them quietly: a key that no longer matches the recording
 /// fails the comparison loudly, and a regenerated fixture re-derives both
-/// lines from a run of the engine itself.
+/// lines from a run of the engine itself. The restore test's byte-for-byte
+/// comparison against the engine's actual output verifies both constants
+/// on every run — a constant that does not match what the engine says
+/// fails the suite, which is the verification a capture file would add.
 const ENGINE_RESTORE_LINES: [(&str, &str); 2] = [
     (
         "two gv <1.500000, 2.500000, 3.500000>",
@@ -280,6 +291,56 @@ fn a_restore_by_name_alone_is_the_second_gi() {
                 array: "iarIntegers",
                 value: "7".to_owned()
             }));
+}
+
+#[test]
+fn an_unparsable_uuid_entry_places_the_zero_and_refuses_the_line() {
+    // The recording's own gk entry is the parseable arm of the
+    // `OpenMetaverse.UUID` type — asserted line for line above and said end
+    // to end. This is the other arm: text that fails `UUID.TryParse`
+    // (`XMRInstCtor.cs` 1198-1202) answers the canonical zero, and the
+    // routing arm stores its `ToString()` (`XMRInstCtor.cs` 938-946) — the
+    // zero places like any other string-routed value, and a reader that
+    // dropped the entry instead would leave the slot at main's initialized
+    // value (docs/found/Q247.md names the divergence). The outcome line is
+    // the recording's held comparison: the placed zero is not the asked
+    // text, so the entry refuses with the same type-not-accepted the
+    // recorded second `gi` earns. The end-to-end test below reads the zero
+    // out of the script's key slot.
+    let broken = DOCUMENT.replace(RECORDED_GK_UUID, "not-a-uuid");
+    assert_ne!(
+        broken, DOCUMENT,
+        "the recording's gk entry carries the UUID"
+    );
+    let (globals, names) = tables();
+    let plan = plan_document(broken.as_bytes(), &globals, &names)
+        .expect("the zero fallback places the entry");
+    let gk = plan
+        .outcomes
+        .iter()
+        .find(|outcome| outcome.name == "gk")
+        .expect("the gk entry");
+    assert_eq!(
+        gk.kind,
+        OutcomeKind::Refused {
+            why: EntryRefusal::TypeNotAccepted
+        },
+        "the held comparison drops the entry whose asked text it did not place"
+    );
+    // The blob still carries the seven placements, and the canonical zero
+    // rides in it: the failed parse placed, where a dropping reader would
+    // carry six and no zero text.
+    assert_eq!(
+        u32::from_le_bytes(plan.blob[0..4].try_into().unwrap()),
+        7,
+        "the zero places like any other string-routed value"
+    );
+    assert!(
+        plan.blob
+            .windows(ZERO_UUID.len())
+            .any(|window| window == ZERO_UUID.as_bytes()),
+        "the blob carries the canonical zero"
+    );
 }
 
 #[test]
@@ -472,6 +533,55 @@ fn a_later_drive_of_the_restore_session_reads_the_placed_globals() {
     assert_eq!(
         second, want,
         "the later drive reads the placed globals, not the defaults"
+    );
+}
+
+/// The unparsable UUID end to end: the zero the failed parse answered
+/// places through the engine into the script's key slot, so the restore says
+/// the recording's lines with gk's at the canonical zero — the script reads
+/// the key, where a reader that dropped the entry would leave the slot at
+/// main's initialized value and say an empty key.
+#[test]
+fn an_unparsable_uuid_reaches_the_scripts_key_slot_as_the_zero() {
+    let item = Uuid::parse_str(&section_fact("restore", "item")).expect("the recording's item");
+    let asset = Uuid::parse_str(&section_fact("restore", "asset")).expect("the recording's asset");
+    let broken = DOCUMENT.replace(RECORDED_GK_UUID, "not-a-uuid");
+    assert_ne!(
+        broken, DOCUMENT,
+        "the recording's gk entry carries the UUID"
+    );
+    let thread = ScriptThread::start().expect("the script thread starts");
+    let (sink, notes) = channel_sink();
+    let start = thread
+        .region_start_document(
+            item,
+            asset,
+            SCRIPT.as_bytes(),
+            broken.as_bytes(),
+            CHANGED_REGION_START,
+            true,
+            sink,
+            routing(),
+            None,
+            None,
+        )
+        .expect("the restore starts");
+    // The document still places: the failed parse answers the zero, which
+    // routes like any other string, so the import runs and the script moves.
+    assert!(
+        start.failure.is_none(),
+        "the zero fallback places the entry"
+    );
+    assert_eq!(start.current_state, 1, "the recording's `state two`");
+    // The seven says, the recording's lines with gk's at the zero.
+    let says: Vec<String> = start_says(&notes).iter().map(say_text).collect();
+    let want: Vec<String> = recorded_says("restore")
+        .iter()
+        .map(|line| expected_say(&line.replace(RECORDED_GK_UUID, ZERO_UUID)))
+        .collect();
+    assert_eq!(
+        says, want,
+        "the script reads the zero key, not the empty default"
     );
 }
 
