@@ -36402,8 +36402,28 @@ mod tests {
     ) -> Result<(), NativeError> {
         let config = crate::jolt_config::JoltConfig::default();
         let settings = crate::vehicle_laws::VehicleSettings::from_config(&config);
-        assert_eq!(run.behaviour, "InWorldz", "the recording's behaviour");
-        assert_eq!(run.presets, "Legacy", "the recording's preset set");
+        // The recording's two mode words are the C# run's own: `BoatOracle.cs`
+        // reads them off the scene `Harness.Run` built and refuses to record
+        // when they are not the stock mode, so comparing them with what this
+        // crate's shipped configuration answers under the pin's own spelling
+        // (`jolt_config_oracle::behaviour_name`, the payload the config oracle
+        // sends the C# reader) compares two readings and not a fixture's word
+        // with a word the test wrote.
+        assert_eq!(
+            run.behaviour,
+            crate::jolt_config_oracle::behaviour_name(settings.behaviour),
+            "the recording's behaviour against this crate's `[Jolt] VehicleBehaviour`"
+        );
+        assert_eq!(
+            run.presets,
+            crate::jolt_config_oracle::preset_name(settings.presets),
+            "the recording's preset set against this crate's effective `[Jolt] VehiclePresets`"
+        );
+        // The row's mode, named on both sides of that comparison: the stock
+        // InWorldz behaviour and, under it with `[Jolt] VehiclePresets` unset,
+        // the legacy preset values.
+        assert_eq!(run.behaviour, "InWorldz", "the row's vehicle behaviour");
+        assert_eq!(run.presets, "Legacy", "the row's preset set");
         assert_eq!(
             settings.behaviour,
             crate::jolt_config::VehicleBehaviour::InWorldz,
@@ -36413,6 +36433,13 @@ mod tests {
             settings.presets,
             crate::jolt_config::VehiclePresetSet::Legacy,
             "the effective preset set: `[Jolt] VehiclePresets` unset under InWorldz"
+        );
+        // The solver's steps the recording names are the ones this crate's
+        // shipped configuration carries, and `boat_steps` runs them: a recording
+        // captured at another count would not be this crate's channel.
+        assert_eq!(
+            run.collision_steps, config.collision_steps,
+            "the recording's collision steps against this crate's `[Jolt] CollisionSteps`"
         );
         // The shipped ini's explicit vehicle keys, which the Rust defaults must
         // carry: a channel run against other clamps proves nothing about the
