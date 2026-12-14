@@ -1012,6 +1012,12 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     // unconditionally, so a region that loaded no scene keeps the command and
     // prints the zeros the monitor page falls back to.
     ferroan_region::status::register_monitor_report(&log_guard, &config.name, terrain.as_ref());
+    // Q482c: the server-initiated teleport's console surface. The pin has no
+    // teleport console command; this is the region's operational trigger over
+    // the frame's internal call, and the live harness's `script-teleport`
+    // scenario drives it for the Ferroan side. It registers beside the
+    // monitor's, unconditionally, with the scene the region loaded.
+    ferroan_region::teleport_console::register_teleport_commands(&log_guard, terrain.as_ref());
     // `SampleMoneyModule.AddRegion` (130–171) puts `/currency.php` and
     // `/landtool.php` on the default server inside its `if (m_enabled)` guard,
     // so a region whose `[Economy]` section names another module serves neither
