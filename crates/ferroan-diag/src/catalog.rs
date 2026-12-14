@@ -553,6 +553,9 @@ pub const SCRIPT_LISTEDIT_HEAP_BYTES: &str = "script.listedit-heap-bytes";
 pub const SCRIPT_REGION_PUMP_PASSES: &str = "script.region-pump-passes";
 pub const SCRIPT_REGION_PUMP_DRIVES: &str = "script.region-pump-drives";
 
+/// Entries in the source list one `llListSort` or `llSortListStrided` call sorts.
+pub const SCRIPT_SORT_ITEMS: &str = "script.sort-items";
+
 /// Pin9 viewer-upload hull count and points per hull.
 pub const PHYSICS_ASSET_HULL_LIMIT: &str = "physics.asset-hull-limit";
 
