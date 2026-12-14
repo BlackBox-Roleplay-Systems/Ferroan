@@ -261,8 +261,10 @@ mod tests {
     #[test]
     fn an_image_past_the_sample_bound_is_refused_before_it_is_encoded() {
         // The bound is the canvas ceiling. A width past it is refused on the
-        // declared size alone, before a pixel is read, and the refusal carries
-        // the limit id.
+        // declared size alone, before a pixel is read, and the refusal reports
+        // the limit id: the readout is asserted here too, so a bound that
+        // refused without reporting would leave this test red, the way the
+        // glyph bound's test does for `modules.vector-glyph-samples`.
         let error = encode(&[], 2049, 2048).expect_err("past the bound");
         assert_eq!(
             error,
@@ -270,6 +272,10 @@ mod tests {
                 configured: MAX_ENCODE_SAMPLES,
                 observed: 2049u64 * 2048
             }
+        );
+        assert!(
+            ferroan_diag::metrics().contains(VECTOR_CODESTREAM_SAMPLES),
+            "the refusal left no readout under {VECTOR_CODESTREAM_SAMPLES}"
         );
     }
 
@@ -391,6 +397,16 @@ mod tests {
             (1, 5, 3),
             "the pin's codestream is not the row's shape"
         );
+        // The two remaining halves of "one tile the size of the image" and the
+        // four components, read off the committed pin asset itself: without
+        // them the tile-size and component-count claims rest only on
+        // Ferroan's own codestream, probed with the crate that wrote it.
+        assert_eq!(
+            (pin_info.tile_width, pin_info.tile_height),
+            (WIDTH, HEIGHT),
+            "the pin's codestream tile is not the image"
+        );
+        assert_eq!(pin_info.components, 4, "the pin's codestream is not RGBA");
         assert!(!pin_info.reversible, "the pin's codestream is not 9/7");
         assert_eq!(pin_info.progression, pnj2k::Progression::Lrcp);
         assert_eq!(&pin[..2], &[0xFF, 0x4F], "the pin's codestream is not raw");
