@@ -326,6 +326,8 @@ usage: cargo xtask check [--docs-only]
        cargo xtask throttle verify
        cargo xtask login generate
        cargo xtask login verify
+       cargo xtask remote-admin generate
+       cargo xtask remote-admin verify
        cargo xtask compressed-split generate
        cargo xtask compressed-split verify
        cargo xtask viewer-cache generate
@@ -334,6 +336,8 @@ usage: cargo xtask check [--docs-only]
        cargo xtask script-engine verify
        cargo xtask viewer-bakes generate
        cargo xtask viewer-bakes verify
+       cargo xtask sound generate
+       cargo xtask sound verify
        cargo xtask jolt substeps
        cargo xtask jolt substeps-verify
        cargo xtask jolt config
@@ -670,6 +674,18 @@ fn main() -> ExitCode {
             &repo_root().join("fixtures/xmlrpc"),
             "verify",
         ),
+        ["remote-admin", "generate"] => fixture_oracle::run(
+            "remote-admin",
+            "RemoteAdminOracle.csproj",
+            &repo_root().join("fixtures/remote-admin"),
+            "generate",
+        ),
+        ["remote-admin", "verify"] => fixture_oracle::run(
+            "remote-admin",
+            "RemoteAdminOracle.csproj",
+            &repo_root().join("fixtures/remote-admin"),
+            "verify",
+        ),
         ["throttle", "generate"] => fixture_oracle::run(
             "throttle",
             "ThrottleOracle.csproj",
@@ -740,6 +756,18 @@ fn main() -> ExitCode {
             "wind",
             "WindOracle.csproj",
             &repo_root().join("fixtures/wind"),
+            "verify",
+        ),
+        ["sound", "generate"] => fixture_oracle::run(
+            "sound",
+            "SoundOracle.csproj",
+            &repo_root().join("fixtures/sound"),
+            "generate",
+        ),
+        ["sound", "verify"] => fixture_oracle::run(
+            "sound",
+            "SoundOracle.csproj",
+            &repo_root().join("fixtures/sound"),
             "verify",
         ),
         ["jolt", "substeps"] => jolt::substeps(true),

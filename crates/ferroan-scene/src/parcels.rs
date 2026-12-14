@@ -742,6 +742,16 @@ impl ParcelMap {
         }
     }
 
+    /// `AnyAVSounds` and `GroupAVSounds` on the single parcel from
+    /// [`Self::test_cover`], which `LandData` loads as true and true
+    /// (`ScenePresence.ParcelAllowThisAvatarSounds` reads both).
+    pub(crate) fn set_avatar_sounds(&mut self, any: bool, group: bool) {
+        if let Some(parcel) = self.parcels.first_mut() {
+            parcel.any_av_sounds = any;
+            parcel.group_av_sounds = group;
+        }
+    }
+
     /// West of x=128 is local id 1. East is local id 2. Both use `flags`.
     pub(crate) fn test_east_west(owner: Uuid, flags: u32) -> Self {
         let mut map = Self::empty([256, 256]).expect("region");
