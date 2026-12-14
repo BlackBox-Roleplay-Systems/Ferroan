@@ -578,15 +578,18 @@ mod tests {
     /// and the id order asserted below. The probe is written out and not only
     /// asserted: `docs/found/Q357.md` under the twenty-third review pass carries
     /// the partition construction, the input array in index order, the C# program
-    /// and the `dotnet run -c Release` command that runs it, and its whole answer,
-    /// beside the note that nothing in the tree re-runs it — so the two literals
-    /// can drift apart silently, and a reader who doubts either has the program
-    /// and its output rather than a claim about this file. The test builds the
-    /// elements the probe sorted, so re-running the probe needs nothing beyond
-    /// this construction and no fixture. The count is what tells the two paths
-    /// apart when every key is tied, and so is the order: a partition that
-    /// stopped going to heap sort at the limit answers differently on both, which
-    /// is the mutation this test exists to fail.
+    /// and the `dotnet run -c Release` command that runs it, and its whole
+    /// answer; a later bullet in the same file carries this program's re-run of
+    /// 2026-12-14 with that run's captured output verbatim — the same 534 and
+    /// the same order, compared to these two literals by script — so a reader
+    /// who doubts either has the program and its output on two dates rather than
+    /// a claim about this file. Nothing in the tree re-runs the probe, so the
+    /// two literals can still drift apart silently; the test builds the elements
+    /// the probe sorted, so re-running the probe needs nothing beyond this
+    /// construction and no fixture. The count is what tells the two paths apart
+    /// when every key is tied, and so is the order: a partition that stopped
+    /// going to heap sort at the limit answers differently on both, which is the
+    /// mutation this test exists to fail.
     #[test]
     fn a_partition_that_outruns_its_depth_goes_to_heap_sort() {
         const N: usize = 48;
