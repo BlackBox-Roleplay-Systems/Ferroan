@@ -364,8 +364,8 @@ pub const POST_KEY_BYTES: usize = 64;
 pub const POST_DATA_BYTES: usize = 8192;
 
 /// One event posted to a held session's queue: a fired timer's `TIMER`, a
-/// listen event with its four arguments, or a `remote_data` event with the
-/// module's five (Q443).
+/// listen event with its four arguments, a `remote_data` event with the
+/// module's five (Q443), or an `email` event with the mail's five (Q273a).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SessionPost {
     /// The `timer` a fired timer wake posts (`PhloxExecutionScheduler.cs`
@@ -377,15 +377,22 @@ pub enum SessionPost {
     /// reads (Q443): the module's pump posts the drained requests and answers,
     /// and the open's own body posts the opened channel.
     RemoteData(RemoteDataPost),
+    /// An `email` event, with the five values its `email()` handler reads
+    /// (Q273a): the mail one `GetNextEmail` took off the prim's queue, posted
+    /// to every script of that prim (`LSLSystemAPI.cs` 15461-15470). The
+    /// detect array is the empty one the pin passes
+    /// (`new DetectParams[0]`, 15470), which [`PostedEvent::new`] carries.
+    Email(crate::service::ServiceMail),
 }
 
 impl SessionPost {
     /// The admission kind Phlox queues this event under: `timer` is an
-    /// overflow kind, a listen event and a `remote_data` event ordinary ones.
+    /// overflow kind, a listen event, a `remote_data` event and an `email`
+    /// event ordinary ones.
     fn posted(&self) -> Posted {
         match self {
             Self::Timer => Posted::Timer,
-            Self::Listen(_) | Self::RemoteData(_) => Posted::Ordinary,
+            Self::Listen(_) | Self::RemoteData(_) | Self::Email(_) => Posted::Ordinary,
         }
     }
 }
@@ -398,6 +405,8 @@ enum PostPayload {
     Listen(ListenPost),
     /// A `remote_data` event's five values (Q443).
     Remote(RemoteDataPost),
+    /// An `email` event's five values (Q273a).
+    Email(crate::service::ServiceMail),
 }
 
 /// The front of a [`PostedQueue`], by reference: what one drive is handed to
@@ -410,6 +419,8 @@ pub enum PostRef<'a> {
     Listen(&'a ListenPost),
     /// A `remote_data` event, with its five values (Q443).
     RemoteData(&'a RemoteDataPost),
+    /// An `email` event, with its five values (Q273a).
+    Email(&'a crate::service::ServiceMail),
 }
 
 /// One held session's posted-event queue: the kinds ride [`EventQueue`], the
@@ -418,12 +429,13 @@ pub enum PostRef<'a> {
 /// `script.event-retain` readouts), and a posted event's arguments ride a
 /// parallel deque kept in lockstep, so every operation moves both or neither:
 /// a `Timer` kind's slot holds no payload, a `Listen` kind's holds the
-/// listen's arguments and a `RemoteData` kind's holds the event's values.
+/// listen's arguments, a `RemoteData` kind's holds the event's values and an
+/// `Email` kind's holds the mail's five (Q273a).
 ///
 /// This is the queue a fired timer's `TIMER` waits in while its script sleeps
 /// and a listen event waits in while its script is busy (P4.6), and the queue
-/// a `remote_data` event waits in the same way (Q443). Delivery takes the
-/// front, as that queue runs.
+/// a `remote_data` event (Q443) and an `email` event (Q273a) wait in the same
+/// way. Delivery takes the front, as that queue runs.
 #[derive(Debug, Default)]
 pub struct PostedQueue {
     kinds: EventQueue,
@@ -455,6 +467,7 @@ impl PostedQueue {
             Some(None) => Some(PostRef::Timer),
             Some(Some(PostPayload::Listen(listen))) => Some(PostRef::Listen(listen)),
             Some(Some(PostPayload::Remote(remote))) => Some(PostRef::RemoteData(remote)),
+            Some(Some(PostPayload::Email(mail))) => Some(PostRef::Email(mail)),
             None => None,
         }
     }
@@ -469,6 +482,7 @@ impl PostedQueue {
             SessionPost::Timer => None,
             SessionPost::Listen(listen) => Some(PostPayload::Listen(listen)),
             SessionPost::RemoteData(remote) => Some(PostPayload::Remote(remote)),
+            SessionPost::Email(mail) => Some(PostPayload::Email(mail)),
         };
         self.payloads.push_back(payload);
         true
@@ -482,6 +496,7 @@ impl PostedQueue {
             None => Some(SessionPost::Timer),
             Some(PostPayload::Listen(listen)) => Some(SessionPost::Listen(listen)),
             Some(PostPayload::Remote(remote)) => Some(SessionPost::RemoteData(remote)),
+            Some(PostPayload::Email(mail)) => Some(SessionPost::Email(mail)),
         }
     }
 
@@ -498,14 +513,15 @@ impl PostedQueue {
     }
 
     /// The waiting kinds' names, front first, for the recorded queue phrase:
-    /// `TIMER` for a fired timer's event, `LISTEN` for a listen event and
-    /// `REMOTE_DATA` for a remote-data event (Q443), as the harness's
-    /// `QueueText` spells the event types.
+    /// `TIMER` for a fired timer's event, `LISTEN` for a listen event,
+    /// `REMOTE_DATA` for a remote-data event (Q443) and `EMAIL` for an
+    /// `email` event (Q273a), as the harness spells the event types.
     pub fn kind_names(&self) -> impl Iterator<Item = &'static str> + '_ {
         self.payloads.iter().map(|payload| match payload {
             None => "TIMER",
             Some(PostPayload::Listen(_)) => "LISTEN",
             Some(PostPayload::Remote(_)) => "REMOTE_DATA",
+            Some(PostPayload::Email(_)) => "EMAIL",
         })
     }
 }
@@ -1430,6 +1446,7 @@ mod tests {
                             value: LaneAnswer::String(b"First User".to_vec()),
                             delay_ms: 0,
                             event: None,
+                            email: None,
                         })
                     }),
                 },
@@ -1601,6 +1618,7 @@ mod tests {
                                 value: LaneAnswer::String(b"First User".to_vec()),
                                 delay_ms: 0,
                                 event: None,
+                                email: None,
                             })
                         } else if key.ends_with(b"b270") {
                             body_second.run();
@@ -1608,6 +1626,7 @@ mod tests {
                                 value: LaneAnswer::String(b"Second User".to_vec()),
                                 delay_ms: 0,
                                 event: None,
+                                email: None,
                             })
                         } else {
                             Err(LaneFault {
@@ -1790,6 +1809,7 @@ mod tests {
                                 key,
                                 data: name.as_bytes().to_vec(),
                             }),
+                            email: None,
                         })
                     }),
                 },

@@ -106,12 +106,26 @@ extern "C" {
 #define FERROAN_EXECUTOR_POST_KEY_BYTES 64
 #define FERROAN_EXECUTOR_POST_DATA_BYTES 8192
 
+/* The bytes a posted email event's four texts may carry together (Q273a):
+ * the time, the sender, the subject and the message. Ferroan's own bound —
+ * the pin's llGetNextEmail passes all four uncapped (LSLSystemAPI.cs
+ * 15461-15470) and the queue it reads came from InsertEmail, which the pin
+ * bounds only by a count (EmailModule.cs 292-314). The number is the send
+ * path's own budget reused: SendEmail refuses subject plus body past
+ * m_MaxEmailSize (EmailModule.cs 418-422), whose shipped default is 4,096,
+ * so 16,384 is twice it. The Rust side refuses a longer mail before the post
+ * and reports it under script.email-post-bytes; this call refuses the cap too
+ * as the boundary's own bound, and a mail past it is dropped rather than cut.
+ * Keep this equal to EMAIL_POST_BYTES in src/service.rs. */
+#define FERROAN_EXECUTOR_EMAIL_POST_BYTES 16384
+
 /* The posted event kinds a drive is handed (the head of the session's
- * posted queue, P4.6; the remote_data kind, Q443). */
+ * posted queue, P4.6; the remote_data kind, Q443; the email kind, Q273a). */
 #define FERROAN_HEAD_NONE 0
 #define FERROAN_HEAD_TIMER 1
 #define FERROAN_HEAD_LISTEN 2
 #define FERROAN_HEAD_REMOTE_DATA 3
+#define FERROAN_HEAD_EMAIL 4
 
 /* The posted event's outcome a drive reports: 0 it stays queued, 1 it was
  * delivered to its handler, 2 the current state has no handler for it and it
@@ -124,8 +138,8 @@ extern "C" {
 
 /* The ran-event codes, the Phlox event names the recording's trace spells:
  * 1 STATE_ENTRY, 2 STATE_EXIT, 3 CHANGED, 4 TIMER, 5 LISTEN, 6 REMOTE_DATA,
- * 7 TOUCH_START. The minimum event delay's post entry (P4.10) takes the
- * TOUCH_START and CHANGED codes as its two posted stimulus kinds, and the
+ * 7 TOUCH_START, 8 EMAIL. The minimum event delay's post entry (P4.10) takes
+ * the TOUCH_START and CHANGED codes as its two posted stimulus kinds, and the
  * drive report's handler starts name their events with the same codes, so
  * the Rust side never reads the engine's own event numbers. The pin posts a
  * touch with the detected count 1 (`PhloxEngine.cs` PostTouchEvent,
@@ -139,6 +153,7 @@ extern "C" {
 #define FERROAN_RAN_LISTEN 5
 #define FERROAN_RAN_REMOTE_DATA 6
 #define FERROAN_RAN_TOUCH_START 7
+#define FERROAN_RAN_EMAIL 8
 
 /* Bytes one saved thread payload may carry, saved out and restored in. Keep
  * these equal to STATE_BYTES in src/executor.rs. The pin caps the state an
@@ -312,7 +327,7 @@ FerroanRegion *ferroan_executor_region_open(const uint8_t *source, size_t len, i
  * the pending state bits and the posted changed, and delivers the posted head
  * event when the session reaches its delivery point. The head is the front of
  * the session's posted queue: head_kind is FERROAN_HEAD_NONE, _TIMER,
- * _LISTEN or _REMOTE_DATA; a listen head carries its four arguments
+ * _LISTEN, _REMOTE_DATA or _EMAIL; a listen head carries its four arguments
  * (head_channel, the name bytes, the 16-byte key, the message bytes), each
  * pointer valid for the call and its length at most
  * FERROAN_EXECUTOR_POST_NAME_BYTES / FERROAN_EXECUTOR_POST_MESSAGE_BYTES. A
@@ -320,7 +335,14 @@ FerroanRegion *ferroan_executor_region_open(const uint8_t *source, size_t len, i
  * kind posts empty (head_rd_type, the channel bytes, the message-id bytes,
  * head_rd_idata, the sdata bytes), each pointer valid for the call and its
  * length at most FERROAN_EXECUTOR_POST_KEY_BYTES for the two keys and
- * FERROAN_EXECUTOR_POST_DATA_BYTES for the sdata. *head_outcome reports what the drive
+ * FERROAN_EXECUTOR_POST_DATA_BYTES for the sdata. An email head (Q273a)
+ * carries the mail's four texts as one packed buffer, head_email of
+ * head_email_len bytes: four [u32 little-endian length][bytes] runs in the
+ * event's own order — time, sender, subject, message — the same shape the
+ * lane's request wire uses, so the pusher unpacks one buffer instead of
+ * taking four more pointers. The total is at most
+ * FERROAN_EXECUTOR_EMAIL_POST_BYTES and the call refuses a longer one.
+ * *head_outcome reports what the drive
  * did with the head (the codes above). The other outputs have the shape of
  * ferroan_executor_region_open's, including the minimum event delay
  * observations. Returns 0 when the drive ran,
@@ -342,6 +364,7 @@ int ferroan_executor_region_continue(FerroanRegion *region, float sim_fps, float
                                      int32_t head_rd_idata,
                                      const uint8_t *head_rd_sdata,
                                      size_t head_rd_sdata_len,
+                                     const uint8_t *head_email, size_t head_email_len,
                                      uint8_t *says, size_t says_cap, size_t *says_len,
                                      int *truncated, int *trunc_says, int *trunc_bytes,
                                      size_t *trunc_observed, int *queued_state_entry,

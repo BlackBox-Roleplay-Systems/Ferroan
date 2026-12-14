@@ -312,6 +312,9 @@ pub enum RanEvent {
     /// minimum event delay's held `touch_start`, delivered by the row's own
     /// post entry with the detected count the pin posts.
     Touch,
+    /// A posted `email` event ran to completion (Q273a): the mail one script
+    /// took off the prim's queue, posted to every script of that prim.
+    Email,
 }
 
 /// The ran-event codes of the two stimuli the region posts (P4.10), equal to
@@ -324,7 +327,7 @@ pub const RAN_CHANGED: i32 = 3;
 
 impl RanEvent {
     /// The event a wire code names. `None` for a code the shim never writes
-    /// (the drive's own completion list only carries these seven). The codes
+    /// (the drive's own completion list only carries these eight). The codes
     /// are `ferroan_executor.h`'s ran-event codes.
     fn from_code(code: i32) -> Option<Self> {
         match code {
@@ -335,6 +338,7 @@ impl RanEvent {
             5 => Some(Self::Listen),
             6 => Some(Self::RemoteData),
             7 => Some(Self::Touch),
+            8 => Some(Self::Email),
             _ => None,
         }
     }
@@ -350,6 +354,7 @@ impl fmt::Display for RanEvent {
             Self::Listen => "LISTEN",
             Self::RemoteData => "REMOTE_DATA",
             Self::Touch => "TOUCH_START",
+            Self::Email => "EMAIL",
         })
     }
 }
@@ -1867,6 +1872,26 @@ fn region_continue_inner(
             head_rd_sdata = remote.sdata.as_ptr();
             head_rd_sdata_len = remote.sdata.len();
         }
+        // An email head (Q273a) carries none of the listen or remote_data
+        // payload: its five values ride the packed buffer below, which the
+        // boundary checks for its own kind.
+        Some(crate::events::PostRef::Email(_)) => {
+            head_kind = 4;
+            head_channel = 0;
+            head_name = core::ptr::null();
+            head_name_len = 0;
+            head_key = core::ptr::null();
+            head_message = core::ptr::null();
+            head_message_len = 0;
+            head_rd_type = 0;
+            head_rd_channel = core::ptr::null();
+            head_rd_channel_len = 0;
+            head_rd_message = core::ptr::null();
+            head_rd_message_len = 0;
+            head_rd_idata = 0;
+            head_rd_sdata = core::ptr::null();
+            head_rd_sdata_len = 0;
+        }
         None => {
             head_kind = 0;
             head_channel = 0;
@@ -1884,6 +1909,36 @@ fn region_continue_inner(
             head_rd_sdata = core::ptr::null();
             head_rd_sdata_len = 0;
         }
+    }
+    // The `email` head's packed mail (Q273a). The four texts are not one
+    // contiguous run in the queue's payload, so this is the one head whose
+    // payload is packed rather than borrowed: four
+    // `[u32 little-endian length][bytes]` runs in the event's own order, then
+    // one `i32 little-endian` `numLeft`, the shape `push_email_args` in
+    // executor.cpp walks. The pack cannot overflow: the four texts together are
+    // bounded at `EMAIL_POST_BYTES` before the event is posted
+    // (`admit_email_post`), and the overhead is four lengths and one integer,
+    // which is the cap the shim checks the buffer at
+    // (`FERROAN_EXECUTOR_EMAIL_POST_BYTES + 20`). A non-email head passes a
+    // null buffer and no length, as the boundary refuses one for its kind.
+    let mut email_wire: Vec<u8> = Vec::new();
+    let (head_email, head_email_len);
+    if let Some(crate::events::PostRef::Email(mail)) = head {
+        for text in [
+            &mail.time[..],
+            &mail.sender[..],
+            &mail.subject[..],
+            &mail.message[..],
+        ] {
+            email_wire.extend_from_slice(&(text.len() as u32).to_le_bytes());
+            email_wire.extend_from_slice(text);
+        }
+        email_wire.extend_from_slice(&mail.num_left.to_le_bytes());
+        head_email = email_wire.as_ptr();
+        head_email_len = email_wire.len();
+    } else {
+        head_email = core::ptr::null();
+        head_email_len = 0;
     }
     // SAFETY:
     // Ownership: `raw` is the handle `region_open` returned and this value
@@ -1903,7 +1958,9 @@ fn region_continue_inner(
     // writes. The head's lengths are at the caps the shim refuses a longer
     // event at (`POST_NAME_BYTES`, `POST_MESSAGE_BYTES` for a listen,
     // `POST_KEY_BYTES` and `POST_DATA_BYTES` for a remote_data, Q443),
-    // checked when the event was posted. `ran_codes` is the ran-event array,
+    // checked when the event was posted, and `EMAIL_POST_BYTES` plus its
+    // twenty bytes of headers for an email, Q273a), checked when the event was
+    // posted and again at the boundary. `ran_codes` is the ran-event array,
     // and its length crosses the boundary as the fill capacity
     // (`ran_count`), the way `says_cap` and `err_cap` do. The two event
     // arrays are `REGION_START_SLICES` entries each, and their lengths
@@ -1930,6 +1987,8 @@ fn region_continue_inner(
             head_rd_idata,
             head_rd_sdata,
             head_rd_sdata_len,
+            head_email,
+            head_email_len,
             says.as_mut_ptr(),
             says.len(),
             &mut says_len,
@@ -4269,6 +4328,8 @@ unsafe extern "C" {
         head_rd_idata: i32,
         head_rd_sdata: *const u8,
         head_rd_sdata_len: usize,
+        head_email: *const u8,
+        head_email_len: usize,
         says: *mut u8,
         says_cap: usize,
         says_len: *mut usize,
