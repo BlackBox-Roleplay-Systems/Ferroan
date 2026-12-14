@@ -843,6 +843,10 @@ struct HeldPrim {
     /// `ScenePrim::shape_none`: a part of physics shape type NONE counts
     /// nothing (`ComplexityCount`, `JoltPrim.cs` 269–277).
     shape_none: bool,
+    /// The actor's script-force state (`JoltPrim.cs` 1611–1626), which the
+    /// per-update walk and the two setters read and write. A placed part starts
+    /// at the zero the pin's fields are born with; a recreate keeps it.
+    script: ScriptState,
 }
 
 impl HeldPrim {
@@ -882,6 +886,56 @@ impl Default for RetainedMotion {
             angular: [0.0; 3],
         }
     }
+}
+
+/// The actor's script-force state (`JoltPrim.cs` 1611–1626): the two stored
+/// region-axes vectors and their frame flags, the body-frame copies the
+/// provider turns with the body, the attachment the provider lives in, and
+/// whether the per-update walk has ever run for this part. A part's entry is
+/// its root's — a welded child forwards every setter to the root and never
+/// holds its own (`SetScriptForce` 1660, 1643) — so this lives on the root's
+/// entry, and a recreate keeps it: the toggle mutates the entry in place
+/// (`Self::set_prim_physical`), and the pin keeps the vectors across a body
+/// recreate (`JoltPrim.cs` 1606–1610).
+///
+/// The vectors survive a recreate; the attachment does not. A body's destroy
+/// takes its provider with it (`DropProvidersOfBody`), and the entry here
+/// forgets the attachment id at that destroy (`Self::drop_providers_of_body`),
+/// because the reuse check below compares Jolt body ids — and Jolt's body
+/// manager recycles an id a destroy frees — while C# compares backend handles,
+/// which its table never reuses.
+#[derive(Clone, Copy, Debug, Default)]
+struct ScriptState {
+    /// `_force`: newtons, region axes, as of the last setter. Applied as an
+    /// engine force in every collision slice of the update while it is not
+    /// local (`StepScriptForces` 1714–1715).
+    force: [f32; 3],
+    /// `_torque`: newton metres, region axes, the same.
+    torque: [f32; 3],
+    /// `_forceLocal` / `_torqueLocal` (1620): whether the stored vector was
+    /// given in the object's own axes. A local one rides the step provider;
+    /// a region-axes one rides the engine's accumulated force.
+    force_local: bool,
+    torque_local: bool,
+    /// `_forceInBody` / `_torqueInBody` (1621): the stored vector turned into
+    /// the prim's frame at the setter, by the prim's orientation as of the
+    /// call (`1667`, `1650`), and zero for a region-axes vector. The provider
+    /// turns these with the body in every collision slice.
+    force_in_body: [f32; 3],
+    torque_in_body: [f32; 3],
+    /// `_attachment` (`ScriptForceStepProvider.cs` 35): the id
+    /// `attach_step_force_provider` returned while one is attached, `None`
+    /// when the provider is off the body — the guard path disarms and keeps
+    /// it, the detaches and the body's destroy take it off.
+    attachment: Option<u64>,
+    /// `_attachedBody` (36): the body the attachment is on. The walk attaches
+    /// again only when this differs from the body the part holds now (1727's
+    /// reuse check, `ScriptForceStepProvider.cs` 89–90).
+    attached_body: JPH_BodyID,
+    /// Whether `StepScriptForces` has run for this part — the recording's
+    /// `armed` readout answers −1 before the first run and 0 after, and the
+    /// provider is created on the first run that reaches the arm (1724).
+    created: bool,
 }
 
 /// The cook facts a part's actor keeps: `_shapeKind`'s side, `HullCount`,
@@ -2261,6 +2315,17 @@ pub(crate) struct RegionScene {
     /// The attachment ids handed out by `attach_step_force_provider`, never
     /// reused, so a stale id never names a later attachment.
     next_attachment: u64,
+    /// The prims with a script force or torque set, in first-set order
+    /// (`_scriptForced`, `JoltScene.cs` 2574–2601): `SetScriptForced` adds a
+    /// prim whose pair is no longer both zero and removes it when the pair
+    /// reaches zero, and [`Self::step_script_forces`] walks this set once per
+    /// update, between the drains and the step, as `Simulate` walks it
+    /// (`2818–2822`). A `Vec` where the C# set is unordered: one prim per set
+    /// in the recording, and the order is then the deterministic first-set
+    /// order the per-prim walk attaches and arms in. Bounded by the prims the
+    /// scene holds — an id leaves when its prim leaves or its pair reaches
+    /// zero, and the walk prunes an id whose prim is gone.
+    script_forced: Vec<u32>,
     settings: SceneSettings,
     deterministic: bool,
     calls: Vec<String>,
@@ -2349,6 +2414,7 @@ impl RegionScene {
             slots: HandleSlots::default(),
             step_hub: None,
             next_attachment: 0,
+            script_forced: Vec::new(),
             settings,
             deterministic: created.deterministic,
             calls: Vec::new(),
@@ -2617,6 +2683,12 @@ impl RegionScene {
         self.drain_dirty_linksets();
         self.activate_more();
         for _ in 0..steps {
+            // `Simulate`'s order (`JoltScene.cs` 2818–2822, Pin9): the
+            // script forces arm and apply once per heartbeat, after the drains
+            // and before the backend step, so the provider runs in every
+            // collision slice of this update and a region-axes force is on the
+            // body before `Update2` accumulates it.
+            self.step_script_forces(dt);
             self.update(dt, collision_steps)?;
         }
         Ok(())
@@ -4028,6 +4100,7 @@ impl RegionScene {
                             actor,
                             place,
                             shape_none: prim.shape_none,
+                            script: ScriptState::default(),
                         },
                     );
                     id
@@ -5978,6 +6051,7 @@ impl RegionScene {
                 actor,
                 place,
                 shape_none,
+                script: ScriptState::default(),
             },
         );
         self.register_handle(id);
@@ -7385,6 +7459,514 @@ impl RegionScene {
         Ok(())
     }
 
+    /// `ApplyTorque` (`JoltPhysicsBackend.cs` 2811-2821, Pin9): the finite
+    /// guard, the resolve-to-dynamic and Jolt's `AddTorque`, as
+    /// [`Self::apply_force`] is for a force. The torque accumulates; Jolt
+    /// applies it in every collision step of the next `Update2` and clears it
+    /// after the last, and a sleeping body wakes. A non-finite torque is
+    /// refused, and so is a body the scene does not hold as dynamic, as C#'s
+    /// `TryResolveDynamic` resolves nothing there and the body's own motion is
+    /// the same under either answer.
+    pub(crate) fn apply_torque(&mut self, body: u32, torque: [f32; 3]) -> Result<(), NativeError> {
+        if !torque.iter().all(|v| v.is_finite()) {
+            self.note(format!(
+                "ApplyTorque rejected body={body:08X} torque={}",
+                fmt3(torque)
+            ));
+            return Err(NativeError::Bounds);
+        }
+        let Some(held) = self.find_held(body) else {
+            self.note(format!(
+                "ApplyTorque refused body={body:08X}: not a held dynamic body"
+            ));
+            return Err(NativeError::Body);
+        };
+        if !held.dynamic() {
+            self.note(format!("ApplyTorque refused body={body:08X}: not dynamic"));
+            return Err(NativeError::Body);
+        }
+        let _guard = system_lock();
+        let mut applied = vec3_of(torque);
+        // SAFETY:
+        // Ownership: the call neither takes nor frees the body.
+        // Lifetime: `applied` is a local Jolt copies before returning.
+        // Threading: the physics thread holds `system_lock`, outside
+        // `Update2`; a step listener's providers never run between updates.
+        // Bounds: `body` is one this system issued, not an index.
+        unsafe {
+            oxijolt_sys::JPH_BodyInterface_AddTorque(self.bodies, body, &mut applied);
+        }
+        self.note(format!(
+            "ApplyTorque body={body:08X} torque={}",
+            fmt3(torque)
+        ));
+        Ok(())
+    }
+
+    /// `GetBodyInertiaDiagonal` (`JoltPhysicsBackend.cs` 2546-2571, Pin9): the
+    /// local principal moments of inertia, read from the live motion
+    /// properties. Jolt stores the INVERSE diagonal, so each axis is inverted
+    /// and an axis the mass surgery locked (an inverse at or below zero) reads
+    /// zero — nothing turns about it. A body whose lock or properties cannot be
+    /// read answers the zero the C# answers for a non-dynamic body.
+    fn get_body_inertia_diagonal(&self, id: JPH_BodyID) -> [f32; 3] {
+        let _guard = system_lock();
+        // SAFETY:
+        // Ownership: the reads take nothing; the lock interface and the body's
+        // motion properties are the system's, alive until `Drop`.
+        // Lifetime: `held` and `inverse` are locals the calls fill and the
+        // unlock consumes; the diagonal outlives the block.
+        // Threading: the physics thread holds `system_lock` between updates;
+        // the read lock is the body's own, taken and released here, and
+        // `Update2` is not in flight.
+        // Bounds: one body, one diagonal, the ids this system issued.
+        unsafe {
+            let lock_iface = JPH_PhysicsSystem_GetBodyLockInterface(self.system);
+            if lock_iface.is_null() {
+                return [0.0; 3];
+            }
+            let mut held = JPH_BodyLockRead {
+                lockInterface: std::ptr::null(),
+                mutex: std::ptr::null_mut(),
+                body: std::ptr::null_mut(),
+            };
+            JPH_BodyLockInterface_LockRead(lock_iface, id, &mut held);
+            let mut diagonal = [0.0f32; 3];
+            if !held.body.is_null() {
+                // The read lock's body is `*const`; the binding's getter takes
+                // `*mut` because joltc's wrapper signature does, while Jolt's
+                // `Body::GetMotionProperties` is a const read of the body's
+                // motion-properties pointer — the C# reads it the same way
+                // under `LockRead` (`JoltPhysicsBackend.cs` 2556-2561). The
+                // cast writes nothing through the body, and the read lock holds
+                // it stable for the call.
+                let properties = JPH_Body_GetMotionProperties(held.body as *mut JPH_Body);
+                if !properties.is_null() {
+                    let mut inverse = zero_vec();
+                    JPH_MotionProperties_GetInverseInertiaDiagonal(properties, &mut inverse);
+                    diagonal[0] = if inverse.x > 0.0 {
+                        1.0 / inverse.x
+                    } else {
+                        0.0
+                    };
+                    diagonal[1] = if inverse.y > 0.0 {
+                        1.0 / inverse.y
+                    } else {
+                        0.0
+                    };
+                    diagonal[2] = if inverse.z > 0.0 {
+                        1.0 / inverse.z
+                    } else {
+                        0.0
+                    };
+                }
+            }
+            JPH_BodyLockInterface_UnlockRead(lock_iface, &mut held);
+            diagonal
+        }
+    }
+
+    /// `ActivateBody` (`JoltPhysicsBackend.cs` 2866-2874, Pin9): the engine
+    /// calls a step provider only for an awake body, and the provider's arm is
+    /// followed by this so a sleeping body the script just forced wakes. A
+    /// static body is skipped — it has nothing to wake — as the C# skips only
+    /// the Static motion type.
+    fn activate_body(&mut self, id: JPH_BodyID) {
+        let _guard = system_lock();
+        // SAFETY:
+        // Ownership: the calls read the body's motion type and activate it;
+        // neither takes nor frees the body.
+        // Lifetime: `bodies` lives until `Drop`; `id` is a body an entry of
+        // `prims` holds.
+        // Threading: the physics thread holds `system_lock` between updates;
+        // `Update2` is not in flight.
+        // Bounds: one body id from the walk's snapshot.
+        unsafe {
+            if JPH_BodyInterface_GetMotionType(self.bodies, id) != JPH_MotionType_Static {
+                JPH_BodyInterface_ActivateBody(self.bodies, id);
+            }
+        }
+    }
+
+    /// The part's orientation now: the live body's rotation with its axis
+    /// correction taken off (`JoltPrim.PrimOrientationOf`, `JoltPrim.cs`
+    /// 210-216) — the `Orientation` the setter reads to turn a local vector
+    /// into the prim's frame (1661), and the fallback path turns with (1741).
+    /// For a box the correction is the identity and this is the body's
+    /// rotation. A part with no body answers the carried pose.
+    fn prim_orientation_live(&self, local: u32) -> [f32; 4] {
+        let Some(held) = self.prims.get(&local) else {
+            return [0.0, 0.0, 0.0, 1.0];
+        };
+        if held.id == INVALID_BODY {
+            return held.place.rotation;
+        }
+        let axis = held.axis;
+        let id = held.id;
+        let _guard = system_lock();
+        let mut rotation = identity_quat();
+        // SAFETY:
+        // Ownership: the read takes nothing; the body is the entry's.
+        // Lifetime: `rotation` is a local Jolt fills before returning.
+        // Threading: the physics thread holds `system_lock` between updates;
+        // `Update2` is not in flight.
+        // Bounds: `id` is one this system issued.
+        unsafe {
+            JPH_BodyInterface_GetRotation(self.bodies, id, &mut rotation);
+        }
+        crate::script_force::prim_orientation(
+            axis,
+            [rotation.x, rotation.y, rotation.z, rotation.w],
+        )
+    }
+
+    /// Arms the attached provider with this update's terms — `Arm`'s store and
+    /// arm (`ScriptForceStepProvider.cs` 62-66), the attach having run already.
+    /// The provider's own fields, written between updates on the physics thread
+    /// while no `OnStep` is in flight, so the hub takes no lock: the listener
+    /// reads the list only inside `Update2`.
+    fn arm_step_provider(&mut self, attachment: u64, terms: crate::script_force::ScriptTerms) {
+        let Some(p) = self.step_hub else {
+            return;
+        };
+        // SAFETY:
+        // Ownership: the reborrow takes nothing; the hub is this scene's raw
+        // allocation, alive until `Drop`.
+        // Lifetime: the reborrow ends at this block's close.
+        // Threading: the physics thread is between updates; `Update2` is not in
+        // flight, so no `OnStep` reads the provider while this writes it.
+        // Bounds: one entry, found by the attachment id the attach returned.
+        unsafe {
+            let hub = &mut *p.as_ptr();
+            if let Some(entry) = hub
+                .providers
+                .iter_mut()
+                .find(|e| e.attachment == attachment)
+            {
+                entry.provider.arm(terms);
+            }
+        }
+    }
+
+    /// Disarms the attached provider and keeps it — the guard path's `Disarm`
+    /// (`ScriptForceStepProvider.cs` 70), as [`Self::arm_step_provider`] is for
+    /// the arm. Only the detaches take the provider off the body.
+    fn disarm_step_provider(&mut self, attachment: u64) {
+        let Some(p) = self.step_hub else {
+            return;
+        };
+        // SAFETY: as [`Self::arm_step_provider`]; the reborrow takes nothing
+        // and the physics thread is between updates.
+        unsafe {
+            let hub = &mut *p.as_ptr();
+            if let Some(entry) = hub
+                .providers
+                .iter_mut()
+                .find(|e| e.attachment == attachment)
+            {
+                entry.provider.disarm();
+            }
+        }
+    }
+
+    /// Writes back the attachment facts the walk changed: the attachment id,
+    /// the body it is on, and whether the provider object exists.
+    fn set_script_attachment(
+        &mut self,
+        local: u32,
+        attachment: Option<u64>,
+        attached_body: JPH_BodyID,
+        created: bool,
+    ) {
+        if let Some(held) = self.prims.get_mut(&local) {
+            held.script.attachment = attachment;
+            held.script.attached_body = attached_body;
+            held.script.created = created;
+        }
+    }
+
+    /// The forced-set walk `advance` runs once per heartbeat, between the
+    /// drains and the step (`JoltScene.Simulate` 2818-2822, Pin9): every prim
+    /// with a script force or torque set is walked in first-set order. Ids
+    /// whose prim left the scene are pruned here, so the set cannot grow past
+    /// the prims the scene holds.
+    fn step_script_forces(&mut self, dt: f32) {
+        if self.script_forced.is_empty() {
+            return;
+        }
+        let walk: Vec<u32> = self
+            .script_forced
+            .iter()
+            .copied()
+            .filter(|id| self.prims.contains_key(id))
+            .collect();
+        self.script_forced.retain(|id| self.prims.contains_key(id));
+        for local in walk {
+            self.step_script_forces_one(local, dt);
+        }
+    }
+
+    /// `JoltPrim.StepScriptForces` (`JoltPrim.cs` 1698-1746, Pin9), for one
+    /// part of the forced set. A region-axes force or torque is applied here as
+    /// an engine force, which Jolt adds in every collision slice of the update;
+    /// a local one is handed to the body's step provider, which turns it with
+    /// the body in each slice. The C# also guards `_selected` and an active
+    /// vehicle; this scene holds neither on a part, so neither can fire here.
+    fn step_script_forces_one(&mut self, local: u32, dt: f32) {
+        // The part's state, copied out so the backend calls below take `self`
+        // freely — the C# reads it under `_scriptForceLock` (1707-1713), and
+        // the scene is confined to the physics thread between updates.
+        let (id, axis, physical, mass, mut script) = {
+            let Some(held) = self.prims.get(&local) else {
+                return;
+            };
+            (
+                held.id,
+                held.axis,
+                held.prim.physical,
+                held.body_mass,
+                held.script,
+            )
+        };
+        let mut created = script.created;
+        // The guard (1700): a part that is not physical, or whose body is gone,
+        // disarms the provider and keeps it attached.
+        if !physical || id == INVALID_BODY {
+            if let Some(attachment) = script.attachment {
+                self.disarm_step_provider(attachment);
+            }
+            return;
+        }
+        // The body-frame copies, read only for a local vector (1711-1712).
+        let force_in_body = if script.force_local {
+            script.force_in_body
+        } else {
+            [0.0; 3]
+        };
+        let torque_in_body = if script.torque_local {
+            script.torque_in_body
+        } else {
+            [0.0; 3]
+        };
+        // A region-axes force or torque rides the engine's accumulated force
+        // (1714-1717), cut to the cap the speed limit allows in one step. A
+        // body the engine will not take a force for is a no-op, as C#'s
+        // `TryResolveDynamic` resolves nothing there.
+        if script.force != [0.0; 3] && !script.force_local {
+            let limited =
+                crate::script_force::limit_force(script.force, MAX_LINEAR_SPEED, mass, dt);
+            let _ = self.apply_force(id, limited);
+        }
+        if script.torque != [0.0; 3] && !script.torque_local {
+            let inertia = self.get_body_inertia_diagonal(id);
+            let limited =
+                crate::script_force::limit_torque(script.torque, max_angular_speed(), inertia, dt);
+            let _ = self.apply_torque(id, limited);
+        }
+        // No body-frame term: the provider comes off (1719-1723) and the walk
+        // ends. A region-axes-only force never creates one, so `created` stays
+        // as it was and the recording's `armed` reads −1 for the world case.
+        if force_in_body == [0.0; 3] && torque_in_body == [0.0; 3] {
+            if let Some(attachment) = script.attachment {
+                self.detach_step_force_provider(attachment);
+                script.attachment = None;
+            }
+            self.set_script_attachment(local, script.attachment, script.attached_body, created);
+            return;
+        }
+        // The provider path (1724-1745). The provider object exists from here
+        // (C# `??= new`), created or not the arm succeeds.
+        created = true;
+        let inertia = self.get_body_inertia_diagonal(id);
+        let smallest = crate::script_force::smallest_positive_inertia(inertia);
+        // The impulses over one collision step that bring the body from rest to
+        // the engine's speed cap, as LimitForce and LimitTorque do for a whole
+        // update (1730-1733).
+        let max_impulse = MAX_LINEAR_SPEED * mass;
+        let max_angular_impulse = smallest.map_or(0.0, |s| max_angular_speed() * s);
+        let terms = crate::script_force::ScriptTerms {
+            force: force_in_body,
+            torque: torque_in_body,
+            max_impulse,
+            max_angular_impulse,
+            axis,
+        };
+        // Attach or reuse (1727's reuse check, `ScriptForceStepProvider.cs`
+        // 89-90): the same body keeps its attachment; a new one takes a fresh
+        // provider, the old having left with the body it was on.
+        let attached = if script.attachment.is_some() && script.attached_body == id {
+            true
+        } else {
+            if let Some(old) = script.attachment {
+                self.detach_step_force_provider(old);
+            }
+            script.attachment = None;
+            match self.attach_step_force_provider(
+                id,
+                Box::new(crate::script_force::ScriptForceProvider::new()),
+            ) {
+                Ok(fresh) => {
+                    script.attachment = Some(fresh);
+                    script.attached_body = id;
+                    true
+                }
+                // The body is gone from the backend or the cap refused: C#'s
+                // `Arm` returns false and the fallback below runs (1739).
+                Err(_) => false,
+            }
+        };
+        if attached {
+            if let Some(attachment) = script.attachment {
+                self.arm_step_provider(attachment, terms);
+            }
+            // The engine calls a provider only for an awake body; ActivateBody
+            // wakes a sleeping one (1736-1737).
+            self.activate_body(id);
+            self.set_script_attachment(local, script.attachment, script.attached_body, created);
+            return;
+        }
+        // The fallback (1740-1745): a backend that takes no step provider turns
+        // the vector by the body's rotation now, once per update, as an engine
+        // force. The rotation is the part's `Orientation` (1741).
+        let rotation = self.prim_orientation_live(local);
+        if force_in_body != [0.0; 3] {
+            let turned = crate::script_force::om_rotate(force_in_body, rotation);
+            let limited = crate::script_force::limit_force(turned, MAX_LINEAR_SPEED, mass, dt);
+            let _ = self.apply_force(id, limited);
+        }
+        if torque_in_body != [0.0; 3] {
+            let turned = crate::script_force::om_rotate(torque_in_body, rotation);
+            let limited =
+                crate::script_force::limit_torque(turned, max_angular_speed(), inertia, dt);
+            let _ = self.apply_torque(id, limited);
+        }
+        self.set_script_attachment(local, script.attachment, script.attached_body, created);
+    }
+
+    /// `JoltPrim.SetScriptForce` (`JoltPrim.cs` 1657-1672, Pin9): the script
+    /// layer's `llSetForce` — the region-axes vector as of the call, kept on
+    /// the root's actor and, for a local one, also turned into the prim's frame
+    /// so it turns with the body. A welded child hands the call to its root
+    /// (1660); the vectors survive a body recreate (1606-1610). Returns whether
+    /// the part took it: false for a vector that is not a number (the actor's
+    /// guard rejects and keeps the last, 1659) or a local the scene does not
+    /// hold. The LSL side that calls this in production is Phase 4 (Q464); the
+    /// recording and this row's tests are the callers until then.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn set_script_force(
+        &mut self,
+        local: u32,
+        force: [f32; 3],
+        force_local: bool,
+    ) -> bool {
+        let failed = unusable_floats(&force, false);
+        if failed > 0 {
+            report_prim_finite(force.len() as u64, failed as u64, ROUTE_SCRIPT);
+            self.note(format!("SetScriptForce refused local={local:X}"));
+            return false;
+        }
+        if let Some(root) = self.linked_to.get(&local).copied() {
+            return self.set_script_force(root, force, force_local);
+        }
+        // `Orientation` as of the call (1661), read before the store.
+        let orientation = self.prim_orientation_live(local);
+        let detach = {
+            let Some(held) = self.prims.get_mut(&local) else {
+                return false;
+            };
+            held.script.force = force;
+            held.script.force_local = force_local;
+            // A local vector is kept in the prim's frame (1667); a region-axes
+            // one leaves the body-frame copy at the zero the walk reads it as
+            // when it decides the provider's terms.
+            held.script.force_in_body = if force_local {
+                crate::script_force::force_in_body(force, orientation)
+            } else {
+                [0.0; 3]
+            };
+            // `on` is the pair no longer both zero (1668): the set membership
+            // and the detach both follow it.
+            let on = held.script.force != [0.0; 3] || held.script.torque != [0.0; 3];
+            if on {
+                if !self.script_forced.contains(&local) {
+                    self.script_forced.push(local);
+                }
+            } else {
+                self.script_forced.retain(|id| *id != local);
+            }
+            if on {
+                None
+            } else {
+                held.script.attachment.take()
+            }
+        };
+        if let Some(attachment) = detach {
+            // No per-update call will come for a prim out of the set (1671).
+            self.detach_step_force_provider(attachment);
+        }
+        self.note(format!(
+            "SetScriptForce local={local:X} force={} local={force_local}",
+            fmt3(force)
+        ));
+        true
+    }
+
+    /// `JoltPrim.SetScriptTorque` (`JoltPrim.cs` 1640-1655, Pin9), as
+    /// [`Self::set_script_force`] is for the force: the region-axes torque, the
+    /// prim-frame copy for a local one, the root forward and the set membership
+    /// on the pair.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn set_script_torque(
+        &mut self,
+        local: u32,
+        torque: [f32; 3],
+        torque_local: bool,
+    ) -> bool {
+        let failed = unusable_floats(&torque, false);
+        if failed > 0 {
+            report_prim_finite(torque.len() as u64, failed as u64, ROUTE_SCRIPT);
+            self.note(format!("SetScriptTorque refused local={local:X}"));
+            return false;
+        }
+        if let Some(root) = self.linked_to.get(&local).copied() {
+            return self.set_script_torque(root, torque, torque_local);
+        }
+        let orientation = self.prim_orientation_live(local);
+        let detach = {
+            let Some(held) = self.prims.get_mut(&local) else {
+                return false;
+            };
+            held.script.torque = torque;
+            held.script.torque_local = torque_local;
+            held.script.torque_in_body = if torque_local {
+                crate::script_force::force_in_body(torque, orientation)
+            } else {
+                [0.0; 3]
+            };
+            let on = held.script.force != [0.0; 3] || held.script.torque != [0.0; 3];
+            if on {
+                if !self.script_forced.contains(&local) {
+                    self.script_forced.push(local);
+                }
+            } else {
+                self.script_forced.retain(|id| *id != local);
+            }
+            if on {
+                None
+            } else {
+                held.script.attachment.take()
+            }
+        };
+        if let Some(attachment) = detach {
+            self.detach_step_force_provider(attachment);
+        }
+        self.note(format!(
+            "SetScriptTorque local={local:X} torque={} local={torque_local}",
+            fmt3(torque)
+        ));
+        true
+    }
+
     /// `SetBodyRotationLocks` (`JoltPhysicsBackend.cs` 2490-2516, Pin9): the
     /// locks byte (1 = x, 2 = y, 4 = z), the unchanged-skip, the record, and
     /// — on a dynamic body — [`apply_mass_properties`] under the body's write
@@ -7656,6 +8238,7 @@ impl RegionScene {
                 },
                 listener: std::ptr::null_mut(),
                 providers: Vec::new(),
+                fires: 0,
                 bodies: no_lock,
             });
             // SAFETY:
@@ -7740,6 +8323,20 @@ impl RegionScene {
     /// before destroying the body (`JoltPhysicsBackend.cs` 2239), so a
     /// dispatch can never see an entry whose body is gone.
     fn drop_providers_of_body(&mut self, body: JPH_BodyID) {
+        // A body's destroy takes its attachment with it, and the prim that
+        // owned it forgets the attachment id: the walk's reuse check compares
+        // Jolt body ids, and Jolt's body manager recycles an id a destroy
+        // frees, so a surviving id could read as "the provider is still there"
+        // for the next body that draws the same id. C# compares backend
+        // handles, which its table never reuses (`BodyId.Value`, the
+        // generation-unique handle); the clear here is the Rust equivalent, and
+        // observationally identical — a stale flag reads zero either way, the
+        // entry being gone. A prim that already left `prims` finds nothing to
+        // clear, its state having gone with it.
+        if let Some(held) = self.prims.values_mut().find(|held| held.id == body) {
+            held.script.attachment = None;
+            held.script.attached_body = INVALID_BODY;
+        }
         let Some(p) = self.step_hub else {
             return;
         };
@@ -11920,6 +12517,16 @@ struct StepHub {
     listener: *mut JPH_PhysicsStepListener,
     /// The providers in attach order.
     providers: Vec<ProviderEntry>,
+    /// How many times the listener has fired: one per collision slice while a
+    /// provider is attached, as the C# test counter counts it per
+    /// `RunStepProviders` call regardless of the list
+    /// (`JoltPhysicsBackend.StepProviders.cs` 218–222, Pin9 — the listener is
+    /// registered only while the list is non-empty, `EnsureStepListener` /
+    /// `DropStepListener`). The recording's `slices` column is the per-beat
+    /// delta of this. Written only inside `Update2`, on the stepping thread or
+    /// a Jolt worker; Jolt runs an update's slices one after another, so the
+    /// plain add needs no atomic, and the readout reads it between updates.
+    fires: u64,
     /// The no-lock body interface, set once at create: the only interface
     /// OnStep may use — the locking one would wait on the step that holds it.
     bodies: *mut JPH_BodyInterface,
@@ -11939,6 +12546,31 @@ struct StepHub {
 /// provider instead, and a Rust provider has nothing to throw.
 pub(crate) trait StepForceProvider: Send {
     fn on_step(&mut self, body: StepBody<'_>, step: StepInfo);
+
+    /// The Q127 seam: the terms one update's script-force walk writes before
+    /// arming the provider (`ScriptForceStepProvider.Arm`,
+    /// `ScriptForceStepProvider.cs` 58-68, Pin9 — the C# also attaches there;
+    /// the scene owns the attachment and arms through the hub, so a failed
+    /// attach never arms). Only the scene's script-force walk calls this, on
+    /// the provider it attached; the other providers keep the default, and
+    /// nothing calls it on them. The terms live in [`crate::script_force`],
+    /// the port of the pin's provider.
+    fn arm(&mut self, _terms: crate::script_force::ScriptTerms) {}
+
+    /// Disarm, keeping the attachment — `Disarm`
+    /// (`ScriptForceStepProvider.cs` 70, Pin9). The guard path leaves a
+    /// disarmed provider attached and silent; only the detaches take it off.
+    fn disarm(&mut self) {}
+
+    /// Whether the provider is armed for this update's slices — `Armed`
+    /// (`ScriptForceStepProvider.cs` 51, Pin9), the recording's readout. The
+    /// production walk never reads it (a provider is armed before the step and
+    /// the last slice disarms it, both inside the update); only the test
+    /// readout between updates does, so it is dead outside tests.
+    #[cfg_attr(not(test), allow(dead_code))]
+    fn armed(&self) -> bool {
+        false
+    }
 }
 
 /// The collision step a provider is called for (`StepInfo`,
@@ -12135,6 +12767,13 @@ unsafe fn run_step_providers(hub: *mut StepHub, context: *const JPH_PhysicsStepL
         is_last_step: (*context).isLastStep != 0,
     };
     let bodies = hub.bodies;
+    // One count per listener call, as the C# test counter increments per
+    // `RunStepProviders` call regardless of the list length
+    // (`StepProviders.cs` 218–222): the listener is registered only while a
+    // provider is attached, so while one is this is the collision-slice count.
+    // Jolt runs an update's slices one after another, so the plain add needs
+    // no atomic, and the readout reads it between updates.
+    hub.fires += 1;
     for entry in &mut hub.providers {
         // SAFETY:
         // Ownership: the call reads the body's active flag and does not take
@@ -16137,6 +16776,61 @@ mod tests {
             .map_or(0, |p| unsafe { (*p.as_ptr()).providers.len() })
     }
 
+    /// The body handle the recording's `handle` column reads — the backend
+    /// handle `TryGetBodyState` reports, for the body a placed part holds.
+    /// `u32::MAX` for a local the scene does not hold.
+    fn prim_handle(scene: &RegionScene, local: u32) -> u32 {
+        scene
+            .prims
+            .get(&local)
+            .map_or(u32::MAX, |held| scene.handle_of(held.id))
+    }
+
+    /// How many times the step listener has fired: the recording's `slices`
+    /// column is the per-beat delta of this, one fire per collision slice while
+    /// a provider is attached.
+    fn listener_fires(scene: &RegionScene) -> u64 {
+        // SAFETY:
+        // Ownership: the read takes nothing; the count is the hub's own.
+        // Lifetime: the hub is this scene's raw allocation, alive until
+        // `Drop` frees it after the listener is off.
+        // Threading: the count is written only inside `Update2`; this read runs
+        // on the physics thread between updates, where no slice is in flight.
+        // Bounds: one hub, one counter.
+        scene.step_hub.map_or(0, |p| unsafe { (*p.as_ptr()).fires })
+    }
+
+    /// The recording's `armed` column: −1 before the script-force path has run
+    /// for the part (no provider object exists, `JoltPrim.cs` 1724's `??=` has
+    /// not fired), else the provider's armed flag — 0 between updates, the last
+    /// slice of the previous one having disarmed it (`ScriptForceStepProvider.cs`
+    /// 132-135), and 0 again once it is detached and kept.
+    fn script_armed(scene: &RegionScene, local: u32) -> i32 {
+        let Some(held) = scene.prims.get(&local) else {
+            return -1;
+        };
+        if !held.script.created {
+            return -1;
+        }
+        let Some(attachment) = held.script.attachment else {
+            return 0;
+        };
+        let Some(p) = scene.step_hub else {
+            return 0;
+        };
+        // SAFETY:
+        // Ownership: the read takes nothing; the hub is this scene's raw
+        // allocation. Lifetime: the reborrow ends at this call. Threading: the
+        // provider's flag is written only between updates on this thread or
+        // inside `Update2`; this read is on the physics thread between updates.
+        // Bounds: one entry, found by the attachment id.
+        let hub = unsafe { &*p.as_ptr() };
+        hub.providers
+            .iter()
+            .find(|entry| entry.attachment == attachment)
+            .map_or(0, |entry| i32::from(entry.provider.armed()))
+    }
+
     /// The toggle's destroy takes the old body's providers with it, as every
     /// other destroy this scene runs does: C#'s `RemoveBody` drops the body's
     /// step providers before the destroy (`JoltPhysicsBackend.cs` 2239, Pin9
@@ -16212,6 +16906,515 @@ mod tests {
                 !scene.has_step_listener(),
                 "the listener came back with the toggle"
             );
+            Ok(())
+        });
+    }
+
+    /// One recorded beat's float and structural columns, as the bits the
+    /// recording holds and the sample this scene read.
+    #[derive(Clone, Copy)]
+    struct RecordedBeat {
+        float: [u32; 13],
+        awake: i32,
+        providers: i32,
+        slices: i32,
+        armed: i32,
+        handle: u32,
+    }
+
+    /// One command the case gives the prim at one beat, applied in the input
+    /// phase before that beat's step, as the harness's `Input` does.
+    enum ScriptCmd {
+        Force {
+            value: [f32; 3],
+            local: bool,
+        },
+        Torque {
+            value: [f32; 3],
+            local: bool,
+        },
+        /// The two zeroing calls the clear means: force first, then the torque
+        /// that takes the pair to zero and detaches (`ScriptForceOracle.cs`
+        /// 475-480).
+        Clear,
+        Physical {
+            on: bool,
+        },
+    }
+
+    struct PlanStep {
+        beat: usize,
+        cmd: ScriptCmd,
+    }
+
+    /// One beat's observation off the live body: the float state and the
+    /// provider facts the recording's columns hold.
+    #[derive(Clone, Copy)]
+    struct BeatSample {
+        float: [f32; 13],
+        awake: i32,
+        providers: i32,
+        slices: i32,
+        armed: i32,
+        handle: u32,
+    }
+
+    fn parse_recorded_beat(line: &str) -> RecordedBeat {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        assert_eq!(words[0], "beat", "{line}");
+        let value = |key: &str| -> u32 {
+            let word = words
+                .iter()
+                .find(|w| w.starts_with(&format!("{key}=")))
+                .unwrap_or_else(|| panic!("{key} missing in {line}"));
+            u32::from_str_radix(word.split_once('=').expect("key=value").1, 16)
+                .unwrap_or_else(|e| panic!("{key} is not hex: {e}"))
+        };
+        let int = |key: &str| -> i32 {
+            let word = words
+                .iter()
+                .find(|w| w.starts_with(&format!("{key}=")))
+                .unwrap_or_else(|| panic!("{key} missing in {line}"));
+            word.split_once('=')
+                .expect("key=value")
+                .1
+                .parse()
+                .unwrap_or_else(|e| panic!("{key} is not an int: {e}"))
+        };
+        // The handle is the backend's decimal handle, not a float word.
+        let handle_word = words
+            .iter()
+            .find(|w| w.starts_with("handle="))
+            .expect("handle");
+        RecordedBeat {
+            float: [
+                value("px"),
+                value("py"),
+                value("pz"),
+                value("vx"),
+                value("vy"),
+                value("vz"),
+                value("wx"),
+                value("wy"),
+                value("wz"),
+                value("qx"),
+                value("qy"),
+                value("qz"),
+                value("qw"),
+            ],
+            awake: int("awake"),
+            providers: int("providers"),
+            slices: int("slices"),
+            armed: int("armed"),
+            handle: handle_word
+                .split_once('=')
+                .expect("key=value")
+                .1
+                .parse()
+                .expect("the handle is decimal"),
+        }
+    }
+
+    fn parse_script_plan(block: &str) -> Vec<PlanStep> {
+        block
+            .lines()
+            .filter(|line| line.starts_with("cmd "))
+            .map(|line| {
+                let words: Vec<&str> = line.split_whitespace().collect();
+                let beat: usize = words[1].parse().expect("the beat");
+                let cmd = match words[2] {
+                    "force" | "torque" => {
+                        let word = |i: usize| -> f32 {
+                            f32::from_bits(u32::from_str_radix(words[i], 16).expect("hex"))
+                        };
+                        let value = [word(3), word(4), word(5)];
+                        assert_eq!(words[6], "local", "{line}");
+                        let local = words[7] == "1";
+                        if words[2] == "force" {
+                            ScriptCmd::Force { value, local }
+                        } else {
+                            ScriptCmd::Torque { value, local }
+                        }
+                    }
+                    "clear" => ScriptCmd::Clear,
+                    "physical" => ScriptCmd::Physical {
+                        on: words[3] == "1",
+                    },
+                    other => panic!("unknown command {other}"),
+                };
+                PlanStep { beat, cmd }
+            })
+            .collect()
+    }
+
+    fn apply_script_cmd(scene: &mut RegionScene, local: u32, cmd: &ScriptCmd) {
+        match cmd {
+            ScriptCmd::Force { value, local: l } => {
+                assert!(
+                    scene.set_script_force(local, *value, *l),
+                    "the force was refused"
+                );
+            }
+            ScriptCmd::Torque { value, local: l } => {
+                assert!(
+                    scene.set_script_torque(local, *value, *l),
+                    "the torque was refused"
+                );
+            }
+            ScriptCmd::Clear => {
+                assert!(scene.set_script_force(local, [0.0; 3], false));
+                assert!(scene.set_script_torque(local, [0.0; 3], false));
+            }
+            ScriptCmd::Physical { on } => {
+                assert!(
+                    scene
+                        .set_prim_physical(local, *on, None)
+                        .expect("the toggle")
+                        .applied,
+                    "the toggle was refused"
+                );
+            }
+        }
+    }
+
+    /// The recording's box as a placed prim: the analytic box at the recorded
+    /// half extents (the recorded size is the full extent, as
+    /// `ContactScenarios.BoxSize` and `float_on_water_prim` both read it), at
+    /// the case's start pose, with the recorded dynamics and material.
+    fn script_force_box(recording: &str, block: &str, local: u32) -> crate::ScenePrim {
+        let size = fixture_bits(recording, "size");
+        let pos = fixture_bits(block, "pos");
+        let bits = |word: u32| f32::from_bits(word);
+        crate::ScenePrim {
+            local,
+            shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box {
+                half: [
+                    bits(size[0]) / 2.0,
+                    bits(size[1]) / 2.0,
+                    bits(size[2]) / 2.0,
+                ],
+            }),
+            position: [bits(pos[0]), bits(pos[1]), bits(pos[2])],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            sensor: false,
+            phantom: false,
+            physical: true,
+            convex: false,
+            shape_none: false,
+            dynamics: Some(crate::PrimDynamics {
+                density: hex_f32(fixture_word(recording, "density")),
+                gravity_modifier: hex_f32(fixture_word(recording, "gravity_modifier")),
+                buoyancy: hex_f32(fixture_word(recording, "buoyancy")),
+            }),
+            link_root: local,
+            friction: hex_f32(fixture_word(recording, "friction")),
+            restitution: hex_f32(fixture_word(recording, "restitution")),
+        }
+    }
+
+    /// P3.46 (Q127): constant force and torque — the pin's script-force path
+    /// (`ScriptForceStepProvider.cs`, `JoltPrim.StepScriptForces` 1698-1746,
+    /// `JoltScene.Simulate` 2818-2822) end to end against the recording
+    /// (`script-force.txt`, Pin9). A region-axes force or torque rides the
+    /// engine's accumulated force and attaches no provider; a local one is
+    /// turned into the prim's frame at the setter and handed to the body's step
+    /// provider, which turns it with the body in every collision slice. The six
+    /// cases tell the two paths, the clear's detach, the recreate's freeze and
+    /// re-attach, and the two cap paths apart by bits: the world cap saturates
+    /// at the engine's speed limit, the local cap at the provider's per-slice
+    /// impulse cap, and the two equilibrate at different velocities.
+    ///
+    /// Every beat is compared on every column. On linux-x64 — the host D150
+    /// pins the bits to — all thirteen float columns are exact; elsewhere the
+    /// position and velocity take the free-flight envelope and the angular
+    /// velocity a loose one, the rotation staying pinned to linux-x64. The
+    /// provider, slice, armed and handle columns are structural and exact
+    /// everywhere. The cross-case identity the recording holds — the recreate's
+    /// beats 10-11 are the clear's beats 8-9 bit for bit but for the handle,
+    /// the freeze carrying the beat-7 state the force then steps — is asserted
+    /// between the two Rust runs on every host, which is the deterministic
+    /// engine's own proof and needs no pin.
+    #[test]
+    fn the_script_force_channel_matches_the_recording() {
+        let _hold = hold_jolt();
+        let recording = include_str!("../../../fixtures/jolt-record/script-force.txt");
+        assert_eq!(fixture_word(recording, "format"), "1");
+        assert_eq!(fixture_word(recording, "channel"), "harness");
+        assert_eq!(fixture_word(recording, "scenario"), "script-force");
+        assert_eq!(
+            fixture_word(recording, "baseline"),
+            "det-886e0886-linux-x64"
+        );
+        assert_eq!(fixture_word(recording, "rate_hz"), "11");
+        assert_eq!(fixture_word(recording, "physics_rate_hz"), "0");
+        assert_eq!(fixture_word(recording, "warmup"), "1");
+        assert_eq!(fixture_word(recording, "reads"), "2");
+        let heartbeat = hex_f32(fixture_word(recording, "heartbeat"));
+        assert_eq!(
+            heartbeat.to_bits(),
+            (1.0 / HEARTBEAT_HZ as f32).to_bits(),
+            "the recording's heartbeat is 1/11"
+        );
+        assert_eq!(
+            hex_f32(fixture_word(recording, "gravity_z")).to_bits(),
+            GRAVITY_Z.to_bits(),
+            "the shipped gravity"
+        );
+        let collision_steps: i32 = fixture_word(recording, "collision_steps")
+            .parse()
+            .expect("collision steps");
+        assert_eq!(collision_steps, 6);
+        let water = hex_f32(fixture_word(recording, "water"));
+        let ground = hex_f32(fixture_word(recording, "ground_z"));
+        let mass_want = hex_f32(fixture_word(recording, "mass"));
+        assert_eq!(
+            hex_f32(fixture_word(recording, "cap_linear")).to_bits(),
+            MAX_LINEAR_SPEED.to_bits(),
+            "the linear cap is the engine's"
+        );
+        assert_eq!(
+            hex_f32(fixture_word(recording, "cap_angular")).to_bits(),
+            max_angular_speed().to_bits(),
+            "the angular cap is the engine's"
+        );
+        let local = fixture_word(recording, "box_local")
+            .parse::<u32>()
+            .expect("box local");
+        let exact = cfg!(all(target_os = "linux", target_arch = "x86_64"));
+
+        // The two cases the cross-case identity joins, captured as the runs
+        // produced them.
+        let mut clear_run: Option<Vec<BeatSample>> = None;
+        let mut recreate_run: Option<Vec<BeatSample>> = None;
+
+        for name in [
+            "world",
+            "local",
+            "clear",
+            "recreate",
+            "cap-world",
+            "cap-local",
+        ] {
+            let block = case_block(recording, name);
+            let beats: usize = fixture_word(block, "beats").parse().expect("beats");
+            let recorded: Vec<RecordedBeat> = block
+                .lines()
+                .filter(|line| line.starts_with("beat "))
+                .map(parse_recorded_beat)
+                .collect();
+            assert_eq!(recorded.len(), beats, "{name}: the trace is the run");
+            let plan = parse_script_plan(block);
+            let spin_words = fixture_word(block, "spin");
+            let spin = if spin_words == "none" {
+                None
+            } else {
+                let mut words = spin_words.split_whitespace();
+                let mut word = || {
+                    f32::from_bits(
+                        u32::from_str_radix(words.next().expect("a spin word"), 16).expect("hex"),
+                    )
+                };
+                Some([word(), word(), word()])
+            };
+
+            let got: Vec<BeatSample> = run_scene({
+                move |scene| {
+                    scene.set_height_map(&level_map(ground))?;
+                    scene.set_water_height(water)?;
+                    // The warm-up step the harness runs before Setup, ahead of
+                    // the box's first step.
+                    scene.advance(1, heartbeat, collision_steps)?;
+                    let prim = script_force_box(recording, block, local);
+                    assert_eq!(
+                        scene.sync_prims(&[], std::slice::from_ref(&prim)),
+                        1,
+                        "{name}: the box is placed"
+                    );
+                    let created = scene
+                        .prim_read(local)
+                        .and_then(|read| read.mass)
+                        .expect("the placed box has a backend mass");
+                    assert_eq!(
+                        created.to_bits(),
+                        mass_want.to_bits(),
+                        "{name}: the box mass the recording holds"
+                    );
+                    if let Some(spin) = spin {
+                        scene.set_prim_angular(local, spin);
+                    }
+                    let mut out = Vec::with_capacity(beats);
+                    let mut prev_fires = listener_fires(scene);
+                    for beat in 0..beats {
+                        for step in plan.iter().filter(|step| step.beat == beat) {
+                            apply_script_cmd(scene, local, &step.cmd);
+                        }
+                        scene.advance(1, heartbeat, collision_steps)?;
+                        let states = scene.read_prims()?;
+                        assert_eq!(states.len(), 1, "{name} beat {beat}: one placed prim");
+                        let (state, active) = (states[0].1, states[0].2);
+                        let fires = listener_fires(scene);
+                        out.push(BeatSample {
+                            float: [
+                                state.position[0],
+                                state.position[1],
+                                state.position[2],
+                                state.velocity[0],
+                                state.velocity[1],
+                                state.velocity[2],
+                                state.angular[0],
+                                state.angular[1],
+                                state.angular[2],
+                                state.rotation[0],
+                                state.rotation[1],
+                                state.rotation[2],
+                                state.rotation[3],
+                            ],
+                            awake: i32::from(active),
+                            providers: provider_count(scene) as i32,
+                            slices: (fires - prev_fires) as i32,
+                            armed: script_armed(scene, local),
+                            handle: prim_handle(scene, local),
+                        });
+                        prev_fires = fires;
+                    }
+                    Ok(out)
+                }
+            });
+            for (index, sample) in got.iter().enumerate() {
+                let want = &recorded[index];
+                // The structural columns, exact on every host.
+                assert_eq!(sample.awake, want.awake, "{name} beat {index} awake");
+                assert_eq!(
+                    sample.providers, want.providers,
+                    "{name} beat {index} providers"
+                );
+                assert_eq!(sample.slices, want.slices, "{name} beat {index} slices");
+                assert_eq!(sample.armed, want.armed, "{name} beat {index} armed");
+                assert_eq!(sample.handle, want.handle, "{name} beat {index} handle");
+                // The float columns.
+                if exact {
+                    for column in 0..13 {
+                        assert_eq!(
+                            sample.float[column].to_bits(),
+                            want.float[column],
+                            "{name} beat {index} float {column}"
+                        );
+                    }
+                } else {
+                    for axis in 0..3 {
+                        assert!(
+                            (sample.float[axis] - f32::from_bits(want.float[axis])).abs() <= 0.001,
+                            "{name} beat {index} position {axis} was {}",
+                            sample.float[axis]
+                        );
+                        assert!(
+                            (sample.float[3 + axis] - f32::from_bits(want.float[3 + axis])).abs()
+                                <= 0.01,
+                            "{name} beat {index} velocity {axis} was {}",
+                            sample.float[3 + axis]
+                        );
+                        assert!(
+                            (sample.float[6 + axis] - f32::from_bits(want.float[6 + axis])).abs()
+                                <= 0.05,
+                            "{name} beat {index} angular {axis} was {}",
+                            sample.float[6 + axis]
+                        );
+                    }
+                    // The rotation stays pinned to linux-x64: a quaternion's
+                    // two signs are one rotation, so a loose per-component
+                    // envelope off this host proves nothing.
+                }
+            }
+            if name == "clear" {
+                clear_run = Some(got);
+            } else if name == "recreate" {
+                recreate_run = Some(got);
+            }
+        }
+
+        // The cross-case identity, on every host and bit for bit: the recreate's
+        // beats 10-11 are the clear's beats 8-9 but for the handle. The freeze
+        // at beats 8-9 carries the beat-7 state, and the force applied to it at
+        // beat 10 lands on the bits seven continuous force steps reach at the
+        // clear's beat 8 — the deterministic engine's own proof that the
+        // recreate carries the pose and motion the pin carries.
+        let clear = clear_run.expect("the clear case ran");
+        let recreate = recreate_run.expect("the recreate case ran");
+        for (recreate_beat, clear_beat) in [(10usize, 8usize), (11, 9)] {
+            let r = &recreate[recreate_beat];
+            let c = &clear[clear_beat];
+            for column in 0..13 {
+                assert_eq!(
+                    r.float[column].to_bits(),
+                    c.float[column].to_bits(),
+                    "recreate beat {recreate_beat} float {column} differs from clear beat {clear_beat}"
+                );
+            }
+            assert_eq!(r.awake, c.awake, "recreate beat {recreate_beat} awake");
+            assert_eq!(
+                r.providers, c.providers,
+                "recreate beat {recreate_beat} providers"
+            );
+            assert_eq!(r.slices, c.slices, "recreate beat {recreate_beat} slices");
+            assert_eq!(r.armed, c.armed, "recreate beat {recreate_beat} armed");
+        }
+    }
+
+    /// The setter's finite guard, which the recording never sends: a force or
+    /// torque that is not a number is refused (`JoltPrim.cs` 1659, 1642 —
+    /// `NonFiniteGuard.Rejected` logs and returns before the store), leaves the
+    /// part's last vector and its set membership alone, and attaches nothing.
+    #[test]
+    fn the_script_force_setters_refuse_what_is_not_a_number() {
+        let _hold = hold_jolt();
+        run_scene(|scene| {
+            let prim = ScenePrim {
+                local: 5150,
+                shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box {
+                    half: [0.25; 3],
+                }),
+                position: [128.0, 128.0, 45.0],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                sensor: false,
+                phantom: false,
+                physical: true,
+                convex: false,
+                shape_none: false,
+                dynamics: Some(crate::PrimDynamics {
+                    density: 1000.0,
+                    gravity_modifier: 1.0,
+                    buoyancy: 0.0,
+                }),
+                link_root: 5150,
+                friction: 0.6,
+                restitution: 0.0,
+            };
+            assert_eq!(scene.sync_prims(&[], std::slice::from_ref(&prim)), 1);
+            let refused = f32::NAN;
+            assert!(!scene.set_script_force(5150, [refused, 0.0, 0.0], true));
+            assert!(!scene.set_script_torque(5150, [0.0, f32::INFINITY, 0.0], false));
+            assert_eq!(
+                provider_count(scene),
+                0,
+                "a refused vector attached a provider"
+            );
+            assert!(
+                !scene.has_step_listener(),
+                "a refused vector registered the listener"
+            );
+            assert_eq!(
+                script_armed(scene, 5150),
+                -1,
+                "a refused vector ran the walk"
+            );
+            assert_eq!(
+                scene.script_forced.len(),
+                0,
+                "a refused vector joined the set"
+            );
+            // The finite vector after the refusals is taken, and joins the set.
+            assert!(scene.set_script_force(5150, [25.0, 0.0, 0.0], true));
+            assert_eq!(scene.script_forced.len(), 1);
             Ok(())
         });
     }
