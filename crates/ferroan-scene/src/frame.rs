@@ -12330,7 +12330,13 @@ impl Scene {
     /// hidden — the pin's `HostSimChat` returning on a null host (670-672),
     /// where nothing is spoken and the call still answers. The cut reports the
     /// `script.chat-bytes` readout as [`cap_object_say`] does for the say.
-    fn build_chat(&self, source: Uuid, kind: u8, channel: i32, message: &str) -> Option<ScriptChat> {
+    fn build_chat(
+        &self,
+        source: Uuid,
+        kind: u8,
+        channel: i32,
+        message: &str,
+    ) -> Option<ScriptChat> {
         let (position, name, owner) = self.objects.speaker(source)?;
         let text = cap_object_say(message);
         Some(ScriptChat {
@@ -17858,23 +17864,32 @@ mod tests {
         assert_eq!(over.message, "a".repeat(1024));
         // A multibyte character the cut would split is dropped whole.
         let split = frame
-            .object_chat(source, ferroan_scripting::CHAT_SAY, 0, &[ "a".repeat(1023), "é".to_string()].concat())
+            .object_chat(
+                source,
+                ferroan_scripting::CHAT_SAY,
+                0,
+                &["a".repeat(1023), "é".to_string()].concat(),
+            )
             .unwrap()
             .unwrap();
         assert_eq!(split.message, "a".repeat(1023));
         assert!(split.message.is_char_boundary(split.message.len()));
 
         // A missing part is the pin's null host: nothing spoken, `Ok(None)`.
-        assert!(frame
-            .object_chat(Uuid::from_u128(9), ferroan_scripting::CHAT_SAY, 0, "x")
-            .unwrap()
-            .is_none());
+        assert!(
+            frame
+                .object_chat(Uuid::from_u128(9), ferroan_scripting::CHAT_SAY, 0, "x")
+                .unwrap()
+                .is_none()
+        );
 
         // The one-in-flight rule the object say shares.
-        assert!(frame
-            .say_in_flight
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .is_ok());
+        assert!(
+            frame
+                .say_in_flight
+                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+        );
         let busy = frame.object_chat(source, ferroan_scripting::CHAT_SAY, 0, "x");
         assert!(matches!(busy, Err(TerrainError::SayInFlight)));
         frame.say_in_flight.store(false, Ordering::Release);
@@ -17930,7 +17945,10 @@ mod tests {
 
         // The message is the API-cut text the field carries, NUL-terminated.
         let packet = object_chat_packet(&chat(ferroan_scripting::CHAT_SAY, 0, "line"));
-        assert_eq!(packet.chat_data.message, message_field("line", OBJECT_SAY_FIELD));
+        assert_eq!(
+            packet.chat_data.message,
+            message_field("line", OBJECT_SAY_FIELD)
+        );
         let empty = object_chat_packet(&chat(ferroan_scripting::CHAT_SAY, 0, ""));
         assert!(empty.chat_data.message.is_empty());
     }
@@ -18014,8 +18032,14 @@ mod tests {
 
         // The whisper and shout reached the sink, in call order, each with the
         // kind, channel, cut message and the part's identity and pose.
-        let chats = collected.lock().unwrap_or_else(|poison| poison.into_inner());
-        assert_eq!(chats.len(), 2, "whisper and shout, the say is not a scene call");
+        let chats = collected
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        assert_eq!(
+            chats.len(),
+            2,
+            "whisper and shout, the say is not a scene call"
+        );
         assert_eq!(chats[0].kind, ferroan_scripting::CHAT_WHISPER);
         assert_eq!(chats[0].channel, 7);
         assert_eq!(chats[0].message, "whisper");

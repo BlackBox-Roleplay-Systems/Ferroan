@@ -161,13 +161,11 @@ use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
 use std::sync::{Arc, Mutex, Weak};
 use std::thread::JoinHandle;
 
-use ferroan_client::{
-    AudienceSource, ChatAudience, deliver_object_chat, deliver_script_say,
-};
+use ferroan_client::{AudienceSource, ChatAudience, deliver_object_chat, deliver_script_say};
 use ferroan_diag::{Kind, SCRIPT_START_CHAT_QUEUE, drop_bound};
 use ferroan_scene::{
     EngineLayout, HostSay, INV_TYPE_LSL, RegionNote, RegionScriptItem, RegionScriptOutcome,
-    RegionSink, TerrainFrame, TerrainError,
+    RegionSink, TerrainError, TerrainFrame,
     chat::{ScriptChat, ScriptChatSink},
 };
 use ferroan_scripting::{ListenLimits, ListenRouter};

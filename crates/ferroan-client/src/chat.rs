@@ -1014,13 +1014,15 @@ mod tests {
         assert_eq!(chat_of(&take(&mut near_seat.rx)).len(), 1);
 
         // A non-zero, non-debug channel: no packet, no viewer.
-        assert!(deliver_object_chat(
-            &audience,
-            &here,
-            &mut router,
-            &chat(ferroan_scripting::CHAT_SAY, 5, "s"),
-        )
-        .is_none());
+        assert!(
+            deliver_object_chat(
+                &audience,
+                &here,
+                &mut router,
+                &chat(ferroan_scripting::CHAT_SAY, 5, "s"),
+            )
+            .is_none()
+        );
         assert!(chat_of(&take(&mut owner_seat.rx)).is_empty());
         assert!(chat_of(&take(&mut near_seat.rx)).is_empty());
 
@@ -1029,7 +1031,11 @@ mod tests {
             &audience,
             &here,
             &mut router,
-            &chat(ferroan_scripting::CHAT_SAY, ferroan_scene::chat::DEBUG_CHANNEL, "d"),
+            &chat(
+                ferroan_scripting::CHAT_SAY,
+                ferroan_scene::chat::DEBUG_CHANNEL,
+                "d",
+            ),
         )
         .expect("DEBUG_CHANNEL builds a viewer packet");
         assert_eq!(debug.chat_data.chat_type, DEBUG_CHAT_TYPE);
@@ -1113,7 +1119,11 @@ mod tests {
             &mut router,
             &chat(ferroan_scripting::CHAT_SAY, 1, "sa"),
         );
-        assert_eq!(router.queue_len(say_out_item), 0, "25 m does not hear the say");
+        assert_eq!(
+            router.queue_len(say_out_item),
+            0,
+            "25 m does not hear the say"
+        );
 
         // A shout at 50 m is heard: the 100 m range.
         deliver_object_chat(
@@ -1132,7 +1142,11 @@ mod tests {
             &mut router,
             &chat(ferroan_scripting::CHAT_SAY, 5, "s"),
         );
-        assert_eq!(router.queue_len(five_item), 1, "channel 5 reaches its listener");
+        assert_eq!(
+            router.queue_len(five_item),
+            1,
+            "channel 5 reaches its listener"
+        );
 
         // The heard whisper carries the four arguments the handler takes.
         let event = router.take(near_item).expect("the listener queued nothing");
