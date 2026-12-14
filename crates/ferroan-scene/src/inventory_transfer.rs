@@ -213,8 +213,9 @@ pub struct FolderOffer {
     /// plus every extra chunk's id. The dictionary's values — the chunk's
     /// asset type byte — are never read; `GiveInventoryFolder` only calls
     /// `Remove` (1536, 1567, 1575), so this is the same membership set. The
-    /// bucket is bounded by the protocol's 256 KiB decoded-packet ceiling,
-    /// which holds this set to `(262144 - 17) / 17` = 15,410 entries.
+    /// bucket is bounded by the protocol's 256 KiB decoded-packet ceiling:
+    /// `(262144 - 17) / 17` = 15,419 extra chunks at the most, so this set
+    /// holds 15,420 ids with the folder itself.
     pub ids: HashSet<Uuid>,
 }
 

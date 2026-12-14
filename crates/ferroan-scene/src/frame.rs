@@ -39929,6 +39929,37 @@ mod tests {
             "and admission alerts nothing"
         );
 
+        // 181-185 (Q626): a folder bucket whose id at offset 1 is nil alerts
+        // the sender before the scene is asked anything and queues no job.
+        // The text is written here, not read from the module's constant, so a
+        // change there fails this.
+        let mut zero_bucket = vec![0u8; 17];
+        zero_bucket[0] = 8; // AssetType.Folder
+        frame
+            .offer_item(sender, offer_with(zero_bucket, recipient))
+            .unwrap();
+        let zero_alert = wait_for_give("the nil folder's alert", || {
+            sender_feed
+                .take_avatar_packets(64)
+                .into_iter()
+                .find_map(|packet| match packet {
+                    AvatarPacket::AgentAlert(text) => Some(text),
+                    _ => None,
+                })
+        });
+        assert_eq!(
+            zero_alert, "Can't find folder to give. Nothing given.",
+            "the nil folder id's alert reaches the sender"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(
+            matches!(
+                inbox.try_recv(),
+                Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+            ),
+            "a nil folder id queues no job"
+        );
+
         // 240 and 254: a recipient the frame cannot see gets the copy stored
         // and neither packet.
         frame.offer_item(sender, offer(absent)).unwrap();
