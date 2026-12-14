@@ -135,6 +135,7 @@ mod permissions;
 mod routing;
 mod scene;
 mod sensors;
+mod sleeps;
 mod slots;
 mod snapshot;
 mod stats;

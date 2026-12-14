@@ -268,6 +268,10 @@ pub const REGION_DAMAGE_BATCH: &str = "region.damage-batch";
 /// has not taken yet (`region.appearance-saves`).
 pub const REGION_APPEARANCE_SAVES: &str = "region.appearance-saves";
 pub const REGION_AGENT_ANIMATIONS: &str = "region.agent-animations";
+/// Animation overrides one presence keeps (`region.animation-overrides`, Q476).
+/// The pin's `MovementAnimationOverrides` dictionary is uncapped; a script may
+/// set an override per call, so Ferroan refuses a set past the count.
+pub const REGION_ANIMATION_OVERRIDES: &str = "region.animation-overrides";
 pub const REGION_NAME_LOOKUPS: &str = "region.name-lookups";
 pub const REGION_NAME_CIRCUIT_LOOKUPS: &str = "region.name-circuit-lookups";
 pub const REGION_NAME_CACHE: &str = "region.name-cache";
