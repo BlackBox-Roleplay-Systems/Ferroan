@@ -742,6 +742,11 @@ pub const WIND_VOLUME_SPEED: &str = "wind.volume-speed";
 /// whole seconds under the same rule as `wind.volume-radius`.
 pub const WIND_VOLUME_LIFETIME: &str = "wind.volume-lifetime";
 
+/// Wall seconds one profiles oracle call may take. The cross-read runs the
+/// pinned plugin as a child and waits for it; a child that never answers is
+/// killed and the wait reported under this id rather than hanging the suite.
+pub const PROFILES_ORACLE_WALL: &str = "profiles.oracle-wall";
+
 /// Rows one profiles list read keeps.
 pub const PROFILES_ROWS: &str = "profiles.rows";
 
@@ -753,3 +758,6 @@ pub const PROFILES_RPC_BYTES: &str = "profiles.rpc-bytes";
 
 /// Nesting depth one JSON-RPC profiles request body may reach.
 pub const PROFILES_RPC_DEPTH: &str = "profiles.rpc-depth";
+
+/// Bytes in one remote-admin XML-RPC request body.
+pub const REMOTE_ADMIN_REQUEST_BODY: &str = "remote-admin.request-body";
