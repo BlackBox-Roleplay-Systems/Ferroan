@@ -1406,40 +1406,158 @@
   "max_distance": {
     "module_name": "OpenSim.Region.CoreModules.dll:SoundModule",
     "no_section": {
+      "threw": false,
       "enabled": true,
       "max_distance": "100",
       "max_distance_bits": "42c80000",
       "compared_with": "OpenSim.Region.CoreModules.dll:SoundModule"
     },
     "shipped_shape": {
+      "threw": false,
       "enabled": true,
       "max_distance": "100",
       "max_distance_bits": "42c80000",
       "compared_with": "OpenSim.Region.CoreModules.dll:SoundModule"
     },
     "custom_distance": {
+      "threw": false,
       "enabled": true,
       "max_distance": "42.5",
       "max_distance_bits": "422a0000",
       "compared_with": "OpenSim.Region.CoreModules.dll:SoundModule"
     },
     "no_max_distance_key": {
+      "threw": false,
       "enabled": true,
       "max_distance": "100",
       "max_distance_bits": "42c80000",
       "compared_with": "OpenSim.Region.CoreModules.dll:SoundModule"
     },
     "other_module": {
+      "threw": false,
       "enabled": false,
       "max_distance": "25",
       "max_distance_bits": "41c80000",
       "compared_with": "OpenSim.Region.CoreModules.dll:SoundModule"
     },
     "default_module_name": {
+      "threw": false,
       "enabled": true,
       "max_distance": "100",
       "max_distance_bits": "42c80000",
       "compared_with": "OpenSim.Region.CoreModules.dll:SoundModule"
+    },
+    "garbage": {
+      "threw": true,
+      "exception": "System.FormatException",
+      "message": "The input string \u0027abc\u0027 was not in a correct format.",
+      "compared_with": "OpenSim.Region.CoreModules.dll:SoundModule",
+      "value": "abc"
+    },
+    "infinity": {
+      "threw": false,
+      "enabled": true,
+      "max_distance": "Infinity",
+      "max_distance_bits": "7f800000",
+      "compared_with": "OpenSim.Region.CoreModules.dll:SoundModule",
+      "value": "Infinity"
+    },
+    "negative_infinity": {
+      "threw": false,
+      "enabled": true,
+      "max_distance": "-Infinity",
+      "max_distance_bits": "ff800000",
+      "compared_with": "OpenSim.Region.CoreModules.dll:SoundModule",
+      "value": "-Infinity"
+    },
+    "nan": {
+      "threw": false,
+      "enabled": true,
+      "max_distance": "NaN",
+      "max_distance_bits": "ffc00000",
+      "compared_with": "OpenSim.Region.CoreModules.dll:SoundModule",
+      "value": "NaN"
+    },
+    "lowercase_nan": {
+      "threw": false,
+      "enabled": true,
+      "max_distance": "NaN",
+      "max_distance_bits": "ffc00000",
+      "compared_with": "OpenSim.Region.CoreModules.dll:SoundModule",
+      "value": "nan"
+    },
+    "out_of_range": {
+      "threw": false,
+      "enabled": true,
+      "max_distance": "Infinity",
+      "max_distance_bits": "7f800000",
+      "compared_with": "OpenSim.Region.CoreModules.dll:SoundModule",
+      "value": "1E\u002B40"
+    },
+    "lowercase_exponent": {
+      "threw": false,
+      "enabled": true,
+      "max_distance": "Infinity",
+      "max_distance_bits": "7f800000",
+      "compared_with": "OpenSim.Region.CoreModules.dll:SoundModule",
+      "value": "1e40"
+    },
+    "lowercase_infinity": {
+      "threw": false,
+      "enabled": true,
+      "max_distance": "Infinity",
+      "max_distance_bits": "7f800000",
+      "compared_with": "OpenSim.Region.CoreModules.dll:SoundModule",
+      "value": "infinity"
+    },
+    "bare_inf": {
+      "threw": true,
+      "exception": "System.FormatException",
+      "message": "The input string \u0027inf\u0027 was not in a correct format.",
+      "compared_with": "OpenSim.Region.CoreModules.dll:SoundModule",
+      "value": "inf"
+    },
+    "plus_inf": {
+      "threw": true,
+      "exception": "System.FormatException",
+      "message": "The input string \u0027\u002Binf\u0027 was not in a correct format.",
+      "compared_with": "OpenSim.Region.CoreModules.dll:SoundModule",
+      "value": "\u002Binf"
+    },
+    "minus_inf": {
+      "threw": true,
+      "exception": "System.FormatException",
+      "message": "The input string \u0027-inf\u0027 was not in a correct format.",
+      "compared_with": "OpenSim.Region.CoreModules.dll:SoundModule",
+      "value": "-inf"
+    },
+    "upper_inf": {
+      "threw": true,
+      "exception": "System.FormatException",
+      "message": "The input string \u0027INF\u0027 was not in a correct format.",
+      "compared_with": "OpenSim.Region.CoreModules.dll:SoundModule",
+      "value": "INF"
+    },
+    "empty": {
+      "threw": true,
+      "exception": "System.FormatException",
+      "message": "The input string \u0027\u0027 was not in a correct format.",
+      "compared_with": "OpenSim.Region.CoreModules.dll:SoundModule",
+      "value": ""
+    },
+    "whitespace": {
+      "threw": true,
+      "exception": "System.FormatException",
+      "message": "The input string \u0027\u0027 was not in a correct format.",
+      "compared_with": "OpenSim.Region.CoreModules.dll:SoundModule",
+      "value": "   "
+    },
+    "double_formatted": {
+      "threw": true,
+      "exception": "System.FormatException",
+      "message": "The input string \u0027100.0d\u0027 was not in a correct format.",
+      "compared_with": "OpenSim.Region.CoreModules.dll:SoundModule",
+      "value": "100.0d"
     }
   },
   "sound_trigger_packet": [

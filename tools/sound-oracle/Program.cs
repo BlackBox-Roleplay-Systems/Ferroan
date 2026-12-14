@@ -252,7 +252,11 @@ static class Program
     /// the others read the section the way the pin does, including the module
     /// name it compares against the assembly file name, and the last is the one
     /// P5.73a ports: another module's name leaves the module off while its own
-    /// <c>MaxDistance</c> still reads.
+    /// <c>MaxDistance</c> still reads. The fifteen value shapes after them are
+    /// the non-finite and junk spellings the round's review measured
+    /// (<c>docs/found/Q610.md</c> F8), each recording the value its ini
+    /// carried so the region's reader replays the whole table from this
+    /// fixture.
     /// </summary>
     static JsonObject MaxDistance()
     {
@@ -273,6 +277,40 @@ static class Program
             module);
         document["default_module_name"] = Initialise(scratch, "default.ini",
             "[Sounds]\n    MaxDistance = 100.0\n", module);
+
+        // What Nini's GetFloat answers versus what it throws on, measured on
+        // the pin's own Initialise: the Infinity family, NaN and the
+        // overflowing literal run as the non-finite floats they spell, while
+        // the bare inf family, garbage, an empty value, whitespace and a
+        // double-formatted literal throw FormatException. The case and sign
+        // variants of the thrown tokens are recorded beside the spellings the
+        // probe ran, so the reader's refusals rest on recorded answers.
+        (string name, string value)[] values =
+        {
+            ("garbage", "abc"),
+            ("infinity", "Infinity"),
+            ("negative_infinity", "-Infinity"),
+            ("nan", "NaN"),
+            ("lowercase_nan", "nan"),
+            ("out_of_range", "1E+40"),
+            ("lowercase_exponent", "1e40"),
+            ("lowercase_infinity", "infinity"),
+            ("bare_inf", "inf"),
+            ("plus_inf", "+inf"),
+            ("minus_inf", "-inf"),
+            ("upper_inf", "INF"),
+            ("empty", ""),
+            ("whitespace", "   "),
+            ("double_formatted", "100.0d"),
+        };
+        foreach (var (name, value) in values)
+        {
+            var answer = Initialise(scratch, name + ".ini",
+                "[Sounds]\n    Module = " + module + "\n    MaxDistance = " + value + "\n",
+                module);
+            answer["value"] = value;
+            document[name] = answer;
+        }
         return document;
     }
 
@@ -280,18 +318,29 @@ static class Program
     {
         string path = Path.Combine(directory, file);
         File.WriteAllText(path, text, new UTF8Encoding(false));
-        IConfigSource source = new IniConfigSource(path);
-        var sound = new SoundModule();
-        sound.Initialise(source);
-        return new JsonObject
+        var answer = new JsonObject { ["threw"] = false };
+        try
         {
-            ["enabled"] = sound.Enabled,
-            ["max_distance"] = sound.MaxDistance.ToString("R", CultureInfo.InvariantCulture),
-            ["max_distance_bits"] = Bits(sound.MaxDistance),
-            // What the pin compares the key against. Recorded so a reader can
-            // see why `other_module` and `default_module_name` answer as they do.
-            ["compared_with"] = module,
-        };
+            IConfigSource source = new IniConfigSource(path);
+            var sound = new SoundModule();
+            sound.Initialise(source);
+            answer["enabled"] = sound.Enabled;
+            answer["max_distance"] = sound.MaxDistance.ToString("R", CultureInfo.InvariantCulture);
+            answer["max_distance_bits"] = Bits(sound.MaxDistance);
+        }
+        catch (Exception exception)
+        {
+            // Nini's GetFloat throws FormatException on the shapes the region's
+            // reader must refuse with it; the type and the message are recorded
+            // so the refusal table is the pin's own answer and not a guess.
+            answer["threw"] = true;
+            answer["exception"] = exception.GetType().FullName;
+            answer["message"] = exception.Message;
+        }
+        // What the pin compares the key against. Recorded so a reader can
+        // see why `other_module` and `default_module_name` answer as they do.
+        answer["compared_with"] = module;
+        return answer;
     }
 
     // -----------------------------------------------------------------------
