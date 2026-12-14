@@ -5554,9 +5554,15 @@ mod tests {
         send(&socket, &message, 4).await;
 
         let replies = floater_datagrams(&socket, 5).await;
+        // The measured bytes and not the constants the builder writes: this test
+        // reads the reply off a real socket, so comparing it with the value
+        // `estate_floater` put there would pass whatever those held. The pin's
+        // `Utils.StringToBytes` appends the terminator (6701 and 6521), so the
+        // wire carries `11` over seventeen bytes and `0a` over ten, which is
+        // what the fixture's two `reencoded` rows read at the method's offset.
         assert_eq!(
             replies[0].method_data.method,
-            ferroan_scene::estate_floater::METHOD_ESTATE_UPDATE_INFO
+            b"estateupdateinfo\0".to_vec()
         );
         assert_eq!(replies[0].method_data.invoice, Uuid::from_u128(0xe1));
         assert_eq!(replies[0].agent_data.agent_id, Uuid::nil(), "6698-6701");
@@ -5565,10 +5571,9 @@ mod tests {
             .iter()
             .map(|reply| reply.method_data.method.clone())
             .collect();
+        let lists: Vec<u8> = b"setaccess\0".to_vec();
         assert!(
-            methods
-                .iter()
-                .all(|method| method == ferroan_scene::estate_floater::METHOD_SET_ACCESS),
+            methods.iter().all(|method| **method == lists),
             "the four lists follow the detail packet"
         );
         for reply in &replies[1..] {

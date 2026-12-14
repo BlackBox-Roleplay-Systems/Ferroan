@@ -1722,6 +1722,141 @@ mod tests {
         );
     }
 
+    /// The estate half of [`EstateInfo::from_stored`], which this row added:
+    /// the two text fields, the owner, the four lists and the ten bools the
+    /// estate word reads.
+    ///
+    /// Every other test in this file builds its model by hand — [`plain`], or a
+    /// row for the six fields Q616a already carried — so a source swapped
+    /// inside `from_stored` would ship the wrong word and the wrong lists with
+    /// all of them green: `allowed` reading `estate.managers`, or a bool taken
+    /// from the neighbouring `StoredEstate` field. This one hands the row to
+    /// [`RegionInfoModel::new`] and turns one of the ten on at a time against a
+    /// row whose other nine are clear, which catches a swap between any two of
+    /// them because each moves a different bit the fixture measured; then it
+    /// carries the four lists as four distinct ids and the two text fields as
+    /// two distinct strings, which catches a swap between those.
+    #[test]
+    fn the_estate_half_of_from_stored_carries_the_row() {
+        // (field, the bit its own value sets, the delta the `estateflags` rows
+        // measured for it)
+        let cases: [(&str, fn(&mut StoredEstate), u32); 10] = [
+            (
+                "allow_parcel_changes",
+                |estate| estate.allow_parcel_changes = true,
+                bit::ALLOW_PARCEL_CHANGES,
+            ),
+            (
+                "allow_direct_teleport",
+                |estate| estate.allow_direct_teleport = true,
+                bit::ALLOW_DIRECT_TELEPORT,
+            ),
+            (
+                "deny_anonymous",
+                |estate| estate.deny_anonymous = true,
+                bit::DENY_ANONYMOUS,
+            ),
+            (
+                "deny_identified",
+                |estate| estate.deny_identified = true,
+                bit::DENY_IDENTIFIED,
+            ),
+            (
+                "deny_transacted",
+                |estate| estate.deny_transacted = true,
+                bit::DENY_TRANSACTED,
+            ),
+            (
+                "abuse_email_to_estate_owner",
+                |estate| estate.abuse_email_to_estate_owner = true,
+                bit::ABUSE_EMAIL_TO_ESTATE_OWNER,
+            ),
+            (
+                "deny_minors",
+                |estate| estate.deny_minors = true,
+                bit::DENY_AGE_UNVERIFIED,
+            ),
+            (
+                "estate_skip_scripts",
+                |estate| estate.estate_skip_scripts = true,
+                bit::ESTATE_SKIP_SCRIPTS,
+            ),
+            // 2372-2373: the bit is `!TaxFree`, so turning the field on clears
+            // it, and the delta is the same bit either way.
+            (
+                "tax_free",
+                |estate| estate.tax_free = true,
+                bit::ALLOW_PARCEL_ACCESS_OVERRIDE,
+            ),
+            // 2375-2376: one condition, two bits.
+            (
+                "public_access",
+                |estate| estate.public_access = true,
+                bit::EXTERNALLY_VISIBLE | bit::PUBLIC_ALLOWED,
+            ),
+        ];
+
+        let mut row = estate_fixture();
+        clear_the_ten_estate_bools(&mut row);
+        let baseline = model_from(&row).estate_flags();
+        for (name, set, delta) in cases {
+            let mut turned = row.clone();
+            set(&mut turned);
+            assert_eq!(
+                model_from(&turned).estate_flags(),
+                baseline ^ delta,
+                "{name} did not reach the word through from_stored"
+            );
+        }
+
+        // The six fields the word does not read, each from its own column.
+        row.name = "Stored Estate".to_owned();
+        row.abuse_email = "stored@example.test".to_owned();
+        row.owner = Uuid::from_u128(0xA1);
+        row.managers = vec![Uuid::from_u128(0xA2)];
+        row.users = vec![Uuid::from_u128(0xA3), Uuid::from_u128(0xA4)];
+        row.groups = vec![Uuid::from_u128(0xA5)];
+        row.bans = vec![EstateBan {
+            banned: Uuid::from_u128(0xA6),
+            banner: Uuid::nil(),
+            time: 7,
+        }];
+        let estate = model_from(&row).estate;
+        assert_eq!(estate.estate_name, "Stored Estate");
+        assert_eq!(estate.abuse_email, "stored@example.test");
+        assert_eq!(estate.owner, Uuid::from_u128(0xA1));
+        assert_eq!(estate.managers, vec![Uuid::from_u128(0xA2)]);
+        assert_eq!(
+            estate.allowed,
+            vec![Uuid::from_u128(0xA3), Uuid::from_u128(0xA4)],
+            "allowed is the row's users column, not its managers"
+        );
+        assert_eq!(estate.groups, vec![Uuid::from_u128(0xA5)]);
+        assert_eq!(estate.bans.len(), 1);
+        assert_eq!(estate.bans[0].banned, Uuid::from_u128(0xA6));
+        assert_eq!(estate.bans[0].time, 7);
+    }
+
+    /// The model the production startup path builds from one stored row.
+    fn model_from(row: &StoredEstate) -> RegionInfoModel {
+        RegionInfoModel::new("Stored", "Full", 100, 15_000, None, Some(row))
+    }
+
+    /// The ten bools this row added, all off, so a case under test is the only
+    /// one of them in the word. `estate_fixture` leaves two of them on.
+    fn clear_the_ten_estate_bools(estate: &mut StoredEstate) {
+        estate.allow_parcel_changes = false;
+        estate.allow_direct_teleport = false;
+        estate.deny_anonymous = false;
+        estate.deny_identified = false;
+        estate.deny_transacted = false;
+        estate.abuse_email_to_estate_owner = false;
+        estate.tax_free = false;
+        estate.public_access = false;
+        estate.deny_minors = false;
+        estate.estate_skip_scripts = false;
+    }
+
     /// With no stored rows the model keeps the C# fresh defaults, including
     /// the two config defaults and the estate ids.
     #[test]

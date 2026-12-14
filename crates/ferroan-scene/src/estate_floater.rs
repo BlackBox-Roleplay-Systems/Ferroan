@@ -140,16 +140,25 @@ pub const CODE_MANAGERS: u32 = 8;
 /// `SendEstateList`'s chunk (6509-6512): at most this many ids per packet.
 pub const LIST_IDS_PER_PACKET: usize = 63;
 
-/// The method names `LLClientView` writes (6521 and 6701). The encoder counts
-/// each into its one-byte `Variable 1` length, and both fit.
+/// The method names `LLClientView` writes, each with the terminator its own
+/// encoder appends: 6521 and 6701 assign `Utils.StringToBytes("setaccess")`
+/// and `Utils.StringToBytes("estateupdateinfo")`, and that overload writes the
+/// text plus one NUL (`fixtures/region-write/cases.txt`,
+/// `stringtobytes ascii -> len=12 hex=457374617465204e616d6500`). The encoder
+/// counts each into its one-byte `Variable 1` length, so the pin's packets
+/// carry `11` over seventeen bytes and `0a` over ten and their decoded rows
+/// read `method=estateupdateinfo\u0000` and `method=setaccess\u0000`. The bare
+/// words are one byte short of both.
 ///
 /// [`METHOD_SET_ACCESS`] is also the discriminator the circuit encodes with:
 /// `SendEstateList` writes the viewer's agent id and session into
 /// `AgentData` (6518-6519) and `SendDetailedEstateData` writes neither
 /// (6698-6701), so only a `setaccess` packet gets the circuit's own session
-/// stamped into it.
-pub const METHOD_ESTATE_UPDATE_INFO: &[u8] = b"estateupdateinfo";
-pub const METHOD_SET_ACCESS: &[u8] = b"setaccess";
+/// stamped into it. The inbound side drops one trailing NUL before it compares,
+/// as `Utils.BytesToString` does (`param260 bytes [a\0] -> "a"`), so the two
+/// halves of the same name meet on the same bytes.
+pub const METHOD_ESTATE_UPDATE_INFO: &[u8] = b"estateupdateinfo\0";
+pub const METHOD_SET_ACCESS: &[u8] = b"setaccess\0";
 
 /// `ClientSendDetailedEstateData` (`EstateManagementModule.cs` 495-499): the
 /// `estateupdateinfo` packet followed by the four `setaccess` lists, in the
@@ -405,6 +414,37 @@ mod tests {
             assert_eq!(packet.agent_data.agent_id, agent);
             // The session is the circuit's to stamp; the frame leaves it nil.
             assert_eq!(packet.agent_data.session_id, Uuid::nil());
+        }
+    }
+
+    /// The two method names as the wire carries them, against the bytes the
+    /// fixture measured and not against the constants this module writes. Every
+    /// other test here compares `method_data.method` with
+    /// [`METHOD_ESTATE_UPDATE_INFO`] or [`METHOD_SET_ACCESS`], which is the
+    /// value the builder put there, so a constant that dropped the NUL
+    /// `Utils.StringToBytes` appends (6521 and 6701) would keep all of them
+    /// green while the packet carried a length the pin's does not.
+    ///
+    /// `AgentData` is three `LLUUID`s, so byte 48 of the encoded body is
+    /// `MethodData`'s `Variable 1` length (`message_template.msg` 5766-5770),
+    /// and the two strings are the fixture's own `reencoded` rows read at that
+    /// offset: `floater owner packet 0` and `floater owner packet 1`.
+    #[test]
+    fn the_method_names_are_the_measured_bytes_on_the_wire() {
+        use ferroan_protocol::{Msg, Writer};
+        let packets = estate_floater(&RegionInfoModel::default(), Uuid::nil(), Uuid::nil());
+        let measured = [
+            (0usize, "11657374617465757064617465696e666f00"),
+            (1, "0a73657461636365737300"),
+        ];
+        for (index, expected) in measured {
+            let mut writer = Writer::new();
+            packets[index].encode_body(&mut writer);
+            assert_eq!(
+                hex(&writer.buf[48..48 + expected.len() / 2]),
+                expected,
+                "packet {index}'s method field"
+            );
         }
     }
 
