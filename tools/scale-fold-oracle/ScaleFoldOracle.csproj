@@ -7,7 +7,7 @@
     <Nullable>disable</Nullable>
     <RootNamespace>Ferroan.ScaleFoldOracle</RootNamespace>
     <AssemblyName>ScaleFoldOracle</AssemblyName>
-    <Description>The .NET 10 rules behind the G12 Scale row's two factor folds (Q498): Math.Min's NaN and signed-zero corners, the pin's fold expressions over the axes the recording cannot carry, and the two clamp shapes SceneObjectPart.Resize reaches. No Tranquillity sources.</Description>
+    <Description>The .NET 10 rules behind the G12 Scale row's two factor folds (Q498): Math.Min's NaN and signed-zero corners, Math.Round's tie corners, the pin's fold expressions over the axes the recording cannot carry, and the two clamp shapes SceneObjectPart.Resize reaches. No Tranquillity sources.</Description>
     <AnalysisLevel>none</AnalysisLevel>
     <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>

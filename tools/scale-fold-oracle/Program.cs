@@ -280,7 +280,7 @@ Console.WriteLine("The clamps (a NaN product, the nonphysical limits 0.001/256):
 }
 Console.WriteLine();
 
-// ---- 5. Math.Round's pass-through corners (round5) ----
+// ---- 5. Math.Round's corners (round5): pass-through and ties ----
 
 Console.WriteLine("Math.Round corners (the folds' (float)Math.Round(value, 5)):");
 {
@@ -289,6 +289,34 @@ Console.WriteLine("Math.Round corners (the folds' (float)Math.Round(value, 5)):"
     Console.WriteLine($"  Round(1/NaN, 5)  = {Show((float)Math.Round(1f / nan, 5))}");
     Console.WriteLine($"  Round(+inf, 5)   = {Show((float)Math.Round(float.PositiveInfinity, 5))}");
     Console.WriteLine($"  Round(-inf, 5)   = {Show((float)Math.Round(float.NegativeInfinity, 5))}");
+    // The ties the recording cannot carry: 0.015625 is exact in f32
+    // (2^-6), so its scaled product is exactly 1562.5 and the tie rule is
+    // observable here. The transcription column restates round5's shape —
+    // widen, scale by 1e5, Math.Round's default ToEven at the integer,
+    // unscale, narrow — and must agree with the pin's own
+    // (float)Math.Round(value, 5) bit for bit; the unit test
+    // round5_rounds_to_five_places_and_passes_nan_and_infinity pins these
+    // answers (docs/found/Q498.md).
+    (string Label, float Value)[] ties =
+    {
+        ("Round(0.015625, 5)  ", 0.015625f),
+        ("Round(-0.015625, 5) ", -0.015625f),
+    };
+    foreach ((string label, float value) in ties)
+    {
+        float pinShape = (float)Math.Round(value, 5);
+        double wide = value;
+        double scaled = wide * 1e5;
+        float transcription = (float)(Math.Round(scaled) / 1e5);
+        bool agree =
+            BitConverter.SingleToUInt32Bits(pinShape)
+            == BitConverter.SingleToUInt32Bits(transcription);
+        Console.WriteLine(
+            $"  {label} = {Show(pinShape),10} [{Bits(pinShape)}]   // scaled product {scaled.ToString("R", CultureInfo.InvariantCulture)}, ToEven answers the even neighbour");
+        Console.WriteLine(
+            $"    round5 transcription = {Show(transcription),10} [{Bits(transcription)}] {(agree ? "agrees with the pin's shape" : "MISMATCH — the pin's shape differs")}");
+        if (!agree) return 1;
+    }
 }
 
 return 0;

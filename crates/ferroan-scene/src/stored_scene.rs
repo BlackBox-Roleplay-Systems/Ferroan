@@ -1419,7 +1419,8 @@ fn net_min(a: f32, b: f32) -> f32 {
 /// infinity pass through, as `Math.Round` answers them. The scaled product
 /// of the pin's own shape; no recorded value lands on a tie, so the tie rule
 /// and the scale-then-round error both stay unreachable from a recording
-/// (`docs/found/Q498.md`).
+/// (`docs/found/Q498.md`) — the unit test pins the tie rule directly instead,
+/// with probe-confirmed ties (0.015625 → 0.01562, -0.015625 → -0.01562).
 fn round5(value: f32) -> f32 {
     let wide = f64::from(value);
     if wide.is_nan() || wide.is_infinite() {
@@ -10021,6 +10022,17 @@ mod scale_factor_tests {
         assert!(same(round5(85.333336), 85.33334));
         assert!(same(round5(33.68421), 33.68421));
         assert!(same(round5(0.02), 0.02));
+        // The ties the recording cannot carry: 0.015625 is exact in f32
+        // (2^-6), so its scaled product is exactly 1562.5 and ties-to-even
+        // answers the even neighbour 1562 — 0.01562, where away-from-zero
+        // rounding would answer 0.01563. The negative mirror kills
+        // ties-toward-minus-infinity, which the positive case alone would
+        // not. Both answers are the probe's (tools/scale-fold-oracle
+        // section 5, docs/found/Q498.md), which also confirms the pin's
+        // own Math.Round(value, 5) agrees with the scaled transcription
+        // bit for bit on both.
+        assert!(same(round5(0.015625), 0.01562));
+        assert!(same(round5(-0.015625), -0.01562));
         assert!(same(round5(f32::NAN), f32::NAN));
         assert!(same(round5(f32::INFINITY), f32::INFINITY));
     }
