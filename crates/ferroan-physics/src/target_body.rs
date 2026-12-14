@@ -2113,7 +2113,12 @@ mod tests {
             angular: [0.0; 3],
             // A quarter turn from the goal the request below names, so the
             // spring has an error to answer.
-            rotation: [0.0, 0.0, std::f32::consts::FRAC_1_SQRT_2, std::f32::consts::FRAC_1_SQRT_2],
+            rotation: [
+                0.0,
+                0.0,
+                std::f32::consts::FRAC_1_SQRT_2,
+                std::f32::consts::FRAC_1_SQRT_2,
+            ],
             awake: true,
         };
         let write = drive.prepare(pose);
