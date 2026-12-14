@@ -17324,6 +17324,7 @@ mod tests {
     /// this refuses.
     #[test]
     fn the_facade_force_survives_the_heartbeat_s_rebuild() {
+        let _hold = hold_jolt();
         // One backend step per heartbeat, so the action's impulse is the
         // heartbeat's own length and the numbers are the ones the in-scene
         // tests carry: 20 N over the 0.0909 s the initial store holds, over
