@@ -108,11 +108,33 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::events::{EventQueue, Posted, PostedEvent};
 
+use ferroan_config::Config;
 use ferroan_diag::{
     Kind, SCRIPT_LISTEN_FILTER_BYTES, SCRIPT_LISTEN_PER_REGION, SCRIPT_LISTEN_PER_SCRIPT,
     SCRIPT_LISTEN_RATE, SCRIPT_LISTEN_TEXT_BYTES, drop_bound, refuse,
 };
+use ferroan_regex::{MatchBound, MatchClock, MatchError, PreparedMatch};
 use uuid::Uuid;
+
+/// `OS_LISTEN_REGEX_NAME` (`PhloxListenManager.cs` 52 and
+/// `LSLSystemAPI.cs` 14061 at Pin10): bit 1 of `osListenRegex`'s bitfield
+/// makes the name filter a regex.
+pub const OS_LISTEN_REGEX_NAME: i32 = 1;
+/// `OS_LISTEN_REGEX_MESSAGE` (`PhloxListenManager.cs` 52 and
+/// `LSLSystemAPI.cs` 14062): bit 2 makes the message filter a regex.
+pub const OS_LISTEN_REGEX_MESSAGE: i32 = 2;
+
+/// The notice the pin shouts once on DEBUG_CHANNEL when an `osListenRegex`
+/// pattern times out and the listener is switched off
+/// (`PhloxListenManager.ListenRegexTimedOutNotice` 644). The pin's
+/// `RegexMatches` (619–642) also writes the region log line and marks the
+/// script for saving; Ferroan reports the timeout through `ferroan-diag` on
+/// the D131 bound the match runs under, and the owner's notice and the save
+/// mark come with the chat wiring (P4.F3.1, Q364), which owns the say path
+/// a delivery would speak through. The text is the pin's, held here so the
+/// row that wires the shout does not re-derive it.
+pub const LISTEN_REGEX_TIMED_OUT_NOTICE: &str =
+    "osListenRegex: pattern timed out; listener disabled";
 
 /// UTF-8 bytes one registration filter argument (name or message) may hold.
 /// The pin caps no argument — `Add` takes the script's strings as they are
@@ -194,6 +216,79 @@ pub struct ListenLimits {
     pub shout_distance: i64,
 }
 
+impl ListenLimits {
+    /// The caps and ranges the region's config gives, read the way the pin
+    /// reads them at `PhloxEngine.cs` 279–290 and
+    /// `PhloxListenManager.ReadListenCaps` 147–171: `[LL-Functions]
+    /// max_listens_per_region` first and `max_listens_per_script` second,
+    /// each with `WorldCommModule`'s default (1000 and 65) and one read for
+    /// the pair, so a value that does not parse ends it there and keeps the
+    /// defaults for that key and the one after; `[InWorldz.Phlox]
+    /// MaxListenEventsPerSecond` with the code default 20; and `[Chat]`
+    /// whisper, say and shout distance with 10, 20 and 100. A key the file
+    /// does not hold keeps its default, as Nini's `GetInt(key, default)`
+    /// does, and so does a section the file does not hold.
+    ///
+    /// The normalisation both readers apply on top — a cap below 1 means no
+    /// limit, and a region cap below the script cap is raised to it — is
+    /// [`ListenManager::new`]'s, not this reader's.
+    pub fn from_config(config: &Config) -> Self {
+        let (max_listens_per_region, max_listens_per_script) = listen_caps(config);
+        Self {
+            max_listens_per_script,
+            max_listens_per_region,
+            max_listen_events_per_second: config_int(
+                config,
+                "InWorldz.Phlox",
+                "MaxListenEventsPerSecond",
+                DEFAULT_MAX_LISTEN_EVENTS_PER_SECOND,
+            ),
+            whisper_distance: config_int(
+                config,
+                "Chat",
+                "whisper_distance",
+                DEFAULT_WHISPER_DISTANCE,
+            ),
+            say_distance: config_int(config, "Chat", "say_distance", DEFAULT_SAY_DISTANCE),
+            shout_distance: config_int(config, "Chat", "shout_distance", DEFAULT_SHOUT_DISTANCE),
+        }
+    }
+}
+
+/// One integer key, with the default when the file does not hold it and when
+/// the value is not an integer. Nini's `GetInt(key, default)` throws on the
+/// second; the three callers here each read their own key, so a throw ends
+/// that read alone and the default stands, which is what this answers.
+fn config_int(config: &Config, section: &str, key: &str, default: i64) -> i64 {
+    config
+        .get(section, key)
+        .and_then(|raw| raw.trim().parse::<i64>().ok())
+        .unwrap_or(default)
+}
+
+/// `[LL-Functions] max_listens_per_region` then
+/// `max_listens_per_script`, as `ReadListenCaps` reads the pair inside one
+/// `try` (`PhloxListenManager.cs` 152–165): a value that does not parse ends
+/// the read there, keeping what the read already took and the default for
+/// the key that failed and the one after it.
+fn listen_caps(config: &Config) -> (i64, i64) {
+    let mut per_region = DEFAULT_MAX_LISTENS_PER_REGION;
+    let mut per_script = DEFAULT_MAX_LISTENS_PER_SCRIPT;
+    for (key, value) in [
+        ("max_listens_per_region", &mut per_region),
+        ("max_listens_per_script", &mut per_script),
+    ] {
+        let Some(raw) = config.get("LL-Functions", key) else {
+            continue;
+        };
+        match raw.trim().parse::<i64>() {
+            Ok(parsed) => *value = parsed,
+            Err(_) => break,
+        }
+    }
+    (per_region, per_script)
+}
+
 impl Default for ListenLimits {
     /// The code defaults: 65 per script, 1000 per region, 20 a second, and
     /// the `[Chat]` distances 10, 20 and 100. The shipped region overrides
@@ -255,8 +350,9 @@ pub trait ListenSink {
 
 /// One registered listen. Mirrors the LSL `llListen()` parameters plus the
 /// prim identity delivery needs; the script's item is the key of the map the
-/// manager holds them in. The saved record, the regex bitfield and the
-/// removed flag come with P4.13c, P4.F3.3 and P4.11.
+/// manager holds them in. The saved record comes with P4.13c (Q249) and the
+/// reset release with P4.11 (Q245); the bitfield and the two compiled
+/// patterns are P4.F3.3 (Q366).
 #[derive(Debug, Clone)]
 struct ListenEntry {
     handle: i32,
@@ -265,8 +361,22 @@ struct ListenEntry {
     name: String,
     key: Uuid,
     msg: String,
-    /// Always true until `llListenControl` (P4.F3.3) arrives; the chain
-    /// checks it as Phlox's does.
+    /// `osListenRegex`'s bitfield as the call was given it, and 0 for
+    /// `llListen` (`PhloxListenManager.cs` 52). The reuse rule compares it
+    /// (246), so a plain listen and a regex listen of the same filters are
+    /// two registrations and not one.
+    regex_bitfield: i32,
+    /// The compiled name filter, and only when bit 1 is set and the name is
+    /// not empty (`PhloxListenManager.cs` 288): an empty name with bit 1 is
+    /// the wildcard after the pattern check, and the pin builds no regex for
+    /// it. `None` is the ordinal-exact filter.
+    name_regex: Option<PreparedMatch>,
+    /// The compiled message filter, as the name's is for bit 2 (289).
+    msg_regex: Option<PreparedMatch>,
+    /// `llListenControl` sets it from `active != 0`
+    /// (`LSLSystemAPI.cs` 5355), and a pattern that times out switches the
+    /// listen off exactly as a control-off does (`PhloxListenManager.cs`
+    /// 619–642). The delivery chain checks it first.
     active: bool,
 }
 
@@ -326,9 +436,13 @@ impl ListenManager {
     /// `Add`: register one listen and hand back its handle, the lowest
     /// integer at least 1 this script does not hold (0 is never a handle). An
     /// active listen of this script already holding the same channel, host,
-    /// key and ordinal-equal name and message returns its handle; one
-    /// switched off with `llListenControl` is not reused. -1 when a cap or
-    /// the text bound refuses, with no script error and no shout.
+    /// key, bitfield and ordinal-equal name and message returns its handle;
+    /// one switched off with `llListenControl` is not reused. -1 when a cap
+    /// or the text bound refuses, with no script error and no shout.
+    ///
+    /// This is `llListen`'s registration and the manager's own two-argument
+    /// overload: the bitfield is 0, so no pattern is built
+    /// (`PhloxListenManager.cs` 218–227) and the filters stay ordinal-exact.
     pub fn add(
         &mut self,
         item: Uuid,
@@ -337,6 +451,36 @@ impl ListenManager {
         name: &str,
         key: Uuid,
         msg: &str,
+    ) -> i32 {
+        self.add_regex(item, host, channel, name, key, msg, 0, None, None)
+    }
+
+    /// `Add` with `osListenRegex`'s bitfield (`PhloxListenManager.cs`
+    /// 231–310), as P4.F3.3's `osListenRegex` reaches it through
+    /// `AddSavedListen` (`LSLSystemAPI.cs` 14063).
+    ///
+    /// `name_regex` and `msg_regex` are the patterns the caller validated
+    /// with the engine before it got here — the pin's `osListenRegex` runs
+    /// `ScriptRegex.Create(name).IsMatch("")` and the same for the message
+    /// (14061–14062) and shouts a fixed sentence when either throws, so a
+    /// pattern that does not parse never reaches `Add`, whose own
+    /// `ScriptRegex.Create` (288–289) therefore cannot fail. The manager
+    /// applies the pin's own storage rule to them: bit 1 keeps the name
+    /// pattern only when the name is not empty, bit 2 the message pattern
+    /// only when the message is not empty (288–289), so an empty filter with
+    /// its bit set is the wildcard after the pattern check.
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_regex(
+        &mut self,
+        item: Uuid,
+        host: Uuid,
+        channel: i32,
+        name: &str,
+        key: Uuid,
+        msg: &str,
+        regex_bitfield: i32,
+        name_regex: Option<PreparedMatch>,
+        msg_regex: Option<PreparedMatch>,
     ) -> i32 {
         // The text bound: the pin caps no filter argument, and every
         // registration compares and copies them. Ferroan bounds both before
@@ -356,6 +500,10 @@ impl ListenManager {
             return -1;
         }
         // Halcyon's AddListener reuse rule: same filter settings, same handle.
+        // The bitfield is one of the settings the pin compares
+        // (`PhloxListenManager.cs` 246), so a plain listen and an
+        // `osListenRegex` listen of the same four filters are two
+        // registrations.
         if let Some(handle) = self
             .by_item
             .get(&item)
@@ -365,6 +513,7 @@ impl ListenManager {
                         && held.channel == channel
                         && held.host == host
                         && held.key == key
+                        && held.regex_bitfield == regex_bitfield
                         && held.name == name
                         && held.msg == msg
                 })
@@ -442,6 +591,16 @@ impl ListenManager {
                 name: name.to_owned(),
                 key,
                 msg: msg.to_owned(),
+                regex_bitfield,
+                // The pin's own storage rule (288–289): a pattern is built
+                // only for the bit that names it and only when the filter it
+                // would match is not empty.
+                name_regex: (regex_bitfield & OS_LISTEN_REGEX_NAME != 0 && !name.is_empty())
+                    .then_some(name_regex)
+                    .flatten(),
+                msg_regex: (regex_bitfield & OS_LISTEN_REGEX_MESSAGE != 0 && !msg.is_empty())
+                    .then_some(msg_regex)
+                    .flatten(),
                 active: true,
             },
         );
@@ -528,31 +687,56 @@ impl ListenManager {
         for (item, handle) in candidates {
             // The chain, in the order Phlox applies it: active, channel, the
             // speaker's prim, the distance when ranged, then name, key and
-            // message. The entry borrow ends before the rate check.
-            let matched = self
+            // message (`PhloxListenManager.cs` 531–575). The entry borrow
+            // ends before the rate check and before a timed-out pattern's
+            // switch-off, so neither holds the index.
+            let outcome = self
                 .by_item
                 .get(&item)
                 .and_then(|by_handle| by_handle.get(&handle))
-                .is_some_and(|entry| {
-                    entry.active
-                        && entry.channel == chat.channel
+                .map(|entry| {
+                    if !entry.active
+                        || entry.channel != chat.channel
                         // A prim does not hear its own chat.
-                        && entry.host != chat.speaker_key
-                        && (!ranged
-                            || positions(entry.host).is_some_and(|host_position| {
+                        || entry.host == chat.speaker_key
+                        || (ranged
+                            && !positions(entry.host).is_some_and(|host_position| {
                                 // The exact range is outside it: a speaker
                                 // exactly at the range is not heard.
                                 distance_squared(host_position, speaker_position) < range_sq
                             }))
-                        // The name filter (empty = wildcard), ordinal-exact.
-                        && (entry.name.is_empty() || entry.name == chat.speaker_name)
-                        // The key filter (the zero key = wildcard).
-                        && (entry.key.is_nil() || entry.key == chat.speaker_key)
-                        // The message filter (empty = wildcard).
-                        && (entry.msg.is_empty() || entry.msg == chat.message)
+                    {
+                        return Chain::Miss;
+                    }
+                    // The name filter: the compiled pattern where bit 1 set
+                    // one and the name is not empty, else ordinal-exact with
+                    // the empty name the wildcard (563–566).
+                    match filter(&entry.name_regex, &entry.name, chat.speaker_name) {
+                        Filter::Passed => {}
+                        Filter::Refused => return Chain::Miss,
+                        Filter::TimedOut => return Chain::Timeout,
+                    }
+                    // The key filter (the zero key = wildcard).
+                    if !(entry.key.is_nil() || entry.key == chat.speaker_key) {
+                        return Chain::Miss;
+                    }
+                    // The message filter, as the name's is (571–574).
+                    match filter(&entry.msg_regex, &entry.msg, chat.message) {
+                        Filter::Passed => {}
+                        Filter::Refused => return Chain::Miss,
+                        Filter::TimedOut => return Chain::Timeout,
+                    }
+                    Chain::Hit
                 });
-            if !matched {
-                continue;
+            match outcome {
+                // A pattern that timed out does not match and switches the
+                // listener off; the rest of the channel carries on.
+                Some(Chain::Timeout) => {
+                    self.time_out(item, handle);
+                    continue;
+                }
+                Some(Chain::Hit) => {}
+                _ => continue,
             }
             // Rate limit: drop if this script has received too many listens
             // this second.
@@ -568,6 +752,81 @@ impl ListenManager {
                 key: chat.speaker_key.to_string(),
                 message: chat.message.to_owned(),
             });
+        }
+    }
+
+    /// `SetActive` (`PhloxListenManager.cs` 378–390), as `llListenControl`
+    /// reaches it: the listen's on/off state, and nothing else. A handle the
+    /// script does not hold is a no-op, as the pin's `TryGetValue` pair is.
+    /// The pin also keeps the script's saved record in step
+    /// (`entry.Saved.Inactive = !active`); Ferroan holds no saved record
+    /// until P4.13c (Q249) stores one, and the manager's own state is what
+    /// the chain reads.
+    pub fn set_active(&mut self, item: Uuid, handle: i32, active: bool) {
+        if let Some(entry) = self
+            .by_item
+            .get_mut(&item)
+            .and_then(|by_handle| by_handle.get_mut(&handle))
+        {
+            entry.active = active;
+        }
+    }
+
+    /// `Remove` of one handle (`PhloxListenManager.cs` 402–413), as
+    /// `llListenRemove` reaches it: the registration leaves the item's map
+    /// and the channel index, the region's count drops, and an empty item's
+    /// map goes with it. A handle the script does not hold is a no-op.
+    ///
+    /// The pin's `IndexRemove` also sets `entry.Removed`, so a delivery that
+    /// matched the listen before the removal does not post
+    /// (`PhloxListenManager.cs` 361–367). Ferroan needs no flag: the
+    /// delivery snapshots the `(item, handle)` pairs and looks each one up
+    /// again before it posts, so a removed registration is simply not found.
+    /// The pin's rate record outlives the removal — only `Forget` (429–438)
+    /// frees it, with the script's unload — and so does this one, until
+    /// P4.11 (Q245) wires the reset and the unload.
+    pub fn remove(&mut self, item: Uuid, handle: i32) {
+        let Some(by_handle) = self.by_item.get_mut(&item) else {
+            return;
+        };
+        if let Some(entry) = by_handle.remove(&handle) {
+            self.listen_count = self.listen_count.saturating_sub(1);
+            if let Some(list) = self.by_channel.get_mut(&entry.channel) {
+                list.retain(|(listed, held)| !(listed == &item && held == &handle));
+                if list.is_empty() {
+                    self.by_channel.remove(&entry.channel);
+                }
+            }
+        }
+        if by_handle.is_empty() {
+            self.by_item.remove(&item);
+        }
+    }
+
+    /// A pattern that timed out switches the listener off, exactly as
+    /// `llListenControl(handle, FALSE)` does, so the pattern cannot cost a
+    /// timeout on every later line of the channel
+    /// (`PhloxListenManager.cs` 619–631); `llListenControl(handle, TRUE)`
+    /// turns it back on.
+    ///
+    /// The pin's `RegexMatches` does three things here: the switch-off, the
+    /// region log line, and the owner's notice on DEBUG_CHANNEL
+    /// (`ListenRegexTimedOutNotice` 644, spoken through the scheduler's
+    /// `ShoutError`), plus `ScriptChangedOutsideARun` marking the script for
+    /// saving. Ferroan does the switch-off, and the timeout reports through
+    /// `ferroan-diag` on the D131 bound the match runs under
+    /// (`regex.match-timeout`), which is the readout the log line is. The
+    /// notice and the save mark need a say path a delivery can speak through,
+    /// and that is the chat wiring's (P4.F3.1, Q364): nothing delivers chat
+    /// to a listen in production yet, so there is no outbox for the notice.
+    /// [`LISTEN_REGEX_TIMED_OUT_NOTICE`] holds the pin's text for that row.
+    fn time_out(&mut self, item: Uuid, handle: i32) {
+        if let Some(entry) = self
+            .by_item
+            .get_mut(&item)
+            .and_then(|by_handle| by_handle.get_mut(&handle))
+        {
+            entry.active = false;
         }
     }
 
@@ -734,6 +993,64 @@ impl ListenSink for RouterSink<'_> {
         if queue.push(PostedEvent::new(Posted::Ordinary)) {
             self.pending.entry(event.item).or_default().push_back(event);
         }
+    }
+}
+
+/// What one delivery's filter chain answered for one registration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Chain {
+    /// A check refused it, with no side effect.
+    Miss,
+    /// Every check passed, so the rate cap and the post run.
+    Hit,
+    /// An `osListenRegex` pattern timed out: no match, and the pin's
+    /// switch-off runs (`PhloxListenManager.cs` 619–642).
+    Timeout,
+}
+
+/// What one name or message filter check answered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Filter {
+    /// The check passed and the chain goes on.
+    Passed,
+    /// The check refused: no match and no side effect.
+    Refused,
+    /// The compiled pattern timed out.
+    TimedOut,
+}
+
+/// One name or message filter (`PhloxListenManager.cs` 563–566, 571–574):
+/// the compiled pattern where the registration holds one — bit 1 for the
+/// name, bit 2 for the message, and only with a non-empty filter
+/// (288–289) — and the ordinal-exact comparison otherwise, the empty filter
+/// the wildcard.
+fn filter(prepared: &Option<PreparedMatch>, exact: &str, subject: &str) -> Filter {
+    match prepared {
+        Some(pattern) => regex_matches(pattern, subject),
+        None if exact.is_empty() || exact == subject => Filter::Passed,
+        None => Filter::Refused,
+    }
+}
+
+/// `RegexMatches` of one stored pattern against one subject
+/// (`PhloxListenManager.cs` 619–642): `regex.IsMatch` under the engine's own
+/// 250 ms, which `ScriptRegex.cs` 21–26 sets and `MatchBound::DEFAULT` is.
+/// A pattern that backtracks past the deadline answers [`Filter::TimedOut`]
+/// and not a match, and the caller switches the listener off.
+///
+/// The subject cannot reach `regex.subject-chars`: a delivered line is
+/// bounded by [`LISTEN_TEXT_BYTES`], two orders of magnitude below it, and
+/// the bound runs before the chain. A pattern the engine parses but will not
+/// run (`MatchError::Unsupported`, a balancing group) refuses rather than
+/// times out, because the pin's catch there is the timeout's alone and a
+/// group balance is not one.
+fn regex_matches(pattern: &PreparedMatch, subject: &str) -> Filter {
+    let mut clock = MatchClock::new(MatchBound::DEFAULT);
+    match clock.is_match(pattern, subject) {
+        Ok(true) => Filter::Passed,
+        Ok(false) => Filter::Refused,
+        Err(MatchError::Timeout { .. }) => Filter::TimedOut,
+        Err(_) => Filter::Refused,
     }
 }
 

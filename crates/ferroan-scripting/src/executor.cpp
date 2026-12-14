@@ -1826,6 +1826,14 @@ int32_t ferroan_scene_charge(uint64_t entries, uint64_t text, uint64_t depth);
 /// Reports a key past `FERROAN_SCENE_KEY_BYTES` (docs/LIMITS.md,
 /// `script.scene-key-bytes`) before the reader raises.
 void ferroan_scene_key_refuse(uint64_t observed);
+/// The shout the call's handler raised beside its answer (Q366), as NUL-
+/// terminated text in `out` and the number of bytes written including the
+/// NUL — 0 when the call raised none, which is every call but a body that
+/// shouts and answers, the pin's `ShoutError` beside a `return -1`
+/// (`LSLSystemAPI.cs` 658-663, 14061-14062 at Pin10). `scene_invoke` drains
+/// it and hands it to `host_shout`, so the shout lands on the drive's outbox
+/// inside the call and the script runs on either way.
+int32_t ferroan_scene_take_shout(char *out, size_t cap);
 }
 
 // ── The scene argument readers (Q432c) ────────────────────────────────────
@@ -2424,10 +2432,17 @@ thread_local std::string t_scene_kill;
 // on the push's success and on the VM's refusal of it both — so the Lua
 // values own their own copies and nothing Rust-owned outlives the call; a
 // block is never even allocated before the protected call is in place.
+// `host_shout` is defined below this include site (executor.cpp); the
+// signature is its own, and the definition follows this declaration in the
+// same translation unit.
+void host_shout(lua_State *L, const std::string &detail);
+
 int scene_invoke(lua_State *L, int32_t func, const FerroanSceneArgs &args) {
     FerroanSceneResult result{};
     char err[512];
     err[0] = '\0';
+    char shout[512];
+    shout[0] = '\0';
     // The closure goes on before the Rust call, as `pure_invoke`'s does. A
     // refused closure push is a longjmp that crosses a list argument's
     // arena, and the arena cannot be drained here: the Rust call below reads
@@ -2438,6 +2453,17 @@ int scene_invoke(lua_State *L, int32_t func, const FerroanSceneArgs &args) {
     int top = lua_gettop(L);
     lua_pushcfunction(L, scene_push_entry, "scene_push_entry");
     int32_t status = ferroan_scene_call(func, &args, &result, err, sizeof(err));
+    // The shout a body raised beside its answer (Q366), spoken before the
+    // call returns so it lands on the drive's outbox inside the call, as the
+    // pin's ShoutError runs inside its body and before its `return -1`
+    // (LSLSystemAPI.cs 658-663, 14061-14062 at Pin10). Empty for every call
+    // but one that shouts and answers, so this costs one drain and nothing
+    // else; a throw, an internal error or a kill carries none, and the entry
+    // cleared this thread's pending shout before the call ran.
+    ferroan_scene_take_shout(shout, sizeof(shout));
+    if (shout[0] != '\0') {
+        host_shout(L, shout);
+    }
     switch (status) {
     case FERROAN_SCENE_VOID:
         // A void answer pushes nothing; the stack goes back where it was
@@ -8770,12 +8796,6 @@ struct StartRecord : HostRecord {
     // host applies this one after the drive.
     bool timer_requested = false;
     double timer_seconds = 0.0;
-    // The handles llListen has handed out in this session. The pin's listen
-    // manager hands the lowest free handle (PhloxListenManager Add); without
-    // removal this counter is that handle. The filters, caps and rate are
-    // the listen row's (P4.7's manager, P4.F3.3's builtins); this binding
-    // records the registration only, so the recording's script runs.
-    int32_t listen_handles = 0;
     // The events this drive ran to completion, as ran-event codes, in order:
     // the recording's event trace. At most one per slice, so at most
     // FERROAN_EXECUTOR_RAN_EVENTS.
@@ -9388,36 +9408,6 @@ int ll_set_timer_event(lua_State *L) {
     return 0;
 }
 
-// llListen (P4.6's seam for the recording's script): the registration, the
-// handle, and nothing else. The pin's llListen hands the registration to the
-// listen manager and returns the lowest free handle
-// (LSLSystemAPI.cs, PhloxListenManager Add); the filters, the caps, the rate
-// and the self-mute are P4.7's (Q241's manager, Q366's builtins). This
-// binding exists so `timers.lsl` runs: the recording's drives are posted to
-// the session the way the region's chat delivery would post them once the
-// wiring rows land.
-int ll_listen(lua_State *L) {
-    Script *script = Script::fromLuaState(L);
-    if (script == nullptr) {
-        return 0;
-    }
-    auto *record = static_cast<StartRecord *>(script->getHostContext());
-    if (record == nullptr) {
-        return 0;
-    }
-    if (std::this_thread::get_id() != record->owner) {
-        record->off_thread = true;
-        return 0;
-    }
-    int32_t handle = record->listen_handles;
-    if (handle < std::numeric_limits<int32_t>::max()) {
-        record->listen_handles = handle + 1;
-        handle += 1;
-    }
-    luaSL_pushnativeinteger(L, handle);
-    return 1;
-}
-
 void register_start_say(lua_State *L, const char *table) {
     lua_getglobal(L, table);
     if (lua_istable(L, -1)) {
@@ -9631,16 +9621,19 @@ void register_url(lua_State *L, const char *table) {
     lua_pop(L, 1);
 }
 
-// The timer row's two bindings, in the region-start environment: the
-// llSetTimerEvent request the host applies after the drive, and the llListen
-// registration seam (P4.6, Q240).
+// The timer row's binding in the region-start environment: the
+// llSetTimerEvent request the host applies after the drive. P4.6 (Q240) also
+// registered an `llListen` seam here — a counter that handed out the session's
+// handles so `timers.lsl` could run before the listen manager existed — and
+// P4.F3.3 (Q366) retired it with the four generated bindings, which this
+// environment registers beside it and which answer from the region's own listen
+// manager (docs/found/Q240.md 8 names Q366 as the row that owns the `llListen`
+// route).
 void register_start_timer(lua_State *L, const char *table) {
     lua_getglobal(L, table);
     if (lua_istable(L, -1)) {
         lua_pushcfunction(L, ll_set_timer_event, "SetTimerEvent");
         lua_rawsetfield(L, -2, "SetTimerEvent");
-        lua_pushcfunction(L, ll_listen, "Listen");
-        lua_rawsetfield(L, -2, "Listen");
     }
     lua_pop(L, 1);
 }
@@ -9651,8 +9644,8 @@ void register_start_timer(lua_State *L, const char *table) {
 // F1.3, F1.5, F1.6, F1.9, F1.11 and structural list and search families, the five JSON functions of P4.F2.6 and
 // P4.F2.7, the scene-call bindings of Q432c and the four URL calls (P4.F3.9,
 // Q373) — the same bindings the
-// default-script run installs beside the sleep — plus the timer row's two
-// bindings the region-start environment adds and the service-call lane's
+// default-script run installs beside the sleep — plus the timer row's binding
+// the region-start environment adds and the service-call lane's
 // host functions. The sleep and the minimum event delay bindings are the
 // region start's own, and the default-script and quanta environments do not
 // carry `llMinEventDelay` until a row that needs it there says so

@@ -5443,6 +5443,10 @@ pub unsafe extern "C" fn ferroan_scene_call(
         write_err(err, err_cap, "scene call without arguments");
         return SCENE_INTERNAL;
     }
+    // A shout the last call raised belongs to that call: clear it before
+    // this one runs, so a refusal that longjmps out of the drive leaves
+    // nothing for the next call's shim to speak (Q366).
+    crate::scene::clear_pending_shout();
     // SAFETY: the caller guarantees `args` points at a filled block that
     // outlives the call, and the slots it declares hold what the shim's
     // readers produced. The shim calls this on the script thread and blocks
@@ -5534,9 +5538,62 @@ fn scene_arm(
             );
             Err(SCENE_INTERNAL)
         }
+        // A body that shouts beside its answer (Q366's `osListenRegex`
+        // pattern checks): the value is admitted as any answer's is, and the
+        // text rides the thread's pending shout for the shim to speak through
+        // the host's chat path before the call returns.
+        SceneAnswer::Valued { value, shout } if value.expect() == expect => {
+            crate::scene::set_pending_shout(shout);
+            Ok(value)
+        }
+        SceneAnswer::Valued { .. } => {
+            write_err(
+                err,
+                err_cap,
+                "scene call answered a value the binding does not name",
+            );
+            Err(SCENE_INTERNAL)
+        }
         SceneAnswer::Failed(text) => {
             write_err(err, err_cap, &text);
             Err(SCENE_THROW)
+        }
+    }
+}
+
+/// The shout the last scene call's handler raised beside its answer, as NUL-
+/// terminated text in `out`, and the number of bytes written including the
+/// NUL — 0 when the call raised none. The shim drains it after every scene
+/// call and speaks it through the host's chat path, which is where the pin's
+/// `ShoutError` (`LSLSystemAPI.cs` 658–663 at Pin10) lands: on the drive's
+/// outbox as Say chat on DEBUG_CHANNEL, inside the call, with the script
+/// running on either way.
+///
+/// # Safety
+///
+/// `out` must name a buffer of at least `cap` bytes, and `cap` must be
+/// greater than zero: the text written is the handler's own, copied in whole
+/// or left out, and a zero cap would write its NUL alone.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ferroan_scene_take_shout(out: *mut c_char, cap: usize) -> c_int {
+    if out.is_null() || cap == 0 {
+        return 0;
+    }
+    // SAFETY: the caller guarantees `out` names `cap` bytes and `cap` is
+    // above zero, so the slice below is in bounds and the NUL this writes at
+    // `written` is inside it.
+    let buffer = unsafe { std::slice::from_raw_parts_mut(out.cast::<u8>(), cap) };
+    match crate::scene::take_pending_shout() {
+        Some(shout) => {
+            let bytes = shout.as_bytes();
+            let written = bytes.len().min(cap - 1);
+            buffer[..written].copy_from_slice(&bytes[..written]);
+            buffer[written] = 0;
+            c_int::try_from(written + 1).unwrap_or(0)
+        }
+        None => {
+            buffer[0] = 0;
+            0
         }
     }
 }

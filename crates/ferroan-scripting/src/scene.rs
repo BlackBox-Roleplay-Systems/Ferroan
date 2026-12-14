@@ -295,6 +295,50 @@ pub enum SceneAnswer {
     Value(SceneValue),
     /// The frame refused the call.
     Failed(Cow<'static, str>),
+    /// The frame's answer plus the text the pin's `ShoutError` would speak
+    /// beside it (`LSLSystemAPI.cs` 658–663 at Pin10), on DEBUG_CHANNEL as
+    /// Say chat with the `Script error: ` prefix and the pin's chat cut.
+    ///
+    /// A body that shouts and answers — `osListenRegex`'s two pattern
+    /// checks, `LSLSystemAPI.cs` 14061–14062, each `ShoutError(...)` and
+    /// `return -1` — has an answer the script sees and a shout the script's
+    /// owner hears, and the script keeps running either way. The bridge
+    /// carries only the answer, so the text rides here and the entry hands it
+    /// to the host's chat path ([`set_pending_shout`], drained by
+    /// `ferroan_scene_take_shout`) before the call returns: the shout lands
+    /// on the drive's outbox inside the call, as the pin's runs inside its
+    /// body. A `Failed` answer is not this — that one stops the script.
+    Valued {
+        value: SceneValue,
+        shout: Cow<'static, str>,
+    },
+}
+
+thread_local! {
+    /// The shout the last scene call's handler raised beside its answer, and
+    /// `None` when it raised none. The entry clears it before every call and
+    /// the shim drains it after, so a call that answers no shout leaves the
+    /// thread as it found it and a refusal that longjmps cannot leave one
+    /// behind for the next call.
+    static PENDING_SHOUT: RefCell<Option<Cow<'static, str>>> = const { RefCell::new(None) };
+}
+
+/// Stores the shout a handler raised beside its answer, for
+/// [`take_pending_shout`]. The entry calls this from the arm that admits a
+/// [`SceneAnswer::Valued`].
+pub(crate) fn set_pending_shout(shout: Cow<'static, str>) {
+    PENDING_SHOUT.with(|cell| *cell.borrow_mut() = Some(shout));
+}
+
+/// Clears the pending shout, before a call runs.
+pub(crate) fn clear_pending_shout() {
+    PENDING_SHOUT.with(|cell| *cell.borrow_mut() = None);
+}
+
+/// Takes the shout the last scene call raised, leaving none behind. The
+/// shim's `ferroan_scene_take_shout` calls this after every scene call.
+pub(crate) fn take_pending_shout() -> Option<Cow<'static, str>> {
+    PENDING_SHOUT.with(|cell| cell.borrow_mut().take())
 }
 
 /// The scene-call answerer. The region frame installs one on the script
