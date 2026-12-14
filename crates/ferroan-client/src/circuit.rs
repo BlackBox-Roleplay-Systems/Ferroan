@@ -4692,9 +4692,9 @@ impl CircuitServer {
     /// the region's seat map, whose deliver function the frame's teleport sink
     /// points at, and `home` resolves `ServerTeleport::Home`'s `GridUserInfo`
     /// read (`EntityTransferModule.TeleportHome` 1722, 1742). The region
-    /// installs both before logins are enabled, the way it installs the chat
-    /// hub; a hub installed later seats only the serves that start after it.
-    /// An installed hub or source is left as it was.
+    /// installs both before logins are enabled, the way it installs the
+    /// parcel sink; a hub installed later seats only the serves that start
+    /// after it. An installed hub or source is left as it was.
     pub fn install_server_teleport(&self, hub: ServerTeleportHub, home: Arc<dyn HomeSource>) {
         let mut slot = self
             .inner

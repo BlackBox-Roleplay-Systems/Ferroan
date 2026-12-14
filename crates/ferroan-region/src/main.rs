@@ -838,6 +838,35 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
                 tracing::warn!("ferroan-region: the give sender was not installed: {error}");
             }
         }
+        // Q482c: the server-initiated teleport. One hub is the door between
+        // the two sides: the frame checks the presence and queues the spec to
+        // the agent's circuit seat (that sender), and the circuit seats each
+        // served agent when its circuit code opens and sends what the queue
+        // answers. Both halves install before logins are enabled, as the
+        // parcel and give sinks do. The home read is the region's —
+        // GridUser's `Home*` fields, then the grid's `GetRegionByUUID` for
+        // the handle — the same two reads the pin's `TeleportHome` runs
+        // (`EntityTransferModule.cs` 1722, 1742).
+        let teleport_hub = ServerTeleportHub::new();
+        circuit.install_server_teleport(
+            teleport_hub.clone(),
+            Arc::new(ferroan_region::grid::GridHomeSource::new(&config)),
+        );
+        let installed = frame.set_server_teleport_sender(Arc::new(move |agent, spec| {
+            teleport_hub.deliver(agent, spec)
+        }));
+        match installed {
+            Ok(pending) => {
+                if let Err(error) = pending.wait().await {
+                    tracing::warn!(
+                        "ferroan-region: the teleport sender was not installed: {error}"
+                    );
+                }
+            }
+            Err(error) => {
+                tracing::warn!("ferroan-region: the teleport sender was not installed: {error}");
+            }
+        }
     }
     let mut stored_estate = None;
     match (config.estate_store.as_deref(), config.estate_kind) {
@@ -2315,35 +2344,6 @@ async fn dispatch_circuits(
             }
             scene_call(&frame, agent, call)
         }));
-    }
-    // Q482c: the server-initiated teleport. One hub is the door between the
-    // two sides: the frame checks the presence and queues the spec to the
-    // agent's seat (that sender), and the circuit seats each served agent
-    // when its circuit code opens and sends what the queue answers. The home
-    // read is the region's — GridUser's `Home*` fields, then the grid's
-    // `GetRegionByUUID` for the handle — the same two reads the pin's
-    // `TeleportHome` runs (`EntityTransferModule.cs` 1722, 1742).
-    let teleport_hub = ServerTeleportHub::new();
-    circuit.install_server_teleport(
-        teleport_hub.clone(),
-        Arc::new(ferroan_region::grid::GridHomeSource::new(&config)),
-    );
-    if let Some(frame) = terrain.as_ref() {
-        let hub = teleport_hub.clone();
-        let installed =
-            frame.set_server_teleport_sender(Arc::new(move |agent, spec| hub.deliver(agent, spec)));
-        match installed {
-            Ok(pending) => {
-                if let Err(error) = pending.wait().await {
-                    tracing::warn!(
-                        "ferroan-region: the teleport sender was not installed: {error}"
-                    );
-                }
-            }
-            Err(error) => {
-                tracing::warn!("ferroan-region: the teleport sender was not installed: {error}");
-            }
-        }
     }
     let ctx = DispatchCtx {
         circuit,
