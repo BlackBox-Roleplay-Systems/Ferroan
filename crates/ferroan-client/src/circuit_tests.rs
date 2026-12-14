@@ -6287,11 +6287,16 @@ async fn the_parcel_overlay_chunks_leave_the_outbox_whole() {
     }
 }
 
-/// The scene's `ForceObjectSelect` (Q705) leaves the circuit zero-coded on the
-/// task outbox with the pin's header: `ResetList` on the packet and the local
-/// ids as data blocks, as `SendForceClientSelectObjects` (LLClientView.cs
-/// 6920-6962) writes it with the runtime `Header.Zerocoded = true` the template's
-/// "Unencoded" does not carry.
+/// The scene's `ForceObjectSelect` (Q705) leaves the circuit zero-coded and
+/// reliable on the task outbox with the pin's header: `ResetList` on the packet
+/// and the local ids as data blocks, as `SendForceClientSelectObjects`
+/// (LLClientView.cs 6920-6962) writes it with the runtime
+/// `Header.Zerocoded = true` (6959) the template's "Unencoded" does not carry.
+/// The pin never sets `Header.Reliable`, so the reliable bit is the one the
+/// pinned assembly constructs; `SendPacketData` tests that bit out of the flag
+/// byte to install `ResendUnacked` (LLUDPServer.cs 820-821), and
+/// `the_force_object_select_header_is_reliable_like_the_pins` records the bit
+/// from the pin's own assembly.
 #[tokio::test]
 async fn the_force_object_select_packet_leaves_the_outbox_zero_coded() {
     use ferroan_protocol::Msg;
@@ -6332,6 +6337,11 @@ async fn the_force_object_select_packet_leaves_the_outbox_zero_coded() {
         payload.coding == Coding::Zero,
         "the circuit zero-codes it as the pin's runtime header does"
     );
+    // Reliable as well: the pin's three lines never clear the constructed
+    // header's reliable bit, and `build_raw` writes `PacketFlags::RELIABLE`
+    // from it, the bit `SendPacketData` tests. An unreliable queueing would
+    // send the ids without the resend the pin gives them.
+    assert!(payload.reliable, "the pin sends it reliable");
     let (id, id_len) = ferroan_protocol::MsgId::decode(&payload.bytes).unwrap();
     assert_eq!(id, ferroan_protocol::msgs::ForceObjectSelect::ID);
     let message =
@@ -6346,6 +6356,128 @@ async fn the_force_object_select_packet_leaves_the_outbox_zero_coded() {
         vec![100, 101, 250],
         "the local ids leave as data blocks"
     );
+}
+
+/// The header of the packet `SendForceClientSelectObjects` writes, recorded
+/// from the pinned assembly by `cargo xtask parcel-select generate` rather than
+/// read off the call site. The pin sets only `_Header.ResetList` (6932, 6937),
+/// `Data` (6958) and `Header.Zerocoded` (6959) and never touches
+/// `Header.Reliable`, so the reliable bit on the wire is the one
+/// `Packet.BuildPacket` constructs — and `LLUDPServer.SendPacketData` decides
+/// the packet's fate by testing `MSG_RELIABLE` out of the flag byte, installing
+/// `ResendUnacked` when it is set (LLUDPServer.cs 820-821). The packet is never
+/// recycled either: `PacketPool.ReturnPacket` pools four types and
+/// `ForceObjectSelect` is not one of them, so every `GetPacket` cold-builds and
+/// no stale header can arrive (PacketPool.cs 195-231).
+///
+/// `the_force_object_select_packet_leaves_the_outbox_zero_coded` asserts the
+/// same reliable bit on the payload the circuit queues, which `build_raw`
+/// writes as `PacketFlags::RELIABLE` — the bit recorded here.
+#[test]
+fn the_force_object_select_header_is_reliable_like_the_pins() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/parcel-select/observations.json");
+    let text = std::fs::read_to_string(&path).expect("the parcel-select fixture");
+    let fixture: serde_json::Value =
+        serde_json::from_str(&text).expect("the parcel-select fixture is JSON");
+    let header = &fixture["header"];
+    assert!(
+        header["reliableAsBuilt"]
+            .as_bool()
+            .expect("the recorded reliable bit"),
+        "the pinned assembly constructs the packet with the reliable bit set"
+    );
+    assert!(
+        !header["zerocodedAsBuilt"]
+            .as_bool()
+            .expect("the recorded zero-code bit"),
+        "the template is Unencoded; the pin sets the bit at runtime (6959)"
+    );
+    // The recorded packet is Ferroan's own message: the template declares
+    // `ForceObjectSelect Low 205 Trusted Unencoded` under its `// reliable`
+    // line (`crates/ferroan-protocol/message_template.msg` 4683-4687) and the
+    // pin's constructed packet carries id 205 at Low.
+    assert_eq!(header["id"].as_u64().expect("the recorded packet id"), 205);
+    assert_eq!(
+        header["frequency"]
+            .as_str()
+            .expect("the recorded frequency"),
+        "Low"
+    );
+    assert_eq!(
+        <ferroan_protocol::msgs::ForceObjectSelect as ferroan_protocol::Msg>::ID,
+        ferroan_protocol::MsgId::Low(205),
+        "Ferroan writes the message the pin's packet is"
+    );
+    // The pin's constants are the bits Ferroan's wire layer writes, so the
+    // recorded flag byte can be read against `PacketFlags`.
+    assert_eq!(
+        header["msgReliable"]
+            .as_u64()
+            .expect("the recorded MSG_RELIABLE"),
+        u64::from(ferroan_protocol::PacketFlags::RELIABLE)
+    );
+    assert_eq!(
+        header["msgZerocoded"]
+            .as_u64()
+            .expect("the recorded MSG_ZEROCODED"),
+        u64::from(ferroan_protocol::PacketFlags::ZEROCODED)
+    );
+    assert_eq!(
+        header["msgResent"]
+            .as_u64()
+            .expect("the recorded MSG_RESENT"),
+        u64::from(ferroan_protocol::PacketFlags::RESENT)
+    );
+    assert_eq!(
+        header["msgAppendedAcks"]
+            .as_u64()
+            .expect("the recorded MSG_APPENDED_ACKS"),
+        u64::from(ferroan_protocol::PacketFlags::ACK)
+    );
+    // Every chunk shape the pin's loop writes leaves with both bits set and no
+    // resend or appended acks: the pin's three lines are the same on each
+    // chunk, so the reliable bit belongs to the packet's construction and not
+    // to the first chunk alone. A header recorded from one chunk only could not
+    // tell those two apart.
+    let chunks = header["chunks"]
+        .as_array()
+        .expect("the recorded chunk shapes");
+    assert_eq!(chunks.len(), 3, "the first, a rest and a full chunk");
+    for chunk in chunks {
+        let name = chunk["name"].as_str().expect("the chunk name");
+        assert!(
+            chunk["reliable"].as_bool().expect("the chunk reliable bit"),
+            "the {name} chunk is reliable"
+        );
+        assert!(
+            chunk["zerocoded"]
+                .as_bool()
+                .expect("the chunk zero-code bit"),
+            "the {name} chunk sets the zero-code bit at runtime"
+        );
+        assert!(
+            !chunk["resent"].as_bool().expect("the chunk resent bit"),
+            "a fresh {name} chunk is not a resend"
+        );
+        assert!(
+            !chunk["appendedAcks"]
+                .as_bool()
+                .expect("the chunk appended-acks bit"),
+            "a fresh {name} chunk carries no appended acks"
+        );
+        let flags = chunk["flags"].as_u64().expect("the chunk flag byte");
+        assert_ne!(
+            flags & u64::from(ferroan_protocol::PacketFlags::RELIABLE),
+            0,
+            "{name}: the bit SendPacketData tests is set on the wire"
+        );
+        assert_ne!(
+            flags & u64::from(ferroan_protocol::PacketFlags::ZEROCODED),
+            0,
+            "{name}: the pin's runtime zero coding reaches the wire"
+        );
+    }
 }
 
 /// `ObjectUpdateCachedHeader` is reliable and not zero-coded. Changing the

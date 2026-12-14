@@ -36,6 +36,25 @@ reaching it, from an admitted caller with no match, reaching it with an empty
 list) and `ids` (the forced local ids, sorted, since the pin's `primsOverMe`
 is an insertion-ordered list a rebuild reshuffles).
 
+The fixture also carries the header of the packet
+`SendForceClientSelectObjects` writes, under `header`, measured on the
+assembly the pin ships rather than read off the call site. That method sets
+only `_Header.ResetList` (6932, 6937), `Data` (6958) and `Header.Zerocoded`
+(6959) and never touches `Header.Reliable`, so the reliable bit on the wire is
+the one `Packet.BuildPacket` constructs: `reliableAsBuilt` and
+`zerocodedAsBuilt` are that constructed pair, `id` and `frequency` are the
+packet's number and band, and the four `msg*` values are the `Helpers.MSG_*`
+constants `LLUDPServer.SendPacketData` tests out of the flag byte to install
+`ResendUnacked` (LLUDPServer.cs 820-821). `chunks` carries the flag byte and
+the length of each of the three chunk shapes the pin's loop writes — the first,
+a rest chunk and a full 251-id chunk — every one reliable and zero-coded, so
+the bit does not depend on the chunk. The packet is never recycled either:
+`PacketPool.ReturnPacket` pools four types and `ForceObjectSelect` is not one
+of them (PacketPool.cs 195-231), so every `GetPacket` cold-builds.
+`cargo test -p ferroan-client --lib
+the_force_object_select_header_is_reliable_like_the_pins` reads it back and
+checks the recorded id and frequency against Ferroan's own message.
+
 The request types are `LandChannel.LAND_SELECT_OBJECTS_OWNER/GROUP/OTHER`
 (2, 4, 8 — `LandChannel.cs` 49-51) and `ObjectReturnType.List` (16 —
 OpenMetaverse `ParcelManager.cs` 44-58, the pin's NuGet UtopiaSkye.OpenMetaverse

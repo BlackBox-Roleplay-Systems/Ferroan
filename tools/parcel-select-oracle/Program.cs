@@ -35,6 +35,12 @@ namespace Ferroan.ParcelSelectOracle;
 /// throws (TB234). The land channel is a recording stand-in that captures the
 /// <c>List&lt;uint&gt;</c> handed to <c>SendForceClientSelectObjects</c>
 /// (LLClientView.cs 6920). Nothing here reimplements the decision.
+/// The fixture also records the header of the packet
+/// <c>SendForceClientSelectObjects</c> writes, under <c>header</c>: the
+/// reliable bit the pinned assembly constructs and the pin's three lines never
+/// clear, the packet's id and frequency, the <c>MSG_*</c> constants
+/// <c>LLUDPServer.SendPacketData</c> tests, and the flag byte and length of
+/// each of the three chunk shapes its loop writes.
 /// </remarks>
 static class Program
 {
@@ -211,6 +217,129 @@ static class Program
         };
     }
 
+    /// <summary>
+    /// One chunk of the packet <c>SendForceClientSelectObjects</c> writes, built
+    /// the way its loop builds it — <c>_Header.ResetList</c> (6932, 6937),
+    /// <c>Data</c> (6958) and <c>Header.Zerocoded</c> (6959) — and measured on
+    /// the pinned assembly for the flags and the length
+    /// <c>LLUDPServer.SendPacketData</c> puts on the wire.
+    /// </summary>
+    sealed class ChunkFacts
+    {
+        public string Name { get; set; }
+        public bool ResetList { get; set; }
+        public int Count { get; set; }
+        public bool Reliable { get; set; }
+        public bool Zerocoded { get; set; }
+        public bool Resent { get; set; }
+        public bool AppendedAcks { get; set; }
+        public int Flags { get; set; }
+        public int Length { get; set; }
+    }
+
+    /// <summary>
+    /// The header of the <c>ForceObjectSelect</c> packet, measured on the
+    /// assembly the pin ships (UtopiaSkye.OpenMetaverse 1.2.9, libopenmetaverse
+    /// a3596616) rather than read off the call site.
+    /// <c>SendForceClientSelectObjects</c> sets only <c>ResetList</c>,
+    /// <c>Data</c> and <c>Zerocoded</c> and never touches
+    /// <c>Header.Reliable</c>, so the reliable bit on the wire is the one
+    /// <c>Packet.BuildPacket</c> constructs. That bit is what decides the
+    /// packet's fate: <c>LLUDPServer.SendPacketData</c> tests
+    /// <c>MSG_RELIABLE</c> out of the flag byte and installs
+    /// <c>ResendUnacked</c> when it is set (LLUDPServer.cs 820-821). The
+    /// packet is never recycled — <c>PacketPool.ReturnPacket</c> pools only
+    /// four types and <c>ForceObjectSelect</c> is not one of them, so every
+    /// <c>GetPacket</c> cold-builds and no stale header can arrive (195-231).
+    /// </summary>
+    sealed class HeaderFacts
+    {
+        public bool ReliableAsBuilt { get; set; }
+        public bool ZerocodedAsBuilt { get; set; }
+        public int Id { get; set; }
+        public string Frequency { get; set; }
+        public int MsgReliable { get; set; }
+        public int MsgZerocoded { get; set; }
+        public int MsgResent { get; set; }
+        public int MsgAppendedAcks { get; set; }
+        public List<ChunkFacts> Chunks { get; set; } = new();
+    }
+
+    /// <summary>
+    /// The packet the pin's pool hands out, cold-built through
+    /// <c>Packet.BuildPacket</c> exactly as <c>PacketPool.GetPacket</c> does for
+    /// a type it does not recycle.
+    /// </summary>
+    static OpenMetaverse.Packets.ForceObjectSelectPacket BuildSelect() =>
+        (OpenMetaverse.Packets.ForceObjectSelectPacket)
+            OpenMetaverse.Packets.Packet.BuildPacket(
+                OpenMetaverse.Packets.PacketType.ForceObjectSelect);
+
+    /// <summary>
+    /// One chunk, written the way the pin writes it, then serialized: the flag
+    /// byte and the length <c>SendPacketData</c> would send.
+    /// </summary>
+    static ChunkFacts Chunk(string name, bool resetList, uint[] localIds)
+    {
+        var pack = BuildSelect();
+        pack._Header.ResetList = resetList;
+        var data = new OpenMetaverse.Packets.ForceObjectSelectPacket.DataBlock[localIds.Length];
+        for (int i = 0; i < localIds.Length; i++)
+        {
+            data[i] = new OpenMetaverse.Packets.ForceObjectSelectPacket.DataBlock
+            {
+                LocalID = localIds[i],
+            };
+        }
+        pack.Data = data;
+        pack.Header.Zerocoded = true;
+        byte[] bytes = pack.ToBytes();
+        return new ChunkFacts
+        {
+            Name = name,
+            ResetList = resetList,
+            Count = localIds.Length,
+            Reliable = pack.Header.Reliable,
+            Zerocoded = pack.Header.Zerocoded,
+            Resent = pack.Header.Resent,
+            AppendedAcks = pack.Header.AppendedAcks,
+            Flags = bytes[0],
+            Length = bytes.Length,
+        };
+    }
+
+    /// <summary>
+    /// The header facts of the packet a forced selection sends. The three chunks
+    /// are the shapes the pin's loop writes: the first chunk (which resets the
+    /// viewer's list), a rest chunk, and a full 251-id chunk at
+    /// <c>MAX_OBJECTS_PER_PACKET</c> (6925). The reliable bit is the same on all
+    /// three, because the pin's three lines never touch it.
+    /// </summary>
+    static HeaderFacts ObserveHeader()
+    {
+        var built = BuildSelect();
+        var facts = new HeaderFacts
+        {
+            ReliableAsBuilt = built.Header.Reliable,
+            ZerocodedAsBuilt = built.Header.Zerocoded,
+            Id = built.Header.ID,
+            Frequency = built.Header.Frequency.ToString(),
+            MsgReliable = Helpers.MSG_RELIABLE,
+            MsgZerocoded = Helpers.MSG_ZEROCODED,
+            MsgResent = Helpers.MSG_RESENT,
+            MsgAppendedAcks = Helpers.MSG_APPENDED_ACKS,
+        };
+        var full = new uint[251];
+        for (int i = 0; i < full.Length; i++)
+        {
+            full[i] = (uint)i;
+        }
+        facts.Chunks.Add(Chunk("first", true, [100, 101, 250]));
+        facts.Chunks.Add(Chunk("rest", false, [250]));
+        facts.Chunks.Add(Chunk("full", true, full));
+        return facts;
+    }
+
     static UUID ActorId(string actor) => actor switch
     {
         "owner" => ParcelOwner,
@@ -356,6 +485,7 @@ static class Program
                     parcelGroup = ParcelGroup.ToString(),
                     otherGroup = OtherGroup.ToString(),
                 },
+                header = ObserveHeader(),
                 cases = rows,
             };
             var options = new JsonSerializerOptions

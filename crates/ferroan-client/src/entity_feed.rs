@@ -176,10 +176,11 @@ pub enum AvatarPacket {
     ParcelOverlay { sequence_id: i32, data: Vec<u8> },
     /// `SendForceClientSelectObjects` (Q705): one chunk of the local ids a
     /// parcel selection forces onto this viewer, `LLClientView.cs`
-    /// 6920-6962. C# writes it on the task category, reliable, and sets
-    /// `Header.Zerocoded` (6958); the circuit zero-codes it and `build_raw`
-    /// clears the flag when coding does not help, as `SendPacketData` does
-    /// (`LLUDPServer.cs` 774-783).
+    /// 6920-6962. C# writes it on the task category, reliable: the pin sets
+    /// only `ResetList`, `Data` and `Header.Zerocoded` (6959) and never clears
+    /// the reliable bit the constructed header carries. The circuit zero-codes
+    /// it and `build_raw` clears the flag when coding does not help, as
+    /// `SendPacketData` does (`LLUDPServer.cs` 774-783).
     ForceObjectSelect {
         reset_list: bool,
         local_ids: Vec<u32>,

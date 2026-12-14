@@ -10,6 +10,51 @@
     "parcelGroup": "00000000-0000-4000-8000-0000000000f1",
     "otherGroup": "00000000-0000-4000-8000-0000000000f2"
   },
+  "header": {
+    "reliableAsBuilt": true,
+    "zerocodedAsBuilt": false,
+    "id": 205,
+    "frequency": "Low",
+    "msgReliable": 64,
+    "msgZerocoded": 128,
+    "msgResent": 32,
+    "msgAppendedAcks": 16,
+    "chunks": [
+      {
+        "name": "first",
+        "resetList": true,
+        "count": 3,
+        "reliable": true,
+        "zerocoded": true,
+        "resent": false,
+        "appendedAcks": false,
+        "flags": 192,
+        "length": 24
+      },
+      {
+        "name": "rest",
+        "resetList": false,
+        "count": 1,
+        "reliable": true,
+        "zerocoded": true,
+        "resent": false,
+        "appendedAcks": false,
+        "flags": 192,
+        "length": 16
+      },
+      {
+        "name": "full",
+        "resetList": true,
+        "count": 251,
+        "reliable": true,
+        "zerocoded": true,
+        "resent": false,
+        "appendedAcks": false,
+        "flags": 192,
+        "length": 1016
+      }
+    ]
+  },
   "cases": [
     {
       "input": {

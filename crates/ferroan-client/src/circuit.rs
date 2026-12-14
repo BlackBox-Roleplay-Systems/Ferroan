@@ -1496,11 +1496,14 @@ impl State {
 
                 // `SendForceClientSelectObjects` (Q705): one chunk of the forced
                 // local ids, `LLClientView.cs` 6920-6962. The pin sets
-                // `Header.Zerocoded` on every chunk (6958) and `SendPacketData`
-                // keeps the zero coding only when it is not longer
-                // (`LLUDPServer.cs` 774-783), so the circuit zero-codes as the
-                // terse update does (1520-1521) and `build_raw` clears the flag
-                // when coding does not help.
+                // `Header.Zerocoded` on every chunk (6959) and never clears the
+                // reliable bit the constructed header carries, which
+                // `SendPacketData` reads out of the flag byte to install
+                // `ResendUnacked` (820-821); `encode_payload`'s default
+                // `reliable: true` is that bit. It keeps the zero coding only
+                // when it is not longer (`LLUDPServer.cs` 774-783), so the
+                // circuit zero-codes as the terse update does (1520-1521) and
+                // `build_raw` clears the flag when coding does not help.
                 AvatarPacket::ForceObjectSelect {
                     reset_list,
                     local_ids,

@@ -242,9 +242,10 @@ pub enum AvatarPacket {
     /// `Header.ResetList`, set on the first chunk of a selection and clear on
     /// the rest. The frame chunks at `MAX_OBJECTS_PER_PACKET` (251) and sends
     /// nothing for an empty selection, as the pin's loop does. C# writes it on
-    /// the task category with `Header.Zerocoded` set (6958); the circuit zero
-    /// codes it the way the terse update does and `build_raw` clears the flag
-    /// when coding does not help, as `SendPacketData` does.
+    /// the task category with `Header.Zerocoded` set (6959) and never clears
+    /// the reliable bit the constructed header carries, so it leaves reliable;
+    /// the circuit zero codes it the way the terse update does and `build_raw`
+    /// clears the flag when coding does not help, as `SendPacketData` does.
     ForceObjectSelect {
         reset_list: bool,
         local_ids: Vec<u32>,
