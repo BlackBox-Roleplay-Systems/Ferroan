@@ -38,9 +38,10 @@ as a single one — `Source/OpenSim.Framework.Console/ConsoleDisplayList.cs`,
 the table layout the report rows are printed by — and embeds the pin's shipped
 `RegionServerDefaults.ini`, `config-include/Standalone.ini` and
 `Avatar/Attachments/AttachmentsModule.cs` as resources, so the shipped
-`[Attachments]` block, the shipped `[Modules] InventoryAccessModule` key and
-the gate's warning line run from the pin's own bytes and not from a
-transcription. The `RequireFerroanRef` target fails the build when the root
+`[Attachments]` block, the shipped `[Modules] InventoryAccessModule` key,
+the gate's warning line, the four registrations' strings and the three
+refusal texts run from the pin's own bytes and not from transcriptions. The
+`RequireFerroanRef` target fails the build when the root
 lacks `AttachmentsModule.cs`, and `xtask` still checks that the root's
 `OpenSim-Tranquillity` HEAD equals the `REFERENCES.md` pin and is clean before
 it runs, and the program takes the 40-hex revision as an argument and rejects
@@ -76,22 +77,32 @@ fixture ids' `UUID.ToString` and `Vector3.ToString`, and the pin's
 `ConsoleDisplayList` over the row sets both branches build, are the pinned
 types' own answers. The assembled report text for the seven cases — the row
 order, the Temporary/From Item branch, the total line before the table, the
-usage strings, the all-avatars walk's child skip — is transcribed in
+all-avatars walk's child skip — is transcribed in
 `Program.cs` from the cited lines (`HandleShowAttachmentsCommand` 179–221,
 `GetAttachmentsReport` 223–251, `SceneGraph.GetScenePresence` 1027–1037 and
-`ForEachRootScenePresence` 1449–1466) over the doubled fixture; every format
-primitive the assembly uses is the pin's, not a transcription. The
-presence-name fold is the pinned `StringComparison.CurrentCultureIgnoreCase`
-itself.
+`ForEachRootScenePresence` 1449–1466) over the doubled fixture; the one-name
+rule's refusal text is the pin's own literal, read out of the handler's body
+(183). Every format primitive the assembly uses is the pin's, not a
+transcription. The presence-name fold is the pinned
+`StringComparison.CurrentCultureIgnoreCase` itself.
 
-The **command round** records the four registrations verbatim from their call
-sites (`RegionLoaded` 124–150: words, shared flag, shorthelp, longhelp,
-descriptive help) and the sixteen cases over the fixture scene. The handler
+The **command round** records the four registrations read out of their
+`AddCommand` calls (`RegionLoaded` 123–150: module, words, shorthelp,
+longhelp, descriptive help), each anchor's occurrence count checked and the
+strings mapped positionally, and the sixteen cases over the fixture scene.
+The scene calls carry no shared-flag argument, so their `shared=false` is the
+`SceneBase` overload's default (531–593) — the one field inferred rather
+than read. The handler
 bodies — `HandleDebugAttachmentsLog` (160–171), `HandleDebugAttachmentsStatus`
 (173–177), `HandleSetAutoGrantAttachPerms` (261–282) — are transcriptions of
 the cited lines, because the pin's own cannot compile here without the scene's
-whole dependency web; the only pinned primitive they use is `int.TryParse`,
-whose admitted and refused texts are recorded per case. The extra-setting store
+whole dependency web; their three refusal texts are the exceptions, read out
+of the bodies' own literals — the log and show handlers' plain `Output`
+(164, 183) and the set handler's equal `SendConsoleOutput` pair (268, 275),
+the count checked and the pair required to agree — while the interpolated
+success outputs stay transcriptions, since they format at runtime. The only
+pinned runtime primitive the bodies use is `int.TryParse`, whose admitted and
+refused texts are recorded per case. The extra-setting store
 follows `Scene.StoreExtraSetting` (6776–6792) with the same-value skip, minus
 `SaveExtra` and `TriggerExtraSettingChanged`, which persist and notify and have
 no subscribers at this pin — the divergence is recorded in

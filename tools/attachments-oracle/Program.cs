@@ -265,10 +265,7 @@ static class AttachmentsOracle
         // typo "unvailable" is the pin's; a move that edits, moves or
         // multiplies the literal fails this run instead of recording a stale
         // string.
-        string gateSource = ShippedResource("AttachmentsModule.cs");
-        if (gateSource == null)
-            throw new InvalidOperationException("the pin's AttachmentsModule.cs is not embedded");
-        text.Append("gate-warning ").Append(GateWarningLiteral(gateSource)).Append('\n');
+        text.Append("gate-warning ").Append(GateWarningLiteral(ModuleSource())).Append('\n');
         return text.ToString();
     }
 
@@ -307,6 +304,380 @@ static class AttachmentsOracle
         if (close < 0 || close + 1 >= body.Length || body[close + 1] != ')')
             throw new InvalidOperationException("the gate's LogWarning literal is not a plain quoted text");
         return body.Substring(open, close - open);
+    }
+
+    static string _moduleSource;
+    static string _logUsage;
+    static string _showUsage;
+    static string _parameterError;
+
+    /// The pin's `AttachmentsModule.cs`, read once from its embedded
+    /// resource. The gate's warning literal (119), the four registrations'
+    /// strings (`RegionLoaded` 123-150) and the three refusal texts the
+    /// handlers send are read out of its own bytes, so a pin move that edits,
+    /// moves or multiplies any of them fails the run instead of recording a
+    /// stale transcription. The handler bodies around the refusals stay
+    /// transcriptions, and so do the interpolated outputs they format at
+    /// runtime.
+    static string ModuleSource()
+    {
+        if (_moduleSource == null)
+        {
+            _moduleSource = ShippedResource("AttachmentsModule.cs");
+            if (_moduleSource == null)
+                throw new InvalidOperationException("the pin's AttachmentsModule.cs is not embedded");
+        }
+        return _moduleSource;
+    }
+
+    /// The log handler's refusal (164): its one plain `Output` literal, the
+    /// interpolated success output beside it passing over.
+    static string LogUsage() =>
+        _logUsage ??= RefusalLiteral("HandleDebugAttachmentsLog(", "MainConsole.Instance.Output(", 1);
+
+    /// The show handler's refusal (183): its one plain `Output` literal; the
+    /// report itself leaves through `Output(sb.ToString())`, a variable.
+    static string ShowUsage() =>
+        _showUsage ??= RefusalLiteral("HandleShowAttachmentsCommand(", "MainConsole.Instance.Output(", 1);
+
+    /// The set handler's pair of equal refusals (268, 275); the interpolated
+    /// success reply (281) passes over.
+    static string ParameterError() =>
+        _parameterError ??= RefusalLiteral("HandleSetAutoGrantAttachPerms(", "SendConsoleOutput(agentID, ", 2);
+
+    /// One argument of an `AddCommand` call: the text of a string literal
+    /// with its escapes decoded and `+`-joined pieces concatenated, the
+    /// value of a `true`/`false` flag, or neither — `this` and the handler
+    /// identifiers carry no text.
+    sealed class CallArgument
+    {
+        public string Text;
+        public bool? Flag;
+    }
+
+    /// One `AddCommand` registration as the fixture's `register` line
+    /// records it: the module/category label, the shared flag, the words the
+    /// user types and the three help strings.
+    sealed class Registration
+    {
+        public string Module;
+        public string Shared;
+        public string Words;
+        public string ShortHelp;
+        public string LongHelp;
+        public string Description;
+    }
+
+    /// The four registrations in their source order, read out of
+    /// `RegionLoaded`: the region console's (123), the two scene ones
+    /// (126-134, 136-142) and the main console's (145-150). The strings map
+    /// positionally — first the module, then the words, shorthelp, longhelp
+    /// and, where the call carries one, the descriptive help. The region
+    /// console's and the main console's carry the shared flag as an
+    /// argument; the scene calls carry no flag — the module is an
+    /// INonSharedRegionModule and the SceneBase overload's default is false
+    /// (531-593), the one field inferred rather than read off this file.
+    static List<Registration> Registrations(string source)
+    {
+        var registrations = new List<Registration>();
+        registrations.Add(RegistrationFrom(source, "m_regionConsole?.AddCommand(", 1, 0, false));
+        registrations.Add(RegistrationFrom(source, "scene.AddCommand(", 2, 0, true));
+        registrations.Add(RegistrationFrom(source, "scene.AddCommand(", 2, 1, true));
+        registrations.Add(RegistrationFrom(source, "MainConsole.Instance.Commands.AddCommand(", 1, 0, false));
+        return registrations;
+    }
+
+    static Registration RegistrationFrom(string source, string anchor, int total, int occurrence, bool sceneShape)
+    {
+        int count = 0;
+        int probe = source.IndexOf(anchor, StringComparison.Ordinal);
+        while (probe >= 0)
+        {
+            count++;
+            probe = source.IndexOf(anchor, probe + anchor.Length, StringComparison.Ordinal);
+        }
+        if (count != total)
+            throw new InvalidOperationException($"{anchor} occurs {count} times, expected {total}");
+        var strings = new List<string>();
+        string shared = null;
+        foreach (CallArgument argument in CallArguments(source, anchor, occurrence))
+        {
+            if (argument.Flag.HasValue)
+            {
+                if (shared != null)
+                    throw new InvalidOperationException($"{anchor} carries two flags");
+                shared = argument.Flag.Value ? "true" : "false";
+            }
+            if (argument.Text != null)
+                strings.Add(argument.Text);
+        }
+        if (sceneShape)
+        {
+            if (shared != null)
+                throw new InvalidOperationException("a scene registration carries a flag");
+            shared = "false";
+        }
+        else if (shared == null)
+            throw new InvalidOperationException($"{anchor} carries no flag");
+        if (strings.Count != 4 && strings.Count != 5)
+            throw new InvalidOperationException($"{anchor} carries {strings.Count} strings, expected four or five");
+        return new Registration
+        {
+            Module = strings[0],
+            Words = strings[1],
+            ShortHelp = strings[2],
+            LongHelp = strings[3],
+            Description = strings.Count == 5 ? strings[4] : "",
+            Shared = shared,
+        };
+    }
+
+    /// The arguments of the `occurrence`th (0-based) call of `anchor`, in
+    /// order. The anchor must carry its opening parenthesis.
+    static List<CallArgument> CallArguments(string source, string anchor, int occurrence)
+    {
+        int at = source.IndexOf(anchor, StringComparison.Ordinal);
+        for (int seen = 0; at >= 0 && seen < occurrence; seen++)
+            at = source.IndexOf(anchor, at + anchor.Length, StringComparison.Ordinal);
+        if (at < 0)
+            throw new InvalidOperationException($"the pin's source lost {anchor}");
+        var arguments = new List<CallArgument>();
+        CallArgument current = null;
+        int i = at + anchor.Length;
+        while (i < source.Length)
+        {
+            char c = source[i];
+            if (c == '"')
+            {
+                string text = ReadLiteral(source, ref i);
+                int end;
+                while (true)
+                {
+                    end = i;
+                    while (end < source.Length && char.IsWhiteSpace(source[end]))
+                        end++;
+                    if (end >= source.Length || source[end] != '+')
+                        break;
+                    end++;
+                    while (end < source.Length && char.IsWhiteSpace(source[end]))
+                        end++;
+                    if (end >= source.Length || source[end] != '"')
+                        throw new InvalidOperationException("a '+'-joined piece is not a string literal");
+                    i = end;
+                    text += ReadLiteral(source, ref i);
+                }
+                i = end;
+                current ??= new CallArgument();
+                current.Text = current.Text == null ? text : current.Text + text;
+                continue;
+            }
+            if (c == ')')
+                break;
+            if (c == ',')
+            {
+                arguments.Add(current ?? new CallArgument());
+                current = null;
+                i++;
+                continue;
+            }
+            if (MatchWord(source, ref i, "true"))
+            {
+                current ??= new CallArgument();
+                current.Flag = true;
+                continue;
+            }
+            if (MatchWord(source, ref i, "false"))
+            {
+                current ??= new CallArgument();
+                current.Flag = false;
+                continue;
+            }
+            if (char.IsWhiteSpace(c))
+            {
+                i++;
+                continue;
+            }
+            current ??= new CallArgument();
+            while (i < source.Length && !char.IsWhiteSpace(source[i]) && source[i] != ',' && source[i] != ')')
+                i++;
+        }
+        if (current != null)
+            arguments.Add(current);
+        return arguments;
+    }
+
+    /// Matches a whole identifier: `word` at the index, not followed by a
+    /// letter, digit or underscore, consuming it.
+    static bool MatchWord(string source, ref int i, string word)
+    {
+        if (source.IndexOf(word, i, StringComparison.Ordinal) != i)
+            return false;
+        int after = i + word.Length;
+        if (after < source.Length && (char.IsLetterOrDigit(source[after]) || source[after] == '_'))
+            return false;
+        i = after;
+        return true;
+    }
+
+    /// Reads one plain string literal from its opening quote: the escapes
+    /// `\\`, `\"`, `\n`, `\r`, `\t` and `\0` decoded. Verbatim (`@`) and
+    /// interpolated (`$`) literals throw: none of the strings read here are
+    /// those shapes, and a pin move that introduces one fails the run
+    /// instead of recording a wrong text.
+    static string ReadLiteral(string source, ref int i)
+    {
+        if (i >= source.Length || source[i] != '"')
+            throw new InvalidOperationException("expected a string literal");
+        int before = i - 1;
+        while (before >= 0 && char.IsWhiteSpace(source[before]))
+            before--;
+        if (before >= 0 && (source[before] == '@' || source[before] == '$'))
+            throw new InvalidOperationException("a verbatim or interpolated literal");
+        i++;
+        var text = new StringBuilder();
+        while (i < source.Length)
+        {
+            char c = source[i];
+            if (c == '"')
+            {
+                i++;
+                return text.ToString();
+            }
+            if (c == '\\')
+            {
+                if (i + 1 >= source.Length)
+                    throw new InvalidOperationException("an unterminated string literal");
+                switch (source[i + 1])
+                {
+                    case '\\': text.Append('\\'); break;
+                    case '"': text.Append('"'); break;
+                    case 'n': text.Append('\n'); break;
+                    case 'r': text.Append('\r'); break;
+                    case 't': text.Append('\t'); break;
+                    case '0': text.Append('\0'); break;
+                    default: throw new InvalidOperationException($"the literal's escape \\{source[i + 1]} is unknown");
+                }
+                i += 2;
+                continue;
+            }
+            text.Append(c);
+            i++;
+        }
+        throw new InvalidOperationException("an unterminated string literal");
+    }
+
+    /// Steps the window scan over one string literal — plain, verbatim or
+    /// interpolated alike — leaving the index past its closing quote. The
+    /// window scan only needs to step over literals; the interpolated braces
+    /// inside them must not end it early.
+    static void SkipLiteral(string source, ref int i)
+    {
+        i++;
+        while (i < source.Length)
+        {
+            char c = source[i];
+            if (c == '\\')
+            {
+                i += 2;
+                continue;
+            }
+            if (c == '"')
+            {
+                i++;
+                return;
+            }
+            i++;
+        }
+        throw new InvalidOperationException("an unterminated string literal");
+    }
+
+    /// Steps the window scan over one character literal.
+    static void SkipChar(string source, ref int i)
+    {
+        i++;
+        while (i < source.Length)
+        {
+            char c = source[i];
+            if (c == '\\')
+            {
+                i += 2;
+                continue;
+            }
+            if (c == '\'')
+            {
+                i++;
+                return;
+            }
+            i++;
+        }
+        throw new InvalidOperationException("an unterminated character literal");
+    }
+
+    /// The refusal text a handler sends, read out of its body: every
+    /// occurrence of `callPattern` inside the handler's window contributes
+    /// one plain string literal — an occurrence whose argument is a variable
+    /// or an interpolated literal passes over, since those format at
+    /// runtime. The count must be `expected` and all the texts equal, so a
+    /// pair that disagrees fails the run. The window runs from the
+    /// signature's body brace to its match, stepping over string and
+    /// character literals so interpolated braces inside them do not end it
+    /// early.
+    static string RefusalLiteral(string signature, string callPattern, int expected)
+    {
+        string source = ModuleSource();
+        int start = source.IndexOf(signature, StringComparison.Ordinal);
+        if (start < 0)
+            throw new InvalidOperationException($"the pin's source lost {signature}");
+        int i = source.IndexOf('{', start);
+        if (i < 0)
+            throw new InvalidOperationException($"{signature} has no body");
+        int depth = 0;
+        int window = -1;
+        while (i < source.Length)
+        {
+            char c = source[i];
+            if (c == '"')
+            {
+                SkipLiteral(source, ref i);
+                continue;
+            }
+            if (c == '\'')
+            {
+                SkipChar(source, ref i);
+                continue;
+            }
+            if (c == '{')
+                depth++;
+            else if (c == '}')
+            {
+                depth--;
+                if (depth == 0)
+                {
+                    window = i;
+                    break;
+                }
+            }
+            i++;
+        }
+        if (window < 0)
+            throw new InvalidOperationException($"{signature}'s body never closes");
+        var texts = new List<string>();
+        int at = source.IndexOf(callPattern, start, StringComparison.Ordinal);
+        while (at >= 0 && at < window)
+        {
+            int j = at + callPattern.Length;
+            while (j < source.Length && char.IsWhiteSpace(source[j]))
+                j++;
+            if (j < source.Length && source[j] == '"')
+                texts.Add(ReadLiteral(source, ref j));
+            at = source.IndexOf(callPattern, at + callPattern.Length, StringComparison.Ordinal);
+        }
+        if (texts.Count != expected)
+            throw new InvalidOperationException($"{signature} sends {texts.Count} refusal literals, expected {expected}");
+        foreach (string text in texts)
+            if (text != texts[0])
+                throw new InvalidOperationException($"{signature}'s refusal literals disagree");
+        return texts[0];
     }
 
     static void AppendInventoryAccess(StringBuilder text, string variant, string value)
@@ -576,8 +947,9 @@ static class AttachmentsOracle
     {
         if (cmd.Length != 2 && cmd.Length < 4)
             // `Output` writes the text as one entry, with no trailing newline
-            // of its own.
-            return "Usage: attachments show [<first-name> <last-name>]";
+            // of its own; the text is the pin handler's own literal (183),
+            // read out of its body.
+            return ShowUsage();
 
         bool targetNameSupplied = false;
         string optionalTargetFirstName = null;
@@ -722,7 +1094,7 @@ static class AttachmentsOracle
             Array.Copy(rest, 0, args, 3, rest.Length);
             if (!(args.Length == 4 && int.TryParse(args[3], out int debugLevel)))
             {
-                Output.Add("Usage: debug attachments log [0|1]");
+                Output.Add(LogUsage());
             }
             else
             {
@@ -762,13 +1134,13 @@ static class AttachmentsOracle
             Array.Copy(rest, 0, parms, 2, rest.Length);
             if (parms.Length != 3)
             {
-                Output.Add("Command parameter error");
+                Output.Add(ParameterError());
                 return;
             }
             string val = parms[2];
             if (val != "true" && val != "false")
             {
-                Output.Add("Command parameter error");
+                Output.Add(ParameterError());
                 return;
             }
             StoreExtraSetting("auto_grant_attach_perms", val);
@@ -822,19 +1194,24 @@ static class AttachmentsOracle
         text.Append("invoker the region console appends the invoker UUID to the parsed words (RunCommand 125-126) and the handler drops it (263-264); the Ferroan remote console has no invoker, so each verdict is over the words after the registered ones\n");
         text.Append("scene ").Append(Escape(RegionName)).Append('\n');
 
-        // The four registrations, verbatim from their call sites: the console
+        // The four registrations, read out of the pin's source: the console
         // module/category label, its shared flag, the words the user types and
         // the three help strings. `descriptivehelp` is empty where the call
         // takes no sixth string: the SceneBase overload passes string.Empty
         // (553) and the region console's AddCommand has no descriptive help
-        // at all (RegionConsoleModule 151-154). The module itself is an
-        // INonSharedRegionModule, so both scene registrations carry shared
-        // false; the MainConsole `attachments show` registration passes true.
-        text.Append("register AttachModule shared=false words=set auto_grant_attach_perms shorthelp=set auto_grant_attach_perms true|false longhelp=Allow objects owned by the region owner or estate managers to obtain attach permissions without asking the user descriptivehelp=\n");
-        text.Append("register Debug shared=false words=debug attachments log shorthelp=debug attachments log [0|1] longhelp=Turn on attachments debug logging descriptivehelp=")
-            .Append(Escape("  <= 0 - turns off debug logging\n  >= 1 - turns on attachment message debug logging")).Append('\n');
-        text.Append("register Debug shared=false words=debug attachments status shorthelp=debug attachments status longhelp=Show current attachments debug status descriptivehelp=\n");
-        text.Append("register Users shared=true words=attachments show shorthelp=attachments show [<first-name> <last-name>] longhelp=Show attachment information for avatars in this simulator. descriptivehelp=If no name is supplied then information for all avatars is shown.\n");
+        // at all (RegionConsoleModule 151-154). The two scene registrations
+        // carry no flag argument — the module is an INonSharedRegionModule
+        // and the overload's default is false (SceneBase.cs 531-593) — the
+        // one field inferred rather than read; the region console's and the
+        // MainConsole's flags are arguments of their calls.
+        foreach (Registration registration in Registrations(ModuleSource()))
+            text.Append("register ").Append(Escape(registration.Module))
+                .Append(" shared=").Append(registration.Shared)
+                .Append(" words=").Append(Escape(registration.Words))
+                .Append(" shorthelp=").Append(Escape(registration.ShortHelp))
+                .Append(" longhelp=").Append(Escape(registration.LongHelp))
+                .Append(" descriptivehelp=").Append(Escape(registration.Description))
+                .Append('\n');
 
         var session = new CommandSession();
         foreach ((string id, string[] cmd) in CommandCases())

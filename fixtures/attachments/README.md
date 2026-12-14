@@ -46,10 +46,15 @@ are escaped as `\n`, as everywhere here.
 
 `commands.txt` records the four registrations — one `register` line each,
 `<Module> shared=<b> words=<…> shorthelp=<…> longhelp=<…> descriptivehelp=<…>`,
-the help strings verbatim from their call sites, newlines escaped — and sixteen
+the strings read out of the pin's `AddCommand` calls
+(`RegionLoaded` 123–150; the two scene calls carry no shared flag, so their
+`shared=false` is the `SceneBase` overload's default at 531–593, the one
+field not read off `AttachmentsModule.cs`), newlines escaped — and sixteen
 `case` blocks in one session, so the state carries across cases as it does at
 the pin. Each block carries the `cmd` words, every `out` line the command sent
-(the status command's two), the `level` it left and `extra-absent` or
+(the status command's two; the refusals the pin's own literals, read out of
+the handler bodies the sender transcribes around them), the `level` it left
+and `extra-absent` or
 `extra <key> <value>` for the store it left. The header lines document the
 region console's invoker UUID and that every verdict is over the words after
 the registered ones.
