@@ -5698,6 +5698,103 @@ impl StoredScene {
         (selected, live, shadowed)
     }
 
+    /// The roots the return selection reads (Q657): the `SceneObjectGroup`
+    /// fields `ReturnLandObjects` (`LandObject.cs` 1913-1980) and
+    /// `CanReturnObjects` (`PermissionsModule.cs` 1684-1787) read, for the
+    /// stored groups and the runtime roots alike. The enumeration mirrors
+    /// [`Self::count_inputs`]: a shadowed stored root counts through its live
+    /// record, a link member stays with its root, and a hidden root is gone.
+    /// A position reads the posed override the way the parcel tally reads it.
+    ///
+    /// The pin answers the same set from `LandObject.primsOverMe`, the list
+    /// its land module maintains from the scene's own events; Ferroan holds no
+    /// table and reads the steady state here, as
+    /// [docs/found/Q657.md](../../../docs/found/Q657.md) records. Unlike the
+    /// prim tally, a temporary-on-rez root stays in: the pin's rebuild
+    /// (`LandManagementModule.cs` 1195-1207) drops only the deleted and the
+    /// attached, and `PrimCountModule`'s temporary skip has no counterpart in
+    /// `primsOverMe`.
+    pub(crate) fn return_candidates(&self) -> Vec<crate::parcels::returning::ReturnCandidate> {
+        use crate::parcels::returning::ReturnCandidate;
+        let runtime = self.runtime();
+        let mut candidates = Vec::new();
+        for group in self.groups.iter() {
+            let Some(root) = group.parts.first() else {
+                continue;
+            };
+            if runtime.parts.contains_key(&root.local_id) {
+                // Shadowed: the live record carries this group.
+                continue;
+            }
+            if self.hidden(root.local_id) {
+                continue;
+            }
+            let position = runtime
+                .posed
+                .get(&root.local_id)
+                .map(|posed| posed.part.group_position)
+                .unwrap_or(root.group_position);
+            candidates.push(ReturnCandidate {
+                root: root.local_id,
+                owner: root.owner_id,
+                group: root.group_id,
+                position,
+                attachment: runtime.attachments.contains_key(&root.local_id),
+            });
+        }
+        let mut ids: Vec<u32> = runtime
+            .parts
+            .keys()
+            .copied()
+            .filter(|id| {
+                !runtime
+                    .link_of
+                    .get(id)
+                    .is_some_and(|root| *root != *id)
+            })
+            .collect();
+        ids.sort_unstable();
+        for id in ids {
+            if self.hidden(id) {
+                continue;
+            }
+            let Some(prim) = runtime.parts.get(&id) else {
+                continue;
+            };
+            candidates.push(ReturnCandidate {
+                root: id,
+                owner: prim.part.owner_id,
+                group: prim.part.group_id,
+                position: prim.part.group_position,
+                attachment: runtime.attachments.contains_key(&id),
+            });
+        }
+        candidates
+    }
+
+    /// One root by its uuid, for the `LocalID == -1` branch's task ids
+    /// (Q657): `Scene.GetSceneObjectGroup` (`Scene.cs` 5823) over the graph,
+    /// with the same facts [`Self::return_candidates`] reads. A hidden part
+    /// and an unknown uuid answer `None`, the pin's null the handler logs as
+    /// an unknown object (2031-2034). A link member resolves through to its
+    /// root, as `describe` does; the viewer sends group uuids here.
+    pub(crate) fn return_candidate_of_uuid(
+        &self,
+        full_id: Uuid,
+    ) -> Option<crate::parcels::returning::ReturnCandidate> {
+        let root = self.root_of_uuid(full_id)?;
+        let facts = self.describe(root)?;
+        let root = facts.root_local_id;
+        let view = self.view(root)?;
+        Some(crate::parcels::returning::ReturnCandidate {
+            root,
+            owner: view.part.owner_id,
+            group: view.part.group_id,
+            position: view.part.group_position,
+            attachment: facts.attachment,
+        })
+    }
+
     /// `SceneObjectGroup.inTransit` for the group that holds `local_id`.
     pub(crate) fn in_transit(&self, local_id: u32) -> bool {
         self.transit
