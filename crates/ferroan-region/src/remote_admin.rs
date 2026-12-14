@@ -392,9 +392,17 @@ impl RemoteAdmin {
                 return Reply::NotFound;
             }
         };
-        // 1201–1203: a blank method name is 404 with no body.
-        let name = request.method.trim();
-        if name.is_empty() {
+        // 1201–1203: a blank method name is 404 with no body. The pin tests
+        // IsNullOrWhiteSpace on the name the deserializer produced and then
+        // takes that name as it is: the lookup at 1212 is a dictionary hit on
+        // the raw string and the fault at 1267 writes it back inside brackets.
+        // The padded-name cases `http.json` records settle it — a registered
+        // method posted ` admin_broadcast ` faults with the caller's own spaces
+        // inside the brackets rather than dispatching — so nothing here trims
+        // the name. The blank test keeps the pin's rule, a name of only
+        // whitespace being blank.
+        let name = &request.method;
+        if name.trim().is_empty() {
             return Reply::NotFound;
         }
         if !self.registered.contains(name) {

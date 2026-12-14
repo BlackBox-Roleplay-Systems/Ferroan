@@ -630,6 +630,20 @@ static class Program
             Post("an empty body", "/", "text/xml", []);
             Post("a body that is not XML-RPC", "/", "text/xml", Encoding.UTF8.GetBytes("<html><body>no</body></html>"));
             Post("a body with no method name", "/", "text/xml", Encoding.UTF8.GetBytes("<methodCall><params/></methodCall>"));
+            // The lookup at 1212 takes the deserializer's `MethodName` as it is,
+            // and the fault at 1267 writes it back inside brackets, but the
+            // deserializer is in `Library/xmlrpc.dll` and its source is not in
+            // the checkout, so whether the name arrives trimmed is recorded
+            // rather than read: a registered method posted padded answers the
+            // body if it arrives trimmed and the not-found fault if it does
+            // not, and the padded unregistered name carries the name's own
+            // bytes in the fault string either way.
+            Post("a registered method with a padded name", "/", "text/xml",
+                RawCall(" " + FixtureMethod + " ",
+                    "<member><name>password</name><value><string>s3cret-pass</string></value></member>"));
+            Post("a method nobody registered with a padded name", "/", "text/xml",
+                RawCall(" admin_not_a_method ",
+                    "<member><name>password</name><value><string>s3cret-pass</string></value></member>"));
             // A repeated member name is not a value the pin keeps. Its own
             // deserializer builds the struct through `Hashtable.Insert` in add
             // mode and throws `ArgumentException: Item has already been added.
