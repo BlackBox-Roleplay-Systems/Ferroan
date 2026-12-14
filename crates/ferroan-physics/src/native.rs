@@ -37004,6 +37004,9 @@ mod tests {
             std::fs::read_to_string(fixture("jolt-record/boat.txt")).expect("the boat recording");
         let run = parse_boat(&text);
         let local = 1u32;
+        // The recording's own box and density, for the arm's expectation below.
+        let box_size = run.box_size;
+        let density = run.density;
         let (_, seen) = boat_steps(
             run,
             local,
@@ -37035,16 +37038,49 @@ mod tests {
                 let (armed_mass, armed_inertia, _has_collision) = status
                     .arm
                     .expect("the drive armed it with the body's numbers");
+                // What the arm carries, worked out from the recording's own box
+                // and not read from the calls the drive arms with: the box's
+                // three sides give its volume, `analytic_mass` scales a density
+                // by `DENSITY_SCALE` 0.01 (`analytic.rs` 185-208), and a solid
+                // box spreads that mass over its sides as m(b²+c²)/12,
+                // m(a²+c²)/12 and m(a²+b²)/12. The three moments are compared
+                // as a set because the body's local axes carry the sides in a
+                // different order than the recording names them. Reading
+                // `prim_mass` and `prim_inertia_diagonal` back and comparing
+                // them to the arm would hold by construction whatever they
+                // returned, so those two reads stay only as the pair below,
+                // which catches an arm carrying the body's wrong number.
+                let [a, b, c] = box_size;
+                let volume = a * b * c;
+                let expected_mass = volume * density * 0.01;
+                let mut expected_inertia = [
+                    expected_mass * (b * b + c * c) / 12.0,
+                    expected_mass * (a * a + c * c) / 12.0,
+                    expected_mass * (a * a + b * b) / 12.0,
+                ];
+                expected_inertia.sort_by(f32::total_cmp);
+                let mut armed_sorted = armed_inertia;
+                armed_sorted.sort_by(f32::total_cmp);
                 assert!(
-                    (armed_mass - mass).abs() <= mass.abs() * 1e-6,
-                    "the arm carried the body's mass: {armed_mass} against {mass}"
+                    (armed_mass - expected_mass).abs() <= expected_mass.abs() * 1e-6,
+                    "the arm carried the box's mass: {armed_mass} against {expected_mass} \
+                     ({volume} m³ at {density}, and the body reads {mass})"
                 );
+                for axis in 0..3 {
+                    assert!(
+                        (armed_sorted[axis] - expected_inertia[axis]).abs()
+                            <= expected_inertia[axis].abs() * 1e-4,
+                        "the arm carried the box's inertia: {armed_inertia:?} against \
+                         {expected_inertia:?} (the body reads {inertia:?})"
+                    );
+                }
                 assert!(
-                    armed_inertia
-                        .iter()
-                        .zip(&inertia)
-                        .all(|(got, want)| (got - want).abs() <= want.abs() * 1e-4),
-                    "the arm carried the body's inertia: {armed_inertia:?} against {inertia:?}"
+                    (mass - armed_mass).abs() <= armed_mass.abs() * 1e-6
+                        && armed_inertia
+                            .iter()
+                            .zip(&inertia)
+                            .all(|(got, want)| (got - want).abs() <= want.abs() * 1e-4),
+                    "the body's own numbers are what the arm carried: {mass}, {inertia:?}"
                 );
                 // The arm's third field is the host's `is_colliding`, which
                 // nothing writes yet — `BodyHadContact` is not this row's — so
