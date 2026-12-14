@@ -111,12 +111,14 @@ extern "C" {
  * the pin's llGetNextEmail passes all four uncapped (LSLSystemAPI.cs
  * 15461-15470) and the queue it reads came from InsertEmail, which the pin
  * bounds only by a count (EmailModule.cs 292-314). The number is the send
- * path's own budget reused: SendEmail refuses subject plus body past
- * m_MaxEmailSize (EmailModule.cs 418-422), whose shipped default is 4,096,
- * so 16,384 is twice it. The Rust side refuses a longer mail before the post
- * and reports it under script.email-post-bytes; this call refuses the cap too
- * as the boundary's own bound, and a mail past it is dropped rather than cut.
- * Keep this equal to EMAIL_POST_BYTES in src/service.rs. */
+ * path's own budget four times over: SendEmail refuses subject plus body past
+ * m_MaxEmailSize (EmailModule.cs 418-422), whose shipped default is 4,096, and
+ * this bound counts UTF-8 bytes where the module counts UTF-16 code units, so a
+ * mail at the default carries at most about 12,288 bytes of the two and the
+ * sender and the time fit the rest. The Rust side refuses a longer mail before
+ * the post and reports it under script.email-post-bytes; this call refuses the
+ * cap too as the boundary's own bound, and a mail past it is dropped rather
+ * than cut. Keep this equal to EMAIL_POST_BYTES in src/service.rs. */
 #define FERROAN_EXECUTOR_EMAIL_POST_BYTES 16384
 
 /* The posted event kinds a drive is handed (the head of the session's

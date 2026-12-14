@@ -76,16 +76,20 @@ use crate::lane::{LaneAnswer, LaneArg, LaneBody, LaneFault, LaneOutcome};
 /// event reads came from `InsertEmail`, which the pin bounds only by
 /// `m_MaxQueueSize` — a count, not a size (`EmailModule.cs` 292-314).
 ///
-/// The number is the send path's own budget reused: `EmailModule.SendEmail`
-/// refuses `subject.Length + body.Length > m_MaxEmailSize` (`EmailModule.cs`
-/// 418-422), whose shipped default is 4,096 and whose configured ceiling is
-/// 1,000,000 (`EmailModule.cs` 191, which Ferroan ports as `MESSAGE_CHAR_DEFAULT`
-/// and `MESSAGE_CHAR_MAX` in `crates/ferroan-region/src/email.rs`). 16,384 is
-/// twice the default, which leaves the subject and the body each at the default
-/// cap and room for the sender (an address, under the module's own 320-character
-/// cap) and the time text. A deployment that raises `email_max_size` past 8,192
-/// can queue a mail this event refuses; the divergence is recorded in
-/// `docs/LIMITS.md`.
+/// The number is the send path's own budget four times over.
+/// `EmailModule.SendEmail` refuses `subject.Length + body.Length >
+/// m_MaxEmailSize` (`EmailModule.cs` 418-422) — the two together, not each —
+/// whose shipped default is 4,096 and whose configured ceiling is 1,000,000
+/// (`EmailModule.cs` 191, which Ferroan ports as `MESSAGE_CHAR_DEFAULT` and
+/// `MESSAGE_CHAR_MAX` in `crates/ferroan-region/src/email.rs`). This bound
+/// counts UTF-8 bytes and the module counts UTF-16 code units, and a code unit
+/// outside ASCII costs up to three of them, so a mail at the configured maximum
+/// carries at most about 12,288 bytes of subject and body at the default; the
+/// sender is an address under the module's own 320-character cap, at most 960
+/// bytes, and the time is a timestamp text, which leaves the remaining 4,096
+/// bytes of the four times for both. A deployment that raises `email_max_size`
+/// past about 5,100 code units can therefore queue a mail this bound drops, and
+/// `docs/LIMITS.md` carries the row and the divergence.
 pub const EMAIL_POST_BYTES: usize = 16_384;
 
 /// The diagnostic route the door's refusals report under.
