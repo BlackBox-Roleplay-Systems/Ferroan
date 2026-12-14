@@ -2193,6 +2193,150 @@ could be what refuses it and the name check would show nothing"
         assert_eq!(next_free_handle(1, |candidate| candidate != 3), Some(3));
     }
 
+    /// The constructor's raise, exercised through registrations: a region cap
+    /// below the script cap is raised to it (`PhloxListenManager.cs`
+    /// 169–171, 205–208 — the rule the module doc, the crate README and the
+    /// `script.listen-per-region` row all state), so 64 distinct listens
+    /// register under a region cap of 1 — unraised, the second registration
+    /// would be refused — and the 65th is refused by the script cap. With the
+    /// region cap above the script cap, the script cap binds first. The
+    /// per-script readout is not asserted here: its counter line is shared
+    /// with the replay's kept 65th call, and a parallel test's emission
+    /// would make the assertion vacuous.
+    #[test]
+    fn a_region_cap_below_the_script_cap_is_raised_to_it() {
+        let mut manager = ListenManager::new(ListenLimits {
+            max_listens_per_script: 64,
+            max_listens_per_region: 1,
+            ..ListenLimits::default()
+        });
+        let item = Uuid::from_u128(0x1400);
+        let host = Uuid::from_u128(0x1500);
+        for channel in 1..=64 {
+            assert!(
+                manager.add(item, host, channel, "", Uuid::nil(), "") > 0,
+                "the raised region cap refused registration {channel}"
+            );
+        }
+        assert_eq!(
+            manager.listen_count(),
+            64,
+            "the raise did not land at the script cap"
+        );
+        assert_eq!(
+            manager.add(item, host, 65, "", Uuid::nil(), ""),
+            -1,
+            "the script cap did not bind at the raised region cap"
+        );
+
+        // The other shape: a region cap above the script cap leaves the
+        // script cap binding first.
+        let mut wide = ListenManager::new(ListenLimits {
+            max_listens_per_script: 2,
+            max_listens_per_region: 1000,
+            ..ListenLimits::default()
+        });
+        assert!(wide.add(item, host, 1, "", Uuid::nil(), "") > 0);
+        assert!(wide.add(item, host, 2, "", Uuid::nil(), "") > 0);
+        assert_eq!(
+            wide.add(item, host, 3, "", Uuid::nil(), ""),
+            -1,
+            "the region cap let a third registration through the script cap"
+        );
+    }
+
+    /// The documented disabled rate cap: a `max_listen_events_per_second` of
+    /// 0 or below means no limit, so a burst past the shipped 20 delivers to
+    /// the listen every time and counts no drop — the rule the module doc,
+    /// the crate README and the `script.listen-rate` row all state, and
+    /// `IsRateLimited`'s first test in the pin. The control runs the same
+    /// burst on the shipped cap with the window pinned, so the test tells a
+    /// disabled cap from a cap that never fires. The assertions are the
+    /// manager's own delivery and drop counters; the global rate readout is
+    /// not asserted, for the sharing the cap test names.
+    #[test]
+    fn a_disabled_rate_cap_delivers_every_chat_in_the_burst() {
+        for rate in [0_i64, -1] {
+            let mut manager = ListenManager::new(ListenLimits {
+                max_listen_events_per_second: rate,
+                ..ListenLimits::default()
+            });
+            let item = Uuid::from_u128(0x1600);
+            let host = Uuid::from_u128(0x1700);
+            assert!(manager.add(item, host, 5, "", Uuid::nil(), "") > 0);
+            let mut sink = ReplaySink::new();
+            for _ in 0..25 {
+                manager.deliver_chat(
+                    &Chat {
+                        kind: CHAT_SAY,
+                        channel: 5,
+                        speaker_name: "Named",
+                        speaker_key: Uuid::from_u128(0x1800),
+                        message: "hello",
+                        speaker_position: [0.0, 0.0, 0.0],
+                    },
+                    &|who| {
+                        if who == host {
+                            Some([0.0_f32; 3])
+                        } else {
+                            None
+                        }
+                    },
+                    &mut sink,
+                );
+            }
+            assert_eq!(
+                sink.delivered.len(),
+                25,
+                "the disabled rate cap at {rate} dropped a delivery"
+            );
+            assert_eq!(
+                manager.dropped_listen_events(),
+                0,
+                "the disabled rate cap at {rate} counted a drop"
+            );
+        }
+
+        // The control: the shipped cap of 20 in one pinned second drops the
+        // five excess chats of the same burst.
+        let mut manager = ListenManager::new(ListenLimits::default());
+        manager.set_current_second(|| 1_764_806_400_i64);
+        let item = Uuid::from_u128(0x1600);
+        let host = Uuid::from_u128(0x1700);
+        assert!(manager.add(item, host, 5, "", Uuid::nil(), "") > 0);
+        let mut sink = ReplaySink::new();
+        for _ in 0..25 {
+            manager.deliver_chat(
+                &Chat {
+                    kind: CHAT_SAY,
+                    channel: 5,
+                    speaker_name: "Named",
+                    speaker_key: Uuid::from_u128(0x1800),
+                    message: "hello",
+                    speaker_position: [0.0, 0.0, 0.0],
+                },
+                &|who| {
+                    if who == host {
+                        Some([0.0_f32; 3])
+                    } else {
+                        None
+                    }
+                },
+                &mut sink,
+            );
+        }
+        assert_eq!(
+            sink.delivered.len(),
+            20,
+            "the shipped rate cap did not hold the burst at 20"
+        );
+        assert_eq!(
+            manager.dropped_listen_events(),
+            5,
+            "the shipped rate cap did not count the five excess chats"
+        );
+    }
+
     /// An addressed chat (`llRegionSayTo`) reaches no listen until the
     /// destination arrives with Q365: Phlox delivers an addressed chat only
     /// to the destination prim's listens, or to the listens in the
