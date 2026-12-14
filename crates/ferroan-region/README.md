@@ -45,6 +45,40 @@ The eight methods — `fetch_experience_permissions`, `update_experience_permiss
 
 The connector's three parse rules are OpenMetaverse's, and two of them differ, so each is pinned against the pin's own answer over hand-made replies the service cannot produce ([fixtures/experience/replies.json](../../fixtures/experience/README.md), `cargo xtask experience reply-generate|reply-verify`, no store needed). The permission scan's id (81) is `UUID.TryParse`'s strict rule: U+0020 only trimmed at both ends, then 32 or 36 characters — a tab, a newline, a CR, a no-break space or any other whitespace character is refused, and the pair is skipped while the scan continues. Its permission text (83) is `bool.Parse`'s: every whitespace character trimmed at both ends, then `true` or `false` in either case, and the digits are not accepted, so `1` throws as the scan's error. Their agreement is a committed record and not an assumption: [fixtures/experience/whitespace.json](../../fixtures/experience/README.md) holds the .NET 10 runtime's `char.IsWhiteSpace` enumerated over every code point U+0000..U+FFFF with the surrogates skipped, the supplementary planes' space-separator count and `bool.Parse`'s answer for each of the twenty-five characters of the set and for seven outsiders, and the region test enumerates Rust's own `char::is_whitespace` over both planes against it, so the equivalence is re-measured rather than transcribed. The record names its runtime by major version only (`.NET 10`), which is the granularity `reply-verify` compares: a patch release differs between hosts without moving any measured answer, and a move across majors fails the verify until the record is regenerated. A control character never reaches 83: XML 1.0 2.2 forbids U+0000, U+000B, U+000C and U+001C–U+001F, the pin's reader throws on them and `ParseXmlResponse` answers `[]`, so the scan answers no permission — which `permissions control bool` in the fixture records, and which a rule trimming U+001C would answer as a pair. The two padding characters the reader does accept, U+200B and U+FEFF, are recorded on both sides: `permissions zero width bool` and `permissions bom bool` reach 83 and throw there, and the record calls either one not whitespace. The three id reads (203, 281, 310) take the static `UUID.Parse` instead, which skips leading U+0020, reads the first 36 characters as a dashed id or the first 32 as compact hex and ignores whatever follows — so a Hypergrid UUI tail parses and a leading tab does not. `ferroan-services`'s groups connector probes the same constructor rule apart from its `TryParse` twin; the two copies must not drift. The key-value calls at 317–519 are P5.53 (Q642); the read-caps row (P5.51b, Q643) is the first consumer of the client startup holds.
 
+### Experience read caps
+
+The region's experience read capabilities (`experience_caps.rs`, Q643) are the
+ten GET handlers `ExperienceModule.RegisterCaps` registers when the module is on,
+each answered from the connector above and the groups client and shaped to the
+LLSD the pinned handler writes. The gate is `Initialise` 45–64: the
+`[Experience]` section must exist and its `Enabled` key read as the string
+`true` — a `GetString` and a string compare, not Nini's `GetBoolean`, so it
+throws nothing and `True`, `TRUE` or `1` leaves the module off. With it off no
+cap is granted; with it on `caps_policy::cap_grants` grants the ten read names
+(`GetExperiences`, `GetAdminExperiences`, `GetCreatorExperiences`,
+`GetExperienceInfo`, `IsExperienceAdmin`, `IsExperienceContributor`,
+`RegionExperiences`, `GroupExperiences`, `FindExperienceByName`,
+`ExperienceQuery`) and `main.rs` composes the service into the region's caps
+chain beside the media capability. The write half of `RegisterCaps` —
+`AgentExperiences`, `UpdateExperience`, `GetMetadata` and `ExperiencePreferences`
+— is Q669 and Q644, not this row.
+
+`GroupExperiences` always answers the empty array: the pin reads its group id
+from `httpRequest.Query[""]`, and `BuildQueryHashtable` routes every empty key to
+`QueryFlags`, never to `Query`, so the key is never present (TB349).
+`RegionExperiences` answers the empty estate until P5.16d (Q720) and P5.54
+(Q722) carry the lists, and `GetExperiences` reads the service per request until
+P5.52 (Q644) owns the connect-time cache. A reply is bounded at 2 MiB
+([`region.experience-llsd`](../../docs/LIMITS.md)) and a query at 1 MiB and 4096
+terms. The implementation is transcribed from `ExperienceModule.cs` at Pin10 and
+unit-tested for its deterministic core — the gate, the grant, the
+`ParseQueryString` mirroring, `Uri.EscapeDataString`, `int.TryParse`,
+`List.Union`, the experience map's format and the bounds — with the two
+`GroupPowers` bits verified against the pin's OpenMetaverse assembly. The
+byte-exact pinned-C# oracle that compares each cap's LLSD to the pin's is not yet
+built; [docs/found/Q643.md](../../docs/found/Q643.md) records the deviations and
+the recipe.
+
 ### Money module
 
 The `[Economy]` section resolves into the frame's money module before the first login, as the pin's `Initialise` runs first. Nini's keys are case-sensitive: the pin reads `economymodule` and then `EconomyModule`, and any name other than `BetaGridLikeMoneyModule` — `None` included — leaves the region registering no money module, so no economy packet and no balance reply leave the circuit, while a missing or empty name keeps the shipped one. The fifteen price keys and `SellEnabled` take the pin's `GetInt`/`GetFloat`/`GetBoolean` defaults, so the shipped region — whose master ini section exists with every key commented out — advertises `PriceUpload` 0, `PriceGroupCreate` −1 and `PricePublicObjectDecay` 4. A value the pin's conversions reject stops startup naming the key, as the pin's throw out of `Initialise` does. Every verdict the [money oracle](../../tools/money-oracle/README.md) recorded is cross-checked against the resolver (`fixtures/money/config.txt`). The upload cap (`fetch_caps.rs`) reads the price an upload carries from the module's `UploadCharge` (Q708): the offer writes it, a priced upload the module does not cover is refused at the offer and again when the bytes arrive — each refusal answering the pin's response field set, the offer's at the class-default `upload_price` 0 and the completion's at the class-default ids, the raw request masks and zero `inventory_item_flags` — and the module's `ApplyUploadCharge` runs after the asset stores and before the inventory item is added; on the shipped module the price is 0 and the charge moves nothing, as the pin's is. The cap's pre-existing refusals keep the reduced LLSD shape until their alignment row (D191). A region that registered no module has the cap price at 0 and run neither check, the pin's null-module paths. The mesh fee keeps the stub's zero price: the pin prices a mesh through `MeshModelCost`, which the stub does not compute.
