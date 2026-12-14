@@ -17540,17 +17540,21 @@ impl Scene {
         }
         for (owner, list) in crate::parcels::returning::group_by_owner(&candidates) {
             let mut objects = list;
+            // The decision answers false only after it has emptied the list it
+            // was handed (1783–1786), so the refused count is the length taken
+            // before it, not after.
+            let refused = objects.len();
             if crate::parcels::returning::can_return_objects(&ctx, None, &mut objects) {
                 self.return_objects(agent, &objects);
             } else {
                 // 2051–2053: the pin logs the refusal, and its own log line
                 // indexes the list `CanReturnObjects` just emptied, so the
                 // pin throws while formatting it
-                // (docs/found/Q657.md). Ferroan logs the count it has and the
-                // list's owner key; nothing leaves the scene either way.
+                // (docs/found/Q657.md). Ferroan logs the count it held before
+                // the decision and the list's owner key; nothing leaves the
+                // scene either way. D245 records the choice.
                 tracing::warn!(
-                    "ferroan-scene: ReturnObjectsInParcel: not permitted to return {} object(s) belonging to user {owner}",
-                    objects.len()
+                    "ferroan-scene: ReturnObjectsInParcel: not permitted to return {refused} object(s) belonging to user {owner}"
                 );
             }
         }
@@ -39571,6 +39575,53 @@ mod tests {
             assert_eq!(take_kills(feed, roots2[0]), (0, 0));
         }
         assert!(frame2.objects.describe(roots2[0]).is_some());
+    }
+
+    /// A refused owner list comes first in the task order and the actor's own
+    /// list rides behind it: the pin's refusal log indexes the list the
+    /// decision just emptied and throws while formatting it
+    /// (`LandManagementModule.cs` 2051-2053, TB351), so the fixture's
+    /// `minus-one-refused-then-kept` records the throw before any call — the
+    /// iteration never reaches the actor's box. Ferroan logs the refusal and
+    /// the later list still leaves (docs/found/Q657.md): this is the one
+    /// observation a stop-at-first-refusal implementation cannot match. The
+    /// refusal line's own count is not asserted here — it is emitted on the
+    /// frame thread, which the thread-local capturing subscribers reach only
+    /// when the work runs on the test thread (`terrain_save.rs`'s comment
+    /// records that boundary and why a global install is not the answer).
+    #[test]
+    fn a_refused_list_first_does_not_stop_the_return_behind_it() {
+        use crate::parcels::returning::RETURN_TYPE_SPECIFIC;
+
+        let owner = Uuid::from_u128(R_OWNER);
+        let deeder = Uuid::from_u128(R_DEEDER);
+        // The parcel belongs to the deeder, as in the test above: the
+        // stranger's box faces the non-group refusal (1778-1780) and the
+        // actor's own box stays on the owner rule.
+        let (frame, feeds, mut inbox, roots) = return_scene(deeder, false, |_| {});
+        frame
+            .parcel_return_objects(
+                owner,
+                -1,
+                RETURN_TYPE_SPECIFIC,
+                Vec::new(),
+                vec![Uuid::from_u128(0x42), Uuid::from_u128(0x41)],
+            )
+            .unwrap();
+        let _ = frames(&frame);
+        let jobs = return_jobs(&mut inbox);
+        assert_eq!(
+            jobs.len(),
+            1,
+            "the later list rides even though the first was refused"
+        );
+        assert_eq!(job_roots(&jobs[0]), vec![roots[0]]);
+        let watched = [roots[0], roots[1]];
+        for feed in &feeds {
+            assert_eq!(take_kills_multi(feed, &watched), vec![(1, 1), (0, 0)]);
+        }
+        assert!(frame.objects.describe(roots[0]).is_none());
+        assert!(frame.objects.describe(roots[1]).is_some(), "refused");
     }
 
     /// An unknown parcel local id answers nothing (1998-2003): no job, every

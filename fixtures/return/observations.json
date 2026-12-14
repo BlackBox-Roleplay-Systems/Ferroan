@@ -2758,6 +2758,77 @@
     },
     {
       "input": {
+        "name": "minus-one-refused-then-kept",
+        "actorOwnsLand": false,
+        "actorIsGroupMember": false,
+        "powers": 0,
+        "actorIsEstateManager": false,
+        "actorIsEstateOwner": false,
+        "userLevel": 0,
+        "noPermissionsModule": false,
+        "landHasGroup": true,
+        "landGroupOwned": false,
+        "objects": [
+          {
+            "tag": "agent",
+            "owner": "agent",
+            "group": null,
+            "attachment": false,
+            "offParcel": false
+          },
+          {
+            "tag": "land",
+            "owner": "landOwner",
+            "group": null,
+            "attachment": false,
+            "offParcel": false
+          },
+          {
+            "tag": "stranger",
+            "owner": "stranger",
+            "group": null,
+            "attachment": false,
+            "offParcel": false
+          }
+        ],
+        "returnType": 1,
+        "localId": -1,
+        "ownerTags": null,
+        "taskTags": [
+          "stranger",
+          "agent"
+        ],
+        "settings": {
+          "permissionmodules": "DefaultPermissionsModule",
+          "serverside_object_permissions": true,
+          "allow_grid_gods": true,
+          "region_owner_is_god": false,
+          "region_manager_is_god": false,
+          "force_grid_gods_only": false,
+          "automatic_gods": false,
+          "implicit_gods": false,
+          "propagate_permissions": true
+        }
+      },
+      "settings": {
+        "permissionmodules": "DefaultPermissionsModule",
+        "serverside_object_permissions": true,
+        "allow_grid_gods": true,
+        "region_owner_is_god": false,
+        "region_manager_is_god": false,
+        "force_grid_gods_only": false,
+        "automatic_gods": false,
+        "implicit_gods": false,
+        "propagate_permissions": true
+      },
+      "expected": {
+        "calls": [],
+        "resolvedGod": false,
+        "thrown": "ArgumentOutOfRangeException"
+      }
+    },
+    {
+      "input": {
         "name": "bypass-parcel-branch-keeps",
         "actorOwnsLand": false,
         "actorIsGroupMember": false,

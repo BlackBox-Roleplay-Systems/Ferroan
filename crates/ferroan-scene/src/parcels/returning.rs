@@ -69,7 +69,7 @@
 //! position in the `DeRezObjects` recheck (`Scene.Inventory.cs` 2974). A
 //! position-read selection cannot stale, so the frame does not repeat the
 //! recheck; [docs/found/Q657.md](../../../../docs/found/Q657.md) records the
-//! decision.
+//! staleness walk and D246 records the choice.
 //!
 //! The section 5 answer to question 14 (decided 10 December 2026, #627) changes
 //! the group-owned sequence: a group-deeded object leaves when
@@ -77,7 +77,8 @@
 //! set, and neither also requires `ReturnNonGroup` — TB222's third check
 //! (1766-1770) does not run for them. An object that is neither still needs
 //! `ReturnNonGroup`, as the pin requires. The fixture records the pin's
-//! sequence, and the replay names every case the divergence changes.
+//! sequence, the replay names every case the divergence changes, and D247
+//! records the decision.
 //!
 //! The observations behind each branch are in
 //! [fixtures/return](../../../../fixtures/return/README.md), recorded by
@@ -1031,13 +1032,16 @@ mod tests {
         Uuid::from_u128(0x0000_0000_0000_4000_8000_0000_0000_0000 | low)
     }
 
-    /// The four cases the section 5 answer to question 14 changes: the pin's
+    /// The cases where Ferroan's outcome diverges from the pin's recording:
+    /// the four the section 5 answer to question 14 changes — the pin's
     /// sequence stacks all three bits on the group-carrying boxes (TB222),
-    /// and Ferroan asks each box's own bit alone — the neither box still
-    /// needs `ReturnNonGroup`, as the answer keeps it, so the third case's
-    /// plain box leaves in neither recording. The fixture records the pin's
-    /// stack — empty for all four; these are Ferroan's sets, asserted beside
-    /// it (docs/found/Q657.md).
+    /// and Ferroan asks each box's own bit alone; the neither box still needs
+    /// `ReturnNonGroup`, as the answer keeps it, so the third case's plain box
+    /// leaves in neither recording — and the refusal-first case, where the
+    /// pin's refusal log throws (TB351) before the iteration reaches the
+    /// actor's own box while Ferroan logs the refusal and the later list
+    /// leaves. The fixture records the pin's outcome — empty for all five;
+    /// these are Ferroan's sets, asserted beside it (docs/found/Q657.md).
     const DIVERGENT: &[(&str, &[&[&str]])] = &[
         ("group-land-group-owned-bit", &[&["deeded"]]),
         ("group-land-group-set-bit", &[&["set"]]),
@@ -1046,6 +1050,7 @@ mod tests {
             &[&["deeded"], &["set"]],
         ),
         ("minus-one-group-land-deeded", &[&["deeded"]]),
+        ("minus-one-refused-then-kept", &[&["agent"]]),
     ];
 
     #[test]
@@ -1054,7 +1059,7 @@ mod tests {
             "../../../../fixtures/return/observations.json"
         ))
         .unwrap();
-        assert_eq!(fixture.cases.len(), 46);
+        assert_eq!(fixture.cases.len(), 47);
         for case in &fixture.cases {
             let observed = observe(&case.input, &case.expected);
             let name = &case.input.name;
@@ -1072,10 +1077,10 @@ mod tests {
                         })
                         .collect();
                     ferroan.sort_by_key(|call| call.join(","));
-                    assert_eq!(observed, ferroan, "{name}: the section 5 answer");
+                    assert_eq!(observed, ferroan, "{name}: Ferroan's outcome");
                     assert_ne!(
                         case.expected.calls, observed,
-                        "{name}: the pin's stack differs, or the case stopped diverging"
+                        "{name}: the pin's recording differs, or the case stopped diverging"
                     );
                 }
                 None => assert_eq!(observed, case.expected.calls, "{name}"),

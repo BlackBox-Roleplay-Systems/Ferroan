@@ -266,6 +266,13 @@ static class Program
             TaskTags: ["deeded"], Objects: [new("deeded", "group", "group")]),
         new("minus-one-two-owners-one-kept", ReturnType: 1, LocalId: -1,
             TaskTags: ["agent", "land"], Objects: OwnerBoxes),
+        // The refusal first: the pin throws on the refused list's log line
+        // (TB351) before the iteration reaches the actor's own box, so its
+        // recording carries no call; Ferroan logs the refusal and the later
+        // list still leaves (docs/found/Q657.md). This is the one case whose
+        // recording a stop-at-first-refusal implementation would match.
+        new("minus-one-refused-then-kept", ReturnType: 1, LocalId: -1,
+            TaskTags: ["stranger", "agent"], Objects: OwnerBoxes),
 
         // The mode arms ahead of every rule: bypass answers the console's
         // forced value (1687, initially true) and a missing permissions
