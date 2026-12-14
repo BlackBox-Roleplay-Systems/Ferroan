@@ -15570,15 +15570,22 @@ impl Scene {
         // The pin's `floatYN == 1` at the setter (`SceneObjectPart.cs`
         // 3796): only the one stores true.
         let on = flag == 1;
-        if let Some(physics) = physics
-            && let Err(error) = physics.set_scene_prim_float_on_water(root, on)
-        {
-            log::error!("ferroan-scene: the float-on-water flag did not reach the worker: {error}");
+        if let Some(physics) = physics {
+            let sent = physics.set_scene_prim_float_on_water(root, on);
+            if let Err(error) = sent {
+                log::error!(
+                    "ferroan-scene: the float-on-water flag did not reach the worker: {error}"
+                );
+            }
+            // Tests only: the record the replay reads back — every pair the
+            // handler actually sent to the worker, refusals included, as
+            // `submit_inertia` records the pairs it drains. The seam stores
+            // the flag nowhere (the field's own comment), so this record is
+            // the only observation that the forward ran: a handler that sends
+            // nothing leaves it empty, and the water sections fail on it.
+            #[cfg(test)]
+            self.float_on_water_forwarded.push((root, on));
         }
-        // Tests only: the record the replay reads back, the seam storing the
-        // flag nowhere (the field's own comment).
-        #[cfg(test)]
-        self.float_on_water_forwarded.push((root, on));
         gone
     }
 
