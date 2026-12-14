@@ -1,0 +1,104 @@
+pin 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+openmetaverse 1.2.0.0
+env culture=
+source Source/OpenSim.Region.CoreModules/Avatar/Attachments/AttachmentsModule.cs (HandleShowAttachmentsCommand 179-221, GetAttachmentsReport 223-251)
+source Source/OpenSim.Framework.Console/ConsoleDisplayList.cs (the table layout)
+source Source/OpenSim.Region.Framework/Scenes/ScenePresence.cs (Name 1202)
+source Source/OpenSim.Region.Framework/Scenes/SceneGraph.cs (GetScenePresence 1027-1037, ForEachRootScenePresence 1449-1466)
+sender the pin's Nini-free types: AttachmentPoint, UUID, Vector3, ConsoleDisplayList
+enum 0 Default
+enum 1 Chest
+enum 2 Skull
+enum 3 LeftShoulder
+enum 4 RightShoulder
+enum 5 LeftHand
+enum 6 RightHand
+enum 7 LeftFoot
+enum 8 RightFoot
+enum 9 Spine
+enum 10 Pelvis
+enum 11 Mouth
+enum 12 Chin
+enum 13 LeftEar
+enum 14 RightEar
+enum 15 LeftEyeball
+enum 16 RightEyeball
+enum 17 Nose
+enum 18 RightUpperArm
+enum 19 RightForearm
+enum 20 LeftUpperArm
+enum 21 LeftForearm
+enum 22 RightHip
+enum 23 RightUpperLeg
+enum 24 RightLowerLeg
+enum 25 LeftHip
+enum 26 LeftUpperLeg
+enum 27 LeftLowerLeg
+enum 28 Stomach
+enum 29 LeftPec
+enum 30 RightPec
+enum 31 HUDCenter2
+enum 32 HUDTopRight
+enum 33 HUDTop
+enum 34 HUDTopLeft
+enum 35 HUDCenter
+enum 36 HUDBottomLeft
+enum 37 HUDBottom
+enum 38 HUDBottomRight
+enum 39 Neck
+enum 40 Center
+enum 40 Center
+enum 41 LefHandRing1
+enum 42 RightHandRing1
+enum 43 TailBase
+enum 44 TailTip
+enum 45 LeftWing
+enum 46 RightWing
+enum 47 FaceJaw
+enum 48 FaceLeftEar
+enum 49 FaceRightEar
+enum 50 FaceLeftEye
+enum 51 FaceRightEye
+enum 52 FaceTongue
+enum 53 Groin
+enum 54 HIndLeftFoot
+enum 55 HindRightFoot
+enum 55 HindRightFoot
+enum-overflow 100 100
+enum-overflow 200 200
+enum-overflow 255 255
+enum-overflow 256 Default
+enum-overflow 300 TailTip
+uuid zero 00000000-0000-0000-0000-000000000000
+uuid 11111111-2222-4333-8444-555555555555 11111111-2222-4333-8444-555555555555
+vec3 1.5,2.25,30 <1.5, 2.25, 30>
+uuid 66666666-7777-4888-8999-aaaaaaaaaaaa 66666666-7777-4888-8999-aaaaaaaaaaaa
+uuid dddddddd-eeee-4fff-8aaa-bbbbbbbbbbbb dddddddd-eeee-4fff-8aaa-bbbbbbbbbbbb
+vec3 0,0,0 <0, 0, 0>
+uuid bbbbbbbb-cccc-4ddd-8eee-ffffffffffff bbbbbbbb-cccc-4ddd-8eee-ffffffffffff
+vec3 10,20,30 <10, 20, 30>
+uuid 99999999-8888-4777-8666-777777777777 99999999-8888-4777-8666-777777777777
+vec3 -10.5,20.25,-30.75 <-10.5, 20.25, -30.75>
+cdl-temporary   Attachment Name : Box\n  Local ID        : 101\n  Item ID         : 11111111-2222-4333-8444-555555555555\n  Temporary       : \n  Attach Point    : RightShoulder\n  Prims           : 2\n  Position        : <1.5, 2.25, 30>\n\n
+cdl-from-item   Attachment Name : Shirt\n  Local ID        : 102\n  Item ID         : 66666666-7777-4888-8999-aaaaaaaaaaaa\n  From Item ID    : dddddddd-eeee-4fff-8aaa-bbbbbbbbbbbb\n  Attach Point    : Default\n  Prims           : 1\n  Position        : <0, 0, 0>\n\n
+case all-avatars
+cmd attachments show
+output --- All attachments for region Ferroan Test\nAttachments for Ann Admissions\n--Total Attachment prims for Ann Admissions : 3\n\n  Attachment Name : Box\n  Local ID        : 101\n  Item ID         : 11111111-2222-4333-8444-555555555555\n  Temporary       : \n  Attach Point    : RightShoulder\n  Prims           : 2\n  Position        : <1.5, 2.25, 30>\n\n  Attachment Name : Shirt\n  Local ID        : 102\n  Item ID         : 66666666-7777-4888-8999-aaaaaaaaaaaa\n  From Item ID    : dddddddd-eeee-4fff-8aaa-bbbbbbbbbbbb\n  Attach Point    : Default\n  Prims           : 1\n  Position        : <0, 0, 0>\n\nAttachments for Bob Builder\n--Total Attachment prims for Bob Builder : 2\n\n  Attachment Name : Hat\n  Local ID        : 103\n  Item ID         : bbbbbbbb-cccc-4ddd-8eee-ffffffffffff\n  Temporary       : \n  Attach Point    : Chest\n  Prims           : 1\n  Position        : <10, 20, 30>\n\n  Attachment Name : Glasses\n  Local ID        : 104\n  Item ID         : 99999999-8888-4777-8666-777777777777\n  Temporary       : \n  Attach Point    : 200\n  Prims           : 1\n  Position        : <-10.5, 20.25, -30.75>\n\nAttachments for Dee Nobody\n--Total Attachment prims for Dee Nobody : 0\n\n
+case named-lower-case
+cmd attachments show ann ADMISSIONS
+output Attachments for Ann Admissions\n--Total Attachment prims for Ann Admissions : 3\n\n  Attachment Name : Box\n  Local ID        : 101\n  Item ID         : 11111111-2222-4333-8444-555555555555\n  Temporary       : \n  Attach Point    : RightShoulder\n  Prims           : 2\n  Position        : <1.5, 2.25, 30>\n\n  Attachment Name : Shirt\n  Local ID        : 102\n  Item ID         : 66666666-7777-4888-8999-aaaaaaaaaaaa\n  From Item ID    : dddddddd-eeee-4fff-8aaa-bbbbbbbbbbbb\n  Attach Point    : Default\n  Prims           : 1\n  Position        : <0, 0, 0>\n\n
+case named-bob
+cmd attachments show Bob Builder
+output Attachments for Bob Builder\n--Total Attachment prims for Bob Builder : 2\n\n  Attachment Name : Hat\n  Local ID        : 103\n  Item ID         : bbbbbbbb-cccc-4ddd-8eee-ffffffffffff\n  Temporary       : \n  Attach Point    : Chest\n  Prims           : 1\n  Position        : <10, 20, 30>\n\n  Attachment Name : Glasses\n  Local ID        : 104\n  Item ID         : 99999999-8888-4777-8666-777777777777\n  Temporary       : \n  Attach Point    : 200\n  Prims           : 1\n  Position        : <-10.5, 20.25, -30.75>\n\n
+case named-miss
+cmd attachments show Nobody Here
+output 
+case named-child
+cmd attachments show Cal Child
+output 
+case usage-one-name
+cmd attachments show Ann
+output Usage: attachments show [<first-name> <last-name>]
+case usage-extras-ignored
+cmd attachments show Ann Admissions extra
+output Attachments for Ann Admissions\n--Total Attachment prims for Ann Admissions : 3\n\n  Attachment Name : Box\n  Local ID        : 101\n  Item ID         : 11111111-2222-4333-8444-555555555555\n  Temporary       : \n  Attach Point    : RightShoulder\n  Prims           : 2\n  Position        : <1.5, 2.25, 30>\n\n  Attachment Name : Shirt\n  Local ID        : 102\n  Item ID         : 66666666-7777-4888-8999-aaaaaaaaaaaa\n  From Item ID    : dddddddd-eeee-4fff-8aaa-bbbbbbbbbbbb\n  Attach Point    : Default\n  Prims           : 1\n  Position        : <0, 0, 0>\n\n
