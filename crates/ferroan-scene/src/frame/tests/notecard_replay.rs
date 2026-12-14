@@ -931,9 +931,11 @@ fn the_fanout_answers_in_the_pins_utf16_ordinal_name_order() {
     );
     assert!(
         asker < emoji_at && emoji_at < pua_at,
-        "the fan-out did not answer in the pin's name order ({}): {}",
+        "the fan-out did not answer in the pin's name order ({}): positions: asker {}, astral {}, private-use {}",
         says.join(" / "),
-        format!("positions: asker {asker}, astral {emoji_at}, private-use {pua_at}")
+        asker,
+        emoji_at,
+        pua_at
     );
 }
 
