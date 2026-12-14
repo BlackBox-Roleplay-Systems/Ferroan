@@ -10,7 +10,7 @@
 // min_scale_factor in crates/ferroan-scene/src/stored_scene.rs, and its
 // unit tests pin them. The recording (fixtures/script-oracle/scale.txt)
 // carries no NaN or zero-scale axis — every legitimate write clamps a NaN
-// product to the limit maximum (TB350), and a zero axis exists only on a
+// product to the limit maximum (TB355), and a zero axis exists only on a
 // part admission never clamped — so this probe is the row's evidence for
 // those states: it prints the corners the port's tests pin, and before
 // extending them it cross-checks the transcribed fold expressions against
