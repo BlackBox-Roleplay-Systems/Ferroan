@@ -2621,6 +2621,26 @@ fn create_account(
     Ok(())
 }
 
+/// The address a provisioning post goes to: the Rust service the `--rust` flag
+/// names, or Robust's private port when it names none.
+///
+/// Both the password post and the `CREATEUSERINVENTORY` post use it, because
+/// each flag that moves its service to `ferroan-robust` drops the connector
+/// that would otherwise answer on Robust's private port: `--rust auth` drops
+/// the route to `PasswordAuthenticationService` and `--rust inventory` drops
+/// `XInventoryInConnector`. The Rust service binds the loopback address the
+/// harness publishes, never `ROBUST_BIND`.
+#[cfg(target_os = "linux")]
+fn rust_service_address(uri: Option<&str>, private_port: u16) -> Result<SocketAddr, String> {
+    match uri {
+        Some(uri) => Ok(SocketAddr::from((
+            Ipv4Addr::LOCALHOST,
+            rust_service_port(uri)?,
+        ))),
+        None => Ok(SocketAddr::from((ROBUST_BIND, private_port))),
+    }
+}
+
 /// The in-process `create user` command is registered by `UserAccountService`.
 /// With the remote connector, the account row is `POST /accounts`, the
 /// password is `POST /auth/plain`, and the inventory skeleton is
@@ -2658,10 +2678,7 @@ fn provision_remote_account(
     if !created.contains(uuid) {
         return Err(format!("could not create account {first} {last}"));
     }
-    let auth_address = match auth_uri {
-        Some(uri) => SocketAddr::from((Ipv4Addr::LOCALHOST, rust_service_port(uri)?)),
-        None => SocketAddr::from((ROBUST_BIND, private_port)),
-    };
+    let auth_address = rust_service_address(auth_uri, private_port)?;
     let auth = post_form(
         auth_address,
         "/auth/plain",
@@ -2673,10 +2690,7 @@ fn provision_remote_account(
     if !auth.contains("Success") {
         return Err(format!("could not store the password for {first} {last}"));
     }
-    let inventory_address = match inventory_uri {
-        Some(uri) => SocketAddr::from((Ipv4Addr::LOCALHOST, rust_service_port(uri)?)),
-        None => SocketAddr::from((ROBUST_BIND, private_port)),
-    };
+    let inventory_address = rust_service_address(inventory_uri, private_port)?;
     let inventory = post_form(
         inventory_address,
         "/xinventory",
@@ -4871,6 +4885,7 @@ mod tests {
     }
 
     /// A `RegionStart` with no service URI, for the rewrite list's own test.
+    #[cfg(target_os = "linux")]
     fn sample_start() -> RegionStart {
         RegionStart {
             ferroan: false,
@@ -4910,6 +4925,7 @@ mod tests {
     /// `InventoryServerURI` pointing at a port that no longer answers, so a
     /// Rust inventory URI has to reach the region's own `GridCommon.ini` the
     /// way the other seven service URIs already do.
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_rust_inventory_uri_reaches_the_region_rewrite_list() {
         let mut spec = sample_start();
@@ -4958,6 +4974,37 @@ mod tests {
                 ("InventoryServerURI", "http://127.0.0.1:9"),
             ]
         );
+    }
+
+    /// Q28g: `--rust inventory` drops Robust's `XInventoryInConnector`, so the
+    /// `CREATEUSERINVENTORY` the harness posts while provisioning an account
+    /// has to go to the Rust service instead. Nothing else on this branch
+    /// exercises that redirect — `--rust inventory` alone leaves `account_uri`
+    /// unset, so `provision_remote_account` is never called — and a revert
+    /// would surface only as a live failure.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_provisioning_post_goes_to_the_rust_service_or_to_robust() {
+        // The Rust service binds the loopback address, never Robust's.
+        let rust = rust_service_address(Some("http://127.0.0.1:46139"), 36725).unwrap();
+        assert_eq!(rust.ip(), SocketAddr::from((Ipv4Addr::LOCALHOST, 0)).ip());
+        assert_eq!(rust.port(), 46139);
+
+        // With no URI the post stays where it has always gone.
+        let robust = rust_service_address(None, 36725).unwrap();
+        assert_eq!(robust.ip(), SocketAddr::from((ROBUST_BIND, 0)).ip());
+        assert_eq!(robust.port(), 36725);
+
+        // The two answers differ, so a redirect that quietly kept Robust's
+        // address cannot pass for both.
+        assert_ne!(rust, robust);
+
+        // A URI the connector could not request is refused rather than parsed
+        // into some other address.
+        assert!(rust_service_address(Some("http://bad uri"), 36725).is_err());
+        assert!(rust_service_address(Some("not a url"), 36725).is_err());
+        assert!(rust_service_address(Some("http://127.0.0.1:99999"), 36725).is_err());
+        assert!(rust_service_address(Some("http://192.0.2.1:80"), 36725).is_err());
     }
 
     #[test]
