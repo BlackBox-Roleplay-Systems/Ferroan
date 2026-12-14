@@ -227,6 +227,7 @@ fn drop_recording_keeps_the_pinned_structure() {
     assert!(falling.contains("box seam step 2 "));
     assert!(manifest.lines().any(|line| line == "body-flags"));
     assert!(manifest.lines().any(|line| line == "targets"));
+    assert!(manifest.lines().any(|line| line == "grab"));
     assert!(manifest.lines().any(|line| line == "hover-ground"));
     assert!(manifest.lines().any(|line| line == "hover-ground-east"));
     assert!(manifest.lines().any(|line| line == "hull-cells"));
@@ -1282,6 +1283,56 @@ fn drop_recording_keeps_the_pinned_structure() {
     assert_eq!(value(&targets, "phases "), "20");
     assert!(targets.contains("phase hover 40000000 tau 3F000000 repel 0 water 41F00000 steps 2\n"));
     assert_eq!(value(&targets, "samples "), "121");
+    // The grab recording: two airborne drags through core's own grab handler.
+    let grab = std::fs::read_to_string(root.join("grab.txt")).unwrap();
+    for banned in ["/home/", "/mnt/", "/tmp/"] {
+        assert!(!grab.contains(banned), "{banned}");
+    }
+    assert!(grab.len() < 131_072);
+    assert_eq!(value(&grab, "format "), "1");
+    assert_eq!(value(&grab, "channel "), "harness");
+    assert_eq!(value(&grab, "scenario "), "grab");
+    assert_eq!(value(&grab, "baseline "), "det-886e0886-linux-x64");
+    // The row's own citations: the Grabbed setter and core's grab handlers.
+    assert!(grab.contains("source JoltPrim.cs 1827-1858\n"));
+    assert!(grab.contains("source SceneObjectGroup.cs 4816-4874\n"));
+    assert!(grab.contains("source SceneObjectGroup.cs 5010-5041\n"));
+    assert!(grab.contains("source Scene.PacketHandlers.cs 400-430\n"));
+    assert_eq!(value(&grab, "heartbeat "), "3DBA2E8C");
+    assert_eq!(value(&grab, "collision_steps "), "6");
+    assert_eq!(value(&grab, "script_gravity "), "3F800000");
+    assert!(grab.contains("terrain not_off_grid\n"));
+    assert!(grab.contains("vehicle not_used\n"));
+    assert!(grab.contains("native stepped\n"));
+    assert_eq!(value(&grab, "runs "), "2");
+    let grab_count = |exact: &str| grab.lines().filter(|line| *line == exact).count();
+    let grab_prefix = |prefix: &str| grab.lines().filter(|line| line.starts_with(prefix)).count();
+    assert_eq!(grab_prefix("run "), 2);
+    // Both runs: six falling steps, twenty-two dragged, the release, ten coast.
+    assert_eq!(grab_count("phase fall steps 6"), 2);
+    assert_eq!(grab_count("phase drag steps 22"), 2);
+    assert_eq!(grab_count("phase release steps 1"), 2);
+    assert_eq!(grab_count("phase coast steps 10"), 2);
+    assert_eq!(grab_prefix("beat "), 78);
+    assert_eq!(grab_prefix("sample "), 78);
+    assert_eq!(grab_prefix("anchor "), 2);
+    assert_eq!(grab_count("updates 61"), 2);
+    // The eleven beats from the release on carry the run's full update count.
+    assert_eq!(
+        grab.lines()
+            .filter(|line| line.starts_with("beat ") && line.ends_with("updates 61"))
+            .count(),
+        22
+    );
+    // StartGrab's one Grabbed set per run, on the first dragged beat; the
+    // twenty-two dragged samples of each run carry the live plan's grab flag.
+    assert_eq!(
+        grab.lines()
+            .filter(|line| line.starts_with("beat ") && line.ends_with("grab 1"))
+            .count(),
+        2
+    );
+    assert_eq!(grab_count("grab 1"), 44);
     let envelope = std::fs::read_to_string(root.join("analytic-envelope.txt")).unwrap();
     for banned in ["/home/", "/mnt/", "/tmp/"] {
         assert!(!envelope.contains(banned), "{banned}");

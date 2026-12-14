@@ -26,6 +26,10 @@
 // It also writes resize.txt: an uncut resize, a sphere reshape, and the size hold.
 // It also writes pose.txt: one position set and one rotation set that make a
 // static support kinematic, and the step that then moves that body.
+// It also writes grab.txt (GrabOracle.cs): two airborne drags through core's
+// own grab handler — a side drag and a lift, each released as the cursor stops
+// and watched coasting — with the command core gave before each step and the
+// state after it.
 // It also writes keyframed.txt: repeated position sets moved over the covered
 // time of a substepping heartbeat, a heartbeat that takes no step, a jump, a
 // follow-band hold and a turn past the jump angle (KeyframedOracle.cs).
@@ -240,6 +244,7 @@ static partial class RecordOracle
         manifest.Append("toggle").Append('\n');
         manifest.Append("resize").Append('\n');
         manifest.Append("pose").Append('\n');
+        manifest.Append("grab").Append('\n');
         manifest.Append("keyframed").Append('\n');
         manifest.Append("camera-cast").Append('\n');
         manifest.Append("camera-shapes").Append('\n');
@@ -338,6 +343,9 @@ static partial class RecordOracle
         string pose = PoseText();
         RejectMachinePaths(pose, reference);
         File.WriteAllText(Path.Combine(directory, "pose.txt"), pose);
+        string grab = GrabText();
+        RejectMachinePaths(grab, reference);
+        File.WriteAllText(Path.Combine(directory, "grab.txt"), grab);
         string keyframed = KeyframedText();
         RejectMachinePaths(keyframed, reference);
         File.WriteAllText(Path.Combine(directory, "keyframed.txt"), keyframed);
