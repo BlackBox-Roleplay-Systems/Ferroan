@@ -52,14 +52,16 @@
 // either copying the other. The terrain entry is the one value no C#
 // arithmetic can produce: Jolt's heightfield answers its hit at 20.0000095
 // with a normal of (0, 5.96e-8, 1) and a depth of 31.9999905 for the flat
-// 20 m map under this ray — bits stable across heartbeats, flags and cast
-// sequences on the Ferroan side, re-measured from the committed native link
-// by crates/ferroan-physics/tests/cast_terrain_bits.rs, and the same normal
-// the Pin9 jolt-record fixtures carry for their terrain hits (rez-ray.txt,
-// ray-budgets.txt) off the same deterministic joltc commit this crate's
-// native link carries, so the engine's bits have a committed re-measurement
-// and pin-side corroboration while the body's handling of them is what this
-// section records. Hits answer nearest-first up to the asked count, as Jolt's
+// 20 m map under this ray. The bits are the pin's own capture:
+// fixtures/jolt-record/cast-ray-terrain.txt records this scene's terrain hit
+// from the pin's JoltScene and the deterministic joltc (Q471's review fix),
+// and crates/ferroan-physics/tests/cast_terrain_bits.rs replays that capture
+// against Ferroan's native link and ties it to the constants below; the other
+// Pin9 jolt-record fixtures' terrain hits (rez-ray.txt, ray-budgets.txt)
+// carry the same normal off the same deterministic joltc commit this crate's
+// native link carries. So the engine's bits have a pin-side capture while the
+// body's handling of them is what this section records. Hits answer
+// nearest-first up to the asked count, as Jolt's
 // RayCastLimited does (probe: closest N in depth order), and the filter bits
 // drop the kinds the cast rejects, mapped
 // as JoltScene's ToQueryFilter maps them to layers and the probe confirmed
@@ -140,12 +142,12 @@ internal static partial class Program
     /// gone-part-gone-presence leg answers the zero key for it.</summary>
     private const uint UnresolvableId = 999999;
 
-    // The terrain's hit bits, first measured by the Ferroan-side probe and
-    // re-measured from the committed native link by
-    // crates/ferroan-physics/tests/cast_terrain_bits.rs, for the flat 20 m
-    // map under this ray: the hit point, the normal's odd y, and the depth.
-    // Jolt's heightfield arithmetic, not C#-computable; the same normal the
-    // Pin9 jolt-record fixtures carry (rez-ray.txt, ray-budgets.txt).
+    // The terrain's hit bits for the flat 20 m map under this ray: the hit
+    // point and the normal's odd y (TerrainHit derives the depth from them).
+    // Jolt's heightfield arithmetic, not C#-computable; recorded from the
+    // pin's own JoltScene in fixtures/jolt-record/cast-ray-terrain.txt, and
+    // crates/ferroan-physics/tests/cast_terrain_bits.rs requires the capture
+    // to carry these two bits and the depth they derive.
     private const uint TerrainZBits = 0x41A00005;
     private const uint TerrainNormalYBits = 0x33800001;
 
@@ -465,11 +467,11 @@ internal static partial class Program
             };
         }
 
-        /// <summary>The terrain's probe bits: the hit at the probed point
-        /// above the flat map, the probed normal, and the depth the probe
-        /// answered — start minus the hit point, which for this vertical ray is
-        /// the probed depth exactly. The plane crossing decides whether the ray
-        /// reaches it at all.</summary>
+        /// <summary>The terrain's captured bits: the hit at the captured point
+        /// above the flat map, the captured normal, and the depth derived from
+        /// them — start minus the hit point, which for this vertical ray is
+        /// the captured depth exactly. The plane crossing decides whether the
+        /// ray reaches it at all.</summary>
         private static ContactResult? TerrainHit(Vector3 position, Vector3 direction, float length)
         {
             if (direction.Z >= 0f) return null;

@@ -96,6 +96,11 @@
 // It also writes push-box.txt: the harness push-box scenario on the backend
 // itself - an impulse push, the same push as a force, a rotation-locked box
 // and a watched step-listener attach, wake and detach (ForcesOracle.cs).
+// It also writes cast-ray-terrain.txt: the cast-ray recording's scene and ray -
+// the flat 20 m map and the vertical ray the recording's default case casts -
+// answered by the pin's own five-argument RaycastWorld, the three terrain-hit
+// bit groups the script-oracle stand-in scripts taken from the pin's capture
+// (CastRayTerrainOracle.cs).
 // The pinned checkout is not modified.
 
 using System.Globalization;
@@ -285,6 +290,7 @@ static partial class RecordOracle
         manifest.Append("fast-body").Append('\n');
         manifest.Append("shape-type").Append('\n');
         manifest.Append("push-box").Append('\n');
+        manifest.Append("cast-ray-terrain").Append('\n');
         File.WriteAllText(Path.Combine(directory, "manifest.txt"), manifest.ToString());
         string caseDir = Path.Combine(directory, ScenarioName);
         Directory.CreateDirectory(caseDir);
@@ -481,6 +487,9 @@ static partial class RecordOracle
         string pushBox = PushBoxText();
         RejectMachinePaths(pushBox, reference);
         File.WriteAllText(Path.Combine(directory, "push-box.txt"), pushBox);
+        string castRayTerrain = CastRayTerrainText();
+        RejectMachinePaths(castRayTerrain, reference);
+        File.WriteAllText(Path.Combine(directory, "cast-ray-terrain.txt"), castRayTerrain);
     }
 
 
