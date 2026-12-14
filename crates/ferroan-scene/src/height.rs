@@ -129,7 +129,10 @@ pub struct Heightmap {
 /// so `cfg(test)` would hide them, and no public constructor sets the flag:
 /// `from_blob` clears it and `assign_cell` stays crate-private until the
 /// terrain editor (P5.18k, Q624) is the first writer of the running map.
-/// Not a production path.
+/// Not a production path: no production caller exists, and the contract is
+/// positive dimensions from the test callers' literals — the assert below
+/// refuses anything else loudly instead of letting it wrap through
+/// `as usize` into an allocation-sized overflow.
 #[doc(hidden)]
 pub fn heightmap_with_pending_save(
     width: i32,
@@ -138,7 +141,18 @@ pub fn heightmap_with_pending_save(
     y: i32,
     value: f32,
 ) -> Heightmap {
-    let len = (width as usize).saturating_mul(height as usize).max(1);
+    // A test helper's contract may panic (AGENTS.md §6 lets tests and
+    // documented internal invariants use the loud forms); the assert turns a
+    // non-positive dimension into a diagnosable failure, and `checked_mul`
+    // keeps the size math honest even where `usize` is narrower than the
+    // product of two positive `i32`s.
+    assert!(
+        width > 0 && height > 0,
+        "the test helper needs positive dimensions, got {width}x{height}"
+    );
+    let len = (width as usize)
+        .checked_mul(height as usize)
+        .expect("positive i32 dimensions fit a usize product");
     let mut map = Heightmap::from_cells(width, height, vec![DEFAULT_HEIGHT; len]);
     map.assign_cell(x, y, value);
     map.check_terrain_updates();
@@ -693,6 +707,15 @@ mod tests {
     fn flat(side: i32, height: f32) -> Heightmap {
         let n = (side as usize) * (side as usize);
         Heightmap::from_cells(side, side, vec![height; n])
+    }
+
+    /// The helper's contract, pinned: a non-positive dimension is refused by
+    /// the assert with its own message, not wrapped through `as usize` into
+    /// an allocation-sized overflow that aborts the process.
+    #[test]
+    #[should_panic(expected = "the test helper needs positive dimensions")]
+    fn the_pending_save_helper_refuses_non_positive_dimensions() {
+        let _ = heightmap_with_pending_save(-1, 16, 0, 0, 22.0);
     }
 
     #[test]
