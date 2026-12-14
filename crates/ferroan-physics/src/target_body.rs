@@ -1087,9 +1087,10 @@ mod tests {
     const MAX_PHASES: usize = 32;
     const MAX_STEPS: u32 = 96;
     const MAX_SLICES: u32 = 16;
+    const MAX_SAMPLES: usize = 128;
     /// The angular fixture's clamp phases took it from 119 samples to 157; the
     /// bound keeps a wrong file from being read whole, not the sample count.
-    const MAX_SAMPLES: usize = 192;
+    const MAX_ANGULAR_SAMPLES: usize = 192;
 
     fn settings(measure: HoverMeasure, cap: f32) -> TargetSettings {
         TargetSettings {
@@ -2617,7 +2618,7 @@ mod tests {
                 inworldz: field(lines[index + 11], "inworldz ") == "1",
             };
             samples.push(sample);
-            assert!(samples.len() <= MAX_SAMPLES, "too many samples");
+            assert!(samples.len() <= MAX_ANGULAR_SAMPLES, "too many samples");
             index += 12;
         }
         assert!(!samples.is_empty());
