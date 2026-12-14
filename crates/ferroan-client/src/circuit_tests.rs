@@ -1067,6 +1067,71 @@ async fn a_fed_sim_stats_is_the_pinned_datagram() {
     assert_eq!(raw[5..], pinned[5..]);
 }
 
+/// The `ParcelInfoReply` the region frame puts on the feed leaves through the
+/// Land outbox with the pinned datagram's flags and body
+/// (`fixtures/parcel-info/observations.json`, case `own-fakeid`). The same
+/// compare `a_fed_sim_stats_is_the_pinned_datagram` makes for SimStats, with
+/// the sequence the circuit's own counter assigns excepted. The message is
+/// the capture's own, decoded: this test is the transport's half of the wire
+/// evidence, the scene suite's `the_reply_encodes_to_the_pinned_datagram` is
+/// the field-assembly half.
+#[tokio::test(start_paused = true)]
+async fn a_fed_parcel_info_reply_is_the_pinned_datagram() {
+    use ferroan_protocol::msgs::ParcelInfoReply;
+
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/parcel-info/observations.json");
+    let fixture: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let case = fixture["cases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|case| case["input"]["id"].as_str() == Some("own-fakeid"))
+        .expect("the fixture carries the own-fakeid case");
+    let text = case["observed"]["steps"][0]["datagram"]
+        .as_str()
+        .expect("the case answers");
+    let pinned: Vec<u8> = (0..text.len())
+        .step_by(2)
+        .map(|index| u8::from_str_radix(&text[index..index + 2], 16).unwrap())
+        .collect();
+    let message: ParcelInfoReply = parse_packet(&pinned).unwrap().decode().unwrap();
+
+    let source = Arc::new(BlockFeed::default());
+    source
+        .packets
+        .lock()
+        .unwrap()
+        .push(crate::AvatarPacket::ParcelInfoReply(Box::new(message)));
+    let arrival = ArrivalConfig {
+        updates: Some(crate::EntityFeed {
+            updates: source,
+            wake: Arc::new(Notify::new()),
+        }),
+        ..ArrivalConfig::default()
+    };
+    let mut state = State::new(captured_config(), arrival);
+    state.peer = Some(peer());
+    let blob = ferroan_bot::throttle::initial_throttle_bytes();
+    state.throttle.set_throttles(&blob, 1.0);
+    let io = FakeIo::default();
+    state.maintain(&io).await.unwrap();
+    release_throttled(&mut state, &io).await;
+    let sent = io.sent.lock().unwrap();
+    let replies: Vec<&Vec<u8>> = sent
+        .iter()
+        .filter(|bytes| parse_packet(bytes).unwrap().id == ParcelInfoReply::ID)
+        .collect();
+    assert_eq!(replies.len(), 1);
+    let raw = replies[0];
+    // The flags and everything after the sequence. The capture's fresh client
+    // sent its first packet at sequence 1; the circuit's counter assigns its
+    // own, so the four sequence bytes are the part not compared.
+    assert_eq!(raw[0], pinned[0], "the flags byte");
+    assert_eq!(raw[5..], pinned[5..], "the id and body");
+}
+
 /// Q616a: the `RegionInfo` packet leaves with the circuit's own session, through
 /// the real `UseCircuitCode` path.
 ///

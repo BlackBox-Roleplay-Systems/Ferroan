@@ -25,8 +25,8 @@
 //
 // Ported to Rust for Ferroan from:
 //   Source/OpenSim.Region.CoreModules/World/Land/LandManagementModule.cs
-//       ClientOnParcelInfoRequest 2296-2372, GetLandObjectByfakeID 937-953,
-//       GetLandObjectClippedXY 985-1018, UpdateLandObject 252-274, the cache
+//       ClientOnParcelInfoRequest 2296-2373, GetLandObjectByfakeID 937-954,
+//       GetLandObjectClippedXY 985-1018, UpdateLandObject 252-275, the cache
 //       field 99
 //   Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs
 //       SendParcelInfo 3836-3868, HandleParcelInfoRequest 10828-10836, the
@@ -35,7 +35,7 @@
 //       ParseFakeParcelID 2509-2519, ConvertMaturityToAccessLevel 2669-2687,
 //       ConvertAccessLevelToMaturity 2689-2697
 //   Source/OpenSim.Framework/ExpiringCacheOS.cs
-//       CheckTimer 66-70, Purge 104-143, Add 183-201, TryGetValue 296-322
+//       CheckTimer 65-68, Purge 101-144, Add 179-199, TryGetValue 296-323
 //   Source/OpenSim.Framework/RegionInfo.cs
 //       AccessLevel 295-298, RegionLocX/RegionLocY 397-412, RegionHandle
 //       427-430
@@ -43,7 +43,7 @@
 //   Source/OpenSim.Services.Interfaces/IGridService.cs (GridRegion(RegionInfo)
 //       283-303)
 //   Source/OpenSim.Region.CoreModules/World/Land/DwellModule.cs (GetDwell
-//       117-122, the config gate 52-61)
+//       117-122, the config gate 52-63)
 //   OpenMetaverse 1.2.9 Utils.StringToBytes, both overloads — the bytes the
 //       `tools/parcel-info-oracle` fixture records, not assumed
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
@@ -72,10 +72,10 @@
 //! rules, all recorded by the oracle:
 //!
 //! - a lookup refreshes a present entry's expiry to now + 30 s **without
-//!   testing the expiry** (`TryGetValue` 296-322), so an entry answers again
+//!   testing the expiry** (`TryGetValue` 296-323), so an entry answers again
 //!   and lives another 30 s from every request;
 //! - a purge runs on the 10 s timer and removes entries whose expiry is
-//!   strictly before now (`Purge` 104-143), re-arming while entries remain
+//!   strictly before now (`Purge` 101-144), re-arming while entries remain
 //!   and disposing when the cache empties;
 //! - a failed lookup caches the pin's null (`data = null`, `Add` 2339), so an
 //!   unparseable id or a foreign handle answers nothing again while the entry
@@ -92,7 +92,7 @@
 //! of the stored maturity — at the miss, the HACK `RegionInfo` (2364-2369)
 //! converts it back with `ConvertAccessLevelToMaturity`, and `SendParcelInfo`
 //! converts it again before the bits are added: the `ForSale` flag sets
-//! `1 << 7` and `IsGroupOwned` sets `0x04` (3847-3853). An implementation
+//! `1 << 7` and `IsGroupOwned` sets `0x04` (3847-3852). An implementation
 //! that writes the stored maturity, or the access level, straight into the
 //! byte differs from the pin at maturity 3 and above; [`reply_packet`] runs
 //! each conversion as its own step so the difference is a test, not a comment.
@@ -115,7 +115,7 @@ pub const PARCEL_INFO_TTL: Duration = Duration::from_millis(30_000);
 
 /// The purge cadence: `CheckTimer` arms a one-shot 10 s timer on the first
 /// insert and `Purge` re-arms it while entries remain (`ExpiringCacheOS.cs`
-/// 66-70, 104-143). The frame tick stands in for the timer, the way it does
+/// 65-68, 101-144). The frame tick stands in for the timer, the way it does
 /// for the appearance sends.
 const PARCEL_INFO_PURGE_PERIOD: Duration = Duration::from_millis(10_000);
 
@@ -136,6 +136,13 @@ const NAME_MAX_WITH_NUL: usize = 63;
 
 /// `Utils.StringToBytes(land.Description, 255)` (3843).
 const DESC_MAX_WITH_NUL: usize = 255;
+
+/// The reply's `SimName` field: `Variable 1` in the template
+/// (`message_template.msg` 1176), so 254 text bytes and the NUL. The pin's
+/// one-argument conversion has no cap of its own (3862) and the capture
+/// records what that costs a name wider than the field; [`sim_name_field`]
+/// carries the decision.
+const SIM_NAME_MAX_WITH_NUL: usize = 255;
 
 /// `Util.ConvertMaturityToAccessLevel` (`Util.cs` 2669-2687): 0 is 13 (PG),
 /// 1 is 21 (Mature), 2 is 42 (Adult) and every other value is 0. The pin's
@@ -282,7 +289,7 @@ pub struct ParcelInfoCache {
 
 impl ParcelInfoCache {
     /// `TryGetValue(parcelID, 30000, out data)` (`ExpiringCacheOS.cs`
-    /// 296-322): a present key refreshes its expiry to now + 30 s whatever
+    /// 296-323): a present key refreshes its expiry to now + 30 s whatever
     /// state it is in — the expiry is never tested here, so an entry past its
     /// expiry but before its purge still answers and lives another 30 s — and
     /// returns a copy of the entry. An absent key is `None` and refreshes
@@ -293,7 +300,7 @@ impl ParcelInfoCache {
         Some(entry.clone())
     }
 
-    /// `Add(parcelID, data, 30000)` (`ExpiringCacheOS.cs` 183-201) under
+    /// `Add(parcelID, data, 30000)` (`ExpiringCacheOS.cs` 179-199) under
     /// Ferroan's cap: a new key at the cap is refused with a readout and
     /// caches nothing, while the reply still goes out — the pin's cache never
     /// gates a reply. A stored key is the pin's overwrite. The first insert
@@ -326,7 +333,7 @@ impl ParcelInfoCache {
         }
     }
 
-    /// `Purge` (`ExpiringCacheOS.cs` 104-143) at the frame tick's stand-in
+    /// `Purge` (`ExpiringCacheOS.cs` 101-144) at the frame tick's stand-in
     /// for its 10 s timer: entries whose expiry is strictly before now are
     /// removed (`expire > 0 && expire < now` — an expiry is always positive
     /// here), the timer re-arms 10 s later while entries remain, and it
@@ -399,7 +406,7 @@ pub struct ParcelInfoInput<'a> {
 /// reads `RegionInfo.AccessLevel`, `ConvertMaturityToAccessLevel` of that
 /// maturity, back through `ConvertAccessLevelToMaturity` — and the two bits
 /// are added after it: `ForSale` sets `1 << 7` and `IsGroupOwned` sets
-/// `0x04` (3847-3853).
+/// `0x04` (3847-3852).
 pub fn reply_packet(input: &ParcelInfoInput) -> msgs::ParcelInfoReply {
     let mut reply = msgs::ParcelInfoReply::default();
     reply.agent_data.agent_id = input.agent_id;
@@ -465,6 +472,13 @@ fn desc_field(text: &str) -> Vec<u8> {
 /// written for the empty text. The same conversion `create_update.rs` and
 /// `descendents.rs` port at 255, reported under this packet's own limit id
 /// (`parcel.info-text`).
+///
+/// A U+0000 reports too, as the field of the same rule in `region_info.rs`
+/// does (TB298 records the reason): the text after it is dropped, and a name
+/// carrying one is a typo rather than text a viewer depends on. For the name
+/// and the description the stop is not a divergence — the two-argument
+/// overload stops there as this does — and for the sim name it is, because the
+/// one-argument overload counts the whole text and appends one NUL (TB354).
 fn text_field(text: &str, max_with_nul: usize) -> Vec<u8> {
     if text.is_empty() {
         return Vec::new();
@@ -472,8 +486,10 @@ fn text_field(text: &str, max_with_nul: usize) -> Vec<u8> {
     let room = max_with_nul - 1;
     let mut out = Vec::new();
     let mut cut = false;
+    let mut stopped_at_nul = false;
     for ch in text.chars() {
         if ch == '\0' {
+            stopped_at_nul = true;
             break;
         }
         let mut buf = [0u8; 4];
@@ -484,7 +500,7 @@ fn text_field(text: &str, max_with_nul: usize) -> Vec<u8> {
         }
         out.extend_from_slice(encoded.as_bytes());
     }
-    if cut {
+    if cut || stopped_at_nul {
         hit(&Hit {
             id: PARCEL_INFO_TEXT,
             kind: Kind::Hard,
@@ -502,33 +518,30 @@ fn text_field(text: &str, max_with_nul: usize) -> Vec<u8> {
     out
 }
 
-/// `Utils.StringToBytes(info.RegionName)` (3858) — the one-argument overload,
-/// which the probe recorded without a cap: a zero-filled array of the UTF-8
-/// length plus one, the text's UTF-8 bytes up to the first U+0000 character
-/// (the bytes after it stay zero-filled), and the empty text writes nothing.
-/// A 5000-character name came back as 5001 bytes. The wire's one-byte length
-/// still cuts the field at 255 in the encoder.
+/// `Utils.StringToBytes(info.RegionName)` (`LLClientView.cs` 3862) — the
+/// one-argument overload, which has no cap of its own. The capture records
+/// what that costs a name wider than the field: a 300-character region name
+/// goes out as all 301 bytes it produces under a length byte of 45, the
+/// field's one-byte width truncating while the data does not, so a reader that
+/// trusts the length takes the rest of the name for `SnapshotID`, `Dwell`,
+/// `SalePrice` and `AuctionID` (`simname-long` in
+/// `fixtures/parcel-info/observations.json`).
+///
+/// Ferroan cuts the field to the width the template gives it — 254 text bytes
+/// and the NUL, on a character boundary — and reports the cut, which is the
+/// decision TB298 records for the same library behaviour at
+/// `RegionInfo.SimName` and what [`text_field`] already does for this reply's
+/// name and description. A name within 254 bytes and free of U+0000 encodes
+/// exactly as the pin does; for the wider name the replay compares the two
+/// forms field by field rather than pretending they agree.
 fn sim_name_field(text: &str) -> Vec<u8> {
-    if text.is_empty() {
-        return Vec::new();
-    }
-    let mut out = vec![0u8; text.len() + 1];
-    let mut pos = 0;
-    for ch in text.chars() {
-        if ch == '\0' {
-            break;
-        }
-        let mut buf = [0u8; 4];
-        let encoded = ch.encode_utf8(&mut buf);
-        out[pos..pos + encoded.len()].copy_from_slice(encoded.as_bytes());
-        pos += encoded.len();
-    }
-    out
+    text_field(text, SIM_NAME_MAX_WITH_NUL)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde::Deserialize;
 
     fn land() -> ParcelInfoLand {
         ParcelInfoLand {
@@ -640,19 +653,34 @@ mod tests {
         assert_eq!(reply.data.name, expected);
     }
 
-    /// The one-argument `StringToBytes` the sim name uses: no cap, zero-filled
-    /// to the UTF-8 length plus one, stopped at the first NUL character, and
-    /// the empty text writes nothing — the probe's recorded shapes.
+    /// The sim name: the pin's one-argument conversion has no cap, and the
+    /// capture records the wider name going out under a length byte that
+    /// truncates (TB298's shape at this call site). Ferroan cuts the field to
+    /// the width the template gives it, stops at a U+0000 as the name and
+    /// description do, and writes nothing for the empty text; a name inside
+    /// the width and free of a NUL is the one case that encodes exactly as the
+    /// pin does.
     #[test]
-    fn the_sim_name_field_zero_pads() {
+    fn the_sim_name_field_is_cut_at_the_width_the_field_holds() {
         assert_eq!(sim_name_field("abc"), vec![b'a', b'b', b'c', 0]);
-        assert_eq!(sim_name_field("ab\0cd"), vec![b'a', b'b', 0, 0, 0, 0]);
-        assert_eq!(sim_name_field("\0abc"), vec![0; 5]);
         assert!(sim_name_field("").is_empty());
-        let long = sim_name_field(&"d".repeat(300));
-        assert_eq!(long.len(), 301);
-        assert!(long.iter().take(300).all(|b| *b == b'd'));
-        assert_eq!(long[300], 0);
+        // A NUL ends the text; the one-argument overload zero-fills past it.
+        assert_eq!(sim_name_field("ab\0cd"), vec![b'a', b'b', 0]);
+        assert!(sim_name_field("\0abc").is_empty());
+        // 254 text bytes and the NUL — the captured name's own shape.
+        let long = sim_name_field(&"R".repeat(300));
+        assert_eq!(long.len(), SIM_NAME_MAX_WITH_NUL);
+        assert!(long.iter().take(254).all(|b| *b == b'R'));
+        assert_eq!(long[254], 0);
+        // A character that would cross the boundary stays out whole.
+        let wide = sim_name_field(&"é".repeat(200));
+        assert_eq!(wide.len(), SIM_NAME_MAX_WITH_NUL);
+        let mut expected = Vec::new();
+        for _ in 0..127 {
+            expected.extend_from_slice(&[0xc3, 0xa9]);
+        }
+        expected.push(0);
+        assert_eq!(wide, expected);
     }
 
     /// `GlobalX/Y`: the world metre plus the parsed x/y, with the HACK
@@ -873,5 +901,531 @@ mod tests {
         cache.insert(Uuid::from_bytes([6; 16]), None, t0);
         cache.set_dwell(Uuid::from_bytes([6; 16]), 1.0);
         assert!(cache.get(Uuid::from_bytes([6; 16]), t0).expect("present").data.is_none());
+    }
+
+    // ── the fixture replay ───────────────────────────────────────────────
+
+    /// `fixtures/parcel-info/observations.json`, relative to this crate: what
+    /// the pinned `ClientOnParcelInfoRequest` (LandManagementModule.cs
+    /// 2296-2373) and `SendParcelInfo` (LLClientView.cs 3836-3868) answered
+    /// for each case, recorded by `cargo xtask parcel-info generate` at the
+    /// row's pin. The suites below run every case in the file, so a
+    /// regenerated fixture moves them with it.
+    fn fixture_path() -> std::path::PathBuf {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/parcel-info/observations.json")
+    }
+
+    fn fixture() -> Fixture {
+        let text = std::fs::read_to_string(fixture_path()).expect("the fixture reads");
+        serde_json::from_str(&text).expect("the fixture parses")
+    }
+
+    #[derive(Deserialize)]
+    struct Fixture {
+        users: Users,
+        cases: Vec<Row>,
+    }
+
+    #[derive(Deserialize)]
+    struct Users {
+        scope: String,
+        agent: String,
+    }
+
+    #[derive(Deserialize)]
+    struct Row {
+        input: CaseInput,
+        observed: Observed,
+    }
+
+    /// The case fields the replay reads. The region's identity stays fixed
+    /// per case; the steps carry the rest, and the recorded observations
+    /// carry what the send path read.
+    #[derive(Deserialize)]
+    struct CaseInput {
+        id: String,
+        #[serde(rename = "regionName")]
+        region_name: String,
+        #[serde(rename = "worldLocX")]
+        world_loc_x: u32,
+        #[serde(rename = "worldLocY")]
+        world_loc_y: u32,
+    }
+
+    #[derive(Deserialize)]
+    struct Observed {
+        steps: Vec<Step>,
+        #[serde(rename = "serviceCalls")]
+        service_calls: Vec<ServiceCall>,
+    }
+
+    /// One `GetLandData` call the remote branch made (2331-2333).
+    #[derive(Deserialize)]
+    struct ServiceCall {
+        scope: String,
+        handle: u64,
+        x: u32,
+        y: u32,
+    }
+
+    #[derive(Deserialize)]
+    struct Step {
+        action: String,
+        #[serde(default)]
+        arg: Option<String>,
+        #[serde(default)]
+        requested: Option<String>,
+        #[serde(default)]
+        parse: Option<Parse>,
+        #[serde(default)]
+        datagram: Option<String>,
+        #[serde(default)]
+        threw: Option<String>,
+        #[serde(default)]
+        cache: Option<Cache>,
+        #[serde(default)]
+        stored: Option<Stored>,
+    }
+
+    /// What the pin's own `ParseFakeParcelID` (Util.cs 2509-2520) made of the
+    /// requested id; the out values are recorded even when the validation
+    /// rejects the id.
+    #[derive(Deserialize)]
+    struct Parse {
+        ok: bool,
+        handle: String,
+        x: u32,
+        y: u32,
+    }
+
+    #[derive(Deserialize)]
+    struct Cache {
+        count: usize,
+        #[serde(rename = "hasId")]
+        has_id: bool,
+        #[serde(rename = "expireAfterMs", default)]
+        expire_after_ms: Option<i64>,
+        #[serde(default)]
+        payload: Option<Payload>,
+    }
+
+    /// The cached `ExtendedLandData` (LandManagementModule.cs 53-59): the
+    /// land snapshot, the parsed id's fields, and the access level the miss
+    /// captured (2323).
+    #[derive(Deserialize)]
+    struct Payload {
+        #[serde(rename = "regionHandle")]
+        region_handle: u64,
+        x: u32,
+        y: u32,
+        #[serde(rename = "regionAccess")]
+        region_access: u8,
+        #[serde(default)]
+        land: Option<Stored>,
+    }
+
+    /// The stored `LandData`: every field the reply reads (3839-3866) and the
+    /// cache entry carries, recorded after each step so the dwell write-back
+    /// and the staleness rules are visible per request.
+    #[derive(Deserialize)]
+    struct Stored {
+        #[serde(rename = "localId")]
+        local_id: i32,
+        name: String,
+        description: String,
+        #[serde(rename = "ownerId")]
+        owner_id: String,
+        #[serde(rename = "isGroupOwned")]
+        is_group_owned: bool,
+        flags: u32,
+        area: i32,
+        dwell: f32,
+        #[serde(rename = "salePrice")]
+        sale_price: i32,
+        #[serde(rename = "auctionId")]
+        auction_id: u32,
+        #[serde(rename = "snapshotId")]
+        snapshot_id: String,
+        #[serde(rename = "fakeId")]
+        fake_id: String,
+        #[serde(rename = "userLocation")]
+        user_location: [f32; 3],
+        #[serde(rename = "aabbMin")]
+        aabb_min: [f32; 3],
+        #[serde(rename = "aabbMax")]
+        aabb_max: [f32; 3],
+    }
+
+    impl Stored {
+        fn land(&self) -> ParcelInfoLand {
+            ParcelInfoLand {
+                owner: self.owner_id.parse().expect("the recorded owner"),
+                name: self.name.clone(),
+                description: self.description.clone(),
+                area: self.area,
+                flags: self.flags,
+                group_owned: self.is_group_owned,
+                dwell: self.dwell,
+                sale_price: self.sale_price,
+                auction: self.auction_id,
+                snapshot: self.snapshot_id.parse().expect("the recorded snapshot"),
+                user_location: self.user_location,
+                aabb_min: self.aabb_min,
+                aabb_max: self.aabb_max,
+            }
+        }
+    }
+
+    fn hex(bytes: &[u8]) -> String {
+        bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+
+    fn unhex(text: &str) -> Vec<u8> {
+        (0..text.len())
+            .step_by(2)
+            .map(|index| u8::from_str_radix(&text[index..index + 2], 16).expect("the hex"))
+            .collect()
+    }
+
+    /// Whether the recorded sim name is where the two sides part company: the
+    /// pin's one-argument conversion has no cap and zero-fills past a U+0000,
+    /// so a name wider than the field or carrying one encodes differently
+    /// (TB298's shape at this call site). Every other name compares whole.
+    fn the_sim_name_leaves_the_field(text: &str) -> bool {
+        text.len() + 1 > SIM_NAME_MAX_WITH_NUL || text.contains('\0')
+    }
+
+    /// The captured wide sim name against the cut this port writes. Both forms
+    /// are compared where they can be: every byte up to the field's length
+    /// byte, the length bytes themselves (Ferroan's the width it holds, the
+    /// pin's the low byte of what the one-argument conversion produced), the
+    /// text bytes inside the width, and everything after each field — the pin's
+    /// data running past the width is what the cut replaces, and the fields
+    /// behind it are the ones a reader that trusts the length would take for
+    /// the rest of the name.
+    fn the_cut_sim_name_field(ferroan: &[u8], pinned: &str, text: &str, case: &str) {
+        let pinned = unhex(pinned);
+        let width = SIM_NAME_MAX_WITH_NUL;
+        let whole = text.len() + 1;
+        assert!(whole > width, "case {case}: the name is inside the field");
+        let split = ferroan
+            .iter()
+            .zip(&pinned)
+            .position(|(left, right)| left != right)
+            .unwrap_or_else(|| panic!("case {case}: the two forms share every byte"));
+        assert_eq!(
+            (ferroan[split], pinned[split]),
+            (width as u8, (whole & 0xFF) as u8),
+            "case {case}: the length byte"
+        );
+        assert_eq!(
+            &ferroan[split + 1..split + width],
+            &pinned[split + 1..split + width],
+            "case {case}: the text bytes inside the width"
+        );
+        assert_eq!(ferroan[split + width], 0, "case {case}: Ferroan's NUL");
+        assert_ne!(
+            pinned[split + width],
+            0,
+            "case {case}: the pin's data runs past the width"
+        );
+        assert_eq!(
+            &ferroan[split + width + 1..],
+            &pinned[split + whole + 1..],
+            "case {case}: the fields behind the sim name"
+        );
+    }
+
+    /// Every recorded datagram, byte for byte: the production `reply_packet`
+    /// over the recorded inputs, framed the way the circuit frames it —
+    /// sequence 1, because the capture's fresh client sends its first packet
+    /// at 1 — equals the bytes the pin captured. The flags and the sequence
+    /// are part of the compare: a reply that dropped the zerocode flag,
+    /// reordered the fields, or echoed the land's own fake id instead of the
+    /// requested one fails here. The one recorded name wider than the field
+    /// compares field by field through `the_cut_sim_name_field`, which states
+    /// both forms rather than skipping the case.
+    #[test]
+    fn the_reply_encodes_to_the_pinned_datagram() {
+        let fixture = fixture();
+        let agent: Uuid = fixture.users.agent.parse().expect("the recorded agent");
+        let mut compared = 0;
+        for row in &fixture.cases {
+            let mut sim_name = row.input.region_name.clone();
+            for (index, step) in row.observed.steps.iter().enumerate() {
+                match step.action.as_str() {
+                    "simname" => sim_name = step.arg.clone().expect("the sim name"),
+                    "request" => {
+                        let Some(datagram) = &step.datagram else { continue };
+                        let payload = step
+                            .cache
+                            .as_ref()
+                            .and_then(|cache| cache.payload.as_ref())
+                            .expect("a datagram means the entry carries a payload");
+                        // The reply reads the cache entry's land: a miss's
+                        // entry holds the store's own object, a hit serves the
+                        // miss-time snapshot, and the recorded post-request
+                        // stored copy stands in for an entry the payload
+                        // lacks. The dwell the send path truncated is in both.
+                        let source = payload
+                            .land
+                            .as_ref()
+                            .or(step.stored.as_ref())
+                            .expect("the land");
+                        let land = source.land();
+                        let parse = step.parse.as_ref().expect("the parse");
+                        let inp = ParcelInfoInput {
+                            parcel_id: step
+                                .requested
+                                .as_deref()
+                                .expect("the requested id")
+                                .parse()
+                                .expect("the uuid"),
+                            agent_id: agent,
+                            x: parse.x,
+                            y: parse.y,
+                            land: &land,
+                            sim_name: &sim_name,
+                            world_loc: [row.input.world_loc_x, row.input.world_loc_y],
+                            region_access: payload.region_access,
+                        };
+                        let reply = reply_packet(&inp);
+                        let mut bytes = Vec::new();
+                        ferroan_protocol::build_packet(&reply, 1, true, false, &[], &mut bytes);
+                        if the_sim_name_leaves_the_field(&sim_name) {
+                            the_cut_sim_name_field(&bytes, datagram, &sim_name, &row.input.id);
+                        } else {
+                            assert_eq!(
+                                hex(&bytes),
+                                *datagram,
+                                "case {} step {index}",
+                                row.input.id
+                            );
+                        }
+                        compared += 1;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        // Every datagram the recording carries: 28 steps across the 28 cases.
+        assert!(compared >= 28, "only {compared} datagrams compared");
+    }
+
+    /// The cache semantics the fixture records, case by case: which requests
+    /// answered, which threw, and what the cache holds after each. The gap
+    /// cell throws and caches nothing — the pin's clipped lookup indexes
+    /// `m_landList[0]` on an unmarked cell and the `KeyNotFoundException`
+    /// escapes its catch (985-1017), so the Add at 2339 never runs. The zero
+    /// id answers nothing and caches nothing (2298-2299). The unparseable id
+    /// and the foreign handle with a connector cache the null and never
+    /// answer. The foreign handle without one throws the NRE at 2331 and
+    /// caches nothing. The clipped lookup's clamp answers where a truncating
+    /// lookup would refuse.
+    #[test]
+    fn the_cache_semantics_match_the_recorded_observations() {
+        let fixture = fixture();
+        for row in &fixture.cases {
+            let steps = &row.observed.steps;
+            let first = steps.first().expect("every case has a step");
+            // The cached entry carries the id the handler parsed, and the
+            // record's own parse agrees with it; the store's parcel is the one
+            // the reply's data came from, under the local id the land store
+            // handed out and the fake id its geometry pass wrote.
+            let stored = first.stored.as_ref().expect("the stored parcel");
+            assert_eq!(stored.local_id, 1);
+            if let (Some(parse), Some(payload)) = (
+                first.parse.as_ref(),
+                first.cache.as_ref().and_then(|cache| cache.payload.as_ref()),
+            ) {
+                assert!(parse.ok, "a cached payload means the id parsed");
+                assert_eq!(
+                    payload.region_handle,
+                    parse.handle.parse::<u64>().expect("the recorded handle")
+                );
+                assert_eq!((payload.x, payload.y), (parse.x, parse.y));
+            }
+            match row.input.id.as_str() {
+                // The requested id IS the parcel's own fake id here: the
+                // exact-map hit answers it.
+                "own-fakeid" => assert_eq!(
+                    stored.fake_id,
+                    first.requested.as_deref().expect("the requested id")
+                ),
+                // And here it is not: a point id resolves to the same parcel
+                // and the reply still carries the requested one.
+                "synthetic-inside" => assert_ne!(
+                    stored.fake_id,
+                    first.requested.as_deref().expect("the requested id")
+                ),
+                "gap-cell" => {
+                    assert_eq!(
+                        first.threw.as_deref(),
+                        Some("System.Collections.Generic.KeyNotFoundException")
+                    );
+                    assert!(first.datagram.is_none());
+                    let cache = first.cache.as_ref().expect("the cache");
+                    assert_eq!((cache.count, cache.has_id), (0, false));
+                }
+                "zero-id" => {
+                    assert!(first.threw.is_none());
+                    assert!(first.datagram.is_none());
+                    let cache = first.cache.as_ref().expect("the cache");
+                    assert_eq!((cache.count, cache.has_id), (0, false));
+                }
+                "unparseable-id" => {
+                    // The first request caches the null; the second hits it,
+                    // refreshes its expiry, and still answers nothing.
+                    for step in steps {
+                        assert!(step.threw.is_none());
+                        assert!(step.datagram.is_none());
+                        let cache = step.cache.as_ref().expect("the cache");
+                        assert_eq!((cache.count, cache.has_id), (1, true));
+                        assert!(cache.payload.is_none(), "the cached null");
+                        assert_eq!(cache.expire_after_ms, Some(30_000));
+                    }
+                }
+                "remote-with-connector" => {
+                    assert!(first.datagram.is_none());
+                    assert!(first.threw.is_none());
+                    let cache = first.cache.as_ref().expect("the cache");
+                    assert_eq!((cache.count, cache.has_id), (1, true));
+                    assert!(cache.payload.is_none());
+                    // The remote branch passes the region's own scope and the
+                    // parsed handle, x and y of the requested id.
+                    let call = row.observed.service_calls.first().expect("the service call");
+                    assert_eq!(call.scope, fixture.users.scope);
+                    assert_eq!(call.handle, (2048u64 << 32) | 4096);
+                    assert_eq!((call.x, call.y), (100, 100));
+                }
+                "remote-without-connector" => {
+                    assert_eq!(first.threw.as_deref(), Some("System.NullReferenceException"));
+                    assert!(first.datagram.is_none());
+                    let cache = first.cache.as_ref().expect("the cache");
+                    assert_eq!((cache.count, cache.has_id), (0, false));
+                }
+                "clipped-clamp" => {
+                    // x = 300 clamps to 255 and finds the east parcel; the
+                    // reply's GlobalX is the world loc plus the parsed x.
+                    assert!(first.threw.is_none());
+                    let bytes = unhex(first.datagram.as_deref().expect("the clamp answers"));
+                    let reply: msgs::ParcelInfoReply =
+                        ferroan_protocol::parse_packet(&bytes).unwrap().decode().unwrap();
+                    assert_eq!(reply.data.parcel_id.to_string(), first.requested.clone().unwrap());
+                    assert_eq!(reply.data.global_x, 1024.0 + 300.0);
+                }
+                "cache-refresh" => {
+                    // The miss caches with the 30 s TTL; past the expiry the
+                    // entry stays and the hit still answers, refreshing it;
+                    // the purge then removes it and the next request re-adds.
+                    assert_eq!(steps[0].cache.as_ref().unwrap().expire_after_ms, Some(30_000));
+                    let past = steps[1].cache.as_ref().unwrap().expire_after_ms.unwrap();
+                    assert!(past < 0, "the rewind leaves it past due: {past}");
+                    assert!(steps[2].datagram.is_some(), "the hit still answers");
+                    assert_eq!(steps[2].cache.as_ref().unwrap().expire_after_ms, Some(30_000));
+                    let purged = steps[4].cache.as_ref().unwrap();
+                    assert_eq!((purged.count, purged.has_id), (0, false));
+                    assert!(steps[5].datagram.is_some());
+                    assert_eq!(steps[5].cache.as_ref().unwrap().expire_after_ms, Some(30_000));
+                }
+                "dwell-truncate" => {
+                    // The first send truncates the stored object in place and
+                    // the second serves the truncated value from the cache.
+                    for step in steps {
+                        let bytes = unhex(step.datagram.as_deref().expect("both requests answer"));
+                        let reply: msgs::ParcelInfoReply =
+                            ferroan_protocol::parse_packet(&bytes).unwrap().decode().unwrap();
+                        assert_eq!(reply.data.dwell, 12.0);
+                    }
+                    assert_eq!(first.stored.as_ref().expect("the stored").dwell, 12.0);
+                }
+                "dwell-module-absent" => {
+                    // Without the dwell module the fraction goes out.
+                    let bytes = unhex(first.datagram.as_deref().expect("the request answers"));
+                    let reply: msgs::ParcelInfoReply =
+                        ferroan_protocol::parse_packet(&bytes).unwrap().decode().unwrap();
+                    assert_eq!(reply.data.dwell, 12.7);
+                    assert_eq!(first.stored.as_ref().expect("the stored").dwell, 12.7);
+                }
+                "cache-hit-stale" => {
+                    // The hit serves the miss-time name; the region name is
+                    // live at send time.
+                    let last = steps.last().expect("the steps");
+                    let bytes = unhex(last.datagram.as_deref().expect("the hit answers"));
+                    let reply: msgs::ParcelInfoReply =
+                        ferroan_protocol::parse_packet(&bytes).unwrap().decode().unwrap();
+                    assert_eq!(reply.data.name, b"First Name\0".to_vec());
+                    assert_eq!(reply.data.sim_name, b"Renamed\0".to_vec());
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// The maturity byte read off the wire — the row's open question 4. The
+    /// base runs the region maturity through the pin's chain and lands on 0,
+    /// 1 or 2 for stored maturity 0, 1, 2, and on 0 for 3 and -1, whose
+    /// access level has no arm; the `ForSale` `1 << 7` bit and the
+    /// group-owned `0x04` bit OR in after it (3850-3856) and never fold into
+    /// it. The frozen case is the miss-time capture: the maturity changes
+    /// between its two requests and the cached access level still builds the
+    /// second byte, where a live read would answer 2.
+    #[test]
+    fn the_maturity_byte_keeps_its_three_sources_distinct() {
+        let fixture = fixture();
+        let table: [(&str, usize, u8); 10] = [
+            ("maturity-0", 0, 0x00),
+            ("maturity-1", 0, 0x01),
+            ("maturity-2", 0, 0x02),
+            ("maturity-3", 0, 0x00),
+            ("maturity-negative", 0, 0x00),
+            ("forsale-bit", 0, 0x81),
+            ("group-owned-bit", 0, 0x06),
+            ("forsale-group-bits", 0, 0x86),
+            ("maturity-frozen-at-miss", 0, 0x00),
+            ("maturity-frozen-at-miss", 2, 0x00),
+        ];
+        for (id, index, expected) in table {
+            let row = fixture
+                .cases
+                .iter()
+                .find(|row| row.input.id == id)
+                .unwrap_or_else(|| panic!("the fixture has no case {id}"));
+            let step = &row.observed.steps[index];
+            let bytes = unhex(step.datagram.as_deref().expect("the case answers"));
+            let reply: msgs::ParcelInfoReply =
+                ferroan_protocol::parse_packet(&bytes).unwrap().decode().unwrap();
+            assert_eq!(reply.data.flags, expected, "case {id} step {index}");
+        }
+    }
+
+    /// `land_id::parse_fake_parcel_id` against the pin's own
+    /// `ParseFakeParcelID` for every id the fixture requests: the two rejects
+    /// the validation names, the zero id — which parses with an all-zero
+    /// handle and x/y, the handler's zero check being its own — and the
+    /// foreign handle whose parsed fields the remote branch passes on.
+    #[test]
+    fn the_parse_agrees_with_the_pin_on_every_requested_id() {
+        let fixture = fixture();
+        let mut checked = 0;
+        for row in &fixture.cases {
+            for step in &row.observed.steps {
+                let Some(parse) = &step.parse else { continue };
+                let id: Uuid = step.requested.as_deref().expect("the id").parse().expect("the uuid");
+                let handle: u64 = parse.handle.parse().expect("the handle");
+                let expected = parse.ok.then_some((handle, parse.x, parse.y));
+                assert_eq!(
+                    crate::land_id::parse_fake_parcel_id(id),
+                    expected,
+                    "case {} requested {}",
+                    row.input.id,
+                    step.requested.as_deref().unwrap()
+                );
+                checked += 1;
+            }
+        }
+        // Every recorded parse: one per request step, 34 across the 28 cases.
+        assert!(checked >= 34, "only {checked} parses checked");
     }
 }
