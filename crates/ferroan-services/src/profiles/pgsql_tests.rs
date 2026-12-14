@@ -623,12 +623,24 @@ fn pin(oracle: &str, op: &str, body: &Value) -> Value {
     }
     drop(stdin);
 
-    let deadline = Instant::now() + ORACLE_CALL_TIMEOUT;
+    let started = Instant::now();
+    let deadline = started + ORACLE_CALL_TIMEOUT;
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
             Ok(None) => {
                 if Instant::now() >= deadline {
+                    // The hit is reported under its own id before the child is
+                    // killed, so a suite that hangs on an oracle leaves a readout
+                    // rather than only a failure.
+                    let elapsed = started.elapsed();
+                    ferroan_diag::refuse(
+                        ferroan_diag::PROFILES_ORACLE_WALL,
+                        ferroan_diag::Kind::Hard,
+                        ORACLE_CALL_TIMEOUT.as_secs(),
+                        elapsed.as_secs(),
+                        "profiles.oracle",
+                    );
                     abandon(&mut child, &out_path, &err_path);
                     panic!(
                         "{op}: the profiles oracle did not answer within {} s and was killed",
