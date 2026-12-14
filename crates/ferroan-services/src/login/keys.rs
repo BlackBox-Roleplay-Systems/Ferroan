@@ -74,9 +74,12 @@
 //! - [`to_osd_map`] answers `LLFailedLoginResponse.InternalError` for a reply
 //!   with no library root. 675 walks `inventoryLibRoot` through
 //!   [`array_list_to_osd_array`], whose `foreach` (737) throws on a null list,
-//!   and the catch at 726–731 answers the static. The XML-RPC form has no such
-//!   path, because 541 writes the field's nil rather than walking it. TB350
-//!   records it, and `fixtures/login/reply-keys-*.llsd` shows both halves.
+//!   and the catch at 726–731 logs and answers the static. The arm here logs
+//!   the pin's warning through `tracing::warn!` with the cause named in place
+//!   of the exception's runtime-local message, and answers the same static.
+//!   The XML-RPC form has no such path, because 541 writes the field's nil
+//!   rather than walking it. TB350 records it, and
+//!   `fixtures/login/reply-keys-*.llsd` shows both halves.
 //! - [`to_hashtable`] has a catch too (604–609), and no reply
 //!   [`super::response::build`] assembled can reach it: every statement in the
 //!   method writes a field, casts a number or formats a text, and the two lists
@@ -574,6 +577,19 @@ pub fn to_hashtable(reply: &Reply) -> XmlValue {
 /// reply. TB350 records it.
 pub fn to_osd_map(reply: &Reply) -> Llsd {
     let Some(library_root) = reply.sections.inventory_lib_root.as_deref() else {
+        // The pin's catch logs before it answers the static:
+        // `m_log.LogWarning("[CLIENT]: LoginResponse: Error creating LLSD
+        // Response: " + e.Message)` (726–731). The message is the caught
+        // exception's own text — a `NullReferenceException` whose spelling is
+        // host- and runtime-local — so the warning names the cause it was
+        // meant to carry, as the null-skeleton arm of `assemble` does for
+        // TB347, and `docs/found/Q36f.md` records the deviation. Without the
+        // line a grid with no library service answers every LLSD login with
+        // an `Internal Error` and leaves nothing in the server log to
+        // explain it.
+        tracing::warn!(
+            "[CLIENT]: LoginResponse: Error creating LLSD Response: the library root is null"
+        );
         return FailedLoginResponse::internal_error().to_osd_map();
     };
     osd_map(reply, library_root)
