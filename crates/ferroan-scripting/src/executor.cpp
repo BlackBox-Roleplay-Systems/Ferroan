@@ -8035,6 +8035,28 @@ struct StartRecord : HostRecord {
     std::vector<std::pair<int32_t, int32_t>> starts;
     int32_t state_changed = 0;
 
+    // The reset and state-change observations (Q245, P4.11). `reset_requested`
+    // is llResetScript's request, recorded by the binding inside the call; the
+    // drive loop consumes it and runs the engine half of the pin's ResetNow
+    // there (the handler is destroyed with its event, the script reloads to
+    // its default state). `reset` reports the drive ran one, and the
+    // scheduler runs ResetNow's other half on it. `timer_carried` reports the
+    // drive committed a state change into a state that has `timer()`: the
+    // pin's FindEventHandler re-arms the carried timer at that state's
+    // state_entry delivery (CheckAndResetTimer), and the host arms it from
+    // this flag. `state_exit_dropped` marks the departing state's posted
+    // STATE_EXIT the pin drops at its delivery for want of a handler
+    // (FindEventHandler's null); it joins the ran list right after the
+    // handler that requested the change completed, as a negative ran code.
+    // `active_listens` is the session's live llListen registrations: a state
+    // change and a reset release them (OnStateChange and OnScriptReset), and
+    // the report copies it out. Per-session, so `begin_drive` keeps it.
+    bool reset_requested = false;
+    bool reset = false;
+    bool timer_carried = false;
+    int32_t state_exit_dropped = 0;
+    int32_t active_listens = 0;
+
     // The service-call lane (P4.21). A lane host function records its request
     // here and parks the script at its own yield point; the scheduler takes
     // the request, runs the call on the lane and stores the answer, and the
@@ -8111,6 +8133,13 @@ struct StartRecord : HostRecord {
         ran.clear();
         starts.clear();
         state_changed = 0;
+        // The reset and state-change observations are this drive's (Q245):
+        // a request left unconsumed by a faulted drive dies with it, and the
+        // session closes on a fault.
+        reset_requested = false;
+        reset = false;
+        timer_carried = false;
+        state_exit_dropped = 0;
     }
 };
 
@@ -8646,6 +8675,11 @@ int ll_listen(lua_State *L) {
         record->listen_handles = handle + 1;
         handle += 1;
     }
+    // The registration is live until a state change or a reset releases it
+    // (OnStateChange and OnScriptReset, Q245): the drive loop zeroes the
+    // count there and the report copies it out, so the recording's
+    // "listens armed" and "listens after" read the live count.
+    record->active_listens += 1;
     luaSL_pushnativeinteger(L, handle);
     return 1;
 }
@@ -8877,6 +8911,50 @@ void register_start_timer(lua_State *L, const char *table) {
     lua_pop(L, 1);
 }
 
+// llResetScript (Q245, P4.11). The pin's entry runs the reset inside the
+// call: `llResetScript()` reaches `ApiResetScript`, and `ResetNow` runs on
+// the scheduler thread the script runs on
+// (`LSLSystemAPI.cs` 2836, `PhloxExecutionScheduler.cs` 841-902), so
+// `script.Reset()` destroys the handler with its event — the statements
+// after the call never run, and the event's completion never fires. The
+// binding records the request and force-yields: the window ends at the
+// next safepoint exactly as a sleep's does (`Script.cpp` interruptHandler,
+// setForceYield), and the drive loop runs the engine half of the reset once
+// the call returned — `Script::reset()` drops the instance and reloads the
+// image's default state (fresh globals, the default state's state_entry
+// pending, the sleep and the memory limit back to their defaults), which
+// its contract allows at any time but inside an execution. The scheduler
+// half — the queue clear with its drops, the reset throttle's sleep and
+// warning — runs on the drive's report, as ResetNow's scheduler half runs
+// on the pin's scheduler state.
+int ll_reset_script(lua_State *L) {
+    Script *script = Script::fromLuaState(L);
+    if (script == nullptr) {
+        return 0;
+    }
+    auto *record = static_cast<StartRecord *>(script->getHostContext());
+    if (record == nullptr) {
+        return 0;
+    }
+    if (std::this_thread::get_id() != record->owner) {
+        record->off_thread = true;
+        return 0;
+    }
+    record->reset_requested = true;
+    script->setForceYield(true);
+    return 0;
+}
+
+// The reset row's binding, in the region-start environment (Q245, P4.11).
+void register_start_reset(lua_State *L, const char *table) {
+    lua_getglobal(L, table);
+    if (lua_istable(L, -1)) {
+        lua_pushcfunction(L, ll_reset_script, "ResetScript");
+        lua_rawsetfield(L, -2, "ResetScript");
+    }
+    lua_pop(L, 1);
+}
+
 // A region-start script sees the say pair, the sleep binding, the minimum
 // event delay binding, the memory functions, the region clock pair, the
 // P4.F1.7 string bindings, the F1.2,
@@ -8922,6 +9000,8 @@ void populate_start(IEnvironment &environment, lua_State *L) {
     register_iw(L);
     register_start_timer(L, "ll");
     register_start_timer(L, "llcompat");
+    register_start_reset(L, "ll");
+    register_start_reset(L, "llcompat");
     populate_intconv(environment, L);
     populate_vector(environment, L);
     populate_numeric(environment, L);
@@ -9187,6 +9267,23 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
             if (script->isStateChangePending() &&
                 (script->getCurrentEvents() & Luau::LSLEventBit::StateExit) == 0) {
                 script->nextState();
+                // The pin's FindEventHandler re-arms the carried timer when
+                // the new state's state_entry is delivered and the state has
+                // timer() (CheckAndResetTimer: the interval survives the
+                // change, the handle does not — OnStateChange took it off
+                // the heap with the rest). The host arms it from this flag
+                // with the interval the timer row keeps (Q245).
+                if ((script->getEventHandlers() & Luau::LSLEventBit::Timer) != 0) {
+                    session.record.timer_carried = true;
+                }
+                // A new state without state_entry takes the pin's posted
+                // STATE_ENTRY dropped at its delivery (FindEventHandler's
+                // null): the engine pends nothing for it, so the drop joins
+                // the trace here, after the STATE_EXIT drop the change's
+                // handler completion recorded.
+                if ((script->getEventHandlers() & Luau::LSLEventBit::StateEntry) == 0) {
+                    session.record.ran.push_back(-ran_code(Luau::LSLEvent::StateEntry));
+                }
             }
             const uint64_t current = script->getCurrentEvents();
             if ((current & Luau::LSLEventBit::StateExit) != 0) {
@@ -9328,6 +9425,43 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
         } else {
             result = script->resumeEventHandler();
         }
+        // Q245 (P4.11): llResetScript ran. The pin's ResetNow executes
+        // inside the call and destroys the handler with its event — its
+        // completion never fires and the statements after the call never
+        // run; the binding's force-yield stopped execution at the next
+        // safepoint the same way a sleep's does. The engine half of the
+        // reset runs here: Script::reset() drops the live instance and
+        // reloads the image's default state — fresh globals, the default
+        // state's state_entry pending, the sleep and the memory limit back
+        // at their defaults — which its contract allows once the call
+        // returned (it asserts no execution in flight). The scheduler half
+        // — the queue clear with its drops, the throttle, the sleep heap —
+        // runs on the host from this report.
+        if (session.record.reset_requested) {
+            session.record.reset_requested = false;
+            if (!script->reset()) {
+                write_cstr(err, err_cap, "the reset could not reload the default state");
+                return 1;
+            }
+            // The reset takes the session's pending state with it, as
+            // ResetNow's DropPendingEventsLocked and the fresh queue do.
+            session.changed_owed = false;
+            session.record.url_events.clear();
+            session.posted_owed = false;
+            session.posted_event = Luau::LSLEvent::None;
+            session.last_event = Luau::LSLEvent::None;
+            session.record.state_changed = 0;
+            session.record.state_exit_dropped = 0;
+            // OnScriptReset releases the script's listens
+            // (LSLSystemAPI.cs 691-697): the count starts again with the
+            // fresh state's own registrations.
+            session.record.active_listens = 0;
+            session.record.reset = true;
+            out.sleep = 0.0f;
+            out.finished = false;
+            out.more = true;
+            return 0;
+        }
         if (result.status == HandlerRunStatus::Fault) {
             const char *fault = script->getFaultString().c_str();
             write_cstr(err, err_cap, (fault == nullptr || fault[0] == '\0') ? "script faulted" : fault);
@@ -9352,6 +9486,20 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
             session.record.url_events.clear();
             session.posted_owed = false;
             session.posted_event = Luau::LSLEvent::None;
+            // The change releases the script's listens: Op_StateChg runs the
+            // API's OnStateChange at the `state` statement, and the statement
+            // ends the handler — nothing it registers survives, and the new
+            // state's own state_entry registers anew (Q245).
+            session.record.active_listens = 0;
+            // The pin posts STATE_EXIT unconditionally and its delivery drops
+            // it when the departing state has no handler (FindEventHandler's
+            // null, the Completed firing). The engine pends StateExit only
+            // when the departing state handles it, so the drop is recorded
+            // here and joins the ran list right after the requesting
+            // handler's completion, as the pin's completion order runs.
+            if ((script->getCurrentEvents() & Luau::LSLEventBit::StateExit) == 0) {
+                session.record.state_exit_dropped = 1;
+            }
             session.record.state_changed = 1;
         }
         if (result.status == HandlerRunStatus::Ok || result.status == HandlerRunStatus::StateChange) {
@@ -9366,6 +9514,15 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
             // it started, so its completion lands on the drive that finished
             // it (Phlox's completion callback, ProcessEventQueue).
             session.record.ran.push_back(ran_code(session.last_event));
+            // The state change's dropped STATE_EXIT joins the trace right
+            // after the handler that requested the change completed: the pin
+            // runs the completion first, then delivers the posted STATE_EXIT
+            // and drops it for want of a handler (Q245). A negative ran code
+            // is the drop (ferroan_executor.h's ran-event codes).
+            if (session.record.state_exit_dropped != 0) {
+                session.record.state_exit_dropped = 0;
+                session.record.ran.push_back(-ran_code(Luau::LSLEvent::StateExit));
+            }
             // A posted event of the region that ran to completion leaves the
             // session (P4.10); a resumed handler's completion is the event
             // it started, so it clears here too.
@@ -10741,7 +10898,9 @@ extern "C" FerroanRegion *ferroan_executor_region_open(const uint8_t *source, si
                                                        int *timer_requested,
                                                        double *timer_seconds, int *ran_count,
                                                        int *ran_kinds, int *compile_refused,
-                                                       int *lane_parked, char *err, size_t err_cap,
+                                                       int *lane_parked, int *reset,
+                                                       int *timer_carried, int *listens,
+                                                       char *err, size_t err_cap,
                                                        const FerroanUrlBridge *bridge,
                                                        uint64_t *url_dropped) {
     if (says_len == nullptr || truncated == nullptr || trunc_says == nullptr || trunc_bytes == nullptr ||
@@ -10751,7 +10910,8 @@ extern "C" FerroanRegion *ferroan_executor_region_open(const uint8_t *source, si
         start_events == nullptr || start_floors == nullptr || state_changed == nullptr ||
         timer_requested == nullptr || timer_seconds == nullptr ||
         ran_count == nullptr || ran_kinds == nullptr || compile_refused == nullptr ||
-        lane_parked == nullptr ||
+        lane_parked == nullptr || reset == nullptr || timer_carried == nullptr ||
+        listens == nullptr ||
         url_dropped == nullptr) {
         write_cstr(err, err_cap, "missing start record");
         return nullptr;
@@ -10774,6 +10934,9 @@ extern "C" FerroanRegion *ferroan_executor_region_open(const uint8_t *source, si
     *timer_requested = 0;
     *timer_seconds = 0.0;
     *url_dropped = 0;
+    *reset = 0;
+    *timer_carried = 0;
+    *listens = 0;
     // *ran_count is not zeroed here: it arrives as the caller's array
     // capacity, and copy_ran writes the count written back over it.
     *lane_parked = 0;
@@ -10912,6 +11075,10 @@ extern "C" FerroanRegion *ferroan_executor_region_open(const uint8_t *source, si
         *ran_changed = session->ran_changed ? 1 : 0;
         *timer_requested = session->record.timer_requested ? 1 : 0;
         *timer_seconds = session->record.timer_seconds;
+        // The reset and state-change observations (Q245).
+        *reset = session->record.reset ? 1 : 0;
+        *timer_carried = session->record.timer_carried ? 1 : 0;
+        *listens = session->record.active_listens;
         copy_ran(session->record.ran, ran_count, ran_kinds);
         fill_region_delay_outs(*session, min_delay_ms, start_count, start_events, start_floors,
                                state_changed);
@@ -10955,6 +11122,7 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
                                                 int *timer_requested,
                                                 double *timer_seconds, int *ran_count,
                                                 int *ran_kinds, int *lane_parked,
+                                                int *reset, int *timer_carried, int *listens,
                                                 char *err, size_t err_cap,
                                                 uint64_t *url_dropped) {
     if (handle == nullptr || says_len == nullptr || truncated == nullptr || trunc_says == nullptr ||
@@ -10964,7 +11132,8 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
         start_count == nullptr || start_events == nullptr || start_floors == nullptr ||
         state_changed == nullptr || head_outcome == nullptr ||
         timer_requested == nullptr || timer_seconds == nullptr || ran_count == nullptr ||
-        ran_kinds == nullptr || lane_parked == nullptr || url_dropped == nullptr) {
+        ran_kinds == nullptr || lane_parked == nullptr || reset == nullptr ||
+        timer_carried == nullptr || listens == nullptr || url_dropped == nullptr) {
         write_cstr(err, err_cap, "missing start record");
         return 1;
     }
@@ -10985,6 +11154,9 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
     *timer_requested = 0;
     *timer_seconds = 0.0;
     *url_dropped = 0;
+    *reset = 0;
+    *timer_carried = 0;
+    *listens = 0;
     // *ran_count is not zeroed here: it arrives as the caller's array
     // capacity, and copy_ran writes the count written back over it.
     // The posted head is the boundary's input: its kind and lengths are
@@ -11072,6 +11244,10 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
         *ran_changed = session->ran_changed ? 1 : 0;
         *timer_requested = session->record.timer_requested ? 1 : 0;
         *timer_seconds = session->record.timer_seconds;
+        // The reset and state-change observations (Q245).
+        *reset = session->record.reset ? 1 : 0;
+        *timer_carried = session->record.timer_carried ? 1 : 0;
+        *listens = session->record.active_listens;
         copy_ran(session->record.ran, ran_count, ran_kinds);
         fill_region_delay_outs(*session, min_delay_ms, start_count, start_events, start_floors,
                                state_changed);
@@ -11101,6 +11277,7 @@ extern "C" int ferroan_executor_region_post(FerroanRegion *handle, int32_t kind,
                                             int *state_changed, int *timer_requested,
                                             double *timer_seconds, int *ran_count,
                                             int *ran_kinds, int *lane_parked,
+                                            int *reset, int *timer_carried, int *listens,
                                             char *err, size_t err_cap,
                                             uint64_t *url_dropped) {
     if (handle == nullptr || says_len == nullptr || truncated == nullptr || trunc_says == nullptr ||
@@ -11110,6 +11287,7 @@ extern "C" int ferroan_executor_region_post(FerroanRegion *handle, int32_t kind,
         start_count == nullptr || start_events == nullptr || start_floors == nullptr ||
         state_changed == nullptr || timer_requested == nullptr || timer_seconds == nullptr ||
         ran_count == nullptr || ran_kinds == nullptr || lane_parked == nullptr ||
+        reset == nullptr || timer_carried == nullptr || listens == nullptr ||
         url_dropped == nullptr) {
         write_cstr(err, err_cap, "missing post record");
         return 1;
@@ -11130,6 +11308,9 @@ extern "C" int ferroan_executor_region_post(FerroanRegion *handle, int32_t kind,
     *timer_requested = 0;
     *timer_seconds = 0.0;
     *url_dropped = 0;
+    *reset = 0;
+    *timer_carried = 0;
+    *listens = 0;
     // *ran_count is not zeroed here: it arrives as the caller's array
     // capacity, and copy_ran writes the count written back over it.
     *lane_parked = 0;
@@ -11187,6 +11368,10 @@ extern "C" int ferroan_executor_region_post(FerroanRegion *handle, int32_t kind,
         *ran_changed = session->ran_changed ? 1 : 0;
         *timer_requested = session->record.timer_requested ? 1 : 0;
         *timer_seconds = session->record.timer_seconds;
+        // The reset and state-change observations (Q245).
+        *reset = session->record.reset ? 1 : 0;
+        *timer_carried = session->record.timer_carried ? 1 : 0;
+        *listens = session->record.active_listens;
         copy_ran(session->record.ran, ran_count, ran_kinds);
         fill_region_delay_outs(*session, min_delay_ms, start_count, start_events, start_floors,
                                state_changed);

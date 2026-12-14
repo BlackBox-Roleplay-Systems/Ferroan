@@ -417,10 +417,15 @@ pub enum RegionNote {
     /// over once. The pin's kill shout rides here too, as the say it is:
     /// one chat message on [`DEBUG_CHANNEL`], not on channel 0.
     Says(Vec<HostSay>),
-    /// The events the drive ran to completion, in order (P4.6): the
-    /// recording's event trace, the pin's completion list. The region's
-    /// delivery ignores these; a verification harness collects them.
-    Ran(Vec<RanEvent>),
+    /// Event completions the drive made, in the pin's order (P4.6, Q245):
+    /// the recording's event trace, the pin's completion list. Each entry
+    /// is the event and whether its handler ran to completion (`true`) or
+    /// the pin dropped the event without running it (`false`). A state
+    /// change's or a reset's cleared queues hand their dropped completions
+    /// over on their own notes of this shape, before the drive's note, in
+    /// the order the pin fires them. The region's delivery ignores these;
+    /// a verification harness collects them.
+    Ran(Vec<(RanEvent, bool)>),
     /// A drive the scheduler ran faulted or the engine refused it. The
     /// session closed with it and is no longer held.
     Fault(String),
@@ -596,6 +601,17 @@ pub struct SessionState {
     pub queue: Vec<&'static str>,
     /// The script's run state.
     pub runstate: RunState,
+    /// The session's active listen registrations after the last drive
+    /// (Q245): `llListen` registrations, zeroed by a state change's or a
+    /// reset's release (`OnStateChange` and `OnScriptReset`) and re-armed by
+    /// the new state's own. The reset recording's `listens armed` and
+    /// `listens after` read this.
+    pub listens: u64,
+    /// The reset throttle's sleep count for this session (Q245): the pin's
+    /// `ResetSleepCount` (`LSLSystemAPI.cs` 894), the number of times the
+    /// throttle has put the script to sleep for resetting too often. The
+    /// storm recording's `reset-sleeps` reads this.
+    pub reset_sleeps: u64,
 }
 
 /// The report of one frozen-clock drain (P4.6's verification seam).
@@ -1393,6 +1409,12 @@ struct RegionHeld {
     facts: Option<GateFacts>,
     posted: PostedQueue,
     timer: TimerState,
+    /// The reset throttle's per-script state (Q245, P4.11): the pin's
+    /// `ThrottleScriptResets` counter on the engine clock's seconds, its
+    /// sleep count and its warning's wall-clock gate. A reset never resets
+    /// this — it is the pin's `m_resetSecond`/`m_resetCount`/
+    /// `m_ResetSleepCount`, which survive the script's own state.
+    throttle: ResetThrottle,
     /// The minimum event delay state the session carries (P4.10): the
     /// floor, the armed deadline, the window's held events and the trace
     /// log. The scheduler owns them, as the pin's scheduler owns
@@ -1414,6 +1436,37 @@ struct TimerState {
     interval_ms: i64,
     armed: bool,
     armed_at: Option<u64>,
+}
+
+/// The resets the pin tolerates per script per engine-clock second before
+/// the throttle's sleep: `LSLSystemAPI.ThrottleScriptResets`'s
+/// `MAX_RESETS_PER_SECOND` (`LSLSystemAPI.cs` 856), more than five in one
+/// second — the sixth sleeps (873).
+const RESETS_PER_SECOND: u64 = 5;
+
+/// The throttle's sleep in milliseconds: `ScriptSleep(5000)`
+/// (`LSLSystemAPI.cs` 885), on the engine clock.
+const RESET_THROTTLE_SLEEP_MS: u64 = 5000;
+
+/// The throttle warning's wall-clock gate: the pin warns once per hour
+/// (`m_resetWarned`, `DateTime.UtcNow > m_resetWarned.AddMinutes(60)`,
+/// `LSLSystemAPI.cs` 875-882).
+const RESET_WARN_EVERY: Duration = Duration::from_secs(3600);
+
+/// The per-script reset throttle's state (Q245, P4.11), as the pin's
+/// `ThrottleScriptResets` carries it: the engine-clock second its count is
+/// for (`m_resetSecond`), the count in that second (`m_resetCount`), the
+/// number of sleeps the throttle has put the script to (`ResetSleepCount`,
+/// which the storm recording reads), and the wall-clock instant of the
+/// warning's last shout (`m_resetWarned`). A fresh session starts at second
+/// 0 with no count, as the pin's fields do; a reset that runs in second 0
+/// counts against that second.
+#[derive(Debug, Clone, Default)]
+struct ResetThrottle {
+    second: u64,
+    count: u64,
+    sleeps: u64,
+    last_warned: Option<Instant>,
 }
 
 /// The engine's timer floor in seconds: Phlox `DefaultMinTimerInterval`
@@ -1501,8 +1554,8 @@ fn report_pump_drives(drives: u64) {
     });
 }
 
-/// Hand a drive's ran events to the session's sink, once. A drive with no
-/// completed event hands nothing.
+/// Hand a drive's event completions to the session's sink, once. A drive
+/// with no completion hands nothing.
 fn hand_ran(sink: &mut RegionSink, state: &RegionStart) {
     if !state.ran.is_empty() {
         sink(RegionNote::Ran(state.ran.clone()));
@@ -1571,6 +1624,123 @@ fn apply_timer_request(
         if timer.interval_ms > 0 {
             arm_timer(timer, host, held_id, posted, now);
         }
+    }
+}
+
+/// Empty the session's two queues the way the pin's `DropPendingEventsLocked`
+/// and `StateChangePrep` do (Q245, P4.11): the window's held touch/changed
+/// events and the posted queue's timer/listen/remote-data events all leave
+/// with the clear, each one a dropped completion the trace carries. The pin
+/// holds one `EventQueue` and drops it in post order; Ferroan splits the
+/// queues, so the window drains first, then the posted queue. The recording's
+/// traces never interleave the two kinds, so the split's order is the pin's
+/// for what each holds.
+fn clear_session_queues(held: &mut RegionHeld) -> Vec<(RanEvent, bool)> {
+    let mut dropped = Vec::new();
+    while let Some((kind, _)) = held.delay.held.pop() {
+        // The window carries the two posted stimulus kinds; a code outside
+        // them never waits there, and `HeldQueue::events` reads any other as
+        // a touch, so this does the same.
+        let event = if kind == RAN_CHANGED {
+            RanEvent::Changed
+        } else {
+            RanEvent::Touch
+        };
+        dropped.push((event, false));
+    }
+    while let Some(post) = held.posted.pop() {
+        let event = match post {
+            SessionPost::Timer => RanEvent::Timer,
+            SessionPost::Listen(_) => RanEvent::Listen,
+            SessionPost::RemoteData(_) => RanEvent::RemoteData,
+        };
+        dropped.push((event, false));
+    }
+    dropped
+}
+
+/// The throttle's warning, as the pin's `ThrottleScriptResets` speaks it:
+/// `ScriptShoutError`'s "Script error: " prefix on [`DEBUG_CHANNEL`]
+/// (`LSLSystemAPI.cs` 269-272, 658-662, 875-882), the script named and the
+/// context carried. The pin names the script (`llGetScriptName`) and its part
+/// (`m_host.ParentGroup.Name`, the link number and the position); the session
+/// carries the script asset's UUID and the drive's facts (the position), and
+/// the script's and part's names arrive with the wiring rows that give the
+/// session its prim, so the message names the asset and carries the position
+/// it has. The recording checks the channel and the phrase, not the names.
+fn reset_warning(asset: Uuid, facts: Option<&GateFacts>) -> HostSay {
+    let position = facts.map_or([0.0f32; 3], |facts| facts.host_position);
+    HostSay {
+        channel: DEBUG_CHANNEL,
+        message: format!(
+            "Script error: Script {asset} calling llResetScript too frequently: \
+             at {}/{}/{}",
+            position[0] as i32, position[1] as i32, position[2] as i32,
+        )
+        .into_bytes(),
+    }
+}
+
+/// The scheduler half of the pin's `ResetNow` (`PhloxExecutionScheduler.cs`
+/// 841-902), after the shim ran the engine half inside the drive (Q245): the
+/// sleep heap and run queue forget the session (`UnregisterFromNotifications`
+/// and `RuntimeState.Reset`'s `NextWakeup = 0` cancel what the script had
+/// parked), the timer state resets (`RuntimeState.Reset`'s `TimerInterval = 0`,
+/// `TimerLastScheduledOn = 0`; `UnregisterFromNotifications` took the handle
+/// off the heap), the throttle counts this reset
+/// (`LSLSystemAPI.ThrottleScriptResets` 867-890: more than five in one
+/// engine-clock second sleeps 5 s and warns once an hour on the debug
+/// channel), the queues empty with their drops (`DropPendingEventsLocked`),
+/// and the script goes back to the sleep heap for the throttle's 5 s or to
+/// the run queue for its fresh `state_entry`.
+///
+/// The pin's order runs here too: the warning precedes the drops (the
+/// throttle sits inside `script.Reset()`, before `ResetNow`'s queue clear),
+/// and the fresh `state_entry` waits behind the throttle's sleep (the storm
+/// recording's `entries 6` / `entries after wake 7`). The engine half — fresh
+/// globals, the default state's `state_entry` pending, `active_listens`
+/// zeroed — the shim ran in `Script::reset()`; this is the scheduler's half.
+///
+/// `UnregisterFromNotifications` takes the session's min-delay wake off the
+/// heap with the rest, where the pin's heap would keep the (now stale) wake
+/// to consume with nothing delivered: both leave the session parked with no
+/// event to run, and the floor itself survives in [`DelayState`], so the next
+/// post re-arms the wake. The difference is unobservable.
+fn apply_reset(held: &mut RegionHeld, host: &mut Host, now: u64) {
+    host.forget(held.held_id);
+    held.timer = TimerState::default();
+    let second = now / 1000;
+    if held.throttle.second == second {
+        held.throttle.count = held.throttle.count.saturating_add(1);
+    } else {
+        held.throttle.count = 1;
+        held.throttle.second = second;
+    }
+    let mut throttled = false;
+    if held.throttle.count > RESETS_PER_SECOND {
+        if held
+            .throttle
+            .last_warned
+            .is_none_or(|at| at.elapsed() >= RESET_WARN_EVERY)
+        {
+            held.throttle.last_warned = Some(Instant::now());
+            let say = reset_warning(held.asset, held.facts.as_ref());
+            (held.sink)(RegionNote::Says(vec![say]));
+        }
+        held.throttle.sleeps = held.throttle.sleeps.saturating_add(1);
+        throttled = true;
+    }
+    let dropped = clear_session_queues(held);
+    if !dropped.is_empty() {
+        (held.sink)(RegionNote::Ran(dropped));
+    }
+    if throttled {
+        let ready = now.saturating_add(RESET_THROTTLE_SLEEP_MS);
+        if host.sleep(held.held_id, ready, Wake::None).is_err() {
+            let _ = host.enqueue(held.held_id);
+        }
+    } else {
+        let _ = host.enqueue(held.held_id);
     }
 }
 
@@ -1760,11 +1930,39 @@ fn drive_held(
             // The says went out while the handlers ran and the ran list
             // fills as events complete, so the says hand over first.
             hand_says(&mut held.sink, &state);
-            hand_ran(&mut held.sink, &state);
             let now = runtime.now_ms();
+            // The pin's OnStateChange clears the queues while the handler
+            // runs (Q245): the cleared events' completions fire before the
+            // triggering event's own, so the clear's drops hand over before
+            // the drive's trace note, in the pin's completion order.
+            // UnregisterFromNotifications takes the timer's wake off the
+            // heap with the rest, and the report's carried flag re-arms it
+            // for the state that has timer().
+            if drive.state_changed {
+                let dropped = clear_session_queues(held);
+                host.remove_timer(held.held_id);
+                held.timer.armed = false;
+                if !dropped.is_empty() {
+                    (held.sink)(RegionNote::Ran(dropped));
+                }
+            }
+            if state.reset {
+                // The completions that ran before the reset hand over
+                // first; the handler the reset destroyed completes with
+                // nothing, as the pin's destroyed frame does. apply_reset
+                // runs the scheduler half of ResetNow — the throttle, the
+                // queue clear's drops, the sleep heap or the run queue — in
+                // the pin's order, and the session goes where it left it.
+                hand_ran(&mut held.sink, &state);
+                sync_delay(&mut held.delay, &state, &drive, now);
+                apply_reset(held, host, now);
+                held.state = state;
+                return;
+            }
+            hand_ran(&mut held.sink, &state);
             // The drive's minimum event delay observations fold in (P4.10):
-            // the floor the script left, the deadline its handler starts
-            // armed, the trace's lines and a state change's cleared queue.
+            // the floor the script left and the deadline its handler starts
+            // armed. A state change's cleared queue handed over above.
             sync_delay(&mut held.delay, &state, &drive, now);
             let idle = state.finished;
             let sleep = state.sleep;
@@ -1812,6 +2010,15 @@ fn drive_held(
                 runtime.forget(SessionId::Item(item));
                 lane.forget(item);
                 return;
+            }
+            // The pin's FindEventHandler re-arms the carried timer when the
+            // state change's state_entry is delivered and the new state has
+            // timer() (Q245): the wake the change took off the heap comes
+            // back, armed at this drive's clock reading with the interval
+            // the timer row keeps. A state with no timer() leaves it
+            // removed, as the recording's "timers dropped" reads.
+            if state.timer_carried && held.timer.interval_ms > 0 && !held.timer.armed {
+                arm_timer(&mut held.timer, host, held_id, &mut held.posted, now);
             }
             // The timer request applies after the drive, as the pin's
             // SetTimer runs on the scheduler's state, and a parked
@@ -1941,17 +2148,21 @@ fn sync_delay_from(
     if delay.floor_ms == 0 {
         delay.next_allowed_on = 0;
     }
-    // The trace keeps the drive's completions, honest names and all: the
-    // pin's tap records what the engine reports it ran.
-    for &event in &state.ran {
-        delay.trace(event);
+    // The trace keeps the drive's completions that ran, honest names and
+    // all: the pin's tap records what the engine reports it ran. The dropped
+    // completions (Q245) hand over on their own `RegionNote::Ran` notes and
+    // stay out of this trace, as the ran-only log always was.
+    for &(event, ran) in &state.ran {
+        if ran {
+            delay.trace(event);
+        }
     }
-    // The pin's `StateChangePrep` clears the queued events but not the
-    // floor or its deadline (`PhloxExecutionScheduler.cs` at Pin10
-    // `7dbaf74dd6`): a state change takes the held events with it.
-    if drive.state_changed {
-        delay.held = HeldQueue::new();
-    }
+    // The pin's `StateChangePrep` clears the queued events but not the floor
+    // or its deadline (`PhloxExecutionScheduler.cs` at Pin10
+    // `7dbaf74dd6`): a state change takes the held events with it. The clear
+    // itself — and the drops it hands over — runs at each drive site before
+    // the completions hand over, so the trace keeps the pin's order; this
+    // only folds the floor and deadline.
 }
 
 /// Deliver one held event through the session's own post entry (P4.10):
@@ -1995,8 +2206,30 @@ fn run_delivery(
         Ok((mut state, drive)) => {
             state.paused = false;
             hand_says(&mut held.sink, &state);
-            hand_ran(&mut held.sink, &state);
             let now = runtime.now_ms();
+            // The state change's clear and the reset's scheduler half, as
+            // `drive_held` runs them (Q245): a touch or changed handler may
+            // change state or reset, and the cleared queues' drops hand over
+            // before the drive's completions, in the pin's order.
+            if drive.state_changed {
+                let dropped = clear_session_queues(held);
+                host.remove_timer(held.held_id);
+                held.timer.armed = false;
+                if !dropped.is_empty() {
+                    (held.sink)(RegionNote::Ran(dropped));
+                }
+            }
+            if state.reset {
+                // The delivery did not run to the session's end: the reset
+                // destroyed its handler and `apply_reset` put the session
+                // back for its fresh `state_entry`, so the drain stops here.
+                hand_ran(&mut held.sink, &state);
+                sync_delay_from(&mut held.delay, &state, &drive, now, exempt);
+                apply_reset(held, host, now);
+                held.state = state;
+                return false;
+            }
+            hand_ran(&mut held.sink, &state);
             sync_delay_from(&mut held.delay, &state, &drive, now, exempt);
             let idle = state.finished;
             let sleep = state.sleep;
@@ -2037,6 +2270,11 @@ fn run_delivery(
                 runtime.forget(SessionId::Item(item));
                 lane.forget(item);
                 return false;
+            }
+            // The carried timer re-arms for the state that has timer(), as
+            // `drive_held` does (Q245); the request applies after.
+            if state.timer_carried && held.timer.interval_ms > 0 && !held.timer.armed {
+                arm_timer(&mut held.timer, host, held_id, &mut held.posted, now);
             }
             // The timer request applies after the drive, as in
             // `drive_held`: this drive delivered the event it was handed,
@@ -4490,30 +4728,45 @@ fn script_main(
                                             false,
                                             now,
                                         );
-                                        schedule_held(
-                                            &mut region_host,
+                                        let mut held = RegionHeld {
+                                            session,
                                             held_id,
-                                            !run,
-                                            &state,
-                                            now,
-                                            false,
-                                        );
-                                        started.insert(
-                                            item,
-                                            RegionHeld {
-                                                session,
+                                            paused: !run,
+                                            asset,
+                                            owner: Some(owner),
+                                            sink,
+                                            state: state.clone(),
+                                            facts,
+                                            posted,
+                                            timer,
+                                            delay,
+                                            throttle: ResetThrottle::default(),
+                                        };
+                                        if state.reset {
+                                            // A reset in the first drive
+                                            // (Q245): the session is fresh and
+                                            // its queues empty, so
+                                            // `apply_reset`'s clear drops
+                                            // nothing, but the throttle counts
+                                            // this reset and the session goes
+                                            // to the run queue — or the
+                                            // throttle's sleep — for its fresh
+                                            // `state_entry`, as `ResetNow`'s
+                                            // scheduler half does wherever the
+                                            // reset ran. A paused start ran
+                                            // nothing and never resets.
+                                            apply_reset(&mut held, &mut region_host, now);
+                                        } else {
+                                            schedule_held(
+                                                &mut region_host,
                                                 held_id,
-                                                paused: !run,
-                                                asset,
-                                                owner: Some(owner),
-                                                sink,
-                                                state: state.clone(),
-                                                facts,
-                                                posted,
-                                                timer,
-                                                delay,
-                                            },
-                                        );
+                                                !run,
+                                                &held.state,
+                                                now,
+                                                false,
+                                            );
+                                        }
+                                        started.insert(item, held);
                                         Ok(state)
                                     }
                                 }
@@ -4707,6 +4960,15 @@ fn script_main(
                                             // next drive's report mirrors
                                             // the engine's floor back.
                                             delay: DelayState::new(),
+                                            // The reset throttle starts
+                                            // fresh (Q245): the pin's
+                                            // `m_resetSecond`/`m_resetCount`/
+                                            // `ResetSleepCount` live on the
+                                            // API object the save payload
+                                            // does not carry, so a restored
+                                            // script's storm count begins
+                                            // again.
+                                            throttle: ResetThrottle::default(),
                                         },
                                     );
                                     Ok(state)
@@ -4816,6 +5078,8 @@ fn script_main(
                     } else {
                         RunState::Waiting
                     },
+                    listens: u64::from(held.state.listens),
+                    reset_sleeps: held.throttle.sleeps,
                 });
                 let _ = reply.send(state);
             }
@@ -8410,6 +8674,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 posted: PostedQueue::new(),
                 timer: TimerState::default(),
                 delay: DelayState::new(),
+                throttle: ResetThrottle::default(),
             },
         );
         started.insert(
@@ -8426,6 +8691,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 posted: PostedQueue::new(),
                 timer: TimerState::default(),
                 delay: DelayState::new(),
+                throttle: ResetThrottle::default(),
             },
         );
         // Both sleeps were served: both sessions are runnable, the slow one

@@ -674,7 +674,7 @@ fn the_unimplemented_answer_matches_the_phlox_recording() {
                 _ => None,
             })
             .collect::<Vec<_>>(),
-        vec![vec![RanEvent::StateEntry]],
+        vec![vec![(RanEvent::StateEntry, true)]],
         "the start's ran events are not the state entry alone: {notes:?}"
     );
     assert!(

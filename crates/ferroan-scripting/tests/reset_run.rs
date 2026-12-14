@@ -1,0 +1,704 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
+//! Q245 (P4.11) Reset and state change: the recording's run on Ferroan, the
+//! row's pass rule.
+//!
+//! `fixtures/script-oracle/reset.txt` is the SchedulerHarness recording
+//! (P4.19g): a real Phlox engine at the pin ran the four scripts in
+//! `fixtures/script-oracle/reset.lsl` on a frozen clock moved by hand. Its four
+//! sections — state-change, timer, globals-reset, reset-storm — record what the
+//! engine did when a script changed state, when a timer met a state change, when
+//! `llResetScript` cleared a queue and a global, and when the sixth reset in one
+//! clock second tripped the throttle's 5 s sleep.
+//!
+//! This test runs the same scripts on the script thread's bound engine under the
+//! same stimuli and clock steps, and compares every recorded line with the live
+//! state and the notes the drives handed over. The harness's chat drives ride
+//! [`ScriptThread::post_listen`], the touches ride [`ScriptThread::region_post`],
+//! the frozen clock and pump are [`ScriptThread::set_region_clock`]'s freeze and
+//! drain, and the engine read-backs are [`ScriptThread::session_state`] and
+//! [`ScriptThread::region_delay`]. The expected values are the recording's lines,
+//! not the C# the plan cites.
+//!
+//! The pass rule the row names — "a match against the SchedulerHarness recording
+//! on P4.19g" — is this file: each section's observed lines must equal its
+//! recorded lines, in order, exactly.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::sync::mpsc::{self, Receiver};
+
+use ferroan_scripting::{
+    CHANGED_REGION_START, DEBUG_CHANNEL, EngineLayout, RegionEvent, RegionNote, RegionSink,
+    RunState, ScriptThread, SessionState, StartRouting,
+};
+use sha2::{Digest, Sha256};
+use uuid::Uuid;
+
+const RECORDING: &str = include_str!("../../../fixtures/script-oracle/reset.txt");
+const LSL: &str = include_str!("../../../fixtures/script-oracle/reset.lsl");
+
+/// The frozen clock's reading a section starts at. The recording's sections
+/// record offsets from their own harness reading; the run freezes here at a
+/// nonzero reading so an offset proves itself, as the timer run does.
+const T0: u64 = 5_000;
+
+/// The driving channel the recording's chat lines ride (every script listens
+/// on 7) and the sender the harness's `Drive` uses.
+const CHANNEL: i32 = 7;
+const DRIVER: &[u8] = b"tester";
+const DRIVER_KEY: [u8; 16] = [0x74; 16];
+
+/// The routing these starts carry: no stored choice, on a region with the
+/// shipped ini's layout. None of the reset scripts carries a `//YEngine:`
+/// header, so the routing never decides anything here.
+fn routing() -> StartRouting {
+    StartRouting {
+        object: Uuid::nil(),
+        flags: 0,
+        layout: EngineLayout::from_region("InWorldz.Phlox", true, true),
+    }
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// The four scripts behind the reset.lsl `// == <name> ==` marker lines, in
+/// order, as `(name, source)`.
+fn scripts_from_lsl() -> Vec<(String, String)> {
+    let mut parts: Vec<(String, String)> = Vec::new();
+    let mut name = String::new();
+    let mut body = String::new();
+    for line in LSL.lines() {
+        if let Some(rest) = line.strip_prefix("// == ") {
+            if !name.is_empty() {
+                parts.push((std::mem::take(&mut name), std::mem::take(&mut body)));
+            }
+            name = rest
+                .strip_suffix(" ==")
+                .expect("a marker ends with the name")
+                .to_owned();
+            continue;
+        }
+        if !name.is_empty() {
+            body.push_str(line);
+            body.push('\n');
+        }
+    }
+    parts.push((name, body));
+    parts
+}
+
+/// The script whose name is `name`, from the LSL the recording hashes.
+fn script(name: &str) -> String {
+    scripts_from_lsl()
+        .into_iter()
+        .find(|(part, _)| part == name)
+        .map(|(_, source)| source)
+        .unwrap_or_else(|| panic!("the LSL holds no {name} script"))
+}
+
+/// One recorded section: its name and every line it holds, in the recorded
+/// order. The lines are kept raw — the run builds the same lines and compares
+/// them whole, so the match is against the recording's text, not a model of it.
+#[derive(Debug)]
+struct Section {
+    name: String,
+    lines: Vec<String>,
+}
+
+/// The recorded run: its header and its four sections.
+#[derive(Debug)]
+struct Recording {
+    pin: String,
+    engine: String,
+    scripts: Vec<(String, String)>,
+    sections: Vec<Section>,
+}
+
+impl Recording {
+    fn parse() -> Recording {
+        let mut pin = None;
+        let mut engine = None;
+        let mut scripts: Vec<(String, String)> = Vec::new();
+        let mut sections: Vec<Section> = Vec::new();
+        let mut current: Option<Section> = None;
+        for line in RECORDING.lines() {
+            if let Some(rest) = line.strip_prefix("script ") {
+                let (name, sha) = rest.split_once(' ').expect("a script line has a hash");
+                scripts.push((name.to_owned(), sha.to_owned()));
+            } else if let Some(name) = line.strip_prefix("section ") {
+                if let Some(section) = current.take() {
+                    sections.push(section);
+                }
+                current = Some(Section {
+                    name: name.to_owned(),
+                    lines: Vec::new(),
+                });
+            } else if let Some(rest) = line.strip_prefix("engine ") {
+                engine = Some(rest.to_owned());
+            } else if let Some(rest) = line.strip_prefix("pin ") {
+                pin = Some(rest.to_owned());
+            } else if !line.is_empty() {
+                let section = current.get_or_insert_with(|| Section {
+                    name: String::new(),
+                    lines: Vec::new(),
+                });
+                section.lines.push(line.to_owned());
+            }
+        }
+        if let Some(section) = current.take() {
+            sections.push(section);
+        }
+        Recording {
+            pin: pin.expect("the recording names no pin").to_owned(),
+            engine: engine.expect("the recording names no engine").to_owned(),
+            scripts,
+            sections,
+        }
+    }
+
+    fn section(&self, name: &str) -> &[String] {
+        self.sections
+            .iter()
+            .find(|section| section.name == name)
+            .unwrap_or_else(|| panic!("the recording holds no {name} section"))
+            .lines
+            .as_slice()
+    }
+}
+
+/// The region event's name as the recording's queue lines spell it.
+fn event_name(event: &RegionEvent) -> &'static str {
+    match event {
+        RegionEvent::TouchStart => "TOUCH_START",
+        RegionEvent::Changed(_) => "CHANGED",
+    }
+}
+
+/// One section's run: the thread, its sink, and the collected says, event
+/// completions and throttle warnings. Every command that can drive a session is
+/// synchronous, and a drive hands its notes over before its reply, so the notes
+/// of a drain are all in the channel when the drain returns.
+struct Run {
+    thread: ScriptThread,
+    notes: Receiver<RegionNote>,
+    item: Uuid,
+    now: u64,
+    /// The channel-0 says, in order — the recording's `said` lines and the
+    /// `entry`/`tick` counts.
+    said: Vec<String>,
+    /// The event completions, in order, as `EVENT ran` / `EVENT dropped`.
+    events: Vec<String>,
+    /// The throttle warnings: the debug-channel says carrying the pin's
+    /// "too frequently" phrase.
+    warned: usize,
+}
+
+impl Run {
+    /// The section's start: the frozen clock at [`T0`] and the script started,
+    /// as the harness rezzes it and pumps until its start runs.
+    fn start(source: &str, tag: u128) -> Run {
+        let thread = ScriptThread::start().unwrap();
+        let (tx, rx) = mpsc::channel::<RegionNote>();
+        let sink: RegionSink = Box::new(move |note| {
+            let _ = tx.send(note);
+        });
+        let item = Uuid::from_u128(tag);
+        let asset = Uuid::from_u128(tag.wrapping_add(0x0090_0000));
+        thread.set_region_clock(Some(T0)).unwrap();
+        thread
+            .region_start(
+                item,
+                asset,
+                source.as_bytes(),
+                CHANGED_REGION_START,
+                true,
+                sink,
+                routing(),
+                None,
+            )
+            .unwrap();
+        let mut run = Run {
+            thread,
+            notes: rx,
+            item,
+            now: T0,
+            said: Vec::new(),
+            events: Vec::new(),
+            warned: 0,
+        };
+        run.drain_notes();
+        run
+    }
+
+    /// One chat line on the driving channel, as the harness's `Drive` says it.
+    fn drive(&self, message: &str) {
+        self.thread
+            .post_listen(self.item, CHANNEL, DRIVER, DRIVER_KEY, message.as_bytes())
+            .unwrap();
+    }
+
+    /// One `touch_start` post, as the harness's `PostEvent` posts it: the pin
+    /// posts the detected count 1, which the post entry carries.
+    fn touch(&self) {
+        self.thread
+            .region_post(self.item, RegionEvent::TouchStart)
+            .unwrap();
+    }
+
+    /// The pump: drain the scheduler at the current reading and read the state
+    /// back. The drain must converge — a capped drain would leave the comparison
+    /// resting on a half-run session.
+    fn pump(&mut self) -> SessionState {
+        let report = self.thread.set_region_clock(Some(self.now)).unwrap();
+        assert!(
+            !report.capped,
+            "the drain hit a cap after {} passes and {} drives",
+            report.passes, report.drives
+        );
+        self.drain_notes();
+        self.state()
+    }
+
+    /// The frozen clock to the recorded elapsed offset, and the pump at it.
+    fn step_to(&mut self, elapsed: u64) -> SessionState {
+        self.now = T0 + elapsed;
+        self.pump()
+    }
+
+    fn state(&self) -> SessionState {
+        self.thread
+            .session_state(self.item)
+            .unwrap()
+            .expect("the session is held")
+    }
+
+    /// The window's held touch/changed events, front first.
+    fn held(&self) -> Vec<RegionEvent> {
+        self.thread
+            .region_delay(self.item)
+            .unwrap()
+            .expect("the session is held")
+            .held
+    }
+
+    fn drain_notes(&mut self) {
+        while let Ok(note) = self.notes.try_recv() {
+            match note {
+                RegionNote::Says(says) => {
+                    for say in says {
+                        if say.channel == DEBUG_CHANNEL {
+                            let text = String::from_utf8_lossy(&say.message).into_owned();
+                            if text.contains("too frequently") {
+                                self.warned += 1;
+                            }
+                            continue;
+                        }
+                        assert_eq!(
+                            say.channel,
+                            0,
+                            "the script said off channel 0: {}",
+                            String::from_utf8_lossy(&say.message)
+                        );
+                        self.said
+                            .push(String::from_utf8(say.message).expect("the says are text"));
+                    }
+                }
+                RegionNote::Ran(ran) => {
+                    for (event, ran_ok) in ran {
+                        self.events.push(format!(
+                            "{event} {}",
+                            if ran_ok { "ran" } else { "dropped" }
+                        ));
+                    }
+                }
+                other => panic!("the session handed {other:?}"),
+            }
+        }
+    }
+
+    fn said_count(&self, line: &str) -> usize {
+        self.said.iter().filter(|said| *said == line).count()
+    }
+
+    fn ticks(&self) -> usize {
+        self.said_count("tick")
+    }
+}
+
+/// The recording is the pin's Phlox run of the four LSL scripts: the header
+/// ties the run to the reference record, each script this run drives hashes to
+/// its recorded line, and the four section names are the row's.
+#[test]
+fn the_recording_is_the_pins_run_of_these_scripts() {
+    let rec = Recording::parse();
+    assert_eq!(
+        rec.pin, "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+        "the recording is not of the project's Pin10"
+    );
+    assert_eq!(rec.engine, "InWorldz.Phlox");
+    let parts = scripts_from_lsl();
+    assert_eq!(
+        parts.len(),
+        rec.scripts.len(),
+        "the LSL and the recording disagree on the script count"
+    );
+    for ((name, source), (recorded_name, sha)) in parts.iter().zip(&rec.scripts) {
+        assert_eq!(
+            name, recorded_name,
+            "the LSL and recording name a script differently"
+        );
+        assert_eq!(
+            sha256_hex(source.as_bytes()),
+            *sha,
+            "script {name} does not hash to the recording's line"
+        );
+    }
+    let names: Vec<&str> = rec.sections.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(
+        names,
+        ["state-change", "timer", "globals-reset", "reset-storm"]
+    );
+}
+
+/// The state change (`PhloxExecutionScheduler.OnStateChange`): the listens of
+/// the state that left are released, the two touches waiting behind the 30 s
+/// sleep are dropped with the queue and the waking touch runs, `state_exit` then
+/// `state_entry` run, and the four says follow.
+#[test]
+fn the_state_change_section_matches_the_recording() {
+    let rec = Recording::parse();
+    let recorded = rec.section("state-change");
+    let mut run = Run::start(&script("state-change"), 0x0245_0001);
+    let mut observed: Vec<String> = Vec::new();
+
+    // The start ran `state_entry`, which armed one listen and then slept 30 s.
+    let state = run.pump();
+    assert_eq!(
+        state.runstate,
+        RunState::Sleeping,
+        "the start did not sleep"
+    );
+    observed.push(format!("listens armed {}", state.listens));
+
+    // Three touches post behind the sleep and queue.
+    run.touch();
+    run.touch();
+    run.touch();
+    let held = run.held();
+    observed.push(format!("queued {}", held.len()));
+    for (index, event) in held.iter().enumerate() {
+        observed.push(format!("queue {} {}", index + 1, event_name(event)));
+    }
+
+    // The 30 s sleep wakes into the first touch, which changes the state.
+    run.step_to(30_000);
+    let state = run.pump();
+    assert_eq!(
+        state.runstate,
+        RunState::Waiting,
+        "the state change never finished"
+    );
+
+    for event in &run.events {
+        observed.push(format!("event {event}"));
+    }
+    for said in &run.said {
+        observed.push(format!("said {said}"));
+    }
+    observed.push(format!("listens after {}", state.listens));
+    observed.push(format!("queue after {}", run.held().len()));
+
+    assert_eq!(
+        observed, recorded,
+        "section state-change does not match the recording"
+    );
+}
+
+/// The timer across two state changes
+/// (`PhloxExecutionScheduler.FindEventHandler` / `CheckAndResetTimer`): an
+/// armed timer carries into a state that has `timer()` and is re-armed there,
+/// and is dropped from a state that has none.
+#[test]
+fn the_timer_section_matches_the_recording() {
+    let rec = Recording::parse();
+    let recorded = rec.section("timer");
+    let mut run = Run::start(&script("timer"), 0x0245_0002);
+    let mut observed: Vec<String> = Vec::new();
+
+    // The start armed one timer handle.
+    let state = run.pump();
+    assert_eq!(
+        state.runstate,
+        RunState::Waiting,
+        "the timer script never started"
+    );
+    observed.push(format!("timers armed {}", state.handles));
+
+    // One 250 ms step is exactly one 0.2 s tick.
+    run.step_to(250);
+    assert_eq!(run.ticks(), 1, "the armed timer did not tick once");
+    observed.push(format!("ticks after arm {}", run.ticks()));
+
+    // The state that has timer() keeps the armed timer: it is re-armed, and
+    // the next 250 ms step ticks the carried timer.
+    run.drive("d:keep");
+    run.pump();
+    let state = run.pump();
+    observed.push(format!("timers kept {}", state.handles));
+    run.step_to(500);
+    assert_eq!(run.ticks(), 2, "the carried timer did not tick");
+    observed.push(format!("ticks after keep {}", run.ticks()));
+
+    // The state that has no timer() drops it: no handle survives, and a
+    // 1000 ms step ticks nothing more.
+    run.drive("d:drop");
+    run.pump();
+    let state = run.pump();
+    observed.push(format!("timers dropped {}", state.handles));
+    run.step_to(1500);
+    run.pump();
+    observed.push(format!("ticks after drop {}", run.ticks()));
+
+    for event in &run.events {
+        observed.push(format!("event {event}"));
+    }
+
+    assert_eq!(
+        observed, recorded,
+        "section timer does not match the recording"
+    );
+}
+
+/// The reset (`LSLSystemAPI.OnScriptReset` / `PhloxExecutionScheduler.ResetNow`):
+/// a global does not survive `llResetScript`, the touches waiting on the queue
+/// are cleared with it without running, and one reset is not throttled.
+#[test]
+fn the_globals_reset_section_matches_the_recording() {
+    let rec = Recording::parse();
+    let recorded = rec.section("globals-reset");
+    let mut run = Run::start(&script("globals-reset"), 0x0245_0003);
+    let mut observed: Vec<String> = Vec::new();
+
+    // The start said the global at its default.
+    run.pump();
+    observed.push(format!("said {}", run.said[0]));
+    assert_eq!(
+        run.said[0], "entry g 0",
+        "the start did not say the default global"
+    );
+
+    // The listen handler sets the global to 42.
+    run.drive("d:set");
+    run.pump();
+    observed.push(format!(
+        "said {}",
+        run.said.last().expect("d:set said nothing")
+    ));
+    assert_eq!(run.said.last().unwrap(), "set 42", "the global was not set");
+
+    // The busy handler says it is busy, then sleeps 1 s into the reset.
+    run.drive("d:go");
+    run.pump();
+    let state = run.pump();
+    observed.push(format!(
+        "said {}",
+        run.said.last().expect("d:go said nothing")
+    ));
+    assert_eq!(
+        run.said.last().unwrap(),
+        "busy",
+        "the busy handler did not run"
+    );
+    assert_eq!(
+        state.runstate,
+        RunState::Sleeping,
+        "the busy handler did not sleep"
+    );
+
+    // Two touches post behind the sleep and queue.
+    run.touch();
+    run.touch();
+    let held = run.held();
+    observed.push(format!("queued {}", held.len()));
+    for (index, event) in held.iter().enumerate() {
+        observed.push(format!("queue {} {}", index + 1, event_name(event)));
+    }
+    let queued = held.len();
+
+    // The 1 s sleep wakes into the reset, which clears the two touches and
+    // starts the state again with the global back at its default.
+    run.step_to(1000);
+    run.pump();
+    let state = run.pump();
+    observed.push(format!("cleared {queued}"));
+    observed.push(format!(
+        "said {}",
+        run.said.last().expect("the reset said nothing")
+    ));
+    assert_eq!(
+        run.said.last().unwrap(),
+        "entry g 0",
+        "the reset did not start the state with the default global"
+    );
+    observed.push(format!("touched {}", run.said_count("touched")));
+    observed.push(format!("reset-sleeps {}", state.reset_sleeps));
+
+    for event in &run.events {
+        observed.push(format!("event {event}"));
+    }
+
+    assert_eq!(
+        observed, recorded,
+        "section globals-reset does not match the recording"
+    );
+}
+
+/// The reset throttle (`LSLSystemAPI.ThrottleScriptResets`): more than five
+/// resets in one clock second and the sixth sleeps 5 s before its fresh
+/// `state_entry`, with one warning on the debug channel.
+#[test]
+fn the_reset_storm_section_matches_the_recording() {
+    let rec = Recording::parse();
+    let recorded = rec.section("reset-storm");
+    let mut run = Run::start(&script("reset-storm"), 0x0245_0004);
+    let mut observed: Vec<String> = Vec::new();
+
+    // Before the storm: the start ran, and no reset was throttled.
+    run.pump();
+    let before = run.state();
+    assert_eq!(
+        before.reset_sleeps, 0,
+        "the storm script slept before the storm"
+    );
+    observed.push(format!("reset-sleeps before {}", before.reset_sleeps));
+
+    // Five resets in the frozen second: each runs a fresh state_entry, none is
+    // throttled.
+    for index in 1..=5 {
+        run.drive("d:reset");
+        run.pump();
+        assert_eq!(
+            run.said_count("entry"),
+            index + 1,
+            "reset {index} did not run a fresh state_entry"
+        );
+        assert_eq!(
+            run.state().reset_sleeps,
+            0,
+            "reset {index} was throttled before the sixth"
+        );
+    }
+
+    // The sixth in the same frozen second trips the throttle: it sleeps 5 s,
+    // warns once, and its fresh state_entry waits for the sleep.
+    run.drive("d:reset");
+    run.pump();
+    let state = run.pump();
+    assert_eq!(state.reset_sleeps, 1, "the sixth reset was not throttled");
+    assert_eq!(
+        state.runstate,
+        RunState::Sleeping,
+        "the throttled script is awake"
+    );
+    observed.push("resets 6".to_owned());
+    observed.push("throttled-at 6".to_owned());
+    observed.push(format!("reset-sleeps {}", state.reset_sleeps));
+    observed.push(format!("runstate {}", state.runstate.name()));
+    observed.push(format!(
+        "wake {}",
+        state.wake.expect("the throttled script has no wake") - state.now
+    ));
+    observed.push(format!(
+        "warned {}",
+        if run.warned == 1 { "yes" } else { "no" }
+    ));
+    observed.push(format!("warned-count {}", run.warned));
+    observed.push(format!("entries {}", run.said_count("entry")));
+
+    // The sleep lasts the full 5 s: one millisecond short it is still asleep,
+    // and at the full 5 s the fresh state_entry runs.
+    run.step_to(4999);
+    run.pump();
+    assert_eq!(
+        run.state().runstate,
+        RunState::Sleeping,
+        "the script woke before the 5 s were up"
+    );
+    assert_eq!(
+        run.said_count("entry"),
+        6,
+        "state_entry ran before the 5 s were up"
+    );
+    run.step_to(5000);
+    run.pump();
+    assert_eq!(
+        run.said_count("entry"),
+        7,
+        "the script never woke from the throttle"
+    );
+    observed.push(format!("entries after wake {}", run.said_count("entry")));
+
+    assert_eq!(
+        observed, recorded,
+        "section reset-storm does not match the recording"
+    );
+}
+
+/// The throttle counts per engine-clock second, not cumulatively
+/// (`LSLSystemAPI.ThrottleScriptResets`: `m_resetSecond`/`m_resetCount`). The
+/// storm recording drives six resets in one frozen second, which a cumulative
+/// counter would also throttle, so it cannot tell the two apart. This drives
+/// three resets in one second and three in the next: six in total, but never
+/// more than five in one second, so a per-second count sleeps nothing where a
+/// cumulative one would sleep on the sixth.
+#[test]
+fn the_throttle_counts_per_second_not_cumulatively() {
+    let mut run = Run::start(&script("reset-storm"), 0x0245_0005);
+    run.pump();
+    assert_eq!(
+        run.state().reset_sleeps,
+        0,
+        "the storm script slept before any reset"
+    );
+
+    // Three resets in the first frozen second.
+    for _ in 0..3 {
+        run.drive("d:reset");
+        run.pump();
+    }
+    assert_eq!(
+        run.state().reset_sleeps,
+        0,
+        "three resets in one second were throttled"
+    );
+    assert_eq!(
+        run.said_count("entry"),
+        4,
+        "the first second's resets did not each run a fresh state_entry"
+    );
+
+    // Three more in the next second: the count begins again, so nothing sleeps.
+    run.step_to(1000);
+    for _ in 0..3 {
+        run.drive("d:reset");
+        run.pump();
+    }
+    assert_eq!(
+        run.state().reset_sleeps,
+        0,
+        "six resets across two seconds were throttled; the count is not per second"
+    );
+    assert_eq!(
+        run.said_count("entry"),
+        7,
+        "the second second's resets did not each run a fresh state_entry"
+    );
+    assert_eq!(run.warned, 0, "a reset storm across two seconds warned");
+}
