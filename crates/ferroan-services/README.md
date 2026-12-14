@@ -328,7 +328,22 @@ A password reset creates a missing principal with account type `UserAccount` and
 
 The content type is compared exactly, so `application/json-rpc; charset=utf-8` and `application/json` are both the pin's 404 with its `text/html; charset=UTF-8` default and an empty body. A request that reaches the handler is parsed by `wire/parse.rs`, which ports the same LitJson lexer and OpenMetaverse OSDJson reader — at OpenSim-NGC/libopenmetaverse `a3596616` — that `crates/ferroan-client/src/json_rpc_root.rs` ports to tell a JSON-RPC POST's status apart; that port builds no value, while this one builds the value and the envelope behind the same lexer boundaries. A LitJson `JsonException` is answered `-32604` with no `id`, while a value that is not a map, a positive integer only `ulong` holds and an empty body fail the way the pin's uncaught exceptions do and answer 500 with no body. `wire/value.rs` carries the OSD value — an ordered map and an `i64` integer, because `ferroan_llsd::Llsd` narrows an integer to an `i32` and a request number past `int` must survive the reader to reach the `(long)` cast that refuses it — and `wire/members.rs` the member forms of the six `UserProfiles` model classes, `OSD.SerializeMembers` putting every field in the map and `OSDParser.SerializeJsonString` dropping a member whose value is `false`, the integer `0`, the empty string, the zero UUID or undef.
 
-Ferroan bounds what the pin does not: a body past `profiles.rpc-bytes` (1 MiB) or nesting past `profiles.rpc-depth` (128) is refused through `ferroan-diag` and answered 500, both recorded in [LIMITS.md](../../docs/LIMITS.md). The envelope cases are replayed from [fixtures/profiles/service.json](../../fixtures/profiles/service.json) and the member forms from [fixtures/profiles/members.json](../../fixtures/profiles/members.json), both written by `tools/profiles-oracle` at the pin; [docs/found/Q34d.md](../../docs/found/Q34d.md) records what each settles.
+Ferroan bounds what the pin does not: a body past `profiles.rpc-bytes` (1 MiB) or nesting past `profiles.rpc-depth` (128) is refused through `ferroan-diag` and answered 500, both recorded in [LIMITS.md](../../docs/LIMITS.md). A Real goes out as two different texts and the layer keeps them apart.
+`Osd::as_string` — what the reply's `id` carries when the request sent a number,
+`BaseHttpServer.cs` 1449 copying it out before the version is tested — is
+`OSDReal.AsString`, whose exponent letter is lowercase and whose infinities are
+U+221E, so it calls `ferroan_llsd::format_real`. `OSDParser.SerializeJsonString`
+is .NET's `double.ToString(invariant)` with `.0` appended when that text carries
+neither a decimal point nor an exponent, so `2.0` goes out as `2.0` and `NaN` as
+`NaN.0`; the two texts differ only in the exponent letter's case and what an
+infinity is, over an exponent window fixed from -4 to 16 and exponential below
+-4 and from 17 up. A UUID field the request carries as text is read through
+`UUID.TryParse` and left at the zero UUID where that refuses, which is
+`crate::dotnet::parse_uuid`'s measured rule and not Rust's `Uuid::parse_str`: the
+pin refuses the `{…}` and `urn:uuid:` forms, refuses a 36-character body whose
+hyphens are not at indexes 8, 13, 18 and 23, and accepts the space-padded ones.
+
+The envelope cases are replayed from [fixtures/profiles/service.json](../../fixtures/profiles/service.json), the member forms from [fixtures/profiles/members.json](../../fixtures/profiles/members.json) and those two scalar forms from [fixtures/profiles/scalars.json](../../fixtures/profiles/scalars.json), all written by `tools/profiles-oracle` at the pin; [docs/found/Q34d.md](../../docs/found/Q34d.md) records what each settles, including the one exact-tie divergence the wire layer inherits from `ferroan_llsd` and the second reading of `UUID.TryParse` that `profiles/convert.rs` carried until the same measurement replaced it.
 
 ## Presence rows
 
