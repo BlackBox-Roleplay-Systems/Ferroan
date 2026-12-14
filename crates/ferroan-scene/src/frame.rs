@@ -49232,9 +49232,13 @@ mod tests {
             "the placement lifts the ray end by half the box"
         );
 
-        // The stored index never saw this uuid: the admitted map is written at
-        // admit alone, and this frame's only part arrived by rez. Only the
-        // runtime scan can answer, and it does.
+        // The two resolvers part company on this uuid, and the test needs
+        // both answers. `local_id_of_uuid` is the admitted index's accessor —
+        // the `by_uuid` map only, written at admit alone, and its own doc
+        // says a runtime-only part answers through its local id instead — so
+        // it misses a uuid this frame's rez issued. `sound_target` resolves
+        // through the sibling `local_of_uuid`, whose runtime scan is the only
+        // thing that can answer it; the assertion below is that scan's answer.
         assert!(
             frame.objects.local_id_of_uuid(prim).is_none(),
             "the admitted index misses the rezzed uuid"
