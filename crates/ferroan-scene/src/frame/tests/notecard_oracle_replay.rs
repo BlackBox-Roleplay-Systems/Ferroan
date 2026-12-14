@@ -23,7 +23,8 @@
 //! pump — the link-segment fetch and the prim-wide fan-out of an answer — are
 //! covered behaviourally in `notecard_replay.rs`, not here.
 
-const NOTECARD_TXT: &str = include_str!("../../../../../fixtures/script-oracle/notecard.txt");
+pub(super) const NOTECARD_TXT: &str =
+    include_str!("../../../../../fixtures/script-oracle/notecard.txt");
 const NOTECARD_SHA: &str = include_str!("../../../../../fixtures/script-oracle/notecard.sha256");
 const NOTECARD_LSL: &str = include_str!("../../../../../fixtures/script-oracle/notecard.lsl");
 
@@ -79,7 +80,7 @@ fn notecard_recorded_scripts() -> Vec<[&'static str; 5]> {
 /// Each script's source as `notecard.lsl` carries it: the lines between its
 /// `// == tag ==` marker and the next, rejoined with the trailing newline the
 /// engine's own source string ends with, so the bytes hash to what was recorded.
-fn notecard_lsl_sources() -> Vec<(&'static str, String)> {
+pub(super) fn notecard_lsl_sources() -> Vec<(&'static str, String)> {
     let mut out: Vec<(&'static str, String)> = Vec::new();
     let mut tag: Option<&'static str> = None;
     let mut body: Vec<&'static str> = Vec::new();

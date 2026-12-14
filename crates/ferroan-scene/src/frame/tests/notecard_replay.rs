@@ -18,7 +18,12 @@
 //! the fan-out to every script of the asker's prim, the miss and fetch-
 //! failure shouts, the fetch queue's closed-queue and full-queue shapes, and
 //! the pauses the pin's sleep helpers leave (the SL hundred, the halcyon
-//! twenty-five and the cached one). The fetch itself — the HTTP the region's notecard worker
+//! twenty-five and the cached one). And the recording's own values are not
+//! only guarded structurally: the fixture-match replays at the foot of this
+//! file run the recording's scripts against the frame and compare the
+//! recorded wakes, cache flags and verdict says for the sections the third
+//! review round named — the cap's cut, the embedded card, the halcyon count
+//! pauses and the negative-line and past-end answers. The fetch itself — the HTTP the region's notecard worker
 //! runs — is `crates/ferroan-region/src/notecard_drive.rs`'s, tested there
 //! against a stub asset service; this side hands the worker's answer in.
 //!
@@ -1454,6 +1459,694 @@ fn a_full_queue_refuses_the_seventeenth_read_and_reports_the_bound() {
             .iter()
             .any(|(_, s)| s == "asked-false" || s.starts_with("line:") || s == "wrong-key"),
         "a read answered NULL_KEY or an event reached a script: {:?}",
+        run.says
+    );
+    run.assert_quiet();
+}
+
+// ---------------------------------------------------------------------------
+// The fixture's own values, run side — the third review round's second
+// finding: `fixtures/script-oracle/notecard.txt` was guarded structurally
+// (its digest, the pin line, the section order, the declared tags and every
+// script's hash) while none of its observables was ever compared against a
+// Ferroan run, unlike every other recording row's run-side match. The
+// replays below run the recording's own scripts — `notecard.lsl` behind the
+// oracle guard's hash check, not copies of them — against the frame with
+// each section's recorded config and cards, and compare the recorded
+// values: the wake the call leaves, the cache flag the queue shows, and the
+// script's own verdict say, hex-decoded from the fixture's `said` line. A
+// recorded script answers "match want" only when the event carried exactly
+// its recorded expectation, so the verdict is the byte comparison and a
+// Ferroan answer of any other byte reddens here. The sections are the ones
+// the review named as carrying no Ferroan-side value comparison: the
+// configured cap's cut, the embedded card, the halcyon count pauses, and
+// the negative-line and past-end answers.
+// ---------------------------------------------------------------------------
+
+use super::notecard_oracle_replay::{NOTECARD_TXT, notecard_lsl_sources};
+
+/// The set's card keys and texts (`tools/script-oracle/Sets/Notecard.cs`):
+/// the plain three-line card the answers and halcyon sections read under
+/// "card" — and under "card2" for the halcyon section's fresh count — the
+/// long card the cap section stores under "card" and its 8 cuts, and the
+/// embedded asset's bytes: the marker with a non-zero count that
+/// `HasEmbeddedItems` reads and the card answers with no text at all.
+const FIX_CARD_ASSET: u128 = 0x375_0001;
+const FIX_CARD_ITEM: u128 = 0x375_0301;
+const FIX_CARD2_ASSET: u128 = 0x375_0002;
+const FIX_CARD2_ITEM: u128 = 0x375_0302;
+const FIX_LONG_CARD_ASSET: u128 = 0x375_0003;
+const FIX_EMBEDDED_ASSET: u128 = 0x375_0004;
+const FIX_CARD_TEXT: &str = "alpha\nbeta\ngamma\n";
+const FIX_LONG_CARD_TEXT: &str = "alpha-beta-gamma-delta\nsecond line here\n";
+const FIX_EMBEDDED_ASSET_BYTES: &[u8] =
+    b"Linden text version 2\n{\nLLEmbeddedItems version 1\n{\ncount 1\n}\n";
+
+/// The fixture-match replays' prim uuids, clear of the row's own key space.
+const FIX_PART_CAP: u128 = 0x375_00E1;
+const FIX_PART_EMB_COUNT: u128 = 0x375_00E2;
+const FIX_PART_EMB_LINE: u128 = 0x375_00E3;
+const FIX_PART_HALCYON: u128 = 0x375_00E4;
+const FIX_PART_NEG: u128 = 0x375_00E5;
+const FIX_PART_PAST: u128 = 0x375_00E6;
+
+/// One read's recorded lines, as the fixture carries them: the cache flag
+/// before the read, the wake the call leaves, and the script's own verdict
+/// say on its channel.
+struct FixtureRead {
+    tag: String,
+    config: Vec<(String, String)>,
+    cache: bool,
+    wake_ms: Option<u64>,
+    said: Option<(i32, String)>,
+}
+
+/// The recording's hex as text — every recorded value is the lower-case
+/// hex of its bytes, and an empty hex is the empty answer's.
+fn fixture_hex(text: &str) -> String {
+    let bytes: Vec<u8> = text
+        .as_bytes()
+        .chunks(2)
+        .filter_map(|pair| u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok())
+        .collect();
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+/// Every recorded read in order, each carrying its section's config lines
+/// as the set's harness wrote them (`Configs["InWorldz.Phlox"]`).
+fn fixture_reads() -> Vec<FixtureRead> {
+    let mut out: Vec<FixtureRead> = Vec::new();
+    let mut config: Vec<(String, String)> = Vec::new();
+    let mut cur: Option<FixtureRead> = None;
+    for line in NOTECARD_TXT.lines() {
+        let mut fields = line.split_whitespace();
+        match fields.next() {
+            Some("section") => {
+                if let Some(done) = cur.take() {
+                    out.push(done);
+                }
+                config.clear();
+            }
+            Some("config") => {
+                if let (Some(key), Some(value)) = (fields.next(), fields.next()) {
+                    config.push((key.to_owned(), value.to_owned()));
+                }
+            }
+            Some("read") => {
+                if let Some(done) = cur.take() {
+                    out.push(done);
+                }
+                if let Some(tag) = fields.next() {
+                    cur = Some(FixtureRead {
+                        tag: tag.to_owned(),
+                        config: config.clone(),
+                        cache: false,
+                        wake_ms: None,
+                        said: None,
+                    });
+                }
+            }
+            Some("cache") => {
+                if let Some(read) = cur.as_mut() {
+                    read.cache = fields.next() == Some("true");
+                }
+            }
+            Some("wake") => {
+                if let Some(read) = cur.as_mut() {
+                    read.wake_ms = match fields.next() {
+                        Some("none") => None,
+                        Some(number) => number.parse().ok(),
+                        None => None,
+                    };
+                }
+            }
+            Some("said") => {
+                if let Some(read) = cur.as_mut() {
+                    let channel = fields.next().and_then(|v| v.parse().ok()).unwrap_or(0);
+                    read.said = Some((channel, fixture_hex(fields.next().unwrap_or_default())));
+                }
+            }
+            _ => {}
+        }
+    }
+    if let Some(done) = cur {
+        out.push(done);
+    }
+    out
+}
+
+/// One recorded read by its tag.
+fn fixture_read(tag: &str) -> FixtureRead {
+    fixture_reads()
+        .into_iter()
+        .find(|read| read.tag == tag)
+        .unwrap_or_else(|| panic!("the recording carries no read {tag}"))
+}
+
+/// The recorded script's own source from `notecard.lsl`, behind the oracle
+/// guard's hash check — the run-side match runs the scripts the engine ran.
+fn fixture_script(tag: &str) -> String {
+    notecard_lsl_sources()
+        .into_iter()
+        .find(|(t, _)| *t == tag)
+        .map(|(_, source)| source)
+        .unwrap_or_else(|| panic!("notecard.lsl carries no script {tag}"))
+}
+
+/// The script item uuid the recording declares for `tag`.
+fn fixture_script_item(tag: &str) -> Uuid {
+    for line in NOTECARD_TXT.lines() {
+        let mut fields = line.split_whitespace();
+        if fields.next() == Some("script") && fields.next() == Some(tag) {
+            let item = fields.next().unwrap_or_default();
+            return Uuid::parse_str(item)
+                .unwrap_or_else(|e| panic!("the recording's script item {item} for {tag}: {e}"));
+        }
+    }
+    panic!("the recording declares no script {tag}")
+}
+
+/// The section's recorded config as the region ini the replay opens on:
+/// each `config Key Value` line an `[InWorldz.Phlox]` entry, appended to
+/// the replay's base config as the other replays append their extras.
+fn fixture_config(config: &[(String, String)]) -> String {
+    let mut text = String::from("\n[InWorldz.Phlox]\n");
+    for (key, value) in config {
+        text.push_str(key);
+        text.push_str(" = ");
+        text.push_str(value);
+        text.push('\n');
+    }
+    text
+}
+
+/// One read's prim as the set rezzes it: the recorded script under its
+/// recorded item key and the section's card under the set's name. Every
+/// read its own prim, as `RezNotecardScript` does — a cached read's event
+/// cannot fan out to another read's script and pollute its verdict (the
+/// fan-out section's two-in-one prim is the exception the recording names,
+/// and none of these sections is it).
+fn fixture_prim(part_uuid: u128, tag: &str, card_asset: u128) -> ObjectPart {
+    let mut part = crate::xml::blank_part();
+    part.uuid = Uuid::from_u128(part_uuid);
+    part.items
+        .push(script_row(fixture_script_item(tag).as_u128(), tag));
+    part.items.push(card_row(FIX_CARD_ITEM, card_asset, "card"));
+    part
+}
+
+/// The cap section's recorded values against a Ferroan run: the section's
+/// `NotecardLineReadCharsMax 8` cuts the long card's first line to the
+/// eight bytes the recording carries, on the recorded fetch's wake, from
+/// the recorded uncached read — and the recorded verdict say is the byte
+/// comparison: "cap match want" only when the event carried exactly the
+/// cut. The ran trace carries the recorded `ds-count 1`: one event ran.
+#[test]
+fn the_capped_line_read_answers_the_eight_byte_cut_the_recording_carries() {
+    let recorded = fixture_read("cap");
+    let frame = notecard_frame(
+        notecard_config(&fixture_config(&recorded.config)),
+        vec![fixture_prim(FIX_PART_CAP, "cap", FIX_LONG_CARD_ASSET)],
+    );
+    let (thread, notes, tx) = Run::open(&frame);
+    let item = fixture_script_item("cap");
+    let mut run = Run::at(Arc::clone(&thread), notes, item.as_u128());
+    let outcome = run.start(
+        &frame,
+        script_item(item.as_u128(), Uuid::from_u128(FIX_PART_CAP)),
+        fixture_script("cap").as_bytes(),
+        tx,
+    );
+    let RegionScriptOutcome::Started { sleep, .. } = &outcome else {
+        panic!("the capped read did not start: {outcome:?}");
+    };
+    let wake = recorded
+        .wake_ms
+        .expect("the recording names the capped read's wake");
+    assert!(
+        (*sleep - (wake as f32) / 1000.0).abs() < 1e-6,
+        "the capped read's pause is not the recording's wake {wake}: {sleep}"
+    );
+    assert!(
+        !recorded.cache,
+        "the recording's cap read is no longer the uncached one"
+    );
+    let mut inbox = frame.notecard_inbox().expect("the inbox is there");
+    let job = inbox
+        .try_recv()
+        .expect("the uncached read queued its fetch");
+    assert_eq!(
+        job.read,
+        NotecardRead::Line(0),
+        "the cap read is not a line read"
+    );
+    frame
+        .notecard_fetched(
+            job,
+            NotecardFetch::Card(Arc::new(Card::new(FIX_LONG_CARD_TEXT))),
+        )
+        .expect("the answer posts");
+    run.step_to(T0 + wake);
+    let (channel, verdict) = recorded
+        .said
+        .clone()
+        .expect("the recording carries the cap verdict");
+    assert_eq!(
+        channel, 0,
+        "the recording's verdict is not on the chat channel"
+    );
+    run.wait_say(&verdict);
+    run.drain();
+    assert!(
+        !run.says
+            .iter()
+            .any(|(_, s)| s.contains("mismatch") || s.contains("differs")),
+        "the cap answer is not the recording's cut: {:?}",
+        run.says
+    );
+    assert_eq!(
+        run.ran,
+        vec!["STATE_ENTRY".to_string(), "DATASERVER".to_string()],
+        "the capped read's events are not the recording's one event after the start"
+    );
+    run.assert_quiet();
+}
+
+/// The embedded section's recorded values against a Ferroan run: the card
+/// whose asset carries the embedded-items marker reads with no text at all,
+/// so the count answers the recorded zero and the line the recorded EOF
+/// marker, each on the recorded wake — the count's fetch caching the card
+/// for the line's recorded cached read. Both verdicts are the recorded
+/// scripts' own compares, hex-decoded from the fixture; the line's answer
+/// rides the asset's own bytes through `Card::from_asset`.
+#[test]
+fn the_embedded_card_answers_the_zero_count_and_eof_the_recording_carries() {
+    let count = fixture_read("embcount");
+    let line = fixture_read("embline");
+    let frame = notecard_frame(
+        notecard_config(&fixture_config(&count.config)),
+        vec![
+            fixture_prim(FIX_PART_EMB_COUNT, "embcount", FIX_EMBEDDED_ASSET),
+            fixture_prim(FIX_PART_EMB_LINE, "embline", FIX_EMBEDDED_ASSET),
+        ],
+    );
+    let (thread, notes, tx) = Run::open(&frame);
+    let count_item = fixture_script_item("embcount");
+    let line_item = fixture_script_item("embline");
+    let mut run = Run::at(Arc::clone(&thread), notes, line_item.as_u128());
+    // The recorded uncached count fetch.
+    let outcome = run.start(
+        &frame,
+        script_item(count_item.as_u128(), Uuid::from_u128(FIX_PART_EMB_COUNT)),
+        fixture_script("embcount").as_bytes(),
+        tx.clone(),
+    );
+    let RegionScriptOutcome::Started { sleep, .. } = &outcome else {
+        panic!("the embedded count did not start: {outcome:?}");
+    };
+    let wake = count
+        .wake_ms
+        .expect("the recording names the embedded count's wake");
+    assert!(
+        (*sleep - (wake as f32) / 1000.0).abs() < 1e-6,
+        "the embedded count's pause is not the recording's wake {wake}: {sleep}"
+    );
+    assert!(
+        !count.cache,
+        "the recording's embedded count is no longer the uncached one"
+    );
+    let mut inbox = frame.notecard_inbox().expect("the inbox is there");
+    let job = inbox
+        .try_recv()
+        .expect("the uncached count queued its fetch");
+    assert_eq!(
+        job.read,
+        NotecardRead::Count,
+        "the embedded count is not a count"
+    );
+    frame
+        .notecard_fetched(
+            job,
+            NotecardFetch::Card(Arc::new(Card::from_asset(FIX_EMBEDDED_ASSET_BYTES))),
+        )
+        .expect("the answer posts");
+    run.step_to(T0 + wake);
+    let (channel, verdict) = count
+        .said
+        .clone()
+        .expect("the recording carries the count verdict");
+    assert_eq!(
+        channel, 0,
+        "the recording's count verdict is not on the chat channel"
+    );
+    run.wait_say(&verdict);
+    run.drain();
+    assert!(
+        !run.says
+            .iter()
+            .any(|(_, s)| s.contains("mismatch") || s.contains("differs")),
+        "the embedded count is not the recording's zero: {:?}",
+        run.says
+    );
+    // The recorded cached line read: the count's fetch cached the embedded
+    // card, so the line answers inline — no job queues — and the
+    // past-the-end-of-nothing line is the EOF marker on the recorded wake.
+    assert!(
+        line.cache,
+        "the recording's embedded line is no longer the cached one"
+    );
+    let outcome = run.start(
+        &frame,
+        script_item(line_item.as_u128(), Uuid::from_u128(FIX_PART_EMB_LINE)),
+        fixture_script("embline").as_bytes(),
+        tx,
+    );
+    let RegionScriptOutcome::Started { sleep, .. } = &outcome else {
+        panic!("the embedded line did not start: {outcome:?}");
+    };
+    let wake2 = line
+        .wake_ms
+        .expect("the recording names the embedded line's wake");
+    assert!(
+        (*sleep - (wake2 as f32) / 1000.0).abs() < 1e-6,
+        "the embedded line's pause is not the recording's wake {wake2}: {sleep}"
+    );
+    match inbox.try_recv() {
+        Err(tokio::sync::mpsc::error::TryRecvError::Empty) => {}
+        other => panic!("the cached embedded read queued a fetch: {other:?}"),
+    }
+    run.step_to(T0 + wake + wake2);
+    let (channel, verdict) = line
+        .said
+        .clone()
+        .expect("the recording carries the line verdict");
+    assert_eq!(
+        channel, 0,
+        "the recording's line verdict is not on the chat channel"
+    );
+    run.wait_say(&verdict);
+    run.drain();
+    assert!(
+        !run.says
+            .iter()
+            .any(|(_, s)| s.contains("mismatch") || s.contains("differs")),
+        "the embedded line is not the recording's EOF: {:?}",
+        run.says
+    );
+    run.assert_quiet();
+}
+
+/// The halcyon section's count pauses against a Ferroan run — the review
+/// named these: the cached count's twenty-five and the fresh count's fifty
+/// (`NotecardCountSleep` 365-371 under `NotecardPause = halcyon`), each on
+/// the wake the call leaves and each with the cache flag the queue shows.
+/// The section's opening fetch primes the cache the recorded cached count
+/// reads from; the recorded scripts' empty dataserver handlers say nothing,
+/// so the pauses and the flags are the comparison.
+#[test]
+fn the_halcyon_count_pauses_match_the_recording() {
+    let h1 = fixture_read("h1");
+    let h4 = fixture_read("h4");
+    let h5 = fixture_read("h5");
+    // The section's prim as the set builds it: the three recorded scripts
+    // and both of the section's cards under their names.
+    let mut part = crate::xml::blank_part();
+    part.uuid = Uuid::from_u128(FIX_PART_HALCYON);
+    for tag in ["h1", "h4", "h5"] {
+        part.items
+            .push(script_row(fixture_script_item(tag).as_u128(), tag));
+    }
+    part.items
+        .push(card_row(FIX_CARD_ITEM, FIX_CARD_ASSET, "card"));
+    part.items
+        .push(card_row(FIX_CARD2_ITEM, FIX_CARD2_ASSET, "card2"));
+    let frame = notecard_frame(notecard_config(&fixture_config(&h1.config)), vec![part]);
+    let (thread, notes, tx) = Run::open(&frame);
+    let h1_item = fixture_script_item("h1");
+    let mut run = Run::at(Arc::clone(&thread), notes, h1_item.as_u128());
+    // The section's opening fetch: the recorded uncached line read on the
+    // recorded wake, its answer caching the card for the cached count.
+    let outcome = run.start(
+        &frame,
+        script_item(h1_item.as_u128(), Uuid::from_u128(FIX_PART_HALCYON)),
+        fixture_script("h1").as_bytes(),
+        tx.clone(),
+    );
+    let RegionScriptOutcome::Started { sleep, .. } = &outcome else {
+        panic!("the halcyon line did not start: {outcome:?}");
+    };
+    let wake1 = h1
+        .wake_ms
+        .expect("the recording names the halcyon line's wake");
+    assert!(
+        (*sleep - (wake1 as f32) / 1000.0).abs() < 1e-6,
+        "the halcyon line's pause is not the recording's wake {wake1}: {sleep}"
+    );
+    assert!(
+        !h1.cache,
+        "the recording's halcyon line is no longer the uncached one"
+    );
+    let mut inbox = frame.notecard_inbox().expect("the inbox is there");
+    let job = inbox
+        .try_recv()
+        .expect("the uncached line queued its fetch");
+    assert_eq!(
+        job.read,
+        NotecardRead::Line(0),
+        "the halcyon line is not a line read"
+    );
+    frame
+        .notecard_fetched(job, NotecardFetch::Card(Arc::new(Card::new(FIX_CARD_TEXT))))
+        .expect("the answer posts");
+    run.step_to(T0 + wake1);
+    // The recorded cached count: the halcyon twenty-five, answered inline —
+    // no job queues, the recorded cache flag true.
+    let h4_item = fixture_script_item("h4");
+    let outcome = run.start(
+        &frame,
+        script_item(h4_item.as_u128(), Uuid::from_u128(FIX_PART_HALCYON)),
+        fixture_script("h4").as_bytes(),
+        tx.clone(),
+    );
+    let RegionScriptOutcome::Started { sleep, .. } = &outcome else {
+        panic!("the halcyon cached count did not start: {outcome:?}");
+    };
+    let wake4 = h4
+        .wake_ms
+        .expect("the recording names the cached count's wake");
+    assert!(
+        (*sleep - (wake4 as f32) / 1000.0).abs() < 1e-6,
+        "the cached count's pause is not the recording's halcyon wake {wake4}: {sleep}"
+    );
+    assert!(
+        h4.cache,
+        "the recording's cached count is no longer the cached one"
+    );
+    match inbox.try_recv() {
+        Err(tokio::sync::mpsc::error::TryRecvError::Empty) => {}
+        other => panic!("the cached count queued a fetch: {other:?}"),
+    }
+    // The recorded fresh count: the halcyon fifty on the section's second
+    // card, its job queued as the recorded cache flag false says.
+    let h5_item = fixture_script_item("h5");
+    let outcome = run.start(
+        &frame,
+        script_item(h5_item.as_u128(), Uuid::from_u128(FIX_PART_HALCYON)),
+        fixture_script("h5").as_bytes(),
+        tx,
+    );
+    let RegionScriptOutcome::Started { sleep, .. } = &outcome else {
+        panic!("the halcyon fresh count did not start: {outcome:?}");
+    };
+    let wake5 = h5
+        .wake_ms
+        .expect("the recording names the fresh count's wake");
+    assert!(
+        (*sleep - (wake5 as f32) / 1000.0).abs() < 1e-6,
+        "the fresh count's pause is not the recording's halcyon wake {wake5}: {sleep}"
+    );
+    assert!(
+        !h5.cache,
+        "the recording's fresh count is no longer the uncached one"
+    );
+    let job = inbox.try_recv().expect("the fresh count queued its fetch");
+    assert_eq!(
+        job.read,
+        NotecardRead::Count,
+        "the fresh count is not a count"
+    );
+    assert_eq!(
+        job.asset,
+        Uuid::from_u128(FIX_CARD2_ASSET),
+        "the fresh count is not reading the section's second card"
+    );
+    // The section's scripts say nothing — their handlers are empty — so
+    // there is no say to wait on: the events the three reads posted must
+    // run, and the trace is waited for the way the replay waits for its
+    // says (the posts ride the frame's request loop). The counts are the
+    // fan-out to the held scripts: h1's answer reaches the one script held
+    // then, the cached count's the two, and the fresh count's all three.
+    // The pauses and the flags are the comparison; this trace is what keeps
+    // the sink quiet after.
+    frame
+        .notecard_fetched(job, NotecardFetch::Card(Arc::new(Card::new(FIX_CARD_TEXT))))
+        .expect("the answer posts");
+    run.step_to(T0 + wake1 + wake4 + wake5);
+    let trace_deadline = Instant::now() + NC_WAIT;
+    loop {
+        run.drain();
+        let dataservers = run.ran.iter().filter(|r| *r == "DATASERVER").count();
+        if dataservers >= 6 {
+            break;
+        }
+        assert!(
+            Instant::now() < trace_deadline,
+            "the halcyon events did not all run: {dataservers} of 6, trace {:?}",
+            run.ran
+        );
+        run.pump();
+        std::thread::sleep(NC_TICK);
+    }
+    run.drain();
+    assert_eq!(
+        run.ran.iter().filter(|r| *r == "DATASERVER").count(),
+        6,
+        "the fan-out deliveries are not what the held scripts heard: {:?}",
+        run.ran
+    );
+    assert_eq!(
+        run.ran.iter().filter(|r| *r == "STATE_ENTRY").count(),
+        3,
+        "the section's three starts are not all in the trace: {:?}",
+        run.ran
+    );
+    assert!(
+        run.says.is_empty(),
+        "the halcyon scripts said something: {:?}",
+        run.says
+    );
+    run.assert_quiet();
+}
+
+/// The answers section's negative-line and past-end reads against a Ferroan
+/// run — the review named these too: a negative line answers the empty
+/// string (`NotecardLineAnswer` 498-507's own branch) and the past-end line
+/// the EOF marker, each on the recorded wake — the negative read's fetch
+/// caching the card for the past-end read's recorded cached read. The
+/// recorded scripts compare the event's data against `""` and the marker
+/// itself; their verdicts, hex-decoded from the fixture, are the byte
+/// comparisons.
+#[test]
+fn the_negative_and_past_end_line_answers_match_the_recording() {
+    let neg = fixture_read("neg");
+    let past = fixture_read("past");
+    let frame = notecard_frame(
+        notecard_config(&fixture_config(&neg.config)),
+        vec![
+            fixture_prim(FIX_PART_NEG, "neg", FIX_CARD_ASSET),
+            fixture_prim(FIX_PART_PAST, "past", FIX_CARD_ASSET),
+        ],
+    );
+    let (thread, notes, tx) = Run::open(&frame);
+    let neg_item = fixture_script_item("neg");
+    let past_item = fixture_script_item("past");
+    let mut run = Run::at(Arc::clone(&thread), notes, past_item.as_u128());
+    // The recorded uncached negative read: the job carries the call's own
+    // number, and the answer is the empty string the recording's verdict
+    // compares against — the script's `data == ""` is the byte comparison.
+    let outcome = run.start(
+        &frame,
+        script_item(neg_item.as_u128(), Uuid::from_u128(FIX_PART_NEG)),
+        fixture_script("neg").as_bytes(),
+        tx.clone(),
+    );
+    let RegionScriptOutcome::Started { sleep, .. } = &outcome else {
+        panic!("the negative read did not start: {outcome:?}");
+    };
+    let wake = neg
+        .wake_ms
+        .expect("the recording names the negative read's wake");
+    assert!(
+        (*sleep - (wake as f32) / 1000.0).abs() < 1e-6,
+        "the negative read's pause is not the recording's wake {wake}: {sleep}"
+    );
+    assert!(
+        !neg.cache,
+        "the recording's negative read is no longer the uncached one"
+    );
+    let mut inbox = frame.notecard_inbox().expect("the inbox is there");
+    let job = inbox
+        .try_recv()
+        .expect("the uncached read queued its fetch");
+    assert_eq!(
+        job.read,
+        NotecardRead::Line(-1),
+        "the negative read is not the call's line"
+    );
+    frame
+        .notecard_fetched(job, NotecardFetch::Card(Arc::new(Card::new(FIX_CARD_TEXT))))
+        .expect("the answer posts");
+    run.step_to(T0 + wake);
+    let (channel, verdict) = neg
+        .said
+        .clone()
+        .expect("the recording carries the negative verdict");
+    assert_eq!(
+        channel, 0,
+        "the recording's negative verdict is not on the chat channel"
+    );
+    run.wait_say(&verdict);
+    run.drain();
+    assert!(
+        !run.says
+            .iter()
+            .any(|(_, s)| s.contains("mismatch") || s.contains("differs")),
+        "the negative line's answer is not the recording's empty string: {:?}",
+        run.says
+    );
+    // The recorded cached past-end read: the negative read's fetch cached
+    // the card, so the past-end line answers inline — no job queues — with
+    // the EOF marker on the recorded wake.
+    assert!(
+        past.cache,
+        "the recording's past-end read is no longer the cached one"
+    );
+    let outcome = run.start(
+        &frame,
+        script_item(past_item.as_u128(), Uuid::from_u128(FIX_PART_PAST)),
+        fixture_script("past").as_bytes(),
+        tx,
+    );
+    let RegionScriptOutcome::Started { sleep, .. } = &outcome else {
+        panic!("the past-end read did not start: {outcome:?}");
+    };
+    let wake2 = past
+        .wake_ms
+        .expect("the recording names the past-end read's wake");
+    assert!(
+        (*sleep - (wake2 as f32) / 1000.0).abs() < 1e-6,
+        "the past-end read's pause is not the recording's wake {wake2}: {sleep}"
+    );
+    match inbox.try_recv() {
+        Err(tokio::sync::mpsc::error::TryRecvError::Empty) => {}
+        other => panic!("the cached past-end read queued a fetch: {other:?}"),
+    }
+    run.step_to(T0 + wake + wake2);
+    let (channel, verdict) = past
+        .said
+        .clone()
+        .expect("the recording carries the past-end verdict");
+    assert_eq!(
+        channel, 0,
+        "the recording's past-end verdict is not on the chat channel"
+    );
+    run.wait_say(&verdict);
+    run.drain();
+    assert!(
+        !run.says
+            .iter()
+            .any(|(_, s)| s.contains("mismatch") || s.contains("differs")),
+        "the past-end line's answer is not the recording's EOF: {:?}",
         run.says
     );
     run.assert_quiet();
