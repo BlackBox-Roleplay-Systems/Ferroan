@@ -3357,3 +3357,183 @@ async fn change_notices_wire_matches_pin10() {
     );
     notifier.dispose();
 }
+
+/// `groups.notice-reply-bytes` in `docs/LIMITS.md`, as a literal rather than
+/// as the constant `ferroan_services::groups` exports, for the reason the
+/// three caps at the top of this file are literals: the product compares its
+/// own constant against this one, so the cap moving under either phase turns
+/// this test red — up, and phase one's reply no longer crosses the bound;
+/// down, and phase two's at-cap reply starts reporting.
+const NOTICE_REPLY_BYTES: usize = 4096;
+
+/// The refusals the process reported of the notice-reply bound, `0` when it
+/// reported none. The bound tests above ask the boolean [`refused`] because
+/// one ever-hit is all they can read; the two phases below need the count
+/// itself — moved by exactly one, then not at all — and a missing line in
+/// `ferroan_diag::metrics()` is the zero it reads as, while a malformed one
+/// fails phase one's `+ 1` instead of passing vacuously.
+fn notice_reply_refusals() -> u64 {
+    let prefix = format!(
+        "ferroan_limit_hits_total{{limit=\"{}\",action=\"refuse\"}} ",
+        ferroan_diag::GROUPS_NOTICE_REPLY_BYTES
+    );
+    ferroan_diag::metrics()
+        .lines()
+        .find_map(|line| line.strip_prefix(&prefix))
+        .and_then(|count| count.parse().ok())
+        .unwrap_or(0)
+}
+
+/// One production post through a fresh notifier against a loopback stub that
+/// answers `200 OK` with `reply` as its body: the poster's outcome, and the
+/// process's notice-reply refusal count as it stood before the post. The
+/// notifier gets a 10 ms gather window — the bound under test is the reply
+/// read, not the window — and the outcome is waited out past the poster's
+/// five-second deadline, so a slow host fails on an assertion rather than on
+/// the wait. The stub reads the request whole before answering, as the wire
+/// test's does, and runs on its own thread.
+async fn notice_post_over_stub(reply: Vec<u8>) -> (u64, Result<bool, String>) {
+    let before = notice_reply_refusals();
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind the stub");
+    let addr = listener.local_addr().expect("the stub's address");
+    let url = format!("http://{addr}/");
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("the stub's connection");
+        let mut head = Vec::new();
+        let mut byte = [0u8; 1];
+        while stream.read(&mut byte).expect("a read") == 1 {
+            head.push(byte[0]);
+            if head.ends_with(b"\r\n\r\n") {
+                break;
+            }
+        }
+        let head = String::from_utf8(head).expect("an ascii head");
+        let mut length = 0usize;
+        for line in head.split("\r\n").skip(1) {
+            if let Some((name, value)) = line.split_once(':') {
+                if name.trim().eq_ignore_ascii_case("content-length") {
+                    length = value.trim().parse().expect("a content length");
+                }
+            }
+        }
+        let mut body = vec![0u8; length];
+        stream.read_exact(&mut body).expect("the body");
+        let mut response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            reply.len()
+        )
+        .into_bytes();
+        response.extend_from_slice(&reply);
+        stream.write_all(&response).expect("the reply");
+        stream.flush().expect("the flush");
+    });
+
+    // The production post, wrapped so the test sees what it answered, exactly
+    // as the wire test wraps it.
+    let outcomes = Arc::new(Mutex::new(Vec::new()));
+    let production = GroupsChangeNotifier::production_poster();
+    let poster: Poster = {
+        let outcomes = Arc::clone(&outcomes);
+        Arc::new(move |url: String, body: String, key: String| {
+            let production = production.clone();
+            let outcomes = Arc::clone(&outcomes);
+            Box::pin(async move {
+                let outcome = production(url, body, key).await;
+                outcomes
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push(outcome.clone());
+                outcome
+            })
+        })
+    };
+    let lister: ServerLister = {
+        let url = url.clone();
+        Arc::new(move || {
+            let url = url.clone();
+            Box::pin(std::future::ready(Ok(vec![url])))
+        })
+    };
+    let notifier = GroupsChangeNotifier::new(
+        lister,
+        "the groups key",
+        Some(poster),
+        Some(Duration::from_millis(10)),
+    );
+    notifier.changed(
+        Uuid::parse_str("00000000-0000-4000-8000-00000000000a").expect("a group"),
+        None,
+    );
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let outcome = loop {
+        let got = outcomes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .first()
+            .cloned();
+        if let Some(outcome) = got {
+            break outcome;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the production post never answered the stub"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    };
+    notifier.dispose();
+    (before, outcome)
+}
+
+/// `groups.notice-reply-bytes`, the one bound Ferroan adds over the pin in
+/// the notifier's post, and the probe that drives it: the pin's `Post`
+/// (`GroupsChangeNotice.cs` 279-284) reads the region's reply whole
+/// (`WebUtil.cs` 1280-1286, `ReadToEnd`) and answers `true` only for `OK`,
+/// while the port stops the read one byte past the cap, answers the same
+/// `false` the pin's compare would, and reports the hit. The wire test above
+/// drives the same production post, but its two-byte `OK` reply crosses no
+/// bound and the notifier steps reply through the recording poster, so this
+/// is what makes the bound's two halves red when either is dropped: with the
+/// bound and its `refuse` call gone, phase one's reply is read whole and the
+/// count never moves.
+///
+/// Phase one replies past the cap: the poster must answer `false` — the
+/// transport's own failure answers `Err`, so this also says the stub was
+/// reached and answered `200` — and the refusal count must move by exactly
+/// one. Phase two replies at the cap: the pin reads it whole and its compare
+/// answers `false` on the bytes, so the port answers `false` too and reports
+/// nothing; a bound that fires at the cap itself, or a cap lowered under a
+/// reply the pin would have read, turns this phase red.
+///
+/// The two phases run in one test and in order because the count is process
+/// wide and the tests share the process: this file's only other
+/// `production_poster` user is the wire test, whose `OK` reply cannot cross
+/// any cap, and two tests would let one's refusal land inside the other's
+/// count window. The stub runs on its own thread, so this test carries a
+/// multi-thread runtime as the wire test does: the gather task needs a worker
+/// while the test thread waits for the outcome.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn groups_refuses_a_notice_reply_past_its_bound() {
+    let (before, outcome) = notice_post_over_stub(vec![b'X'; NOTICE_REPLY_BYTES + 1]).await;
+    assert_eq!(
+        outcome,
+        Ok(false),
+        "the past-cap reply is not OK; the pin's whole read answers the same false"
+    );
+    assert_eq!(
+        notice_reply_refusals(),
+        before + 1,
+        "groups.notice-reply-bytes reported the refusal that stopped the read"
+    );
+
+    let (before, outcome) = notice_post_over_stub(vec![b'X'; NOTICE_REPLY_BYTES]).await;
+    assert_eq!(
+        outcome,
+        Ok(false),
+        "the at-cap reply is not OK either; the count is what separates the phases"
+    );
+    assert_eq!(
+        notice_reply_refusals(),
+        before,
+        "a reply the pin reads whole within the bound reports no refusal"
+    );
+}
