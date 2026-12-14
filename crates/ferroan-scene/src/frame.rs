@@ -16282,8 +16282,10 @@ impl Scene {
     /// worker runs [`crate::store::save_terrain_on_tick`], which clears the
     /// copy's flag and stores the row as the tick's `SaveTerrain` does
     /// (`Scene.cs` 2284-2286). The pin's `PhysicsScene.SetTerrain` step has
-    /// no Ferroan counterpart: Ferroan has no heightfield physics, so the
-    /// tick stores the row and does not push the field (Q217).
+    /// no Ferroan counterpart: the region's heightfield reaches the physics
+    /// worker once, at startup, and nothing changes the running map yet — no
+    /// terrain editor exists until P5.18k (Q624) — so there is no changed
+    /// field for a tick to push, and the tick stores the row (Q217).
     ///
     /// A full queue refuses the hand-off and reports `region.terrain-saves`
     /// while the map keeps its flag, as the pin's skipped tick keeps
