@@ -77,4 +77,4 @@ pub use http::LoginHttp;
 pub use keys::{HashValue, ReplyHash, array_list_to_osd_array, to_hashtable, to_osd_map};
 pub use open::{CONNECTOR, DosOptions, LoginError, LoginSetup, PIN_MODULE, SECTION};
 pub use response::{Reply, ReplyInputs, ReplySections, build, friends_list, welcome_message};
-pub use service::{LoginReply, LoginRequest, LoginService};
+pub use service::{LoginFuture, LoginReply, LoginRequest, LoginService};

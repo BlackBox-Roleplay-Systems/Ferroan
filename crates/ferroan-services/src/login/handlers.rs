@@ -94,7 +94,7 @@ use ferroan_http::{Int32Error, XmlValue, parse_int32};
 use ferroan_llsd::Llsd;
 use uuid::Uuid;
 
-use super::service::{LoginReply, LoginRequest, LoginService};
+use super::service::{LoginFuture, LoginReply, LoginRequest, LoginService};
 
 /// `UUID.ZeroString` — the text a `web_login_key` must differ from
 /// (LLLoginHandlers.cs 92).
@@ -256,7 +256,7 @@ impl<'a> LLLoginHandlers<'a> {
     /// `fault-login-no-params.xml` records the text — while a wire list of
     /// two or three puts `request.Url` or the caller at `Params[3]`, whose
     /// `(string)` cast at 61 fails on either.
-    pub fn handle_xmlrpc_login(
+    pub async fn handle_xmlrpc_login(
         &self,
         params: &[XmlValue],
         remote: SocketAddr,
@@ -371,7 +371,7 @@ impl<'a> LLLoginHandlers<'a> {
                     client_ip: recorded,
                     viewer_source,
                 };
-                let reply: LoginReply = self.service.login_classified(&request);
+                let reply: LoginReply = self.service.login_classified(&request).await;
                 return Ok(reply.to_hashtable());
             }
         }
@@ -399,7 +399,7 @@ impl<'a> LLLoginHandlers<'a> {
     /// `HandleXMLRPCSetLoginLevel` (157–191). A level `Int32.Parse` refuses
     /// answers `Err` with the runtime's own text, which the dispatch layer
     /// turns into the recorded fault.
-    pub fn handle_xmlrpc_set_login_level(
+    pub async fn handle_xmlrpc_set_login_level(
         &self,
         params: &[XmlValue],
         remote: SocketAddr,
@@ -436,7 +436,8 @@ impl<'a> LLLoginHandlers<'a> {
                 // 175–180: the service's reply, serialized as its Hashtable.
                 let reply = self
                     .service
-                    .set_level(&first, &last, &passwd, level, remote);
+                    .set_level(&first, &last, &passwd, level, remote)
+                    .await;
                 return Ok(reply);
             }
         }
@@ -450,7 +451,7 @@ impl<'a> LLLoginHandlers<'a> {
     /// `HandleLLSDLogin` (193–227). `Err` carries the exception text the
     /// pinned runtime produced; `BaseHttpServer.HandleLLSDLogin` answers a
     /// 400 with no body for it (1497–1521).
-    pub fn handle_llsd_login(&self, request: &Llsd, remote: SocketAddr) -> Result<Llsd, String> {
+    pub async fn handle_llsd_login(&self, request: &Llsd, remote: SocketAddr) -> Result<Llsd, String> {
         // The handler's own non-map answer. BaseHttpServer answers 400
         // with no body before the handler for a non-map (1507–1508); the
         // recording notes both.
@@ -498,7 +499,7 @@ impl<'a> LLLoginHandlers<'a> {
                 client_ip: remote,
                 viewer_source: remote.ip(),
             };
-            let reply: LoginReply = self.service.login(&request);
+            let reply: LoginReply = self.service.login(&request).await;
             return Ok(reply.to_osd_map());
         }
 
@@ -616,24 +617,26 @@ mod tests {
     struct Recorder;
 
     impl LoginService for Recorder {
-        fn login(&self, request: &LoginRequest) -> LoginReply {
+        fn login<'a>(&'a self, request: &'a LoginRequest) -> LoginFuture<'a, LoginReply> {
             // The echoed request is what the tests compare against the
             // recordings; the service slot itself is Q36b's.
             let _ = request;
-            LoginReply::Failed(FailedLoginResponse::user_problem())
+            Box::pin(std::future::ready(LoginReply::Failed(
+                FailedLoginResponse::user_problem(),
+            )))
         }
-        fn set_level(
-            &self,
-            _first: &str,
-            _last: &str,
-            _passwd: &str,
+        fn set_level<'a>(
+            &'a self,
+            _first: &'a str,
+            _last: &'a str,
+            _passwd: &'a str,
             _level: i32,
             _client_ip: SocketAddr,
-        ) -> XmlValue {
-            XmlValue::struct_of(vec![(
+        ) -> LoginFuture<'a, XmlValue> {
+            Box::pin(std::future::ready(XmlValue::struct_of(vec![(
                 "success".to_string(),
                 XmlValue::Text("false".to_string()),
-            )])
+            )])))
         }
     }
 
@@ -656,8 +659,8 @@ mod tests {
         Appended { marked: true, xff }
     }
 
-    #[test]
-    fn the_credential_rule_follows_the_pin() {
+    #[tokio::test]
+    async fn the_credential_rule_follows_the_pin() {
         let remote: SocketAddr = "192.0.2.10:50000".parse().expect("address");
         // A request without `first` answers the XML-RPC failure.
         let bad = XmlValue::struct_of(vec![(
@@ -665,7 +668,7 @@ mod tests {
             XmlValue::Text("Resident".to_string()),
         )]);
         assert_eq!(
-            handlers().handle_xmlrpc_login(&[bad], remote, &appended()),
+            handlers().handle_xmlrpc_login(&[bad], remote, &appended()).await,
             Ok(failed_xmlrpc_response())
         );
         // A nil `first` too.
@@ -675,7 +678,7 @@ mod tests {
             ("passwd".to_string(), XmlValue::Text("pw".to_string())),
         ]);
         assert_eq!(
-            handlers().handle_xmlrpc_login(&[nil_first], remote, &appended()),
+            handlers().handle_xmlrpc_login(&[nil_first], remote, &appended()).await,
             Ok(failed_xmlrpc_response())
         );
         // The zero-UUID key fails; anything else becomes "$1$" plus the key.
@@ -688,7 +691,7 @@ mod tests {
             ),
         ]);
         assert_eq!(
-            handlers().handle_xmlrpc_login(&[zero], remote, &appended()),
+            handlers().handle_xmlrpc_login(&[zero], remote, &appended()).await,
             Ok(failed_xmlrpc_response())
         );
     }
@@ -717,17 +720,17 @@ mod tests {
         assert_eq!(client_ip_from_xff("\t203.0.113.9"), None);
     }
 
-    #[test]
-    fn a_non_struct_param_is_a_cast_fault() {
+    #[tokio::test]
+    async fn a_non_struct_param_is_a_cast_fault() {
         let remote: SocketAddr = "192.0.2.10:50000".parse().expect("address");
         let text = XmlValue::Text("oops".to_string());
         assert_eq!(
-            handlers().handle_xmlrpc_login(&[text], remote, &appended()),
+            handlers().handle_xmlrpc_login(&[text], remote, &appended()).await,
             Err(cast_message("System.String", HASHTABLE))
         );
         // No wire param: BaseHttpServer appended the caller endpoint at 0.
         assert_eq!(
-            handlers().handle_xmlrpc_login(&[], remote, &appended()),
+            handlers().handle_xmlrpc_login(&[], remote, &appended()).await,
             Err(cast_message(END_POINT, HASHTABLE))
         );
         // The same call on a request that carried the script marker names the
@@ -735,11 +738,11 @@ mod tests {
         // (ScriptRequestEndPoint.cs 47–53).
         let marked = marked_appended(None);
         assert_eq!(
-            handlers().handle_xmlrpc_login(&[], remote, &marked),
+            handlers().handle_xmlrpc_login(&[], remote, &marked).await,
             Err(cast_message(SCRIPT_REQUEST_END_POINT, HASHTABLE))
         );
         assert_eq!(
-            handlers().handle_xmlrpc_set_login_level(&[], remote, &marked),
+            handlers().handle_xmlrpc_set_login_level(&[], remote, &marked).await,
             Err(cast_message(SCRIPT_REQUEST_END_POINT, HASHTABLE))
         );
     }
@@ -844,8 +847,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_blank_start_faults_with_the_runtime_text() {
+    #[tokio::test]
+    async fn a_blank_start_faults_with_the_runtime_text() {
         // request-credentials.json's start-blank case: a whitespace-only
         // start deserializes to null and 110-111 stringifies it without a
         // null check.
@@ -857,7 +860,7 @@ mod tests {
             ("start".to_string(), XmlValue::Nil),
         ]);
         assert_eq!(
-            handlers().handle_xmlrpc_login(&[blank_start], remote, &appended()),
+            handlers().handle_xmlrpc_login(&[blank_start], remote, &appended()).await,
             Err(NULL_REFERENCE.to_string())
         );
         // The pin reads the scope before the start, so a garbage scope
@@ -873,7 +876,7 @@ mod tests {
             ),
         ]);
         assert_eq!(
-            handlers().handle_xmlrpc_login(&[both], remote, &appended()),
+            handlers().handle_xmlrpc_login(&[both], remote, &appended()).await,
             Err("Invalid UUID".to_string())
         );
     }
