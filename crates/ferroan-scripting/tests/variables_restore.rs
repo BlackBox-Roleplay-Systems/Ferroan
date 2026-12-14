@@ -187,10 +187,8 @@ fn recorded_says(section: &str) -> Vec<String> {
             inside = rest == section;
             continue;
         }
-        if inside {
-            if let Some(rest) = line.strip_prefix("said ") {
-                lines.push(rest.to_owned());
-            }
+        if inside && let Some(rest) = line.strip_prefix("said ") {
+            lines.push(rest.to_owned());
         }
     }
     lines
@@ -205,10 +203,8 @@ fn section_fact(section: &str, key: &str) -> String {
             inside = rest == section;
             continue;
         }
-        if inside {
-            if let Some(rest) = line.strip_prefix(prefix.as_str()) {
-                return rest.to_owned();
-            }
+        if inside && let Some(rest) = line.strip_prefix(prefix.as_str()) {
+            return rest.to_owned();
         }
     }
     panic!("the recording's {section} section carries no {key} line");
@@ -293,8 +289,7 @@ fn a_document_the_pin_fails_is_refused_whole() {
     );
     assert_ne!(null_item, DOCUMENT);
     let error = plan_document(null_item.as_bytes(), &globals, &names)
-        .err()
-        .expect("the null-item list must fail the document");
+        .expect_err("the null-item list must fail the document");
     assert!(
         matches!(&error, DocumentError::Decode(text) if text.contains("List.Size")),
         "{error}"
@@ -327,8 +322,7 @@ fn the_form_gates_refuse_what_setxmlstate_refused() {
     // No Engine attribute: SetXMLState's GetAttribute answers empty.
     let no_engine = DOCUMENT.replace(" Engine=\"XEngine\"", "");
     let error = plan_document(no_engine.as_bytes(), &globals, &names)
-        .err()
-        .expect("a document without Engine must refuse");
+        .expect_err("a document without Engine must refuse");
     assert!(matches!(error, DocumentError::Form(_)), "{error}");
 
     // The wrong engine name refuses the same.
@@ -357,8 +351,7 @@ fn the_form_gates_refuse_what_setxmlstate_refused() {
         "<ScriptState></ScriptState></ScriptState>",
     );
     let error = plan_document(nested.as_bytes(), &globals, &names)
-        .err()
-        .expect("two ScriptState elements must fail the count");
+        .expect_err("two ScriptState elements must fail the count");
     assert!(
         matches!(&error, DocumentError::Decode(text) if text.contains("<ScriptState> missing")),
         "{error}"
