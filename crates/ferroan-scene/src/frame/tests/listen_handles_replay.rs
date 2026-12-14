@@ -673,6 +673,75 @@ fn the_listen_calls_answer_through_the_frame() {
     }
 }
 
+/// A script cap the file sets small, so the frame's own construction is the code
+/// under test rather than a manager the case builds by hand.
+const LISTEN_CAP_INI: &str = "[Startup]\n\
+                                 physics = Jolt\n\
+                                 \n\
+                                 [LL-Functions]\n\
+                                 max_listens_per_region = 1000\n\
+                                 max_listens_per_script = 3\n\
+                                 \n\
+                                 [Chat]\n\
+                                 whisper_distance = 10\n\
+                                 say_distance = 20\n\
+                                 shout_distance = 100\n\
+                                 \n\
+                                 [OSSL]\n\
+                                 Allow_osListenRegex = true\n";
+
+/// The frame's `ListenLimits::from_config` wiring, pressed through the frame.
+///
+/// The case above registers ten listens on the shipped ini, whose 64 is one
+/// below the code default 65, and `the_cap_replay_through_ferroan_listens`
+/// presses the cap on a manager the test builds from the same ini itself. So
+/// neither reads the frame's construction at
+/// `frame.rs`, where the region's manager is built from the region's config:
+/// replace that with `ListenLimits::default()` and every case here stays green
+/// while the call past a file's own cap is accepted. This one runs on an ini
+/// whose `max_listens_per_script` is 3, registers three distinct channels
+/// through `SCENE_LISTEN`, and reads the fourth's -1. The cap the file sets is
+/// the cap the frame refuses at, which is the row's claim and nothing else's:
+/// the code default is 65, the shipped ini 64, and only this file's 3 tells the
+/// two apart through the frame.
+#[test]
+fn the_frame_refuses_at_the_cap_the_file_sets() {
+    let frame = listen_handles_frame(LISTEN_CAP_INI, HANDLES_PART);
+    let listen = |channel: i32| {
+        listen_handles_scene_call(
+            &frame,
+            listen_handles_call(
+                SCENE_LISTEN,
+                HANDLES_PART,
+                vec![Vec::new(), NIL_KEY.as_bytes().to_vec(), Vec::new()],
+                vec![channel],
+            ),
+        )
+    };
+    let handle = |answer: SceneAnswer| -> i32 {
+        match answer {
+            SceneAnswer::Value(SceneValue::Int(value)) => value,
+            other => panic!("llListen answered {other:?}, not a handle"),
+        }
+    };
+
+    // Three distinct channels are three distinct registrations, so the count
+    // the cap reads is the number of calls and not of channels held twice. The
+    // manager hands back the lowest free handle, so these are 1, 2 and 3.
+    assert_eq!(handle(listen(21)), 1, "the first registration was refused");
+    assert_eq!(handle(listen(22)), 2, "the second registration was refused");
+    assert_eq!(handle(listen(23)), 3, "the third registration was refused");
+
+    // The fourth is past the file's 3. A manager built without reading the file
+    // holds the code default 65 and answers a handle here, which is the only
+    // place that divergence shows.
+    assert_eq!(
+        handle(listen(24)),
+        -1,
+        "the call past the file's cap of 3 was accepted"
+    );
+}
+
 /// `osListenRegex` over the frame's own scene-call channel: the four
 /// bitfields and the empty name, the two pattern shouts beside their -1, the
 /// bad key's -1 with no shout, and the gate's two stances.
@@ -1148,11 +1217,18 @@ fn a_missing_part_is_a_kept_minus_one_where_ll_listen_stops() {
 /// included, so a binding that marshalled a slot wrong, or an arm that passed
 /// the wrong item or owner, answers a different number and fails here.
 ///
-/// What the run cannot show is what a control or a removal did to a delivery:
+/// What the run shows, and the one thing it does not, both measured. The
+/// removal is in the numbers: making `Scene::scene_listen_remove` a no-op
+/// moves the file's freed handle from 1 to 3 and reddens this case and
+/// `the_listen_calls_answer_through_the_frame` together. The control is not:
+/// making `Scene::scene_listen_control` a no-op leaves all eleven green, because
 /// the frame's manager lives on the frame's thread and the test reaches it only
-/// through the request channel, which carries no read of it. The manager's own
-/// cases read `set_active` and `remove` against the file's held lines, and the
-/// three marks below are what shows both calls ran and stopped neither.
+/// through the request channel, which carries no read of it, and the script
+/// says its three marks whatever the control did. `ListenManager::set_active`'s
+/// effect on a delivery is read by the manager's own cases and not here, so
+/// what survives that mutation is the handler's one line between the call and
+/// the method, and closing it needs a test-only request that reads the
+/// manager, which is not this row's.
 #[test]
 fn the_handle_script_runs_the_three_ll_bindings_through_a_real_run() {
     let lines = listen_handles_lines();
