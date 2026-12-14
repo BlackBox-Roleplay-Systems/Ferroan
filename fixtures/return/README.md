@@ -5,7 +5,7 @@
 Tranquillity `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) decides with the real
 `DefaultPermissionsModule.CanReturnObjects`
 (`Source/OpenSim.Region.CoreModules/World/Permissions/PermissionsModule.cs` 1684-1787)
-for 49 inputs. `tools/return-oracle` produces the file and its `revision` field is the
+for 51 inputs. `tools/return-oracle` produces the file and its `revision` field is the
 pin; `cargo xtask return verify` rebuilds the oracle from a clean scratch checkout of
 that revision and requires the same observations. Nothing here reimplements the
 decision.
@@ -48,6 +48,14 @@ uuid: `child` links one extra part to the box through the pin's own `CopyPart`
 entity map that holds groups and presences, no parts (`SceneGraph.cs` 501-508,
 1228-1233) — the child's uuid skips exactly as an unknown one does, alone, and
 behind which the owner's own box still rides (docs/found/Q657.md).
+
+`group-type-parcel-owners-own-group-box-skipped` records the Group arm's own
+exclusion (`LandObject.cs` 1941-1942): a box the parcel owner owns and has set
+to the parcel's group does not ride, inside that arm, and no other arm runs in a
+Group-type call. `type-owner-group-combined-selects-nothing` records the chain's
+exact equality: the combined `Owner | Group` (6) rides no arm over a parcel
+holding both the owner's box and a group-set box, where a bitwise reading would
+select both (docs/found/Q657.md).
 
 The case-level `settings` block repeats `input.settings`: the oracle's projection
 serializes the case record and its `Settings` property side by side. The replay reads
