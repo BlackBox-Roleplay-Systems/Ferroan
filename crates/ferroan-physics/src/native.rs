@@ -7776,14 +7776,6 @@ impl RegionScene {
         // Threading: the scene is confined to the physics thread and this
         // runs between updates — `Update2` is not in flight, so no OnStep
         // reads the list while it changes. Bounds: one hub.
-        // SAFETY:
-        // Ownership: the reborrow takes nothing; the hub is this scene's raw
-        // allocation. Lifetime: the reborrow ends at this block's close,
-        // before `drop_step_listener` takes its own; the pointers Jolt holds
-        // are derived from the allocation pointer, never from a reborrow.
-        // Threading: the scene is confined to the physics thread and this
-        // runs between updates — `Update2` is not in flight, so no OnStep
-        // reads the list while it changes. Bounds: one hub.
         let (taken, removed, empty) = unsafe {
             let hub = &mut *p.as_ptr();
             let before = hub.providers.len();
@@ -13257,8 +13249,10 @@ impl RegionScene {
             return None;
         }
         let own = self.handle_of(body);
-        // C#'s `stackalloc RayHit[16]`: a few of the nearest are kept, so a ray
-        // that starts inside the vehicle gets past it.
+        // C#'s `stackalloc RayHit[16]` (`JoltVehicleBody.cs` 151-153): a few of
+        // the nearest are kept, so a ray that starts inside the vehicle gets
+        // past it. The same sixteen, and `ray_cast_all` fills no more than the
+        // slice it is given.
         let mut hits = [SceneRayHit {
             body: 0,
             user_data: 0,
@@ -13267,7 +13261,7 @@ impl RegionScene {
             point: [0.0; 3],
             normal: [0.0; 3],
             distance: 0.0,
-        }; 4];
+        }; 16];
         let found = self
             .ray_cast_all(
                 origin,
@@ -36710,11 +36704,14 @@ mod tests {
     ///
     /// The replay is the harness's own loop over `fixtures/jolt-record/boat.txt`
     /// and the pin's own boat scenario (`Harness.cs` 973-989):
-    /// `VEHICLE_TYPE_BOAT` with the shipped presets on 10 m of water over the
-    /// flat 20 m course, motor `<5, 0, 0>` held for 5 s and then released, 30 s,
-    /// stop at rest, one physics step per heartbeat of six collision steps. Every
-    /// figure the recording's summary carries is compared, and so is every one
-    /// of its 330 samples within the row's own envelope read per sample. The run
+    /// `VEHICLE_TYPE_BOAT` with the shipped presets on 10 m of water — a flat
+    /// terrain level of 10 m under a water plane at 20 m (`Course.Heightmap`,
+    /// `Harness.cs` 401-411, and `Course.Water` at 389) — motor `<5, 0, 0>` held
+    /// for 5 s and then released, 30 s, stop at rest, one physics step per
+    /// heartbeat of six collision steps. Every figure the recording's summary
+    /// carries that measures this run is compared — the five speeds and
+    /// distances, the end, the awake count and the step count — and so is every
+    /// one of its 330 samples within the row's own envelope read per sample. The run
     /// also reads the seam's count at every heartbeat, so the force per slice is
     /// the six collision steps and not one.
     ///
@@ -37026,7 +37023,7 @@ mod tests {
                 );
                 assert!(
                     !has_collision,
-                    "the boat touches nothing 10 m above its terrain"
+                    "the boat touches nothing: 10.25 m of air under its keel"
                 );
                 // One collision step: the provider runs once, and the last step
                 // disarms it.
@@ -37114,6 +37111,87 @@ mod tests {
                         );
                     }
                     _ => {}
+                }
+                scene.vehicle_status(local).is_some()
+            },
+        );
+        assert_eq!(
+            watched,
+            vec![true, true, true],
+            "the host is there at every read"
+        );
+    }
+
+    /// A recreated body hands its provider back to the prim and the drive
+    /// attaches it again (`JoltPrim.cs` 2681-2682: "A body that is recreated
+    /// (reposition, reshape, weld) takes its providers with it, so the
+    /// attachment is made again for the new one"; `EnsureVehicleStepProvider`
+    /// 2689-2716). The toggle off destroys the body, which takes its providers
+    /// with it as `RemoveBody` does (`JoltPhysicsBackend.cs` 2239) and leaves
+    /// the controller with the host; the toggle back makes a new one; the next
+    /// drive finds `attached_body` stale and re-attaches that same controller,
+    /// which runs the new body's collision steps. Drop the hand-back and the
+    /// drive finds nothing to attach and takes the whole-step fallback, so
+    /// `after.attached` is the assertion that fails.
+    #[test]
+    fn a_recreated_body_hands_its_provider_back_and_the_drive_attaches_it_again() {
+        let _hold = hold_jolt();
+        let text =
+            std::fs::read_to_string(fixture("jolt-record/boat.txt")).expect("the boat recording");
+        let run = parse_boat(&text);
+        let local = 1u32;
+        let collision_steps = run.collision_steps;
+        let steps = collision_steps as u64;
+        let (_, watched) = boat_steps(
+            run,
+            local,
+            3,
+            SceneSettings::SHIPPED,
+            |_| {},
+            move |scene, index, heartbeat| {
+                if index == 1 {
+                    // Drain the heartbeat's own count before the toggle, so
+                    // what the re-attach runs is the only count left.
+                    let before = scene
+                        .vehicle_status(local)
+                        .expect("the host is still there");
+                    assert!(
+                        before.attached,
+                        "the provider is attached before the toggle"
+                    );
+                    assert_eq!(
+                        before.steps_run, steps,
+                        "the heartbeat ran the collision steps and no more"
+                    );
+                    let off = scene
+                        .set_prim_physical(local, false, None)
+                        .expect("the toggle off");
+                    assert!(off.applied, "the toggle off was refused");
+                    let gone = scene
+                        .vehicle_status(local)
+                        .expect("the host is still there");
+                    assert!(
+                        !gone.attached,
+                        "the destroyed body took its attachment with it"
+                    );
+                    assert_eq!(gone.steps_run, 0, "nothing steps a destroyed body");
+                    let on = scene
+                        .set_prim_physical(local, true, None)
+                        .expect("the toggle on");
+                    assert!(on.applied, "the toggle on was refused");
+                    scene.activate_more();
+                    scene.update(heartbeat, collision_steps).expect("the step");
+                    let after = scene
+                        .vehicle_status(local)
+                        .expect("the host is still there");
+                    assert!(
+                        after.attached,
+                        "the drive attached the provider the hand-back left with the host"
+                    );
+                    assert_eq!(
+                        after.steps_run, steps,
+                        "the same controller ran the new body's collision steps"
+                    );
                 }
                 scene.vehicle_status(local).is_some()
             },

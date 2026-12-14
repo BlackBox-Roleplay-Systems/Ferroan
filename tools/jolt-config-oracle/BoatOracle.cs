@@ -2,10 +2,11 @@
 // SPDX-License-Identifier: MIT
 
 // Q161 (P3.20b): the boat recording. It runs the harness's own `boat` scenario
-// (Harness.cs 973-989: VEHICLE_TYPE_BOAT with its presets on 10 m of water over
-// the flat 20 m course, motor <5,0,0> held for 5 s then released, 30 s, stop at
-// rest) at physics rate 0 — one physics step per 1/11 s heartbeat, six solver
-// collision steps inside each ([Jolt] CollisionSteps 6 at rate 0,
+// (Harness.cs 973-989: VEHICLE_TYPE_BOAT with its presets on 10 m of water — a
+// flat terrain level of 10 m under a water plane at 20 m, `Course.Heightmap`
+// 401-411 and `Course.Water` 389 — motor <5,0,0> held for 5 s then released,
+// 30 s, stop at rest) at physics rate 0 — one physics step per 1/11 s
+// heartbeat, six solver collision steps inside each ([Jolt] CollisionSteps 6 at rate 0,
 // JoltConfig.cs 409-412) — on the deterministic linux-x64 joltc the pin records
 // (origin Rebuilt, joltc 886e0886, Jolt e77f1755), with the shipped [Jolt]
 // section (HarnessOptions.ShippedConfig, so VehicleBehaviour = InWorldz and the
