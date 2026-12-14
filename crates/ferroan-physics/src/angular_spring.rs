@@ -80,7 +80,7 @@
 //! the identity without them. The sleep rule (`ApplySleepRule`,
 //! `JoltPrim.Targets.cs` 336-347) is not ported either: this crate has no
 //! allow-sleeping seam, the approaching flags that feed it are read nowhere
-//! else, and the recording's awake counts come from the engine's own sleep.
+//! else, and the recording's awake flags come from the engine's own sleep.
 //! A body that has strayed past `ResyncAngle` from the spring's rotation
 //! starts the spring again from it (450-458), and a command whose length
 //! passes `MaxAngularSpeed` zeroes the virtual state (492-496).
