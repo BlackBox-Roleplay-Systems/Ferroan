@@ -10,7 +10,7 @@ The observations run the pin's own code on the pin's own assemblies:
 
 Harness choices that keep the recording reproducible:
 
-- The culture is pinned to en-US and the working directory to the application's base directory, as the region-write oracle's are: the cap renders its dates under the current culture, and the test scene's connectors load by bare name.
+- The cap renders its `ban_date` under `CultureInfo.InvariantCulture` (`EstateAccess.cs` 216), so the recorded dates do not move with the host culture; the run still pins en-US as the current culture, as the region-write oracle's does, so nothing else in the recording can move either. The working directory is set to the application's base directory because the test scene's service connectors load plugin dlls by bare name.
 - The ids are fixed: owner, manager, stranger, the two allowed agents, the group, the three banned ids and the two banners are literals, and the cap row's 501 ids follow one formula from the nil uuid, which the fixture's count and ends pin.
 - The body text is recorded when it is 4096 bytes or less; the one larger row — the 500-entry cap answer — records its length and SHA-256 instead, which the Rust side reproduces from the same fold.
 

@@ -95,10 +95,20 @@
 //! The lists come from the estate row startup loaded for the `RegionInfo`
 //! model (Q616a), snapshotted once into [`EstateLists`]; the pin's cap reads
 //! its live `EstateSettings`, which nothing writes until the estate access
-//! delta (P5.14) lands, so the snapshot is the live model today. The store
-//! read that feeds it is bounded at load (`estate.list-rows`,
-//! [docs/LIMITS.md](../../../docs/LIMITS.md)); this cap adds no bound of its
-//! own, and the body it builds is as large as those lists allow.
+//! delta (P5.14) lands, so the snapshot is the live model today. The body
+//! this cap builds is bounded transitively, not by anything here: the store
+//! read that feeds it refuses any of the four lists longer than
+//! `estate.list-rows` — 4096 rows, the id [docs/LIMITS.md]
+//! (../../../docs/LIMITS.md) lists and `ferroan-diag` reports at load, a
+//! refusal rather than a truncation (`estate_store::load_estate`'s `LIMIT
+//! LIST_FETCH` count check) — and [`load_bans`] then folds the ban list down
+//! to [`ESTATE_BAN_LIMIT`], the pin's 500. The emitted body is therefore at
+//! most 4096 UUID entries in each of `AllowedAgents`, `AllowedGroups` and
+//! `Managers` and 500 ban entries, each a fixed-shape element ([`id_array`]
+//! and [`ban_array`]: a uuid map of at most ~79 bytes, a four-field ban map
+//! of at most ~240), so the whole is on the order of 1 MiB and not unbounded.
+//! This cap adds no bound of its own because the store load already refuses
+//! an over-long list before it reaches the cap.
 //!
 //! # Divergences
 //!
