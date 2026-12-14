@@ -1292,8 +1292,7 @@ mod tests {
                 row.input.id
             );
             assert_eq!(
-                handle as u32,
-                row.input.world_loc_y,
+                handle as u32, row.input.world_loc_y,
                 "case {}: the recorded handle's low half is the world Y",
                 row.input.id
             );
