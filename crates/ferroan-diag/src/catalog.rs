@@ -724,3 +724,6 @@ pub const PROFILES_RPC_BYTES: &str = "profiles.rpc-bytes";
 
 /// Nesting depth one JSON-RPC profiles request body may reach.
 pub const PROFILES_RPC_DEPTH: &str = "profiles.rpc-depth";
+
+/// Bytes in one remote-admin XML-RPC request body.
+pub const REMOTE_ADMIN_REQUEST_BODY: &str = "remote-admin.request-body";
