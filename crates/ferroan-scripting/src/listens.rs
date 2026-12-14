@@ -219,7 +219,7 @@ pub struct ListenLimits {
 impl ListenLimits {
     /// The caps and ranges the region's config gives, read the way the pin
     /// reads them at `PhloxEngine.cs` 279–290 and
-    /// `PhloxListenManager.ReadListenCaps` 147–171: `[LL-Functions]
+    /// `PhloxListenManager.ReadListenCaps` 147–173: `[LL-Functions]
     /// max_listens_per_region` first and `max_listens_per_script` second,
     /// each with `WorldCommModule`'s default (1000 and 65) and one read for
     /// the pair, so a value that does not parse ends it there and keeps the
@@ -268,7 +268,7 @@ fn config_int(config: &Config, section: &str, key: &str, default: i64) -> i64 {
 
 /// `[LL-Functions] max_listens_per_region` then
 /// `max_listens_per_script`, as `ReadListenCaps` reads the pair inside one
-/// `try` (`PhloxListenManager.cs` 152–165): a value that does not parse ends
+/// `try` (`PhloxListenManager.cs` 156–167): a value that does not parse ends
 /// the read there, keeping what the read already took and the default for
 /// the key that failed and the one after it.
 fn listen_caps(config: &Config) -> (i64, i64) {
@@ -3145,7 +3145,7 @@ could be what refuses it and the name check would show nothing"
     }
 
     /// `[LL-Functions]`'s pair is one read inside one `try`, as
-    /// `ReadListenCaps` reads it (`PhloxListenManager.cs` 152–165): a value
+    /// `ReadListenCaps` reads it (`PhloxListenManager.cs` 156–167): a value
     /// that does not parse ends the read there, so the key that failed keeps
     /// its default and the key after it is never read. A reader that took each
     /// key on its own would answer the malformed region's script cap from the
