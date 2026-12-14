@@ -552,23 +552,27 @@ impl GroupsChangeNotifier {
                 if !response.status().is_success() {
                     return Err(format!("HTTP {}", response.status().as_u16()));
                 }
-                // Bounded read: the pin reads the whole reply, and only its
-                // first [`NOTICE_REPLY_BYTES`] + 1 bytes can tell an `OK` from
-                // a not-`OK` this notifier can answer differently.
+                // Bounded read: the pin reads the whole reply, and a reply
+                // past [`NOTICE_REPLY_BYTES`] is not `OK`, so the crossing
+                // itself is the refusal. The allowance is tested against the
+                // chunk's length before the chunk is copied, so the
+                // accumulator never passes the bound however the peer splits
+                // the body, and the refusal reports the length that crossed.
                 let mut bytes = Vec::new();
                 let mut stream = response;
                 while let Some(chunk) = stream.chunk().await.map_err(|error| error.to_string())? {
-                    bytes.extend_from_slice(&chunk);
-                    if bytes.len() > NOTICE_REPLY_BYTES {
+                    let crossed = bytes.len().saturating_add(chunk.len());
+                    if crossed > NOTICE_REPLY_BYTES {
                         ferroan_diag::refuse(
                             ferroan_diag::GROUPS_NOTICE_REPLY_BYTES,
                             ferroan_diag::Kind::Hard,
                             NOTICE_REPLY_BYTES as u64,
-                            (NOTICE_REPLY_BYTES + 1) as u64,
+                            crossed as u64,
                             "groups",
                         );
                         return Ok(false);
                     }
+                    bytes.extend_from_slice(&chunk);
                 }
                 Ok(String::from_utf8_lossy(&bytes) == "OK")
             })
