@@ -108,6 +108,8 @@ mod prim_url;
 // The four regex calls of P4.F1.13 (Q347), against the `ferroan-regex`
 // engine; the module doc carries the pin's bodies, the shouts and the stops.
 mod regex;
+// The two RSA bodies of P4.F1.10 (Q344), `llSignRSA` and `llVerifyRSA`.
+mod rsa;
 // The merge of origin/main into this branch met the two `functions` modules:
 // Q341's `src/functions.rs` (the fifteen string bodies of P4.F1.7) and this
 // branch's `src/functions/` directory, and rustc refuses both files for one
@@ -143,6 +145,7 @@ pub(crate) use ossl_aes::{
 pub(crate) use prim_url::{
     make_explosion, make_fire, make_fountain, make_smoke, refresh_prim_url, set_prim_url,
 };
+pub(crate) use rsa::{sign_rsa, verify_rsa};
 pub(crate) use strings::{
     base64_to_integer, base64_to_string, char_from_code_point, char_to_int, delete_sub_string,
     escape_url, get_sub_string, insert_string, int_to_char, integer_to_base64, ordinal_at,
