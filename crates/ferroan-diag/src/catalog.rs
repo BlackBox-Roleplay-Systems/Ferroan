@@ -225,6 +225,25 @@ pub const REGION_CROSS_JOBS: &str = "region.cross-jobs";
 pub const REGION_CROSS_POST_BYTES: &str = "region.cross-post-bytes";
 pub const REGION_INVENTORY_REZ_JOBS: &str = "region.inventory-rez-jobs";
 pub const REGION_GIVE_JOBS: &str = "region.give-jobs";
+/// Folders one folder-give job creates (`region.give-folders`, Q626): the
+/// copies `Scene.GiveInventoryFolder` stores, one per folder of the sender's
+/// subtree. Past the ceiling the job stops and posts nothing; the copies
+/// stored before it stay with the recipient, as the pin's own unbounded
+/// recursion cannot reach.
+pub const REGION_GIVE_FOLDERS: &str = "region.give-folders";
+/// Items one folder-give job gives (`region.give-items`, Q626): every item of
+/// the sender's subtree the bucket's id set names, each through the item give.
+/// The same stop as the folder ceiling's.
+pub const REGION_GIVE_ITEMS: &str = "region.give-items";
+/// Folder collections one folder-give job's bulk walk reads
+/// (`region.give-walk-folders`, Q626): the `GetFolderContent` reads
+/// `SendBulkUpdateInventoryFolderRecursive` makes over the copies it walks.
+/// Past the ceiling the walk refuses and the job posts nothing.
+pub const REGION_GIVE_WALK_FOLDERS: &str = "region.give-walk-folders";
+/// Item rows one folder-give job's bulk walk collects
+/// (`region.give-walk-items`, Q626): the rows the walk's packets accumulate
+/// before the frame delivers them. The same stop as the walk-folder ceiling's.
+pub const REGION_GIVE_WALK_ITEMS: &str = "region.give-walk-items";
 pub const REGION_UNREADABLE_PRIMS: &str = "region.unreadable-prims";
 pub const REGION_BACKUP_FRAMES: &str = "region.backup-frames";
 pub const REGION_LINKSET_PRIMS: &str = "region.linkset-prims";
@@ -688,3 +707,9 @@ pub const PROFILES_ROWS: &str = "profiles.rows";
 
 /// Text bytes one profiles list read keeps.
 pub const PROFILES_ROW_BYTES: &str = "profiles.row-bytes";
+
+/// Bytes one JSON-RPC profiles request body may carry.
+pub const PROFILES_RPC_BYTES: &str = "profiles.rpc-bytes";
+
+/// Nesting depth one JSON-RPC profiles request body may reach.
+pub const PROFILES_RPC_DEPTH: &str = "profiles.rpc-depth";
