@@ -244,10 +244,29 @@ pub struct ParcelInfoLand {
 impl ParcelInfoLand {
     /// The snapshot of a stored parcel.
     pub fn from_parcel(parcel: &Parcel) -> Self {
+        Self::assemble(parcel, parcel.name.clone(), parcel.description.clone())
+    }
+
+    /// The snapshot of a stored parcel for a send that is not cached — the
+    /// refusal path's: the two text fields cut to the widths the reply's
+    /// fields hold before the snapshot exists, so a refused request's copies
+    /// do not scale with the stored text the bound refuses to retain. The
+    /// wire result is unchanged: [`text_field`] cuts the same widths and the
+    /// cut is idempotent, so the field bytes and the single truncation
+    /// readout are what the full text produces.
+    pub fn from_parcel_uncached(parcel: &Parcel) -> Self {
+        Self::assemble(
+            parcel,
+            text_field_for_snapshot(&parcel.name, NAME_MAX_WITH_NUL),
+            text_field_for_snapshot(&parcel.description, DESC_MAX_WITH_NUL),
+        )
+    }
+
+    fn assemble(parcel: &Parcel, name: String, description: String) -> Self {
         Self {
             owner: parcel.owner,
-            name: parcel.name.clone(),
-            description: parcel.description.clone(),
+            name,
+            description,
             area: parcel.area,
             flags: parcel.flags,
             group_owned: parcel.group_owned,
@@ -649,11 +668,26 @@ fn desc_field(text: &str) -> Vec<u8> {
 /// overload stops there as this does — and for the sim name it is, because the
 /// one-argument overload counts the whole text and appends one NUL (TB354).
 fn text_field(text: &str, max_with_nul: usize) -> Vec<u8> {
-    if text.is_empty() {
+    let held = text_field_for_snapshot(text, max_with_nul);
+    if held.is_empty() {
         return Vec::new();
     }
+    let mut out = held.into_bytes();
+    out.push(0);
+    out
+}
+
+/// The text the field holds, without the field's NUL: [`text_field`]'s own
+/// cut and stop with its own readout, as a `String` — the form the refusal
+/// path's uncached snapshot keeps, so [`text_field`]'s cut of the same widths
+/// over it is a silent no-op and the reply's bytes and the single truncation
+/// report are what the full text produces.
+fn text_field_for_snapshot(text: &str, max_with_nul: usize) -> String {
+    if text.is_empty() {
+        return String::new();
+    }
     let room = max_with_nul - 1;
-    let mut out = Vec::new();
+    let mut out = String::new();
     let mut cut = false;
     let mut stopped_at_nul = false;
     for ch in text.chars() {
@@ -667,7 +701,7 @@ fn text_field(text: &str, max_with_nul: usize) -> Vec<u8> {
             cut = true;
             break;
         }
-        out.extend_from_slice(encoded.as_bytes());
+        out.push(ch);
     }
     if cut || stopped_at_nul {
         hit(&Hit {
@@ -680,10 +714,6 @@ fn text_field(text: &str, max_with_nul: usize) -> Vec<u8> {
             agent_id: None,
         });
     }
-    if out.is_empty() {
-        return Vec::new();
-    }
-    out.push(0);
     out
 }
 
@@ -1156,6 +1186,89 @@ mod tests {
         cache.insert(key(admitted + 1), Some(data_with(11, 2_048)), later);
         assert_eq!(cache.len(), 1);
         assert_eq!(cache.text_bytes(), charge);
+    }
+
+    /// The refusal path's uncached snapshot answers the same bytes and the
+    /// same single readout as the full-text snapshot (the self-review's
+    /// pass-14 check-2 finding): the two text fields cut to the reply's own
+    /// field widths before the snapshot exists — a name stopping at its
+    /// U+0000, a description cut on a character boundary inside its room —
+    /// and the reply then cuts the same widths over either, silently off the
+    /// cut one. The temporary VmHWM probe recorded in docs/found/Q701b.md
+    /// measures what the cut removes: the refusal's reply-side transient at
+    /// a 64 MiB description, 127 MiB before the cut and none after it.
+    #[test]
+    fn the_uncached_snapshot_answers_the_same_bytes() {
+        let owner = Uuid::from_u128(7011);
+        let map = crate::parcels::ParcelMap::test_cover(owner, 0);
+        let mut parcel = map.parcels()[0].clone();
+        parcel.name = "ab\0cd".into();
+        parcel.description = "é".repeat(200) + "tail";
+        let _limits = crate::parcels::limits_lock();
+        let before = crate::parcels::limit_hits("parcel.info-text", "truncate");
+
+        // The full snapshot carries the stored text and reports nothing; the
+        // uncached one holds the field's text — the name stopped at its U+0000,
+        // the description cut at the 254-byte room on a character boundary —
+        // and reports the two cuts.
+        let full = ParcelInfoLand::from_parcel(&parcel);
+        assert_eq!(full.name, parcel.name);
+        let cut = ParcelInfoLand::from_parcel_uncached(&parcel);
+        assert_eq!(cut.name, "ab", "the name stops at its U+0000");
+        assert_eq!(cut.description.len(), 254, "the description's room");
+        assert_eq!(
+            cut.description.chars().count(),
+            127,
+            "cut on a character boundary"
+        );
+        assert_eq!(
+            crate::parcels::limit_hits("parcel.info-text", "truncate"),
+            before + 2,
+            "the uncached snapshot reports the two cuts it makes"
+        );
+
+        // The reply's whole value is identical off either snapshot, and the
+        // reply over the cut one stays silent: the second cut is a no-op.
+        let world = world_loc_of_handle((1024u64 << 32) | 2048);
+        let input_full = ParcelInfoInput {
+            parcel_id: Uuid::from_u128(7012),
+            agent_id: Uuid::from_u128(7013),
+            x: 100,
+            y: 100,
+            land: &full,
+            sim_name: "Test Region",
+            world_loc: world,
+            region_access: 0,
+        };
+        let reply_full = reply_packet(&input_full);
+        assert_eq!(
+            crate::parcels::limit_hits("parcel.info-text", "truncate"),
+            before + 4,
+            "the full snapshot's reply reports the two cuts again"
+        );
+        let input_cut = ParcelInfoInput {
+            parcel_id: Uuid::from_u128(7012),
+            agent_id: Uuid::from_u128(7013),
+            x: 100,
+            y: 100,
+            land: &cut,
+            sim_name: "Test Region",
+            world_loc: world,
+            region_access: 0,
+        };
+        let reply_cut = reply_packet(&input_cut);
+        assert_eq!(reply_cut, reply_full, "the same bytes off either snapshot");
+        assert_eq!(
+            crate::parcels::limit_hits("parcel.info-text", "truncate"),
+            before + 4,
+            "the reply over the cut snapshot stays silent"
+        );
+        assert_eq!(
+            reply_cut.data.name,
+            b"ab\0".to_vec(),
+            "the name field carries the stop"
+        );
+        assert_eq!(reply_cut.data.desc.len(), 255, "the cut description field");
     }
 
     /// The handler's pre-refusal query is the insert's own decision, asked

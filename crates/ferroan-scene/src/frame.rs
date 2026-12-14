@@ -11370,9 +11370,11 @@ impl Scene {
         // entry under either bound. The pin's cache holds a reference to the
         // live `LandData` and never gates the reply; Ferroan's refusal stands
         // in for a cache that would retain the text, and the reply still goes
-        // out, off one snapshot read directly from the parcel through the
-        // unchanged send path — whose own land copy is the only clone the
-        // refusal makes.
+        // out off a snapshot whose two text fields are cut to the reply's own
+        // field widths before it is built — a refused request's copies do not
+        // scale with the text the bound refuses — through the unchanged send
+        // path, whose land clone is of that cut snapshot. The wire result and
+        // the single truncation readout are what the full text produces.
         let charge = crate::parcels::info::parcel_text_charge(parcel);
         if let Some(refusal) = self.parcel_info.refusal(&parcel_id, charge) {
             refusal.report();
@@ -11388,7 +11390,7 @@ impl Scene {
                 }
             }
             let data = crate::parcels::info::ParcelInfoData {
-                land: crate::parcels::info::ParcelInfoLand::from_parcel(parcel),
+                land: crate::parcels::info::ParcelInfoLand::from_parcel_uncached(parcel),
                 region_handle: handle,
                 x,
                 y,

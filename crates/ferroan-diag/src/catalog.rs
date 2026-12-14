@@ -388,9 +388,11 @@ pub const PARCEL_TEXT: &str = "parcel.text";
 /// Bytes one `Variable` string of an inbound `ParcelPropertiesUpdate` may
 /// carry before the update is refused (Q647).
 pub const PARCEL_UPDATE_TEXT: &str = "parcel.update-text";
-/// Bytes one text field of the `ParcelInfoReply` may carry before the pin's
-/// own `StringToBytes` cut reports it (Q701b): 63 for the name, 255 for the
-/// description.
+/// Bytes one text field of the `ParcelInfoReply` may carry before the cut
+/// reports it (Q701b): 63 for the name, 255 for the description and 255 for
+/// the sim name. The pin's own two-argument `StringToBytes` cut reports the
+/// first two; the sim name's bound is Ferroan's cut where the pin writes the
+/// whole text under a truncating length byte (TB354).
 pub const PARCEL_INFO_TEXT: &str = "parcel.info-text";
 pub const OAR_OWNER_LOOKUPS: &str = "oar.owner-lookups";
 pub const OAR_PARCELS: &str = "oar.parcels";
