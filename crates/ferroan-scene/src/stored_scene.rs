@@ -919,11 +919,12 @@ pub(crate) enum TaskItemAdd {
     /// the add (1053 before 1058); the copy is what the cap refuses.
     Cap,
     /// The pin's silent no-add, after any exclusive removal already ran and
-    /// committed: `FindAvailableInventoryName` exhausted its 256 suffixes
-    /// (`SceneObjectPartInventory.cs` 1011-1024) and returned the empty
-    /// string, or `TryAdd` found the random item id already taken. Neither
-    /// is a refusal the script hears; the frame answers the pin's passing
-    /// code and posts no start.
+    /// committed: `AddInventoryItem`'s length gate
+    /// (`SceneObjectPartInventory.cs` 1074-1076) dropped the empty name —
+    /// the 256 suffixes ran out (1011-1024) or a free `""` original passed
+    /// through unchanged (1012-1013) — or `TryAdd` found the random item id
+    /// already taken. Neither is a refusal the script hears; the frame
+    /// answers the pin's passing code and posts no start.
     Silent,
 }
 
@@ -5026,9 +5027,8 @@ impl StoredScene {
         let mut abort: Option<TaskItemAdd> = None;
         // `FindAvailableInventoryName` (1011-1024, called at 1074): the name
         // as it stands when free, else the original with the next free
-        // numeric suffix, "name 1" through "name 255"; the empty string
-        // (1075-1076) aborts the add before `TryAdd`, after the removal
-        // above has already run and committed, as the pin's does.
+        // numeric suffix, "name 1" through "name 255", and `String.Empty`
+        // (1023) when the suffixes run out.
         let mut name = wanted;
         if part.items.iter().any(|i| i.name == name) {
             let mut chosen = None;
@@ -5043,8 +5043,21 @@ impl StoredScene {
             }
             match chosen {
                 Some(chosen) => name = chosen,
-                None => abort = Some(TaskItemAdd::Silent),
+                None => name = String::new(),
             }
+        }
+        // `AddInventoryItem`'s length gate (1074-1076), the one place the
+        // pin drops the add, and it catches both producers of the empty
+        // string: the exhausted search above, and a free `""` original —
+        // `FindAvailableInventoryName` returns a free name unchanged
+        // (1012-1013), so a free `""` reaches the gate as `""` (a taken
+        // `""` runs its " 1" through " 255" suffixes out and ends at the
+        // same empty string). The add returns before `TryAdd`, after the
+        // removal above has already run and committed, as the pin's does:
+        // `CreateScriptInstance` then finds no item (500-509) and the call
+        // posts no start.
+        if name.is_empty() {
+            abort = Some(TaskItemAdd::Silent);
         }
         // Ferroan's own cap, the one the pin does not have: the observed
         // count is the length the add would make, past the cap as the store

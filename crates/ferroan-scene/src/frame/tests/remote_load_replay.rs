@@ -33,8 +33,8 @@
 //! copy's distinctive-field mapping from both sides, the exclusive
 //! replacement of a same-name item with the serial it steps twice, the
 //! removals the pin's abort paths leave committed (the exhausted name, the
-//! cap, the taken item id), Ferroan's own queue-full and task-cap
-//! refusals (codes 10 and 11, `docs/found/Q452.md`), the setter's
+//! free empty name, the cap, the taken item id), Ferroan's own queue-full
+//! and task-cap refusals (codes 10 and 11, `docs/found/Q452.md`), the setter's
 //! write-lands-on-the-calling-part, and the internal mismatch answers.
 //!
 //! What the replay does NOT compare, and why (`docs/found/Q452.md` carries
@@ -2458,6 +2458,216 @@ fn the_exhausted_name_leaves_the_removal_committed() {
         crc,
         crc_before.wrapping_add(1),
         "the committed removal did not take the one CRC step the scheduled full update (1494) takes"
+    );
+}
+
+/// A free `""` original takes the pin's same silent no-add, with the removal
+/// left standing when one ran: `FindAvailableInventoryName` returns a free
+/// name unchanged (`SceneObjectPartInventory.cs` 1012-1013), so the `""` the
+/// removal just freed reaches `AddInventoryItem`'s length gate (1075-1076) as
+/// `""` and the add returns before `TryAdd`. The gap stays — the item gone,
+/// the serial stepped once (1490), the block revised at the removal's one CRC
+/// step (1494) — no start is posted and the call answers the pin's success
+/// code. The empty name is reachable at the pin on both ends: the serializer
+/// writes the name as given, `<Name />` for an empty `WriteElementString`
+/// (`SceneObjectSerializer.cs` 1931), the restore assigns the element text
+/// with no empty rejection (`xml_read.rs` 508), and the source scan matches
+/// `Name == name && Type == 10` (`LSLSystemAPI.cs` 3023), so a call whose
+/// script name is `""` selects an empty-named script item. Against the
+/// pre-fix code — the free `""` fell through the search and the copy landed —
+/// the posted start, the serial's second step and the item's return are the
+/// three assertions the fix turns.
+#[test]
+fn the_free_empty_name_leaves_the_removal_committed() {
+    let mut src = remote_load_part(
+        remote_load_uuid(REMOTE_LOAD_SRC_TEXT),
+        remote_load_uuid(REMOTE_LOAD_OWNER_TEXT),
+        [1.0, 1.0, 1.0],
+        "Prim",
+        0,
+        true,
+    );
+    // The source's script of the empty name: the scan's match.
+    let mut loader = crate::xml::blank_item(1);
+    loader.item_id = Uuid::from_u128(0x4520_0041);
+    loader.asset_id = Uuid::from_u128(0x4520_0042);
+    loader.name = String::new();
+    loader.inv_type = INV_TYPE_LSL;
+    loader.asset_type = REMOTE_LOAD_ASSET_TYPE_LSL;
+    src.items.push(loader);
+    let mut dest = remote_load_part(
+        remote_load_uuid(REMOTE_LOAD_DEST_TEXT),
+        remote_load_uuid(REMOTE_LOAD_OWNER_TEXT),
+        REMOTE_LOAD_GUARD_SCALE,
+        "Target",
+        99,
+        true,
+    );
+    // The first item of the empty name: the removal takes it.
+    let mut stale = crate::xml::blank_item(1);
+    stale.item_id = Uuid::from_u128(0x4520_0043);
+    stale.name = String::new();
+    stale.inv_type = INV_TYPE_LSL;
+    stale.asset_type = REMOTE_LOAD_ASSET_TYPE_LSL;
+    dest.items.push(stale);
+    // A keeper under another name: the removal matches names only (1046-1051),
+    // and the count below proves it stays.
+    let mut keeper = crate::xml::blank_item(1);
+    keeper.item_id = Uuid::from_u128(0x4520_0044);
+    keeper.name = "keeper".to_owned();
+    keeper.asset_type = REMOTE_LOAD_ASSET_TYPE_OTHER;
+    dest.items.push(keeper);
+    let frame = TerrainFrame::with_objects(
+        None,
+        Arc::new(vec![
+            ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![src],
+            },
+            ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![dest],
+            },
+        ]),
+        None,
+    )
+    .expect("the frame builds the scene");
+    let inbox = frame
+        .remote_load_inbox()
+        .expect("the frame holds the remote-load inbox");
+    let (serial_before, crc_before) = remote_load_serial_and_crc(&frame, REMOTE_LOAD_DEST_TEXT);
+    let answer = remote_load_call(
+        &frame,
+        SCENE_REMOTE_LOAD_SCRIPT_PIN,
+        remote_load_uuid(REMOTE_LOAD_SRC_TEXT),
+        vec![REMOTE_LOAD_DEST_TEXT.as_bytes().to_vec(), b"".to_vec()],
+        vec![99, 1, 424242],
+    );
+    assert_eq!(
+        answer,
+        SceneAnswer::Value(SceneValue::Int(0)),
+        "the silent no-add did not answer the pin's success code"
+    );
+    assert!(
+        jobs_n(inbox, 1, REMOTE_LOAD_JOB_WAIT).is_empty(),
+        "the silent no-add posted a start"
+    );
+    let dest_part = remote_load_read(&frame, REMOTE_LOAD_DEST_TEXT);
+    assert!(
+        dest_part
+            .items
+            .iter()
+            .all(|item| item.item_id != Uuid::from_u128(0x4520_0043)),
+        "the free-empty add dropped the removal instead of committing it"
+    );
+    assert_eq!(
+        dest_part.items.len(),
+        1,
+        "the destination does not hold the keeper alone the committed removal leaves"
+    );
+    let (serial, crc) = remote_load_serial_and_crc(&frame, REMOTE_LOAD_DEST_TEXT);
+    assert_eq!(
+        serial,
+        Some(serial_before.unwrap_or(0).wrapping_add(1)),
+        "the committed removal did not step the inventory serial (1490)"
+    );
+    assert_eq!(
+        crc,
+        crc_before.wrapping_add(1),
+        "the committed removal did not take the one CRC step the scheduled full update (1494) takes"
+    );
+}
+
+/// The same silent no-add with no removal to leave standing: the destination
+/// holds no `""` item, the free original still reaches `AddInventoryItem`'s
+/// length gate (1075-1076) unchanged, and nothing moves — no item, no serial
+/// step, no CRC step, no posted start, the pin's success code. Against the
+/// pre-fix code the free `""` landed as an item and posted a start.
+#[test]
+fn the_free_empty_name_adds_nothing_when_no_removal_ran() {
+    let mut src = remote_load_part(
+        remote_load_uuid(REMOTE_LOAD_SRC_TEXT),
+        remote_load_uuid(REMOTE_LOAD_OWNER_TEXT),
+        [1.0, 1.0, 1.0],
+        "Prim",
+        0,
+        true,
+    );
+    let mut loader = crate::xml::blank_item(1);
+    loader.item_id = Uuid::from_u128(0x4520_0045);
+    loader.asset_id = Uuid::from_u128(0x4520_0046);
+    loader.name = String::new();
+    loader.inv_type = INV_TYPE_LSL;
+    loader.asset_type = REMOTE_LOAD_ASSET_TYPE_LSL;
+    src.items.push(loader);
+    let mut dest = remote_load_part(
+        remote_load_uuid(REMOTE_LOAD_DEST_TEXT),
+        remote_load_uuid(REMOTE_LOAD_OWNER_TEXT),
+        REMOTE_LOAD_GUARD_SCALE,
+        "Target",
+        99,
+        true,
+    );
+    // No item of the empty name: the removal finds nothing, and the keeper
+    // shows the inventory untouched.
+    let mut keeper = crate::xml::blank_item(1);
+    keeper.item_id = Uuid::from_u128(0x4520_0047);
+    keeper.name = "keeper".to_owned();
+    keeper.asset_type = REMOTE_LOAD_ASSET_TYPE_OTHER;
+    dest.items.push(keeper);
+    let frame = TerrainFrame::with_objects(
+        None,
+        Arc::new(vec![
+            ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![src],
+            },
+            ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![dest],
+            },
+        ]),
+        None,
+    )
+    .expect("the frame builds the scene");
+    let inbox = frame
+        .remote_load_inbox()
+        .expect("the frame holds the remote-load inbox");
+    let (serial_before, crc_before) = remote_load_serial_and_crc(&frame, REMOTE_LOAD_DEST_TEXT);
+    let answer = remote_load_call(
+        &frame,
+        SCENE_REMOTE_LOAD_SCRIPT_PIN,
+        remote_load_uuid(REMOTE_LOAD_SRC_TEXT),
+        vec![REMOTE_LOAD_DEST_TEXT.as_bytes().to_vec(), b"".to_vec()],
+        vec![99, 1, 424242],
+    );
+    assert_eq!(
+        answer,
+        SceneAnswer::Value(SceneValue::Int(0)),
+        "the silent no-add did not answer the pin's success code"
+    );
+    assert!(
+        jobs_n(inbox, 1, REMOTE_LOAD_JOB_WAIT).is_empty(),
+        "the silent no-add posted a start"
+    );
+    let dest_part = remote_load_read(&frame, REMOTE_LOAD_DEST_TEXT);
+    assert_eq!(
+        dest_part.items.len(),
+        1,
+        "the free-empty add landed an item the pin's length gate drops"
+    );
+    let (serial, crc) = remote_load_serial_and_crc(&frame, REMOTE_LOAD_DEST_TEXT);
+    assert_eq!(
+        serial, serial_before,
+        "the silent no-add stepped the inventory serial; 1490 is the removal's"
+    );
+    assert_eq!(
+        crc, crc_before,
+        "the silent no-add took a CRC step; 1494 is the removal's"
     );
 }
 
