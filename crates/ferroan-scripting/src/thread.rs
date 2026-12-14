@@ -7925,7 +7925,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
     /// sign-off on this row's ceil-to-round move, re-measured: the host
     /// writes the pause's whole milliseconds through the engine's
     /// float-seconds field (`static_cast<float>(sleep_ms) / 1000.0f`,
-    /// `executor.cpp` 2485), so the field reads four of the five values a
+    /// `executor.cpp` 2841), so the field reads four of the five values a
     /// hair above their integer and one below; the round recovers the pin's
     /// exact integer for every pause the rows carry — `ScriptSleep` adds
     /// `(ulong)ms` to `NextWakeup` (`LSLSystemAPI.cs` 248 at Pin10) — while
