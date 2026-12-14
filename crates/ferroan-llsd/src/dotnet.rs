@@ -49,7 +49,15 @@ fn is_number_white(c: char) -> bool {
 /// least one digit. Too large a number is infinity. Failing that, the
 /// culture's symbols are tried, ignoring case: on the ICU build the
 /// infinity symbol is `∞`, so the word `Infinity` is not a number.
-pub(crate) fn parse_double(text: &str) -> Option<f64> {
+///
+/// Public since Q279: the YEngine snapshot wrapper's vector, rotation and
+/// `LSLFloat` texts are parsed with the same call the pin's `LSL_Types`
+/// string constructors and their explicit-style `Double.TryParse` calls use.
+/// The wrapper's `<scrpTime>` and `<mEvtDly>` texts take the default-style
+/// overload (`NumberStyles.Float | NumberStyles.AllowThousands`) instead,
+/// which is this rule behind the separator stripping in `ferroan-scripting`.
+/// The rule is checked against .NET 10 here rather than copied a second time.
+pub fn parse_double(text: &str) -> Option<f64> {
     let s = text.trim_matches(is_number_white);
     if is_float_syntax(s) {
         return s.parse().ok();
@@ -118,7 +126,11 @@ fn sextet(c: u8) -> Option<u8> {
 /// decoding it, so a reader can charge its budget before the bytes are
 /// allocated. Only the alphabet symbols count; for text that is not base64
 /// it is an upper bound.
-pub(crate) fn base64_decoded_len(text: &str) -> usize {
+///
+/// Public since Q279, with [`from_base64`]: the snapshot wrapper decodes its
+/// `<Snapshot>` element with `Convert.FromBase64String` semantics and needs
+/// the bound before the allocation, as the LLSD readers already do.
+pub fn base64_decoded_len(text: &str) -> usize {
     let symbols = text.bytes().filter(|&c| sextet(c).is_some()).count();
     symbols / 4 * 3
         + match symbols % 4 {
@@ -133,7 +145,9 @@ pub(crate) fn base64_decoded_len(text: &str) -> usize {
 /// alphabet, with at most two `=` and only at the end. Unused bits in the
 /// last group may be set. The output is allocated once, at the size
 /// [`base64_decoded_len`] gives.
-pub(crate) fn from_base64(text: &str) -> Option<Vec<u8>> {
+///
+/// Public since Q279, with [`base64_decoded_len`].
+pub fn from_base64(text: &str) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(base64_decoded_len(text));
     let mut group = 0u32;
     let mut in_group = 0usize;
@@ -171,10 +185,44 @@ pub(crate) fn from_base64(text: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// OpenMetaverse `UUID.TryParse` over a `&str`, the shape callers outside
+/// this crate hold their text in (Q279). The rules are [`parse_uuid`]'s:
+/// leading U+0020 only, the body, and spaces after it. The pin's `UUID.Parse`
+/// and the `UUID(string)` constructor are looser at the tail — they ignore
+/// everything after the first 36 or 32 characters — and live in
+/// [`parse_uuid_lenient_str`].
+pub fn parse_uuid_str(text: &str) -> Option<uuid::Uuid> {
+    parse_uuid(&text.encode_utf16().collect::<Vec<u16>>())
+}
+
+/// OpenMetaverse `UUID.Parse` / the `UUID(string)` constructor over a `&str`,
+/// the shape callers outside this crate hold their text in (Q279): the
+/// [`parse_uuid_str`] scan without its trailing-space rule. The pin's Parse
+/// and constructor skip leading U+0020 only, read the first 36 or 32
+/// characters and ignore everything after them (`UUID.cs` 92-118 and
+/// 642-666 at the pinned `a3596616`); the constructor throws
+/// `FormatException` where this answers `None`, so a reader that fails the
+/// load on `None` matches the throw-and-catch. The leading-space and
+/// ignored-tail acceptance is measured through the pinned connector in the
+/// experience fixture's `agent tail` rows.
+pub fn parse_uuid_lenient_str(text: &str) -> Option<uuid::Uuid> {
+    parse_uuid_ignored_tail(&text.encode_utf16().collect::<Vec<u16>>())
+}
+
 /// OpenMetaverse `UUID.TryParse`: leading spaces are skipped, then either
 /// 36 characters with hyphens at 8, 13, 18 and 23 or 32 hex digits, and only
 /// spaces after that. Hex digits may be either case.
 pub(crate) fn parse_uuid(text: &[u16]) -> Option<uuid::Uuid> {
+    parse_uuid_scan(text, true)
+}
+
+/// The `UUID.Parse` / constructor scan: [`parse_uuid`] without the
+/// trailing-space rule — the pin reads the body and ignores the tail.
+fn parse_uuid_ignored_tail(text: &[u16]) -> Option<uuid::Uuid> {
+    parse_uuid_scan(text, false)
+}
+
+fn parse_uuid_scan(text: &[u16], spaces_only_tail: bool) -> Option<uuid::Uuid> {
     let start = text.iter().position(|&c| c != u16::from(b' '))?;
     let s = &text[start..];
     if s.len() < 32 {
@@ -182,7 +230,7 @@ pub(crate) fn parse_uuid(text: &[u16]) -> Option<uuid::Uuid> {
     }
     let hyphenated = s.get(8) == Some(&u16::from(b'-'));
     let body = if hyphenated { 36 } else { 32 };
-    if s.len() < body || s[body..].iter().any(|&c| c != u16::from(b' ')) {
+    if s.len() < body || (spaces_only_tail && s[body..].iter().any(|&c| c != u16::from(b' '))) {
         return None;
     }
     let mut nibbles = [0u8; 32];
@@ -298,6 +346,44 @@ mod tests {
             "short",
         ] {
             assert_eq!(parse_uuid(&units(bad)), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn uuids_parse_and_construct_ignore_the_tail() {
+        let want = uuid::Uuid::parse_str("97f4aeca-88a1-42a1-b385-b97b18abb255").unwrap();
+        // The pin's Parse and the UUID(string) constructor read the first 36
+        // or 32 characters and ignore everything after them: a tail of any
+        // text, spaces included, still parses.
+        for good in [
+            "97f4aeca-88a1-42a1-b385-b97b18abb255",
+            "  97f4aeca-88a1-42a1-b385-b97b18abb255",
+            "97f4aeca-88a1-42a1-b385-b97b18abb255x",
+            "97f4aeca-88a1-42a1-b385-b97b18abb255 xyz",
+            "97f4aeca88a142a1b385b97b18abb255tail",
+            "97f4aeca88a142a1b385b97b18abb255",
+        ] {
+            assert_eq!(
+                parse_uuid_ignored_tail(&units(good)),
+                Some(want),
+                "{good:?}"
+            );
+        }
+        // What the Parse and the constructor refuse: leading non-space
+        // white, a brace, a short or mis-dashed body, a non-hex digit inside
+        // the body, nothing at all.
+        for bad in [
+            "\n97f4aeca-88a1-42a1-b385-b97b18abb255",
+            "\t97f4aeca-88a1-42a1-b385-b97b18abb255",
+            "{97f4aeca-88a1-42a1-b385-b97b18abb255}",
+            "97f4aeca-88a1-42a1_b385-b97b18abb255",
+            "97f4aeca-88a1-42a1-b385-b97b18abb25",
+            "97f4aeca88a142a1b385b97b18abbz55",
+            "short",
+            "",
+            "   ",
+        ] {
+            assert_eq!(parse_uuid_ignored_tail(&units(bad)), None, "{bad:?}");
         }
     }
 }
