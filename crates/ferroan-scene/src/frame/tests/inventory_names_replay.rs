@@ -20,7 +20,9 @@
 //!
 //! The rules the recording cannot carry are tested beside the replay: the gone
 //! part's null-host answers, which the harness cannot drive because it cannot
-//! rez into a part the scene has dropped, and which D181 gives the frame.
+//! rez into a part the scene has dropped, and which D181 gives the frame, and
+//! the first-match and empty-name lookups, which the pin's own add path will
+//! not seed — it renames a duplicate name and refuses an empty one.
 //!
 //! `inventory-names.lsl` is the script the recording is of and
 //! `inventory-names-cases.txt` the name and expression of every case, from the
@@ -55,6 +57,16 @@ const NAMES_ONLY_NAME_ID: u128 = 0x535006;
 /// A key spelling the sixth row carries as its *name* and no row carries as an
 /// id, so neither getter that reads a key falls back to a name for it.
 const NAMES_ONLY_NAME_KEY: u128 = 0x5350c7;
+/// The frame test's extra row: a second item under the name `zeta`, owned by
+/// the other owner, so the first-match reads tell it from a reversed search.
+/// The recording cannot carry it — the pin's add path renames a duplicate
+/// (SceneObjectPartInventory.cs 1011-1025).
+const NAMES_DUP_ZETA: u128 = 0x5350d2;
+/// The frame test's extra row: the empty name, which the item-key getter reads
+/// as an ordinary name and the two name-or-id getters' guard refuses. The
+/// recording cannot carry it — the pin's add path refuses the empty name
+/// outright (SceneObjectPartInventory.cs 1074-1076).
+const NAMES_EMPTY_NAME: u128 = 0x5350d3;
 const NAMES_OTHER_OWNER: u128 = 0x5350b1;
 const NAMES_LAST_OWNER: u128 = 0x5350b2;
 const NAMES_NAMED_OWNER: u128 = 0x5350b3;
@@ -689,6 +701,116 @@ fn the_id_and_name_lookups_disagree_on_one_spelling() {
             Uuid::from_u128(NAMES_NAMED).to_string().into_bytes()
         )),
         "the name-only getter did not read the name"
+    );
+}
+
+/// The two name rules the recording cannot carry, on the frame's own reads:
+/// the first match wins among two rows under one name, and the empty text is
+/// an ordinary name to the item-key getter while the two name-or-id getters'
+/// shared guard answers nothing for it. Neither state can be seeded through
+/// the pin's own add path: `FindAvailableInventoryName` renames a duplicate to
+/// `zeta 1` (SceneObjectPartInventory.cs 1011-1025) and `AddInventoryItem`
+/// drops the row when the resolved name is empty (1074-1076), so the generate
+/// run's Require guard caught the refusal on 2026-12-14 before any fixture
+/// moved. The part here is the recording's own plus the two rows the pin's
+/// add path would not seed, and the battery's three mutants for these rules —
+/// the reversed searches and the added guard — each redden a named assertion
+/// below.
+#[test]
+fn the_first_match_wins_and_the_empty_name_is_a_real_lookup() {
+    let mut part = names_part();
+    // A second `zeta`, after the first and owned by the other owner, so the
+    // three reads of that name tell the seeded first match from a reversed
+    // search.
+    part.items.push(names_item(NamesRow {
+        item_id: NAMES_DUP_ZETA,
+        asset_id: 0x5350a7,
+        name: "zeta".to_owned(),
+        asset_type: NAMES_SOUND,
+        inv_type: NAMES_SOUND,
+        description: "the second zeta card",
+        owner: Uuid::from_u128(NAMES_OTHER_OWNER),
+        last_owner: Uuid::nil(),
+        permissions: NAMES_FULL_PERMS,
+    }));
+    // The empty-named row: the item-key getter's guardless lookup answers it,
+    // and the two name-or-id getters' guard answers the miss.
+    part.items.push(names_item(NamesRow {
+        item_id: NAMES_EMPTY_NAME,
+        asset_id: 0x5350a8,
+        name: String::new(),
+        asset_type: NAMES_SOUND,
+        inv_type: NAMES_SOUND,
+        description: "the row with no name",
+        owner: Uuid::from_u128(NAMES_OWNER),
+        last_owner: Uuid::nil(),
+        permissions: NAMES_FULL_PERMS,
+    }));
+    let frame = TerrainFrame::with_objects(
+        None,
+        Arc::new(vec![ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        }]),
+        None,
+    )
+    .expect("the frame holds one stored prim");
+    let owner = SceneOwner::Part(Uuid::from_u128(NAMES_PART));
+    let call = |func: i32, text: Vec<u8>| -> SceneAnswer {
+        names_call_answer(
+            &frame,
+            SceneCall {
+                func,
+                session: SessionId::Item(Uuid::nil()),
+                owner,
+                item: None,
+                args: SceneArgs {
+                    texts: vec![text],
+                    ..SceneArgs::default()
+                },
+            },
+        )
+    };
+    // The three reads of `zeta` answer the seeded first: its description, its
+    // owner fallback and its key — not the duplicate row's.
+    assert_eq!(
+        call(SCENE_OS_GET_INVENTORY_DESC, b"zeta".to_vec()),
+        SceneAnswer::Value(SceneValue::Text(b"the zeta card".to_vec())),
+        "the name read did not answer the first match"
+    );
+    assert_eq!(
+        call(SCENE_OS_GET_INVENTORY_LAST_OWNER, b"zeta".to_vec()),
+        SceneAnswer::Value(SceneValue::Key(
+            Uuid::from_u128(NAMES_OWNER).to_string().into_bytes()
+        )),
+        "the owner read did not answer the first match's fallback"
+    );
+    assert_eq!(
+        call(SCENE_OS_GET_INVENTORY_ITEM_KEY, b"zeta".to_vec()),
+        SceneAnswer::Value(SceneValue::Key(
+            Uuid::from_u128(NAMES_ZETA).to_string().into_bytes()
+        )),
+        "the key read did not answer the first match"
+    );
+    // The empty text: the guardless item-key read answers the empty-named
+    // row, and the two guarded reads answer the miss.
+    assert_eq!(
+        call(SCENE_OS_GET_INVENTORY_ITEM_KEY, Vec::new()),
+        SceneAnswer::Value(SceneValue::Key(
+            Uuid::from_u128(NAMES_EMPTY_NAME).to_string().into_bytes()
+        )),
+        "the guardless item-key read did not answer the empty-named row"
+    );
+    assert_eq!(
+        call(SCENE_OS_GET_INVENTORY_DESC, Vec::new()),
+        SceneAnswer::Value(SceneValue::Text(Vec::new())),
+        "the guarded desc read answered the empty-named row"
+    );
+    assert_eq!(
+        call(SCENE_OS_GET_INVENTORY_LAST_OWNER, Vec::new()),
+        SceneAnswer::Value(SceneValue::Key(Uuid::nil().to_string().into_bytes())),
+        "the guarded owner read answered the empty-named row"
     );
 }
 
