@@ -1106,13 +1106,21 @@ mod tests {
         }
     }
 
+    /// The documented `groups.gather-pending` cap as a literal, for the reason
+    /// the reply-bound probe's cap is a literal in its test file: this probe
+    /// drives and asserts the literal, not the product's `GATHER_MAX_PENDING`,
+    /// so moving the product cap in either direction (4,096 → 8,192 or → 2,048)
+    /// turns it red while `docs/LIMITS.md` still documents 4,096. A probe
+    /// reading the product's own constant stays green through such a move.
+    const GATHER_CAP: usize = 4096;
+
     #[tokio::test]
     async fn the_gather_window_drops_changes_past_its_cap() {
-        // `groups.gather-pending`: one window holds at most GATHER_MAX_PENDING
-        // distinct groups and that many distinct avatars. Told one more than the
-        // cap of each, the post carries the cap and the excess is dropped and
-        // reported. The pin's notifier has no such cap (223-232 over the
-        // unbounded dictionaries at 201-202).
+        // `groups.gather-pending`: one window holds at most the documented cap,
+        // 4,096, distinct groups and that many distinct avatars. Told one more
+        // than the cap of each, the post carries the cap and the excess is
+        // dropped and reported. The pin's notifier has no such cap (223-232
+        // over the unbounded dictionaries at 201-202).
         let recording = Arc::new(Recording::default());
         let notifier = GroupsChangeNotifier::new(
             recording_lister(vec![Ok("http://sim.example:9000/".to_string())]),
@@ -1120,7 +1128,7 @@ mod tests {
             Some(recording_poster(&recording)),
             Some(Duration::from_millis(50)),
         );
-        for i in 1..=(GATHER_MAX_PENDING + 1) {
+        for i in 1..=(GATHER_CAP + 1) {
             let agent = format!("agent-{i}");
             notifier.changed(Uuid::from_u128(i as u128), Some(agent.as_str()));
         }
@@ -1135,14 +1143,14 @@ mod tests {
         groups.sort();
         assert_eq!(
             groups.len(),
-            GATHER_MAX_PENDING,
+            GATHER_CAP,
             "the window holds at most the cap of groups"
         );
         let mut agents = agents_of(&posts[0].1);
         agents.sort();
         assert_eq!(
             agents.len(),
-            GATHER_MAX_PENDING,
+            GATHER_CAP,
             "the window holds at most the cap of avatars"
         );
         // The drops are reported, not silent: a bound whose report could be
