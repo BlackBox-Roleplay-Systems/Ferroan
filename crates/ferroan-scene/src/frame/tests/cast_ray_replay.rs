@@ -17,11 +17,13 @@
 //! rejects, the phantom ask, the self-only and miss and short rays and the
 //! zero count; and the linkset section with a two-prim host over a two-prim
 //! target. Every case's answer is the pin's exact text — the script's own F
-//! and V functions over Dump's typed elements — said with `llSay` on channel
-//! 0, so a hit in the wrong place, a key or link number read from the wrong
-//! part, a normal or a position one ulp off, an asked count without the
-//! own-prims term, or a skip that dropped the wrong part all fail the
-//! compare byte for byte.
+//! and V functions over Dump's typed elements, each key and string element
+//! written as the `llGetListEntryType` number the engine answered for it, the
+//! pin answering TYPE_KEY (4) for the answer's item ids — said with `llSay` on
+//! channel 0, so a hit in the wrong place, a key or link number read from the
+//! wrong part, an element in the wrong type, a normal or a position one ulp
+//! off, an asked count without the own-prims term, or a skip that dropped the
+//! wrong part all fail the compare byte for byte.
 //!
 //! The scene the replay places is the recording's: the same UUIDs, the same
 //! centres on the (128, 128) vertical, 2 m cubes as the analytic box the

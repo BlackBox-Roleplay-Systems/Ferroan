@@ -36,8 +36,10 @@
 //!   (17647-17651);
 //! - the hits come back sorted by depth (17659), the script's own part and
 //!   linkset are skipped (17666-17677), and each hit that survives answers its
-//!   key — the part's own, or its root's under `RC_GET_ROOT_KEY` (2) — its link
-//!   number under `RC_GET_LINK_NUM` (4), its position and its normal under
+//!   key — the part's own, or its root's under `RC_GET_ROOT_KEY` (2) — as a key
+//!   element, the type the pin's `llGetListEntryType` answers for the id's text
+//!   (16126-16129, the text 17718 adds), its link number under
+//!   `RC_GET_LINK_NUM` (4), its position and its normal under
 //!   `RC_GET_NORMAL` (1). An id that is no live part answers the zero key, as
 //!   the pin's gone part and gone presence do (17679-17708); the count stops
 //!   the loop at `count` hits and the list ends with it (17729-17733);
@@ -283,10 +285,12 @@ pub(crate) struct HitPart {
 
 /// The pin's answer loop (17657-17733) over the engine's hits: sorted by
 /// depth, the script's own part and linkset skipped, every surviving hit
-/// answering its key text — the pin's `itemID.ToString()`, C#'s dashed lower
-/// case, which Rust's `Uuid::to_string` spells the same — its link number and
-/// normal under their data flags, and the loop stopping at the count. The list
-/// ends with the hit count the loop kept.
+/// answering its key — the pin's `itemID.ToString()` text, C#'s dashed lower
+/// case, which Rust's `Uuid::to_string` spells the same, carried as a
+/// [`ListValue::Key`] element because the pin's `llGetListEntryType` answers
+/// TYPE_KEY for it (16126-16129; the text is what 17718 adds) — its link
+/// number and normal under their data flags, and the loop stopping at the
+/// count. The list ends with the hit count the loop kept.
 ///
 /// `part_of` resolves a hit's consumer id against the scene the frame owns;
 /// `None` is the pin's gone part and gone presence at once — Ferroan casts no
@@ -329,7 +333,16 @@ pub(crate) fn collect(
             };
             link_num = part.link_num;
         }
-        out.push(ListValue::Text(item_id.to_string().into_bytes()));
+        // The element carries the key type the pin answers for it: the body
+        // adds the item id's text (17718, `results.Add(itemID.ToString())`),
+        // and the pin's `llGetListEntryType` answers TYPE_KEY for a string
+        // its UUID parse accepts (16126-16129) — so the bridge pushes it as
+        // its key kind, the engine holds it as its own key (answering 4
+        // without a sniff), and `if (k)` and key comparisons read it, as the
+        // URL row's keys do (ferroan-scripting's tests/url_bounds.rs). The
+        // recording pins the number: a string element answers 3 and writes a
+        // different line (docs/found/Q471.md).
+        out.push(ListValue::Key(item_id.to_string().into_bytes()));
         if options.data_flags & RC_GET_LINK_NUM != 0 {
             out.push(ListValue::Int(link_num));
         }
@@ -559,7 +572,7 @@ mod tests {
         assert_eq!(
             out,
             vec![
-                ListValue::Text(b"00000000-0000-0000-0000-000000000000".to_vec()),
+                ListValue::Key(b"00000000-0000-0000-0000-000000000000".to_vec()),
                 ListValue::Vector([10.0, 20.0, 27.0]),
                 ListValue::Int(1),
             ]
@@ -602,15 +615,15 @@ mod tests {
         );
         assert_eq!(
             out[0],
-            ListValue::Text(Uuid::from_u128(0xcc7).to_string().into_bytes()),
-            "the near hit answers first"
+            ListValue::Key(Uuid::from_u128(0xcc7).to_string().into_bytes()),
+            "the near hit answers first, as a key element"
         );
         assert_eq!(out[1], ListValue::Int(3));
         assert_eq!(out[2], ListValue::Vector([10.0, 20.0, 26.0]));
         assert_eq!(out[3], ListValue::Vector([0.0, 0.0, 1.0]));
         assert_eq!(
             out[4],
-            ListValue::Text(Uuid::from_u128(0xcc9).to_string().into_bytes()),
+            ListValue::Key(Uuid::from_u128(0xcc9).to_string().into_bytes()),
             "the far hit answers second"
         );
         assert_eq!(out[8], ListValue::Int(2));
@@ -638,7 +651,7 @@ mod tests {
         let out = collect(&hits, &host, &options, part_of);
         assert_eq!(
             out[0],
-            ListValue::Text(Uuid::from_u128(0xbb7).to_string().into_bytes()),
+            ListValue::Key(Uuid::from_u128(0xbb7).to_string().into_bytes()),
             "the root key answers, not the part's own"
         );
     }
@@ -657,7 +670,7 @@ mod tests {
         let out = collect(&hits, &host, &options, |_id| None);
         assert_eq!(
             out[0],
-            ListValue::Text(b"00000000-0000-0000-0000-000000000000".to_vec()),
+            ListValue::Key(b"00000000-0000-0000-0000-000000000000".to_vec()),
             "the gone part and gone presence answer the zero key"
         );
         assert_eq!(out[2], ListValue::Int(1));
@@ -724,9 +737,9 @@ mod tests {
         assert_eq!(
             out,
             vec![
-                ListValue::Text(Uuid::from_u128(0xcc7).to_string().into_bytes()),
+                ListValue::Key(Uuid::from_u128(0xcc7).to_string().into_bytes()),
                 ListValue::Vector([10.0, 20.0, 26.0]),
-                ListValue::Text(Uuid::from_u128(0xcc8).to_string().into_bytes()),
+                ListValue::Key(Uuid::from_u128(0xcc8).to_string().into_bytes()),
                 ListValue::Vector([10.0, 20.0, 24.0]),
                 ListValue::Int(2),
             ],
