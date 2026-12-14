@@ -122,6 +122,29 @@ pub struct Heightmap {
     save_pending: bool,
 }
 
+/// The shape the frame's terrain tick hands the region's store worker: one
+/// cell changed over the default height, the patch check run, and the save
+/// flag raised — [`Heightmap::check_terrain_updates`]'s answer to a taint.
+/// The region crate's store worker tests compile this crate as a dependency,
+/// so `cfg(test)` would hide them, and no public constructor sets the flag:
+/// `from_blob` clears it and `assign_cell` stays crate-private until the
+/// terrain editor (P5.18k, Q624) is the first writer of the running map.
+/// Not a production path.
+#[doc(hidden)]
+pub fn heightmap_with_pending_save(
+    width: i32,
+    height: i32,
+    x: i32,
+    y: i32,
+    value: f32,
+) -> Heightmap {
+    let len = (width as usize).saturating_mul(height as usize).max(1);
+    let mut map = Heightmap::from_cells(width, height, vec![DEFAULT_HEIGHT; len]);
+    map.assign_cell(x, y, value);
+    map.check_terrain_updates();
+    map
+}
+
 impl Heightmap {
     /// A map of `width * height` cells, `y * width + x`. The caller checks
     /// the edges and the length. Patch taints start clear. That matches a
@@ -253,6 +276,14 @@ impl Heightmap {
         let pending = self.save_pending;
         self.save_pending = false;
         pending
+    }
+
+    /// `EventManager_OnTerrainTick`'s `if (m_tainted)` (`TerrainModule.cs`
+    /// 955): the read-only look the frame's tick takes before it hands the
+    /// map to the region's store worker. A clear flag hands nothing, as the
+    /// pin's clear flag stores nothing.
+    pub(crate) fn terrain_tick_pending(&self) -> bool {
+        self.save_pending
     }
 
     #[cfg(test)]
