@@ -38,6 +38,43 @@ string SC(vector v)
     return V(llGetScale());
 }
 
+string SF(float f)
+{
+    return (string)llScaleByFactor(f);
+}
+
+string FS(float f)
+{
+    integer r = llScaleByFactor(f);
+    return (string)r + " " + V(llGetScale());
+}
+
+string RND_MAX()
+{
+    llSetScale(<0.75,0.75,0.75>);
+    return F(llGetMaxScaleFactor());
+}
+
+string RND_MIN()
+{
+    llSetScale(<1.9,1.9,1.9>);
+    return F(llGetMinScaleFactor());
+}
+
+string BOUND_UP()
+{
+    llSetScale(<32.0,1.0,1.0>);
+    integer r = llScaleByFactor(2.0);
+    return (string)r + " " + V(llGetScale());
+}
+
+string BOUND_DOWN()
+{
+    llSetScale(<1.0,1.0,1.0>);
+    integer r = llScaleByFactor(0.01);
+    return (string)r + " " + V(llGetScale());
+}
+
 default
 {
     state_entry()
@@ -50,5 +87,18 @@ default
         llSay(0, "set_at_bounds " + SC(<0.01,64.0,1.0>));
         llSay(0, "set_nan " + SC(<llSqrt(-1.0),1.0,2.0>));
         llSay(0, "set_inf " + SC(<llPow(0.0,-1.0),1.0,2.0>));
+        llSay(0, "factor_max_initial " + F(llGetMaxScaleFactor()));
+        llSay(0, "factor_min_initial " + F(llGetMinScaleFactor()));
+        llSay(0, "factor_round_max " + RND_MAX());
+        llSay(0, "factor_round_min " + RND_MIN());
+        llSay(0, "factor_zero " + SF(0.0));
+        llSay(0, "factor_negative " + SF(-2.0));
+        llSay(0, "factor_too_big " + SF(64.0));
+        llSay(0, "factor_group_check " + SF(33.0));
+        llSay(0, "factor_success " + FS(0.5));
+        llSay(0, "factor_upper_bound " + BOUND_UP());
+        llSay(0, "factor_lower_bound " + BOUND_DOWN());
+        llSay(0, "factor_offset_last " + FS(3.0));
+        llSay(0, "factor_nan " + FS(llSqrt(-1.0)));
     }
 }

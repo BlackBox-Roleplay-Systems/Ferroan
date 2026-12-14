@@ -474,6 +474,62 @@ fn resize(part: &mut LinkPart, mut scale: [f32; 3], limits: ScaleLimits) {
     part.scale = scale;
 }
 
+/// The pin's `llScaleByFactor` write (`LSLSystemAPI.cs` 2049-2076 at Pin10,
+/// Q498): the whole group scales by one factor, or nothing does. The pin
+/// checks every part first — any axis of `part.Scale * factor` outside
+/// [0.01, 64] answers 0 with nothing written, and the comparisons are strict,
+/// so a product exactly at a bound passes — and only then resizes every part
+/// (`Resize` clamps again to the scene's limits, 3304-3327) and scales every
+/// non-root part's `OffsetPosition` by the factor. The factor itself is the
+/// caller's check: at or below zero the pin answers 0 before it reads a part,
+/// and a NaN factor passes both of the pin's tests (every comparison with it
+/// is false), so it rides the clamp to the limit exactly as `llSetScale`'s
+/// NaN axis does. Each part's resize schedules that part's full update, as
+/// `ScheduleFullUpdate` does, and the group's own `ScheduleGroupForFullUpdate`
+/// carries the same per-part work, so the offers are one `Full` per part.
+/// `None` is the pin's 0: the group stays exactly as it was.
+pub(crate) fn scale_by_factor(
+    parts: &mut [LinkPart],
+    factor: f32,
+    limits: ScaleLimits,
+) -> Option<Applied> {
+    if parts.is_empty() {
+        // The pin's group always holds its root; an empty slice is the
+        // refusal's shape rather than a silent success.
+        return None;
+    }
+    // The pin's check loop (2058-2064): every part, every axis, before any
+    // write. A NaN product compares false against both bounds and passes, as
+    // in the pin.
+    for part in parts.iter() {
+        for value in &part.scale {
+            let grown = *value * factor;
+            if grown < 0.01 || grown > 64.0 {
+                return None;
+            }
+        }
+    }
+    let mut offers = Vec::new();
+    for (index, part) in parts.iter_mut().enumerate() {
+        for value in &mut part.scale {
+            *value = utils_clamp(*value * factor, limits.min, limits.max);
+        }
+        if index != 0 {
+            // The pin scales the non-root parts' `OffsetPosition` (2070-2071);
+            // the root's offset is not its position and stays.
+            for value in &mut part.offset {
+                *value *= factor;
+            }
+        }
+        schedule(&mut offers, Offer::Full(part.local_id), false, false);
+    }
+    Some(Applied {
+        offers,
+        changed: true,
+        cross: None,
+    })
+}
+
 fn group_resize(parts: &mut [LinkPart], requested: [f32; 3], limits: ScaleLimits) {
     let mut factor = [0.0; 3];
     for axis in 0..3 {
@@ -847,6 +903,90 @@ mod tests {
         let applied = run(&mut parts, 9, &le3([255.9, 128.0, 40.0]), edit(), NONPHYS);
         assert_eq!(applied.cross, None);
         assert_eq!(parts[0].position, [255.9, 128.0, 40.0]);
+    }
+
+    #[test]
+    fn scale_by_factor_scales_the_whole_group_and_the_child_offset() {
+        let mut parts = [
+            root([10.0, 0.0, 0.0], [2.0, 0.5, 1.25]),
+            child([1.0, 2.0, 0.5], [1.0, 2.0, 0.5]),
+        ];
+        let applied = object_change_scale(&mut parts, 0.5);
+        let applied = applied.expect("the factor scales the group");
+        assert_eq!(parts[0].scale, [1.0, 0.25, 0.625]);
+        assert_eq!(parts[1].scale, [0.5, 1.0, 0.25]);
+        // The pin scales the non-root parts' OffsetPosition (2070-2071).
+        assert_eq!(parts[1].offset, [0.5, 1.0, 0.25]);
+        // The root's own offset is not its position and stays.
+        assert_eq!(parts[0].offset, [0.0; 3]);
+        assert_eq!(parts[0].position, [10.0, 0.0, 0.0]);
+        assert!(applied.changed);
+        assert_eq!(applied.offers, vec![Offer::Full(1), Offer::Full(2)]);
+        assert_eq!(applied.cross, None);
+    }
+
+    #[test]
+    fn scale_by_factor_refuses_a_part_that_would_cross_either_bound() {
+        let mut parts = [
+            root([0.0; 3], [2.0, 0.5, 1.25]),
+            child([1.0, 0.0, 0.0], [1.0, 2.0, 0.5]),
+        ];
+        let before = parts;
+        // 2 * 33 = 66 crosses 64 on the root; the child alone (1 * 33 = 33)
+        // would pass, so the check is the group's, not the host's.
+        assert!(object_change_scale(&mut parts, 33.0).is_none());
+        assert_eq!(parts, before);
+        // 0.5 * 0.019 = 0.0095 crosses 0.01 on the root's y axis.
+        assert!(object_change_scale(&mut parts, 0.019).is_none());
+        assert_eq!(parts, before);
+    }
+
+    #[test]
+    fn scale_by_factor_lets_a_product_exactly_at_a_bound_pass() {
+        // The pin's comparisons are strict (2062-2063): 32 * 2 = 64 exactly
+        // passes the upper bound, and 1 * 0.01 = 0.01 exactly the lower.
+        let mut parts = [root([0.0; 3], [32.0, 1.0, 1.0])];
+        let applied = object_change_scale(&mut parts, 2.0).expect("64 exactly passes");
+        assert_eq!(parts[0].scale, [64.0, 2.0, 2.0]);
+        assert!(applied.changed);
+        let mut parts = [root([0.0; 3], [1.0, 1.0, 1.0])];
+        let applied = object_change_scale(&mut parts, 0.01).expect("0.01 exactly passes");
+        assert_eq!(parts[0].scale, [0.01, 0.01, 0.01]);
+        assert!(applied.changed);
+    }
+
+    #[test]
+    fn scale_by_factor_rides_a_nan_factor_to_the_clamp_limit() {
+        // The pin's NaN hole (2053 and 2062-2063): `factor <= 0f` and both bound
+        // comparisons are false against a NaN, so the factor passes every
+        // test, `Resize` clamps the NaN product to the limit (Util.cs
+        // 644-653 passes NaN to the maximum) and the child's offset goes NaN
+        // with the multiplication. The recording carries it: every section
+        // runs the same case list, the NaN factor is its last case, and the
+        // linkset section's final child-offset line is the three NaNs this
+        // test computes. The unit test pins the same answer with the offers
+        // and the clamped scales in view.
+        let mut parts = [
+            root([0.0; 3], [2.0, 0.5, 1.25]),
+            child([1.0, 2.0, 0.5], [1.0, 2.0, 0.5]),
+        ];
+        let applied = object_change_scale(&mut parts, f32::NAN).expect("a NaN factor passes");
+        for part in &parts {
+            assert_eq!(part.scale, [256.0, 256.0, 256.0]);
+        }
+        assert!(parts[1].offset.iter().all(|value| value.is_nan()));
+        assert_eq!(applied.offers, vec![Offer::Full(1), Offer::Full(2)]);
+    }
+
+    fn object_change_scale(parts: &mut [LinkPart], factor: f32) -> Option<Applied> {
+        scale_by_factor(
+            parts,
+            factor,
+            ScaleLimits {
+                min: 0.001,
+                max: 256.0,
+            },
+        )
     }
 
     #[test]
