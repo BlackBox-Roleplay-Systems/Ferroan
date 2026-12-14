@@ -1,12 +1,19 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
-// The OSD scalar forms the profiles wire layer writes and reads, and nothing
-// else: what `OSDParser.SerializeJsonString` and `OSD.AsString` make of a Real,
-// and what `OSD.DeserializeMembers` puts in a `UUID` field when a request
-// carries it as text. OpenMetaverse is a NuGet assembly with no source in the
-// pin, so this is the only way to read that behaviour other than by running it,
-// the way `members` reads the member forms. stdout is one JSON object.
+// The OSD scalar forms the profiles wire layer writes and reads, in the seven
+// arrays `Run` assembles: what `OSDParser.SerializeJsonString` and `OSD.AsString`
+// make of a Real (`reals`), what `OSD.DeserializeMembers` puts in a `UUID` field
+// when a request carries it as text (`uuid_text`), what the pin's reader boxes
+// each `id` literal as and what `OSD.AsString` of it is (`json_id`), what
+// `OSD.AsString` answers for each OSD type a body can carry (`osd_as_string`),
+// what the reader and the writer make of the escape forms a string can carry
+// (`string_bodies`), what the pin throws for each malformed body
+// (`malformed_bodies`), and what its decoder makes of each of the four byte
+// orders a request can arrive in (`decoder_bodies`). OpenMetaverse is a NuGet
+// assembly with no source in the pin, so this is the only way to read that
+// behaviour other than by running it, the way `members` reads the member forms.
+// stdout is one JSON object.
 //
 // Every value is a literal in this file, so the run is deterministic and needs
 // no database, no server and no stdin. A Real is recorded by its IEEE-754 bits
