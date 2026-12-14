@@ -475,6 +475,17 @@ impl RemoteAdmin {
                 data.push(("accepted".to_owned(), Value::Boolean(false)));
                 return Err("parameter password is empty".to_owned());
             }
+            // 2435 then 2440: a `<nil/>` member leaves the key present with a null
+            // value, so `Contains` is true and `(string)null` does not throw at
+            // 228 either. The throw is `String.IsNullOrEmpty(null)` at 2440, which
+            // gives the same message as an empty string and the same `accepted`
+            // member. `auth.json` records it under "the password member is nil",
+            // and it is not the cast fault the next arm answers: only a value that
+            // is neither null nor a string boxes as something `(string)` refuses.
+            Some((_, Value::Nil)) => {
+                data.push(("accepted".to_owned(), Value::Boolean(false)));
+                return Err("parameter password is empty".to_owned());
+            }
             Some((_, Value::String(text))) => text,
             Some((_, other)) => {
                 return Err(format!(
@@ -799,7 +810,37 @@ impl MethodCall {
                 }
             }
         }
+        if params.iter().any(repeats_a_member) {
+            return Err("a member name appears twice in one struct".to_owned());
+        }
         Ok(Self { method, params })
+    }
+}
+
+/// Whether a repeated member name makes this value undecodable.
+///
+/// The pin's own deserializer does: `XmlRpcDeserializer.DeserializeNode` builds a
+/// struct through `Hashtable.Insert` in add mode, which throws
+/// `ArgumentException: Item has already been added. Key in dictionary:
+/// 'password'`, and the catch at 1176–1189 takes it, so the request stays null
+/// and the answer is the 404 already set at 1137. `http.json` records both orders
+/// of a repeated `password` as 404 with an empty body, and neither reaches
+/// `InvokeXmlRpcMethod`, so a struct is checked here rather than a first-match
+/// scan deciding which of two `password` members the auth reads. A first-match
+/// scan would accept the order the pin refuses, which is the one an auth bypass
+/// is built from. The walk is over the parsed tree, which `xml::parse_document`
+/// has already bounded at 256 levels, so it cannot recurse further than the
+/// reader did.
+fn repeats_a_member(value: &Value) -> bool {
+    match value {
+        Value::Struct(members) => {
+            let mut seen = HashSet::with_capacity(members.len());
+            members
+                .iter()
+                .any(|(name, member)| !seen.insert(name.as_str()) || repeats_a_member(member))
+        }
+        Value::Array(items) => items.iter().any(repeats_a_member),
+        _ => false,
     }
 }
 

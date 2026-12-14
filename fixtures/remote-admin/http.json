@@ -175,6 +175,42 @@
       }
     },
     {
+      "label": "a struct with the password member twice, the right one first",
+      "method": "POST",
+      "path": "/",
+      "content_type": "text/xml",
+      "content_encoding": "",
+      "encoding_header": "",
+      "request_hex": "3c6d6574686f6443616c6c3e3c6d6574686f644e616d653e61646d696e5f62726f6164636173743c2f6d6574686f644e616d653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e70617373776f72643c2f6e616d653e3c76616c75653e3c737472696e673e7333637265742d706173733c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e70617373776f72643c2f6e616d653e3c76616c75653e3c737472696e673e6e6f742d7468652d70617373776f72643c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f6443616c6c3e",
+      "status": 404,
+      "reply_content_type": "text/html; charset=UTF-8",
+      "connection": "close",
+      "access_control_allow_origin": "",
+      "reply_length": 0,
+      "fault_string_hex": "",
+      "reply": {
+        "empty": true
+      }
+    },
+    {
+      "label": "a struct with the password member twice, the wrong one first",
+      "method": "POST",
+      "path": "/",
+      "content_type": "text/xml",
+      "content_encoding": "",
+      "encoding_header": "",
+      "request_hex": "3c6d6574686f6443616c6c3e3c6d6574686f644e616d653e61646d696e5f62726f6164636173743c2f6d6574686f644e616d653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e70617373776f72643c2f6e616d653e3c76616c75653e3c737472696e673e6e6f742d7468652d70617373776f72643c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e70617373776f72643c2f6e616d653e3c76616c75653e3c737472696e673e7333637265742d706173733c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f6443616c6c3e",
+      "status": 404,
+      "reply_content_type": "text/html; charset=UTF-8",
+      "connection": "close",
+      "access_control_allow_origin": "",
+      "reply_length": 0,
+      "fault_string_hex": "",
+      "reply": {
+        "empty": true
+      }
+    },
+    {
       "label": "no content type at all",
       "method": "POST",
       "path": "/",

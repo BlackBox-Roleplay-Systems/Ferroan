@@ -309,9 +309,9 @@ static class Program
             Body = "<methodCall><methodName>admin_broadcast</methodName><params><param><value><string>plain</string></value></param></params></methodCall>"u8.ToArray(),
         };
 
-        // The cast at 223 succeeds on a null Hashtable, so the throw comes from
+        // The cast at 224 succeeds on a null Hashtable, so the throw comes from
         // inside CheckStringParameters instead, and the reply carries only the
-        // two members the catch at 236-241 writes.
+        // two members the catch at 232-239 writes.
         yield return new AuthCase
         {
             Label = "the first parameter is nil",
@@ -319,7 +319,42 @@ static class Program
             AccessIps = [],
             Body = "<methodCall><methodName>admin_broadcast</methodName><params><param><value><nil/></value></param></params></methodCall>"u8.ToArray(),
         };
+
+        // What a `<nil/>` member becomes in the `Hashtable` the cast at 224
+        // produces is decided by `XmlRpcRequestDeserializer`, which is in
+        // `Library/xmlrpc.dll` and whose source is not in the checkout, so it is
+        // recorded rather than read. `(string)null` does not throw at 228, and
+        // `CheckStringParameters` tests `Contains` at 2435 before
+        // `IsNullOrEmpty` at 2440, so the two readings of a nil member — a null
+        // value under the key, or no key at all — give different messages.
+        //
+        // A repeated member name is deliberately not a case here. The pin's own
+        // deserializer throws on it before `InvokeXmlRpcMethod` is reached, so
+        // this method never answers it; the http cases below record what the
+        // server answers instead.
+        yield return new AuthCase
+        {
+            Label = "the password member is nil",
+            ConfiguredPassword = good,
+            AccessIps = [],
+            Body = RawCall(
+                FixtureMethod,
+                "<member><name>password</name><value><nil/></value></member>"
+                + "<member><name>message</name><value><string>hello</string></value></member>"
+            ),
+        };
     }
+
+    /// <summary>
+    /// A struct whose members are given as raw markup, for the cases a
+    /// <c>(name, value)</c> pair cannot express: a member whose value is
+    /// <c>&lt;nil/&gt;</c> rather than a string, and a member name that appears
+    /// twice. <c>Call</c> writes <c>&lt;string&gt;</c> around every value and
+    /// cannot produce either.
+    /// </summary>
+    static byte[] RawCall(string method, string members) => Encoding.UTF8.GetBytes(
+        "<methodCall><methodName>" + method + "</methodName><params><param><value><struct>"
+        + members + "</struct></value></param></params></methodCall>");
 
     /// <summary>
     /// An uninitialised plugin carrying the two fields the checks read. The
@@ -546,15 +581,33 @@ static class Program
             Post("an empty body", "/", "text/xml", []);
             Post("a body that is not XML-RPC", "/", "text/xml", Encoding.UTF8.GetBytes("<html><body>no</body></html>"));
             Post("a body with no method name", "/", "text/xml", Encoding.UTF8.GetBytes("<methodCall><params/></methodCall>"));
+            // A repeated member name is not a value the pin keeps. Its own
+            // deserializer builds the struct through `Hashtable.Insert` in add
+            // mode and throws `ArgumentException: Item has already been added.
+            // Key in dictionary: 'password'`, which the catch at 1176-1189 takes,
+            // leaving the request null and the answer the 404 already set at 1137
+            // — so `InvokeXmlRpcMethod` and the checks inside it are never
+            // reached, which is why this is not an `auth.json` case. Both orders
+            // are recorded because a caller cannot tell which member the server
+            // would have kept, and a first-match scan and a last-match scan
+            // disagree about one of them.
+            Post("a struct with the password member twice, the right one first", "/", "text/xml",
+                RawCall(FixtureMethod,
+                    "<member><name>password</name><value><string>s3cret-pass</string></value></member>"
+                    + "<member><name>password</name><value><string>not-the-password</string></value></member>"));
+            Post("a struct with the password member twice, the wrong one first", "/", "text/xml",
+                RawCall(FixtureMethod,
+                    "<member><name>password</name><value><string>not-the-password</string></value></member>"
+                    + "<member><name>password</name><value><string>s3cret-pass</string></value></member>"));
             Post("no content type at all", "/", null, Encoding.UTF8.GetBytes(Call("s3cret-pass")));
             Post("application/xml", "/", "application/xml", Encoding.UTF8.GetBytes(Call("s3cret-pass")));
             Post("text/html", "/", "text/html", Encoding.UTF8.GetBytes(Call("s3cret-pass")));
             Post("a path that is not the root", "/RPC_2", "text/xml", Encoding.UTF8.GetBytes(Call("s3cret-pass")));
-            // HandleRequest tests the path at 637 and never the method, so a GET
+            // HandleRequest tests the path at 639 and never the method, so a GET
             // at the root reaches HandleXmlRpcRequests like a POST does.
             Post("a GET at the root with a body", "/", "text/xml", Encoding.UTF8.GetBytes(Call("s3cret-pass")), HttpMethod.Get);
             Post("a GET at the root with no body", "/", "text/xml", null, HttpMethod.Get);
-            // The OPTIONS test at 620 comes before the path test at 637.
+            // The OPTIONS test at 622 comes before the path test at 639.
             using (var optionsElsewhere = new HttpRequestMessage(HttpMethod.Options, "http://127.0.0.1:" + port + "/RPC_2"))
             {
                 optionsElsewhere.Content = new ByteArrayContent([]);
