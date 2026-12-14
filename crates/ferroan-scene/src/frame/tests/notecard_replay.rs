@@ -1,0 +1,965 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
+//! Q375 (P4.F3.11) the notecard reads on the frame: the six scene-call
+//! handlers, the fetch queue and the answer fan-out, driven through the real
+//! path — a real region start on the frame's script thread, the script's own
+//! call riding `Request::ScriptScene` into the frame's handler (D39), the
+//! fetch job out to [`TerrainFrame::notecard_inbox`], and the answer back
+//! through [`TerrainFrame::notecard_fetched`] to the dataserver the pin's
+//! `PostDataserverToPrim` would post (`PhloxEngine.cs` 2137-2163 at Pin10).
+//!
+//! The recording's own comparison is the oracle set beside
+//! `fixtures/script-oracle/notecard.txt`; this replay proves the wiring a
+//! one-sided recording cannot reach: the job's contents (the asset, the
+//! asker, the read and the name the call resolved), the key's round trip
+//! (the call answers the query as its canonical text and the event carries
+//! it compact — the script's own `query_id == gQuery` compare is the proof),
+//! the fan-out to every script of the asker's prim, the miss and fetch-
+//! failure shouts, the fetch queue's closed-queue shape, and the pauses the
+//! pin's sleep helpers leave (the SL hundred, the halcyon twenty-five and
+//! the cached one). The fetch itself — the HTTP the region's notecard worker
+//! runs — is `crates/ferroan-region/src/notecard_drive.rs`'s, tested there
+//! against a stub asset service; this side hands the worker's answer in.
+//!
+//! Every assertion is against the pin's lines: `AnswerNotecardRead`
+//! (`LSLSystemAPI.cs` 406-442), the six bodies (5792-5843, 6324-6380),
+//! `PostDataserverEvent` (19538-19546) and `PostDataserverToPrim`
+//! (`PhloxEngine.cs` 2137-2163).
+
+use super::*;
+use crate::notecard::{ASSET_TYPE_NOTECARD, Card};
+use ferroan_scripting::{DEBUG_CHANNEL, RegionNote, RunState, SessionState};
+use std::time::{Duration, Instant};
+
+/// The frozen clock's base, nonzero as the timer replay's is, so every wake
+/// is an offset from it and proves itself.
+const T0: u64 = 5_000;
+
+/// How long a replay waits for a say the frame owes it: the fetch answer
+/// travels the frame's request loop and the script thread's command queue,
+/// and a loaded host stretches both.
+const NC_WAIT: Duration = Duration::from_secs(30);
+
+/// The pacing of the wait loops: a pump every two milliseconds.
+const NC_TICK: Duration = Duration::from_millis(2);
+
+/// The row's uuids: the root and child prims, the script items, and the two
+/// notecard assets, in the Q375 numbering.
+const NC_ROOT_UUID: u128 = 0x375_0001;
+const NC_CHILD_UUID: u128 = 0x375_0002;
+const NC_ITEM_MAIN: u128 = 0x375_0011;
+const NC_ITEM_SECOND: u128 = 0x375_0012;
+const NC_ITEM_LINK: u128 = 0x375_0021;
+const NC_ITEM_CARD: u128 = 0x375_0041;
+const NC_ASSET_CARD: u128 = 0x375_0031;
+const NC_ASSET_CHILD_CARD: u128 = 0x375_0032;
+
+/// The card every read of this row answers from: two lines, the first the
+/// segment and line cases cut.
+const CARD_TEXT: &str = "line one\nline two";
+
+/// The reader: one line of `card`, the key reported as the call answers it
+/// and the event's query compared against it — the compare is the key's
+/// round trip (the call's canonical text and the event's compact key intern
+/// to the one key, as Q443's send answer and the dataserver push agree).
+const SCRIPT_LINE: &[u8] = br#"key gQuery;
+default {
+    state_entry() {
+        gQuery = llGetNotecardLine("card", 0);
+        if (gQuery != NULL_KEY) { llSay(0, "asked " + (string)gQuery); }
+        else { llSay(0, "asked-false"); }
+    }
+    dataserver(key query_id, string data) {
+        if (query_id == gQuery) { llSay(0, "line: " + data); }
+        else { llSay(0, "wrong-key"); }
+    }
+}"#;
+
+/// The count reader: the line count of `card`, the key unreported.
+const SCRIPT_COUNT: &[u8] = br#"default {
+    state_entry() {
+        key q = llGetNumberOfNotecardLines("card");
+        if (q != NULL_KEY) { llSay(0, "asked"); }
+        else { llSay(0, "asked-false"); }
+    }
+    dataserver(key query_id, string data) { llSay(0, "count: " + data); }
+}"#;
+
+/// The miss reader: a name the prim holds no notecard under.
+const SCRIPT_MISS: &[u8] = br#"default {
+    state_entry() {
+        key q = llGetNotecardLine("nope", 0);
+        if (q != NULL_KEY) { llSay(0, "asked"); }
+        else { llSay(0, "asked-false"); }
+    }
+}"#;
+
+/// The count miss reader: the same name through the count call.
+const SCRIPT_COUNT_MISS: &[u8] = br#"default {
+    state_entry() {
+        key q = llGetNumberOfNotecardLines("nope");
+        if (q != NULL_KEY) { llSay(0, "asked"); }
+        else { llSay(0, "asked-false"); }
+    }
+}"#;
+
+/// The second script of the fan-out prim: hears every answer of its prim and
+/// says what it heard, its own entry line proving it was held.
+const SCRIPT_SECOND: &[u8] = br#"default {
+    state_entry() { llSay(0, "second-entered"); }
+    dataserver(key query_id, string data) { llSay(0, "second-heard: " + data); }
+}"#;
+
+/// The link reader on the root: the child's card through `LINK_SET`, the
+/// answer expected on the asker's own prim.
+const SCRIPT_LINK: &[u8] = br#"default {
+    state_entry() {
+        key q = iwGetLinkNotecardLine(-1, "card", 0);
+        if (q != NULL_KEY) { llSay(0, "asked"); }
+        else { llSay(0, "asked-false"); }
+    }
+    dataserver(key query_id, string data) { llSay(0, "line: " + data); }
+}"#;
+
+/// The segment reader: `card`'s line 0 from offset 2, three units long —
+/// `ne ` of `line one`.
+const SCRIPT_SEGMENT: &[u8] = br#"default {
+    state_entry() {
+        key q = iwGetNotecardSegment("card", 0, 2, 3);
+        if (q != NULL_KEY) { llSay(0, "asked"); }
+        else { llSay(0, "asked-false"); }
+    }
+    dataserver(key query_id, string data) { llSay(0, "seg: [" + data + "]"); }
+}"#;
+
+/// The empty-name reader: the segment call's silent gate (5832) — NULL_KEY
+/// inside the call, with no shout and no pause.
+const SCRIPT_EMPTY: &[u8] = br#"default {
+    state_entry() {
+        key q = iwGetNotecardSegment("", 0, 0, 10);
+        if (q != NULL_KEY) { llSay(0, "asked"); }
+        else { llSay(0, "asked-false"); }
+    }
+}"#;
+
+/// The cache reader: the first read in the start, the second from a timer
+/// half a second later — after the test has answered the first fetch, so
+/// the second reads the cache the pin's `TryGet` would.
+const SCRIPT_TIMER: &[u8] = br#"key gQuery;
+default {
+    state_entry() {
+        llSetTimerEvent(0.5);
+        gQuery = llGetNotecardLine("card", 0);
+        llSay(0, "first-asked " + (string)(gQuery != NULL_KEY));
+    }
+    timer() {
+        key q = llGetNotecardLine("card", 0);
+        llSay(0, "second-asked " + (string)(q != NULL_KEY));
+    }
+    dataserver(key query_id, string data) {
+        if (query_id == gQuery) { llSay(0, "line: " + data); }
+        else { llSay(0, "second-line: " + data); }
+    }
+}"#;
+
+/// The region ini every replay opens on: Jolt as the shipped default, the
+/// viewer cache off as the other frame replays carry it, and whatever the
+/// section adds.
+fn notecard_config(extra: &str) -> Config {
+    let mut text = String::from(
+        "[Startup]\nphysics = Jolt\n\n[ClientStack.LindenUDP]\nSupportViewerObjectsCache = false\n",
+    );
+    if !extra.is_empty() {
+        text.push_str(extra);
+    }
+    Config::parse(&text).unwrap()
+}
+
+fn script_row(item_id: u128, name: &str) -> InventoryItem {
+    let mut row = crate::xml::blank_item(1);
+    row.item_id = Uuid::from_u128(item_id);
+    row.inv_type = crate::region_start::INV_TYPE_LSL;
+    row.asset_type = ASSET_TYPE_LSL_TEXT;
+    row.name = name.to_owned();
+    row.running = true;
+    row
+}
+
+fn card_row(item_id: u128, asset_id: u128, name: &str) -> InventoryItem {
+    let mut row = crate::xml::blank_item(1);
+    row.item_id = Uuid::from_u128(item_id);
+    row.asset_type = ASSET_TYPE_NOTECARD;
+    row.asset_id = Uuid::from_u128(asset_id);
+    row.name = name.to_owned();
+    row.running = true;
+    row
+}
+
+/// The row's prim: the asker's script item and the notecard the reads name.
+fn notecard_part() -> ObjectPart {
+    let mut part = crate::xml::blank_part();
+    part.uuid = Uuid::from_u128(NC_ROOT_UUID);
+    part.items.push(script_row(NC_ITEM_MAIN, "main"));
+    part.items
+        .push(card_row(NC_ITEM_CARD, NC_ASSET_CARD, "card"));
+    part
+}
+
+/// One prim per session start, as `start_region_script` re-reads it.
+fn script_item(item_id: u128, part_id: Uuid) -> RegionScriptItem {
+    RegionScriptItem {
+        item_id: Uuid::from_u128(item_id),
+        part_id,
+        asset_id: Uuid::nil(),
+    }
+}
+
+fn notecard_frame(config: Config, parts: Vec<ObjectPart>) -> TerrainFrame {
+    TerrainFrame::with_object_settings(
+        None,
+        None,
+        Arc::new(vec![ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts,
+        }]),
+        None,
+        PhysicsScaleLimits::default(),
+        true,
+        false,
+        String::new(),
+        config,
+    )
+    .unwrap()
+}
+
+/// One session's drive, as the timer and wallclock replays keep it: the
+/// thread's frozen clock, the sink's notes, and what the session has said
+/// and run so far.
+struct Run {
+    thread: Arc<ScriptThread>,
+    notes: Receiver<RegionNote>,
+    item: Uuid,
+    now: u64,
+    says: Vec<(i32, String)>,
+    ran: Vec<String>,
+}
+
+impl Run {
+    /// The thread and the sink's ends, the clock frozen at [`T0`].
+    fn open(frame: &TerrainFrame) -> (Arc<ScriptThread>, Receiver<RegionNote>, Sender<RegionNote>) {
+        let thread = frame
+            .script_thread_handle()
+            .unwrap()
+            .blocking_wait()
+            .unwrap()
+            .expect("the frame started a script thread");
+        let (tx, rx) = mpsc::channel();
+        thread
+            .set_region_clock(Some(T0))
+            .expect("the clock freezes");
+        (thread, rx, tx)
+    }
+
+    fn at(thread: Arc<ScriptThread>, notes: Receiver<RegionNote>, item: u128) -> Run {
+        Run {
+            thread,
+            notes,
+            item: Uuid::from_u128(item),
+            now: T0,
+            says: Vec::new(),
+            ran: Vec::new(),
+        }
+    }
+
+    /// The start of one session: the sink's other end goes in, and the
+    /// outcome comes back as the frame answers it.
+    fn start(
+        &self,
+        frame: &TerrainFrame,
+        item: RegionScriptItem,
+        source: &[u8],
+        tx: Sender<RegionNote>,
+    ) -> RegionScriptOutcome {
+        let sink: RegionSink = Box::new(move |note| {
+            let _ = tx.send(note);
+        });
+        frame
+            .start_region_script(item, source, true, sink, shipped_layout())
+            .unwrap()
+            .blocking_wait()
+            .unwrap()
+    }
+
+    /// The drain at the current reading. It must converge.
+    fn pump(&mut self) {
+        let report = self
+            .thread
+            .set_region_clock(Some(self.now))
+            .expect("the pump runs");
+        assert!(!report.capped, "the drain hit a cap");
+    }
+
+    /// The frozen clock to `now`, and the pump at it.
+    fn step_to(&mut self, now: u64) {
+        self.now = now;
+        self.pump();
+    }
+
+    /// The session's state, as the thread reads it.
+    fn state(&self) -> SessionState {
+        self.thread
+            .session_state(self.item)
+            .expect("the state reads")
+            .expect("the session is held")
+    }
+
+    /// The notes the sink was handed so far, collected in arrival order.
+    fn drain(&mut self) {
+        while let Ok(note) = self.notes.try_recv() {
+            match note {
+                RegionNote::Says(s) => {
+                    for say in s {
+                        self.says.push((
+                            say.channel,
+                            String::from_utf8_lossy(&say.message).into_owned(),
+                        ));
+                    }
+                }
+                RegionNote::Ran(ran) => {
+                    for event in ran {
+                        self.ran.push(format!("{event}"));
+                    }
+                }
+                other => panic!("the session handed {other:?}"),
+            }
+        }
+    }
+
+    /// The says on one channel so far, in order.
+    fn says_on(&self, channel: i32) -> Vec<&str> {
+        self.says
+            .iter()
+            .filter(|(c, _)| *c == channel)
+            .map(|(_, text)| text.as_str())
+            .collect()
+    }
+
+    /// Pump and drain until a say equals `text`, or [`NC_WAIT`] passes: the
+    /// fetch answer travels the frame's request loop and the thread's
+    /// command queue, so the say it owes arrives without the test's next
+    /// step.
+    fn wait_say(&mut self, text: &str) {
+        self.wait_say_where(text, |s| s == text);
+    }
+
+    /// The same wait for a say merely starting with `prefix` — the keys the
+    /// reads draw are random, and their exact text is the job's, not the
+    /// test's.
+    fn wait_say_prefix(&mut self, prefix: &str) {
+        self.wait_say_where(prefix, |s| s.starts_with(prefix));
+    }
+
+    fn wait_say_where(&mut self, what: &str, reached: impl Fn(&str) -> bool) {
+        let deadline = Instant::now() + NC_WAIT;
+        loop {
+            self.drain();
+            if self.says.iter().any(|(_, s)| reached(s)) {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the say {what:?} never arrived: {:?}",
+                self.says
+            );
+            self.pump();
+            std::thread::sleep(NC_TICK);
+        }
+    }
+
+    /// Nothing more reaches the sink: every say was handed over once, and
+    /// the session rests waiting with an empty queue and no wake.
+    fn assert_quiet(&mut self) {
+        let deadline = Instant::now() + Duration::from_millis(300);
+        loop {
+            self.drain();
+            match self.notes.recv_timeout(Duration::from_millis(50)) {
+                Ok(note) => panic!("a late note reached the sink: {note:?}"),
+                Err(_) if Instant::now() > deadline => break,
+                Err(_) => {}
+            }
+        }
+        let state = self.state();
+        assert_eq!(
+            state.runstate,
+            RunState::Waiting,
+            "the session did not rest"
+        );
+        assert_eq!(state.wake, None, "the resting session left a wake");
+        assert!(
+            state.queue.is_empty(),
+            "the resting session left events queued: {:?}",
+            state.queue
+        );
+    }
+}
+
+/// The miss shout's text, cut and prefixed as the pin's `ShoutError` cuts
+/// and prefixes it (`script_error_shout` of `notecard_not_found_body`).
+fn shout_of(name: &str) -> String {
+    format!("Script error: Notecard '{name}' could not be found.")
+}
+
+/// The line read's full path — Q375's shape in one test: the call answers
+/// the query key with the fetch's pause and queues the job; the answer
+/// caches the card and fans the event out to the asker's prim; the script's
+/// own key compare passes, which is the key's round trip. The SL default's
+/// pause is the pin's hundred (`NotecardLineSleep` 377-386 through
+/// `NOTECARD_SL_DELAY`), the start parks the handler in it, and the wake
+/// runs the handler's rest and then the event.
+#[test]
+fn a_fetch_miss_answers_the_key_and_the_event_carries_the_line() {
+    let frame = notecard_frame(notecard_config(""), vec![notecard_part()]);
+    let (thread, notes, tx) = Run::open(&frame);
+    let mut run = Run::at(Arc::clone(&thread), notes, NC_ITEM_MAIN);
+    let outcome = run.start(
+        &frame,
+        script_item(NC_ITEM_MAIN, Uuid::from_u128(NC_ROOT_UUID)),
+        SCRIPT_LINE,
+        tx,
+    );
+    let RegionScriptOutcome::Started {
+        ran_state_entry,
+        sleep,
+        finished,
+        ..
+    } = &outcome
+    else {
+        panic!("the reader did not start: {outcome:?}");
+    };
+    assert!(
+        !*ran_state_entry,
+        "the paused start's state_entry completed: the pin suspends the handler in the pause"
+    );
+    assert!(
+        !*finished,
+        "the paused handler ran to its end: the pin suspends it in the pause"
+    );
+    assert!(
+        (*sleep - 0.1).abs() < 1e-6,
+        "the call did not leave the SL fetch pause: {sleep}"
+    );
+
+    // The job the call queued: the asset, the asker, the read and the name
+    // the lookup resolved — the fetch's whole payload.
+    let mut inbox = frame.notecard_inbox().expect("the inbox is there");
+    let job = inbox.try_recv().expect("the read queued its fetch");
+    assert_eq!(job.asset, Uuid::from_u128(NC_ASSET_CARD));
+    assert_eq!(job.asker, Uuid::from_u128(NC_ITEM_MAIN));
+    assert_eq!(job.read, NotecardRead::Line(0));
+    assert_eq!(job.name, "card");
+    assert_eq!(
+        job.asker_part,
+        frame.stored_groups()[0].parts[0].local_id,
+        "the fan-out prim is not the asker's"
+    );
+    let key_text = Uuid::from_bytes(job.query).to_string();
+
+    // The worker's answer: the card, and the fan-out it owes.
+    frame
+        .notecard_fetched(job, NotecardFetch::Card(Arc::new(Card::new(CARD_TEXT))))
+        .expect("the answer posts");
+
+    // The call's pause: asleep one millisecond before the wake, waiting at
+    // it with the handler's rest run — the say carries the key the answer
+    // returned, and the event's own query compare passes.
+    run.step_to(T0 + 99);
+    assert_eq!(
+        run.state().runstate,
+        RunState::Sleeping,
+        "the pause ended early"
+    );
+    run.drain();
+    assert!(
+        run.says.is_empty(),
+        "the suspended handler said before its wake: {:?}",
+        run.says
+    );
+
+    run.step_to(T0 + 100);
+    run.wait_say(&format!("asked {key_text}"));
+    run.wait_say("line: line one");
+    assert!(
+        !run.says.iter().any(|(_, s)| s == "wrong-key"),
+        "the event's query did not intern to the call's key: {:?}",
+        run.says
+    );
+    assert_eq!(
+        run.ran,
+        vec!["STATE_ENTRY".to_string(), "DATASERVER".to_string()],
+        "the handler's completion and the event's run are not both recorded"
+    );
+    run.assert_quiet();
+}
+
+/// The halcyon timing's cache leg: the fetch's pause is the twenty-five
+/// (`NotecardLineSleep` 377-386 with `NotecardPause = halcyon`), and the
+/// second read — answered from the cache the first fetch filled — takes the
+/// cached-line rule instead (`NotecardLineCachedSleep` 389-393: one
+/// millisecond on line 0 from offset 0) and posts its event inline, as
+/// `AnswerNotecardRead` 410-413 does: no job queues for it.
+#[test]
+fn a_cached_card_answers_with_the_cached_line_pause() {
+    let frame = notecard_frame(
+        notecard_config("\n[InWorldz.Phlox]\nNotecardPause = halcyon\n"),
+        vec![notecard_part()],
+    );
+    let (thread, notes, tx) = Run::open(&frame);
+    let mut run = Run::at(Arc::clone(&thread), notes, NC_ITEM_MAIN);
+    let outcome = run.start(
+        &frame,
+        script_item(NC_ITEM_MAIN, Uuid::from_u128(NC_ROOT_UUID)),
+        SCRIPT_TIMER,
+        tx,
+    );
+    let RegionScriptOutcome::Started { sleep, .. } = &outcome else {
+        panic!("the reader did not start: {outcome:?}");
+    };
+    assert!(
+        (*sleep - 0.025).abs() < 1e-6,
+        "the halcyon fetch pause is not the twenty-five: {sleep}"
+    );
+    run.drain();
+    assert!(
+        run.says.is_empty(),
+        "the suspended handler said before its wake: {:?}",
+        run.says
+    );
+
+    let mut inbox = frame.notecard_inbox().expect("the inbox is there");
+    let job = inbox.try_recv().expect("the read queued its fetch");
+    frame
+        .notecard_fetched(job, NotecardFetch::Card(Arc::new(Card::new(CARD_TEXT))))
+        .expect("the answer posts");
+
+    run.step_to(T0 + 25);
+    run.wait_say("first-asked 1");
+    run.wait_say("line: line one");
+
+    // The timer's read: the cache holds the card, so no job queues and the
+    // pause is the cached-line rule's one millisecond.
+    run.step_to(T0 + 500);
+    let state = run.state();
+    assert_eq!(
+        state.runstate,
+        RunState::Sleeping,
+        "the cached read left no pause: the halcyon rule parks line 0 for one millisecond"
+    );
+    assert_eq!(
+        state.wake,
+        Some(T0 + 501),
+        "the cached read's wake is not the one millisecond past the timer"
+    );
+    match inbox.try_recv() {
+        Err(tokio::sync::mpsc::error::TryRecvError::Empty) => {}
+        other => panic!("the cached read queued a fetch: {other:?}"),
+    }
+    run.step_to(T0 + 501);
+    run.wait_say("second-asked 1");
+    run.wait_say("second-line: line one");
+    // No `assert_quiet` here: the half-second timer is still armed, and its
+    // re-arm wake is the proof the two pauses did not disturb it. The clock
+    // stays at 501, so the timer never fires a third time.
+    run.drain();
+    let state = run.state();
+    assert_eq!(
+        state.runstate,
+        RunState::Waiting,
+        "the session did not rest"
+    );
+    assert!(
+        state.queue.is_empty(),
+        "the resting session left events queued: {:?}",
+        state.queue
+    );
+    assert_eq!(
+        state.wake,
+        Some(T0 + 1000),
+        "the half-second timer did not re-arm past the two pauses"
+    );
+}
+
+/// The call-time miss: the name the prim holds no notecard under and that
+/// is not a key. The line read's miss shouts with the 15 ms `ChatSleep`
+/// (`llGetNotecardLine` 5821-5825: `ScriptShoutError` and nothing else),
+/// answers NULL_KEY, and queues no fetch — there is nothing to fetch.
+#[test]
+fn a_missing_card_shouts_the_fifteen_and_answers_null_key() {
+    let frame = notecard_frame(notecard_config(""), vec![notecard_part()]);
+    let (thread, notes, tx) = Run::open(&frame);
+    let mut run = Run::at(Arc::clone(&thread), notes, NC_ITEM_MAIN);
+    let outcome = run.start(
+        &frame,
+        script_item(NC_ITEM_MAIN, Uuid::from_u128(NC_ROOT_UUID)),
+        SCRIPT_MISS,
+        tx,
+    );
+    let RegionScriptOutcome::Started { sleep, .. } = &outcome else {
+        panic!("the reader did not start: {outcome:?}");
+    };
+    assert!(
+        (*sleep - 0.015).abs() < 1e-6,
+        "the line miss did not leave the shout's fifteen: {sleep}"
+    );
+    run.drain();
+    assert_eq!(
+        run.says_on(DEBUG_CHANNEL),
+        vec![shout_of("nope").as_str()],
+        "the miss's shout is not the pin's text on the debug channel"
+    );
+    let mut inbox = frame.notecard_inbox().expect("the inbox is there");
+    assert!(
+        inbox.try_recv().is_err(),
+        "the miss queued a fetch for a name that names no asset"
+    );
+    run.step_to(T0 + 14);
+    assert_eq!(
+        run.state().runstate,
+        RunState::Sleeping,
+        "the miss woke before its fifteen"
+    );
+    run.step_to(T0 + 15);
+    run.wait_say("asked-false");
+    assert_eq!(
+        run.ran,
+        vec!["STATE_ENTRY".to_string()],
+        "the miss's handler completion is not recorded"
+    );
+    run.assert_quiet();
+}
+
+/// The count miss's hundred: `llGetNumberOfNotecardLines` 5799-5804 — the
+/// shout's 15 ms replaced by the count miss's 100 under `NotecardThrottle`
+/// (`NotecardSleep(100)`), NULL_KEY, and no fetch.
+#[test]
+fn a_count_miss_pauses_the_full_hundred() {
+    let frame = notecard_frame(notecard_config(""), vec![notecard_part()]);
+    let (thread, notes, tx) = Run::open(&frame);
+    let mut run = Run::at(Arc::clone(&thread), notes, NC_ITEM_MAIN);
+    let outcome = run.start(
+        &frame,
+        script_item(NC_ITEM_MAIN, Uuid::from_u128(NC_ROOT_UUID)),
+        SCRIPT_COUNT_MISS,
+        tx,
+    );
+    let RegionScriptOutcome::Started { sleep, .. } = &outcome else {
+        panic!("the reader did not start: {outcome:?}");
+    };
+    assert!(
+        (*sleep - 0.1).abs() < 1e-6,
+        "the count miss did not leave the hundred: {sleep}"
+    );
+    run.drain();
+    assert_eq!(
+        run.says_on(DEBUG_CHANNEL),
+        vec![shout_of("nope").as_str()],
+        "the count miss's shout is not the pin's text"
+    );
+    run.step_to(T0 + 100);
+    run.wait_say("asked-false");
+    run.assert_quiet();
+}
+
+/// The fetch that found no notecard: the pin's failure path
+/// (`AnswerNotecardRead` 420-428, 433-438) — the region log's line, the
+/// miss shout with no pause and no event. The call had already answered the
+/// query key with the fetch's pause, so the script holds the key and hears
+/// only the shout; the event never comes.
+#[test]
+fn a_fetch_failure_shouts_and_never_answers() {
+    let frame = notecard_frame(notecard_config(""), vec![notecard_part()]);
+    let (thread, notes, tx) = Run::open(&frame);
+    let mut run = Run::at(Arc::clone(&thread), notes, NC_ITEM_MAIN);
+    run.start(
+        &frame,
+        script_item(NC_ITEM_MAIN, Uuid::from_u128(NC_ROOT_UUID)),
+        SCRIPT_LINE,
+        tx,
+    );
+    let mut inbox = frame.notecard_inbox().expect("the inbox is there");
+    let job = inbox.try_recv().expect("the read queued its fetch");
+    frame
+        .notecard_fetched(job, NotecardFetch::Failed)
+        .expect("the failure posts");
+
+    run.step_to(T0 + 100);
+    // The call answered the key, so the resumed handler says it — the exact
+    // text is the job's random key's, and the wait is for the shape.
+    run.wait_say_prefix("asked ");
+    // The failure's shout arrives out of band — the frame's answer posts it
+    // through the session's sink, the pin running it on the thread pool's
+    // own thread (426, 437).
+    let deadline = Instant::now() + NC_WAIT;
+    loop {
+        run.drain();
+        if run
+            .says_on(DEBUG_CHANNEL)
+            .iter()
+            .any(|s| *s == shout_of("card"))
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the fetch-failure shout never arrived: {:?}",
+            run.says
+        );
+        std::thread::sleep(NC_TICK);
+    }
+    assert!(
+        !run.says.iter().any(|(_, s)| s.starts_with("line:")),
+        "the failed fetch answered an event: {:?}",
+        run.says
+    );
+    assert_eq!(
+        run.ran,
+        vec!["STATE_ENTRY".to_string()],
+        "the failed fetch ran a dataserver handler"
+    );
+    run.assert_quiet();
+}
+
+/// The fan-out (`PostDataserverToPrim` 2137-2163): the answer goes to every
+/// script item of the asker's prim — here a second script beside the asker,
+/// held and hearing it — each with the same text, the asker's copy the
+/// unmarked one. The order the pin's sort leaves is the recording's
+/// business; this proves both scripts hear the answer.
+#[test]
+fn the_answer_fans_out_to_every_script_of_the_prim() {
+    let mut part = notecard_part();
+    part.items.push(script_row(NC_ITEM_SECOND, "aaa"));
+    let frame = notecard_frame(notecard_config(""), vec![part]);
+    let (thread, notes, tx) = Run::open(&frame);
+    let mut run = Run::at(Arc::clone(&thread), notes, NC_ITEM_MAIN);
+    // The second script first: its entry line says nothing of the read, and
+    // both sessions are held before the answer posts.
+    run.start(
+        &frame,
+        script_item(NC_ITEM_SECOND, Uuid::from_u128(NC_ROOT_UUID)),
+        SCRIPT_SECOND,
+        tx.clone(),
+    );
+    run.start(
+        &frame,
+        script_item(NC_ITEM_MAIN, Uuid::from_u128(NC_ROOT_UUID)),
+        SCRIPT_LINE,
+        tx,
+    );
+    run.drain();
+    assert!(
+        run.says.contains(&(0, "second-entered".to_string())),
+        "the second script did not enter: {:?}",
+        run.says
+    );
+
+    let mut inbox = frame.notecard_inbox().expect("the inbox is there");
+    let job = inbox.try_recv().expect("the read queued its fetch");
+    frame
+        .notecard_fetched(job, NotecardFetch::Card(Arc::new(Card::new(CARD_TEXT))))
+        .expect("the answer posts");
+
+    run.step_to(T0 + 100);
+    run.wait_say("line: line one");
+    run.wait_say("second-heard: line one");
+    run.assert_quiet();
+}
+
+/// The link read: the notecard lives in the child's inventory, the asker in
+/// the root's. `LinkNotecardAssets` (6387-6398) walks the link's prims and
+/// finds the child's asset; the job carries it; and the answer fans out on
+/// the asker's prim — `m_host`, the root (19546) — not on the prim that
+/// held the card.
+#[test]
+fn a_link_read_fetches_the_child_card_and_answers_on_the_asker_s_prim() {
+    let mut root = crate::xml::blank_part();
+    root.uuid = Uuid::from_u128(NC_ROOT_UUID);
+    root.link_num = 1;
+    root.items.push(script_row(NC_ITEM_LINK, "main"));
+    let mut child = crate::xml::blank_part();
+    child.uuid = Uuid::from_u128(NC_CHILD_UUID);
+    child.link_num = 2;
+    child
+        .items
+        .push(card_row(NC_ITEM_CARD + 100, NC_ASSET_CHILD_CARD, "card"));
+    let frame = notecard_frame(notecard_config(""), vec![root, child]);
+    let (thread, notes, tx) = Run::open(&frame);
+    let mut run = Run::at(Arc::clone(&thread), notes, NC_ITEM_LINK);
+    run.start(
+        &frame,
+        script_item(NC_ITEM_LINK, Uuid::from_u128(NC_ROOT_UUID)),
+        SCRIPT_LINK,
+        tx,
+    );
+    let mut inbox = frame.notecard_inbox().expect("the inbox is there");
+    let job = inbox.try_recv().expect("the read queued its fetch");
+    assert_eq!(
+        job.asset,
+        Uuid::from_u128(NC_ASSET_CHILD_CARD),
+        "the link read did not resolve the child's notecard"
+    );
+    frame
+        .notecard_fetched(job, NotecardFetch::Card(Arc::new(Card::new(CARD_TEXT))))
+        .expect("the answer posts");
+    run.step_to(T0 + 100);
+    run.wait_say("line: line one");
+    run.assert_quiet();
+}
+
+/// The segment read: the job carries the segment's three numbers
+/// (`iwGetNotecardSegment` 5830-5843), and the event carries the substring
+/// they name — `ne ` of `line one` from offset 2, three units long
+/// (`NotecardSegmentAnswer` 510-527, uncapped).
+#[test]
+fn a_segment_read_answers_the_substring_it_named() {
+    let frame = notecard_frame(notecard_config(""), vec![notecard_part()]);
+    let (thread, notes, tx) = Run::open(&frame);
+    let mut run = Run::at(Arc::clone(&thread), notes, NC_ITEM_MAIN);
+    run.start(
+        &frame,
+        script_item(NC_ITEM_MAIN, Uuid::from_u128(NC_ROOT_UUID)),
+        SCRIPT_SEGMENT,
+        tx,
+    );
+    let mut inbox = frame.notecard_inbox().expect("the inbox is there");
+    let job = inbox.try_recv().expect("the read queued its fetch");
+    assert_eq!(
+        job.read,
+        NotecardRead::Segment {
+            line: 0,
+            start_offset: 2,
+            max_length: 3,
+        },
+        "the segment read's numbers are not the call's"
+    );
+    frame
+        .notecard_fetched(job, NotecardFetch::Card(Arc::new(Card::new(CARD_TEXT))))
+        .expect("the answer posts");
+    run.step_to(T0 + 100);
+    run.wait_say("seg: [ne ]");
+    run.assert_quiet();
+}
+
+/// The count read's answer: the line count as text (`Card.LineCount`
+/// through `c.LineCount.ToString()`), the card's two lines.
+#[test]
+fn a_count_read_answers_the_line_count() {
+    let frame = notecard_frame(notecard_config(""), vec![notecard_part()]);
+    let (thread, notes, tx) = Run::open(&frame);
+    let mut run = Run::at(Arc::clone(&thread), notes, NC_ITEM_MAIN);
+    run.start(
+        &frame,
+        script_item(NC_ITEM_MAIN, Uuid::from_u128(NC_ROOT_UUID)),
+        SCRIPT_COUNT,
+        tx,
+    );
+    let mut inbox = frame.notecard_inbox().expect("the inbox is there");
+    let job = inbox.try_recv().expect("the read queued its fetch");
+    assert_eq!(
+        job.read,
+        NotecardRead::Count,
+        "the count read is not a count"
+    );
+    frame
+        .notecard_fetched(job, NotecardFetch::Card(Arc::new(Card::new(CARD_TEXT))))
+        .expect("the answer posts");
+    run.step_to(T0 + 100);
+    run.wait_say("count: 2");
+    run.assert_quiet();
+}
+
+/// The segment call's silent gate (5832): the empty name answers NULL_KEY
+/// inside the call — no shout, no pause, no fetch — and the handler runs to
+/// its end within the start.
+#[test]
+fn an_empty_name_answers_null_key_silently_on_the_segment_call() {
+    let frame = notecard_frame(notecard_config(""), vec![notecard_part()]);
+    let (thread, notes, tx) = Run::open(&frame);
+    let mut run = Run::at(Arc::clone(&thread), notes, NC_ITEM_MAIN);
+    let outcome = run.start(
+        &frame,
+        script_item(NC_ITEM_MAIN, Uuid::from_u128(NC_ROOT_UUID)),
+        SCRIPT_EMPTY,
+        tx,
+    );
+    let RegionScriptOutcome::Started {
+        says,
+        finished,
+        sleep,
+        ..
+    } = &outcome
+    else {
+        panic!("the reader did not start: {outcome:?}");
+    };
+    assert!(
+        says.iter()
+            .any(|say| say.channel == 0 && String::from_utf8_lossy(&say.message) == "asked-false"),
+        "the silent gate did not answer NULL_KEY inside the start: {says:?}"
+    );
+    assert!(
+        *finished && *sleep == 0.0,
+        "the silent gate left a pause or an unfinished handler: {outcome:?}"
+    );
+    run.drain();
+    assert!(
+        run.says_on(DEBUG_CHANNEL).is_empty(),
+        "the silent gate shouted: {:?}",
+        run.says
+    );
+    let mut inbox = frame.notecard_inbox().expect("the inbox is there");
+    assert!(inbox.try_recv().is_err(), "the silent gate queued a fetch");
+    run.assert_quiet();
+}
+
+/// The closed queue's shape: no notecard worker holds the receiver — the
+/// inbox taken and dropped, the case a missing asset URI leaves — and the
+/// read is dropped with its own log line, answered the fetch-failure shape:
+/// the key, the fetch's pause and the miss shout in the call
+/// (`region.notecard-fetch-jobs`'s closed arm). The event never comes.
+#[test]
+fn a_closed_queue_answers_the_fetch_failure_shape() {
+    let frame = notecard_frame(notecard_config(""), vec![notecard_part()]);
+    let (thread, notes, tx) = Run::open(&frame);
+    let mut run = Run::at(Arc::clone(&thread), notes, NC_ITEM_MAIN);
+    // The inbox is taken and dropped before the read: the frame's send
+    // finds the channel closed.
+    let inbox = frame.notecard_inbox().expect("the inbox is there");
+    drop(inbox);
+    let outcome = run.start(
+        &frame,
+        script_item(NC_ITEM_MAIN, Uuid::from_u128(NC_ROOT_UUID)),
+        SCRIPT_LINE,
+        tx,
+    );
+    let RegionScriptOutcome::Started { sleep, .. } = &outcome else {
+        panic!("the reader did not start: {outcome:?}");
+    };
+    assert!(
+        (*sleep - 0.1).abs() < 1e-6,
+        "the refused read did not leave the fetch's pause: {sleep}"
+    );
+    run.drain();
+    assert_eq!(
+        run.says_on(DEBUG_CHANNEL),
+        vec![shout_of("card").as_str()],
+        "the refused read's shout is not the pin's fetch-failure text"
+    );
+    run.step_to(T0 + 100);
+    run.wait_say_prefix("asked ");
+    assert!(
+        !run.says.iter().any(|(_, s)| s.starts_with("line:")),
+        "the refused read answered an event: {:?}",
+        run.says
+    );
+    run.assert_quiet();
+}

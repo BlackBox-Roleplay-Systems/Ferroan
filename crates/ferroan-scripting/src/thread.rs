@@ -534,6 +534,17 @@ enum Command {
         item: Uuid,
         post: DataserverPost,
     },
+    /// Hand the held region-start session `item` one DEBUG_CHANNEL say the
+    /// frame owes it outside a call (Q375's fetch-failure shout: the pin's
+    /// `ShoutError` on the thread pool's own thread, `LSLSystemAPI.cs`
+    /// 426, 437 — no pause, no event). The text arrives already cut and
+    /// prefixed as the pin's `ShoutError` cuts and prefixes it. Like
+    /// `PostRemoteData` this carries no reply and is never blocked on, and
+    /// an item the thread does not hold is dropped, as its event was.
+    PostShout {
+        item: Uuid,
+        text: String,
+    },
     /// The timer state of the held region-start session `item`, if it is
     /// held (P4.6's observation seam: the recording's engine read-backs).
     SessionState {
@@ -2924,6 +2935,23 @@ impl ScriptThread {
         self.submit(Command::PostDataserver { item, post })
     }
 
+    /// Hand the held region-start session `item` one DEBUG_CHANNEL say the
+    /// frame owes it outside a call (Q375's fetch-failure shout). The pin
+    /// runs that shout on the thread pool's own thread — `ShoutError` with
+    /// no pause and no event (`LSLSystemAPI.cs` 426, 437) — and the session
+    /// hears it through the same sink its calls' says ride; this does the
+    /// same, the text arriving already cut to the chat's bound and prefixed
+    /// as the pin's `ShoutError` cuts and prefixes it (`script_error_shout`
+    /// in `crates/ferroan-scene/src/notecard.rs` does the cutting).
+    ///
+    /// As [`ScriptThread::post_dataserver`] this never waits and an item the
+    /// thread does not hold is dropped on the command loop: the session's
+    /// fetch died with it, and the pin's shout — which names only the card —
+    /// has nowhere to land either.
+    pub fn post_shout(&self, item: Uuid, text: String) -> Result<(), ScheduleError> {
+        self.submit(Command::PostShout { item, text })
+    }
+
     /// Save every held script's thread, the region stop's save half.
     ///
     /// The command runs on the script thread's command loop, and that loop
@@ -4041,6 +4069,22 @@ fn script_main(
                     if queued && !held.state.lane_parked {
                         let _ = region_host.enqueue(held.held_id);
                     }
+                }
+            }
+            Command::PostShout { item, text } => {
+                // The pin's fetch-failure shout, which runs on the thread
+                // pool's own thread and lands on the session's DEBUG_CHANNEL
+                // through the same chat path every say rides
+                // (`LSLSystemAPI.cs` 426, 437 through `ShoutError` 658-663):
+                // the sink takes the note as a drive's says do
+                // (`hand_says`), and an item the thread does not hold loses
+                // the shout with its event. The text arrives pre-cut; the
+                // frame's `script_error_shout` is the one construction.
+                if let Some(held) = started.get_mut(&item) {
+                    (held.sink)(RegionNote::Says(vec![HostSay {
+                        channel: DEBUG_CHANNEL,
+                        message: text.into_bytes(),
+                    }]));
                 }
             }
             Command::SessionState { item, reply } => {
@@ -7193,6 +7237,93 @@ print(ll.UnescapeURL(\"%FF%41\"))
         if let Ok(note) = notes.try_recv() {
             panic!("the dropped event handed a note over: {note:?}");
         }
+        thread.stop().unwrap();
+    }
+
+    /// The fetch-failure shout reaches the session's sink (Q375): the pin
+    /// runs `ShoutError` on the thread pool's own thread — on DEBUG_CHANNEL,
+    /// with no pause and no event (`LSLSystemAPI.cs` 426, 437, through 658-663)
+    /// — and the session hears it through the same sink its calls' says ride.
+    /// The note is the say itself: the debug channel and the exact text, and
+    /// nothing the shout queues or sleeps.
+    #[test]
+    fn a_posted_shout_reaches_its_session_sink() {
+        let mut thread = ScriptThread::start().unwrap();
+        let source = b"default { state_entry() { llSay(0, \"entered\"); } }";
+        let (sink, notes) = channel_sink();
+        let start = thread
+            .region_start(
+                item(251),
+                asset(251),
+                source,
+                executor::CHANGED_REGION_START,
+                true,
+                sink,
+                test_routing(),
+                None,
+            )
+            .unwrap();
+        assert!(start.finished);
+        assert_eq!(collect_says(&notes, 1), vec![say(0, b"entered")]);
+        thread
+            .post_shout(
+                item(251),
+                "Script error: Notecard 'card' could not be found.".to_owned(),
+            )
+            .unwrap();
+        assert_eq!(
+            collect_says(&notes, 1),
+            vec![say(
+                DEBUG_CHANNEL,
+                b"Script error: Notecard 'card' could not be found."
+            )],
+            "the shout did not reach the session's sink on the debug channel"
+        );
+        assert_quiet(&notes);
+        let state = thread
+            .session_state(item(251))
+            .unwrap()
+            .expect("the session is held");
+        assert!(
+            state.queue.is_empty(),
+            "the shout queued an event: {:?}",
+            state.queue
+        );
+        assert_eq!(
+            state.runstate,
+            RunState::Waiting,
+            "the shout left the session asleep or runnable"
+        );
+        thread.stop().unwrap();
+    }
+
+    /// A shout posted to an item the thread does not hold is dropped, not
+    /// refused (Q375): the session's fetch died with the script, and the
+    /// pin's shout — which names only the card — has nowhere to land either.
+    /// The drop is silent and the thread still serves the next command.
+    #[test]
+    fn a_posted_shout_to_a_gone_item_is_dropped() {
+        let mut thread = ScriptThread::start().unwrap();
+        thread
+            .post_shout(
+                item(252),
+                "Script error: Notecard 'card' could not be found.".to_owned(),
+            )
+            .unwrap();
+        assert!(thread.region_state(item(252)).unwrap().is_none());
+        thread
+            .region_start(
+                item(252),
+                asset(252),
+                REGION_START_ENTRY_ONLY,
+                executor::CHANGED_REGION_START,
+                true,
+                none(),
+                test_routing(),
+                None,
+            )
+            .unwrap();
+        assert!(thread.region_state(item(252)).unwrap().is_some());
         thread.stop().unwrap();
     }
 

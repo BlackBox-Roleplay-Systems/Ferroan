@@ -90,7 +90,7 @@
 //! but not cached, reported under `region.notecard-cache-entries` /
 //! `region.notecard-cache-bytes` (docs/found/Q375.md records the divergence).
 //!
-//! The asset lookups are the pin's: `NotecardAssetIn` (5775-5785) takes the
+//! The asset lookups are the pin's: `NotecardAssetIn` (5777-5787) takes the
 //! first notecard item of that name in the prim's inventory, else the name
 //! read as an asset key; `LinkNotecardAssets` (6387-6398) walks the link's
 //! prims in order for the first named notecard, else the name as a key. The
@@ -102,9 +102,11 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use ferroan_config::Config;
 use ferroan_diag::{Kind, drop_bound};
+use tokio::sync::mpsc::{Receiver, error::TryRecvError};
 use uuid::Uuid;
 
 use crate::objects::InventoryItem;
@@ -113,6 +115,14 @@ use crate::objects::InventoryItem;
 /// `kvp.Value.Type == (int)AssetType.Notecard` at 5780 and 6393; the same 7
 /// the inventory paths carry).
 pub const ASSET_TYPE_NOTECARD: i32 = 7;
+
+/// The asset type number of a script's own inventory item
+/// (`AssetType.LSLText`, the pin's `item.Type == (int)AssetType.LSLText ||
+/// item.Type == 10` at `PhloxEngine.cs` 2145 — the two tests are the same
+/// number and the fan-out walks them as one). `TaskInventoryItem.Type` is
+/// the stored row's `asset_type`, as the XML reader (`xml_read.rs`'s `Type`
+/// element) and Q476's grant read carry it.
+pub const ASSET_TYPE_LSL_TEXT: i32 = 10;
 
 /// Halcyon's `NOTECARD_CACHE_TIMEOUT_MS`: an entry is dropped when its last
 /// read is more than this many milliseconds before the sweep's clock
@@ -144,7 +154,7 @@ pub const NOTECARD_LINE_BYTES_DEFAULT: i32 = 1024;
 pub const NOTECARD_LINE_BYTES_MAX: i32 = 65_535;
 
 /// `MaxChatBytes` (1563): SL's 1024 bytes of UTF-8 for a chat line, which
-/// the DEBUG_CHANNEL error shout is cut to (`ShoutError`, 657-662).
+/// the DEBUG_CHANNEL error shout is cut to (`ShoutError`, 658-663).
 pub const MAX_CHAT_BYTES: usize = 1024;
 
 /// The pin's five pause numbers (`LSLSystemAPI.cs` 348-359): the count miss's
@@ -179,7 +189,7 @@ const NOTECARD_EMBEDDED_ITEMS_MARKER: &[u8] =
 
 /// Does the notecard asset carry embedded inventory items? SL
 /// llGetNotecardLine: a notecard with items embedded in it makes the call
-/// answer EOF, and the card holds no lines (`HasEmbeddedItems`, 19558-19566:
+/// answer EOF, and the card holds no lines (`HasEmbeddedItems`, 19558-19567:
 /// the marker, then up to five digits whose value must not be zero, the
 /// count guard stopping at 100000).
 #[must_use]
@@ -200,7 +210,7 @@ pub fn has_embedded_items(data: &[u8]) -> bool {
 }
 
 /// The text of a notecard asset, without the header before it and the `}`
-/// after it (`StripNotecardHeader`, 19575-19597). "Text length N" counts
+/// after it (`StripNotecardHeader`, 19575-19596). "Text length N" counts
 /// bytes of UTF-8: the header is found and the text cut in the asset's bytes,
 /// and only then decoded. A text that is not the "Linden text" form is the
 /// whole asset decoded; a declared length that does not fit, or is missing or
@@ -239,9 +249,7 @@ pub fn strip_notecard_header(data: &[u8]) -> String {
         return String::from_utf8_lossy(&data[body_start..end]).into_owned();
     }
     let mut body = String::from_utf8_lossy(&data[body_start..]).into_owned();
-    if body.ends_with("}\n") {
-        body.truncate(body.len() - 2);
-    } else if body.ends_with("\n}") {
+    if body.ends_with("}\n") || body.ends_with("\n}") {
         body.truncate(body.len() - 2);
     } else if body.ends_with('}') {
         body.truncate(body.len() - 1);
@@ -347,7 +355,7 @@ pub fn cut_to_utf8_bytes(text: &str, max: usize) -> String {
 }
 
 /// The DEBUG_CHANNEL error shout's text: the pin's `"Script error: "` prefix
-/// with the whole line cut to SL's 1024 bytes (`ShoutError` 657-662 through
+/// with the whole line cut to SL's 1024 bytes (`ShoutError` 658-663 through
 /// `CapChatBytes`).
 #[must_use]
 pub fn script_error_shout(body: &str) -> String {
@@ -356,7 +364,7 @@ pub fn script_error_shout(body: &str) -> String {
 
 /// `Notecard '<name>' could not be found.` — the miss shout of the two ll
 /// calls, the segment call and every fetch failure, link variants included
-/// (5801, 5822, 5836 and the fetch path's 424/433).
+/// (5799, 5821, 5835 and the fetch path's 426/437).
 #[must_use]
 pub fn notecard_not_found_body(name: &str) -> String {
     format!("Notecard '{name}' could not be found.")
@@ -887,7 +895,7 @@ pub fn count_miss_sleep(cfg: &NotecardConfig, chat_throttle: bool, sleep_100: bo
 }
 
 /// The pause a line or segment miss leaves (`llGetNotecardLine` 5821-5825,
-/// `iwGetNotecardSegment` 5836): the shout's 15 ms under `ChatThrottle` and
+/// `iwGetNotecardSegment` 5835): the shout's 15 ms under `ChatThrottle` and
 /// nothing else — `ScriptShoutError` is `ShoutError` then `ChatSleep`, and
 /// the miss paths take no `NotecardSleep`.
 #[must_use]
@@ -908,7 +916,7 @@ pub fn link_miss_sleep(chat_throttle: bool, any_part: bool) -> u32 {
     }
 }
 
-/// The notecard an ll call reads (`NotecardAssetIn` 5775-5785): the asset id
+/// The notecard an ll call reads (`NotecardAssetIn` 5777-5787): the asset id
 /// of the first notecard item of `name` in the prim's inventory, else
 /// `key` — the name read as an asset key, the caller's OpenMetaverse
 /// `UUID.TryParse` port ([`crate::omv_uuid`]), nil when the name is not one
@@ -942,6 +950,149 @@ pub fn link_notecard_assets(parts: &[&[InventoryItem]], name: &str, key: Uuid) -
         }
     }
     if key != Uuid::nil() { Some(key) } else { None }
+}
+
+/// What the fetch answers the event with — the pin's `answer` closures
+/// (`AnswerNotecardRead` 406-442 at Pin10: `c => c.LineCount.ToString()`,
+/// `c => NotecardLineAnswer(c, lineNum)` and the segment's). The read rides
+/// the job so the answer is computed where the card lands, as the pin
+/// computes it inside the fetch itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotecardRead {
+    /// `llGetNumberOfNotecardLines` and `iwGetLinkNumberOfNotecardLines`:
+    /// the card's line count as text.
+    Count,
+    /// `llGetNotecardLine` and `iwGetLinkNotecardLine`: the line at the
+    /// number, cut to the configured cap (`NotecardLineAnswer` 502-508).
+    Line(i32),
+    /// `iwGetNotecardSegment` and `iwGetLinkNotecardSegment`: the segment of
+    /// the line (`NotecardSegmentAnswer` 510-527), uncapped as the pin's is.
+    Segment {
+        /// The line the segment is cut from.
+        line: i32,
+        /// The first UTF-16 unit the segment starts at.
+        start_offset: i32,
+        /// The most UTF-16 units the segment carries.
+        max_length: i32,
+    },
+}
+
+impl NotecardRead {
+    /// The pause the call leaves after the answer, as the pin's callers do
+    /// (`NotecardCountSleep` 365-371, `NotecardLineSleep` 377-386, and the
+    /// two segment callers' cached-line rule at 5838-5841 and 6372-6374):
+    /// the count and line reads take `NotecardPause`'s numbers, the segments
+    /// Halcyon's whatever that key says. `cached` is [`NotecardCache::try_get`]'s
+    /// answer — true when the cache held the card.
+    #[must_use]
+    pub fn answer_sleep(&self, cfg: &NotecardConfig, cached: bool) -> u32 {
+        match self {
+            Self::Count => count_answer_sleep(cfg, cached),
+            Self::Line(line) => line_answer_sleep(cfg, cached, *line),
+            Self::Segment {
+                line, start_offset, ..
+            } => segment_answer_sleep(cfg, cached, *line, *start_offset),
+        }
+    }
+
+    /// The event's text for `card`: the count as text, the line cut to
+    /// `cap` bytes as the pin cuts line reads only, or the segment uncapped.
+    #[must_use]
+    pub fn answer_text(&self, card: &Card, cap: usize) -> String {
+        match self {
+            Self::Count => card.line_count().to_string(),
+            Self::Line(line) => notecard_line_answer(card, *line, cap),
+            Self::Segment {
+                line,
+                start_offset,
+                max_length,
+            } => notecard_segment_answer(card, *line, *start_offset, *max_length),
+        }
+    }
+}
+
+/// One cache-missed read bound for the region's notecard worker (Q375): the
+/// fetch the pin queues on its thread pool (`AnswerNotecardRead` 415-439)
+/// with everything the answer owes. The worker fetches `asset` and hands the
+/// job and what came back to the frame, which caches the card, answers the
+/// asker's prim's scripts and shouts the miss — the job rides back with the
+/// answer, so the frame never re-resolves what the call resolved.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NotecardJob {
+    /// The notecard asset to fetch.
+    pub asset: Uuid,
+    /// The asking script's item — the pin's `m_itemID`, the fan-out's asker
+    /// (`PostDataserverToPrim`'s `asker`, `PhloxEngine.cs` 2137).
+    pub asker: Uuid,
+    /// The asker's part's local id. The fan-out runs on the asker's prim
+    /// (`PostDataserverEvent` posts to `m_host`, `LSLSystemAPI.cs` 19546),
+    /// whatever prim held the notecard.
+    pub asker_part: u32,
+    /// The query key the call drew (`NewDataserverQuery` 846-850), compact:
+    /// the event's key and the call's answer intern to the same key.
+    pub query: [u8; 16],
+    /// What the event carries.
+    pub read: NotecardRead,
+    /// The card's name as the script passed it, for the fetch-failure shout
+    /// (`ShoutError("Notecard '<name>' could not be found.")` 426, 437).
+    pub name: String,
+}
+
+/// What the worker's fetch found — the pin's fetch half
+/// (`AnswerNotecardRead` 415-439): the parsed card, or the fetch failure.
+/// The pin's three failure branches and its catch all answer one thing
+/// (420-428, 433-438): the miss shout, no dataserver event, and no pause.
+/// Ferroan's client collapses "no asset" and "empty data" into one answer
+/// (`remote_asset.rs`'s `get`), so a zero-byte notecard asset takes the
+/// failure shape where the pin would answer the empty card; the difference
+/// is recorded in docs/found/Q375.md.
+#[derive(Debug)]
+pub enum NotecardFetch {
+    /// The card the asset's bytes hold ([`Card::from_asset`], the pin's
+    /// embedded-items and header rules included).
+    Card(Arc<Card>),
+    /// The fetch found no notecard: the service gave no asset, no data, a
+    /// type other than a notecard's, or the call itself failed.
+    Failed,
+}
+
+/// The queue the frame's fetch jobs travel on, mirroring
+/// [`crate::buy::BuyInbox`]: the region's notecard worker takes the receiver
+/// once and fetches each admitted job, freeing its `region.notecard-fetch-jobs`
+/// slot as it goes.
+pub struct NotecardInbox {
+    rx: Receiver<NotecardJob>,
+    waiting: Arc<AtomicUsize>,
+}
+
+impl NotecardInbox {
+    /// Pair a receiver with the counter the frame reserves against.
+    pub fn new(rx: Receiver<NotecardJob>, waiting: Arc<AtomicUsize>) -> Self {
+        Self { rx, waiting }
+    }
+
+    /// Take the next job, freeing its slot when one arrives. `None` once the
+    /// channel is closed and drained.
+    pub async fn recv(&mut self) -> Option<NotecardJob> {
+        let job = self.rx.recv().await?;
+        self.free_slot();
+        Some(job)
+    }
+
+    /// The non-blocking [`Self::recv`].
+    pub fn try_recv(&mut self) -> Result<NotecardJob, TryRecvError> {
+        match self.rx.try_recv() {
+            Ok(job) => {
+                self.free_slot();
+                Ok(job)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    fn free_slot(&self) {
+        self.waiting.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 #[cfg(test)]
@@ -1232,7 +1383,11 @@ mod tests {
             Uuid::from_bytes(bytes)
         };
         for i in 0..NOTECARD_CACHE_ENTRIES {
-            cache.cache(id_of(u8::try_from(i).expect("fits a byte")), Arc::clone(&small), 1);
+            cache.cache(
+                id_of(u8::try_from(i).expect("fits a byte")),
+                Arc::clone(&small),
+                1,
+            );
         }
         assert_eq!(cache.len(), NOTECARD_CACHE_ENTRIES);
         let one_past = id_of(0xFF);
@@ -1432,10 +1587,7 @@ mod tests {
         let first_part = [item("card", ASSET_TYPE_NOTECARD, first_asset)];
         let second_part = [item("card", ASSET_TYPE_NOTECARD, card_asset)];
         let parts: Vec<&[InventoryItem]> = vec![&[], &first_part, &second_part];
-        assert_eq!(
-            link_notecard_assets(&parts, "card", key),
-            Some(first_asset)
-        );
+        assert_eq!(link_notecard_assets(&parts, "card", key), Some(first_asset));
         let other_part = [item("x", ASSET_TYPE_NOTECARD, Uuid::new_v4())];
         let parts: Vec<&[InventoryItem]> = vec![&[], &other_part];
         assert_eq!(link_notecard_assets(&parts, "card", key), Some(key));
