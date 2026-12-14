@@ -131,6 +131,15 @@ const CV_FLAGS_NEG: &str = "34c00000-0000-4000-8000-000000000017";
 const CV_CATEGORY_WORD: &str = "34c00000-0000-4000-8000-000000000018";
 const CV_PRICE_BIG: &str = "34c00000-0000-4000-8000-000000000019";
 
+/// The `profilePartner` the profile-update phase seeds: an owned id neither write
+/// can produce, so the column's assertion below can fail.
+/// [`UserProfileProperties::new`] leaves `partner_id` at the nil UUID, which is
+/// what seeding this column to `ZERO_UUID` would have made it: a write that named
+/// the column and stored the model's default would then dump the same nil the
+/// seed held and the assertion would pass. [`seed_profile_for_the_updates`]
+/// seeds this instead.
+const PARTNER_SEED: &str = "34c00000-0000-4000-8000-00000000001a";
+
 /// Every `classified_info*` key [`read_all`] answers, and the oracle reads the
 /// body's own keys with that prefix rather than a list of its own. This is the
 /// Rust side's half of that contract: a key the plugin answers and this list
@@ -1676,7 +1685,9 @@ async fn profile_updates(store: &ProfilesStore) -> Value {
 /// writes could not tell a write that landed from one that stored nothing.
 /// `profileImage` and `profileFirstImage` are seeded swapped against the write's
 /// pair for the same reason, and `profilePartner` — the one column neither write
-/// names — keeps a value the dump can show standing.
+/// names — is seeded [`PARTNER_SEED`], an owned id rather than the nil
+/// `UserProfileProperties::new()` leaves `partner_id` at, because a column seeded
+/// to the value a clobbering write would store proves nothing.
 async fn seed_profile_for_the_updates(raw: &sqlx::postgres::PgPool, user: &str) {
     seed(
         raw,
@@ -1685,7 +1696,7 @@ async fn seed_profile_for_the_updates(raw: &sqlx::postgres::PgPool, user: &str) 
          $9::uuid, $10)",
         &[
             user,
-            ZERO_UUID,
+            PARTNER_SEED,
             "http://seeded.invalid",
             "seeded want",
             "seeded skills",
@@ -1724,9 +1735,10 @@ fn assert_profile_updates_landed(dump: &Value, who: &str) {
     }
     assert_eq!(
         cell_rendered(&row["profilePartner"]),
-        ZERO_UUID,
+        PARTNER_SEED,
         "{who}: profilePartner is the one column neither UPDATE names, so the \
-         seeded value stands"
+         seeded value stands, and the seed is an owned id the writes cannot \
+         produce rather than the nil the model defaults to"
     );
     assert_eq!(
         cell_clr(dump, "userprofile", "useruuid", C, "profileWantToMask"),
