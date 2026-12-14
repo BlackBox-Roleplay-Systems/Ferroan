@@ -376,7 +376,14 @@ impl RemoteAdmin {
             Ok(request) => request,
             Err(error) => {
                 // 1176–1189: a body the deserializer refuses is logged as a
-                // warning and answered 404 with no body.
+                // warning and answered 404 with no body. The body argument
+                // stays whole: the record takes the body's length alone, its
+                // hex excerpt stops at `ferroan_diag`'s 256 bytes and its
+                // error field at the crate's 4096, so the ring line is
+                // bounded without a sample here. The error text is the half
+                // the record does not bound — it also goes into the warning
+                // below, which carries no cap of its own — so the parse
+                // quotes it through [`sample`].
                 ferroan_diag::log_malformed("remote-admin", body, &error);
                 tracing::warn!(
                     target: "ferroan::remote-admin",
@@ -791,7 +798,7 @@ impl MethodCall {
     fn parse(body: &[u8]) -> Result<Self, String> {
         let document = xml::parse_document(body).map_err(|error| error.to_string())?;
         if document.name != "methodCall" {
-            return Err(format!("the root element is {}", document.name));
+            return Err(format!("the root element is {}", sample(&document.name)));
         }
         let method = document
             .child("methodName")
@@ -914,7 +921,7 @@ impl Value {
                 kind.text()
                     .trim()
                     .parse::<i32>()
-                    .map_err(|_| format!("'{}' is not an integer", kind.text()))
+                    .map_err(|_| format!("'{}' is not an integer", sample(&kind.text())))
                     .map(i64::from)?,
             ),
             // The pinned deserializer converts the text by Int16 rules and
@@ -928,7 +935,7 @@ impl Value {
                 Ok(0) => Self::Boolean(false),
                 Ok(1) => Self::Boolean(true),
                 Ok(_) => Self::String(kind.text().to_owned()),
-                Err(_) => return Err(format!("'{}' is not a boolean", kind.text())),
+                Err(_) => return Err(format!("'{}' is not a boolean", sample(&kind.text()))),
             },
             // Overflow saturates to infinity on both sides, which `http.json`
             // records (`1e999` answers the cast fault, not a 404), the pinned
@@ -943,9 +950,11 @@ impl Value {
                     "nan" => f64::NAN,
                     "infinity" | "+infinity" => f64::INFINITY,
                     "-infinity" => f64::NEG_INFINITY,
-                    "inf" | "+inf" | "-inf" => return Err(format!("'{}' is not a number", text)),
+                    "inf" | "+inf" | "-inf" => {
+                        return Err(format!("'{}' is not a number", sample(&text)));
+                    }
                     _ => double_number(text.trim())
-                        .map_err(|_| format!("'{}' is not a number", text))?,
+                        .map_err(|_| format!("'{}' is not a number", sample(&text)))?,
                 };
                 Self::Double(value)
             }
@@ -966,7 +975,7 @@ impl Value {
                             .collect::<String>()
                             .as_bytes(),
                     )
-                    .map_err(|_| format!("'{}' is not base64", kind.text()))?,
+                    .map_err(|_| format!("'{}' is not base64", sample(&kind.text())))?,
             ),
             "nil" => Self::Nil,
             "array" => {
@@ -998,9 +1007,28 @@ impl Value {
                 }
                 Self::Struct(members)
             }
-            other => return Err(format!("the value element is {other}")),
+            other => return Err(format!("the value element is {}", sample(other))),
         })
     }
+}
+
+/// The prefix of an offending text that a parse error quotes. The offending
+/// text is the caller's own and may be as large as `remote-admin.request-body`
+/// allows, and the error reaches two records: `ferroan_diag`'s ring line,
+/// which the crate's own caps bound, and `dispatch`'s warning, which carries
+/// no cap. The prefix keeps the warning bounded and appends the text's full
+/// length, so the size of the request stays observable without its bytes in
+/// the record.
+fn sample(text: &str) -> String {
+    const LIMIT: usize = 160;
+    if text.len() <= LIMIT {
+        return text.to_owned();
+    }
+    let mut end = LIMIT;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}… ({} bytes)", &text[..end], text.len())
 }
 
 /// One `<double>` member's text, measured against the pinned deserializer in
@@ -1142,5 +1170,32 @@ fn write_value(out: &mut String, value: &Value) {
             out.push_str("</struct>");
         }
         Value::Endpoint => out.push_str("<nil/>"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sample;
+
+    /// A parse error quotes a fixed prefix of the caller's text, cut on a
+    /// character boundary, with the text's full length: the warning line
+    /// carries no cap of its own and the offending text is the caller's own.
+    #[test]
+    fn a_long_offending_text_is_cut_on_a_character_boundary() {
+        let long = "a".repeat(4000);
+        let cut = sample(&long);
+        assert!(cut.starts_with(&long[..160]));
+        assert!(cut.ends_with("(4000 bytes)"));
+        assert!(cut.len() <= 160 + "… (4000 bytes)".len());
+
+        // A cut inside a multi-byte character would panic the slice; this
+        // text puts byte 160 in the middle of one.
+        let split = format!("{}é{}", "a".repeat(159), "b".repeat(200));
+        let cut = sample(&split);
+        assert!(cut.starts_with(&"a".repeat(159)));
+        assert!(!cut.contains('é'));
+
+        assert_eq!(sample(&"a".repeat(160)).len(), 160);
+        assert_eq!(sample("password"), "password");
     }
 }
