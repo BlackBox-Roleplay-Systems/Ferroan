@@ -70,6 +70,12 @@ avatar-fly-up
 avatar-fly-down
 avatar-fly-to-walk
 avatar-mass
+avatar-platform
+avatar-platform-drop
+avatar-stand-15
+avatar-stand-60
+avatar-stairs
+avatar-loose-gate
 sit-ray
 inertia
 fast-body

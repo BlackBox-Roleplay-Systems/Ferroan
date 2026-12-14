@@ -1079,6 +1079,24 @@ impl Physics {
         self.with_scene(move |scene| Ok(scene.read_character_mass(handle)))
     }
 
+    /// Test read-out: the step-up gate's verdict for one character at one
+    /// explicit velocity and dt, without stepping (3255-3281, the call the
+    /// step makes at 4246), with the controller state the gate read, or
+    /// `None` when the scene holds no such character. Q148's loose-gate probe
+    /// reflects the pin's own `LooseObjectInStep` (`avatar-loose-gate.txt`), so
+    /// the recording's case lines compare against what the port's gate really
+    /// computed instead of against a second derivation of 3255-3281 inside the
+    /// test.
+    #[cfg(test)]
+    pub fn scene_character_step_up_gate(
+        &self,
+        handle: u32,
+        velocity: [f32; 3],
+        dt: f32,
+    ) -> Result<Option<crate::native::GateReadout>, NativeError> {
+        self.with_scene(move |scene| Ok(scene.read_character_step_up_gate(handle, velocity, dt)))
+    }
+
     /// `RemoveCharacter` (3760): the query marker, the controller and the
     /// two shapes leave the scene.
     pub fn remove_scene_character(&self, handle: u32) -> Result<(), NativeError> {
