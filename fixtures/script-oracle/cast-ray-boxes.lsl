@@ -40,7 +40,7 @@ string Dump(list L)
     while (i < n)
     {
         integer t = llGetListEntryType(L, i);
-        if (t == TYPE_KEY || t == TYPE_STRING) s = s + " k:" + (string)llList2String(L, i);
+        if (t == TYPE_KEY || t == TYPE_STRING) s = s + " " + (string)t + ":" + (string)llList2String(L, i);
         else if (t == TYPE_INTEGER) s = s + " i:" + (string)llList2Integer(L, i);
         else if (t == TYPE_FLOAT) s = s + " f:" + F(llList2Float(L, i));
         else if (t == TYPE_VECTOR) s = s + " v:" + V(llList2Vector(L, i));

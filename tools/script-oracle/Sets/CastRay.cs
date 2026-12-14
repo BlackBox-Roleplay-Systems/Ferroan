@@ -72,8 +72,9 @@
 //
 // The answers are the script's own exact F and V text over the list's
 // elements — Dump writes the length, then every element typed and valued
-// (llGetListEntryType's TYPE_KEY for the keys, the count suffix last) — one
-// llSay line per case on channel 0, and the refused cast's DEBUG_CHANNEL
+// (each key and string element as its llGetListEntryType number — the pin
+// answers TYPE_KEY, 4, for the answer's item ids — the count suffix last) —
+// one llSay line per case on channel 0, and the refused cast's DEBUG_CHANNEL
 // shout as its own line. The `cast` lines are the engine's own account of the
 // run: every five-argument call's asked count and answered hit count, in call
 // order, which is where the asked formula min(256, count + ownPrims) and the
@@ -277,10 +278,17 @@ internal static partial class Program
     // ── The scripts ──────────────────────────────────────────────────────────
 
     // Dump writes the answer's whole shape: the length, then every element
-    // typed and valued — the key as its text, the integers and the count as
-    // numbers, the vectors as the exact F/V text — so an element in the wrong
-    // place, a wrong key, a count that disagrees with the hits and a normal
-    // that reads differently all fail the compare.
+    // typed and valued — each key and string element as the llGetListEntryType
+    // number the engine answered for it and its text, the integers and the
+    // count as numbers, the vectors as the exact F/V text — so an element in
+    // the wrong place, a wrong key, a count that disagrees with the hits and a
+    // normal that reads differently all fail the compare. The number is the
+    // element's type, not a shared prefix: the body adds the item id's text
+    // (17718, `results.Add(itemID.ToString())`) and the pin's
+    // llGetListEntryType answers TYPE_KEY (4) for it, a string its UUID parse
+    // accepts (16126-16129), so the recorded lines carry 4 where a string
+    // element would carry 3 — the first-pass review's check 4, which a shared
+    // " k:" prefix for both types could not tell apart.
     private const string DumpFunc =
         "string Dump(list L)\n{\n"
         + "    integer n = llGetListLength(L);\n"
@@ -288,7 +296,7 @@ internal static partial class Program
         + "    integer i = 0;\n"
         + "    while (i < n)\n    {\n"
         + "        integer t = llGetListEntryType(L, i);\n"
-        + "        if (t == TYPE_KEY || t == TYPE_STRING) s = s + \" k:\" + (string)llList2String(L, i);\n"
+        + "        if (t == TYPE_KEY || t == TYPE_STRING) s = s + \" \" + (string)t + \":\" + (string)llList2String(L, i);\n"
         + "        else if (t == TYPE_INTEGER) s = s + \" i:\" + (string)llList2Integer(L, i);\n"
         + "        else if (t == TYPE_FLOAT) s = s + \" f:\" + F(llList2Float(L, i));\n"
         + "        else if (t == TYPE_VECTOR) s = s + \" v:\" + V(llList2Vector(L, i));\n"
