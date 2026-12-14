@@ -1189,7 +1189,10 @@ mod tests {
     #[test]
     fn the_nav_options_read_the_pins_type_tests() {
         let none = BotOptions::new();
-        assert_eq!(read_nav_options(&none), (false, DEFAULT_TELEPORT_AFTER_MS));
+        // The pin's 60 s default as a literal (`BotManager.cs` 166's
+        // `DEFAULT_TELEPORT_AFTER_MS = 60_000`): the expected value is the
+        // pin's answer, not the constant under test's own name.
+        assert_eq!(read_nav_options(&none), (false, 60_000));
         // Option 0: only the integer 1 sets the flag. The float 1.0 fails the
         // `is int` test, and so does the integer 2.
         let mut options = BotOptions::new();
@@ -1217,8 +1220,8 @@ mod tests {
         options.insert(1, BotOptionValue::Vector([1.0; 3]));
         assert_eq!(
             read_nav_options(&options).1,
-            DEFAULT_TELEPORT_AFTER_MS,
-            "a vector fails both type tests and leaves the default"
+            60_000,
+            "a vector fails both type tests and leaves the pin's 60 s default"
         );
     }
 

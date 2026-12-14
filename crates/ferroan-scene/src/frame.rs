@@ -31688,9 +31688,10 @@ mod tests {
         // The options dictionary (633–643): key 0 is the follow-indefinitely
         // flag and only an integer 1 sets it (639–640); key 1 is the
         // teleport-after seconds and only an integer or a float reads, through
-        // `Convert.ToSingle(...) * 1000f` (641–642). Four sets on one bot
-        // record four parses: the admitted pair, an int 2 against an int 10,
-        // the wrong types, and the null dictionary (637's guard).
+        // `Convert.ToSingle(...) * 1000f` (641–642). Seven sets on one bot
+        // record seven parses: the admitted pair, an int 2 against an int 10,
+        // the wrong types, the cast's three edge floats, and the null
+        // dictionary (637's guard).
         {
             let s = "nav-options";
             let mut scene = bare_scene();

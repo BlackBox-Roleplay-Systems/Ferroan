@@ -303,7 +303,7 @@ reasons are at the tests.
 that last refusal as behaviour rather than as a fixture comparison, because
 Ferroan has no persistence call to compare yet.
 
-Thirty more run the pinned `BotManager`'s navigation and follow doors over the
+Thirty-two more run the pinned `BotManager`'s navigation and follow doors over the
 Q634 doubles. Each stops the pin's own `m_navPollTimer` by reflection before
 any door runs and fires the private `NavPollTick` through `MethodInfo`, so a
 scenario drives exactly the polls it records; the helpers are `NavPoll`,
