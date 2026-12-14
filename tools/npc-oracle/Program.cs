@@ -2703,6 +2703,85 @@ static class NpcOracle
             }
         }),
 
+        // An extreme hold (727's cast): X of 1e18 seconds pushes the product
+        // past the range of long, and the conversion is what C#'s out-of-range
+        // float-to-long answers. The deadline is the door's TickCount64 plus
+        // that count (664, unchecked), so the hold is not in the future and
+        // the next poll ends it (765-767) as the zero hold does. The two flag
+        // relations record the deadline's side of the door's own tick; the
+        // value itself stays a relation, never a number. Ferroan's port
+        // reproduces the conversion's answer and sums with wrapping_add
+        // (frame.rs's Wait arm); docs/found/Q634.md records this observation
+        // with the platform and date.
+        ("nav-wait-extreme", run =>
+        {
+            var world = NewBotWorld();
+            StopNavPoll(world);
+            try
+            {
+                UUID owner = UUID.Random();
+                SeatOwner(world.Scene, owner, "owner-look");
+                UUID bot = CreateOne(world, owner);
+                ScenePresence botSp = world.Scene.GetScenePresence(bot);
+                List<Vector3> points = Points((1e18f, 0, 0), (140, 128, 25));
+                long before = Environment.TickCount64;
+                Probe(() => world.Bots.SetBotNavigationPoints(
+                    bot, points, Modes(TravelMode.Wait, TravelMode.Walk), null, owner));
+                long deadline = (long)BotDataField(BotDataOf(world.Bots, bot), "NavWaitUntil");
+                MoveState(run, botSp, "hold_");
+                NavState(run, world, bot, "hold_");
+                run.Flag("hold_wait_in_future", Environment.TickCount64 < deadline);
+                // The deadline sits more than a second below the door's own
+                // reading: the conversion's far-past answer, not a saturated
+                // maximum, which a zero clock would read as a future hold.
+                run.Flag("hold_deadline_past", deadline < before - 1000);
+                NavPoll(world);
+                MoveState(run, botSp, "poll_");
+                NavState(run, world, bot, "poll_");
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // A NaN hold (727's `Math.Max(0f, X)` and the `(long)` cast of a NaN
+        // product): the two relations record, as a pair, which way the pin's
+        // NaN went — a deadline at the door's own tick (a zero millisecond
+        // count) or one far in the past (the conversion's far-past answer).
+        // Either way the hold is not in the future and the next poll ends it
+        // (765-767); docs/found/Q634.md records the observed answer beside
+        // Ferroan's guard, which maps a NaN X to zero seconds.
+        ("nav-wait-nan", run =>
+        {
+            var world = NewBotWorld();
+            StopNavPoll(world);
+            try
+            {
+                UUID owner = UUID.Random();
+                SeatOwner(world.Scene, owner, "owner-look");
+                UUID bot = CreateOne(world, owner);
+                ScenePresence botSp = world.Scene.GetScenePresence(bot);
+                List<Vector3> points = Points((float.NaN, 0, 0), (140, 128, 25));
+                long before = Environment.TickCount64;
+                Probe(() => world.Bots.SetBotNavigationPoints(
+                    bot, points, Modes(TravelMode.Wait, TravelMode.Walk), null, owner));
+                long deadline = (long)BotDataField(BotDataOf(world.Bots, bot), "NavWaitUntil");
+                long after = Environment.TickCount64;
+                NavState(run, world, bot, "hold_");
+                run.Flag("hold_wait_in_future", Environment.TickCount64 < deadline);
+                run.Flag("hold_deadline_at_the_door", deadline >= before && deadline <= after);
+                run.Flag("hold_deadline_past", deadline < before - 1000);
+                NavPoll(world);
+                MoveState(run, botSp, "next_");
+                NavState(run, world, bot, "next_");
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
         // The options dictionary (633-643): key 0 is the follow-indefinitely
         // flag and only an `int` 1 sets it (639-640); key 1 is the
         // teleport-after seconds and only an `int` or `float` reads, through

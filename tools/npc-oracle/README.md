@@ -48,7 +48,7 @@ of the row is not recorded here: `ScenePresence.cs` is not compiled, so the
 clamp, the terrain lift, the fly rule, the sit pose and the stand pose are
 ported constants cited in the tests, as D193 records.
 
-Q634 adds the fifth fixture, `navigation.txt`: thirty scenarios that run the
+Q634 adds the fifth fixture, `navigation.txt`: thirty-two scenarios that run the
 pinned `BotManager`'s navigation and follow doors — `SetBotNavigationPoints`
 (620–647), `StartFollowingAvatar` (1082–1105) and the 500 ms poll's
 `NavPollTick` (749–837) — with the module's `MoveToTarget` (246–272) and
@@ -324,6 +324,16 @@ scenario drives exactly the polls it records; the helpers are `NavPoll`,
   the seconds ride the point's X (723–727) — recording the hold's deadline as
   the relation it is and letting the zero and negative holds expire at the
   next poll.
+- `nav-wait-extreme` and `nav-wait-nan` run the hold at the cast's edges
+  (727): X of 1e18 seconds pushes the product past the range of long, and the
+  pin's out-of-range conversion stores a deadline far below the door's own
+  `TickCount64` reading (`hold_wait_in_future false`, `hold_deadline_past
+  true`), which the poll ends at once; a NaN X records the deadline at the
+  door's own tick (`hold_deadline_at_the_door true`), so `Math.Max(0f, NaN)`
+  answers the zero seconds and the NaN hold is the pin's zero hold. Both
+  expire the same way the others do — the next poll ends them and the node
+  after starts (docs/found/Q634.md records the observation with the platform
+  and date).
 - `nav-follow-indefinitely` runs the loop arm: the index back to zero at the
   list's end, the restart held to the next poll, and the relaunch.
 - `nav-arrive-advance` and `nav-arrive-last` run the arrival test at its

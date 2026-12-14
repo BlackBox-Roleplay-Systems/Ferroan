@@ -10656,20 +10656,31 @@ impl Scene {
             // go on; the poll's wait pass ends the hold. The seconds ride the
             // point's X (723–727), clamped at zero from below and formed as
             // the pin forms them: `(long)(Math.Max(0f, target.X) * 1000f)`.
-            // A NaN X answers 0 either way, the pin's `(long)` cast of a NaN
-            // product being zero too.
+            // `Math.Max`'s comparison clamps a NaN X to the zero seconds —
+            // the pin's NaN hold is its zero hold, as the `nav-wait-nan`
+            // observation records — so the seconds never carry a NaN.
             crate::bot::TravelMode::Wait => {
                 self.stop_move_to_target(bot);
                 let seconds = if target[0] > 0.0 { target[0] } else { 0.0 };
-                let milliseconds = (seconds * 1000.0_f32) as i64;
+                let product = seconds * 1000.0_f32;
+                // The pin's cast (727's `(long)`): an in-range product
+                // truncates as Rust's `as` does, and a product past the range
+                // answers C#'s `long.MinValue` — the `nav-wait-extreme`
+                // observation records that far-past deadline (.NET 10, x64,
+                // 2026-12-14, docs/found/Q634.md) — where Rust's `as`
+                // saturates to `i64::MAX` instead.
+                let milliseconds = if product >= i64::MAX as f32 {
+                    i64::MIN
+                } else {
+                    product as i64
+                };
                 if let Some(record) = self.bots.record_mut(bot) {
                     // `HoldBot` (662–667): the hold ends at the deadline, and
-                    // the pin's sum is unchecked (664): a Wait point whose X
-                    // pushes the cast past the range — C#'s `(long)` saturates
-                    // (727) as Rust's `as` does — wraps the deadline negative
-                    // and reads as due at the next poll. `wrapping_add` is
-                    // that sum in a build that would otherwise panic on the
-                    // overflow; saturating would diverge by never expiring.
+                    // the pin's sum is unchecked (664). `wrapping_add` is that
+                    // sum in a build that would otherwise panic on the
+                    // overflow; with the MinValue cast the deadline is
+                    // negative for every clock reading — zero included, as
+                    // the pin's is — and reads as due at the next poll.
                     record.nav_waiting = true;
                     record.nav_wait_until = scene_now_ms().wrapping_add(milliseconds);
                     record.nav_index += 1;
@@ -31303,7 +31314,12 @@ mod tests {
     /// * `after_move_calls` — the seat the module's recorder hung off is gone
     ///   with the deleted presence.
     /// * The wait deadlines — the wall clock's; `hold_wait_in_future` carries
-    ///   the relation, and the zero and negative holds expire at the next poll.
+    ///   the relation for every hold, and the extreme hold's
+    ///   `hold_deadline_past` compares against the deadline the converted cast
+    ///   stores. The NaN hold's two deadline flags record which answer the
+    ///   pin's `Math.Max` clamp produced — the zero seconds, observed — and
+    ///   stay on the oracle side: Ferroan's guard answers the same zero, and
+    ///   the stage comparison carries the verdict.
     /// * The options dictionaries — Ferroan resolves the two fields the pin
     ///   reads back and drops the map (docs/found/Q634.md); the fixture's
     ///   parsed fields carry the comparison, and the pin's string option is a
@@ -31572,6 +31588,83 @@ mod tests {
                 ),
                 owner
             ));
+            nav_poll_once(&mut scene);
+            compare_move_stage(&rows, s, "next_", &scene, bot, false);
+            compare_nav_stage(&rows, s, "next_", &scene, bot);
+        }
+
+        // An extreme hold (727's cast): the product is past the range of long
+        // and the conversion answers C#'s `long.MinValue`, so the deadline is
+        // far below the clock's reading and the poll ends the hold at once
+        // (765–767). The observation is the `nav-wait-extreme` scenario
+        // (.NET 10, x64, 2026-12-14; docs/found/Q634.md), and the port
+        // reproduces the cast rather than Rust's saturating `as`.
+        {
+            let s = "nav-wait-extreme";
+            let mut scene = bare_scene();
+            let owner = Uuid::from_u128(63465);
+            seat_owner(&mut scene, owner, 1);
+            let bot = create_bot(&mut scene, bot_input(owner, Uuid::nil(), "", true))
+                .expect("the create");
+            assert!(set_nav_points(
+                &mut scene,
+                bot,
+                nav_input(
+                    &[[1e18, 0.0, 0.0], [140.0, 128.0, 25.0]],
+                    vec![crate::bot::TravelMode::Wait, crate::bot::TravelMode::Walk],
+                    opts(&[])
+                ),
+                owner
+            ));
+            compare_move_stage(&rows, s, "hold_", &scene, bot, false);
+            compare_nav_stage(&rows, s, "hold_", &scene, bot);
+            let deadline = nav_record(&scene, bot).expect("the record").nav_wait_until;
+            assert_eq!(
+                flag(s, "hold_wait_in_future"),
+                scene_now_ms() < deadline,
+                "{s}: hold_wait_in_future"
+            );
+            assert_eq!(
+                flag(s, "hold_deadline_past"),
+                deadline < scene_now_ms() - 1000,
+                "{s}: hold_deadline_past"
+            );
+            nav_poll_once(&mut scene);
+            compare_move_stage(&rows, s, "poll_", &scene, bot, false);
+            compare_nav_stage(&rows, s, "poll_", &scene, bot);
+        }
+
+        // The NaN hold (727's `Math.Max(0f, X)`): the pin's comparison clamps
+        // the NaN to the zero seconds — `hold_deadline_at_the_door` records
+        // the deadline at the door's own tick, and `hold_deadline_past` reads
+        // false — so the hold is the pin's zero hold and the next poll ends
+        // it (765–767). Ferroan's guard answers the same zero seconds; the
+        // two deadline flags stay on the oracle side with this reason, and
+        // the stage comparison carries the verdict.
+        {
+            let s = "nav-wait-nan";
+            let mut scene = bare_scene();
+            let owner = Uuid::from_u128(63466);
+            seat_owner(&mut scene, owner, 1);
+            let bot = create_bot(&mut scene, bot_input(owner, Uuid::nil(), "", true))
+                .expect("the create");
+            assert!(set_nav_points(
+                &mut scene,
+                bot,
+                nav_input(
+                    &[[f32::NAN, 0.0, 0.0], [140.0, 128.0, 25.0]],
+                    vec![crate::bot::TravelMode::Wait, crate::bot::TravelMode::Walk],
+                    opts(&[])
+                ),
+                owner
+            ));
+            compare_nav_stage(&rows, s, "hold_", &scene, bot);
+            let deadline = nav_record(&scene, bot).expect("the record").nav_wait_until;
+            assert_eq!(
+                flag(s, "hold_wait_in_future"),
+                scene_now_ms() < deadline,
+                "{s}: hold_wait_in_future"
+            );
             nav_poll_once(&mut scene);
             compare_move_stage(&rows, s, "next_", &scene, bot, false);
             compare_nav_stage(&rows, s, "next_", &scene, bot);
@@ -32674,14 +32767,16 @@ mod tests {
         );
     }
 
-    /// Q634: the wait hold's deadline is the pin's unchecked sum, extreme
-    /// included. A Wait point whose X seconds push the millisecond count past
-    /// the range saturates the cast — C#'s `(long)` at 727 saturates as Rust's
-    /// `as` does — and the pin's `TickCount64 + ms` (664) wraps the deadline
-    /// negative, so the hold reads as due at the next poll. A checked build
-    /// that summed plainly would panic on the same input and take the frame
-    /// thread down; the fixture's holds are 30 s, 0 s and −5 s, and this is
-    /// the extreme the pin's own arithmetic answers.
+    /// Q634: the wait hold's deadline is the pin's unchecked sum of a cast
+    /// that answers its out-of-range value, extreme included. A Wait point
+    /// whose X seconds push the product past the range — C#'s `(long)` at 727
+    /// answers `long.MinValue`, and the `nav-wait-extreme` scenario records
+    /// that far-past deadline — and the port reproduces the cast, so the
+    /// deadline is negative for every clock reading, zero included, and the
+    /// hold ends at the next poll. A checked build that summed plainly would
+    /// panic on the same input and take the frame thread down; the fixture's
+    /// holds are 30 s, 0 s and −5 s, and this is the extreme the pin's own
+    /// arithmetic answers.
     #[test]
     fn a_huge_wait_hold_wraps_and_the_frame_keeps_ticking() {
         let mut scene = bare_scene();
@@ -32689,21 +32784,6 @@ mod tests {
         seat_owner(&mut scene, owner, 1);
         let bot =
             create_bot(&mut scene, bot_input(owner, Uuid::nil(), "", true)).expect("the create");
-        // The scene clock starts on its first read (`motion.rs`'s lazy
-        // `EPOCH`), and a filtered run can reach the door inside that first
-        // millisecond — where 0 plus i64::MAX does not wrap. The pin's
-        // `TickCount64` is milliseconds since boot and never reads zero in a
-        // region that is up, so warm the clock to a nonzero reading first:
-        // from 1 ms on, the pin-faithful sum is negative for any X that
-        // saturates the cast.
-        let warm = Instant::now();
-        while scene_now_ms() == 0 && warm.elapsed() < Duration::from_secs(2) {
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        assert!(
-            scene_now_ms() > 0,
-            "the scene clock left its zero reading within the bound"
-        );
         assert!(
             set_nav_points(
                 &mut scene,
@@ -32721,7 +32801,7 @@ mod tests {
         assert!(record.nav_waiting, "the hold is stored");
         assert!(
             record.nav_wait_until < 0,
-            "the deadline wrapped the way the pin's unchecked add wraps"
+            "the converted deadline is negative for every clock reading, as the pin's is"
         );
         // The frame keeps ticking on the wrapped deadline, and the poll ends
         // the hold at once — the node after the wait starts.

@@ -129,8 +129,8 @@ persistence notification, the velocity and the move-stop count. As everywhere
 else here, every value the pin draws is recorded as a relation, never as a
 value.
 
-`navigation.txt` is Q634's: thirty scenarios that run the pinned `BotManager`'s
-navigation and follow doors — `SetBotNavigationPoints` (620–647),
+`navigation.txt` is Q634's: thirty-two scenarios that run the pinned
+`BotManager`'s navigation and follow doors — `SetBotNavigationPoints` (620–647),
 `StartFollowingAvatar` (1082–1105) and the 500 ms poll's `NavPollTick`
 (749–837) — with the module's `MoveToTarget` (246–272) and `StopMoveToTarget`
 (274–292) under them, over the Q631 doubles extended with the doubled
@@ -146,8 +146,11 @@ resolved option group, the offset and the three distances) and the move the
 module received: its call count, the four arguments each on its own line, and
 the stop's call count. The pin's own timer is stopped by reflection and
 `NavPollTick` fired through `MethodInfo`, so a scenario drives exactly the
-polls it records; the wait stages hold a deadline in the future, and the zero
-and negative holds expire at the next poll. The jump scenarios block the climb
+polls it records; the wait stages hold a deadline in the future, and the zero,
+negative and NaN holds expire at the next poll. The extreme hold records its
+deadline far below the door's own reading — the pin's out-of-range cast
+answers `long.MinValue` — and the NaN hold's two deadline flags record
+`Math.Max(0f, X)` answering the zero seconds (docs/found/Q634.md). The jump scenarios block the climb
 with a group whose fixed intersection answers the doubled `TestIntersection`,
 set the doubled presence's `IsColliding` and `Appearance.AvatarHeight` and
 record the impulse the pin's actor would raise — a no-op on Ferroan's stand-in
@@ -195,8 +198,9 @@ and `service_asks` and `service_asked_for_the_owner`, which sit in
 `navigation_verdicts_match_the_navigation_oracle` in `crates/ferroan-scene/src/frame.rs`
 does the same for `navigation.txt`, its skip list on the test naming the counts,
 the raw flight arguments, the impulses, the deadlines, the dictionaries and the
-one stage the clamp removes; three dedicated tests beside it cover the waypoint
-bound at the door, the frame tick's poll hook and the strict sight height. The
+one stage the clamp removes; four dedicated tests beside it cover the waypoint
+bound at the door, the frame tick's poll hook, the strict sight height and the
+extreme hold's wrapped deadline. The
 findings
 these rows recorded are [docs/found/Q627.md](../../docs/found/Q627.md),
 [docs/found/Q628.md](../../docs/found/Q628.md), [docs/found/Q629.md](../../docs/found/Q629.md),
