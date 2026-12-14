@@ -25008,6 +25008,229 @@ mod tests {
         );
     }
 
+    /// Q198b: the explicit-target seat against the captured sit exchange.
+    /// `fixtures/seeded-sit/rider-sit.cap` keeps the real wire bytes of the
+    /// seeded sit-target run (Pin10 BasicPhysics,
+    /// `fixtures/seeded-sit/README.md`): the rider's `AgentRequestSit` on the
+    /// seeded prim — which carries an `llSitTarget` offset and rotation —, the
+    /// `AvatarSitResponse` C# answered it with, and the rider's `AgentSit`.
+    /// This drives the capture's own request through the real frame path over
+    /// the prim the capture describes (the seeded sit target, rotation, camera
+    /// offsets and mouselook flag) and compares the response Ferroan composes
+    /// with the response C# wrote, field by field. The explicit-target branch
+    /// (3503-3507) answers with the prim's sit target, not the request's
+    /// offset, so the response's sit position is the seeded (0.75, -1.5, 2.25)
+    /// and not the requested (1.5, -2.25, 3.125) — the one difference that
+    /// tells the explicit branch apart from the engine branch the Q198a test
+    /// covers. `HandleAgentSit`'s legacy branch (3835-3866) then lifts the
+    /// seat off the target: the target's up axis (1, 0, 0) times the empirical
+    /// 0.05, plus `SIT_TARGET_ADJUSTMENT` (0, 0, 0.4), giving the
+    /// group-relative seat (0.70, -1.5, 2.65).
+    #[test]
+    fn an_explicit_seat_matches_the_captured_sit_exchange() {
+        use ferroan_protocol::msgs::{AgentRequestSit, AvatarSitResponse, ObjectUpdate};
+        use ferroan_protocol::{Msg, parse_packet};
+
+        let capture = ferroan_capture::read_capture(include_bytes!(
+            "../../../fixtures/seeded-sit/rider-sit.cap"
+        ))
+        .unwrap();
+        let request_record = capture
+            .iter()
+            .find(|r| {
+                r.kind == ferroan_capture::Kind::UdpIn
+                    && parse_packet(&r.bytes).is_ok_and(|p| p.id == AgentRequestSit::ID)
+            })
+            .expect("the capture keeps the rider's AgentRequestSit");
+        let response_record = capture
+            .iter()
+            .find(|r| {
+                r.kind == ferroan_capture::Kind::UdpOut
+                    && parse_packet(&r.bytes).is_ok_and(|p| p.id == AvatarSitResponse::ID)
+            })
+            .expect("the capture keeps C#'s AvatarSitResponse");
+        let request = parse_packet(&request_record.bytes)
+            .unwrap()
+            .decode::<AgentRequestSit>()
+            .unwrap();
+        let captured = parse_packet(&response_record.bytes)
+            .unwrap()
+            .decode::<AvatarSitResponse>()
+            .unwrap();
+        // The rider clicked the seeded prim, and `SendSitResponse` names
+        // `part.ParentGroup.UUID` (3557): the request's target and the
+        // response's seated object are the same uuid in the capture.
+        assert_eq!(request.target_object.target_id, captured.sit_object.id);
+
+        // The capture's own seated block carries the group-relative seat
+        // offset Ferroan's seat must match: the avatar `ObjectUpdate` block
+        // parented to a prim (47 is the avatar part code; the arrival and the
+        // stand-up blocks are parented to nothing), whose 76-byte avatar
+        // `ObjectData` keeps `OffsetPosition` at byte 16
+        // (`CreateAvatarUpdateBlock`, `LLClientView.cs` 7507).
+        let captured_seat = capture
+            .iter()
+            .filter(|r| r.kind == ferroan_capture::Kind::UdpOut)
+            .filter_map(|r| parse_packet(&r.bytes).ok())
+            .filter(|p| p.id == ObjectUpdate::ID)
+            .filter_map(|p| p.decode::<ObjectUpdate>().ok())
+            .find_map(|u| {
+                u.object_data
+                    .into_iter()
+                    .find(|b| b.p_code == 47 && b.parent_id != 0)
+            })
+            .map(|b| {
+                ferroan_protocol::Reader::new(&b.object_data[16..28])
+                    .vec3()
+                    .expect("the seated block's position")
+                    .to_array()
+            })
+            .expect("the capture keeps the seated block");
+
+        let root_uuid = request.target_object.target_id;
+        let mut part = crate::xml::blank_part();
+        part.uuid = root_uuid;
+        part.group_position = [142.0, 128.0, 40.0];
+        part.shape.pcode = 9;
+        part.shape.scale = [0.5, 0.5, 0.5];
+        // The seeded `llSitTarget` state: the offset and rotation set, the
+        // derived `IsSitTargetSet` true, no sit-active range, the seeded camera
+        // offsets and the mouselook flag (sit.sql).
+        part.sit_target_position = [0.75, -1.5, 2.25];
+        part.sit_target_rotation = [0.5, 0.5, 0.5, 0.5];
+        part.sit_target_active = true;
+        part.sit_active_range = 0.0;
+        part.camera_eye = [0.125, 0.25, -0.5];
+        part.camera_at = [-0.125, -0.25, 0.5];
+        part.force_mouselook = true;
+        let group = crate::ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        };
+        let mut scene = object_scene(
+            vec![group],
+            crate::culling::settings(false, false, 5000.0, 32.0),
+        );
+        let agent = Uuid::from_u128(0x7198_000d);
+        let feed = open_stored_viewer(&mut scene, agent);
+        let (reply, _stored) = pending();
+        assert!(answer(
+            Request::Arrive {
+                agent,
+                pose: pose_at([142.0, 128.0, 40.0]),
+                look_at: [1.0, 0.0, 0.0],
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        let root_local = scene.objects.root_of_uuid(root_uuid).unwrap();
+        // The arrival's packets are not this test's subject.
+        let _ = feed.take_avatar_packets(usize::MAX);
+
+        apply(
+            Inbound::SitRequest {
+                agent,
+                target: request.target_object.target_id,
+                offset: request.target_object.offset.to_array(),
+            },
+            &mut scene,
+        );
+        let packets = feed.take_avatar_packets(usize::MAX);
+        assert_eq!(packets.len(), 2, "the response and the seated block");
+
+        // The response C# wrote, field by field: the seeded prim as the seated
+        // object, autopilot, the seeded sit target kept (the explicit branch
+        // replaces the request's offset, 3503-3507), the seeded rotation
+        // composed with the identity root rotation (3555), and the part's
+        // camera offsets and mouselook flag (3530-3533).
+        let AvatarPacket::SitResponse(response) = &packets[0] else {
+            panic!("expected the sit response, got {:?}", packets[0]);
+        };
+        assert_eq!(response.sit_object.id, captured.sit_object.id);
+        let (mine, theirs) = (&response.sit_transform, &captured.sit_transform);
+        assert_eq!(mine.auto_pilot, theirs.auto_pilot);
+        assert_eq!(mine.force_mouselook, theirs.force_mouselook);
+        assert_eq!(mine.sit_position.to_array(), theirs.sit_position.to_array());
+        assert_eq!(mine.sit_rotation.to_array(), theirs.sit_rotation.to_array());
+        assert_eq!(
+            mine.camera_eye_offset.to_array(),
+            theirs.camera_eye_offset.to_array()
+        );
+        assert_eq!(
+            mine.camera_at_offset.to_array(),
+            theirs.camera_at_offset.to_array()
+        );
+        // The explicit branch kept the seeded target, not the request's
+        // distinct offset: the response's sit position is the seeded value.
+        assert_eq!(
+            mine.sit_position.to_array(),
+            [0.75, -1.5, 2.25],
+            "the response carries the seeded sit target, not the request offset"
+        );
+
+        // `HandleAgentSit`'s legacy seat (3835-3866): the seeded target minus
+        // its up axis (1, 0, 0) times 0.05, plus `SIT_TARGET_ADJUSTMENT`
+        // (0, 0, 0.4) — the group-relative block position and the seat offset
+        // alike. The lift and the adjustment are f32 arithmetic, so they are
+        // compared with a tolerance.
+        let AvatarPacket::Full(full) = &packets[1] else {
+            panic!("expected the seated block, got {:?}", packets[1]);
+        };
+        assert_eq!(full.parent, root_local);
+        // The capture's seated block is the primary tie; the figure derived by
+        // hand from the legacy branch (3835-3866) is the secondary check.
+        for (value, captured) in full.position.iter().zip(&captured_seat) {
+            assert!(
+                (value - captured).abs() < 1.0e-4,
+                "block position {value}, the capture's {captured}"
+            );
+        }
+        for (value, expected) in full.position.iter().zip([0.70, -1.5, 2.65]) {
+            assert!(
+                (value - expected).abs() < 1.0e-4,
+                "block position {value}, expected {expected}"
+            );
+        }
+        let avatar = scene.presences.get(&agent).unwrap();
+        let Some(seat) = &avatar.seat else {
+            panic!("the avatar is seated");
+        };
+        assert_eq!(seat.part, root_uuid);
+        assert_eq!(seat.root_local, root_local);
+        for (value, captured) in seat.offset.iter().zip(&captured_seat) {
+            assert!(
+                (value - captured).abs() < 1.0e-4,
+                "seat offset {value}, the capture's {captured}"
+            );
+        }
+        for (value, expected) in seat.offset.iter().zip([0.70, -1.5, 2.65]) {
+            assert!(
+                (value - expected).abs() < 1.0e-4,
+                "seat offset {value}, expected {expected}"
+            );
+        }
+        for (value, expected) in avatar.pose.position.iter().zip([142.70, 126.5, 42.65]) {
+            assert!(
+                (value - expected).abs() < 1.0e-3,
+                "world position {value}, expected {expected}"
+            );
+        }
+
+        // The rider's `AgentSit` confirms a seat that already ran: `IsSitting`
+        // (3800) holds, so nothing more goes out.
+        apply(Inbound::AgentSit { agent }, &mut scene);
+        assert!(
+            feed.take_avatar_packets(usize::MAX).is_empty(),
+            "the confirmation after the seat sends nothing"
+        );
+    }
+
     /// Q198a: the engine seat on a rotated root tracks the position the
     /// pin's seated getter derives. The pin's `HandleAgentSit` engine branch
     /// keeps the group-relative offset (`m_pos -= part.GroupPosition`,

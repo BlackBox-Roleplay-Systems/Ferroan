@@ -179,6 +179,7 @@ enum Fixture {
     ParcelProperties,
     ObjectCross,
     SeatedCross,
+    SeatedSit,
     Caps,
     Login,
     RootArrival,
@@ -374,6 +375,7 @@ fn fixture(kind: Fixture, path: &str) -> ExitCode {
         Fixture::ParcelProperties => grid::parcel_properties_fixtures(path),
         Fixture::ObjectCross => grid::object_cross_fixtures(path),
         Fixture::SeatedCross => grid::seated_cross_fixtures(path),
+        Fixture::SeatedSit => grid::seeded_sit_fixtures(path),
         Fixture::Caps => live::finish(crate::caps_fixtures::generate(path)),
         Fixture::Login => grid::login_fixtures(path),
         Fixture::RootArrival => grid::root_arrival_fixtures(path),
@@ -794,6 +796,7 @@ fn fixture_kind(name: &str) -> Option<Fixture> {
         "parcel-properties-fixtures" => Fixture::ParcelProperties,
         "object-cross-fixtures" => Fixture::ObjectCross,
         "seated-cross-fixtures" => Fixture::SeatedCross,
+        "seeded-sit-fixtures" => Fixture::SeatedSit,
         "caps-fixtures" => Fixture::Caps,
         "login-fixtures" => Fixture::Login,
         "root-arrival-fixtures" => Fixture::RootArrival,
@@ -1002,6 +1005,7 @@ mod tests {
             "edit-linkset",
             "object-cross",
             "seated-cross",
+            "seeded-sit",
             "child-view",
             "child-mirror",
             "store-handoff",
@@ -1322,6 +1326,7 @@ mod tests {
             "edit-linkset",
             "object-cross",
             "seated-cross",
+            "seeded-sit",
             "child-view",
             "child-mirror",
             "child-teleport",
@@ -1467,7 +1472,7 @@ mod tests {
             }
         } else if (matches!(
             scenario,
-            "prim-capture" | "seated-cross" | "store-handoff" | "prim-load"
+            "prim-capture" | "seated-cross" | "seeded-sit" | "store-handoff" | "prim-load"
         ) || (matches!(
             scenario,
             "prim-arrival"
