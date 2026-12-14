@@ -107,11 +107,20 @@ extern "C" {
 #define FERROAN_EXECUTOR_POST_DATA_BYTES 8192
 
 /* The posted event kinds a drive is handed (the head of the session's
- * posted queue, P4.6; the remote_data kind, Q443). */
+ * posted queue, P4.6; the remote_data kind, Q443; the object-event kind,
+ * Q272). */
 #define FERROAN_HEAD_NONE 0
 #define FERROAN_HEAD_TIMER 1
 #define FERROAN_HEAD_LISTEN 2
 #define FERROAN_HEAD_REMOTE_DATA 3
+/* The touch and collision events (Q272, P4.20): one kind carrying the
+ * engine's event index in head_event (the slua LSLEvent numbers 3 to 11,
+ * touch_start through land_collision_end), the integer argument in
+ * head_count (every touch and collision handler reads one count) and the
+ * vector argument in head_pos_x/y/z (the three land handlers read the
+ * ground position). The engine's builtins.txt declares the nine shapes
+ * (`event touch_start( integer num_detected )` and the rest). */
+#define FERROAN_HEAD_OBJECT_EVENT 4
 
 /* The posted event's outcome a drive reports: 0 it stays queued, 1 it was
  * delivered to its handler, 2 the current state has no handler for it and it
@@ -124,14 +133,16 @@ extern "C" {
 
 /* The ran-event codes, the Phlox event names the recording's trace spells:
  * 1 STATE_ENTRY, 2 STATE_EXIT, 3 CHANGED, 4 TIMER, 5 LISTEN, 6 REMOTE_DATA,
- * 7 TOUCH_START. The minimum event delay's post entry (P4.10) takes the
- * TOUCH_START and CHANGED codes as its two posted stimulus kinds, and the
- * drive report's handler starts name their events with the same codes, so
- * the Rust side never reads the engine's own event numbers. The pin posts a
- * touch with the detected count 1 (`PhloxEngine.cs` PostTouchEvent,
- * `new object[] { 1 }`, at Pin10 `7dbaf74dd6`); a changed event carries its
- * mask. Keep these equal to RAN_TOUCH_START / RAN_CHANGED and the ran codes
- * in src/executor.rs. */
+ * and the nine object events Q272 delivers: 7 TOUCH_START, 8 TOUCH,
+ * 9 TOUCH_END, 10 COLLISION_START, 11 COLLISION, 12 COLLISION_END,
+ * 13 LAND_COLLISION_START, 14 LAND_COLLISION, 15 LAND_COLLISION_END. The
+ * minimum event delay's post entry (P4.10) takes the TOUCH_START and CHANGED
+ * codes as its two posted stimulus kinds, and the drive report's handler
+ * starts name their events with the same codes, so the Rust side never reads
+ * the engine's own event numbers. The pin posts a touch with the detected
+ * count 1 (`PhloxEngine.cs` PostTouchEvent, `new object[] { 1 }`, at Pin10
+ * `7dbaf74dd6`); a changed event carries its mask. Keep these equal to
+ * RAN_TOUCH_START / RAN_CHANGED and the ran codes in src/executor.rs. */
 #define FERROAN_RAN_STATE_ENTRY 1
 #define FERROAN_RAN_STATE_EXIT 2
 #define FERROAN_RAN_CHANGED 3
@@ -139,6 +150,14 @@ extern "C" {
 #define FERROAN_RAN_LISTEN 5
 #define FERROAN_RAN_REMOTE_DATA 6
 #define FERROAN_RAN_TOUCH_START 7
+#define FERROAN_RAN_TOUCH 8
+#define FERROAN_RAN_TOUCH_END 9
+#define FERROAN_RAN_COLLISION_START 10
+#define FERROAN_RAN_COLLISION 11
+#define FERROAN_RAN_COLLISION_END 12
+#define FERROAN_RAN_LAND_COLLISION_START 13
+#define FERROAN_RAN_LAND_COLLISION 14
+#define FERROAN_RAN_LAND_COLLISION_END 15
 
 /* Bytes one saved thread payload may carry, saved out and restored in. Keep
  * these equal to STATE_BYTES in src/executor.rs. The pin caps the state an
@@ -380,15 +399,19 @@ FerroanRegion *ferroan_executor_region_open_document(const uint8_t *source, size
  * the pending state bits and the posted changed, and delivers the posted head
  * event when the session reaches its delivery point. The head is the front of
  * the session's posted queue: head_kind is FERROAN_HEAD_NONE, _TIMER,
- * _LISTEN or _REMOTE_DATA; a listen head carries its four arguments
- * (head_channel, the name bytes, the 16-byte key, the message bytes), each
- * pointer valid for the call and its length at most
+ * _LISTEN, _REMOTE_DATA or _OBJECT_EVENT; a listen head carries its four
+ * arguments (head_channel, the name bytes, the 16-byte key, the message
+ * bytes), each pointer valid for the call and its length at most
  * FERROAN_EXECUTOR_POST_NAME_BYTES / FERROAN_EXECUTOR_POST_MESSAGE_BYTES. A
  * remote-data head carries the event's arguments but the sender, which every
  * kind posts empty (head_rd_type, the channel bytes, the message-id bytes,
  * head_rd_idata, the sdata bytes), each pointer valid for the call and its
  * length at most FERROAN_EXECUTOR_POST_KEY_BYTES for the two keys and
- * FERROAN_EXECUTOR_POST_DATA_BYTES for the sdata. *head_outcome reports what the drive
+ * FERROAN_EXECUTOR_POST_DATA_BYTES for the sdata. An object-event head
+ * carries the engine's event index in head_event (3 to 11), the integer
+ * argument the handler reads in head_count and the vector argument in
+ * head_pos_x/y/z (Q272); the detect records stay on the Rust side, where the
+ * session's posted queue holds them. *head_outcome reports what the drive
  * did with the head (the codes above). The other outputs have the shape of
  * ferroan_executor_region_open's, including the minimum event delay
  * observations. Returns 0 when the drive ran,
@@ -410,6 +433,8 @@ int ferroan_executor_region_continue(FerroanRegion *region, float sim_fps, float
                                      int32_t head_rd_idata,
                                      const uint8_t *head_rd_sdata,
                                      size_t head_rd_sdata_len,
+                                     int head_event, int32_t head_count,
+                                     float head_pos_x, float head_pos_y, float head_pos_z,
                                      uint8_t *says, size_t says_cap, size_t *says_len,
                                      int *truncated, int *trunc_says, int *trunc_bytes,
                                      size_t *trunc_observed, int *queued_state_entry,
@@ -470,6 +495,17 @@ int ferroan_executor_region_handles(FerroanRegion *region, int32_t kind);
 
 /* Frees the kept region start. A null pointer does nothing. */
 void ferroan_executor_region_close(FerroanRegion *region);
+
+/*
+ * The current state's handler mask of a kept region start (Q272): the bits
+ * of `Script::getEventHandlers`, the events the script's current state has
+ * handlers for. The scheduler reads it between drives to answer the pin's
+ * `HandlesTouch` (`PhloxExecutionScheduler.cs` 1630-1631) for a touch post:
+ * whether to arm the touch() repeat, and whether a grab update folds onto
+ * the repeat already waiting. The script thread is the caller, as it is of
+ * every region entry; a null pointer answers 0.
+ */
+uint64_t ferroan_executor_region_event_handlers(const FerroanRegion *region);
 
 /* Longest OSSL gate denial text, in bytes. Keep this equal to
  * OSSL_DENIAL_BYTES in src/executor.rs. */
