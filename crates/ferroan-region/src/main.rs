@@ -4016,6 +4016,124 @@ mod tests {
         assert_eq!(frame.reprioritize_settings(), (7500.0, 48.0));
     }
 
+    /// The attachments wiring (Q571b), both halves: `load_terrain` installs
+    /// the resolved section and the gate's input — the frame's own door
+    /// reads the active state back, on with the gate open and dark with it
+    /// closed — and `serve`'s branch and the registration's content hold the
+    /// pin's shape: the four commands register only while the module is
+    /// active, the pin's warning logs only when the section is on and the
+    /// gate says no, and the four register in the pin's order with the
+    /// ported help constants. The console registry exports no enumerator, so
+    /// the branch and the registration are the source's, as the
+    /// reprioritization test's source half is; the install is the frame's
+    /// real answer.
+    #[tokio::test]
+    async fn the_attachments_wiring_installs_the_section_and_gates_the_console() {
+        let base = "[Network]\nhttp_listener_port=9100\nbind_ip_address=127.0.0.2\n\
+             [GridService]\nGridServerURI=http://127.0.0.1:8003\n\
+             [PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n\
+             [GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n\
+             [Map]\nGenerateMaptiles=false\n\
+             [DatabaseService]\n\
+             ConnectionString=Data Source=127.0.0.1;Database=ferroan;User ID=ferroan;Password=unused\n";
+        let regions = ferroan_config::Config::parse(
+            "[Ferroan Test]\nRegionUUID=6d1a7f4e-0c3b-4f53-9a1e-5f0e3c2a9b01\n\
+             Location=1000,1001\nInternalAddress=127.0.0.1\nInternalPort=9100\n\
+             ExternalHostName=127.0.0.1\n",
+        )
+        .unwrap();
+        async fn active_of(
+            server: &ferroan_config::Config,
+            regions: &ferroan_config::Config,
+        ) -> bool {
+            let config = RegionConfig::from_configs(server, regions).unwrap();
+            let frame = load_terrain(&config).await.unwrap().unwrap();
+            frame
+                .attachments_active()
+                .map_err(|error| error.to_string())
+                .unwrap()
+                .wait()
+                .await
+                .map_err(|error| error.to_string())
+                .unwrap()
+        }
+
+        // The gate open and the section on: the frame answers active.
+        let open = ferroan_config::Config::parse(&format!(
+            "{base}[Attachments]\nEnabled=true\n\
+             [Modules]\nInventoryAccessModule=BasicInventoryAccessModule\n"
+        ))
+        .unwrap();
+        assert!(
+            active_of(&open, &regions).await,
+            "the installed module reads back active"
+        );
+        // The section on but the gate's input absent: the frame answers dark.
+        let dark =
+            ferroan_config::Config::parse(&format!("{base}[Attachments]\nEnabled=true\n")).unwrap();
+        assert!(
+            !active_of(&dark, &regions).await,
+            "the gate's input darkens the install"
+        );
+
+        // serve's branch: the readback feeds `if active`, the registration
+        // sits inside it, and the warning sits behind the section's own
+        // verdict in the else-if.
+        let source = include_str!("main.rs");
+        let body = source
+            .split_once("async fn serve(")
+            .expect("serve")
+            .1
+            .split_once("async fn notify_startup(")
+            .expect("notify_startup")
+            .0;
+        let at = |needle: &str| {
+            body.find(needle)
+                .unwrap_or_else(|| panic!("serve lost {needle}"))
+        };
+        assert!(at("let active = frame") < at("if active {"));
+        assert!(at("if active {") < at("register_attachments_console("));
+        assert!(at("register_attachments_console(") < at("} else if config.attachments.enabled {"));
+        assert!(
+            at("} else if config.attachments.enabled {")
+                < at("tracing::warn!(\"{}\", ferroan_scene::attachments::GATE_WARNING)")
+        );
+
+        // The registration: four commands, the pin's words in the pin's
+        // order, each with its ported help constant.
+        let reg = source
+            .split_once("fn register_attachments_console(")
+            .expect("register_attachments_console")
+            .1
+            .split_once("\n}\n")
+            .expect("the registration ends at its own brace")
+            .0;
+        assert_eq!(
+            reg.matches("register_console_command(").count(),
+            4,
+            "the four commands register once each"
+        );
+        let mut previous = None;
+        for needle in [
+            "&[\"set\", \"auto_grant_attach_perms\"]",
+            "attachments::HELP_SET_AUTO_GRANT_ATTACH_PERMS",
+            "&[\"debug\", \"attachments\", \"log\"]",
+            "attachments::HELP_DEBUG_ATTACHMENTS_LOG",
+            "&[\"debug\", \"attachments\", \"status\"]",
+            "attachments::HELP_DEBUG_ATTACHMENTS_STATUS",
+            "&[\"attachments\", \"show\"]",
+            "attachments::HELP_SHOW_ATTACHMENTS",
+        ] {
+            let found = reg
+                .find(needle)
+                .unwrap_or_else(|| panic!("the registration lost {needle}"));
+            if let Some(before) = previous {
+                assert!(found > before, "{needle} registers out of the pin's order");
+            }
+            previous = Some(found);
+        }
+    }
+
     /// The startup path opens the experience connector before the terrain
     /// (Q641's review): a grid region whose remote connector cannot name its
     /// service does not start, and the error is the config error, not the
