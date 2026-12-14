@@ -168,10 +168,11 @@ pub const STATE_EVENT_PARAMS: u64 = 64;
 ///
 /// The plugin list is flat: a tag, a count and that many values per listener,
 /// timer and sensor block (`AsyncCommandManager.GetSerializationData`,
-/// `AsyncCommandManager.cs` 391-423). A listener block is ten entries and the
-/// shipped cap is 65 listens per script (`script.listen-per-script`), so the
-/// bound sits above a full listener list plus a timer and a sensor and refuses
-/// past it.
+/// `AsyncCommandManager.cs` 391-423). One listen serializes to seven values
+/// (`ListenerInfo.GetSerializationData`, `WorldCommModule.cs` 1052-1066) and
+/// the shipped cap is 65 listens per script (`script.listen-per-script`), so
+/// a full listener block is 457 entries; the bound sits above that plus a
+/// timer and a sensor block and refuses past it.
 pub const STATE_PLUGIN_ENTRIES: u64 = 1_024;
 
 /// Typed values one document may parse: queue parameters with their list
