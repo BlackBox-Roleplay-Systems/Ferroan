@@ -3491,17 +3491,21 @@ fn shutdown_signal() -> std::io::Result<impl std::future::Future<Output = std::i
 mod tests {
     use super::*;
 
-    /// A gate whose estate owner is the given agent, for the (260) write
-    /// helper's tests: the shipped configuration enforces, so the owner is
-    /// estate staff and nobody else is.
-    fn estate_gate(owner: Uuid) -> StaffGate {
+    /// A gate over one estate owner, for the tests that need a rule rather
+    /// than a mode. The shipped configuration enforces, so the owner is estate
+    /// staff and nobody else is; `region_owner_is_god` (`PermissionsModule.cs`
+    /// 622) is the one key that makes that owner an *administrator*, which is
+    /// what `StaffGate::is_administrator` — the rule the frame's own map
+    /// installs from the same gate — reads.
+    fn staff_gate(owner: Uuid, region_owner_is_god: bool) -> StaffGate {
         let server = Config::parse(&format!(
             "[Network]\nbind_ip_address=127.0.0.1\nhttp_listener_port=9000\n\
              [GridService]\nGridServerURI=http://127.0.0.1:8003\n\
              [PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n\
              [GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n\
              [Map]\nGenerateMaptiles=false\n\
-             [Estates]\nDefaultEstateOwnerUUID={owner}\n"
+             [Estates]\nDefaultEstateOwnerUUID={owner}\n\
+             [Permissions]\nregion_owner_is_god={region_owner_is_god}\n"
         ))
         .unwrap();
         let regions = Config::parse(
@@ -3513,30 +3517,17 @@ mod tests {
         StaffGate::from_config(&RegionConfig::from_configs(&server, &regions).unwrap())
     }
 
-    /// A gate whose estate owner is a viewer god, for the god mark's own
-    /// tests: the shipped configuration enforces, so `region_owner_is_god`
-    /// (`PermissionsModule.cs` 622) makes that one agent an administrator and
-    /// nobody else one. `StaffGate::is_administrator` is the rule the frame's
-    /// own map installs from the same gate, so the region-side gate before a
-    /// resolution asks what the frame will ask again.
+    /// A gate whose estate owner is the given agent, for the (260) write
+    /// helper's tests: estate staff, and an administrator only where the key
+    /// turns it into one.
+    fn estate_gate(owner: Uuid) -> StaffGate {
+        staff_gate(owner, false)
+    }
+
+    /// A gate whose estate owner is a viewer god, for the god mark's own tests:
+    /// that one agent an administrator and nobody else one.
     fn god_gate(agent: Uuid) -> StaffGate {
-        let server = Config::parse(&format!(
-            "[Network]\nbind_ip_address=127.0.0.1\nhttp_listener_port=9000\n\
-             [GridService]\nGridServerURI=http://127.0.0.1:8003\n\
-             [PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n\
-             [GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n\
-             [Map]\nGenerateMaptiles=false\n\
-             [Estates]\nDefaultEstateOwnerUUID={agent}\n\
-             [Permissions]\nregion_owner_is_god=true\n"
-        ))
-        .unwrap();
-        let regions = Config::parse(
-            "[Ferroan Test]\nRegionUUID=00000000-0000-0000-0000-000000000074\n\
-             Location=1000,1001\nInternalAddress=127.0.0.1\nInternalPort=9100\n\
-             ExternalHostName=127.0.0.1\n",
-        )
-        .unwrap();
-        StaffGate::from_config(&RegionConfig::from_configs(&server, &regions).unwrap())
+        staff_gate(agent, true)
     }
 
     /// The (260) write helper: the gate's silent return, the conversion, and
