@@ -111,7 +111,7 @@ internal static partial class Program
     private static readonly UUID AlphaId = new("00000000-0000-0000-0000-000000535002");
     private static readonly UUID BlankId = new("00000000-0000-0000-0000-000000535003");
     private static readonly UUID SplitId = new("00000000-0000-0000-0000-000000535004");
-    private static readonly UUID NamedId = new("00000000-0000-0000-0000-000000535005");
+    private static readonly UUID NamedRowId = new("00000000-0000-0000-0000-000000535005");
     private static readonly UUID OtherOwner = new("00000000-0000-0000-0000-0000005350b1");
     private static readonly UUID LastOwner = new("00000000-0000-0000-0000-0000005350b2");
     // The fifth item's own owner, distinct from the part's: `owner_id_beats_name`
@@ -206,7 +206,7 @@ internal static partial class Program
             (int)AssetType.Notecard, (int)InventoryType.Notecard, "", UUID.Zero, UUID.Zero, FullPerms)),
         ("split", SeededRow("split", SplitId, new("00000000-0000-0000-0000-0000005350a4"),
             (int)AssetType.Notecard, (int)InventoryType.Texture, "type seven invtype zero", Owner, UUID.Zero, FullPerms)),
-        ("key-spelled", SeededRow(KeySpellingName, NamedId, new("00000000-0000-0000-0000-0000005350a5"),
+        ("key-spelled", SeededRow(KeySpellingName, NamedRowId, new("00000000-0000-0000-0000-0000005350a5"),
             (int)AssetType.Object, (int)InventoryType.Object, "named as a key", NamedOwner, UUID.Zero, FullPerms)),
         // Sound, a type none of the typed lists below asks for, so those carry
         // the five rows above and only the all-types one carries this: its name
@@ -229,7 +229,7 @@ internal static partial class Program
 
     /// One list as the script says it: every element in order, comma
     /// separated, brackets so an empty list is visible.
-    private const string ListHelper =
+    private const string InventoryListHelper =
         "string L(list l)\n{\n    return \"[\" + llDumpList2String(l, \",\") + \"]\";\n}\n\n"
         + "string K(key k)\n{\n    return \"<\" + (string)k + \">\";\n}\n\n"
         + "string T(string s)\n{\n    return \"[\" + s + \"]\";\n}\n\n";
@@ -244,7 +244,7 @@ internal static partial class Program
         // fifth row's id is plain and its name is the key spelling, so this is
         // the plain by-key read and the case below is the one where the two
         // readings land on different rows.
-        ("desc_by_key", "T(osGetInventoryDesc(\"" + NamedId + "\"))"),
+        ("desc_by_key", "T(osGetInventoryDesc(\"" + NamedRowId + "\"))"),
         ("desc_id_beats_name", "T(osGetInventoryDesc(\"" + KeySpellingName + "\"))"),
         ("desc_key_that_is_only_a_name", "T(osGetInventoryDesc(\"" + OnlyNameText + "\"))"),
         ("desc_uppercase_key", "T(osGetInventoryDesc(\"" + ZetaUpper + "\"))"),
@@ -328,7 +328,7 @@ internal static partial class Program
         get
         {
             var sb = new StringBuilder();
-            sb.Append(ListHelper);
+            sb.Append(InventoryListHelper);
             sb.Append("default\n{\n    state_entry()\n    {\n");
             foreach (var (name, expr) in InventoryNamesCases)
             {
