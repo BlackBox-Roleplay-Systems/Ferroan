@@ -252,15 +252,22 @@ fn handle_json_rpc(
         response.jsonrpc = Some("2.0".to_string());
         let method = request.get("method").as_string();
         match registry.get(&method) {
-            Some(handler) if !method.trim().is_empty() => {
+            Some(handler) => {
                 request.insert("__opensim_remote_address", Osd::String(remote.to_string()));
                 request.insert("__opensim_llhttprequest", Osd::Boolean(shard));
                 if !handler(&request, &mut response) && response.error_code == 0 {
                     response.error_code = ERROR_INTERNAL;
                 }
             }
-            // No handler, or a blank or missing method name: the indexer yields
-            // null for a missing key, which formats as the empty string.
+            // No handler for the name the request carried, which is how a missing
+            // and a blank method both answer: the indexer yields null for a
+            // missing key and that formats as the empty string, and the capture's
+            // two steps record the same -32600 for each. The pin tests its handler
+            // table by key and adds no rule of its own about what a name may look
+            // like, so this lookup adds none either. Until this arm dropped a
+            // blank-name guard, which no capture step or registered name could
+            // reach; a handler registered under a blank key would now be dispatched
+            // to, and nothing the connector registers is one.
             _ => {
                 response.error_code = ERROR_INVALID_REQUEST;
                 response.error_message = Some(format!("No handler defined for {method}"));
