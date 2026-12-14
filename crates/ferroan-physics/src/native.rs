@@ -15,7 +15,8 @@
 //    CreateBody, one Update2 of the collision slices 5150-5174,
 //    SetBodyShape 2254-2267, SetBodyMotionType 2286-2301,
 //    SetBodyDensity 2594-2617, MoveKinematicBody and OverlapBox 4776-4799,
-//    GetBodyMass 2520-2523, ApplyForce 2800-2809, ApplyImpulse 2822-2831,
+//    GetBodyMass 2520-2523, GetBodyInertiaDiagonal 2546-2571,
+//    ApplyForce 2800-2809, ApplyTorque 2811-2820, ApplyImpulse 2822-2831,
 //    SetBodyRotationLocks 2490-2516, ApplyMassProperties, SetInertiaElement
 //    and LockedInertiaScale 2433-2488, the provider drop of RemoveBody 2239,
 //    the listener release of DisposeNative 1336-1337, CombineMaterials and
@@ -33,7 +34,8 @@
 //   Source/OpenSim.Region.PhysicsModules.Jolt.Backend/StepForceProvider.cs
 //   (StepInfo 28-41, StepBody 47-91, IStepForceProvider 104-107)
 //   Source/OpenSim.Region.PhysicsModules.Jolt/JoltPrim.cs
-//   (non-push AddForce 2185-2192, CreateBodyInternal 569-640,
+//   (AddForce 2185-2197, AddAngularForce 2199-2208, LimitTorque 1759-1775,
+//    CreateBodyInternal 569-640,
 //    PhysicalDensity and LoneMass 1291-1322, OwnVolume, ShapeMassFactorOf
 //    and LinksetMass 1320-1352, WakeBody 1370-1374, Friction, Restitution
 //    and SetContactMaterial 1382-1432, ScriptGravityFactor 1813-1820,
@@ -42,7 +44,9 @@
 //    WakeAfterSupportMoved 1126-1140, SetMaterial 1402-1410, the GravModifier
 //    setter and ApplyScriptGravity 1433-1447 and 1802-1808)
 //   Source/OpenSim.Region.PhysicsModules.Jolt/JoltScene.cs
-//   (Simulate and SimulateSubsteps, contact gather 3135-3154,
+//   (Simulate and SimulateSubsteps, the step-timing fields LastTimeStep and
+//    PushForceScale 155-177 and their stores 2818 and 3115-3116,
+//    contact gather 3135-3154,
 //    distinct pairs 3295-3309, DrainPendingActivation 2752-2760,
 //    DrainDirtyLinksets 2768-2783, the camera ray's ConsumerID 2440-2445,
 //    SupportWakeMargin and WakePrimsAround 3434-3465,
@@ -633,6 +637,13 @@ pub(crate) struct SceneSettings {
     /// `[Jolt] AvatarPushRecovery`: the allowance refill per second
     /// (`JoltPhysicsBackend.cs` 4040).
     pub(crate) avatar_push_recovery: f32,
+    /// `[Jolt] BodyMaxAngularSpeed` (`JoltConfig.cs` 97–98): the spin cap
+    /// `JoltPrim.LimitTorque` (`JoltPrim.cs` 1771) cuts an ordinary angular
+    /// request to, as C# reads it off the module's config. The shipped value
+    /// is [`max_angular_speed`], which C# also writes to the body-creation
+    /// settings (`JoltPhysicsBackend.cs` 2102–2103) — a field Jolt 5.6 does
+    /// not enforce while stepping, so the cut is the only enforcement.
+    pub(crate) body_max_angular_speed: f32,
 }
 
 impl SceneSettings {
@@ -647,6 +658,7 @@ impl SceneSettings {
         avatar_enhanced_edge_removal: false,
         avatar_push_max_speed: 100.0,
         avatar_push_recovery: 5.0,
+        body_max_angular_speed: max_angular_speed(),
     };
 
     /// `gravity_z` must be finite. A `max_bodies` of 0 is the area default,
@@ -669,6 +681,7 @@ impl SceneSettings {
             avatar_enhanced_edge_removal: false,
             avatar_push_max_speed: 100.0,
             avatar_push_recovery: 5.0,
+            body_max_angular_speed: max_angular_speed(),
         })
     }
 
@@ -710,6 +723,15 @@ impl SceneSettings {
             avatar_enhanced_edge_removal: edge_removal,
             avatar_push_max_speed: push_max_speed,
             avatar_push_recovery: push_recovery,
+            ..self
+        }
+    }
+
+    /// The same settings with `[Jolt] BodyMaxAngularSpeed` as given
+    /// (`JoltConfig.cs` 97–98), the spin cap `LimitTorque` cuts to.
+    pub(crate) fn with_body_max_angular_speed(self, body_max_angular_speed: f32) -> Self {
+        Self {
+            body_max_angular_speed,
             ..self
         }
     }
@@ -2262,6 +2284,17 @@ pub(crate) struct RegionScene {
     /// reused, so a stale id never names a later attachment.
     next_attachment: u64,
     settings: SceneSettings,
+    /// `JoltScene.LastTimeStep` (`JoltScene.cs` 160): the solver step length
+    /// the last `Simulate` stored — the heartbeat's own length when the region
+    /// does not substep (2818), the accumulator's step seconds when it does
+    /// (3115). The prim-level force paths divide by it. The pin's field starts
+    /// at the `0.0909f` literal, not at `float(1/11)`.
+    last_time_step: f32,
+    /// `JoltScene.PushForceScale` (`JoltScene.cs` 175–177): heartbeat over
+    /// step, so a push's impulse stays force x the heartbeat when a step is
+    /// shorter than the heartbeat (3116). 1 while the region does not
+    /// substep — the single-step path (2818) never writes it.
+    push_force_scale: f32,
     deterministic: bool,
     calls: Vec<String>,
 }
@@ -2350,6 +2383,10 @@ impl RegionScene {
             step_hub: None,
             next_attachment: 0,
             settings,
+            // `JoltScene.cs` 160 and 175–177: the pin's own initial values —
+            // `0.0909f` is the field's literal, not `float(1/11)`.
+            last_time_step: 0.0909,
+            push_force_scale: 1.0,
             deterministic: created.deterministic,
             calls: Vec::new(),
         };
@@ -2606,6 +2643,34 @@ impl RegionScene {
             + h10 * fx * (1.0 - fy)
             + h01 * (1.0 - fx) * fy
             + h11 * fx * fy
+    }
+
+    /// `JoltScene.Simulate`'s timing store: the single-step path keeps
+    /// `LastTimeStep = timeStep` (`JoltScene.cs` 2818) and leaves
+    /// `PushForceScale` at its initial 1 (175–177); the substepping path
+    /// stores the accumulator's step seconds and the heartbeat over it
+    /// (3115–3116), before it checks whether any step ran. The prim-level
+    /// force paths ([`Self::add_force`], [`Self::add_angular_force`]) divide
+    /// by what this stores. `time_step` is the heartbeat's own length as the
+    /// `Simulate` argument; `step` is `Some` only while the region substeps.
+    pub(crate) fn note_step_timing(&mut self, time_step: f32, step: Option<f32>) {
+        match step {
+            Some(dt) => {
+                self.last_time_step = dt;
+                self.push_force_scale = time_step / dt;
+            }
+            None => self.last_time_step = time_step,
+        }
+    }
+
+    /// The step timing the prim-level force paths read: the last stored step
+    /// (`JoltScene.LastTimeStep`, 160) and the push scale
+    /// (`JoltScene.PushForceScale`, 175–177). Test-only: the wiring test
+    /// reads it through `Physics::scene_step_timing`, the scene's own fields
+    /// being private.
+    #[cfg(test)]
+    pub(crate) fn step_timing(&self) -> (f32, f32) {
+        (self.last_time_step, self.push_force_scale)
     }
 
     pub(crate) fn advance(
@@ -7302,6 +7367,137 @@ impl RegionScene {
         let (position, body, linear, angular) = unsafe { body_state(self.bodies, held.id) };
         Some(with_body(part, position, body, linear, angular))
     }
+    /// `JoltPrim.AddForce` (`JoltPrim.cs` 2185–2197, Pin9): the force a
+    /// script or the viewer gives one placed part, in the two forms the pin
+    /// distinguishes. A part that links to a root delegates the whole call
+    /// to the root before any guard (2187), as the pin does, so the force
+    /// lands on the group's compound; a welded child left `prims` at the
+    /// weld and names its root in `linked_to`, and a linked part that has
+    /// not welded yet carries the root in its own entry. The pin's own
+    /// guards return silently — no body, a non-physical part, a selected
+    /// part, a non-finite force — and here a part the scene does not hold
+    /// or that is not dynamic and a non-finite force are errors instead, as
+    /// [`Self::add_torque`] records: a selected part is kinematic here, so
+    /// the dynamic check covers it.
+    ///
+    /// The scale is the row's (2190–2192): a push takes the force times
+    /// [`Self::push_force_scale`], so its impulse stays force x the
+    /// heartbeat when a step is shorter than the heartbeat; anything else
+    /// takes the force divided by [`Self::last_time_step`], so its impulse
+    /// is the vector given at any rate. A scaled value that is no longer
+    /// finite reaches [`Self::apply_force`]'s guard and is refused there,
+    /// as the pin's backend counts and drops it.
+    ///
+    /// # Errors
+    /// [`NativeError::Body`] for a local the scene does not hold or a part
+    /// with no dynamic body; [`NativeError::Bounds`] for a non-finite force
+    /// or a scaled force the backend refuses.
+    pub(crate) fn add_force(
+        &mut self,
+        local: u32,
+        force: [f32; 3],
+        push: bool,
+    ) -> Result<(), NativeError> {
+        // `_linkRoot != null` delegates before the guards (2187): a welded
+        // child names its root in `linked_to`; a linked part that has not
+        // welded yet carries the root in its own entry (`link_prim` writes
+        // `link_root` at the link). A lone part's root is itself, so the
+        // delegation never loops.
+        if let Some(root) = self.linked_to.get(&local).copied() {
+            return self.add_force(root, force, push);
+        }
+        let held = self.prims.get(&local).ok_or(NativeError::Body)?;
+        let id = held.id;
+        let root = held.link_root;
+        let dynamic = held.weld.is_some();
+        if root != local {
+            return self.add_force(root, force, push);
+        }
+        if !dynamic {
+            return Err(NativeError::Body);
+        }
+        if !force.iter().all(|v| v.is_finite()) {
+            return Err(NativeError::Bounds);
+        }
+        let scaled = if push {
+            let scale = self.push_force_scale;
+            [force[0] * scale, force[1] * scale, force[2] * scale]
+        } else {
+            let last = self.last_time_step;
+            [force[0] / last, force[1] / last, force[2] / last]
+        };
+        self.apply_force(id, scaled)
+    }
+
+    /// `JoltPrim.AddAngularForce` (`JoltPrim.cs` 2199–2208, Pin9): the same
+    /// delegation and guards as [`Self::add_force`], and the same two forms
+    /// for the spin they carry. A push takes the torque as it comes (the
+    /// viewer's grab spin, 2204–2205) — no scale on it at either rate, the
+    /// asymmetry the row names, so what one push action delivers is the
+    /// step length. Anything else divides by `LastTimeStep` and cuts the
+    /// result to the spin `BodyMaxAngularSpeed` allows in one step
+    /// ([`limit_torque`], 2206–2207), so the angular impulse delivered is
+    /// the one given at every step rate. Jolt 5.6 does not clamp angular
+    /// velocity while stepping, so the cut is the only enforcement: past it
+    /// the delivered spin is the cut's aim, not the full request's.
+    ///
+    /// # Errors
+    /// As [`Self::add_force`], for the torque.
+    pub(crate) fn add_angular_force(
+        &mut self,
+        local: u32,
+        torque: [f32; 3],
+        push: bool,
+    ) -> Result<(), NativeError> {
+        if let Some(root) = self.linked_to.get(&local).copied() {
+            return self.add_angular_force(root, torque, push);
+        }
+        let held = self.prims.get(&local).ok_or(NativeError::Body)?;
+        let id = held.id;
+        let root = held.link_root;
+        let dynamic = held.weld.is_some();
+        if root != local {
+            return self.add_angular_force(root, torque, push);
+        }
+        if !dynamic {
+            return Err(NativeError::Body);
+        }
+        if !torque.iter().all(|v| v.is_finite()) {
+            return Err(NativeError::Bounds);
+        }
+        if push {
+            return self.apply_torque(id, torque);
+        }
+        let last = self.last_time_step;
+        let scaled = [torque[0] / last, torque[1] / last, torque[2] / last];
+        let diagonal = self.inertia_diagonal(id);
+        let cap = self.settings.body_max_angular_speed;
+        let limited = limit_torque(scaled, diagonal, cap, last);
+        self.apply_torque(id, limited)
+    }
+
+    /// `GetBodyInertiaDiagonal` (`JoltPhysicsBackend.cs` 2546–2571, Pin9):
+    /// the body's live inertia diagonal, read from its motion properties'
+    /// inverse and inverted per component (`inv > 0 ? 1 / inv : 0` — a
+    /// locked axis with its infinite inertia reads as 0, as the pin's
+    /// comment says). All zeros for a body that is not dynamic or a read
+    /// that fails, so [`limit_torque`] leaves its torque alone — every axis
+    /// locked turns nothing.
+    fn inertia_diagonal(&self, body: JPH_BodyID) -> [f32; 3] {
+        let _guard = system_lock();
+        // SAFETY:
+        // Ownership: the read lock neither takes nor frees the body; the
+        // unlock inside is its one release.
+        // Lifetime: the lock-read struct is a local the lock interface fills
+        // and the unlock consumes; the diagonal is stack locals Jolt writes
+        // into.
+        // Threading: the physics thread holds `system_lock`, outside
+        // `Update2`; the body's own read lock serialises the properties read,
+        // as C#'s `_simLock` wraps the same read.
+        // Bounds: the id is one this system issued, not an index.
+        unsafe { body_inertia_diagonal(self.system, self.bodies, body) }
+    }
+
     /// `ApplyForce` (`JoltPhysicsBackend.cs` 2800-2809, Pin9): the finite
     /// guard, the resolve-to-dynamic and Jolt's `AddForce`. The force
     /// accumulates; Jolt applies it in every collision step of the next
@@ -7311,7 +7507,6 @@ impl RegionScene {
     /// does not hold as dynamic: C#'s `TryResolveDynamic` resolves nothing
     /// and applies nothing there, and the body's own motion is the same under
     /// either answer.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn apply_force(&mut self, body: u32, force: [f32; 3]) -> Result<(), NativeError> {
         if !force.iter().all(|v| v.is_finite()) {
             self.note(format!(
@@ -7381,6 +7576,41 @@ impl RegionScene {
         self.note(format!(
             "ApplyImpulse body={body:08X} impulse={}",
             fmt3(impulse)
+        ));
+        Ok(())
+    }
+
+    /// `ApplyTorque` (`JoltPhysicsBackend.cs` 2811-2820, Pin9): the same
+    /// guards and [`Self::apply_force`]'s shape, and Jolt's `AddTorque`,
+    /// which accumulates like the force and wakes a sleeping body. Q393 left
+    /// it outside its row; [`Self::add_angular_force`] needs it now.
+    pub(crate) fn apply_torque(&mut self, body: u32, torque: [f32; 3]) -> Result<(), NativeError> {
+        if !torque.iter().all(|v| v.is_finite()) {
+            self.note(format!(
+                "ApplyTorque rejected body={body:08X} torque={}",
+                fmt3(torque)
+            ));
+            return Err(NativeError::Bounds);
+        }
+        let Some(held) = self.find_held(body) else {
+            self.note(format!(
+                "ApplyTorque refused body={body:08X}: not a held dynamic body"
+            ));
+            return Err(NativeError::Body);
+        };
+        if !held.dynamic() {
+            self.note(format!("ApplyTorque refused body={body:08X}: not dynamic"));
+            return Err(NativeError::Body);
+        }
+        let _guard = system_lock();
+        let mut applied = vec3_of(torque);
+        // SAFETY: as [`Self::apply_force`].
+        unsafe {
+            oxijolt_sys::JPH_BodyInterface_AddTorque(self.bodies, body, &mut applied);
+        }
+        self.note(format!(
+            "ApplyTorque body={body:08X} torque={}",
+            fmt3(torque)
         ));
         Ok(())
     }
@@ -8894,6 +9124,108 @@ unsafe fn body_mass(
     }
     JPH_BodyLockInterface_UnlockRead(lock_iface, &mut held);
     mass
+}
+
+/// `GetBodyInertiaDiagonal` (`JoltPhysicsBackend.cs` 2546–2571, Pin9): the
+/// live inertia diagonal — Jolt stores the inverse diagonal in the body's
+/// motion properties, and the pin inverts each component (`inv.X > 0f ?
+/// 1f / inv.X : 0f`, so a locked axis with its infinite inertia reads as 0,
+/// and a NaN reads as 0 with it). All zeros when the body is not dynamic,
+/// the lock interface or the properties are not there, or the read fails, as
+/// the pin's `Vector3.Zero` answers.
+///
+/// # Safety
+/// The caller is the physics thread, outside `Update2`. `id` is a live body
+/// of `system` and `bodies`: a dead or unassigned id fails the motion-type
+/// read, and the read lock refuses it. The body and motion-property pointers
+/// are borrowed only inside the lock and are not kept; the cast to a mutable
+/// pointer reads through a non-const joltc entry point without writing.
+unsafe fn body_inertia_diagonal(
+    system: *mut JPH_PhysicsSystem,
+    bodies: *mut JPH_BodyInterface,
+    id: JPH_BodyID,
+) -> [f32; 3] {
+    if JPH_BodyInterface_GetMotionType(bodies, id) != JPH_MotionType_Dynamic {
+        return [0.0; 3];
+    }
+    let lock_iface = JPH_PhysicsSystem_GetBodyLockInterface(system);
+    if lock_iface.is_null() {
+        return [0.0; 3];
+    }
+    let mut held = JPH_BodyLockRead {
+        lockInterface: std::ptr::null(),
+        mutex: std::ptr::null_mut(),
+        body: std::ptr::null(),
+    };
+    JPH_BodyLockInterface_LockRead(lock_iface, id, &mut held);
+    let mut diagonal = [0.0; 3];
+    if !held.body.is_null() {
+        let properties = JPH_Body_GetMotionProperties(held.body.cast_mut());
+        if !properties.is_null() {
+            let mut inverse = zero_vec();
+            JPH_MotionProperties_GetInverseInertiaDiagonal(properties, &mut inverse);
+            diagonal = [
+                if inverse.x > 0.0 {
+                    1.0 / inverse.x
+                } else {
+                    0.0
+                },
+                if inverse.y > 0.0 {
+                    1.0 / inverse.y
+                } else {
+                    0.0
+                },
+                if inverse.z > 0.0 {
+                    1.0 / inverse.z
+                } else {
+                    0.0
+                },
+            ];
+        }
+    }
+    JPH_BodyLockInterface_UnlockRead(lock_iface, &mut held);
+    diagonal
+}
+
+/// `JoltPrim.LimitTorque` (`JoltPrim.cs` 1759–1775, Pin9): an ordinary
+/// angular request cut to the spin `BodyMaxAngularSpeed` allows in one
+/// step; the cut is the only enforcement, Jolt 5.6 not clamping angular
+/// velocity while stepping. The smallest positive diagonal component picks
+/// the axis the cut works to — `max = BodyMaxAngularSpeed * smallest /
+/// timeStep`, in that order — and a torque longer than `max` scales to
+/// exactly it
+/// (`torque * (max / len)`); a torque at or under the cap, a zero-length
+/// one and an all-locked body (every diagonal component zero, `smallest`
+/// still `f32::MAX`) pass through untouched, as the pin's comment says:
+/// every axis locked turns nothing. The length is the .NET SSE-order one
+/// (`vehicle_math::len`), so the cut's threshold lands on the same bits.
+fn limit_torque(
+    torque: [f32; 3],
+    diagonal: [f32; 3],
+    max_angular_speed: f32,
+    time_step: f32,
+) -> [f32; 3] {
+    let mut smallest = f32::MAX;
+    if diagonal[0] > 0.0 {
+        smallest = smallest.min(diagonal[0]);
+    }
+    if diagonal[1] > 0.0 {
+        smallest = smallest.min(diagonal[1]);
+    }
+    if diagonal[2] > 0.0 {
+        smallest = smallest.min(diagonal[2]);
+    }
+    if smallest == f32::MAX {
+        return torque;
+    }
+    let max = max_angular_speed * smallest / time_step;
+    let len = crate::vehicle_math::len(torque);
+    if len > max && len > 0.0 {
+        let factor = max / len;
+        [torque[0] * factor, torque[1] * factor, torque[2] * factor]
+    } else {
+        torque
+    }
 }
 
 /// `LockedInertiaScale` (`JoltPhysicsBackend.cs` 2433, Pin9): inertia about a
@@ -12462,7 +12794,12 @@ fn job_threads() -> i32 {
     }
 }
 
-fn max_angular_speed() -> f32 {
+/// The engine's own angular speed cap: `PhysicsBackendSettings.JoltMaxAngularSpeed`
+/// (`0.25f * PI * 60f`, `IPhysicsBackend.cs` 1114), which the shipped
+/// `[Jolt] BodyMaxAngularSpeed` equals (`JoltConfig.cs` 97–98) and
+/// [`SceneSettings::SHIPPED`] carries. Const so the shipped settings can
+/// name it.
+const fn max_angular_speed() -> f32 {
     0.25 * std::f32::consts::PI * 60.0
 }
 
@@ -15633,6 +15970,897 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A placed 1 m wood box for the force-guard and delegation tests: the
+    /// harness's own material values, at the given local, linking to `root`
+    /// (itself for a lone part).
+    fn force_test_box(
+        local: u32,
+        root: u32,
+        position: [f32; 3],
+        physical: bool,
+    ) -> crate::ScenePrim {
+        crate::ScenePrim {
+            local,
+            shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box { half: [0.5; 3] }),
+            position,
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            sensor: false,
+            phantom: false,
+            physical,
+            convex: false,
+            shape_none: false,
+            // `place_prim` builds a dynamic part from its dynamics and a
+            // static one without: the guard test's non-physical part carries
+            // none, so its body is not dynamic and the force paths refuse
+            // it, as the pin refuses a non-physical part.
+            dynamics: if physical {
+                Some(crate::PrimDynamics {
+                    density: 1000.0,
+                    gravity_modifier: 1.0,
+                    buoyancy: 0.0,
+                })
+            } else {
+                None
+            },
+            link_root: root,
+            friction: 0.6,
+            restitution: 0.5,
+        }
+    }
+
+    /// The harness push-scale recording, walked section by section
+    /// (`fixtures/jolt-record/push-scale.txt`, Q126 / P3.45): the prim-level
+    /// force paths of `JoltPrim.AddForce` (2185–2197) and
+    /// `JoltPrim.AddAngularForce` (2199–2208) against the pin. Two sections
+    /// run the harness push-box scenario's shape — four settled 1 m wood
+    /// boxes (density 1000, mass 10) on the flat 25 m course, each taking
+    /// one action at t = 5 s (beat 55): the scaled linear push
+    /// (`2·mass/heartbeat`, push form), the ordinary linear force (`2·mass`,
+    /// the form the harness itself applies), the angular push (`(0, 2.5, 0)`
+    /// as it comes) and the ordinary angular impulse (`(0, 2.5·dt, 0)`,
+    /// divided by the step and cut by `LimitTorque`) — at the harness
+    /// default rate 0 and at the module's own rate 45. The third section
+    /// gives one free-fall box an ordinary angular request past the cut at
+    /// beat 1 and turns it at the spin the cut aims for.
+    ///
+    /// Each section runs on its own worker at its own rate. Every state the
+    /// recording snapshotted is read back at its beat and, on linux-x64,
+    /// compared bit for bit (D150): position, both velocities, orientation,
+    /// mass and the awake bit — the scaled push and the ordinary force at
+    /// the same east speed, and the two angular forms on bit-identical
+    /// traces: both take the same 2.5 N m, which the ground friction holds
+    /// at the solver's residual, so the wake and the equality are the
+    /// pair's claim. The cap section is what tells the cut from its
+    /// absence: without it the full request reaches the backend and Jolt
+    /// 5.6 does not clamp while stepping, so the spin and the swept
+    /// orientation would record about six times larger. The section's
+    /// `last_time_step` and
+    /// `push_force_scale` words are tied to what the scene stored at the
+    /// action beat — the wiring from the heartbeat handler's store to the
+    /// fields the force paths divide by — and each section's slice count to
+    /// `collision_steps_at` at its rate. Elsewhere the run still proves the
+    /// path: the states are finite, the boxes rest before the push, the
+    /// pushes move them east, the angular torque wakes its boxes, and the
+    /// capped box turns at the cut's aim while it falls.
+    #[test]
+    fn push_scale_matches_the_recording() {
+        let _hold = hold_jolt();
+        let text = include_str!("../../../fixtures/jolt-record/push-scale.txt");
+
+        /// One box a section places.
+        struct Boxed {
+            name: String,
+            local: u32,
+            pos: [f32; 3],
+        }
+        /// One action a section makes at its action beat: the box, the
+        /// vector and which of the two prim-level forms takes it.
+        struct Action {
+            local: u32,
+            vector: [f32; 3],
+            angular: bool,
+            push: bool,
+        }
+        /// One section's inputs — the words the run is driven from.
+        struct Section {
+            marker: String,
+            rate: i32,
+            frames: usize,
+            collision_steps: i32,
+            last_time_step: u32,
+            push_force_scale: u32,
+            max_angular_speed: u32,
+            mass: u32,
+            box_half: [f32; 3],
+            action_beat: usize,
+            boxes: Vec<Boxed>,
+            actions: Vec<Action>,
+        }
+        /// One recorded state line. Parsed only where the compare reads it:
+        /// D150 pins the bits to linux-x64, and on every other host the
+        /// parsed states would have no reader — the struct and the parse
+        /// gate with the compare, as the push-box test's beats do.
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        struct Recorded {
+            name: String,
+            beat: usize,
+            local: u32,
+            mass: u32,
+            pos: [f32; 3],
+            vel: [f32; 3],
+            avel: [f32; 3],
+            quat: [f32; 4],
+            awake: bool,
+        }
+
+        let hex = |word: &str| u32::from_str_radix(word, 16).expect("hex bits");
+        let bits = |value: f32| value.to_bits();
+        let words: Vec<Vec<&str>> = text.lines().map(|line| line.split(' ').collect()).collect();
+        let triple = |line: &[&str], at: usize| -> [f32; 3] {
+            std::array::from_fn(|index| f32::from_bits(hex(line[at + index])))
+        };
+        let key_of = |lines: &[Vec<&str>], key: &str| -> Vec<String> {
+            lines
+                .iter()
+                .find(|line| line[0] == key)
+                .map(|line| line[1..].iter().map(|word| word.to_string()).collect())
+                .unwrap_or_else(|| panic!("no {key} line"))
+        };
+
+        // The header, and the section blocks.
+        let mut header: Vec<Vec<&str>> = Vec::new();
+        let mut blocks: Vec<(String, Vec<Vec<&str>>)> = Vec::new();
+        let mut current: Option<(String, Vec<Vec<&str>>)> = None;
+        for line in &words {
+            if line.is_empty() || line[0].is_empty() {
+                continue;
+            }
+            if line[0] == "section" {
+                if let Some(done) = current.take() {
+                    blocks.push(done);
+                }
+                current = Some((line[1..].join(" "), Vec::new()));
+                continue;
+            }
+            match current.as_mut() {
+                Some((_, block)) => block.push(line.clone()),
+                None => header.push(line.clone()),
+            }
+        }
+        if let Some(done) = current.take() {
+            blocks.push(done);
+        }
+
+        assert_eq!(key_of(&header, "format")[0], "1");
+        assert_eq!(key_of(&header, "channel")[0], "harness");
+        assert_eq!(key_of(&header, "scenario")[0], "push-scale");
+        assert_eq!(key_of(&header, "baseline")[0], "det-886e0886-linux-x64");
+        assert_eq!(key_of(&header, "rate_hz")[0], "11");
+        assert_eq!(key_of(&header, "reads")[0], "2");
+        // The heartbeat the run steps on is the crate's own, and the solver
+        // inputs the header names are the scene's own constants.
+        let dt = 1.0 / HEARTBEAT_HZ as f32;
+        assert_eq!(key_of(&header, "heartbeat")[0], format!("{:08X}", bits(dt)));
+        let gravity = key_of(&header, "gravity");
+        assert_eq!(gravity.len(), 3);
+        assert_eq!(hex(&gravity[0]), 0);
+        assert_eq!(hex(&gravity[1]), 0);
+        assert_eq!(hex(&gravity[2]), bits(GRAVITY_Z));
+        assert_eq!(
+            hex(&key_of(&header, "linear_damping")[0]),
+            bits(LINEAR_DAMPING)
+        );
+        assert_eq!(
+            hex(&key_of(&header, "angular_damping")[0]),
+            bits(ANGULAR_DAMPING)
+        );
+        let terrain = f32::from_bits(hex(&key_of(&header, "terrain")[0]));
+
+        // The sections' inputs, and — where the compare reads them — the
+        // recorded states.
+        let mut sections: Vec<Section> = Vec::new();
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        let mut section_states: Vec<Vec<Recorded>> = Vec::new();
+        for (marker, block) in blocks {
+            let mut section = Section {
+                marker: marker.clone(),
+                rate: key_of(&block, "physics_rate_hz")[0].parse().expect("rate"),
+                frames: key_of(&block, "frames")[0].parse().expect("frames"),
+                collision_steps: key_of(&block, "collision_steps")[0].parse().expect("steps"),
+                last_time_step: hex(&key_of(&block, "last_time_step")[0]),
+                push_force_scale: hex(&key_of(&block, "push_force_scale")[0]),
+                max_angular_speed: hex(&key_of(&block, "max_angular_speed")[0]),
+                mass: hex(&key_of(&block, "mass")[0]),
+                box_half: [0.0; 3],
+                action_beat: key_of(&block, "action_beat")[0]
+                    .parse()
+                    .expect("action beat"),
+                boxes: Vec::new(),
+                actions: Vec::new(),
+            };
+            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+            let mut states: Vec<Recorded> = Vec::new();
+            for line in &block {
+                match line[0] {
+                    "box" => section.boxes.push(Boxed {
+                        name: line[1].to_owned(),
+                        local: line[2].parse().expect("local"),
+                        pos: triple(line, 4),
+                    }),
+                    "box_half" => section.box_half = triple(line, 1),
+                    "push_vec"
+                    | "ordinary_vec"
+                    | "angular_vec"
+                    | "ordinary_angular_vec"
+                    | "cap_vec" => {
+                        let (name, angular, push) = match line[0] {
+                            "push_vec" => ("push", false, true),
+                            "ordinary_vec" => ("ordinary", false, false),
+                            "angular_vec" => ("angular-push", true, true),
+                            "ordinary_angular_vec" => ("angular-ordinary", true, false),
+                            _ => ("cap", true, false),
+                        };
+                        let local = section
+                            .boxes
+                            .iter()
+                            .find(|boxed| boxed.name == name)
+                            .map(|found| found.local)
+                            .unwrap_or_else(|| panic!("section {marker}: no {name} box"));
+                        section.actions.push(Action {
+                            local,
+                            vector: triple(line, 1),
+                            angular,
+                            push,
+                        });
+                    }
+                    "state" => {
+                        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+                        states.push(Recorded {
+                            name: line[1].to_owned(),
+                            beat: line[3].parse().expect("beat"),
+                            local: line[5].parse().expect("local"),
+                            mass: hex(line[7]),
+                            pos: triple(line, 9),
+                            vel: triple(line, 13),
+                            avel: triple(line, 17),
+                            quat: std::array::from_fn(|index| {
+                                f32::from_bits(hex(line[21 + index]))
+                            }),
+                            awake: line[26] == "1",
+                        });
+                    }
+                    _ => {}
+                }
+            }
+            sections.push(section);
+            #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+            section_states.push(states);
+        }
+        assert_eq!(sections.len(), 3, "the three sections");
+
+        // Every mismatch is collected and reported once, so one run says all
+        // of them.
+        let mut wrong: Vec<String> = Vec::new();
+        macro_rules! note {
+            ($($arg:tt)*) => { wrong.push(format!($($arg)*)) };
+        }
+        /// The bits compare's triple check, gated with the compare: the
+        /// components on their bits, so a sign of zero cannot pass.
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        fn same_bits(wrong: &mut Vec<String>, label: &str, got: [f32; 3], want: [f32; 3]) {
+            if [got[0].to_bits(), got[1].to_bits(), got[2].to_bits()]
+                != [want[0].to_bits(), want[1].to_bits(), want[2].to_bits()]
+            {
+                wrong.push(format!(
+                    "{label}: got {:08X},{:08X},{:08X} want {:08X},{:08X},{:08X}",
+                    got[0].to_bits(),
+                    got[1].to_bits(),
+                    got[2].to_bits(),
+                    want[0].to_bits(),
+                    want[1].to_bits(),
+                    want[2].to_bits()
+                ));
+            }
+        }
+
+        // The sections' ties to the crate's own numbers: the rate survives
+        // the config, the slice count is the worker's, the cap is the
+        // engine's own and the mass is the density-1000 wood box's.
+        for section in &sections {
+            let config = ferroan_config::Config::parse(&format!(
+                "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = {}\n",
+                section.rate
+            ))
+            .expect("config");
+            let loaded = crate::jolt_config::load(&config, dt);
+            assert_eq!(
+                loaded.effective_step_rate, section.rate as f32,
+                "section {}: the rate did not survive the config",
+                section.marker
+            );
+            assert_eq!(
+                section.collision_steps,
+                collision_steps_at(
+                    loaded.effective_step_rate,
+                    loaded.config.collision_steps,
+                    loaded.config.physics_step_collision_steps
+                ),
+                "section {}: the slice count is not the worker's",
+                section.marker
+            );
+            assert_eq!(section.max_angular_speed, bits(max_angular_speed()));
+            assert_eq!(section.mass, bits(10.0));
+        }
+
+        for (index, section) in sections.iter().enumerate() {
+            let cap = section.marker.starts_with("cap");
+            let config = ferroan_config::Config::parse(&format!(
+                "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = {}\n",
+                section.rate
+            ))
+            .expect("config");
+            let physics = crate::Physics::start_unbudgeted(&config, dt).expect("physics thread");
+            physics
+                .set_scene_terrain(&vec![terrain; REGION_METRES.pow(2)])
+                .expect("terrain");
+            let placed: Vec<crate::ScenePrim> = section
+                .boxes
+                .iter()
+                .map(|boxed| crate::ScenePrim {
+                    local: boxed.local,
+                    shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box {
+                        half: section.box_half,
+                    }),
+                    position: boxed.pos,
+                    rotation: [0.0, 0.0, 0.0, 1.0],
+                    sensor: false,
+                    phantom: false,
+                    physical: true,
+                    convex: false,
+                    shape_none: false,
+                    // The harness wood material: friction 0.6, restitution
+                    // 0.5, density 1000 — `AsSimulatorAdds` on every part
+                    // the harness adds. The recording carries the mass the
+                    // density gives and the trace the friction and the
+                    // restitution produce.
+                    dynamics: Some(crate::PrimDynamics {
+                        density: 1000.0,
+                        gravity_modifier: 1.0,
+                        buoyancy: 0.0,
+                    }),
+                    link_root: boxed.local,
+                    friction: 0.6,
+                    restitution: 0.5,
+                })
+                .collect();
+            assert_eq!(
+                physics.sync_scene_prims(Vec::new(), placed).expect("sync"),
+                section.boxes.len(),
+                "section {}: placed",
+                section.marker
+            );
+
+            let mut cap_start_z = 0.0f32;
+            for beat in 0..section.frames {
+                if beat == section.action_beat {
+                    // The timing the oracle read at the action beat: what
+                    // the previous heartbeat's store left in the scene's
+                    // fields, before this beat's forces touch anything.
+                    let (last, scale) = physics.scene_step_timing().expect("timing");
+                    if bits(last) != section.last_time_step {
+                        note!(
+                            "section {} last_time_step: got {:08X} want {:08X}",
+                            section.marker,
+                            bits(last),
+                            section.last_time_step
+                        );
+                    }
+                    if bits(scale) != section.push_force_scale {
+                        note!(
+                            "section {} push_force_scale: got {:08X} want {:08X}",
+                            section.marker,
+                            bits(scale),
+                            section.push_force_scale
+                        );
+                    }
+                }
+                let mut readings: Vec<(String, [f32; 3], [f32; 3], bool)> = Vec::new();
+                for boxed in &section.boxes {
+                    let Some(state) = physics.scene_prim_state(boxed.local).expect("read") else {
+                        note!(
+                            "section {} beat {} {}: the part is not in the scene",
+                            section.marker,
+                            beat,
+                            boxed.name
+                        );
+                        continue;
+                    };
+                    let Some(body) = physics.scene_prim_body_state(boxed.local).expect("read")
+                    else {
+                        note!(
+                            "section {} beat {} {}: the body state was refused",
+                            section.marker,
+                            beat,
+                            boxed.name
+                        );
+                        continue;
+                    };
+                    if !state
+                        .position
+                        .iter()
+                        .chain(state.velocity.iter())
+                        .chain(state.angular.iter())
+                        .chain(state.rotation.iter())
+                        .all(|value| value.is_finite())
+                    {
+                        note!(
+                            "section {} beat {} {}: a state field was not finite",
+                            section.marker,
+                            beat,
+                            boxed.name
+                        );
+                    }
+                    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+                    if let Some(recorded) = section_states[index]
+                        .iter()
+                        .find(|entry| entry.beat == beat && entry.local == boxed.local)
+                    {
+                        let label = format!(
+                            "section {} beat {} {}",
+                            section.marker, recorded.beat, recorded.name
+                        );
+                        same_bits(
+                            &mut wrong,
+                            &format!("{label} pos"),
+                            state.position,
+                            recorded.pos,
+                        );
+                        same_bits(
+                            &mut wrong,
+                            &format!("{label} vel"),
+                            state.velocity,
+                            recorded.vel,
+                        );
+                        same_bits(
+                            &mut wrong,
+                            &format!("{label} avel"),
+                            state.angular,
+                            recorded.avel,
+                        );
+                        if [
+                            state.rotation[0].to_bits(),
+                            state.rotation[1].to_bits(),
+                            state.rotation[2].to_bits(),
+                            state.rotation[3].to_bits(),
+                        ] != [
+                            recorded.quat[0].to_bits(),
+                            recorded.quat[1].to_bits(),
+                            recorded.quat[2].to_bits(),
+                            recorded.quat[3].to_bits(),
+                        ] {
+                            note!(
+                                "{label} quat: got {:08X},{:08X},{:08X},{:08X} want {:08X},{:08X},{:08X},{:08X}",
+                                state.rotation[0].to_bits(),
+                                state.rotation[1].to_bits(),
+                                state.rotation[2].to_bits(),
+                                state.rotation[3].to_bits(),
+                                recorded.quat[0].to_bits(),
+                                recorded.quat[1].to_bits(),
+                                recorded.quat[2].to_bits(),
+                                recorded.quat[3].to_bits()
+                            );
+                        }
+                        if state.mass.to_bits() != recorded.mass {
+                            note!(
+                                "{label} mass: got {:08X} want {:08X}",
+                                state.mass.to_bits(),
+                                recorded.mass
+                            );
+                        }
+                        if body.active != recorded.awake {
+                            note!("{label} awake: got {} want {}", body.active, recorded.awake);
+                        }
+                    }
+                    // The structural path's claims, on every host.
+                    if !cap && beat + 1 == section.action_beat {
+                        let speed = crate::vehicle_math::len(state.velocity);
+                        let spin = crate::vehicle_math::len(state.angular);
+                        if speed > 0.15 || spin > 0.15 {
+                            note!(
+                                "section {} {}: not at rest before the action ({speed}, {spin})",
+                                section.marker,
+                                boxed.name
+                            );
+                        }
+                    }
+                    if cap {
+                        if beat == 0 {
+                            cap_start_z = state.position[2];
+                        }
+                        if beat == 2 {
+                            let cap_speed = f32::from_bits(section.max_angular_speed);
+                            let spin = state.angular[1].abs();
+                            if spin <= 0.8 * cap_speed || spin >= 1.2 * cap_speed {
+                                note!("section cap: the spin was not the cut's aim ({spin})");
+                            }
+                            if state.angular[0].abs() > 0.05 || state.angular[2].abs() > 0.05 {
+                                note!("section cap: the box turned off its torque axis");
+                            }
+                        }
+                        if beat == 5 && state.position[2] > cap_start_z - 0.5 {
+                            note!("section cap: the box did not fall while it spun");
+                        }
+                    }
+                    readings.push((
+                        boxed.name.clone(),
+                        state.velocity,
+                        state.angular,
+                        body.active,
+                    ));
+                }
+                if !cap && beat == section.action_beat + 1 {
+                    let read = |name: &str| {
+                        readings
+                            .iter()
+                            .find(|(other, ..)| other == name)
+                            .map(|(_, velocity, angular, awake)| (*velocity, *angular, *awake))
+                    };
+                    if let (
+                        Some((push_vel, _, push_awake)),
+                        Some((ordinary_vel, _, ordinary_awake)),
+                    ) = (read("push"), read("ordinary"))
+                    {
+                        for (name, velocity, awake) in [
+                            ("push", push_vel, push_awake),
+                            ("ordinary", ordinary_vel, ordinary_awake),
+                        ] {
+                            if !(0.5..=2.5).contains(&velocity[0]) {
+                                note!(
+                                    "section {}: the {} did not move east ({})",
+                                    section.marker,
+                                    name,
+                                    velocity[0]
+                                );
+                            }
+                            if !awake {
+                                note!("section {}: the {} did not wake", section.marker, name);
+                            }
+                        }
+                        let gap = (push_vel[0] - ordinary_vel[0]).abs();
+                        if gap > 0.15 {
+                            note!(
+                                "section {}: the scaled push and the ordinary force differed by {gap}",
+                                section.marker
+                            );
+                        }
+                    }
+                    if let (
+                        Some((_, push_angular, push_awake)),
+                        Some((_, ordinary_angular, ordinary_awake)),
+                    ) = (read("angular-push"), read("angular-ordinary"))
+                    {
+                        // The angular boxes rest on the ground and static
+                        // friction far outweighs the 2.5 N·m torque, so
+                        // neither spins up — the recording holds both at the
+                        // solver's residual (~1e-9 rad/s). The pair's claim
+                        // is that both forms arrive the same way, which the
+                        // bit compare carries, and that the torque woke the
+                        // boxes; the real turn is the cap section's.
+                        if !push_awake || !ordinary_awake {
+                            note!(
+                                "section {}: the angular torque did not wake its box",
+                                section.marker
+                            );
+                        }
+                        let spin_gap = (push_angular[1] - ordinary_angular[1]).abs();
+                        if spin_gap > 0.02 {
+                            note!(
+                                "section {}: the angular forms differed by {spin_gap}",
+                                section.marker
+                            );
+                        }
+                    }
+                }
+                if beat == section.action_beat {
+                    for action in &section.actions {
+                        let result = if action.angular {
+                            physics.add_scene_prim_angular_force(
+                                action.local,
+                                action.vector,
+                                action.push,
+                            )
+                        } else {
+                            physics.add_scene_prim_force(action.local, action.vector, action.push)
+                        };
+                        if let Err(error) = result {
+                            note!(
+                                "section {} beat {beat}: the action was refused: {error:?}",
+                                section.marker
+                            );
+                        }
+                    }
+                }
+                physics.heartbeat(f64::from(dt)).expect("heartbeat");
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// The wiring the push-scale replay ties at its action beats, on its
+    /// own: the scene's step timing starts at the pin's own initial values
+    /// (`JoltScene.cs` 160, 175–177: the `0.0909f` literal and `1f`), the
+    /// single-step path stores the heartbeat's length and leaves the scale
+    /// at 1 (2818), and the substepping path stores the accumulator's step
+    /// seconds and the heartbeat over them (3115–3116). The rate-0 and
+    /// rate-45 workers store exactly the words the `push-scale` recording's
+    /// sections carry; the replay ties those at the action beat.
+    #[test]
+    fn the_step_timing_tracks_the_heartbeat() {
+        let _hold = hold_jolt();
+        let dt = 1.0 / HEARTBEAT_HZ as f32;
+        for rate in [0.0f32, 45.0] {
+            let config = ferroan_config::Config::parse(&format!(
+                "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = {rate}\n"
+            ))
+            .expect("config");
+            let physics = crate::Physics::start_unbudgeted(&config, dt).expect("physics thread");
+            assert_eq!(
+                physics
+                    .sync_scene_prims(
+                        Vec::new(),
+                        vec![force_test_box(5401, 5401, [128.0, 128.0, 40.0], true)]
+                    )
+                    .expect("sync"),
+                1
+            );
+            // The pin's own initial values, before any heartbeat.
+            let (last, scale) = physics.scene_step_timing().expect("timing");
+            assert_eq!(
+                last.to_bits(),
+                0.0909f32.to_bits(),
+                "rate {rate}: the initial step"
+            );
+            assert_eq!(
+                scale.to_bits(),
+                1.0f32.to_bits(),
+                "rate {rate}: the initial scale"
+            );
+            physics.heartbeat(f64::from(dt)).expect("heartbeat");
+            let (last, scale) = physics.scene_step_timing().expect("timing");
+            if rate == 0.0 {
+                assert_eq!(last.to_bits(), dt.to_bits(), "rate 0: the step");
+                assert_eq!(
+                    scale.to_bits(),
+                    1.0f32.to_bits(),
+                    "rate 0: the scale stays 1"
+                );
+            } else {
+                let step = (1.0f64 / 45.0) as f32;
+                assert_eq!(
+                    last.to_bits(),
+                    step.to_bits(),
+                    "rate 45: the step is the accumulator's"
+                );
+                assert_eq!(
+                    scale.to_bits(),
+                    (dt / step).to_bits(),
+                    "rate 45: the scale is the heartbeat over the step"
+                );
+            }
+        }
+    }
+
+    /// `JoltScene`'s timing store on its own: the pin's initial values, the
+    /// single-step path (2818) keeping `PushForceScale` at 1, the
+    /// substepping path (3115–3116) storing the step and the heartbeat over
+    /// it, and the C# float arithmetic both paths carry into a zero or a NaN
+    /// step without a guard — an infinite or NaN scale reaches the backend's
+    /// finite guard there, as the pin's does.
+    #[test]
+    fn the_step_timing_stores_what_the_pin_stores() {
+        run_scene(|scene| {
+            let (last, scale) = scene.step_timing();
+            assert_eq!(last.to_bits(), 0.0909f32.to_bits());
+            assert_eq!(scale.to_bits(), 1.0f32.to_bits());
+            scene.note_step_timing(0.5, None);
+            assert_eq!(scene.step_timing(), (0.5, 1.0));
+            scene.note_step_timing(0.25, Some(0.125));
+            assert_eq!(scene.step_timing(), (0.125, 2.0));
+            scene.note_step_timing(1.0, Some(0.0));
+            assert!(scene.step_timing().1.is_infinite());
+            scene.note_step_timing(0.0, Some(0.0));
+            assert!(scene.step_timing().1.is_nan());
+            scene.note_step_timing(f32::NAN, Some(f32::NAN));
+            assert!(scene.step_timing().0.is_nan());
+            Ok(())
+        })
+    }
+
+    /// `JoltPrim.LimitTorque` (1759–1775) on its own: a torque under the
+    /// cap untouched, one past it scaled to exactly the torque that
+    /// delivers the engine's speed cap in one step, a zero-length torque
+    /// and an all-locked body untouched, and the smallest positive diagonal
+    /// component picking the axis the cut works to.
+    #[test]
+    fn limit_torque_cuts_to_the_engine_speed_cap() {
+        let cap = max_angular_speed();
+        let diagonal = [5.0f32 / 3.0; 3];
+        let dt = 1.0f32 / 45.0;
+        // C#'s order: `(BodyMaxAngularSpeed * smallest) / timeStep`.
+        let max = cap * (5.0f32 / 3.0) / dt;
+        // Under the cap: untouched.
+        let under = [0.0, max * 0.999, 0.0];
+        assert_eq!(limit_torque(under, diagonal, cap, dt), under);
+        // Past it: scaled to exactly the cut's torque, on the same bits the
+        // C# factor lands on.
+        let over = limit_torque([0.0, 22500.0, 0.0], diagonal, cap, dt);
+        assert_eq!(over[0], 0.0);
+        assert_eq!(over[1], 22500.0 * (max / 22500.0));
+        assert_eq!(over[2], 0.0);
+        // And the cut torque delivers the cap's spin in one step.
+        let delivered = over[1] * dt / (5.0f32 / 3.0);
+        assert!((delivered - cap).abs() < 1e-3);
+        // Zero length: untouched.
+        assert_eq!(limit_torque([0.0; 3], diagonal, cap, dt), [0.0; 3]);
+        // Every axis locked: nothing turns it, past any length.
+        assert_eq!(
+            limit_torque([0.0, 22500.0, 0.0], [0.0; 3], cap, dt),
+            [0.0, 22500.0, 0.0]
+        );
+        // The smallest positive component picks the axis: (2, 0, 3) cuts at
+        // 2, and the zero axis takes no part.
+        let mixed_max = cap * 2.0 / dt;
+        let mixed = limit_torque([0.0, 22500.0, 0.0], [2.0, 0.0, 3.0], cap, dt);
+        assert_eq!(mixed[1], 22500.0 * (mixed_max / 22500.0));
+    }
+
+    /// The prim-level guards: the pin's `AddForce`/`AddAngularForce` return
+    /// silently for a part with no body, a non-physical part, a selected
+    /// part and a non-finite force (`JoltPrim.cs` 2188–2189, 2201–2202);
+    /// here — as `add_torque` and `apply_force` record — a part the scene
+    /// does not hold or that is not dynamic is `Body` and a non-finite
+    /// request is `Bounds`, and a request the scaling overflows reaches
+    /// `apply_force`'s finite guard as `Bounds`, as the pin's backend
+    /// counts and drops it. A selected part is kinematic here, so the
+    /// dynamic check covers it.
+    #[test]
+    fn the_prim_force_guards_refuse_what_the_pin_drops() {
+        run_scene(|scene| {
+            let placed = scene.sync_prims(
+                &[],
+                &[
+                    force_test_box(5301, 5301, [128.0, 128.0, 40.0], true),
+                    force_test_box(5302, 5302, [130.0, 128.0, 40.0], false),
+                ],
+            );
+            assert_eq!(placed, 2);
+            scene.drain_dirty_links();
+            scene.advance(1, 1.0 / 11.0, 6)?;
+            // An id the scene does not hold.
+            assert_eq!(
+                scene.add_force(5399, [1.0, 0.0, 0.0], false),
+                Err(NativeError::Body)
+            );
+            assert_eq!(
+                scene.add_angular_force(5399, [1.0, 0.0, 0.0], false),
+                Err(NativeError::Body)
+            );
+            // The non-physical part: no dynamic body.
+            assert_eq!(
+                scene.add_force(5302, [1.0, 0.0, 0.0], false),
+                Err(NativeError::Body)
+            );
+            assert_eq!(
+                scene.add_angular_force(5302, [0.0, 1.0, 0.0], true),
+                Err(NativeError::Body)
+            );
+            // Non-finite requests, in both forms.
+            assert_eq!(
+                scene.add_force(5301, [f32::NAN, 0.0, 0.0], false),
+                Err(NativeError::Bounds)
+            );
+            assert_eq!(
+                scene.add_force(5301, [f32::INFINITY, 0.0, 0.0], true),
+                Err(NativeError::Bounds)
+            );
+            assert_eq!(
+                scene.add_angular_force(5301, [0.0, f32::NAN, 0.0], false),
+                Err(NativeError::Bounds)
+            );
+            // A scaled value that overflows: the step smaller than the
+            // force, the division past the range — `apply_force`'s guard,
+            // as the pin's backend counts and drops it.
+            scene.note_step_timing(f32::MIN_POSITIVE, None);
+            assert_eq!(
+                scene.add_force(5301, [220.0, 0.0, 0.0], false),
+                Err(NativeError::Bounds)
+            );
+            // The finite request lands once the store is put back, in both
+            // forms and both scales.
+            scene.note_step_timing(1.0 / 11.0, None);
+            assert_eq!(scene.add_force(5301, [220.0, 0.0, 0.0], false), Ok(()));
+            assert_eq!(scene.add_angular_force(5301, [0.0, 2.5, 0.0], true), Ok(()));
+            scene.note_step_timing(2.0, Some(1.0));
+            assert_eq!(scene.add_force(5301, [220.0, 0.0, 0.0], true), Ok(()));
+            Ok(())
+        })
+    }
+
+    /// The link-root delegation (`JoltPrim.cs` 2187, 2200): a force or a
+    /// torque on a part that links to a root lands on the root, before any
+    /// of the part's own guards — in the window before the weld (the part
+    /// still holds its entry, carrying the root) and after it (the weld,
+    /// which `drain_dirty_links` performs between heartbeats as the handler
+    /// runs it, has left the part out of `prims` naming the root in
+    /// `linked_to`). The boxes fall in free air and one action of each form
+    /// per window moves the root's compound east and turns it: a port that
+    /// dropped either delegation refuses the second window's action outright
+    /// (the welded part has no body of its own) or lets the first window's
+    /// force die with the part's body in the weld, and the root never moves.
+    #[test]
+    fn a_linked_part_s_force_lands_on_its_root() {
+        run_scene(|scene| {
+            let placed = scene.sync_prims(
+                &[],
+                &[
+                    force_test_box(5311, 5311, [128.0, 128.0, 40.0], true),
+                    force_test_box(5312, 5311, [129.5, 128.0, 40.0], true),
+                ],
+            );
+            assert_eq!(placed, 2);
+            // The window before the weld: the child still holds its entry,
+            // carrying the root. Both forms delegate to the root's body;
+            // the torque takes the push form, so no step timing is involved.
+            assert_eq!(scene.add_force(5312, [20.0, 0.0, 0.0], false), Ok(()));
+            assert_eq!(
+                scene.add_angular_force(5312, [0.0, 25.0, 0.0], true),
+                Ok(())
+            );
+            // The weld and one step: the root's compound takes the push.
+            scene.advance(1, 1.0 / 11.0, 6)?;
+            let root = scene.prim_body_state(5311).expect("root state");
+            assert!(
+                root.velocity[0] > 0.5,
+                "the pre-weld push did not move the root: {:?}",
+                root.velocity
+            );
+            // One 25 N m torque on the root's own box — before the weld it
+            // is a single 5/3 kg m² box — turns it at about 1.36 rad/s over
+            // 1/11 s.
+            assert!(
+                root.angular[1] > 0.02,
+                "the pre-weld torque did not turn the root: {:?}",
+                root.angular
+            );
+            // The weld the heartbeat's drain performs between heartbeats:
+            // the child loses its own body, leaves `prims` and names the
+            // root in `linked_to`.
+            scene.drain_dirty_links();
+            // The window after the weld: the child has left `prims`. Both
+            // forms delegate through `linked_to`; the compound (the child
+            // 1.5 m out, I ≈ 25.8 kg m²) takes the torque at about
+            // 0.09 rad/s per step.
+            assert_eq!(scene.add_force(5312, [20.0, 0.0, 0.0], false), Ok(()));
+            assert_eq!(
+                scene.add_angular_force(5312, [0.0, 25.0, 0.0], true),
+                Ok(())
+            );
+            scene.advance(1, 1.0 / 11.0, 6)?;
+            let root = scene.prim_body_state(5311).expect("root state");
+            assert!(
+                root.velocity[0] > 1.0,
+                "the welded push did not move the root: {:?}",
+                root.velocity
+            );
+            assert!(
+                root.angular[1] > 0.04,
+                "the welded torque did not turn the root: {:?}",
+                root.angular
+            );
+            Ok(())
+        })
     }
 
     /// The body reads of the probe's first collision step.
