@@ -684,6 +684,8 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q480 | P4.G9.6: Camera | READY after Q232, Q256, Q432 and Q246 |
 | Q481 | P4.G9.7: Game control, floaters and point-at | READY after Q232, Q256 and Q432 |
 | Q482 | P4.G9.8: Teleport and agent rotation | READY after Q232, Q256, Q432, Q246, Q273, Q270 and Q18c |
+| Q482c | P4.G9.8c: Server-initiated teleport | IN PROGRESS (feat/q482c-server-teleport) |
+| Q482b | P4.G9.8b: Agent teleport | READY after Q482c |
 | Q483 | P4.G9.9: Agent information | READY after Q232, Q256, Q432, Q31 and Q52 |
 | Q484 | P4.G9.10: Names | READY after Q232, Q256, Q432, Q273, Q270 and Q84 |
 | Q485 | P4.G9.11: Agent data and user key | READY after Q232, Q256, Q432, Q273, Q270, Q31 and Q34e |
