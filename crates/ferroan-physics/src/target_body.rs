@@ -48,8 +48,9 @@
 
 //! One physical body's move, hover and ground repel for a heartbeat.
 //!
-//! `JoltPrim.StepTargets` (`JoltPrim.Targets.cs` 182–321) decides whether a
-//! controller acts and restores gravity when it lets go (`LetGo` 384–407).
+//! `JoltPrim.StepTargets` (`JoltPrim.Targets.cs` 182–206), with the linear half
+//! `PrepareLinearTargets` (210–322), decides whether a controller acts and
+//! restores gravity when it lets go (`LetGo` 384–407).
 //! `BasicForcesStepProvider.StepHalcyon` (247–317), `StepMoveToSpring`
 //! (384–415) and `StepHoverSpring` (417–441) then run once per collision
 //! slice. An InWorldz grab damps spin (`BasicForcesStepProvider.cs` 255–260,
@@ -980,9 +981,16 @@ fn ground_at(settings: &TargetSettings, x: f32, y: f32) -> f32 {
     settings.span.height_at(x, y, settings.ground)
 }
 
-/// The number of the seven setting floats the pin's non-finite guard refuses
-/// before it stores a controller's settings (`JoltPrim.Targets.cs` guards every
-/// one). Zero admits them, and `TargetDrive::new` then holds the request.
+/// The number of the seven setting floats Ferroan refuses before it stores a
+/// controller's settings. The refusal is Ferroan's own, at `arm_at`
+/// (`body_flags.rs` 579–594), which reports `physics.prim-finite`. The pin
+/// guards the four request floats and not these seven: `JoltPrim.Targets.cs`
+/// checks PIDTarget 93, PIDTau 103, PIDHoverHeight 124 and PIDHoverTau 149,
+/// while the settings are read off the module and the backend when the plan is
+/// armed (192–196 for the damping, the gravity factor and the two speed caps,
+/// 368–369 for the ground and the water level) rather than stored behind a
+/// guard, so a non-finite one is not a refusal there. Zero admits them, and
+/// `TargetDrive::new` then holds the request.
 #[must_use]
 pub(crate) fn refused_settings(settings: &TargetSettings) -> usize {
     [
