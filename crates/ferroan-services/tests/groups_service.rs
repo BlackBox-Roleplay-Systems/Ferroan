@@ -35,7 +35,7 @@ use ferroan_db::{Backend, Pool};
 use ferroan_services::griduser::{GridUser, GridUserStore};
 use ferroan_services::groups::{
     BanData, ChangeNotifier, GATHER, GroupData, GroupsCache, GroupsChangeNotifier,
-    GroupsChangedHandler, GroupsHttp, GroupsService, GroupsStore, GroupsStoreBackend, KEY_HEADER,
+    GroupsChangedHandler, GroupsHttp, GroupsService, GroupsStoreBackend, KEY_HEADER,
     MembershipData, NoticeData, PATH, Poster, PrincipalData, RoleData, RoleMembershipData,
     ServerLister, agents_of, groups_of, register_cache,
 };
@@ -126,8 +126,6 @@ fn rows<'a>(seed: &'a Value, name: &str) -> Vec<&'a Value> {
 /// Write the seed through the two stores, exactly as the oracle writes it
 /// through the two plugins.
 async fn seed(groups_db: &Path, user_db: &Path) {
-    let seed: Value = serde_json::from_str(SEED).expect("seed.json");
-
     let pool = Pool::open(
         Backend::Sqlite,
         &connection(groups_db),
@@ -135,7 +133,22 @@ async fn seed(groups_db: &Path, user_db: &Path) {
     )
     .await
     .expect("groups pool");
-    let store = GroupsStore::open(pool).expect("groups store");
+    let store = GroupsStoreBackend::open(pool, "os_groups").expect("groups store");
+    let user_pool = Pool::open(Backend::Sqlite, &connection(user_db), &["GridUserStore"])
+        .await
+        .expect("grid user pool");
+    let griduser = GridUserStore::open(user_pool).expect("grid user store");
+    seed_rows(&store, &griduser).await;
+    store.close().await;
+    griduser.close().await;
+}
+
+/// Write the seed's rows through the two stores — the groups half and the
+/// grid user half — exactly as the oracle writes it through the two plugins.
+/// Shared with the MySQL and PostgreSQL replays, which seed through their own
+/// engine's stores before replaying the same fixture (Q33f).
+async fn seed_rows(store: &GroupsStoreBackend, griduser: &GridUserStore) {
+    let seed: Value = serde_json::from_str(SEED).expect("seed.json");
     for row in rows(&seed, "groups") {
         store
             .store_group(&GroupData {
@@ -216,14 +229,8 @@ async fn seed(groups_db: &Path, user_db: &Path) {
             .await
             .expect("store_ban");
     }
-    store.close().await;
-
-    let pool = Pool::open(Backend::Sqlite, &connection(user_db), &["GridUserStore"])
-        .await
-        .expect("grid user pool");
-    let store = GridUserStore::open(pool).expect("grid user store");
     for row in rows(&seed, "griduser") {
-        store
+        griduser
             .store(&GridUser {
                 user_id: row["user_id"].as_str().expect("a user id").to_string(),
                 data: dict(&row["data"]),
@@ -231,7 +238,6 @@ async fn seed(groups_db: &Path, user_db: &Path) {
             .await
             .expect("store grid user");
     }
-    store.close().await;
 }
 
 /// Send every recorded exchange to the Rust router and compare the status, the
@@ -2299,6 +2305,445 @@ fn seconds_in_window(
 ) -> bool {
     seconds >= start.timestamp() - STAMP_MARGIN_SECONDS
         && seconds <= end.timestamp() + STAMP_MARGIN_SECONDS
+}
+
+// ---------------------------------------------------------------------------
+// The MySQL and PostgreSQL replays (Q33f): the same 221 recorded exchanges
+// replayed on the two other engines, through the connector `GroupsHttp::open`
+// builds for them. Each test is gated on its environment variable — the
+// convention the database-bound groups tests follow (`FERROAN_MYSQL_URL` and
+// `FERROAN_POSTGRES_URL`, the URLs CI sets and the cross-read tasks publish) —
+// and skips with a printed reason when the variable is unset; once set, every
+// way of not getting a working database fails the test rather than reporting a
+// replay it never ran, as `mysql_tests.rs`' helper does.
+//
+// What these compare is what an engine can change about a recorded answer: the
+// status, the content type and the reply bytes, with the SQLite recording's
+// own normalization — the created-group placeholders and the stamps inside the
+// run's window. The eight-table dumps are not compared: their SQL is SQLite's
+// (`cast(col as text)` over `pool.sqlite()`), and what a dump proves — the
+// rows a write left — is what each engine's cross-read proves against the
+// pinned plugin row for row (`docs/found/Q33b.md`, `docs/found/Q33c.md`). The
+// fixture's own `backend` field stays `sqlite` because that is where it was
+// recorded; these tests assert the pin and not the backend.
+//
+// One engine difference the pin itself has is shifted, not compared away: the
+// version 6 schema types `AccessToken` as `uuid NOT NULL`, so the pin's own
+// plugin stores the seed's empty token as the zero GUID and answers it back
+// spelled out, where the SQLite and MySQL text columns keep `""`. The
+// PostgreSQL replay shifts the recorded empty element to the zero spelling
+// (`EMPTY_TOKEN_ELEMENT` and `ZERO_TOKEN_ELEMENT` below) and counts the steps
+// it touched; the probe of the pin's plugin that proves it answers the same is
+// logged in `docs/found/Q33f.md`.
+// ---------------------------------------------------------------------------
+
+/// The Tranquillity connection string `Pool::connect` reads, from the sqlx URL
+/// the two variables carry. The convention URLs are
+/// `scheme://user:password@host:port/database?…`, with the throwaway convention
+/// credentials; the ADO form names the same fields the pin's plugin strings
+/// name, and carries the SSL mode the convention's URLs carry — disabled on
+/// both engines. A URL-encoded password is not the convention's; nothing here
+/// is printed.
+fn ado_from_url(url: &str, mysql: bool) -> String {
+    let rest = url
+        .split_once("://")
+        .map(|(_, rest)| rest)
+        .unwrap_or_else(|| panic!("the URL carries no scheme"));
+    let (auth, host_part) = rest
+        .rsplit_once('@')
+        .unwrap_or_else(|| panic!("the URL carries no credentials"));
+    let (user, password) = auth
+        .split_once(':')
+        .unwrap_or_else(|| panic!("the URL's credentials carry no password"));
+    let host_part = host_part
+        .split_once('?')
+        .map(|(host_part, _query)| host_part)
+        .unwrap_or(host_part);
+    let (authority, database) = host_part
+        .split_once('/')
+        .unwrap_or_else(|| panic!("the URL carries no database"));
+    let (host, port) = match authority.split_once(':') {
+        Some((host, port)) => (host, port),
+        None => (authority, if mysql { "3306" } else { "5432" }),
+    };
+    let ssl = if mysql {
+        "SslMode=Disabled"
+    } else {
+        "SSL Mode=Disable"
+    };
+    format!(
+        "Server={host};Port={port};Database={database};User ID={user};Password={password};{ssl}"
+    )
+}
+
+/// Empty the eight `os_groups_*` tables, the convention the database-bound
+/// groups tests follow (`docs/found/Q33b.md` names it and weighs the two
+/// safer patterns it did not take): the database the variable names is the
+/// database the run owns and may empty. The grid user rows need no wipe: the
+/// seed's three are upserted by id and every read is by id, so rows another
+/// test left cannot change a recorded answer.
+async fn wipe_groups_tables(pool: &Pool) {
+    for table in [
+        "os_groups_bans",
+        "os_groups_groups",
+        "os_groups_invites",
+        "os_groups_membership",
+        "os_groups_notices",
+        "os_groups_principals",
+        "os_groups_roles",
+        "os_groups_rolemembership",
+    ] {
+        let statement = format!("delete from {table}");
+        let result = match pool.backend() {
+            Backend::Sqlite => sqlx::query(&statement)
+                .execute(pool.sqlite().expect("a SQLite pool"))
+                .await
+                .map(|_| ()),
+            Backend::Mysql => sqlx::query(&statement)
+                .execute(pool.mysql().expect("a MySQL pool"))
+                .await
+                .map(|_| ()),
+            Backend::Postgres => sqlx::query(&statement)
+                .execute(pool.postgres().expect("a PostgreSQL pool"))
+                .await
+                .map(|_| ()),
+        };
+        result.unwrap_or_else(|error| panic!("the wipe of {table}: {error}"));
+    }
+}
+
+/// The created group's three ids, discovered the way the SQLite replay
+/// discovers them but through the store rather than a SQLite statement: the
+/// one role past Everyone and the Owners role the reply names.
+async fn discover_randoms_backend(store: &GroupsStoreBackend, text: &str, state: &mut RunState) {
+    let Some(group_id) = element(text, "GroupID") else {
+        return;
+    };
+    let Some(owner_role_id) = element(text, "OwnerRoleID") else {
+        return;
+    };
+    if group_id.is_empty() || owner_role_id.is_empty() {
+        return;
+    }
+    let group = Uuid::parse_str(&group_id).expect("the created group's id");
+    let roles = store
+        .retrieve_roles(group)
+        .await
+        .expect("the created group's roles");
+    let owner = owner_role_id.as_str();
+    let everyone = "00000000-0000-0000-0000-000000000000";
+    let officers: Vec<String> = roles
+        .iter()
+        .map(|role| role.role_id.to_string())
+        .filter(|id| id.as_str() != owner && id.as_str() != everyone)
+        .collect();
+    assert_eq!(
+        officers.len(),
+        1,
+        "the new group holds exactly one role past Everyone and Owners"
+    );
+    let suffix = if state.groups_created == 0 {
+        String::new()
+    } else {
+        (state.groups_created + 1).to_string()
+    };
+    state
+        .randoms
+        .push((format!("<group{suffix}>"), group_id.clone()));
+    state
+        .randoms
+        .push((format!("<owner-role{suffix}>"), owner_role_id));
+    state
+        .randoms
+        .push((format!("<officers{suffix}>"), officers[0].clone()));
+    state.groups_created += 1;
+}
+
+/// Whether a numbered-list reply's blocks carry the pairing and the rows of
+/// another, in any order. The blocks are the `<rm-3 type="List">…</rm-3>`
+/// children of a `<RESULT type="List">` document, each block's inner text kept
+/// whole so the pairing inside a row survives; the block order does not,
+/// because a read whose statement carries no `ORDER BY` answers in the engine's
+/// plan's order and the pin's own statements carry none on any engine —
+/// `docs/found/Q33c.md` names the class for PostgreSQL, and Q33e dropped one
+/// SQLite read whose order flipped in about one run in ten. A document with no
+/// numbered blocks never takes this path: single records, maps and the failure
+/// document compare byte for byte.
+fn numbered_blocks(text: &str) -> Vec<String> {
+    const OPEN: &str = " type=\"List\">";
+    let mut blocks = Vec::new();
+    let mut rest = text;
+    while let Some(open_end) = rest.find(OPEN) {
+        let head = &rest[..open_end];
+        let body = open_end + OPEN.len();
+        let Some(bracket) = head.rfind('<') else {
+            rest = &rest[body..];
+            continue;
+        };
+        let name = &head[bracket + 1..];
+        // A numbered block's name: lower-case letters, one `-`, digits.
+        let numbered = name.contains('-')
+            && name.split_once('-').is_some_and(|(head, tail)| {
+                !head.is_empty()
+                    && head.chars().all(|c| c.is_ascii_lowercase())
+                    && !tail.is_empty()
+                    && tail.chars().all(|c| c.is_ascii_digit())
+            });
+        if !numbered {
+            rest = &rest[body..];
+            continue;
+        }
+        let close = format!("</{name}>");
+        let Some(close_at) = rest[body..].find(close.as_str()) else {
+            rest = &rest[body..];
+            continue;
+        };
+        blocks.push(rest[body..body + close_at].to_string());
+        rest = &rest[body + close_at + close.len()..];
+    }
+    blocks
+}
+
+/// The recorded reply's hex as the text it is, for the comparison that works
+/// in text. A fixture whose hex does not decode is a corrupted fixture and
+/// fails here, loudly, rather than reading as a difference.
+fn recorded_text(reply_hex: &str) -> String {
+    let bytes: Vec<u8> = (0..reply_hex.len())
+        .step_by(2)
+        .map(|at| {
+            u8::from_str_radix(reply_hex.get(at..at + 2).expect("a hex pair"), 16)
+                .expect("a hex digit")
+        })
+        .collect();
+    String::from_utf8(bytes).expect("the recorded reply is utf-8")
+}
+
+/// How an actual reply's text answers a recorded reply's text: byte for byte
+/// (`true`), or the same numbered blocks in the engine's own order (`false`).
+/// `None` is the difference the comparison exists to catch.
+fn compare_reply(recorded: &str, actual: &str) -> Option<bool> {
+    if actual == recorded {
+        return Some(true);
+    }
+    let mut got = numbered_blocks(actual);
+    let mut want = numbered_blocks(recorded);
+    if got.is_empty() || got.len() != want.len() {
+        return None;
+    }
+    got.sort();
+    want.sort();
+    Some(got == want)
+}
+
+/// The empty `<AccessToken>` element the SQLite recording holds, and the zero
+/// GUID spelling the PostgreSQL engine answers for it. The version 6 schema
+/// types the column `uuid NOT NULL` (`fixtures/db/postgres/schema.sql` 625),
+/// and the pin's `CreateParameterValue` (`PGSQLManager.cs` 199-205) turns a
+/// value that is not a `UUID` into one through `UUID.TryParse` — which `""`
+/// fails, leaving `Zero` — so the pin's own plugin stores the seed's empty
+/// token as the zero GUID and reads it back spelled out. The probe that proves
+/// it is logged in `docs/found/Q33f.md`, and the port's `omv_uuid`
+/// (`model.rs`) is the same `TryParse`-or-nil rule the plugin converts through.
+/// SQLite and MySQL type the column as text, so their recordings and their
+/// engines keep `""` — the MySQL replay compared byte for byte without a
+/// shift — and only the PostgreSQL replay shifts, and only from the empty
+/// spelling, so a recording that already carries a token compares as itself.
+const EMPTY_TOKEN_ELEMENT: &str = "<AccessToken></AccessToken>";
+const ZERO_TOKEN_ELEMENT: &str = "<AccessToken>00000000-0000-0000-0000-000000000000</AccessToken>";
+
+/// Send every recorded exchange to the connector the engine's stores built and
+/// compare the status, the content type and the reply bytes — with the SQLite
+/// recording's own normalization and, on PostgreSQL, the engine's own
+/// access-token spelling — but not the dumps, for the reasons the section
+/// header names. Returns the steps replayed, the replies that matched only in
+/// their numbered rows' order, and the recorded steps whose empty access token
+/// the PostgreSQL engine's zero GUID stands in for.
+async fn replay_backend(
+    http: &GroupsHttp,
+    store: &GroupsStoreBackend,
+    fixture: &str,
+) -> (usize, usize, usize) {
+    let fixture: Value = serde_json::from_str(fixture).expect("fixture");
+    assert_eq!(
+        fixture["pin"],
+        ferroan_http::REFERENCE_TRANQUILLITY_REVISION,
+        "the fixture was not recorded at the pin in docs/REFERENCES.md"
+    );
+    let router = http.clone().into_router();
+    let mut state = RunState {
+        start: chrono::Utc::now(),
+        randoms: Vec::new(),
+        groups_created: 0,
+    };
+    let postgres = store.backend() == Backend::Postgres;
+    let mut replayed = 0;
+    let mut reordered = 0;
+    let mut token_shifted = 0;
+    for step in fixture["steps"].as_array().expect("steps") {
+        let label = step["label"].as_str().expect("a label");
+        let recorded = step["body"].as_str().unwrap_or("");
+        let request = Request::builder()
+            .method(step["method"].as_str().expect("a method"))
+            .uri(step["target"].as_str().expect("a target"));
+        let body = substitute_body(recorded, &state);
+        let response = router
+            .clone()
+            .oneshot(request.body(Body::from(body)).expect("a body"))
+            .await
+            .expect("a response");
+        assert_eq!(
+            response.status().as_u16() as u64,
+            step["status"].as_u64().expect("a status"),
+            "{label}"
+        );
+        assert_eq!(
+            response.headers()[header::CONTENT_TYPE],
+            step["contentType"].as_str().expect("a content type"),
+            "{label}"
+        );
+        let bytes = to_bytes(response.into_body(), 1 << 20)
+            .await
+            .expect("a body");
+        let mut text = String::from_utf8(bytes.to_vec()).expect("a utf-8 reply");
+        // The creation steps discover from this run's own store, as the SQLite
+        // replay discovers from its own pool; every other step carries no ids
+        // this run drew.
+        if recorded.contains("METHOD=PUTGROUP") && recorded.contains("OP=ADD") {
+            discover_randoms_backend(store, &text, &mut state).await;
+        }
+        let now = chrono::Utc::now();
+        normalize_reply(&mut text, &state, now);
+        let hex: String = text
+            .as_bytes()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        let reply_hex = step["reply"].as_str().expect("a reply");
+        let mut recorded = recorded_text(reply_hex);
+        if postgres {
+            let empties = recorded.matches(EMPTY_TOKEN_ELEMENT).count();
+            if empties > 0 {
+                recorded = recorded.replace(EMPTY_TOKEN_ELEMENT, ZERO_TOKEN_ELEMENT);
+                token_shifted += empties;
+            }
+        }
+        match compare_reply(&recorded, &text) {
+            Some(true) => {}
+            Some(false) => reordered += 1,
+            None => panic!(
+                "{label}: the reply differs beyond the numbered rows' order\n\
+                 actual:   {hex}\n                 recorded: {reply_hex}"
+            ),
+        }
+        replayed += 1;
+    }
+    (replayed, reordered, token_shifted)
+}
+
+/// The ini the two gated replays open through: the engine's plugin names in
+/// both sections, the connection string the URL converted to, and the two
+/// realms the stores read.
+fn backend_config(provider: &str, ado: &str) -> Config {
+    let mut config = Config::default();
+    config.set("Groups", "StorageProvider", provider);
+    config.set("Groups", "ConnectionString", ado);
+    config.set("Groups", "Realm", "os_groups");
+    config.set("GridUserService", "StorageProvider", provider);
+    config.set("GridUserService", "ConnectionString", ado);
+    config.set("GridUserService", "Realm", "GridUser");
+    config
+}
+
+/// The 221 recorded exchanges replayed on MySQL: the connector
+/// `GroupsHttp::open` builds for `OpenSim.Data.MySQL.dll`, seeded through
+/// `MysqlGroupsStore` and `GridUserStore` on the engine, and compared with the
+/// SQLite recording's statuses, content types and reply bytes.
+#[tokio::test]
+async fn mysql_groups_service_replays_pin10() {
+    let Ok(url) = std::env::var("FERROAN_MYSQL_URL") else {
+        eprintln!("FERROAN_MYSQL_URL is unset; the MySQL groups service replay was not run");
+        return;
+    };
+    if url.is_empty() {
+        eprintln!("FERROAN_MYSQL_URL is empty; the MySQL groups service replay was not run");
+        return;
+    }
+    let pool = Pool::connect_sqlx_url(&url)
+        .await
+        .unwrap_or_else(|error| panic!("FERROAN_MYSQL_URL did not open: {error}"));
+    if pool.backend() != Backend::Mysql {
+        panic!("FERROAN_MYSQL_URL does not name a MySQL database");
+    }
+    pool.require_stores(&["os_groups_Store", "GridUserStore"])
+        .await
+        .expect("the database is not at the versions this build expects");
+    wipe_groups_tables(&pool).await;
+    let store = GroupsStoreBackend::open(pool, "os_groups").expect("the MySQL groups store");
+    let user_pool = Pool::connect_sqlx_url(&url)
+        .await
+        .expect("the second MySQL connection");
+    let griduser = GridUserStore::new(user_pool, "GridUser").expect("the MySQL grid user store");
+    seed_rows(&store, &griduser).await;
+    let ado = ado_from_url(&url, true);
+    let http = GroupsHttp::open(&backend_config("OpenSim.Data.MySQL.dll", &ado))
+        .await
+        .expect("open the groups connector on MySQL");
+    let (replayed, reordered, _) = replay_backend(&http, &store, FIXTURE).await;
+    // The fixture holds 221 steps at this tip; the floor sits just under the
+    // whole, as the SQLite replay's does, so a regeneration that drops a half
+    // goes red here.
+    assert!(replayed >= 200, "only {replayed} steps replayed");
+    eprintln!("{reordered} replies answered their numbered rows in the engine's own order");
+    http.close().await;
+    store.close().await;
+    griduser.close().await;
+}
+
+/// The 221 recorded exchanges replayed on PostgreSQL: the connector
+/// `GroupsHttp::open` builds for `OpenSim.Data.PGSQL.dll`, seeded through
+/// `PgGroupsStore` and `GridUserStore` on the engine, and compared with the
+/// SQLite recording's statuses, content types and reply bytes.
+#[tokio::test]
+async fn postgres_groups_service_replays_pin10() {
+    let Ok(url) = std::env::var("FERROAN_POSTGRES_URL") else {
+        eprintln!(
+            "FERROAN_POSTGRES_URL is unset; the PostgreSQL groups service replay was not run"
+        );
+        return;
+    };
+    if url.is_empty() {
+        eprintln!(
+            "FERROAN_POSTGRES_URL is empty; the PostgreSQL groups service replay was not run"
+        );
+        return;
+    }
+    let pool = Pool::connect_sqlx_url(&url)
+        .await
+        .unwrap_or_else(|error| panic!("FERROAN_POSTGRES_URL did not open: {error}"));
+    if pool.backend() != Backend::Postgres {
+        panic!("FERROAN_POSTGRES_URL does not name a PostgreSQL database");
+    }
+    pool.require_stores(&["os_groups_Store", "GridUserStore"])
+        .await
+        .expect("the database is not at the versions this build expects");
+    wipe_groups_tables(&pool).await;
+    let store = GroupsStoreBackend::open(pool, "os_groups").expect("the PostgreSQL groups store");
+    let user_pool = Pool::connect_sqlx_url(&url)
+        .await
+        .expect("the second PostgreSQL connection");
+    let griduser = GridUserStore::new(user_pool, "GridUser").expect("the grid user store");
+    seed_rows(&store, &griduser).await;
+    let ado = ado_from_url(&url, false);
+    let http = GroupsHttp::open(&backend_config("OpenSim.Data.PGSQL.dll", &ado))
+        .await
+        .expect("open the groups connector on PostgreSQL");
+    let (replayed, reordered, token_shifted) = replay_backend(&http, &store, FIXTURE).await;
+    assert!(replayed >= 200, "only {replayed} steps replayed");
+    eprintln!("{reordered} replies answered their numbered rows in the engine's own order");
+    eprintln!("{token_shifted} empty access tokens compared as the zero GUID the engine stores");
+    http.close().await;
+    store.close().await;
+    griduser.close().await;
 }
 
 // ---------------------------------------------------------------------------

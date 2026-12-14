@@ -107,15 +107,19 @@ prints a scrubbed message and exits 1.
 
 The plugin's constructor runs the `os_groups_Store` migration, which is a
 no-op on a database the schema tool already migrated. The `migrate`
-operation is that constructor and nothing else, so `cargo xtask groups
-cross mysql` can bring a fresh container to version 5 through the pinned
-code. The SQLite cross-read always hands it the
+operation is that constructor and nothing else. The SQLite cross-read always
+hands it the
 `fixtures/db/sqlite/os_groups_Store.db` copy after the Rust side has written
 to it, and closes its pool first; the MySQL cross-read hands it a throwaway
-`mysql:8.4` container of its own, on a port nothing else holds, and the
+`mysql:8.4` container of its own, on a port nothing else holds, loaded from
+`fixtures/db/mysql/schema.sql` through the container's own client and still
+handed the `migrate` operation, which is then the no-op that proves the
+constructor accepts the loaded schema; the
 PostgreSQL cross-read hands it a database loaded from
-`fixtures/db/postgres/schema.sql` or left empty
-for the constructor to migrate. The `memberships` shape reads that table's
+`fixtures/db/postgres/schema.sql` — which the Q33f replays the two cross tasks
+run after the cross-read need in full, `GridUserStore` at version 2 among it —
+or left empty
+for the constructor to migrate, which serves the cross-read alone. The `memberships` shape reads that table's
 `migrations` row before and after applying `fixtures/group-memberships/seed.sql`,
 and both must say version 2.
 

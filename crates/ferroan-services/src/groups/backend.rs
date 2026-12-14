@@ -69,6 +69,17 @@ impl GroupsStoreBackend {
         }
     }
 
+    /// Close the store's pool, as each store's own `close` does. The service
+    /// holds the closer instead (`GroupsService::close`); this is for callers
+    /// that opened the store themselves, as the tests do.
+    pub async fn close(self) {
+        match self {
+            Self::Sqlite(store) => store.close().await,
+            Self::Mysql(store) => store.close().await,
+            Self::Postgres(store) => store.close().await,
+        }
+    }
+
     /// The closer the service holds, closing the store's pool.
     pub fn closer(&self) -> PoolCloser {
         match self {
