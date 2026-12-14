@@ -15,6 +15,7 @@ pub mod children;
 pub mod config;
 pub mod currency;
 pub mod email;
+pub mod estate_access;
 pub mod experience;
 pub mod fetch_caps;
 pub mod give_drive;
