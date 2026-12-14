@@ -105,10 +105,10 @@ use ferroan_scripting::scene_ids::{
     SCENE_SET_ANIMATION_OVERRIDE, SCENE_SET_CLICK_ACTION, SCENE_SET_INERTIA,
     SCENE_SET_INERTIA_AS_BOX, SCENE_SET_INERTIA_AS_CYLINDER, SCENE_SET_INERTIA_AS_SPHERE,
     SCENE_SET_KEYFRAMED_MOTION, SCENE_SET_LINK_GLTF_OVERRIDES, SCENE_SET_LINK_RENDER_MATERIAL,
-    SCENE_SET_LINK_SIT_FLAGS, SCENE_SET_OBJECT_PERM_MASK, SCENE_SET_RENDER_MATERIAL,
-    SCENE_SET_SCALE, SCENE_SET_SIT_TEXT, SCENE_SET_TEXT, SCENE_SET_TOUCH_TEXT,
-    SCENE_START_ANIMATION, SCENE_START_OBJECT_ANIMATION, SCENE_STOP_ANIMATION,
-    SCENE_STOP_OBJECT_ANIMATION, SCENE_VOLUME_DETECT, SCENE_WATER,
+    SCENE_SET_LINK_SIT_FLAGS, SCENE_SET_LINK_TEXTURE_ANIM, SCENE_SET_OBJECT_PERM_MASK,
+    SCENE_SET_RENDER_MATERIAL, SCENE_SET_SCALE, SCENE_SET_SIT_TEXT, SCENE_SET_TEXT,
+    SCENE_SET_TOUCH_TEXT, SCENE_START_ANIMATION, SCENE_START_OBJECT_ANIMATION,
+    SCENE_STOP_ANIMATION, SCENE_STOP_OBJECT_ANIMATION, SCENE_VOLUME_DETECT, SCENE_WATER,
 };
 use ferroan_scripting::{
     CallContext, EngineLayout, EngineThrottles, ExecError, HostSay, ListValue, NoWorld, OsslGate,
@@ -12240,6 +12240,7 @@ impl Scene {
         match call.func {
             SCENE_GET_SCALE => self.scene_get_scale(call),
             SCENE_SET_SCALE => self.scene_set_scale(call),
+            SCENE_SET_LINK_TEXTURE_ANIM => self.scene_set_link_texture_anim(call),
             SCENE_SET_TEXT => self.scene_set_text(call),
             SCENE_SET_TOUCH_TEXT => self.scene_set_touch_text(call),
             SCENE_SET_SIT_TEXT => self.scene_set_sit_text(call),
@@ -12557,6 +12558,72 @@ impl Scene {
         // when the value did not change, and so does this.
         self.post_part_changed(local_id, Self::CHANGED_SCALE);
         self.offer_edit(&applied.offers);
+        SceneAnswer::Value(SceneValue::Void)
+    }
+
+    /// `llSetLinkTextureAnim` (Q432d need 1's worked example, Q500's row):
+    /// the pin's body at `LSLSystemAPI.cs` 9647-9652 — `SetPrimTextureAnim`
+    /// (7532-7548) over every part of `GetLinkParts(link)` (7050-7079), a
+    /// null host's empty selection included. The pin's bytes are
+    /// `AddTextureAnimation`'s (`SceneObjectPart.cs` 2186-2207): empty when
+    /// the mode is `ANIM_OFF`, else the flag, face and two size bytes —
+    /// `ALL_SIDES` a 255 face, the sizes the pin's unsigned casts take to
+    /// their low bytes, which Rust's `as u8` answers the same — then Start,
+    /// Length and Rate as little-endian floats. Each written part takes the
+    /// pin's full update (`ScheduleUpdate(PrimUpdateFlags.FullUpdate)`,
+    /// offered here as the appearance packet) and the pin's
+    /// `HasGroupChanged`; texture animation fires no script event —
+    /// `AddTextureAnimation` posts none — so this posts none either.
+    fn scene_set_link_texture_anim(&self, call: &SceneCall) -> SceneAnswer {
+        let gone = SceneAnswer::Value(SceneValue::Void);
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return gone;
+        };
+        let Some(&link) = call.args.ints.first() else {
+            return SceneAnswer::Failed("llSetLinkTextureAnim arrived without its link".into());
+        };
+        let Some(&mode) = call.args.ints.get(1) else {
+            return SceneAnswer::Failed("llSetLinkTextureAnim arrived without its mode".into());
+        };
+        let Some(&face) = call.args.ints.get(2) else {
+            return SceneAnswer::Failed("llSetLinkTextureAnim arrived without its face".into());
+        };
+        let Some(&sizex) = call.args.ints.get(3) else {
+            return SceneAnswer::Failed("llSetLinkTextureAnim arrived without its sizex".into());
+        };
+        let Some(&sizey) = call.args.ints.get(4) else {
+            return SceneAnswer::Failed("llSetLinkTextureAnim arrived without its sizey".into());
+        };
+        let Some(&start) = call.args.floats.first() else {
+            return SceneAnswer::Failed("llSetLinkTextureAnim arrived without its start".into());
+        };
+        let Some(&length) = call.args.floats.get(1) else {
+            return SceneAnswer::Failed("llSetLinkTextureAnim arrived without its length".into());
+        };
+        let Some(&rate) = call.args.floats.get(2) else {
+            return SceneAnswer::Failed("llSetLinkTextureAnim arrived without its rate".into());
+        };
+        let blob = if mode == 0 {
+            // `ANIM_OFF`: the pin's `Utils.EmptyBytes`, which also clears
+            // what the part carried.
+            Vec::new()
+        } else {
+            let mut blob = Vec::with_capacity(16);
+            blob.push(mode as u8);
+            blob.push(if face == ALL_SIDES { 255 } else { face as u8 });
+            blob.push(sizex as u8);
+            blob.push(sizey as u8);
+            blob.extend_from_slice(&start.to_le_bytes());
+            blob.extend_from_slice(&length.to_le_bytes());
+            blob.extend_from_slice(&rate.to_le_bytes());
+            blob
+        };
+        for part in self.get_link_parts(local_id, link) {
+            let part_local = part.local_id;
+            if self.objects.apply_texture_anim(part_local, blob.clone()) {
+                self.offer_appearance(part_local, false);
+            }
+        }
         SceneAnswer::Value(SceneValue::Void)
     }
 
@@ -17256,6 +17323,7 @@ mod tests {
     mod scale_replay;
     mod stored_arrival;
     mod text_replay;
+    mod texture_animation_replay;
     mod time_replay;
     mod viewer_cache_fixture;
     use std::time::Duration;
