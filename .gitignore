@@ -85,3 +85,5 @@ tools/time-oracle/bin/
 tools/time-oracle/obj/
 tools/sit-oracle/bin/
 tools/sit-oracle/obj/
+tools/scale-fold-oracle/bin/
+tools/scale-fold-oracle/obj/

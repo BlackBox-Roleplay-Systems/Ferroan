@@ -1379,17 +1379,22 @@ pub(crate) fn group_bounding_box(root: &ObjectPart, parts: &[ObjectPart]) -> ([f
 }
 
 /// .NET's `Math.Min` for floats, as the pin's two factor folds read it
-/// (Q498). Probed on .NET 10.0.14 — the runtime the script oracle builds
-/// against — on 14 December 2026, and in agreement with Q345's probe of
-/// the two zeros (`docs/found/Q345.md`) and with `vehicle_math`'s
-/// `dotnet_min_f`: a NaN operand passes through with its payload and its
-/// sign, the first NaN argument answering when both are NaN; a min of two
-/// zeros answers `-0` when either argument carries the negative sign and
-/// `+0` only when both are `+0`; otherwise the smaller. It is not IEEE
-/// `minNum`, which answers the non-NaN operand, and not Rust's `min`,
-/// which answers the non-NaN operand too — the zero-tie `-0` alone the
-/// two share (probed: Rust 1.100.0's `min` answers `-0` for both zero
-/// orders). The folds below keep the pin's own argument order regardless.
+/// (Q498). The probe is committed: `tools/scale-fold-oracle` transcribes
+/// the pin's two fold expressions, hard-checks the runtime, reproduces
+/// the recording's eight fold answers bit for bit, and then prints the
+/// corners below (`dotnet run --project tools/scale-fold-oracle --
+/// fixtures/script-oracle`). Probed on .NET 10.0.14 — the runtime the
+/// script oracle builds against — on 14 December 2026, and in agreement
+/// with Q345's probe of the two zeros (`docs/found/Q345.md`) and with
+/// `vehicle_math`'s `dotnet_min_f`: a NaN operand passes through with its
+/// payload and its sign, the first NaN argument answering when both are
+/// NaN; a min of two zeros answers `-0` when either argument carries the
+/// negative sign and `+0` only when both are `+0`; otherwise the smaller.
+/// It is not IEEE `minNum`, which answers the non-NaN operand, and not
+/// Rust's `min`, which answers the non-NaN operand too — the zero-tie
+/// `-0` alone the two share (probed: Rust 1.100.0's `min` answers `-0`
+/// for both zero orders). The folds below keep the pin's own argument
+/// order regardless.
 fn net_min(a: f32, b: f32) -> f32 {
     if a.is_nan() {
         return a;
