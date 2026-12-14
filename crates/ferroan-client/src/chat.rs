@@ -394,7 +394,15 @@ pub fn deliver_script_say(
 /// The packet's chat type and owner id carry the `DEBUG_CHANNEL` rewrite to
 /// `ChatTypeEnum.DebugChannel` and the owner-only rule; the listen delivery
 /// carries the spoken kind, so the manager applies the whisper, say or shout
-/// range. The listener hears the same cut name and message the packet carries.
+/// range. Past the wire fields the two forms carry the pin's own asymmetry:
+/// the listener hears the part's raw name and the API-cut message — the pin's
+/// `HostSimChat` passes `m_host.Name` to `Scene.SimChat` uncapped
+/// (`LSLSystemAPI.cs` 670-683) and its listen path bounds no name
+/// (`PhloxListenManager.cs` 751-778) — while the viewer packet carries the
+/// 255-byte name field and the 1024-byte message field (`Util.cs` 2993; the
+/// LIMITS rows `script.chat-name` and `script.chat-bytes`). A name past the
+/// field, or a message at the API cut's full length, therefore reaches the
+/// two forms differently; the test beside the ranges pins it.
 pub fn deliver_object_chat(
     audience: &ChatAudience,
     places: &HashMap<Uuid, [f32; 3]>,
@@ -1161,6 +1169,79 @@ mod tests {
         assert_eq!(event.name, "Prim");
         assert_eq!(event.key, source.to_string());
         assert_eq!(event.message, "w");
+    }
+
+    /// Q364: the two delivery forms past the wire fields. The pin's
+    /// `HostSimChat` passes `m_host.Name` to `Scene.SimChat` uncapped
+    /// (`LSLSystemAPI.cs` 670-683) and its listen path bounds no name
+    /// (`PhloxListenManager.cs` 751-778), so the listener hears the part's
+    /// raw name; the viewer packet's name field is `osUTF8Getbytes`' 255 bytes
+    /// (`Util.cs` 2993), 254 of content plus the terminator. The message
+    /// reaches the listener as the API cut — `CapChatBytes`, 1024,
+    /// `LSLSystemAPI.cs` 1570 — and the packet's field as `StringToBytes1024`
+    /// cuts it, 1023 of content plus the terminator. A wrong form on either
+    /// side reddens this test; the say path this row replaced fed the
+    /// listener the packet's cut forms on both.
+    #[tokio::test]
+    async fn a_part_name_past_the_wire_field_reaches_the_listener_uncut_and_the_viewer_cut() {
+        let source = Uuid::from_u128(0x1111);
+        let owner = Uuid::from_u128(0x2222);
+        let prim_at = [12.5, 40.0, 23.0];
+        let near_prim = Uuid::from_u128(0x3333);
+        let here = places(&[(source, prim_at), (near_prim, [12.5, 45.0, 23.0])]);
+        let audience = ChatAudience::empty();
+        let mut router = ferroan_scripting::ListenRouter::new(ferroan_scripting::ListenLimits {
+            max_listens_per_script: 64,
+            ..Default::default()
+        });
+        let near_item = Uuid::from_u128(0x8801);
+        assert!(router.add(near_item, near_prim, 0, "", Uuid::nil(), "") > 0);
+        // 300 ASCII bytes: past the 255-byte name field and under the listen
+        // delivery's own 1,024-byte bound, which is Ferroan's and not the
+        // pin's (`script.listen-text-bytes`).
+        let long_name = "N".repeat(300);
+        let packet = deliver_object_chat(
+            &audience,
+            &here,
+            &mut router,
+            &ferroan_scene::chat::ScriptChat {
+                kind: ferroan_scripting::CHAT_WHISPER,
+                channel: 0,
+                message: "w".to_owned(),
+                speaker: source,
+                name: long_name.clone(),
+                position: prim_at,
+                owner,
+            },
+        )
+        .expect("channel 0 builds a viewer packet");
+        // The packet carries the field's cut: 254 bytes of content.
+        assert_eq!(field_str(&packet.chat_data.from_name), "N".repeat(254));
+        // The listener hears the raw name the pin's listen path would copy.
+        let event = router.take(near_item).expect("the listener queued nothing");
+        assert_eq!(event.name, long_name);
+        assert_eq!(event.message, "w");
+
+        // The message at the API cut's full length: the listener hears all
+        // 1024 bytes, the packet's field carries 1023 of content.
+        let packet = deliver_object_chat(
+            &audience,
+            &here,
+            &mut router,
+            &ferroan_scene::chat::ScriptChat {
+                kind: ferroan_scripting::CHAT_SAY,
+                channel: 0,
+                message: "m".repeat(1024),
+                speaker: source,
+                name: "Prim".to_owned(),
+                position: prim_at,
+                owner,
+            },
+        )
+        .expect("channel 0 builds a viewer packet");
+        assert_eq!(field_str(&packet.chat_data.message), "m".repeat(1023));
+        let event = router.take(near_item).expect("the listener queued nothing");
+        assert_eq!(event.message, "m".repeat(1024));
     }
 
     /// Q364: the viewer-side range filter, the `TrySendChatMessage` cap the
