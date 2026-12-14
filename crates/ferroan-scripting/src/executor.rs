@@ -4278,15 +4278,30 @@ unsafe extern "C" {
 // ---------------------------------------------------------------------------
 
 /// The argument block, mirroring `FerroanPureArgs` in `executor.cpp`. Up to
-/// three string arguments and up to two integer arguments, in call order
-/// within each kind. The ids know the layout.
+/// three string arguments, four integers, two floats, one vector and two
+/// lists, in call order within each kind. The ids know the layout. A list
+/// argument is the flat preorder the scene walk builds, charged against the
+/// same budgets ([`crate::scene::SCENE_LIST_BYTES`],
+/// [`crate::scene::SCENE_LIST_DEPTH`]), and its elements ride the
+/// trampoline's arena for the call (Q432d's widened grammar: Q522's draw
+/// calls and Q523's pen, font and transform calls take the three kinds).
 #[repr(C)]
 pub(crate) struct FerroanPureArgs {
     pub(crate) str_ptr: [*const u8; 3],
     pub(crate) str_len: [usize; 3],
     pub(crate) str_count: c_int,
-    pub(crate) ints: [c_int; 2],
+    pub(crate) ints: [c_int; 4],
     pub(crate) int_count: c_int,
+    pub(crate) floats: [f32; 2],
+    pub(crate) float_count: c_int,
+    pub(crate) vectors: [[f32; 3]; 1],
+    pub(crate) vector_count: c_int,
+    pub(crate) lists: [*const FerroanSceneElement; 2],
+    /// The flat slots each list argument's array holds.
+    pub(crate) list_slots: [usize; 2],
+    /// The top-level child count each list argument carries.
+    pub(crate) list_tops: [usize; 2],
+    pub(crate) list_count: c_int,
 }
 
 // The function ids the shim passes, generated from the markers in
@@ -4444,8 +4459,18 @@ pub unsafe extern "C" fn ferroan_pure_call(
     // outlives the call, and the string slots it declares hold the bytes
     // the shim read off the Lua stack.
     let args = unsafe { &*args };
-    let checked = |want_strs: c_int, want_ints: c_int| -> Result<(), c_int> {
-        if args.str_count == want_strs && args.int_count == want_ints {
+    let checked = |want_strs: c_int,
+                   want_ints: c_int,
+                   want_floats: c_int,
+                   want_vectors: c_int,
+                   want_lists: c_int|
+     -> Result<(), c_int> {
+        if args.str_count == want_strs
+            && args.int_count == want_ints
+            && args.float_count == want_floats
+            && args.vector_count == want_vectors
+            && args.list_count == want_lists
+        {
             Ok(())
         } else {
             write_err(err, err_cap, "pure call argument count");
@@ -4462,6 +4487,27 @@ pub unsafe extern "C" fn ferroan_pure_call(
         // `ints` is a plain array inside the block the caller owns for
         // the call, and `checked` ran first.
         args.ints[i]
+    };
+    let float_at = |i: usize| -> f32 {
+        // As `int_at`: a plain array, and `checked` ran first.
+        args.floats[i]
+    };
+    let vector_at = |i: usize| -> [f32; 3] {
+        // As `int_at`: a plain array, and `checked` ran first.
+        args.vectors[i]
+    };
+    // The list slot's decode (Q432d): the same walk-shaped block the scene
+    // arm's slots carry, into the owned tree a pure body reads. A malformed
+    // slot — the shape the charged walk cannot produce — refuses with the
+    // internal status, as the count check does.
+    let list_at = |i: usize| -> Result<Vec<ListValue>, c_int> {
+        match decode_list_slot(args.lists[i], args.list_slots[i], args.list_tops[i]) {
+            Ok(list) => Ok(list),
+            Err(text) => {
+                write_err(err, err_cap, &text);
+                Err(PURE_INTERNAL)
+            }
+        }
     };
     // The dispatch, generated from the same marker scan as the ids above
     // (Q432b): one arm per binding id, in id order, calling the safe Rust
@@ -5232,26 +5278,11 @@ fn decode_scene_args(args: &FerroanSceneArgs) -> Result<SceneArgs, String> {
     for i in 0..list_count {
         let slots = *args.list_slots.get(i).ok_or_else(malformed)?;
         let tops = *args.list_tops.get(i).ok_or_else(malformed)?;
-        if slots == 0 && tops == 0 {
-            // An empty list: the shim's arena holds no element, and its
-            // data pointer is null with the slots to say so.
-            lists.push(Vec::new());
-            continue;
-        }
         let elements = match args.lists.get(i).copied() {
-            Some(elements) if !elements.is_null() => elements,
-            // A null pointer with slots to show is the malformed shape a
-            // charged walk cannot produce; the empty list above took the
-            // null-without-slots case.
-            _ => return Err("scene list argument is malformed".to_string()),
+            Some(elements) => elements,
+            None => return Err("scene list argument is malformed".to_string()),
         };
-        // SAFETY: the pointer names `slots` elements the shim's walk built
-        // under the charging, and they outlive the call. The call runs on the
-        // script thread alone while it is blocked in it, so no other thread
-        // reads or frees them during the read.
-        let elements = unsafe { std::slice::from_raw_parts(elements, slots) };
-        let raw = raw_elements(elements)?;
-        lists.push(crate::scene::decode_list(&raw, tops)?);
+        lists.push(decode_list_slot(elements, slots, tops)?);
     }
     Ok(SceneArgs {
         texts,
@@ -5261,6 +5292,44 @@ fn decode_scene_args(args: &FerroanSceneArgs) -> Result<SceneArgs, String> {
         rotations,
         lists,
     })
+}
+
+/// One list argument's slot: the flat preorder the shim's walk built into
+/// the owned tree the bridge — and, since Q432d, the pure bodies — carry.
+/// The scene arm's slots and the pure arm's share it: both paths ride the
+/// same walk under the same charging, so a slot that contradicts its counts
+/// is the malformed shape a charged walk cannot produce here too, and this
+/// refuses it rather than read past it. The refusal texts name the walk
+/// ("scene list argument") because the walk is the scene's on both paths.
+///
+/// # Safety
+///
+/// `elements` names `slots` [`FerroanSceneElement`]s the shim's walk built
+/// under the charging, and they outlive the call: the trampoline's arena
+/// holds them until the invoke returns, and the call runs on the script
+/// thread alone while it is in flight, so no other thread reads or frees
+/// them during the read.
+fn decode_list_slot(
+    elements: *const FerroanSceneElement,
+    slots: usize,
+    tops: usize,
+) -> Result<Vec<ListValue>, String> {
+    if slots == 0 && tops == 0 {
+        // An empty list: the shim's arena holds no element, and its
+        // data pointer is null with the slots to say so.
+        return Ok(Vec::new());
+    }
+    if elements.is_null() {
+        // A null pointer with slots to show is the malformed shape a
+        // charged walk cannot produce; the empty list above took the
+        // null-without-slots case.
+        return Err("scene list argument is malformed".to_string());
+    }
+    // SAFETY: as documented above — the pointer names `slots` elements the
+    // walk built under the charging, and they outlive the call.
+    let elements = unsafe { std::slice::from_raw_parts(elements, slots) };
+    let raw = raw_elements(elements)?;
+    crate::scene::decode_list(&raw, tops)
 }
 
 /// One text slot: the bytes the shim's reader produced, owned. A null
@@ -6816,6 +6885,21 @@ fn ossl_scene_gate_check() -> Result<(), String> {
     }
 }
 
+/// The master-switch test a pure `ossl` body runs itself (Q432d): the pin's
+/// bare `OsslCheck()` — `OsslGate.Check` (`OsslGate.cs` 115–119), the master
+/// switch alone — against the region's gate the command loop delivered, the
+/// same test [`ossl_scene_gate_check`] runs for the scene arms, which have
+/// no Rust body of their own to run it in. A pure body has its own code and
+/// the pin's `OsslCheck` line opens each body, so the body calls this and
+/// maps a denial to [`Outcome::Kill`], the status the pure path raises as
+/// the pin's throw stop, the way the regex entries' call site does. The
+/// generated pure arm never runs it: the four `osAES` bodies the lane
+/// shipped first are ungated upstream (Q353), so the pin's own line decides
+/// per body, not per table.
+pub(crate) fn ossl_pure_gate_check() -> Result<(), String> {
+    ossl_scene_gate_check()
+}
+
 /// `osFormatString` and `iwFormatString`, the two bodies of P4.F1.13b
 /// (Q348). The shim marshals the format text and the member list into
 /// [`FerroanFormatMember`] blocks and calls this; the result block comes
@@ -7780,8 +7864,16 @@ seen = 1
             str_ptr: [subject.as_ptr(), pattern.as_ptr(), std::ptr::null()],
             str_len: [subject.len(), pattern.len(), 0],
             str_count: 2,
-            ints: [match_type, 0],
+            ints: [match_type, 0, 0, 0],
             int_count: 1,
+            floats: [0.0; 2],
+            float_count: 0,
+            vectors: [[0.0; 3]; 1],
+            vector_count: 0,
+            lists: [std::ptr::null(); 2],
+            list_slots: [0; 2],
+            list_tops: [0; 2],
+            list_count: 0,
         };
         let mut int_result = 0;
         let mut out: *mut u8 = std::ptr::null_mut();

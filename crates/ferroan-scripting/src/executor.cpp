@@ -191,15 +191,52 @@ using Luau::Executor::kDefaultMemoryLimit;
 // contract, and no binding adds one.
 // ---------------------------------------------------------------------------
 
+/// One element of a scene list, mirroring `FerroanSceneElement` in
+/// executor.rs. `kind` is the engine's own `LSLIType` number; a list
+/// element's children are the `child_span` slots that follow it in preorder,
+/// `child_count` of them. The text pointers are the VM's for the duration of
+/// the call, as the pure path's string slots are.
+///
+/// The definition lives up here rather than with the scene section that
+/// mostly uses it (Q432d): the pure block's list slots point at the same
+/// elements — the pure path's list arguments ride the scene walk — and the
+/// pure block sits outside the anonymous namespace the scene section is in,
+/// so a type both blocks share cannot be declared inside it.
+struct FerroanSceneElement {
+    int32_t kind;
+    int32_t int_value;
+    float float_value;
+    float components[4];
+    const uint8_t *text;
+    size_t text_len;
+    size_t child_count;
+    size_t child_span;
+};
+
 /// The argument block, mirroring `FerroanPureArgs` in executor.rs. Up to
-/// three string arguments and up to two integer arguments, in call order
-/// within each kind; the function id says which slots the call uses.
+/// three string arguments, four integer arguments, two floats, one vector
+/// and two lists, in call order within each kind; the function id says
+/// which slots the call uses. A list argument is the flat preorder the
+/// scene walk builds, charged against the scene budgets, and its elements
+/// point into the trampoline's own arena for the duration of the call
+/// (Q432d's widened grammar: Q522's draw calls and Q523's pen, font and
+/// transform calls take the three kinds).
 struct FerroanPureArgs {
     const uint8_t *str[3];
     size_t str_len[3];
     int32_t str_count;
-    int32_t ints[2];
+    int32_t ints[4];
     int32_t int_count;
+    float floats[2];
+    int32_t float_count;
+    float vectors[1][3];
+    int32_t vector_count;
+    const FerroanSceneElement *lists[2];
+    /// The flat slots each list argument's array holds.
+    size_t list_slots[2];
+    /// The top-level child count each list argument carries.
+    size_t list_tops[2];
+    int32_t list_count;
 };
 
 /// The status codes `ferroan_pure_call` returns, matching `PURE_*` in
@@ -1548,6 +1585,13 @@ void say_on_debug_channel(lua_State *L, const char *text) {
 // here because `pure_invoke` sets it, ahead of `handler_killed`'s definition.
 thread_local std::string t_host_kill;
 
+// The arena registry's drain, defined with the scene section below (D181's
+// guard, settled by Q505): a pure call that carries a list argument (Q432d)
+// holds its walk's arena registered while this runs, and every raise below
+// longjmps across it, so each raise drains the registry first — the pure
+// path's half of the guard the scene path's raises already run.
+void scene_arena_drain();
+
 // Calls one Rust entry and pushes the result. A throw, an internal error, a
 // shout or a kill each leave their own way: a throw or an internal error
 // raises a Lua error, which stops the script the way the pin's kill stops
@@ -1556,8 +1600,18 @@ thread_local std::string t_host_kill;
 // string block is freed after the push copied its bytes - on the push's
 // success and on the VM's refusal of it both - so the Lua string owns its
 // own copy and nothing Rust-owned outlives the call; a block is never even
-// allocated before the protected call is in place.
+// allocated before the protected call is in place. Every raise below also
+// drains the arena registry when the call carries a list argument: the
+// trampoline's arena is registered until this returns, and the raise's
+// longjmp crosses it (the registry's notes in the scene section).
 int pure_invoke(lua_State *L, int32_t func, const FerroanPureArgs &args) {
+    // A call that carries a list argument holds its trampoline's arenas in
+    // the registry; every raise below drains them before the longjmp.
+    const auto drain_arenas = [&args]() {
+        if (args.list_count > 0) {
+            scene_arena_drain();
+        }
+    };
     int32_t int_result = 0;
     uint8_t *out = nullptr;
     size_t out_len = 0;
@@ -1615,6 +1669,7 @@ int pure_invoke(lua_State *L, int32_t func, const FerroanPureArgs &args) {
         }
         lua_settop(L, top);
         ferroan_pure_free_string(out, out_len, out_cap);
+        drain_arenas();
         luaL_error(L, "%s", msg[0] != '\0' ? msg : "pure result push failed");
         return 0;
     }
@@ -1643,9 +1698,11 @@ int pure_invoke(lua_State *L, int32_t func, const FerroanPureArgs &args) {
             script->setFault(Luau::Executor::FaultKind::Unknown, err);
         }
         t_host_kill.assign(err);
+        drain_arenas();
         luaL_error(L, "%s", err);
         return 0;
     }
+    drain_arenas();
     luaL_error(L, "%s", err[0] != '\0' ? err : "pure function failed");
     return 0;
 }
@@ -1667,21 +1724,9 @@ void pure_set(lua_State *L, const char *name, int (*fn)(lua_State *)) {
 // call contract, and no binding adds one.
 // ---------------------------------------------------------------------------
 
-/// One element of a scene list, mirroring `FerroanSceneElement` in
-/// executor.rs. `kind` is the engine's own `LSLIType` number; a list
-/// element's children are the `child_span` slots that follow it in preorder,
-/// `child_count` of them. The text pointers are the VM's for the duration of
-/// the call, as the pure path's string slots are.
-struct FerroanSceneElement {
-    int32_t kind;
-    int32_t int_value;
-    float float_value;
-    float components[4];
-    const uint8_t *text;
-    size_t text_len;
-    size_t child_count;
-    size_t child_span;
-};
+// `FerroanSceneElement` itself is defined above the pure section: the pure
+// block's list slots point at the same elements (Q432d), and the pure block
+// sits outside this anonymous namespace.
 
 /// The list block a scene answer carries, mirroring `FerroanSceneList` in
 /// executor.rs. The shim reads the elements, pushes them and frees the whole
@@ -1946,10 +1991,12 @@ void scene_rotation(lua_State *L, int idx, FerroanSceneArgs &args, int slot) {
 // guard safe on both sides:
 //
 // - the raises this file controls — `scene_list_refuse`, `scene_invoke`'s
-//   push-refusal re-raise and its throw/internal raise — drain the registry
-//   before raising, freeing every registered arena's buffer. A later
-//   argument's refusal therefore frees an earlier argument's built arena
-//   too (D181's first surface).
+//   push-refusal re-raise and its throw/internal raise, and `pure_invoke`'s
+//   three raises for a call that carries a list argument (Q432d widened the
+//   pure grammar to the list kind, and the guard covers the pure path's
+//   half) — drain the registry before raising, freeing every registered
+//   arena's buffer. A later argument's refusal therefore frees an earlier
+//   argument's built arena too (D181's first surface).
 // - the raises the shim cannot intercept — an engine reader's raise
 //   mid-walk, the VM's refusal of the closure push — leave the arena
 //   registered and alive. A heap arena outlives its dead frame, so the next
@@ -2038,6 +2085,16 @@ void scene_list_refuse(lua_State *L, const char *msg) {
     luaL_error(L, "%s", msg);
 }
 
+// The walk's refusal, with the path's own name in it: the walk is shared by
+// the scene and the pure list readers (Q432d), and a refusal names the path
+// the call came from — "scene" or "pure". `detail` is one of the walk's own
+// fixed strings, every one of them far under the buffer.
+void scene_list_refuse_what(lua_State *L, const char *what, const char *detail) {
+    char msg[192];
+    std::snprintf(msg, sizeof(msg), "%s function: %s", what, detail);
+    scene_list_refuse(L, msg);
+}
+
 // The key reader (Q496, the arena shape; Q443's remote-data trampolines take
 // the reader above with a buffer of their own). It fills the block's text slot
 // the way `scene_vector` fills a vector slot,
@@ -2094,15 +2151,15 @@ void scene_key(lua_State *L, int idx, FerroanSceneArgs &args, int slot,
     args.text_count = slot + 1;
 }
 
-size_t walk_scene_list(lua_State *L, int idx, SceneArena &arena,
+size_t walk_scene_list(lua_State *L, int idx, const char *what, SceneArena &arena,
                        uint64_t *entries, uint64_t *text, int depth) {
     std::vector<FerroanSceneElement> &out = arena.elements;
     int len = lua_objlen(L, idx);
     if (len < 0) {
-        scene_list_refuse(L, "scene function: the list argument is past the index cap");
+        scene_list_refuse_what(L, what, "the list argument is past the index cap");
     }
     if (lua_checkstack(L, 4) == 0) {
-        scene_list_refuse(L, "scene function: the list argument is past the stack");
+        scene_list_refuse_what(L, what, "the list argument is past the stack");
     }
     size_t span = 0;
     for (int i = 0; i < len; i++) {
@@ -2111,7 +2168,7 @@ size_t walk_scene_list(lua_State *L, int idx, SceneArena &arena,
         *entries += 1;
         if (!ferroan_scene_charge(*entries, *text, depth)) {
             lua_pop(L, 1);
-            scene_list_refuse(L, "scene function: the list argument is past its budget");
+            scene_list_refuse_what(L, what, "the list argument is past its budget");
         }
         size_t at = out.size();
         out.push_back(FerroanSceneElement{});
@@ -2135,7 +2192,7 @@ size_t walk_scene_list(lua_State *L, int idx, SceneArena &arena,
             *text += str_len;
             if (!ferroan_scene_charge(*entries, *text, depth)) {
                 lua_pop(L, 1);
-                scene_list_refuse(L, "scene function: the list argument is past its budget");
+                scene_list_refuse_what(L, what, "the list argument is past its budget");
             }
             out[at].kind = FERROAN_SCENE_KIND_STRING;
             out[at].text = reinterpret_cast<const uint8_t *>(str);
@@ -2172,7 +2229,7 @@ size_t walk_scene_list(lua_State *L, int idx, SceneArena &arena,
             *text += crossed_len;
             if (!ferroan_scene_charge(*entries, *text, depth)) {
                 lua_pop(L, 1);
-                scene_list_refuse(L, "scene function: the list argument is past its budget");
+                scene_list_refuse_what(L, what, "the list argument is past its budget");
             }
             if (compressed) {
                 arena.texts.emplace_back(rendered, crossed_len);
@@ -2204,15 +2261,16 @@ size_t walk_scene_list(lua_State *L, int idx, SceneArena &arena,
             // bounded even for an empty nested list.
             if (!ferroan_scene_charge(*entries, *text, depth + 1)) {
                 lua_pop(L, 1);
-                scene_list_refuse(L, "scene function: the list argument is past its budget");
+                scene_list_refuse_what(L, what, "the list argument is past its budget");
             }
             int child_count = lua_objlen(L, -1);
             if (child_count < 0) {
                 lua_pop(L, 1);
-                scene_list_refuse(L, "scene function: the list argument is past the index cap");
+                scene_list_refuse_what(L, what, "the list argument is past the index cap");
             }
             int top = lua_gettop(L);
-            child_span = static_cast<int>(walk_scene_list(L, top, arena, entries, text, depth + 1));
+            child_span =
+                static_cast<int>(walk_scene_list(L, top, what, arena, entries, text, depth + 1));
             out[at].kind = FERROAN_SCENE_KIND_LIST;
             out[at].child_count = static_cast<size_t>(child_count);
             out[at].child_span = static_cast<size_t>(child_span);
@@ -2223,7 +2281,7 @@ size_t walk_scene_list(lua_State *L, int idx, SceneArena &arena,
             break;
         default:
             lua_pop(L, 1);
-            scene_list_refuse(L, "scene function: the list argument carries a value with no LSL type");
+            scene_list_refuse_what(L, what, "the list argument carries a value with no LSL type");
         }
         lua_pop(L, 1);
         span += 1 + (type == static_cast<uint8_t>(LSLIType::LST_LIST) ? child_span : 0);
@@ -2241,11 +2299,75 @@ void scene_list(lua_State *L, int idx, FerroanSceneArgs &args, int slot, SceneAr
     uint64_t entries = 0;
     uint64_t text = 0;
     size_t tops = static_cast<size_t>(lua_objlen(L, idx));
-    size_t slots = walk_scene_list(L, idx, arena, &entries, &text, 0);
+    size_t slots = walk_scene_list(L, idx, "scene", arena, &entries, &text, 0);
     if (slots != arena.elements.size()) {
         // The walk consumed every slot it appended: a mismatch is the
         // shape its charging cannot produce.
         scene_list_refuse(L, "scene function: the list argument is malformed");
+    }
+    args.lists[slot] = arena.elements.data();
+    args.list_slots[slot] = slots;
+    args.list_tops[slot] = tops;
+    args.list_count = slot + 1;
+}
+
+// ── The pure argument readers of Q432d's widened grammar ──────────────────
+//
+// The pure block grew the three kinds the scene block already carries —
+// float, vector and list — for the calls with no scene owner: Q522's draw
+// calls (the five-argument `osDrawLine` and the list-taking polygon calls)
+// and Q523's pen, font and transform calls (the pen colour's vector and
+// alpha, the transforms' two floats). The readers below are the scene
+// readers' twins with the pure path's own refusal texts; the list reader
+// shares the scene walk whole — its charging, its arena, its limits
+// (`script.scene-list-bytes`, `script.scene-list-depth`) — so a list
+// argument costs the same budget on either path, and the walk names the
+// path in its refusals.
+//
+// The list reader's arena discipline is the scene reader's, down to the
+// registry: the trampoline drains at its entry, owns the arena and frees it
+// after the invoke, and `pure_invoke` drains before its raises (the guard
+// above `pure_invoke`). The float and vector readers take the engine's own
+// type checks (`lua_tonumberx`'s flag, `luaL_checkvector`), as the scene
+// readers' do; the slots are the trampolines' own, the markers cap the
+// kinds at the block's arrays, and the guards below are the shape's
+// defense.
+
+float pure_float(lua_State *L, int idx) {
+    int is_number = 0;
+    double value = lua_tonumberx(L, idx, &is_number);
+    if (is_number == 0) {
+        luaL_error(L, "pure function: argument %d is not a number", idx);
+    }
+    return static_cast<float>(value);
+}
+
+void pure_vector(lua_State *L, int idx, FerroanPureArgs &args, int slot) {
+    if (slot < 0 || slot >= 1) {
+        luaL_error(L, "pure function: vector slot %d is past the block", slot);
+    }
+    const float *vector = luaL_checkvector(L, idx);
+    args.vectors[slot][0] = vector[0];
+    args.vectors[slot][1] = vector[1];
+    args.vectors[slot][2] = vector[2];
+    args.vector_count = slot + 1;
+}
+
+void pure_list(lua_State *L, int idx, FerroanPureArgs &args, int slot, SceneArena &arena) {
+    if (slot < 0 || slot >= 2) {
+        luaL_error(L, "pure function: list slot %d is past the block", slot);
+    }
+    if (lua_type(L, idx) != LUA_TTABLE) {
+        luaL_error(L, "pure function: argument %d is not a list", idx);
+    }
+    uint64_t entries = 0;
+    uint64_t text = 0;
+    size_t tops = static_cast<size_t>(lua_objlen(L, idx));
+    size_t slots = walk_scene_list(L, idx, "pure", arena, &entries, &text, 0);
+    if (slots != arena.elements.size()) {
+        // The walk consumed every slot it appended: a mismatch is the
+        // shape its charging cannot produce.
+        scene_list_refuse(L, "pure function: the list argument is malformed");
     }
     args.lists[slot] = arena.elements.data();
     args.list_slots[slot] = slots;

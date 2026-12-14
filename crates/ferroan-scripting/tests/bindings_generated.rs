@@ -66,6 +66,9 @@ fn marker(
                 .chars()
                 .map(|c| match c {
                     's' => Arg::Str,
+                    'f' => Arg::Float,
+                    'v' => Arg::Vector,
+                    'l' => Arg::List,
                     _ => Arg::Int,
                 })
                 .collect(),
@@ -263,8 +266,13 @@ fn the_parser_refuses_a_malformed_marker() {
         "// ferroan-binding id=99999999999999 name=X rust=f args=s result=int lsl=L cfn=c tables=ll",
         "// ferroan-binding id=0 name=x rust=f args=s result=int lsl=L cfn=c tables=ll",
         "// ferroan-binding id=0 name=X rust=Function args=s result=int lsl=L cfn=c tables=ll",
+        // The argument lists past the widened pure block: four strings,
+        // five integers, three floats, two vectors, three lists.
         "// ferroan-binding id=0 name=X rust=f args=ssss result=int lsl=L cfn=c tables=ll",
-        "// ferroan-binding id=0 name=X rust=f args=ssiii result=int lsl=L cfn=c tables=ll",
+        "// ferroan-binding id=0 name=X rust=f args=ssiiiii result=int lsl=L cfn=c tables=ll",
+        "// ferroan-binding id=0 name=X rust=f args=sfff result=int lsl=L cfn=c tables=ll",
+        "// ferroan-binding id=0 name=X rust=f args=svv result=int lsl=L cfn=c tables=ll",
+        "// ferroan-binding id=0 name=X rust=f args=slll result=int lsl=L cfn=c tables=ll",
         "// ferroan-binding id=0 name=X rust=f args=x result=int lsl=L cfn=c tables=ll",
         "// ferroan-binding id=0 name=X rust=f args=s result=string lsl=L cfn=c tables=ll",
         "// ferroan-binding id=0 name=X rust=f args=s result=int lsl=L cfn=c tables=",
@@ -331,17 +339,17 @@ fn the_parser_reads_a_scene_marker_at_its_bounds() {
     // them, and the generated arm's counts tuple is what refuses a call that
     // arrives with a different shape. One over each limit is refused above.
     let at_bounds = [
-        "",           // no arguments
-        "s",          // one text
-        "k",          // one key
-        "sk",         // text and key share the text budget
-        "ssss",       // four texts
-        "skks",       // four text and key between them
-        "iiiii",      // five integers
-        "fff",        // three floats
-        "vv",         // two vectors
-        "rr",         // two rotations
-        "ll",         // two lists
+        "",              // no arguments
+        "s",             // one text
+        "k",             // one key
+        "sk",            // text and key share the text budget
+        "ssss",          // four texts
+        "skks",          // four text and key between them
+        "iiiii",         // five integers
+        "fff",           // three floats
+        "vv",            // two vectors
+        "rr",            // two rotations
+        "ll",            // two lists
         "iiiifffvvrrll", // five integers, three floats and two of each of the rest
     ];
     for args in at_bounds {
@@ -477,11 +485,11 @@ fn two_ids_sharing_a_trampoline_register_once() {
     );
     let dispatch = bindings_gen::generate_dispatch(&files);
     assert!(
-        dispatch.contains("PURE_SUB_STRING_INDEX => checked(2, 0)"),
+        dispatch.contains("PURE_SUB_STRING_INDEX => checked(2, 0, 0, 0, 0)"),
         "{dispatch}"
     );
     assert!(
-        dispatch.contains("PURE_IW_SUB_STRING_INDEX => checked(2, 2)"),
+        dispatch.contains("PURE_IW_SUB_STRING_INDEX => checked(2, 2, 0, 0, 0)"),
         "{dispatch}"
     );
     assert!(
@@ -524,18 +532,18 @@ fn the_generator_orders_by_id_and_reads_the_argument_order() {
     assert!(!inc.contains("FERROAN_PURE_ONE"), "no invented enumerator");
     let dispatch = bindings_gen::generate_dispatch(&files);
     assert!(
-        dispatch.contains("PURE_FOUR => checked(2, 1).map(|()| Outcome::Str(crate::functions::f4(str_at(0), int_at(0), str_at(1))))"),
+        dispatch.contains("PURE_FOUR => checked(2, 1, 0, 0, 0).map(|()| Outcome::Str(crate::functions::f4(str_at(0), int_at(0), str_at(1))))"),
         "the interleaved slots follow the args order:\n{dispatch}"
     );
     assert!(
         dispatch.contains(
-            "PURE_ZERO => checked(1, 0).map(|()| Outcome::Int(crate::functions::f0(str_at(0))))"
+            "PURE_ZERO => checked(1, 0, 0, 0, 0).map(|()| Outcome::Int(crate::functions::f0(str_at(0))))"
         ),
         "{dispatch}"
     );
     assert!(
         dispatch.contains(
-            "PURE_TWO => checked(0, 1).map(|()| Outcome::Str(crate::functions::f2(int_at(0))))"
+            "PURE_TWO => checked(0, 1, 0, 0, 0).map(|()| Outcome::Str(crate::functions::f2(int_at(0))))"
         ),
         "{dispatch}"
     );
@@ -548,6 +556,44 @@ fn the_generator_orders_by_id_and_reads_the_argument_order() {
         ids.contains("pub(crate) const PURE_FOUR: std::ffi::c_int = 4;"),
         "{ids}"
     );
+}
+
+#[test]
+fn the_pure_grammar_reads_the_widened_kinds() {
+    // Q432d's widened pure alphabet: one marker taking the float, vector
+    // and list kinds at the caps the block holds, and the arm the generator
+    // writes for it — the five counts the `checked` closure takes in kind
+    // order, the slots `render_call` fills in the signature's order, and
+    // the decoded-list bindings a list arm makes before its call.
+    let files = vec![file(
+        "draw.cpp",
+        vec![marker(
+            43203,
+            "DRAW_LINE",
+            "draw_line",
+            "siiiiffvll",
+            ResultKind::Str,
+            "DrawLine",
+            "c_draw",
+        )],
+    )];
+    bindings_gen::validate(&files).expect("the widened grammar validates");
+    let dispatch = bindings_gen::generate_dispatch(&files);
+    assert!(
+        dispatch.contains("PURE_DRAW_LINE => checked(1, 4, 2, 1, 2).and_then(|()| {\n        let l0 = list_at(0)?;\n        let l1 = list_at(1)?;\n        Ok(Outcome::Str(crate::functions::draw_line(str_at(0), int_at(0), int_at(1), int_at(2), int_at(3), float_at(0), float_at(1), vector_at(0), &l0, &l1)))\n    }),"),
+        "the widened arm is not the shape the grammar names:\n{dispatch}"
+    );
+    // One over each of the widened caps is refused, on top of the four
+    // strings the malformed list above carries.
+    for args in ["iiiii", "sfff", "vv", "lll"] {
+        let line = format!(
+            "// ferroan-binding id=0 name=X rust=f args={args} result=int lsl=L cfn=c tables=ll"
+        );
+        assert!(
+            bindings_gen::parse_marker_line(&line, 1).is_err(),
+            "the parser accepted an argument list past the pure block: {line}"
+        );
+    }
 }
 
 #[test]
