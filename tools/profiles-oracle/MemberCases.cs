@@ -199,6 +199,23 @@ static class MemberCases
             OSD.FromString("INFINITY"),
             OSD.FromString("nan"),
             OSD.FromString("1e3"),
+            // The spellings the first pass of this array left to Rust's float
+            // grammar rather than measuring: the two signed infinity words, the
+            // lower-case infinity, the trailing-dot and the leading-dot fraction,
+            // and a trailing space, which is the other half of what `" 42"` and
+            // `" "` decide about trimming.
+            OSD.FromString("+inf"),
+            OSD.FromString("-inf"),
+            OSD.FromString("infinity"),
+            // The same two signs on the whole word, which is where the rule's
+            // boundary sits: the abbreviation is refused with or without a sign
+            // and the word is not, so the fix to `number_of` has to tell the two
+            // apart rather than refuse every signed infinity.
+            OSD.FromString("+Infinity"),
+            OSD.FromString("-Infinity"),
+            OSD.FromString("42."),
+            OSD.FromString(".5"),
+            OSD.FromString("42 "),
             OSD.FromString(" "),
             OSD.FromString(Id),
             // The integer forms, including the two that do not fit a byte and

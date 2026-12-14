@@ -1217,11 +1217,12 @@ fn the_coerced_forms_match_what_deserialize_members_answers() {
     }
     assert_eq!(checked, rows.len(), "every recorded cell is read");
     assert!(
-        rows.len() >= 270,
+        rows.len() >= 300,
         "the record carries every declared kind against every form a body can \
-         carry it in, the six compounds and the JSON null among them, and a \
-         fixture that lost rows would still pass the floor only by losing them \
-         in whole kinds"
+         carry it in, the six compounds and the JSON null among them, and the \
+         signed infinity words beside the abbreviation the pin refuses; the floor \
+         is above what losing one kind or the whole new block would leave, so a \
+         fixture that lost rows cannot pass it by losing them in whole kinds"
     );
 }
 

@@ -136,14 +136,21 @@ fn int_of(osd: &Osd) -> i32 {
 }
 
 /// A text read as the number it is, or `None` when it is not one. The spaces at
-/// either end are the pin's reader's, measured: `" 42"` is 42 and Rust's own
-/// parse would refuse it. The words are its too — `"Infinity"`, `"INFINITY"`,
+/// either end are the pin's reader's, measured: `" 42"` is 42 and `"42 "` is 42,
+/// and Rust's own parse would refuse the first. The words are its too —
+/// `"Infinity"`, `"+Infinity"`, `"-Infinity"`, `"INFINITY"`, `"infinity"`,
 /// `"NaN"` and `"nan"` are all numbers here — but Rust's `inf` abbreviation is
-/// not: the record answers `"Infinity"` 2147483647 and `"inf"` 0, so the one
-/// form Rust takes and the pin refuses is the one excluded.
+/// not, in any casing and with or without a sign: the record answers
+/// `"Infinity"` and `"+Infinity"` 2147483647, and `"inf"`, `"+inf"` and `"-inf"`
+/// all 0. Excluding the bare word, as this did until the record grew the signed
+/// forms, left the port answering an infinity for `"+inf"` where the pin answers
+/// the field's default.
 fn number_of(text: &str) -> Option<f64> {
     let text = text.trim();
-    if text.eq_ignore_ascii_case("inf") {
+    // A sign in front of the abbreviation does not make it a word, so the sign
+    // comes off before the test and the word keeps its own.
+    let unsigned = text.strip_prefix(['+', '-']).unwrap_or(text);
+    if unsigned.eq_ignore_ascii_case("inf") {
         return None;
     }
     text.parse::<f64>().ok()
