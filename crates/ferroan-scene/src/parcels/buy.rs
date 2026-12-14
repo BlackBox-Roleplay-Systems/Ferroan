@@ -327,7 +327,7 @@ pub fn process_parcel_buy(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::parcels::{test_parcel_cover, LandAccess};
+    use crate::parcels::{LandAccess, test_parcel_cover};
     use serde::Deserialize;
     use std::path::Path;
 
@@ -346,7 +346,10 @@ mod tests {
     /// The single parcel `test_parcel_cover` builds, with `flags` as its
     /// stored flags and a 500 sale price unless the test says otherwise.
     fn parcel_with(flags: u32) -> Parcel {
-        let mut parcel = test_parcel_cover(owner(), flags).by_local_id(1).cloned().unwrap();
+        let mut parcel = test_parcel_cover(owner(), flags)
+            .by_local_id(1)
+            .cloned()
+            .unwrap();
         parcel.sale_price = 500;
         parcel
     }
@@ -517,7 +520,10 @@ mod tests {
         let other = memberships_for(Some((Uuid::from_u128(0xf2), powers::LAND_DEED)));
         let mut args = group_args();
         validate_land_buy(&parcel, &mut args, &open_context(&other));
-        assert!(!args.land_validated, "the other group's power is not this one");
+        assert!(
+            !args.land_validated,
+            "the other group's power is not this one"
+        );
 
         // A zero group id refuses even a held power (1851).
         let mut args = args_for(500);
@@ -559,12 +565,18 @@ mod tests {
         };
         assert!(!transfer_admitted(&base(false, true, 0, 0)), "no economy");
         assert!(!transfer_admitted(&base(true, false, 0, 0)), "no land");
-        assert!(transfer_admitted(&base(true, true, 0, 0)), "price 0 needs no debit");
+        assert!(
+            transfer_admitted(&base(true, true, 0, 0)),
+            "price 0 needs no debit"
+        );
         assert!(
             transfer_admitted(&base(true, true, -5, 0)),
             "a negative price passes"
         );
-        assert!(transfer_admitted(&base(true, true, 500, 500)), "covered exactly");
+        assert!(
+            transfer_admitted(&base(true, true, 500, 500)),
+            "covered exactly"
+        );
         assert!(!transfer_admitted(&base(true, true, 500, 499)), "one short");
     }
 
@@ -596,7 +608,10 @@ mod tests {
         assert_eq!(sold.id, current.id, "the global id stays");
         assert_eq!(sold.local_id, current.local_id);
         assert_eq!(sold.area, current.area, "the area is unread at 748-770");
-        assert_eq!(sold.auction, current.auction, "the auction id is commented out");
+        assert_eq!(
+            sold.auction, current.auction,
+            "the auction id is commented out"
+        );
 
         // A personal buy takes the buyer, keeps the packet's group field and
         // leaves the parcel personal.
@@ -604,7 +619,11 @@ mod tests {
         args.group_id = group();
         let sold = land_sold(&current, &args, 42);
         assert_eq!(sold.owner, buyer());
-        assert_eq!(sold.group, group(), "GroupID stores the packet's field as-is");
+        assert_eq!(
+            sold.group,
+            group(),
+            "GroupID stores the packet's field as-is"
+        );
         assert!(!sold.group_owned);
     }
 
@@ -651,8 +670,9 @@ mod tests {
         // leaves the priced buy untransferred.
         let priced = parcel_for_sale();
         let find = |local_id: i32| (local_id == 1).then(|| priced.clone());
-        let listeners: Vec<LandBuyListener> =
-            vec![Box::new(|args: &mut LandBuyArgs| args.economy_validated = true)];
+        let listeners: Vec<LandBuyListener> = vec![Box::new(|args: &mut LandBuyArgs| {
+            args.economy_validated = true
+        })];
         let outcome = process_parcel_buy(&find, args_for(500), &ctx, &listeners, 42);
         assert!(!outcome.admitted, "validated but not paid");
         assert!(outcome.stored.is_none());
@@ -1036,7 +1056,7 @@ mod tests {
     fn every_recorded_case_matches_the_pin() {
         let fixture = fixture();
         assert!(
-            fixture.cases.len() >= 28,
+            fixture.cases.len() >= 30,
             "the fixture carries {} cases",
             fixture.cases.len()
         );
@@ -1235,10 +1255,7 @@ mod tests {
             parcel.media_auto_scale, record.media_auto_scale,
             "{case}: media auto scale"
         );
-        assert_eq!(
-            &parcel.media_type, &record.media_type,
-            "{case}: media type"
-        );
+        assert_eq!(&parcel.media_type, &record.media_type, "{case}: media type");
         assert_eq!(
             &parcel.media_description, &record.media_description,
             "{case}: media description"

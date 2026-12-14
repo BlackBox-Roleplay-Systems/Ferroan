@@ -290,6 +290,26 @@ static class Program
         new("buy-standin-debit-exact", Flags: BaseFlags | (uint)ParcelFlags.ForSale,
             StartSalePrice: 500, Price: 500, MoneyModule: false,
             Money: new MoneyStandIn(true, 500)),
+        // The coverage term from above and the claim price's source: the
+        // stand-in debits more than the price, the gate admits (700 >= 500),
+        // and the recorded claim price is the packet's 500 — `UpdateLandSold`
+        // is called with `e.parcelPrice` (LandManagementModule.cs 1817), not
+        // the debit. The shipped module always debits the full price, so no
+        // stored case of its own can tell the two apart; this one can.
+        new("buy-standin-debit-over", Flags: BaseFlags | (uint)ParcelFlags.ForSale,
+            StartSalePrice: 500, Price: 500, MoneyModule: false,
+            Money: new MoneyStandIn(true, 700)),
+        // The mask at 760, bit by bit: a parcel carrying all four sale and
+        // directory bits besides the default seven transfers, and the
+        // recorded flags are exactly `0x2800204b` — every one of the four
+        // cleared, so a transposed or dropped constant in the port's mask
+        // leaves a bit the recording shows cleared. The `SellParcelObjects`
+        // bit makes `UpdateLandSold` call `SellLandObjects` (767-768), which
+        // returns at the missing BuySellModule (1872-1900; P5.38's).
+        new("buy-clears-all-four-bits",
+            Flags: BaseFlags | (uint)(ParcelFlags.ForSale | ParcelFlags.ForSaleObjects
+                | ParcelFlags.SellParcelObjects | ParcelFlags.ShowDirectory),
+            StartSalePrice: 500, Price: 500),
         // 1831-1836: the validate handler's lookup finds nothing and returns;
         // the money half still runs; the gate refuses on landValidated and
         // nothing stores.

@@ -1,6 +1,6 @@
 # Land-buy observations from Pin10
 
-`observations.json` records what the pinned land buy produces for 28 inputs:
+`observations.json` records what the pinned land buy produces for 30 inputs:
 `Scene.ProcessParcelBuy` (`Source/OpenSim.Region.Framework/Scenes/Scene.PacketHandlers.cs`
 301-313 at Tranquillity `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) through the
 real `TriggerValidateLandBuy` and `TriggerLandBuy` (`EventManager.cs` 2339-2359,
@@ -66,6 +66,18 @@ put on the console.
   the price exists only as an input). `buy-sell-disabled-price-positive` and
   `buy-sell-disabled-price-zero` are TB220's two outcomes: `SellEnabled` off
   refuses a priced buy and still validates a price of 0.
+- The claim price is the packet's price, not the debit: `buy-standin-debit-over`
+  debits 700 against a price of 500 — the gate admits (700 covers 500) and the
+  recorded `claimPrice` is 500, because `UpdateLandSold` is called with
+  `e.parcelPrice` (LandManagementModule.cs 1817). The shipped module always
+  debits the full price, so no stored case of its own can tell the two apart.
+- The transfer mask is recorded bit by bit: `buy-clears-all-four-bits` seeds
+  all four sale and directory bits beside the default seven and records the
+  post-transfer flags as exactly `0x2800204b`. No other case sets
+  `ForSaleObjects`, `SellParcelObjects` or `ShowDirectory`, so clearing them
+  is invisible there; this case makes the port's mask constants observable.
+  The `SellParcelObjects` bit makes `UpdateLandSold` call `SellLandObjects`
+  (767-768), which returns at the missing BuySellModule (1872-1900; P5.38's).
 - The phase order is in the recording: every case's `afterValidate.amountDebited`
   is 0 (the charge runs in `OnLandBuy`, after every validate handler, 1802-1804),
   and `afterTransfer` equals `afterBuy` in every case (the transfer handler

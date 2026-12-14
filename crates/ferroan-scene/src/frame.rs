@@ -4527,10 +4527,7 @@ impl TerrainFrame {
 
     /// `ParcelBuy` (Q659). One inbound slot, no answer: the buy's outcome is
     /// the stored parcel, and the viewer sends are P5.38's.
-    pub fn parcel_buy(
-        &self,
-        args: crate::parcels::buy::LandBuyArgs,
-    ) -> Result<(), TerrainError> {
+    pub fn parcel_buy(&self, args: crate::parcels::buy::LandBuyArgs) -> Result<(), TerrainError> {
         self.push(Inbound::ParcelBuy { args })
     }
 
@@ -11241,12 +11238,13 @@ impl Scene {
             PermissionMode::Bypass => !owner.is_nil(),
             PermissionMode::NoModule => true,
         };
-        let estate_staff = map
-            .as_ref()
-            .is_some_and(|map| map.is_estate_staff(owner));
+        let estate_staff = map.as_ref().is_some_and(|map| map.is_estate_staff(owner));
         let groups = self.login_groups(args.agent_id);
         let outcome = crate::parcels::buy::process_parcel_buy(
-            &|local_id| map.as_ref().and_then(|map| map.by_local_id(local_id).cloned()),
+            &|local_id| {
+                map.as_ref()
+                    .and_then(|map| map.by_local_id(local_id).cloned())
+            },
             args,
             &crate::parcels::buy::BuyContext {
                 allow_land_resell: self.allow_land_resell,
@@ -11258,7 +11256,9 @@ impl Scene {
             rez::unix_seconds(),
         );
         if let Some(stored) = outcome.stored
-            && let Some(next) = map.as_ref().and_then(|map| map.replaced(stored.local_id, stored))
+            && let Some(next) = map
+                .as_ref()
+                .and_then(|map| map.replaced(stored.local_id, stored))
         {
             self.parcels = Some(Arc::new(next));
         }
@@ -35422,7 +35422,11 @@ mod tests {
             .unwrap();
         assert_eq!(stored.owner, buyer, "the parcel changed hands");
         assert_eq!(stored.sale_price, 0, "the sale price clears (760)");
-        assert_eq!(stored.auth_buyer, Uuid::nil(), "the authorised buyer clears");
+        assert_eq!(
+            stored.auth_buyer,
+            Uuid::nil(),
+            "the authorised buyer clears"
+        );
         assert_eq!(stored.claim_price, 500, "the claim price is the buy (759)");
         assert!(stored.claim_date > 0, "the claim date is the epoch (757)");
         assert_eq!(
@@ -35520,7 +35524,12 @@ mod tests {
         let mut unsold = stored.clone();
         unsold.flags &= !crate::parcels::edit::flags::FOR_SALE;
         scene.parcels = Some(Arc::new(
-            scene.parcels.as_ref().unwrap().replaced(local_id, unsold).unwrap(),
+            scene
+                .parcels
+                .as_ref()
+                .unwrap()
+                .replaced(local_id, unsold)
+                .unwrap(),
         ));
         apply(
             Inbound::ParcelBuy {
@@ -35555,7 +35564,9 @@ mod tests {
 
         let held = Uuid::from_u128(0x51);
         let mut rights = DeleteRights::default();
-        rights.groups.insert(held, crate::parcels::edit::powers::LAND_SET_SALE);
+        rights
+            .groups
+            .insert(held, crate::parcels::edit::powers::LAND_SET_SALE);
         apply(
             Inbound::DeleteRights {
                 agent: buyer,

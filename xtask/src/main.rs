@@ -585,12 +585,8 @@ fn main() -> ExitCode {
         ["parcel-props", "verify"] => {
             access_oracle::run("parcel-props", "ParcelPropsOracle", false)
         }
-        ["land-buy", "generate"] => {
-            access_oracle::run("land-buy", "LandBuyOracle", true)
-        }
-        ["land-buy", "verify"] => {
-            access_oracle::run("land-buy", "LandBuyOracle", false)
-        }
+        ["land-buy", "generate"] => access_oracle::run("land-buy", "LandBuyOracle", true),
+        ["land-buy", "verify"] => access_oracle::run("land-buy", "LandBuyOracle", false),
         ["oar-assets", "generate"] => access_oracle::run("oar-assets", "OarAssetsOracle", true),
         ["oar-assets", "verify"] => access_oracle::run("oar-assets", "OarAssetsOracle", false),
         ["oar-settings", "generate"] => {
