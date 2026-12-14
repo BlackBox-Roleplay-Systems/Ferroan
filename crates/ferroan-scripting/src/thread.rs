@@ -1780,8 +1780,11 @@ fn apply_timer_request(
 /// does (`PhloxExecutionScheduler.cs` 1671-1684): one wake per script, and
 /// none while a handle is armed or a `touch` already waits in the script's
 /// queue — a busy script gets its next repeat when it takes the waiting one,
-/// not a backlog. A refused arm leaves the repeat unarmed and is reported by
-/// the heap's own bound (Q272).
+/// not a backlog. The taking is the delivery: [`drive_held`] runs this arm
+/// after a delivered `Touch` head, when the event is out of the queue and
+/// the guard reads the rest of it, as the pin's dequeue hook does
+/// (`TransitionToWait`, 1526-1530). A refused arm leaves the repeat unarmed
+/// and is reported by the heap's own bound (Q272).
 fn reset_touch_interval(
     host: &mut Host,
     held_id: u64,
@@ -2112,6 +2115,11 @@ fn drive_held(
             // fills as events complete, so the says hand over first.
             hand_says(&mut held.sink, &state);
             hand_ran(&mut held.sink, &state);
+            // The clock reading this drive's hooks and schedules take: the
+            // delivery's touch re-arm dates the next repeat from it, as the
+            // pin's `ResetTouchInterval` reads `Clock.Now` at the dequeue
+            // (PhloxExecutionScheduler.cs 1680).
+            let now = runtime.now_ms();
             // The observation log's entries for this drive (Q272). The
             // pending entry comes first: an earlier drive delivered it and
             // its handler finished in this one, before this drive's head
@@ -2143,6 +2151,27 @@ fn drive_held(
                 };
                 match state.head_outcome {
                     HeadOutcome::Delivered => {
+                        if head.event == ObjectEvent::Touch && held.touch.active {
+                            // The delivery's touch hook, re-arm half (Q272):
+                            // the pin runs `CheckAndResetTouchWait` when a
+                            // queued event is dequeued (`TransitionToWait`,
+                            // PhloxExecutionScheduler.cs 1526-1530), and for
+                            // a `touch` whose sequence is open it re-arms the
+                            // next repeat — the dequeued event is out of the
+                            // queue by then, so `ResetTouchInterval`'s
+                            // `IsEventQueued` guard reads the rest of it
+                            // (1651-1662, 1671-1684). The post-side hook's
+                            // arm is refused while a repeat waits, and this
+                            // is the arm a busy script's next repeat rides
+                            // once the queue drains.
+                            reset_touch_interval(
+                                host,
+                                held.held_id,
+                                &mut held.touch,
+                                &mut held.posted,
+                                now,
+                            );
+                        }
                         if state.ran[ran_from..]
                             .iter()
                             .any(|ran| ran.object_event() == Some(head.event))
@@ -2168,7 +2197,6 @@ fn drive_held(
                     HeadOutcome::Stays | HeadOutcome::Replaced => {}
                 }
             }
-            let now = runtime.now_ms();
             // The drive's minimum event delay observations fold in (P4.10):
             // the floor the script left, the deadline its handler starts
             // armed, the trace's lines and a state change's cleared queue.

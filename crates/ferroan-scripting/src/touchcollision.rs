@@ -1719,4 +1719,165 @@ mod tests {
         }
         thread.stop().unwrap();
     }
+
+    /// The queue-side half of the repeat discipline: a handler mid-flight
+    /// when the fires come leaves the repeats waiting in the queue, and the
+    /// fire's own arm is refused while a `touch` waits — the pin hands the
+    /// next repeat over at the dequeue (`TransitionToWait`'s
+    /// `CheckAndResetTouchWait`, `PhloxExecutionScheduler.cs` 1526-1530),
+    /// and Ferroan's delivery re-arms there too. A `touch_start` whose
+    /// handler sleeps 250 ms: the +100 fire arms and posts the first repeat,
+    /// the +200 fire finds it waiting and posts the second without arming,
+    /// the sleep's end inside the +300 pump drains both — and the second's
+    /// delivery re-arms, so the third repeat fires at +400 and the chain
+    /// lives on. Without the delivery's re-arm the chain dies at the second
+    /// repeat and no wake is left; an arm that ignored the waiting `touch`
+    /// posted a backlog instead (the +300 pump runs three repeats, not two),
+    /// and the counts and the wake readout below read either wrong.
+    #[test]
+    fn a_touch_start_over_a_sleeping_handler_keeps_the_repeat_firing() {
+        let source = b"default {
+    state_entry() {
+    }
+    touch_start(integer n) {
+        llSleep(0.25);
+    }
+    touch(integer n) {
+    }
+    touch_end(integer n) {
+    }
+}";
+        let t0 = 5_000u64;
+        let mut thread = ScriptThread::start().unwrap();
+        thread.set_region_clock(Some(t0)).unwrap();
+        let (sink, _notes) = channel_sink();
+        let start = thread
+            .region_start(
+                item(27210),
+                asset(27210),
+                source,
+                CHANGED_REGION_START,
+                true,
+                sink,
+                test_routing(),
+                None,
+            )
+            .unwrap();
+        assert!(start.finished && start.ran_state_entry);
+
+        // The grab: `touch_start` opens the sequence and arms the first
+        // repeat.
+        thread
+            .post_object(
+                item(27210),
+                ObjectPost {
+                    event: ObjectEvent::TouchStart,
+                    grab_update: false,
+                    pos: [0.0; 3],
+                    detect: DetectVars::empty(),
+                },
+            )
+            .unwrap();
+
+        let mut entries: Vec<PostedObjectEvent> = Vec::new();
+        // The pump delivers the start, whose handler parks in `llSleep`
+        // until +250: nothing has fired yet.
+        thread.set_region_clock(Some(t0)).unwrap();
+        entries.extend(read_log(&thread, item(27210)));
+        assert_eq!(touch_runs(&entries), 0, "the touches at {t0}");
+
+        // The +100 fire: the arm reads an empty queue, so it arms +200 and
+        // posts the first repeat — which waits, the sleep holding the
+        // session.
+        thread.set_region_clock(Some(t0 + 100)).unwrap();
+        entries.extend(read_log(&thread, item(27210)));
+        assert_eq!(touch_runs(&entries), 0, "the touches at {}", t0 + 100);
+
+        // The +200 fire: the first repeat still waits, so the arm is
+        // refused and the second posts without one — the heap keeps nothing
+        // but the sleep's own wake. The chain now rides the delivery.
+        thread.set_region_clock(Some(t0 + 200)).unwrap();
+        entries.extend(read_log(&thread, item(27210)));
+        assert_eq!(touch_runs(&entries), 0, "the touches at {}", t0 + 200);
+        assert_eq!(
+            thread
+                .session_state(item(27210))
+                .unwrap()
+                .expect("the session is held")
+                .wake,
+            Some(t0 + 250),
+            "the refused arm left the sleep's wake as the heap's only entry"
+        );
+
+        // The sleep's end falls inside the +300 pump: the handler finishes,
+        // the queue drains — both repeats run — and the second's delivery
+        // re-arms the third at +400, the wake the refused arm left off.
+        thread.set_region_clock(Some(t0 + 300)).unwrap();
+        entries.extend(read_log(&thread, item(27210)));
+        assert_eq!(touch_runs(&entries), 2, "the touches at {}", t0 + 300);
+        assert_eq!(
+            thread
+                .session_state(item(27210))
+                .unwrap()
+                .expect("the session is held")
+                .wake,
+            Some(t0 + 400),
+            "the delivery re-armed the repeat the refused arm left off"
+        );
+
+        // The +400 and +500 fires post the third and the fourth: the chain
+        // lives on past the busy handler, one repeat per interval.
+        thread.set_region_clock(Some(t0 + 400)).unwrap();
+        entries.extend(read_log(&thread, item(27210)));
+        assert_eq!(touch_runs(&entries), 3, "the touches at {}", t0 + 400);
+        thread.set_region_clock(Some(t0 + 500)).unwrap();
+        entries.extend(read_log(&thread, item(27210)));
+        assert_eq!(touch_runs(&entries), 4, "the touches at {}", t0 + 500);
+
+        // `touch_end` closes the sequence and takes the wake off the heap:
+        // the step past it posts nothing and leaves no wake, and the
+        // accumulated log reads the whole run — the start's entry resolves
+        // when the handler finishes, then one ran entry per repeat, in
+        // completion order, and the end's own.
+        thread
+            .post_object(
+                item(27210),
+                ObjectPost {
+                    event: ObjectEvent::TouchEnd,
+                    grab_update: false,
+                    pos: [0.0; 3],
+                    detect: DetectVars::empty(),
+                },
+            )
+            .unwrap();
+        thread.set_region_clock(Some(t0 + 600)).unwrap();
+        entries.extend(read_log(&thread, item(27210)));
+        assert_eq!(touch_runs(&entries), 4, "the touches after the end");
+        assert_eq!(
+            thread
+                .session_state(item(27210))
+                .unwrap()
+                .expect("the session is held")
+                .wake,
+            None,
+            "the end took the repeat's wake off the heap"
+        );
+        let events: Vec<(ObjectEvent, PostedOutcome)> = entries
+            .iter()
+            .map(|entry| (entry.event, entry.outcome))
+            .collect();
+        assert_eq!(
+            events,
+            vec![
+                (ObjectEvent::TouchStart, PostedOutcome::Ran),
+                (ObjectEvent::Touch, PostedOutcome::Ran),
+                (ObjectEvent::Touch, PostedOutcome::Ran),
+                (ObjectEvent::Touch, PostedOutcome::Ran),
+                (ObjectEvent::Touch, PostedOutcome::Ran),
+                (ObjectEvent::TouchEnd, PostedOutcome::Ran),
+            ],
+            "the log's completion order"
+        );
+        thread.stop().unwrap();
+    }
 }
