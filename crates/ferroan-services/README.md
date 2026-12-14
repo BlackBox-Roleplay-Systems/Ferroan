@@ -227,9 +227,14 @@ name`, `show region at`, `show grid size` and `set region flags` — are
 registered on the remote console by `ferroan-robust` unless
 `[GridService] SuppressConsoleCommands` is true; the handlers and both
 display formats are in `grid/console.rs`, in the pin's registration order,
-and the replay compares the table's words and help XML against the
-registrations both service fixtures record from the pin's own run. Where a
-pin handler throws, the
+and the replay compares the table's words against the registrations both
+service fixtures record from the pin's own run — the words, the module,
+the shared flag and the three help strings — rebuilding each help XML
+fragment from the recorded fields, because the oracle's console double
+captures no rendered XML (its `GetXml` answers an empty `<Commands>`
+element): the fragment shape is a transcription pinned by the test's
+independent rebuild beside the typed table, and the found record carries
+the gap. Where a pin handler throws, the
 exception escapes the dispatcher and the recording captures the pre-throw
 lines and the type name; the Ferroan closure logs and answers those lines
 ([found record](../../docs/found/Q29e.md)). The grid info surface — the
