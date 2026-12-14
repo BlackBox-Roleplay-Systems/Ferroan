@@ -742,8 +742,9 @@ mod tests {
 
     /// A row the summary table reads whole: the five cells
     /// [`summary_row`] converts, the `flags` cell the pin's
-    /// `Convert.ToInt32` parses (1060–1069).
-    fn summary_store_row(id: u8, x: i32, y: i32, flags: &str) -> RegionData {
+    /// `Convert.ToInt32` parses (1060–1069). The size is square, as the
+    /// seeded replay rows are.
+    fn summary_store_row(id: u8, x: i32, y: i32, size: i32, flags: &str) -> RegionData {
         let mut data = std::collections::BTreeMap::new();
         data.insert("flags".to_owned(), Some(flags.to_owned()));
         RegionData::new(
@@ -752,8 +753,8 @@ mod tests {
             format!("Region {id}"),
             x,
             y,
-            256,
-            256,
+            size,
+            size,
             data,
         )
     }
@@ -778,7 +779,7 @@ mod tests {
         // the way the seeded replay rows sit at their positions.
         service
             .store()
-            .store(Arc::new(summary_store_row(1, 8192, 8192, "5")))
+            .store(Arc::new(summary_store_row(1, 8192, 8192, 256, "5")))
             .await
             .unwrap();
         let out = show_regions(&service, &[]).await;
@@ -800,6 +801,58 @@ mod tests {
                 "DefaultRegion, RegionOnline",
             ),
             "the pin's five columns over the row's five cells"
+        );
+    }
+
+    /// `show_grid_size` over the Null provider's own store: the four standing
+    /// lines and the size [`show_grid_size`] writes, the lines the pin's
+    /// `HandleShowGridSize` (968–973) outputs and the recording in
+    /// `fixtures/grid/service-mysql.json` carries the exact bytes of — the
+    /// Null run's step throws before writing (D242), so this is the
+    /// always-run witness. The hyperlink row is kept out of the sum (its
+    /// 512 × 512 would move the quotient to 0.32768), and the third row's
+    /// 65536 × 65536 product wraps to zero in the pin's unchecked `int`
+    /// (965) and in the port's `wrapping_mul` — a saturating or wider
+    /// product moves the quotient and turns the last line red.
+    #[tokio::test]
+    async fn show_grid_size_counts_the_ordinary_rows_over_the_null_store() {
+        let service: GridService<dyn RegionStore, SystemClock> = GridService::new(
+            Arc::new(NullRegionData::local()),
+            Arc::new(SystemClock),
+            GridSettings::default(),
+            Vec::new(),
+        );
+        // The ordinary row: 256 × 256, no flags.
+        service
+            .store()
+            .store(Arc::new(summary_store_row(1, 8192, 8192, 256, "0")))
+            .await
+            .unwrap();
+        // The hyperlink row: kept out of the sum.
+        service
+            .store()
+            .store(Arc::new(summary_store_row(2, 16384, 8192, 512, "512")))
+            .await
+            .unwrap();
+        // The wrapping row: the product leaves `i32` and wraps to zero.
+        service
+            .store()
+            .store(Arc::new(summary_store_row(3, 0, 0, 65536, "0")))
+            .await
+            .unwrap();
+        let out = show_grid_size(&service).await;
+        assert_eq!(
+            out,
+            vec![
+                "This is a very rough approximation.".to_owned(),
+                "Although it will not count regions that are actually links to others over the Hypergrid, "
+                    .to_owned(),
+                "it will count regions that are inactive but were not deregistered from the grid service"
+                    .to_owned(),
+                "(e.g. simulator crashed rather than shutting down cleanly).\n".to_owned(),
+                "Grid size: 0.065536 km squared.".to_owned(),
+            ],
+            "the pin's four standing lines over the one counted row's quotient"
         );
     }
 
