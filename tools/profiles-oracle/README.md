@@ -34,7 +34,14 @@ dotnet build tools/profiles-oracle/ProfilesOracle.csproj -c Release \
 `NBGV_SetCloudBuildVersionVars=false` and `ContinuousIntegrationBuild=true`
 are the CI shield the other oracles use; a shallow clone cannot satisfy
 Nerdbank.GitVersioning's version-height walk without them, so the task clone
-must carry enough history.
+must carry enough history. `oracle_reference::prepare` clones the shared
+checkout, and a shared checkout made with `--depth 1` carries that boundary
+into the clone, so where the walk fails the task clone has to be made from the
+repository URL the way `.github/actions/live-setup/action.yml` makes it —
+`git clone --filter=blob:none`, which keeps every commit and fetches the trees
+at checkout — and then checked out at the pin. The `version.json` blobs the
+height walk reads are the only ones it needs, and the action's
+`git log -m --raw --no-renames` list fetches them.
 
 ```sh
 # The OSD member forms of the six model classes, printed as JSON.
@@ -46,6 +53,34 @@ dotnet .scratch/profiles-oracle/artifacts/bin/ProfilesOracle/release/ProfilesOra
 (the same map deserialized into a fresh instance and serialized again) and
 `same`. It also runs every class at its C# defaults, which is how the
 serializer's dropping of default values is observed.
+
+```sh
+# The OSD scalar forms the wire layer writes and reads, printed as JSON.
+dotnet .scratch/profiles-oracle/artifacts/bin/ProfilesOracle/release/ProfilesOracle.dll scalars
+```
+
+`scalars` writes one JSON object with two arrays and needs no database, no
+server and no stdin: every value is a literal in `ScalarCases.cs`, so the run is
+deterministic and [`fixtures/profiles/scalars.json`](../../fixtures/profiles/scalars.json)
+is its stdout byte for byte.
+
+`reals` gives, for each of the thirty-two doubles, `bits`
+(`BitConverter.DoubleToInt64Bits`, so a negative zero, `NaN` and the subnormal
+survive the record), `as_string` (`OSD.AsString`, the text the reply's `id`
+carries when the request sent a number), `json` (`OSDParser.SerializeJsonString`
+of the same value) and the two .NET texts the port's own doc comment names,
+`to_string_invariant` and `to_string_g_invariant`. Recording the .NET texts
+beside the OSD ones is what tells a divergence from the OSD writer apart from a
+reading of the wrong target: the two are not the same text.
+
+`uuid_text` gives, for each of the twenty-eight texts, `try_parse`
+(`UUID.TryParse`), `new_uuid` (`new UUID(string)`) and `field` — the
+`ClassifiedId` of a fresh `UserClassifiedAdd` after `OSD.DeserializeMembers` read
+the text as a map member, which is the form a request body carries a UUID field
+in. The thirty-six-character bodies whose hyphens are not at indexes 8, 13, 18
+and 23 are there because they decide between the two readings of the rule, and
+the tab, newline, NUL and space tails because they decide which characters are
+trimmed.
 
 ```sh
 # One IProfilesData call against a database Tranquillity already migrated.

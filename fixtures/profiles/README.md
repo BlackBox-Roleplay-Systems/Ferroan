@@ -74,9 +74,42 @@ The defaults cases are what settles the dropping rule: a default
 that field is a `string` holding the zero UUID's text while a `UUID` field at the
 zero UUID is dropped.
 
+`scalars.json` is `ProfilesOracle.dll scalars` at the same revision: the two
+texts a Real goes out as, and the answer to a UUID text. Every value is a
+literal in `ScalarCases.cs`, so the file is that mode's stdout byte for byte and
+carries no clock, no database and no server. `reals` is
+
+| field | meaning |
+| --- | --- |
+| `label` | the value as it is written in `ScalarCases.cs` |
+| `bits` | its IEEE-754 bits in lower-case hex, which is what the Rust side rebuilds it from: a negative zero, `NaN` and the subnormal have no JSON number that round trips to them |
+| `as_string` | `{ok, value}` of `OSD.AsString`, the text the reply's `id` carries when the request sent a number |
+| `json` | the same of `OSDParser.SerializeJsonString` |
+| `to_string_invariant` | `double.ToString(CultureInfo.InvariantCulture)`, recorded beside the two OSD answers |
+| `to_string_g_invariant` | the same under the `"G"` format |
+
+and `uuid_text` is
+
+| field | meaning |
+| --- | --- |
+| `input` | the text, as a request body carries a UUID field |
+| `try_parse` | `{ok, value}` of `UUID.TryParse` |
+| `new_uuid` | the same of `new UUID(string)` |
+| `field` | what `OSD.DeserializeMembers` leaves in a fresh `UserClassifiedAdd`'s `ClassifiedId` after reading `input` as a map member |
+
+`as_string` and `json` are **not** the same text for the same value. Over the
+thirty-two values the record shows the exponent letter's case (`1e-05` against
+`1E-05`) and what an infinity is (U+221E against `Infinity`) as their only two
+differences, both texts fixed from -4 to 16 and exponential below -4 and from 17
+up; the writer appends `.0` to a text carrying neither a decimal point nor an
+exponent, so `2.0` goes out as `2.0` and `NaN` as `NaN.0`. `field` equals
+`try_parse`'s answer wherever that succeeds and the zero UUID wherever it
+refuses, which is the rule `wire/members.rs` reads a UUID field through.
+
 `service.json`'s nine envelope steps are read by
 `crates/ferroan-services/src/profiles/wire/tests.rs` through `include_str!`; the
 steps that reach a handler and the eighteen handlers themselves are P1.11e.
-`conv.json` is read by `convert.rs`'s tests and `members.json` by the wire
-layer's member tests, each through `include_str!`, so a missing file fails the
-build rather than skipping the check.
+`conv.json` is read by `convert.rs`'s tests, and `members.json` and
+`scalars.json` by the wire layer's member and scalar tests, each through
+`include_str!`, so a missing file fails the build rather than skipping the
+check.
