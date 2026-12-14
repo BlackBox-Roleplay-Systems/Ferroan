@@ -1651,6 +1651,20 @@ enum Request {
         config: crate::npc::NpcModuleConfig,
         reply: oneshot::Sender<()>,
     },
+    /// The resolved `[Dwell]` section, installed before logins (Q654):
+    /// `DefaultDwellModule.Initialise` (`DwellModule.cs` 52-63) reads it
+    /// before the first client.
+    DwellModule {
+        enabled: bool,
+        reply: oneshot::Sender<()>,
+    },
+    /// `Scene.RegionInfo.RegionHandle`, installed before logins (Q654): the
+    /// dwell reply's `LandData.FakeID` packs it with the parcel's last marked
+    /// cell (`LandObject.cs` 1292).
+    RegionHandle {
+        handle: u64,
+        reply: oneshot::Sender<()>,
+    },
     /// `Scene.AddNewAgent(npcAvatar, PresenceType.Npc)`: seat an NPC root
     /// presence with no viewer circuit (Q627). P5.41's `CreateNPC` drives it.
     /// The answer is `None` when the NPC module is off, which is the
@@ -2064,6 +2078,13 @@ enum Inbound {
         local_id: i32,
         seconds: i32,
     },
+    /// `ParcelDwellRequest` (Q654): the `ParcelDwellReply` for the addressed
+    /// parcel, or silence when the parcel is missing, its `LandData` is null
+    /// or the `[Dwell]` module is off (`DwellModule.cs` 92-106).
+    ParcelDwellRequest {
+        agent: Uuid,
+        local_id: i32,
+    },
     /// `ObjectDescription`. A later properties reply carries the text.
     ObjectDescription {
         agent: Uuid,
@@ -2443,6 +2464,20 @@ struct Scene {
     /// resolved `[Economy]` section before logins. The default is the shipped
     /// region: the module registered with the Nini-default prices.
     money: crate::money::MoneyModule,
+    /// `DefaultDwellModule.m_Enabled` (`DwellModule.cs` 40, 52-63), as the
+    /// region's config resolved the `[Dwell]` section's `DwellModule` key.
+    /// False until the region installs it before logins, as the pin's
+    /// `Initialise` runs before the first client; while it is false
+    /// `OnNewClient` (92-95) subscribes nobody and a `ParcelDwellRequest`
+    /// goes unanswered (`LLUDPServer.cs` 1327-1330 runs the pin's
+    /// `NeedValidateIDs`, and 11009's `?.Invoke` finds no subscriber).
+    dwell_module: bool,
+    /// `Scene.RegionInfo.RegionHandle`: the dwell reply's `LandData.FakeID`
+    /// packs it with the parcel's last marked cell
+    /// (`LandObject.cs` 1271, 1292 through `Util.BuildFakeParcelID`). Zero
+    /// until the region installs it before logins, as the pin has no region
+    /// info before the scene loads its land.
+    region_handle: u64,
     /// `Scene.RegionInfo` with its `RegionSettings` and `EstateSettings`
     /// (Q616a), which the `RegionInfo` packet reads. Installed before logins
     /// and replaced when a write lands.
@@ -3238,6 +3273,8 @@ impl TerrainFrame {
             stats_region_flags: 0,
             external_hostname: String::new(),
             money: crate::money::MoneyModule::default(),
+            dwell_module: false,
+            region_handle: 0,
             region_info: crate::region_info::RegionInfoModel::default(),
             ossl: Arc::clone(&ossl),
             npc: crate::npc::NpcModule::default(),
@@ -3940,6 +3977,30 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// `DefaultDwellModule.Initialise` (`DwellModule.cs` 52-63): the `[Dwell]`
+    /// section's `DwellModule` key, as the region's config resolved it — on
+    /// when the key is `DefaultDwellModule` or absent with the section
+    /// present, and off without the section, where the module's `m_Enabled`
+    /// keeps its field initializer false (40). The region calls this once at
+    /// startup, before logins, as the pin's `Initialise` runs before the
+    /// first client; false until then.
+    pub fn set_dwell_module(&self, enabled: bool) -> Result<Pending<()>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::DwellModule { enabled, reply })?;
+        Ok(answer)
+    }
+
+    /// `Scene.RegionInfo.RegionHandle`: the dwell reply's `LandData.FakeID`
+    /// packs it with the parcel's last marked cell
+    /// (`LandObject.cs` 1271, 1292). The region calls this once at startup,
+    /// before logins, as the pin computes `FakeID` when it loads the land;
+    /// zero until then.
+    pub fn set_region_handle(&self, handle: u64) -> Result<Pending<()>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::RegionHandle { handle, reply })?;
+        Ok(answer)
+    }
+
     /// `EconomyDataRequest`: the frame queues the money module's
     /// `EconomyData` when the region registered it, and nothing when it did
     /// not (`SampleMoneyModule.OnNewClient` subscribes only the registered
@@ -4515,6 +4576,13 @@ impl TerrainFrame {
             local_id,
             seconds,
         })
+    }
+
+    /// `ParcelDwellRequest` (Q654). One inbound slot; the frame answers the
+    /// seated viewer with the parcel's fake id and dwell, or nothing
+    /// (`DwellModule.cs` 92-106).
+    pub fn parcel_dwell_request(&self, agent: Uuid, local_id: i32) -> Result<(), TerrainError> {
+        self.push(Inbound::ParcelDwellRequest { agent, local_id })
     }
 
     /// `ObjectDeselect`. One inbound slot, no answer.
@@ -5931,6 +5999,9 @@ fn apply(post: Inbound, scene: &mut Scene) {
             local_id,
             seconds,
         } => scene.apply_parcel_clean_time(agent, local_id, seconds),
+        Inbound::ParcelDwellRequest { agent, local_id } => {
+            scene.answer_parcel_dwell(agent, local_id)
+        }
         Inbound::ObjectDeselect { local_ids } => scene.deselect_prims(&local_ids),
         Inbound::ObjectChange { agent, edits } => scene.change_objects(agent, &edits),
         Inbound::PrimAppearance { agent, edits } => scene.apply_appearances(agent, &edits),
@@ -6551,6 +6622,14 @@ fn answer(
         }
         Request::NpcConfig { config, reply } => {
             scene.npc = crate::npc::NpcModule::new(config);
+            let _ = reply.send(());
+        }
+        Request::DwellModule { enabled, reply } => {
+            scene.dwell_module = enabled;
+            let _ = reply.send(());
+        }
+        Request::RegionHandle { handle, reply } => {
+            scene.region_handle = handle;
             let _ = reply.send(());
         }
         Request::AddNpc { agent, pose, reply } => {
@@ -11220,6 +11299,51 @@ impl Scene {
         if let Some(next) = map.replaced(local_id, updated) {
             self.parcels = Some(Arc::new(next));
         }
+    }
+
+    /// `ClientOnParcelDwellRequest` (`DwellModule.cs` 97-106): the land
+    /// channel's parcel for the requested local id, then its `LandData`'s
+    /// `FakeID` and `Dwell`. The module's own gate comes first: `OnNewClient`
+    /// (92-95) subscribes the client only while `m_Enabled`, and with the
+    /// `[Dwell]` section absent `Initialise` (58-61) leaves it false, so the
+    /// pin's `OnParcelDwellRequest?.Invoke` (`LLClientView.cs` 11006-11009)
+    /// finds no subscriber and the packet goes unanswered. A missing parcel
+    /// (100-101) is silence, and so is a null `LandData` (104); a stored
+    /// Ferroan parcel is its own land data, so the lookup covers both.
+    fn answer_parcel_dwell(&self, agent: Uuid, local_id: i32) {
+        if !self.dwell_module {
+            return;
+        }
+        let Some(map) = self.parcels.as_ref() else {
+            return;
+        };
+        let Some(parcel) = map.by_local_id(local_id) else {
+            return;
+        };
+        // `LandData.FakeID`: the parcel's last marked cell packed with the
+        // region handle (`LandObject.UpdateGeometryValues` 1292, the walk x
+        // outer and y inner). The empty-bitmap branch (1271) packs (0, 0);
+        // a stored parcel always holds a cell — `open_parcels` skips the
+        // parcel with no land — and the fallback keeps the read total.
+        let parcel_id = map
+            .parcel_fake_id(self.region_handle, parcel.local_id)
+            .unwrap_or_else(|| crate::land_id::build_fake_parcel_id(self.region_handle, 0, 0));
+        // `SendParcelDwellReply` (`LLClientView.cs` 4437-4450): the receiving
+        // client's own agent id, the requested local id echoed, the parcel's
+        // fake id and its dwell as the packet's float.
+        self.send(
+            &agent,
+            AvatarPacket::ParcelDwellReply(ferroan_protocol::msgs::ParcelDwellReply {
+                agent_data: ferroan_protocol::msgs::parcel_dwell_reply::AgentData {
+                    agent_id: agent,
+                },
+                data: ferroan_protocol::msgs::parcel_dwell_reply::Data {
+                    local_id,
+                    parcel_id,
+                    dwell: parcel.dwell,
+                },
+            }),
+        );
     }
 
     /// `LandManagementModule.UpdateLandProperties` (1648-1680): to every
@@ -17961,6 +18085,8 @@ mod tests {
             stats_region_flags: 0,
             external_hostname: String::new(),
             money: crate::money::MoneyModule::default(),
+            dwell_module: false,
+            region_handle: 0,
             region_info: crate::region_info::RegionInfoModel::default(),
             ossl: bare_gate(),
             npc: crate::npc::NpcModule::default(),
@@ -32981,10 +33107,11 @@ mod tests {
                 }
                 // The frame thread's clock decides when a minimap list, a stats
                 // report or a heal tick's send falls (Q572: 1344–1358).
-                // The money answers (Q614, Q615), the sit response (Q198a)
-                // and a buy refusal's blue box (Q711) fall on a viewer's own
-                // request, never on an arrival. The Q683 inventory push
-                // falls on a drive's request, not on an arrival either.
+                // The money answers (Q614, Q615), the sit response (Q198a),
+                // a buy refusal's blue box (Q711) and a dwell request's
+                // answer (Q654) fall on a viewer's own request, never on an
+                // arrival. The Q683 inventory push falls on a drive's
+                // request, not on an arrival either.
                 AvatarPacket::BulkUpdate(_)
                 | AvatarPacket::CameraConstraint(_)
                 | AvatarPacket::Coarse(_)
@@ -33000,7 +33127,8 @@ mod tests {
                 | AvatarPacket::PayPriceReply(_)
                 | AvatarPacket::SitResponse(_)
                 | AvatarPacket::BlueBox(_)
-                | AvatarPacket::Descendents(_) => None,
+                | AvatarPacket::Descendents(_)
+                | AvatarPacket::ParcelDwellReply(_) => None,
             })
             .collect()
     }
@@ -33508,6 +33636,8 @@ mod tests {
             stats_region_flags: 0,
             external_hostname: String::new(),
             money: crate::money::MoneyModule::default(),
+            dwell_module: false,
+            region_handle: 0,
             region_info: crate::region_info::RegionInfoModel::default(),
             ossl: bare_gate(),
             npc: crate::npc::NpcModule::default(),
@@ -34846,6 +34976,164 @@ mod tests {
             .unwrap();
         assert_eq!(after.flags, current.flags);
         assert_eq!(after.other_clean_time, current.other_clean_time);
+    }
+
+    /// One case of `fixtures/dwell/observations.json`: the pinned
+    /// `DefaultDwellModule` (`DwellModule.cs` 52-63, 92-106 at Pin10) over
+    /// one `[Dwell]` config and one parcel set, answering one request.
+    #[derive(serde::Deserialize)]
+    struct DwellFixture {
+        handle: u64,
+        cases: Vec<DwellFixtureCase>,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct DwellFixtureCase {
+        name: String,
+        /// The `[Dwell]` text the oracle fed the module. The replay installs
+        /// the verdict `observed.registered` carries — the pin's own read-back
+        /// of `RequestModuleInterface<IDwellModule>()` — and
+        /// `ferroan-region`'s `the_dwell_fixture_configs_agree_with_the_pin`
+        /// replays the text itself through the Rust loader, which lives in
+        /// that crate and not here; the field stays so this struct mirrors
+        /// the recorded case.
+        #[allow(dead_code)]
+        config: String,
+        parcels: Vec<DwellFixtureParcel>,
+        request: DwellFixtureRequest,
+        observed: DwellFixtureObserved,
+        /// The oracle records every case, but one — `null-land-data` — asks
+        /// for a state the frame's map cannot hold: a stored parcel *is* its
+        /// land data, so the pin's `land != null` guard (DwellModule.cs
+        /// 103-105) has no counterpart that could answer differently. The
+        /// case still feeds the config test (its verdict is the module flag)
+        /// and records the pin's silence; the replay skips it.
+        #[serde(default = "replayable_default")]
+        replayable: bool,
+    }
+
+    fn replayable_default() -> bool {
+        true
+    }
+
+    #[derive(serde::Deserialize)]
+    struct DwellFixtureParcel {
+        #[serde(rename = "localId")]
+        local_id: i32,
+        dwell: f32,
+        /// Inclusive cell-coordinate rectangles `(x0, y0, x1, y1)`.
+        rects: Vec<[i32; 4]>,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct DwellFixtureRequest {
+        #[serde(rename = "localId")]
+        local_id: i32,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct DwellFixtureObserved {
+        /// Whether `AddRegion` registered `IDwellModule` — the module's own
+        /// on/off verdict, which the replay installs as the frame's flag.
+        registered: bool,
+        reply: Option<DwellFixtureReply>,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct DwellFixtureReply {
+        #[serde(rename = "localId")]
+        local_id: i32,
+        #[serde(rename = "parcelId")]
+        parcel_id: String,
+        dwell: f32,
+    }
+
+    /// Q654: every replayable case the dwell oracle recorded from the
+    /// pinned `DefaultDwellModule` replays through the frame's inbound door
+    /// (the one non-replayable case is the null-`LandData` silence the map
+    /// cannot hold — `DwellFixtureCase::replayable`). The case's config
+    /// verdict is the installed module flag, its parcels the replay's map
+    /// with the same cells and dwell, and its recorded reply the
+    /// `ParcelDwellReply` the seated viewer's feed holds — the fake id the
+    /// pin's `UpdateGeometryValues` walk and `BuildFakeParcelID` packing
+    /// produced for those cells and that handle, the dwell the parcel
+    /// stores, and the requested local id echoed. A missing parcel and an
+    /// off module both record silence, and the handler sends nothing for
+    /// either.
+    #[tokio::test]
+    async fn the_dwell_cases_answer_as_the_pin_did() {
+        let text = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../fixtures/dwell/observations.json"),
+        )
+        .expect("the fixture reads");
+        let fixture: DwellFixture = serde_json::from_str(&text).expect("the fixture parses");
+        assert!(!fixture.cases.is_empty(), "the fixture carries cases");
+        let agent = Uuid::from_u128(0xd11e_1111);
+        let mut replayed = 0;
+        for case in &fixture.cases {
+            let context = case.name.clone();
+            if !case.replayable {
+                continue;
+            }
+            replayed += 1;
+            let dwell_parcels: Vec<crate::parcels::DwellCase> = case
+                .parcels
+                .iter()
+                .map(|parcel| crate::parcels::DwellCase {
+                    local_id: parcel.local_id,
+                    dwell: parcel.dwell,
+                    rects: parcel
+                        .rects
+                        .iter()
+                        .map(|rect| (rect[0], rect[1], rect[2], rect[3]))
+                        .collect(),
+                })
+                .collect();
+            let map = crate::parcels::test_dwell_map(&dwell_parcels);
+            let mut scene = scene_with(&Arc::new(map));
+            scene.dwell_module = case.observed.registered;
+            scene.region_handle = fixture.handle;
+            let (feed, _) = open_viewer_flags(&mut scene, agent, true, 1 << 7);
+            apply(
+                Inbound::ParcelDwellRequest {
+                    agent,
+                    local_id: case.request.local_id,
+                },
+                &mut scene,
+            );
+            let replies: Vec<ferroan_protocol::msgs::ParcelDwellReply> = feed
+                .take_avatar_packets(usize::MAX)
+                .into_iter()
+                .filter_map(|packet| match packet {
+                    AvatarPacket::ParcelDwellReply(reply) => Some(reply),
+                    _ => None,
+                })
+                .collect();
+            match &case.observed.reply {
+                None => assert!(
+                    replies.is_empty(),
+                    "{context}: the pin answered nothing, the frame sent {}",
+                    replies.len()
+                ),
+                Some(expected) => {
+                    assert_eq!(replies.len(), 1, "{context}: one reply");
+                    let reply = &replies[0];
+                    assert_eq!(reply.agent_data.agent_id, agent, "{context}: the agent");
+                    assert_eq!(
+                        reply.data.local_id, expected.local_id,
+                        "{context}: the echo"
+                    );
+                    assert_eq!(
+                        reply.data.parcel_id.to_string(),
+                        expected.parcel_id,
+                        "{context}: the fake id"
+                    );
+                    assert_eq!(reply.data.dwell, expected.dwell, "{context}: the dwell");
+                }
+            }
+        }
+        assert!(replayed > 0, "the fixture replays at least one case");
     }
 
     /// The fixture replay answers `contains` from the case's own `cells`

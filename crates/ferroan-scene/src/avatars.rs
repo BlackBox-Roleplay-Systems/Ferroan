@@ -236,6 +236,11 @@ pub enum AvatarPacket {
         sequence_id: i32,
         data: Box<[u8; 1024]>,
     },
+    /// `SendParcelDwellReply` (Q654): the dwell answer to one viewer's
+    /// `ParcelDwellRequest`, built for the recipient with its own agent id
+    /// (`DwellModule.cs` 97-106, `LLClientView.cs` 4437-4450). C# writes it
+    /// on the land category; the circuit encodes it from the land bucket.
+    ParcelDwellReply(ferroan_protocol::msgs::ParcelDwellReply),
 }
 
 // Normalization follows OpenMetaverse.Types/Vector3.cs at a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b.
