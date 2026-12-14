@@ -25,7 +25,9 @@
 //
 // Ported to Rust for Ferroan from
 //   Source/OpenSim.Region.Framework/Scenes/Scene.Inventory.cs
-//     (GiveInventoryItem 1206-1444, AddInventoryItem 614-672)
+//     (GiveInventoryItem 1206-1444, AddInventoryItem 614-672,
+//      GiveInventoryFolder 1470-1590 — the recursive variant 1470-1523 and
+//      the id-set variant 1525-1590 the module calls)
 //   Source/OpenSim.Framework/InventoryItemBase.cs
 //     (the creation-date field initialiser 391)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
@@ -33,14 +35,19 @@
 // SPDX-License-Identifier: MIT
 
 //! The region's give worker for the frame's admitted inventory offers (Q625,
-//! P5.32): one task drains the queue the way the pin's packet handler runs
-//! `Scene.GiveInventoryItem` to completion, because the frame thread does no
+//! P5.32, and the folder branch Q626, P5.33): one task drains the queue the
+//! way the pin's packet handler runs `Scene.GiveInventoryItem` and
+//! `Scene.GiveInventoryFolder` to completion, because the frame thread does no
 //! I/O (D39). Each job reads the sender's item, builds the copy the frame's
 //! own plan describes, resolves the folder the copy lands in, stores it,
 //! removes a no-copy source, and posts the answer back through
 //! [`TerrainFrame::give_done`], which queues the recipient's bulk-update
-//! element and then their instant message. C# runs each give on the packet's
-//! own handler thread and unqueued; the queue is Ferroan's bound
+//! element and then their instant message. A folder job copies the folder,
+//! gives the bucket's named items through the same item give, walks the copies
+//! for the recipient's bulk-update packets (`LLClientView.SendBulkUpdateInventoryFolder`,
+//! which [`ferroan_scene::iar::folder_packets`] reproduces), and posts the
+//! folder, the packets and the per-item refusal alerts. C# runs each give on
+//! the packet's own handler thread and unqueued; the queue is Ferroan's bound
 //! (`region.give-jobs`), and a job it refuses or this worker drops leaves the
 //! item in the sender's folder and the recipient uninformed.
 //!
@@ -53,6 +60,16 @@
 //! the inventory connector catches its own request exceptions
 //! (`XInventoryServicesConnector.cs` 536–561) and answers null, so an outage
 //! reads as a missing item and the sender is told `Item not found: <id>.`
+//! The folder branch's reads differ per method, and each is handled the way
+//! its own connector answers: `GetFolder` catches and answers null (630-650),
+//! so an outage reads as a missing folder; `GetFolderContent` catches and
+//! answers an empty collection (201-239), so an outage reads as a folder with
+//! nothing in it; a refused `GetFolderContent` (`CheckReturn` false) answers
+//! null (215-216) and the pin's `foreach` over it throws (1508, 1565), which
+//! stops the give where it stands — the copies stored before it stay and
+//! nobody is told, which is what [`FolderResult::Halted`] reproduces;
+//! `AddFolder` does not catch (344-358), so its transport failure throws the
+//! same way and stops the job.
 //!
 //! `Scene.AddInventoryItem`'s `ChangePlacement` branch — the alert and the
 //! remove-and-re-add a viewer gets when the first `AddItem` was refused and the
@@ -61,17 +78,24 @@
 //! row has, and it is reachable only when the inventory service refuses a
 //! store. `docs/found/Q625.md` records it.
 
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use ferroan_diag::{
+    Kind, REGION_GIVE_FOLDERS, REGION_GIVE_ITEMS, REGION_GIVE_WALK_FOLDERS, REGION_GIVE_WALK_ITEMS,
+    refuse,
+};
 use ferroan_scene::TerrainFrame;
+use ferroan_scene::iar::{FolderContents, IarFolderContents, PushFolder, PushItem, folder_packets};
 use ferroan_scene::inventory_transfer::{
-    CopyInput, GiveCopy, GiveJob, GiveOutcome, GiveSource, REFUSE_NO_FOLDER, copy_item,
+    CopyInput, FolderCopy, FolderGiven, FolderTarget, GiveCopy, GiveJob, GiveOutcome, GiveSource,
+    GiveTarget, REFUSE_NO_FOLDER, REFUSE_NO_FOLDER_GIVE, copy_item, denied_give_folder_type,
     folder_type_defined, refuse_item_not_found, removes_source,
 };
 use uuid::Uuid;
 
-use crate::inventory::{InvItem, InventoryClient};
+use crate::inventory::{InvFolder, InvItem, InventoryClient};
 
 /// Spawn the one give worker. The inbox comes from
 /// [`TerrainFrame::give_inbox`]; `propagate` and `bypass` are the region's
@@ -103,7 +127,11 @@ async fn run(
     }
 }
 
-/// One admitted offer: the service sequence, then the answer posted back.
+/// One admitted offer: the service sequence, then the answer posted back. A
+/// folder job that stopped midway — the pin's null-collection throw, an
+/// `AddFolder` transport failure, or one of the job's ceilings — posts
+/// nothing: the copies stored before the stop stay with the recipient and
+/// nobody is told, the state the pin's own throw leaves.
 async fn give_job(
     job: GiveJob,
     frame: &TerrainFrame,
@@ -112,15 +140,40 @@ async fn give_job(
     bypass: bool,
 ) {
     let offer = &job.offer;
-    let outcome = give_service(
-        job.item_id,
-        offer.sender,
-        offer.recipient,
-        inventory,
-        propagate,
-        bypass,
-    )
-    .await;
+    let outcome = match &job.target {
+        GiveTarget::Item(item_id) => {
+            give_service(
+                *item_id,
+                offer.sender,
+                offer.recipient,
+                // 1188-1191: the module's item branch calls the four
+                // argument overload, which passes `UUID.Zero` — the worker
+                // resolves the folder at 1398-1421.
+                Uuid::nil(),
+                inventory,
+                propagate,
+                bypass,
+            )
+            .await
+        }
+        GiveTarget::Folder(target) => {
+            match give_folder_service(
+                frame,
+                target,
+                offer.sender,
+                offer.recipient,
+                inventory,
+                propagate,
+                bypass,
+            )
+            .await
+            {
+                FolderResult::Refused(text) => GiveOutcome::Refused(text),
+                FolderResult::Given(given) => GiveOutcome::FolderGiven(given),
+                FolderResult::Halted => return,
+            }
+        }
+    };
     if let Err(error) = frame.give_done(job, outcome) {
         tracing::warn!("ferroan-region: the give outcome was not posted: {error}");
     }
@@ -130,10 +183,17 @@ async fn give_job(
 /// [`give_job`] so a test can drive the reads, the store and the removal
 /// against a service without a frame; the answer is the one
 /// [`TerrainFrame::give_done`] takes.
+///
+/// `folder` is `GiveInventoryItem`'s `recipientFolderId` (1206-1207): zero on
+/// the module's item branch, which resolves the folder at 1398-1421, and the
+/// new folder's id on the folder branch (1510, 1568, 1577), which stores every
+/// copy there and skips the resolution — the copy's folder is not zero, so
+/// 1398's test fails.
 async fn give_service(
     item_id: Uuid,
     sender: Uuid,
     recipient: Uuid,
+    folder: Uuid,
     inventory: &InventoryClient,
     propagate: bool,
     bypass: bool,
@@ -171,7 +231,7 @@ async fn give_service(
     let input = CopyInput {
         recipient,
         sender,
-        folder: Uuid::nil(),
+        folder,
         propagate,
         bypass,
         id: Uuid::new_v4(),
@@ -233,6 +293,461 @@ async fn give_service(
     // the message (`fixtures/give/cases.json`, `folder-add-fails`), and the
     // removal above runs whatever the store answered (1433-1440).
     GiveOutcome::Given(copy)
+}
+
+/// The folder branch's service result (Q626). [`FolderResult::Halted`] is the
+/// pin's own throw state, reached three ways: a `GetFolderContent` the service
+/// refused (`CheckReturn` false, `XInventoryServicesConnector.cs` 215-216)
+/// answers null and the pin's `foreach` over it throws (1508, 1565); an
+/// `AddFolder` transport failure throws the same way (the connector does not
+/// catch there, 344-358); and one of the job's ceilings stops it
+/// ([`MAX_GIVE_FOLDERS`], [`MAX_GIVE_ITEMS`], the walk's two). The copies
+/// stored before the stop stay with the recipient and nothing is posted — the
+/// state the pin's throw leaves, with the ceiling reported once through
+/// ferroan-diag.
+#[derive(Debug)]
+enum FolderResult {
+    /// The scene's refusal, alerted to the sender: a missing folder, the
+    /// folder id absent from the bucket's set, a system folder type, or no
+    /// root for the recipient (1530-1555, answered null and alerted at 204).
+    Refused(String),
+    /// The folder copy, the walk's packets and the per-item alerts.
+    Given(FolderGiven),
+    /// The give stopped; nothing is posted.
+    Halted,
+}
+
+/// The most folders one folder-give job creates (Q626): the copies
+/// `GiveInventoryFolder` stores, one per folder of the sender's subtree. The
+/// same value as `iar.load-folders` and `iar.walk-folders` — the most folders
+/// one IAR load can place — so a legitimately held tree never reaches it. One
+/// row in `docs/LIMITS.md` (`region.give-folders`).
+const MAX_GIVE_FOLDERS: usize = 65_536;
+
+/// The most items one folder-give job gives: every item of the sender's
+/// subtree the bucket's id set names, each through the item give. The same
+/// value and the same reason as [`MAX_GIVE_FOLDERS`]; one row in
+/// `docs/LIMITS.md` (`region.give-items`).
+const MAX_GIVE_ITEMS: usize = 65_536;
+
+/// The most folder collections one folder-give job's bulk walk reads: the
+/// `GetFolderContent` reads `SendBulkUpdateInventoryFolderRecursive` makes
+/// over the copies it walks (`LLClientView.cs` 2738). The same value as
+/// `iar.walk-folders`; one row in `docs/LIMITS.md`
+/// (`region.give-walk-folders`).
+const MAX_WALK_FOLDERS: usize = 65_536;
+
+/// The most item rows one folder-give job's bulk walk collects into its
+/// packets: the walk accumulates them before the frame delivers, as
+/// `iar.walk-items` bounds the same accumulation for the IAR drive. The same
+/// value; one row in `docs/LIMITS.md` (`region.give-walk-items`).
+const MAX_WALK_ITEMS: usize = 65_536;
+
+/// The folder branch's service half (1525-1590 for the folder the module
+/// names, 1470-1523 for every folder below it), in the pin's order. The
+/// recursion becomes an explicit stack visiting the same folders in the same
+/// order — depth-first, children in storage order — because the pin's native
+/// recursion can be as deep as the folder ceiling allows and a recursion that
+/// deep overflows the worker's stack.
+async fn give_folder_service(
+    frame: &TerrainFrame,
+    target: &FolderTarget,
+    sender: Uuid,
+    recipient: Uuid,
+    inventory: &InventoryClient,
+    propagate: bool,
+    bypass: bool,
+) -> FolderResult {
+    // 187-195's set, consumed as the give removes from it (1536, 1567, 1575).
+    let mut ids = target.ids.clone();
+    // The work stack: the sender's folder, and the new parent the copy lands
+    // under once it is known. `Level::Top` is the 6 argument variant's folder;
+    // `Level::Child` is a 5 argument recursion's.
+    let mut stack: Vec<(Uuid, Level)> = vec![(target.folder_id, Level::Top)];
+    let mut top: Option<FolderCopy> = None;
+    let mut alerts: Vec<String> = Vec::new();
+    let mut folders_created = 0usize;
+    let mut items_given = 0usize;
+
+    while let Some((folder_id, level)) = stack.pop() {
+        // 1529 (top) / 1474 (children): `GetFolder`. The connector catches
+        // and answers null (630-650), so a transport failure and a refusal
+        // read alike here: the top's null is the module's alert (202-206), a
+        // child's null the pin logs and returns null from, which its caller
+        // (1519, 1586) ignores — the child is skipped and its siblings go on.
+        let folder = match inventory.folder(sender, folder_id).await {
+            Ok(Some(folder)) => folder,
+            // The connector folds a refusal and a transport failure into null
+            // (630-650), so both read alike here; the log keeps the
+            // distinction for the operator.
+            result @ (Ok(None) | Err(_)) => {
+                if let Level::Top = level {
+                    return FolderResult::Refused(REFUSE_NO_FOLDER_GIVE.to_owned());
+                }
+                tracing::warn!(
+                    "ferroan-region: the inventory service has no folder {folder_id} of {sender} ({result:?}); the child is skipped as the pin's null return is"
+                );
+                continue;
+            }
+        };
+        // 1536-1537 (top): the folder's own id must be in the bucket's set —
+        // the module put it there (187-188), so this fails only when the
+        // service answers a folder under another id. The recursion's folders
+        // are not filtered by the set: the 5 argument variant gives every item
+        // below them (1508-1514).
+        if let Level::Top = level
+            && !ids.remove(&folder.id)
+        {
+            return FolderResult::Refused(REFUSE_NO_FOLDER_GIVE.to_owned());
+        }
+        // 1539-1543 (top) / 1481-1485 (children): the system folder types —
+        // Trash, Lost and Found, Current Outfit, Inbox, Outbox, Suitcase and
+        // the root. The pin checks this at 1539 ahead of the root read at
+        // 1545, so a denied top folder is the module's alert and reaches no
+        // further service; a denied child is the pin's logged null return,
+        // skipped and its siblings gone on.
+        if denied_give_folder_type(folder.type_code) {
+            if let Level::Top = level {
+                return FolderResult::Refused(REFUSE_NO_FOLDER_GIVE.to_owned());
+            }
+            tracing::warn!(
+                "ferroan-region: folder {folder_id} of {sender} is of a refused type and its copy was not made"
+            );
+            continue;
+        }
+        // 1545-1555 (top) / 1487-1497 (children): the parent. The module
+        // passes `UUID.Zero` (200), so the top copy lands under the
+        // recipient's root; a child's parent is the copy made for its own
+        // folder and no root is read. `GetRootFolder` does not catch
+        // (180-188), so the pin throws on a transport failure; Ferroan reads
+        // that as the null it answers on a refusal, the choice Q625's item
+        // path makes for the same read.
+        let parent = match level {
+            Level::Top => match inventory.root_folder(recipient).await {
+                Ok(Some(root)) => root.id,
+                Ok(None) | Err(_) => {
+                    return FolderResult::Refused(REFUSE_NO_FOLDER_GIVE.to_owned());
+                }
+            },
+            Level::Child(parent) => parent,
+        };
+        // 1557-1560 (top) / 1499-1502 (children): the copy. The ceiling is
+        // charged before the store, as every bound here is charged before the
+        // work it bounds.
+        if folders_created >= MAX_GIVE_FOLDERS {
+            refuse(
+                REGION_GIVE_FOLDERS,
+                Kind::Hard,
+                MAX_GIVE_FOLDERS as u64,
+                (folders_created + 1) as u64,
+                "give",
+            );
+            return FolderResult::Halted;
+        }
+        folders_created += 1;
+        let new_folder = FolderCopy {
+            id: Uuid::new_v4(),
+            parent,
+            // `folder.Type` (1559): the pin's `short`, which the inventory
+            // client carries as the `i32` its reader narrows from the `short`
+            // the connector parses (`XInventoryServicesConnector.cs` 720).
+            type_: folder.type_code as i16,
+            name: folder.name.clone(),
+            version: folder.version,
+        };
+        if let Level::Top = level {
+            top = Some(new_folder.clone());
+        }
+        // The pin discards `AddFolder`'s answer (1502, 1560); a refusal is
+        // therefore no stop, and a transport failure throws where the
+        // connector does not catch (344-358) — the job halts as the pin's
+        // throw halts it.
+        if let Err(error) = inventory
+            .add_folder(&to_inv_folder(&new_folder, recipient))
+            .await
+        {
+            tracing::warn!(
+                "ferroan-region: the folder copy {} was not stored: {error}; the give stops as the pin's uncaught throw stops it",
+                new_folder.id
+            );
+            return FolderResult::Halted;
+        }
+        // 1562 (top) / 1505 (children): `GetFolderContent`. A refusal answers
+        // null (215-216) and the pin's `foreach` over it throws (1565, 1508)
+        // — the job halts, the copies stored before it stay. A transport
+        // failure answers an empty collection (the connector catches, 233-238)
+        // — the folder simply has nothing in it and the give goes on.
+        let (folders, items) = match inventory.folder_content(sender, folder_id).await {
+            Ok(Some((folders, items))) => (folders, items),
+            Ok(None) => {
+                tracing::warn!(
+                    "ferroan-region: the inventory service refused the content of folder {folder_id}; the give stops as the pin's null throw stops it"
+                );
+                return FolderResult::Halted;
+            }
+            Err(error) => {
+                tracing::warn!(
+                    "ferroan-region: the inventory service failed for the content of folder {folder_id}: {error}; the connector's empty collection stands and the folder is copied empty"
+                );
+                (Vec::new(), Vec::new())
+            }
+        };
+        // 1573-1580 (top) / 1508-1514 (children): the items. The top's are
+        // filtered by the bucket's id set (1567, 1575 — `ids.Remove` admits
+        // only the ids the viewer named); the recursion's are all given. Each
+        // goes through the item give (P5.32) into the new folder, and a
+        // refusal is the per-item alert (1578, 1512) — the folder is still
+        // created, still walked and still messaged.
+        for item in &items {
+            if let Level::Top = level
+                && !ids.remove(&item.id)
+            {
+                continue;
+            }
+            if items_given >= MAX_GIVE_ITEMS {
+                refuse(
+                    REGION_GIVE_ITEMS,
+                    Kind::Hard,
+                    MAX_GIVE_ITEMS as u64,
+                    (items_given + 1) as u64,
+                    "give",
+                );
+                return FolderResult::Halted;
+            }
+            items_given += 1;
+            if let GiveOutcome::Refused(text) = give_service(
+                item.id,
+                sender,
+                recipient,
+                new_folder.id,
+                inventory,
+                propagate,
+                bypass,
+            )
+            .await
+            {
+                alerts.push(text);
+            }
+        }
+        // 1584-1587 (top) / 1517-1520 (children): the subfolders, pushed
+        // reversed so the stack visits them in storage order.
+        for child in folders.iter().rev() {
+            stack.push((child.id, Level::Child(new_folder.id)));
+        }
+    }
+
+    // 1589: the folder copy the module receives. The top entry always sets it
+    // before any stop point, so a non-halted run always has one.
+    let Some(folder) = top else {
+        return FolderResult::Halted;
+    };
+    // 211-214: the bulk walk, for a recipient the pin could see when the offer
+    // arrived (167). Ferroan's gate is that same predicate — `GetScenePresence`,
+    // with no child check — asked of the frame at walk time: the offer crosses a
+    // queue and only the frame thread holds the seats, so the pin's single read
+    // at 167 becomes one query here. A stopped frame answers as an absent
+    // recipient: the give itself is done (the folder is stored), the walk's
+    // packets are dropped, and the off-region send is P5.35. The walk carries
+    // its own ceilings, and one that cannot complete stops the job the way the
+    // pin's throw would — the folder is stored, and nothing is posted.
+    let present = match frame.give_present(recipient) {
+        Ok(query) => query.wait().await.unwrap_or(false),
+        Err(error) => {
+            tracing::warn!(
+                "ferroan-region: the frame refused the presence query for {recipient}: {error}"
+            );
+            false
+        }
+    };
+    let packets = if !present {
+        Vec::new()
+    } else {
+        match walk_copies(recipient, &folder, inventory).await {
+            Ok(packets) => packets,
+            Err(()) => return FolderResult::Halted,
+        }
+    };
+    FolderResult::Given(FolderGiven {
+        folder,
+        packets,
+        alerts,
+    })
+}
+
+/// Which variant of `GiveInventoryFolder` a stack entry is: the 6 argument
+/// one for the folder the module names (1525-1590), the 5 argument one for
+/// every folder below it (1470-1523).
+enum Level {
+    Top,
+    Child(Uuid),
+}
+
+/// The walk `SendBulkUpdateInventoryFolder` makes of the copies (Q626,
+/// `LLClientView.cs` 2693-2776), over the collections read back through the
+/// service the give stored them in. The pin's walk reads
+/// `GetFolderContent(m_agentId, folder.ID)` per folder as it goes; this reads
+/// the same collections up front in the same order — depth-first, the walk's
+/// own stack order — because [`folder_packets`] is synchronous and the service
+/// is not, and the packets do not depend on the read order. A cycle closes
+/// where the pin's recursion stack-overflows. `Err` is the stop: a refused
+/// collection is the pin's null dereference at 2738, and the ceilings are
+/// Ferroan's bounds on the same accumulation `iar.walk-folders` and
+/// `iar.walk-items` bound for the IAR drive.
+async fn walk_copies(
+    recipient: Uuid,
+    root: &FolderCopy,
+    inventory: &InventoryClient,
+) -> Result<Vec<ferroan_protocol::msgs::BulkUpdateInventory>, ()> {
+    // 2696: `transationID ?? UUID.Random()` — one transaction per call, and
+    // the module passes none.
+    let transaction = Uuid::new_v4();
+    let mut tree: HashMap<Uuid, FolderContents> = HashMap::new();
+    let mut visited: HashSet<Uuid> = HashSet::new();
+    let mut items_total = 0usize;
+    let mut stack = vec![root.id];
+    while let Some(id) = stack.pop() {
+        if !visited.insert(id) {
+            continue;
+        }
+        if visited.len() > MAX_WALK_FOLDERS {
+            refuse(
+                REGION_GIVE_WALK_FOLDERS,
+                Kind::Hard,
+                MAX_WALK_FOLDERS as u64,
+                visited.len() as u64,
+                "give",
+            );
+            return Err(());
+        }
+        let (folders, items) = match inventory.folder_content(recipient, id).await {
+            Ok(Some((folders, items))) => (folders, items),
+            Ok(None) => {
+                tracing::warn!(
+                    "ferroan-region: the inventory service refused the content of the copy {id}; the walk stops as the pin's null dereference stops it"
+                );
+                return Err(());
+            }
+            Err(error) => {
+                tracing::warn!(
+                    "ferroan-region: the inventory service failed for the content of the copy {id}: {error}; the connector's empty collection stands"
+                );
+                (Vec::new(), Vec::new())
+            }
+        };
+        items_total = items_total.saturating_add(items.len());
+        if items_total > MAX_WALK_ITEMS {
+            refuse(
+                REGION_GIVE_WALK_ITEMS,
+                Kind::Hard,
+                MAX_WALK_ITEMS as u64,
+                items_total as u64,
+                "give",
+            );
+            return Err(());
+        }
+        tree.insert(
+            id,
+            FolderContents {
+                items: items.iter().map(push_item).collect(),
+                folders: folders.iter().map(push_folder).collect(),
+            },
+        );
+        for sub in folders.iter().rev() {
+            stack.push(sub.id);
+        }
+    }
+    let root = PushFolder {
+        id: root.id,
+        parent: root.parent,
+        // `GenerateBulkUpdateFolderDataBlock`'s `(sbyte)folder.Type`
+        // (2789): the copy's own type, narrowed as the block narrows it.
+        type_: root.type_ as i8,
+        name: root.name.clone(),
+    };
+    Ok(folder_packets(
+        recipient,
+        &root,
+        &mut CopyTree(tree),
+        transaction,
+    ))
+}
+
+/// The pre-fetched collections behind the walk's synchronous read, one read
+/// per folder as `iar_drive`'s `WalkTree` serves it.
+struct CopyTree(HashMap<Uuid, FolderContents>);
+
+impl IarFolderContents for CopyTree {
+    fn folder_content(&mut self, _agent: Uuid, folder: Uuid) -> FolderContents {
+        match self.0.remove(&folder) {
+            Some(contents) => contents,
+            None => {
+                // Every folder the fetch covered reads once, so a second read
+                // is either a cycle closing (the fetch stopped it) or a read
+                // outside the fetched set, a worker bug. Either way the walk
+                // continues with the empty collection rather than panicking.
+                tracing::warn!(
+                    "ferroan-region: the give walk read folder {folder}, which the fetch did not cover"
+                );
+                FolderContents::default()
+            }
+        }
+    }
+}
+
+/// `GenerateBulkUpdateFolderDataBlock`'s reading of a stored folder
+/// (`LLClientView.cs` 2783-2797), as the walk carries it.
+fn push_folder(folder: &InvFolder) -> PushFolder {
+    PushFolder {
+        id: folder.id,
+        parent: folder.parent_id,
+        // `(sbyte)folder.Type` (2789).
+        type_: folder.type_code as i8,
+        name: folder.name.clone(),
+    }
+}
+
+/// `GenerateBulkUpdateItemDataBlock`'s reading of a stored item
+/// (`LLClientView.cs` 2804-2841), as the walk carries it. The creator id is
+/// the pin's `CreatorIdAsUuid` — `UUID.TryParse`'s acceptance, which
+/// `ferroan_scene::omv_uuid` is — not `Uuid::parse_str`'s wider one: the two
+/// part on a 32-digit text, which the pin parses and `parse_str` refuses.
+fn push_item(item: &InvItem) -> PushItem {
+    PushItem {
+        item_id: item.id,
+        asset_id: item.asset_id,
+        folder: item.folder,
+        creator_id: ferroan_scene::omv_uuid(&item.creator_id),
+        owner_id: item.owner,
+        group_id: item.group_id,
+        group_owned: item.group_owned,
+        base_mask: item.base_permissions,
+        owner_mask: item.current_permissions,
+        group_mask: item.group_permissions,
+        everyone_mask: item.everyone_permissions,
+        next_owner_mask: item.next_permissions,
+        asset_type: item.asset_type as i8,
+        inv_type: item.inv_type as i8,
+        flags: item.flags,
+        sale_type: item.sale_type as u8,
+        sale_price: item.sale_price,
+        name: item.name.clone(),
+        description: item.description.clone(),
+        creation_date: item.creation_date,
+    }
+}
+
+/// The stored row `AddFolder` posts for the copy (344-358): the connector's
+/// dictionary form carries the parent, the type, the version, the name, the
+/// owner and the id, and nothing else.
+fn to_inv_folder(copy: &FolderCopy, recipient: Uuid) -> InvFolder {
+    InvFolder {
+        id: copy.id,
+        parent_id: copy.parent,
+        name: copy.name.clone(),
+        type_code: i32::from(copy.type_),
+        version: copy.version,
+        owner: recipient,
+    }
 }
 
 /// `Scene.AddInventoryItem(item, false)` (614-672): store the copy, and when
@@ -330,12 +845,16 @@ fn unix_seconds() -> i32 {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
+    use std::sync::atomic::AtomicBool;
     use std::sync::{Arc, Mutex};
 
-    use ferroan_scene::inventory_transfer::GiveOutcome;
+    use ferroan_scene::inventory_transfer::{FolderTarget, GiveOutcome, REFUSE_NO_FOLDER_GIVE};
+    use ferroan_scene::{AvatarLook, DeleteRights, Presence, TerrainFrame, ViewerLink};
+    use ferroan_types::PERM_TRANSFER;
     use uuid::Uuid;
 
-    use super::{InventoryClient, give_service};
+    use super::{FolderResult, InventoryClient, give_folder_service, give_service};
 
     const SENDER: Uuid = Uuid::from_u128(1);
     const RECIPIENT: Uuid = Uuid::from_u128(2);
@@ -344,6 +863,18 @@ mod tests {
     const ASSET: Uuid = Uuid::from_u128(0x41);
     const OBJECT_FOLDER: Uuid = Uuid::from_u128(0x10);
     const ROOT_FOLDER: Uuid = Uuid::from_u128(0x12);
+    /// Q626's folder tree: the folder the bucket names, the child below it, a
+    /// sibling the denied-child test hangs off the top, and the items each
+    /// holds.
+    const GIVEN_FOLDER: Uuid = Uuid::from_u128(0x626_0080);
+    const CHILD_FOLDER: Uuid = Uuid::from_u128(0x626_0081);
+    const SIBLING_FOLDER: Uuid = Uuid::from_u128(0x626_0087);
+    const ITEM_A: Uuid = Uuid::from_u128(0x626_0082);
+    const ITEM_C: Uuid = Uuid::from_u128(0x626_0083);
+    /// The item the bucket does not name at the top: the pin's `ids.Remove`
+    /// filter (1567) skips it, and the test that serves it fails if the filter
+    /// ever stops.
+    const ITEM_X: Uuid = Uuid::from_u128(0x626_0086);
     /// `Mask.AllEffective`, the fixture's `FullPerm`.
     const FULL: u32 = 0x0009_e000;
     /// The fixture's `NoCopy`: `Mask.Move | Modify | Transfer | Export`, and so
@@ -368,6 +899,26 @@ mod tests {
         /// answers true.
         adds: Arc<Mutex<Vec<bool>>>,
         recorded: Arc<Mutex<Vec<String>>>,
+        /// Q626's folder state. The `GETFOLDER` answers by folder id; a folder
+        /// the map lacks answers `RESULT False`, the null the connector folds a
+        /// refusal into (630-650). The `GETFOLDERCONTENT` answers by folder id;
+        /// a folder the map lacks answers the empty collection, which is what
+        /// the walk's reads of the fresh copies fall to. The `GETITEM` answers
+        /// by item id; an item the map lacks falls back to `item`.
+        folders: Arc<Mutex<HashMap<Uuid, String>>>,
+        contents: Arc<Mutex<HashMap<Uuid, String>>>,
+        items: Arc<Mutex<HashMap<Uuid, String>>>,
+        /// The folder ids whose `GETFOLDERCONTENT` answers a transport failure
+        /// instead — the connector's caught exception, which answers the empty
+        /// collection and lets the give go on (233-238).
+        content_errors: Arc<Mutex<Vec<Uuid>>>,
+        /// When set, every `ADDFOLDER` answers a transport failure — the pin's
+        /// uncaught throw (344-358), which halts the job.
+        fail_folder_adds: Arc<Mutex<bool>>,
+        /// When set, every folder an `ADDFOLDER` stores is registered in
+        /// `contents` under this reply — the walk's read of a fresh copy, whose
+        /// id the test cannot know beforehand.
+        adds_serve: Arc<Mutex<Option<String>>>,
     }
 
     impl MockGive {
@@ -378,6 +929,12 @@ mod tests {
                 root: Arc::new(Mutex::new(None)),
                 adds: Arc::new(Mutex::new(Vec::new())),
                 recorded: Arc::new(Mutex::new(Vec::new())),
+                folders: Arc::new(Mutex::new(HashMap::new())),
+                contents: Arc::new(Mutex::new(HashMap::new())),
+                items: Arc::new(Mutex::new(HashMap::new())),
+                content_errors: Arc::new(Mutex::new(Vec::new())),
+                fail_folder_adds: Arc::new(Mutex::new(false)),
+                adds_serve: Arc::new(Mutex::new(None)),
             }
         }
         fn methods(&self) -> Vec<String> {
@@ -457,6 +1014,113 @@ mod tests {
         )
     }
 
+    /// The `KEY=VALUE` pair of a form body, the way `iar_drive`'s mock reads
+    /// them. The `GET*` bodies ride unencoded and the `ADD*` bodies URL-encoded
+    /// (`build_query_string`), and every value the folder tests parse — the
+    /// uuids — is the same text either way.
+    fn form_field(body: &str, key: &str) -> String {
+        body.split('&')
+            .filter_map(|pair| pair.split_once('='))
+            .find(|(name, _)| *name == key)
+            .map(|(_, value)| value.to_owned())
+            .unwrap_or_default()
+    }
+
+    fn form_uuid(body: &str, key: &str) -> Uuid {
+        Uuid::parse_str(&form_field(body, key))
+            .unwrap_or_else(|_| panic!("the recorded {key} is a uuid: {body}"))
+    }
+
+    /// The `GETFOLDER` answer for one folder: the `InventoryFolderBase` fields
+    /// `build_folder` reads.
+    fn getfolder_reply(
+        id: Uuid,
+        parent: Uuid,
+        type_code: i32,
+        version: i32,
+        name: &str,
+        owner: Uuid,
+    ) -> String {
+        format!(
+            r#"<?xml version="1.0"?><ServerResponse><RESULT>True</RESULT><folder type="List">{}</folder></ServerResponse>"#,
+            folder_row(id, parent, type_code, version, name, owner)
+        )
+    }
+
+    /// One folder row — a `GETFOLDER` answer's `folder` map, or a
+    /// `GETFOLDERCONTENT` answer's `folder_i` child.
+    fn folder_row(
+        id: Uuid,
+        parent: Uuid,
+        type_code: i32,
+        version: i32,
+        name: &str,
+        owner: Uuid,
+    ) -> String {
+        format!(
+            "<ParentID>{parent}</ParentID><Type>{type_code}</Type><Version>{version}</Version><Name>{name}</Name><Owner>{owner}</Owner><ID>{id}</ID>"
+        )
+    }
+
+    /// One item row — the fields `build_item` reads that the give acts on: the
+    /// id, the name, the owner the pin checks at 1270-1296 and the permissions
+    /// the transfer check (389) and the no-copy removal read. Serves as both a
+    /// `GETITEM` answer's `item` map and a `GETFOLDERCONTENT` answer's
+    /// `item_i` child.
+    fn item_row(id: Uuid, name: &str, current: u32) -> String {
+        item_row_typed(id, name, current, 6, 6)
+    }
+
+    /// The row with its two type fields spelled out, so a walk test can serve
+    /// a row whose asset type and inventory type differ and read the block's
+    /// two fields back the wrong way round if the mapping swaps them.
+    fn item_row_typed(
+        id: Uuid,
+        name: &str,
+        current: u32,
+        asset_type: i32,
+        inv_type: i32,
+    ) -> String {
+        format!(
+            "<AssetID>{ASSET}</AssetID><AssetType>{asset_type}</AssetType><BasePermissions>{FULL}</BasePermissions><CreationDate>1700000000</CreationDate><CreatorId>{CREATOR}</CreatorId><CreatorData></CreatorData><CurrentPermissions>{current}</CurrentPermissions><Description>a description</Description><EveryOnePermissions>0</EveryOnePermissions><Flags>0</Flags><Folder>{OBJECT_FOLDER}</Folder><GroupID>00000000-0000-0000-0000-000000000000</GroupID><GroupOwned>False</GroupOwned><GroupPermissions>0</GroupPermissions><ID>{id}</ID><InvType>{inv_type}</InvType><Name>{name}</Name><NextPermissions>{NEXT}</NextPermissions><Owner>{SENDER}</Owner><SalePrice>0</SalePrice><SaleType>0</SaleType>"
+        )
+    }
+
+    fn item_reply_for(id: Uuid, name: &str, current: u32) -> String {
+        format!(
+            r#"<?xml version="1.0"?><ServerResponse><RESULT>True</RESULT><item type="List">{}</item></ServerResponse>"#,
+            item_row(id, name, current)
+        )
+    }
+
+    /// The `GETFOLDERCONTENT` answer: the rows in the reply's own order, which
+    /// `content_rows` keeps — the `IndexMap` the parser fills in document order,
+    /// so the item loop and the child pushes read the order the test wrote.
+    fn content_reply(folders: &[String], items: &[String]) -> String {
+        let mut out = String::from(
+            r#"<?xml version="1.0"?><ServerResponse><RESULT>True</RESULT><FOLDERS type="List">"#,
+        );
+        for (index, row) in folders.iter().enumerate() {
+            out.push_str(&format!(
+                r#"<folder_{index} type="List">{row}</folder_{index}>"#
+            ));
+        }
+        out.push_str(r#"</FOLDERS><ITEMS type="List">"#);
+        for (index, row) in items.iter().enumerate() {
+            out.push_str(&format!(
+                r#"<item_{index} type="List">{row}</item_{index}>"#
+            ));
+        }
+        out.push_str("</ITEMS></ServerResponse>");
+        out
+    }
+
+    /// The answer for a folder the test gave no collection: empty, which is
+    /// what the walk's reads of the fresh copies fall to.
+    fn empty_content() -> String {
+        r#"<?xml version="1.0"?><ServerResponse><RESULT>True</RESULT><FOLDERS type="List"></FOLDERS><ITEMS type="List"></ITEMS></ServerResponse>"#.to_owned()
+    }
+
     async fn mock_service(give: MockGive) -> (String, InventoryClient) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
@@ -470,10 +1134,32 @@ mod tests {
                         .unwrap();
                     let body = String::from_utf8_lossy(&bytes).into_owned();
                     lock(&give.recorded).push(body.clone());
+                    let mut status = axum::http::StatusCode::OK;
                     let reply = if body.contains("METHOD=GETITEM") {
-                        lock(&give.item).clone().unwrap_or_default()
+                        let id = form_uuid(&body, "ID");
+                        lock(&give.items)
+                            .get(&id)
+                            .cloned()
+                            .unwrap_or_else(|| lock(&give.item).clone().unwrap_or_default())
                     } else if body.contains("METHOD=GETFOLDERFORTYPE") {
                         lock(&give.typed).clone().unwrap_or_default()
+                    } else if body.contains("METHOD=GETFOLDERCONTENT") {
+                        let folder = form_uuid(&body, "FOLDER");
+                        if lock(&give.content_errors).contains(&folder) {
+                            status = axum::http::StatusCode::INTERNAL_SERVER_ERROR;
+                            result_reply(false)
+                        } else {
+                            lock(&give.contents)
+                                .get(&folder)
+                                .cloned()
+                                .unwrap_or_else(empty_content)
+                        }
+                    } else if body.contains("METHOD=GETFOLDER&") {
+                        let folder = form_uuid(&body, "ID");
+                        lock(&give.folders)
+                            .get(&folder)
+                            .cloned()
+                            .unwrap_or_else(|| result_reply(false))
                     } else if body.contains("METHOD=GETROOTFOLDER") {
                         lock(&give.root).clone().unwrap_or_default()
                     } else if body.contains("METHOD=ADDITEM") {
@@ -484,10 +1170,22 @@ mod tests {
                             adds.remove(0)
                         };
                         result_reply(success)
+                    } else if body.contains("METHOD=ADDFOLDER") {
+                        if *lock(&give.fail_folder_adds) {
+                            status = axum::http::StatusCode::INTERNAL_SERVER_ERROR;
+                        } else if let Some(reply) = lock(&give.adds_serve).clone() {
+                            // The walk's copy read: register the fresh folder's
+                            // id under the reply, which the test could not know
+                            // when it set this up. An existing entry stands.
+                            let id = form_uuid(&body, "ID");
+                            let mut contents = lock(&give.contents);
+                            contents.entry(id).or_insert_with(|| reply);
+                        }
+                        result_reply(true)
                     } else {
                         result_reply(true)
                     };
-                    (axum::http::StatusCode::OK, reply)
+                    (status, reply)
                 }
             })
         };
@@ -512,7 +1210,8 @@ mod tests {
         *lock(&give.item) = Some(item_reply(FULL));
         *lock(&give.typed) = Some(folder_reply(OBJECT_FOLDER));
         let (_base, client) = mock_service(give.clone()).await;
-        let outcome = give_service(ITEM, SENDER, RECIPIENT, &client, true, false).await;
+        let outcome =
+            give_service(ITEM, SENDER, RECIPIENT, Uuid::nil(), &client, true, false).await;
         assert_eq!(
             give.methods(),
             [
@@ -562,7 +1261,8 @@ mod tests {
         *lock(&give.item) = Some(item_reply(NO_COPY));
         *lock(&give.typed) = Some(folder_reply(OBJECT_FOLDER));
         let (_base, client) = mock_service(give.clone()).await;
-        let outcome = give_service(ITEM, SENDER, RECIPIENT, &client, true, false).await;
+        let outcome =
+            give_service(ITEM, SENDER, RECIPIENT, Uuid::nil(), &client, true, false).await;
         assert!(
             matches!(outcome, GiveOutcome::Given(_)),
             "the copy is still given"
@@ -589,7 +1289,7 @@ mod tests {
         *lock(&give.item) = Some(item_reply(NO_COPY));
         *lock(&give.typed) = Some(folder_reply(OBJECT_FOLDER));
         let (_base, client) = mock_service(give.clone()).await;
-        let _ = give_service(ITEM, SENDER, RECIPIENT, &client, true, true).await;
+        let _ = give_service(ITEM, SENDER, RECIPIENT, Uuid::nil(), &client, true, true).await;
         assert!(
             !give.methods().contains(&"METHOD=DELETEITEMS".to_owned()),
             "a bypass keeps the source"
@@ -603,7 +1303,8 @@ mod tests {
     async fn a_missing_item_is_refused_without_another_call() {
         let give = MockGive::new();
         let (_base, client) = mock_service(give.clone()).await;
-        let outcome = give_service(ITEM, SENDER, RECIPIENT, &client, true, false).await;
+        let outcome =
+            give_service(ITEM, SENDER, RECIPIENT, Uuid::nil(), &client, true, false).await;
         assert_eq!(give.methods(), ["METHOD=GETITEM"]);
         let GiveOutcome::Refused(text) = &outcome else {
             panic!("the scene's own text: {outcome:?}");
@@ -622,7 +1323,8 @@ mod tests {
         *lock(&give.item) = Some(item_reply(FULL));
         *lock(&give.root) = Some(folder_reply(ROOT_FOLDER));
         let (_base, client) = mock_service(give.clone()).await;
-        let outcome = give_service(ITEM, SENDER, RECIPIENT, &client, true, false).await;
+        let outcome =
+            give_service(ITEM, SENDER, RECIPIENT, Uuid::nil(), &client, true, false).await;
         assert_eq!(
             give.methods(),
             [
@@ -644,7 +1346,8 @@ mod tests {
         let give = MockGive::new();
         *lock(&give.item) = Some(item_reply(FULL));
         let (_base, client) = mock_service(give.clone()).await;
-        let outcome = give_service(ITEM, SENDER, RECIPIENT, &client, true, false).await;
+        let outcome =
+            give_service(ITEM, SENDER, RECIPIENT, Uuid::nil(), &client, true, false).await;
         assert_eq!(
             give.methods(),
             [
@@ -669,7 +1372,8 @@ mod tests {
         *lock(&give.typed) = Some(folder_reply(OBJECT_FOLDER));
         *lock(&give.adds) = vec![false, true];
         let (_base, client) = mock_service(give.clone()).await;
-        let outcome = give_service(ITEM, SENDER, RECIPIENT, &client, true, false).await;
+        let outcome =
+            give_service(ITEM, SENDER, RECIPIENT, Uuid::nil(), &client, true, false).await;
         assert_eq!(
             give.methods(),
             [
@@ -699,7 +1403,8 @@ mod tests {
         *lock(&give.typed) = Some(folder_reply(OBJECT_FOLDER));
         *lock(&give.adds) = vec![false, false];
         let (_base, client) = mock_service(give.clone()).await;
-        let outcome = give_service(ITEM, SENDER, RECIPIENT, &client, true, false).await;
+        let outcome =
+            give_service(ITEM, SENDER, RECIPIENT, Uuid::nil(), &client, true, false).await;
         assert_eq!(
             give.methods(),
             [
@@ -720,5 +1425,633 @@ mod tests {
             .expect("the removal");
         assert!(delete.contains(&format!("PRINCIPAL={SENDER}")), "{delete}");
         assert!(delete.contains(&format!("ITEMS[]={ITEM}")), "{delete}");
+    }
+
+    /// A frame with no seat: the presence gate at 211 answers false and the
+    /// walk's packets stay empty, so the folder runs read the service calls
+    /// alone.
+    fn bare_frame() -> TerrainFrame {
+        TerrainFrame::start_without_map().unwrap()
+    }
+
+    fn folder_target(folder_id: Uuid, ids: &[Uuid]) -> FolderTarget {
+        FolderTarget {
+            folder_id,
+            ids: ids.iter().copied().collect(),
+        }
+    }
+
+    /// Q626's plain tree: the module names the folder and one of its items, and
+    /// the give copies the folder and its child, gives the named top item and
+    /// the child's item — the recursion's are not filtered (1508-1514) — and
+    /// skips the top's unnamed one (1567). The order is the pin's: read, root,
+    /// store, content, the item, then the child's own read-store-content-item.
+    #[tokio::test]
+    async fn a_folder_give_copies_the_tree_and_filters_only_the_top_items() {
+        let give = MockGive::new();
+        lock(&give.folders).insert(
+            GIVEN_FOLDER,
+            getfolder_reply(GIVEN_FOLDER, OBJECT_FOLDER, 6, 1, "GivenFolder", SENDER),
+        );
+        lock(&give.folders).insert(
+            CHILD_FOLDER,
+            getfolder_reply(CHILD_FOLDER, GIVEN_FOLDER, 6, 3, "ChildFolder", SENDER),
+        );
+        lock(&give.contents).insert(
+            GIVEN_FOLDER,
+            content_reply(
+                &[folder_row(
+                    CHILD_FOLDER,
+                    GIVEN_FOLDER,
+                    6,
+                    3,
+                    "ChildFolder",
+                    SENDER,
+                )],
+                &[
+                    item_row(ITEM_A, "ItemA", FULL),
+                    item_row(ITEM_X, "ItemX", FULL),
+                ],
+            ),
+        );
+        lock(&give.contents).insert(
+            CHILD_FOLDER,
+            content_reply(&[], &[item_row(ITEM_C, "ItemC", FULL)]),
+        );
+        lock(&give.items).insert(ITEM_A, item_reply_for(ITEM_A, "ItemA", FULL));
+        lock(&give.items).insert(ITEM_C, item_reply_for(ITEM_C, "ItemC", FULL));
+        *lock(&give.root) = Some(folder_reply(ROOT_FOLDER));
+        let (_base, client) = mock_service(give.clone()).await;
+        let frame = bare_frame();
+        let outcome = give_folder_service(
+            &frame,
+            &folder_target(GIVEN_FOLDER, &[GIVEN_FOLDER, ITEM_A]),
+            SENDER,
+            RECIPIENT,
+            &client,
+            true,
+            false,
+        )
+        .await;
+        assert_eq!(
+            give.methods(),
+            [
+                "METHOD=GETFOLDER",
+                "METHOD=GETROOTFOLDER",
+                "METHOD=ADDFOLDER",
+                "METHOD=GETFOLDERCONTENT",
+                "METHOD=GETITEM",
+                "METHOD=ADDITEM",
+                "METHOD=GETFOLDER",
+                "METHOD=ADDFOLDER",
+                "METHOD=GETFOLDERCONTENT",
+                "METHOD=GETITEM",
+                "METHOD=ADDITEM",
+            ],
+            "the pin's order: read, root, store, content, the named item, the child's own run"
+        );
+        let FolderResult::Given(given) = outcome else {
+            panic!("the tree is given: {outcome:?}");
+        };
+        assert!(given.alerts.is_empty(), "every item the set named went");
+        assert_eq!(given.folder.name, "GivenFolder");
+        assert_eq!(
+            given.folder.version, 1,
+            "the copy keeps the folder's own version (1559)"
+        );
+        assert_eq!(given.folder.type_, 6);
+        assert_eq!(
+            given.folder.parent, ROOT_FOLDER,
+            "the module passes UUID.Zero (200), so the copy lands under the recipient's root"
+        );
+        assert!(
+            given.packets.is_empty(),
+            "no recipient in the region, no walk"
+        );
+
+        let recorded = lock(&give.recorded).clone();
+        let folder_adds: Vec<&String> = recorded
+            .iter()
+            .filter(|body| body.contains("METHOD=ADDFOLDER"))
+            .collect();
+        assert_eq!(folder_adds.len(), 2, "one copy per folder of the tree");
+        let top_copy = form_uuid(folder_adds[0], "ID");
+        assert_ne!(top_copy, GIVEN_FOLDER, "the copy's id is new (1557)");
+        assert_eq!(form_uuid(folder_adds[0], "ParentID"), ROOT_FOLDER);
+        assert_eq!(
+            form_uuid(folder_adds[0], "Owner"),
+            RECIPIENT,
+            "the copy belongs to the recipient"
+        );
+        assert_eq!(form_field(folder_adds[0], "Name"), "GivenFolder");
+        let child_copy = form_uuid(folder_adds[1], "ID");
+        assert_eq!(
+            form_uuid(folder_adds[1], "ParentID"),
+            top_copy,
+            "the child copy hangs under the top copy, not the sender's child"
+        );
+        assert_eq!(form_field(folder_adds[1], "Name"), "ChildFolder");
+        let item_adds: Vec<&String> = recorded
+            .iter()
+            .filter(|body| body.contains("METHOD=ADDITEM"))
+            .collect();
+        assert_eq!(
+            item_adds.len(),
+            2,
+            "the named top item and the child's item, and not the top's unnamed one"
+        );
+        let folders: Vec<Uuid> = item_adds
+            .iter()
+            .map(|body| form_uuid(body, "Folder"))
+            .collect();
+        assert!(
+            folders.contains(&top_copy),
+            "the named item's copy lands in the top copy: {folders:?}"
+        );
+        assert!(
+            folders.contains(&child_copy),
+            "the child's item lands in the child copy: {folders:?}"
+        );
+        assert!(
+            !recorded.iter().any(|body| {
+                body.contains("METHOD=GETITEM") && body.contains(&format!("ID={ITEM_X}"))
+            }),
+            "the item the bucket did not name is never read"
+        );
+    }
+
+    /// A folder the service does not have is the connector's null (630-650):
+    /// the module's alert (204), and no further call — the root is never read
+    /// for it.
+    #[tokio::test]
+    async fn a_missing_folder_is_the_refusal() {
+        let give = MockGive::new();
+        let (_base, client) = mock_service(give.clone()).await;
+        let frame = bare_frame();
+        let outcome = give_folder_service(
+            &frame,
+            &folder_target(GIVEN_FOLDER, &[GIVEN_FOLDER]),
+            SENDER,
+            RECIPIENT,
+            &client,
+            true,
+            false,
+        )
+        .await;
+        assert_eq!(give.methods(), ["METHOD=GETFOLDER"]);
+        let FolderResult::Refused(text) = outcome else {
+            panic!("the refusal: {outcome:?}");
+        };
+        assert_eq!(text, REFUSE_NO_FOLDER_GIVE);
+    }
+
+    /// The deny set (1539) is checked before the root read (1545): a denied top
+    /// folder is the alert and reaches no further service. Swapping the two
+    /// would make this test see a `GETROOTFOLDER` the pin never makes.
+    #[tokio::test]
+    async fn a_denied_top_folder_is_refused_before_the_root_read() {
+        let give = MockGive::new();
+        lock(&give.folders).insert(
+            GIVEN_FOLDER,
+            getfolder_reply(GIVEN_FOLDER, OBJECT_FOLDER, 14, 1, "Trash", SENDER),
+        );
+        let (_base, client) = mock_service(give.clone()).await;
+        let frame = bare_frame();
+        let outcome = give_folder_service(
+            &frame,
+            &folder_target(GIVEN_FOLDER, &[GIVEN_FOLDER]),
+            SENDER,
+            RECIPIENT,
+            &client,
+            true,
+            false,
+        )
+        .await;
+        assert_eq!(
+            give.methods(),
+            ["METHOD=GETFOLDER"],
+            "the pin denies at 1539, ahead of the root read at 1545"
+        );
+        let FolderResult::Refused(text) = outcome else {
+            panic!("the refusal: {outcome:?}");
+        };
+        assert_eq!(text, REFUSE_NO_FOLDER_GIVE);
+    }
+
+    /// A denied child is the recursion's logged null return (1481-1485): the
+    /// skip takes its copy and its content read with it, and the sibling goes
+    /// on — its own item given, the recursion's filter-free give and all.
+    #[tokio::test]
+    async fn a_denied_child_is_skipped_and_its_sibling_goes_on() {
+        let give = MockGive::new();
+        lock(&give.folders).insert(
+            GIVEN_FOLDER,
+            getfolder_reply(GIVEN_FOLDER, OBJECT_FOLDER, 6, 1, "GivenFolder", SENDER),
+        );
+        lock(&give.folders).insert(
+            CHILD_FOLDER,
+            getfolder_reply(CHILD_FOLDER, GIVEN_FOLDER, 16, 1, "LostAndFound", SENDER),
+        );
+        lock(&give.folders).insert(
+            SIBLING_FOLDER,
+            getfolder_reply(SIBLING_FOLDER, GIVEN_FOLDER, 6, 1, "SiblingFolder", SENDER),
+        );
+        lock(&give.contents).insert(
+            GIVEN_FOLDER,
+            content_reply(
+                &[
+                    folder_row(CHILD_FOLDER, GIVEN_FOLDER, 16, 1, "LostAndFound", SENDER),
+                    folder_row(SIBLING_FOLDER, GIVEN_FOLDER, 6, 1, "SiblingFolder", SENDER),
+                ],
+                &[],
+            ),
+        );
+        lock(&give.contents).insert(
+            SIBLING_FOLDER,
+            content_reply(&[], &[item_row(ITEM_C, "ItemC", FULL)]),
+        );
+        lock(&give.items).insert(ITEM_C, item_reply_for(ITEM_C, "ItemC", FULL));
+        *lock(&give.root) = Some(folder_reply(ROOT_FOLDER));
+        let (_base, client) = mock_service(give.clone()).await;
+        let frame = bare_frame();
+        let outcome = give_folder_service(
+            &frame,
+            &folder_target(GIVEN_FOLDER, &[GIVEN_FOLDER]),
+            SENDER,
+            RECIPIENT,
+            &client,
+            true,
+            false,
+        )
+        .await;
+        assert_eq!(
+            give.methods(),
+            [
+                "METHOD=GETFOLDER",
+                "METHOD=GETROOTFOLDER",
+                "METHOD=ADDFOLDER",
+                "METHOD=GETFOLDERCONTENT",
+                "METHOD=GETFOLDER",
+                "METHOD=GETFOLDER",
+                "METHOD=ADDFOLDER",
+                "METHOD=GETFOLDERCONTENT",
+                "METHOD=GETITEM",
+                "METHOD=ADDITEM",
+            ],
+            "the denied child is read and skipped; the sibling is read, stored, and its item given"
+        );
+        let FolderResult::Given(given) = outcome else {
+            panic!("the sibling's branch is given: {outcome:?}");
+        };
+        assert!(given.alerts.is_empty());
+        let recorded = lock(&give.recorded).clone();
+        assert!(
+            !recorded.iter().any(|body| {
+                body.contains("METHOD=GETFOLDERCONTENT")
+                    && body.contains(&format!("FOLDER={CHILD_FOLDER}"))
+            }),
+            "the denied child's content is never read"
+        );
+        let folder_adds: Vec<&String> = recorded
+            .iter()
+            .filter(|body| body.contains("METHOD=ADDFOLDER"))
+            .collect();
+        assert_eq!(
+            folder_adds.len(),
+            2,
+            "the top and the sibling, not the denied child"
+        );
+        assert_eq!(form_field(folder_adds[1], "Name"), "SiblingFolder");
+    }
+
+    /// No root for the recipient is the module's null (1550-1555, answered at
+    /// 204): the refusal, and the folder copy was never made.
+    #[tokio::test]
+    async fn a_recipient_without_a_root_is_refused() {
+        let give = MockGive::new();
+        lock(&give.folders).insert(
+            GIVEN_FOLDER,
+            getfolder_reply(GIVEN_FOLDER, OBJECT_FOLDER, 6, 1, "GivenFolder", SENDER),
+        );
+        *lock(&give.root) = Some(result_reply(false));
+        let (_base, client) = mock_service(give.clone()).await;
+        let frame = bare_frame();
+        let outcome = give_folder_service(
+            &frame,
+            &folder_target(GIVEN_FOLDER, &[GIVEN_FOLDER]),
+            SENDER,
+            RECIPIENT,
+            &client,
+            true,
+            false,
+        )
+        .await;
+        assert_eq!(give.methods(), ["METHOD=GETFOLDER", "METHOD=GETROOTFOLDER"]);
+        let FolderResult::Refused(text) = outcome else {
+            panic!("the refusal: {outcome:?}");
+        };
+        assert_eq!(text, REFUSE_NO_FOLDER_GIVE);
+    }
+
+    /// A `GetFolderContent` the service refuses answers null (215-216) and the
+    /// pin's `foreach` over it throws (1565): the job halts. The folder copy
+    /// stored before the stop stays with the recipient — the first `ADDFOLDER`
+    /// is on the record.
+    #[tokio::test]
+    async fn a_refused_content_read_halts_the_give() {
+        let give = MockGive::new();
+        lock(&give.folders).insert(
+            GIVEN_FOLDER,
+            getfolder_reply(GIVEN_FOLDER, OBJECT_FOLDER, 6, 1, "GivenFolder", SENDER),
+        );
+        lock(&give.contents).insert(GIVEN_FOLDER, result_reply(false));
+        *lock(&give.root) = Some(folder_reply(ROOT_FOLDER));
+        let (_base, client) = mock_service(give.clone()).await;
+        let frame = bare_frame();
+        let outcome = give_folder_service(
+            &frame,
+            &folder_target(GIVEN_FOLDER, &[GIVEN_FOLDER]),
+            SENDER,
+            RECIPIENT,
+            &client,
+            true,
+            false,
+        )
+        .await;
+        assert_eq!(
+            give.methods(),
+            [
+                "METHOD=GETFOLDER",
+                "METHOD=GETROOTFOLDER",
+                "METHOD=ADDFOLDER",
+                "METHOD=GETFOLDERCONTENT"
+            ],
+            "the halt is the content read; the copy before it stands"
+        );
+        assert!(matches!(outcome, FolderResult::Halted), "{outcome:?}");
+    }
+
+    /// A transport failure on the content read answers the connector's empty
+    /// collection (233-238): the folder is copied empty and the give goes on —
+    /// no halt, no item, no alert.
+    #[tokio::test]
+    async fn a_failed_content_read_copies_the_folder_empty() {
+        let give = MockGive::new();
+        lock(&give.folders).insert(
+            GIVEN_FOLDER,
+            getfolder_reply(GIVEN_FOLDER, OBJECT_FOLDER, 6, 1, "GivenFolder", SENDER),
+        );
+        lock(&give.content_errors).push(GIVEN_FOLDER);
+        *lock(&give.root) = Some(folder_reply(ROOT_FOLDER));
+        let (_base, client) = mock_service(give.clone()).await;
+        let frame = bare_frame();
+        let outcome = give_folder_service(
+            &frame,
+            &folder_target(GIVEN_FOLDER, &[GIVEN_FOLDER]),
+            SENDER,
+            RECIPIENT,
+            &client,
+            true,
+            false,
+        )
+        .await;
+        assert_eq!(
+            give.methods(),
+            [
+                "METHOD=GETFOLDER",
+                "METHOD=GETROOTFOLDER",
+                "METHOD=ADDFOLDER",
+                "METHOD=GETFOLDERCONTENT"
+            ]
+        );
+        let FolderResult::Given(given) = outcome else {
+            panic!("the empty copy is given: {outcome:?}");
+        };
+        assert!(given.alerts.is_empty());
+        assert_eq!(given.folder.name, "GivenFolder");
+    }
+
+    /// An `AddFolder` transport failure is the pin's uncaught throw (344-358,
+    /// the connector does not catch there): the job halts. A refused answer
+    /// would not — the pin discards the boolean (1560).
+    #[tokio::test]
+    async fn a_transport_failure_on_the_folder_store_halts() {
+        let give = MockGive::new();
+        lock(&give.folders).insert(
+            GIVEN_FOLDER,
+            getfolder_reply(GIVEN_FOLDER, OBJECT_FOLDER, 6, 1, "GivenFolder", SENDER),
+        );
+        *lock(&give.fail_folder_adds) = true;
+        *lock(&give.root) = Some(folder_reply(ROOT_FOLDER));
+        let (_base, client) = mock_service(give.clone()).await;
+        let frame = bare_frame();
+        let outcome = give_folder_service(
+            &frame,
+            &folder_target(GIVEN_FOLDER, &[GIVEN_FOLDER]),
+            SENDER,
+            RECIPIENT,
+            &client,
+            true,
+            false,
+        )
+        .await;
+        assert_eq!(
+            give.methods(),
+            [
+                "METHOD=GETFOLDER",
+                "METHOD=GETROOTFOLDER",
+                "METHOD=ADDFOLDER"
+            ]
+        );
+        assert!(matches!(outcome, FolderResult::Halted), "{outcome:?}");
+    }
+
+    /// The per-item refusal (1578) is an alert and no store — the folder is
+    /// still created and returned — and a no-copy source is removed after its
+    /// copy, by the sender's own principal, as the item give's own removal is.
+    #[tokio::test]
+    async fn a_folder_item_refusal_alerts_and_a_no_copy_source_is_removed() {
+        let give = MockGive::new();
+        lock(&give.folders).insert(
+            GIVEN_FOLDER,
+            getfolder_reply(GIVEN_FOLDER, OBJECT_FOLDER, 6, 1, "GivenFolder", SENDER),
+        );
+        lock(&give.contents).insert(
+            GIVEN_FOLDER,
+            content_reply(
+                &[],
+                &[
+                    item_row(ITEM_A, "ItemA", FULL & !PERM_TRANSFER),
+                    item_row(ITEM_C, "ItemC", NO_COPY),
+                ],
+            ),
+        );
+        lock(&give.items).insert(
+            ITEM_A,
+            item_reply_for(ITEM_A, "ItemA", FULL & !PERM_TRANSFER),
+        );
+        lock(&give.items).insert(ITEM_C, item_reply_for(ITEM_C, "ItemC", NO_COPY));
+        *lock(&give.root) = Some(folder_reply(ROOT_FOLDER));
+        let (_base, client) = mock_service(give.clone()).await;
+        let frame = bare_frame();
+        let outcome = give_folder_service(
+            &frame,
+            &folder_target(GIVEN_FOLDER, &[GIVEN_FOLDER, ITEM_A, ITEM_C]),
+            SENDER,
+            RECIPIENT,
+            &client,
+            true,
+            false,
+        )
+        .await;
+        assert_eq!(
+            give.methods(),
+            [
+                "METHOD=GETFOLDER",
+                "METHOD=GETROOTFOLDER",
+                "METHOD=ADDFOLDER",
+                "METHOD=GETFOLDERCONTENT",
+                "METHOD=GETITEM",
+                "METHOD=GETITEM",
+                "METHOD=ADDITEM",
+                "METHOD=DELETEITEMS",
+            ],
+            "the refused item is read and dropped; the no-copy one is stored and then removed"
+        );
+        let FolderResult::Given(given) = outcome else {
+            panic!("the folder is given either way: {outcome:?}");
+        };
+        assert_eq!(
+            given.alerts,
+            ["Item doesn't have the Transfer permission."],
+            "the per-item refusal is the alert the pin raises at 1578"
+        );
+        let recorded = lock(&give.recorded).clone();
+        let delete = recorded
+            .iter()
+            .find(|body| body.contains("METHOD=DELETEITEMS"))
+            .cloned()
+            .expect("the removal");
+        assert!(delete.contains(&format!("PRINCIPAL={SENDER}")), "{delete}");
+        assert!(delete.contains(&format!("ITEMS[]={ITEM_C}")), "{delete}");
+        let item_adds: Vec<&String> = recorded
+            .iter()
+            .filter(|body| body.contains("METHOD=ADDITEM"))
+            .collect();
+        assert_eq!(item_adds.len(), 1, "the refused item is not stored");
+        assert_eq!(
+            form_uuid(item_adds[0], "Folder"),
+            given.folder.id,
+            "the stored copy lands in the new folder"
+        );
+    }
+
+    /// The walk's gate is the pin's single presence read (167): a recipient the
+    /// frame can see gets the folder copy's walk — one packet over the
+    /// collection the mock serves for the fresh copy, its folder block and its
+    /// item's — carrying the recipient's own agent id, a transaction the walk
+    /// drew (2696), and the item's two type fields unmapped.
+    #[tokio::test]
+    async fn the_walk_runs_for_a_recipient_the_frame_can_see() {
+        let give = MockGive::new();
+        lock(&give.folders).insert(
+            GIVEN_FOLDER,
+            getfolder_reply(GIVEN_FOLDER, OBJECT_FOLDER, 6, 1, "GivenFolder", SENDER),
+        );
+        *lock(&give.root) = Some(folder_reply(ROOT_FOLDER));
+        let (_base, client) = mock_service(give.clone()).await;
+        let frame = TerrainFrame::start_without_map().unwrap();
+        frame
+            .attach(
+                RECIPIENT,
+                ViewerLink {
+                    feed: frame.new_feed(),
+                    seeds_sent: Arc::new(AtomicBool::new(false)),
+                    circuit_open: Arc::new(AtomicBool::new(true)),
+                    look: Arc::new(AvatarLook {
+                        first_name: "Rita".into(),
+                        last_name: "Receiver".into(),
+                        title: String::new(),
+                        visual_params: vec![1],
+                        texture: vec![2],
+                        height: 1.8,
+                        hover: 0.0,
+                    }),
+                    teleport_flags: 1 << 7,
+                    rights: DeleteRights::default(),
+                    viewer_god: false,
+                },
+            )
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        let pose = Presence {
+            position: [96.0, 96.0, 20.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            velocity: [0.0, 0.0, 0.0],
+            control_flags: 0,
+            draw_distance: 255.0,
+        };
+        frame
+            .post_login(RECIPIENT, pose, Uuid::nil())
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        // The copy's own collection: the walk reads it back over the id the
+        // store drew, which the test cannot know beforehand, so the mock
+        // registers this reply for every folder an `ADDFOLDER` carries in. The
+        // item's two type fields differ, so a mapping that swaps them reads
+        // the block's fields back swapped.
+        *lock(&give.adds_serve) = Some(content_reply(
+            &[],
+            &[item_row_typed(ITEM_C, "ItemC", FULL, 6, 8)],
+        ));
+        let outcome = give_folder_service(
+            &frame,
+            &folder_target(GIVEN_FOLDER, &[GIVEN_FOLDER]),
+            SENDER,
+            RECIPIENT,
+            &client,
+            true,
+            false,
+        )
+        .await;
+        let FolderResult::Given(given) = outcome else {
+            panic!("the visible recipient is given: {outcome:?}");
+        };
+        assert_eq!(
+            given.packets.len(),
+            1,
+            "the walk of the fresh copy: its folder block and its item's"
+        );
+        let packet = &given.packets[0];
+        assert_eq!(packet.agent_data.agent_id, RECIPIENT);
+        assert_ne!(
+            packet.agent_data.transaction_id,
+            Uuid::nil(),
+            "the walk drew its own transaction (2696)"
+        );
+        assert_eq!(packet.folder_data.len(), 1, "the copy's folder block");
+        assert_eq!(
+            packet.folder_data[0].folder_id, given.folder.id,
+            "the block names the copy, whose id the store drew"
+        );
+        assert_eq!(packet.folder_data[0].parent_id, given.folder.parent);
+        assert_eq!(
+            packet.item_data.len(),
+            1,
+            "the copy's collection, as served"
+        );
+        assert_eq!(packet.item_data[0].item_id, ITEM_C);
+        assert_eq!(
+            packet.item_data[0].type_, 6,
+            "the asset type, and not the inventory type"
+        );
+        assert_eq!(
+            packet.item_data[0].inv_type, 8,
+            "the inventory type, and not the asset type"
+        );
     }
 }
