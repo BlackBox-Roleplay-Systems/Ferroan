@@ -211,11 +211,14 @@ pub struct ReturnContext<'a> {
 ///
 /// The four branches are the pin's chain at 1922-1978: `Owner` keeps the
 /// parcel owner's own objects; `Group` keeps the parcel's group's objects and
-/// skips the parcel owner's (they already left under `Owner`), and a parcel
-/// with no group keeps nothing under this type; `Other` keeps everyone the
-/// owner and the group rules leave out; `List` keeps the packet's owners'.
-/// Every value the chain does not name — `None`, `Sell`, and the `LocalID ==
-/// -1` branch's `1` — selects nothing, as the chain's absent branch does.
+/// skips the parcel owner's own — the arm's `continue` (1941-1942), inside
+/// this call, as no other arm runs in a Group-type one — and a parcel with no
+/// group keeps nothing under this type; `Other` keeps everyone the owner and
+/// the group rules leave out; `List` keeps the packet's owners'. Every value
+/// the chain does not name — `None`, `Sell`, the `LocalID == -1` branch's
+/// `1`, and no combination of the forms: the chain compares the raw value
+/// against each (1922, 1935, 1950, 1965), never the bits — selects nothing,
+/// as the chain's absent branch does.
 pub fn returns_for(
     map: &ParcelMap,
     parcel: &Parcel,
@@ -296,8 +299,9 @@ pub fn group_by_owner(candidates: &[ReturnCandidate]) -> Vec<(Uuid, Vec<ReturnCa
 /// privileged user or the object's owner leaves whatever sits under him
 /// (1706-1707, `isPrivUser` at 1692), and everyone else faces the land — the
 /// parcel the caller resolved, or the parcel under the object's position when
-/// the caller passed none (1714-1729). The parcel owner's own land leaves his
-/// objects (1734-1735). Group-owned land runs the powers sequence (1739-1775)
+/// the caller passed none (1714-1729). The caller's own land leaves every
+/// object under it (1734-1735, "If we own the land outright, then allow").
+/// Group-owned land runs the powers sequence (1739-1775)
 /// with the section 5 answer to question 14 in place of TB222's third check:
 /// a group-deeded object (the object's owner is the land's group) needs
 /// `ReturnGroupOwned`, a group-set object (the object's group is the land's
@@ -1032,6 +1036,7 @@ mod tests {
             "attach" => fixture_uuid(0x47),
             "off" => fixture_uuid(0x48),
             "offown" => fixture_uuid(0x49),
+            "ownset" => fixture_uuid(0x4A),
             other => panic!("the fixture names an unknown box {other}"),
         }
     }
@@ -1068,7 +1073,7 @@ mod tests {
             "../../../../fixtures/return/observations.json"
         ))
         .unwrap();
-        assert_eq!(fixture.cases.len(), 49);
+        assert_eq!(fixture.cases.len(), 51);
         for case in &fixture.cases {
             let observed = observe(&case.input, &case.expected);
             let name = &case.input.name;

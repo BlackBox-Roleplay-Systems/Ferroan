@@ -172,6 +172,13 @@ static class Program
         // owner's, and a parcel with no group answers nothing.
         new("group-type-parcel-owner-actor", ActorOwnsLand: true, LandHasGroup: true, ReturnType: 4,
             Objects: [new("set", "stranger", "group"), new("deeded", "group", "group"), new("land", "landOwner")]),
+        // The Group arm's own exclusion (1941-1942): a box the parcel owner
+        // owns and has set to the parcel's group does not ride — the chain's
+        // `continue` skips it inside the Group arm, and no other arm runs in
+        // this call. A port without the clause would leave the box on the
+        // owner rule, so this case pins the skip.
+        new("group-type-parcel-owners-own-group-box-skipped", ActorOwnsLand: true,
+            LandHasGroup: true, ReturnType: 4, Objects: [new("ownset", "agent", "group")]),
         new("group-type-parcel-without-group", ActorOwnsLand: true, LandHasGroup: false, ReturnType: 4,
             Objects: GroupBoxes),
         new("group-type-stranger-actor-refused", LandHasGroup: true, ReturnType: 4,
@@ -209,6 +216,14 @@ static class Program
             Objects: [new("stranger", "stranger")]),
         new("type-99-selects-nothing", ActorOwnsLand: true, ReturnType: 99,
             Objects: [new("stranger", "stranger")]),
+        // The chain compares the raw value against each enum form (1922,
+        // 1935, 1950, 1965), never the bits: the combined Owner|Group (6)
+        // rides no arm and selects nothing over a parcel holding both the
+        // owner's box and a group-set box, where a bitwise reading would
+        // select both and the owner's box would ride the owner rule.
+        new("type-owner-group-combined-selects-nothing", ActorOwnsLand: true,
+            LandHasGroup: true, ReturnType: 6,
+            Objects: [new("agent", "agent"), new("set", "stranger", "group")]),
 
         // An unknown parcel answers nothing (1998-2003).
         new("unknown-parcel-answers-nothing", ActorOwnsLand: true, ReturnType: 2, LocalId: 99,
@@ -561,6 +576,7 @@ static class Program
         "attach" => new("00000000-0000-4000-8000-000000000047"),
         "off" => new("00000000-0000-4000-8000-000000000048"),
         "offown" => new("00000000-0000-4000-8000-000000000049"),
+        "ownset" => new("00000000-0000-4000-8000-00000000004A"),
         _ => throw new InvalidOperationException("unknown box tag: " + tag),
     };
 
