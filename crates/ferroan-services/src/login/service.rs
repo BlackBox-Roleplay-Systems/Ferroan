@@ -44,14 +44,27 @@ pub struct LoginRequest {
     pub viewer_source: IpAddr,
 }
 
-/// The reply `Login` answers with. Today the failed replies; the full login
-/// response arrives with the admission and reply parts (P1.13b to P1.13f)
-/// as another variant, and both serializers below grow with it.
+/// The reply `Login` answers with: the failed replies, and the full login
+/// response (P1.13f, Q36f). The admission that produces the second is
+/// P1.13b (Q36b); both serializers below answer both variants, so a service
+/// that returns one reaches the wire through the real handlers.
 #[derive(Debug, Clone)]
 pub enum LoginReply {
     /// `LLFailedLoginResponse` and its eight statics (LLLoginResponse.cs
     /// 51–58).
     Failed(FailedLoginResponse),
+    /// `LLLoginResponse`, the class [`super::response::build`] assembles and
+    /// [`super::keys`] serializes. `ToHashtable` (492–610) and `ToOSDMap`
+    /// (612–732) are two key sets over the same object, and the LLSD one
+    /// answers `InternalError` for a reply with no library root.
+    ///
+    /// Boxed, because the reply carries a section per field and runs to some
+    /// nine hundred bytes against the failed reply's seventy: unboxed, every
+    /// move and clone of the enum copied the whole reply, and the login it
+    /// answers is not a hot path. The crate's other large enums box the same
+    /// way (`ferroan-client`'s `entity_feed` packets, `ferroan-region`'s
+    /// `source_hop::SimulationState`).
+    Success(Box<super::response::Reply>),
 }
 
 impl LoginReply {
@@ -59,6 +72,7 @@ impl LoginReply {
     pub fn to_hashtable(&self) -> XmlValue {
         match self {
             Self::Failed(reply) => reply.to_hashtable(),
+            Self::Success(reply) => super::keys::to_hashtable(reply),
         }
     }
 
@@ -66,6 +80,7 @@ impl LoginReply {
     pub fn to_osd_map(&self) -> Llsd {
         match self {
             Self::Failed(reply) => reply.to_osd_map(),
+            Self::Success(reply) => super::keys::to_osd_map(reply),
         }
     }
 }
