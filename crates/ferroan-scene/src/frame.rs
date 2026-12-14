@@ -11362,6 +11362,39 @@ impl Scene {
         let Some(parcel) = map.at_metres_clipped(x as f32, y as f32) else {
             return;
         };
+        // The text bound's decision runs before the copies (the self-review's
+        // check-2 finding): the charge is the parcel's own Name and
+        // Description lengths, and a refused insert builds no snapshot and
+        // no clone for the entry — the refusal's cache side allocates
+        // nothing. The pin's cache holds a reference to the live `LandData`
+        // and never gates the reply; Ferroan's refusal stands in for a cache
+        // that would retain the text, and the reply still goes out, off one
+        // snapshot read directly from the parcel through the unchanged send
+        // path — whose own land copy is the only clone the refusal makes.
+        let charge = crate::parcels::info::parcel_text_charge(parcel);
+        if self.parcel_info.would_refuse_text_cap(&parcel_id, charge) {
+            self.parcel_info.note_text_refusal(&parcel_id, charge);
+            // 2348-2350 on the miss, off the parcel itself: the dwell module
+            // truncates in place and the store takes the truncated value;
+            // the edited clone is made only when the truncation differs.
+            let dwell = crate::parcels::info::truncated_dwell(parcel.dwell);
+            if dwell != parcel.dwell {
+                let mut edited = parcel.clone();
+                edited.dwell = dwell;
+                if let Some(next) = map.replaced(parcel.local_id, edited) {
+                    self.parcels = Some(Arc::new(next));
+                }
+            }
+            let data = crate::parcels::info::ParcelInfoData {
+                land: crate::parcels::info::ParcelInfoLand::from_parcel(parcel),
+                region_handle: handle,
+                x,
+                y,
+                region_access: self.region_info.sim_access(),
+            };
+            self.send_parcel_info(agent, parcel_id, &data);
+            return;
+        }
         // 2348-2350 on the miss: the dwell module truncates in place, and the
         // object it mutates is the one the store holds, so the store takes the
         // truncated value here. A cached send mutates the object an edit
@@ -35180,6 +35213,98 @@ mod tests {
             crate::parcels::limit_hits("region.parcel-info-text-bytes", "refuse"),
             before + 1,
             "the refusal reports under its own id"
+        );
+    }
+
+    /// The text bound's refusal path end to end (the self-review's check-2
+    /// fix): a load-path parcel whose text alone passes the 1 MiB bound —
+    /// the LIMITS row's "never cached, always answered" case — is refused
+    /// before the cache side copies anything, and the request still takes
+    /// the miss's full contract: the reply carries the requested id, the
+    /// stored parcel's name, the 255-byte cut and the truncated dwell, the
+    /// store takes the truncated dwell, and the refusal reports once. A
+    /// second request misses again and answers again — nothing was
+    /// retained.
+    #[test]
+    fn the_text_bound_refusal_answers_and_writes_the_store_back() {
+        let owner = Uuid::from_u128(7011);
+        let agent = Uuid::from_u128(7012);
+        let mut scene = info_scene(owner, 0, |parcel| {
+            // The bound itself as the description's length: with the cover
+            // parcel's 11-byte name the charge passes it, so the first
+            // request is already refused.
+            parcel.description = "d".repeat(
+                usize::try_from(crate::parcels::info::PARCEL_INFO_CACHE_TEXT_CAP)
+                    .expect("the bound fits a usize"),
+            );
+            parcel.dwell = 12.7;
+        });
+        let (feed, _open) = open_viewer(&mut scene, agent, true);
+        let _ = feed.take_avatar_packets(usize::MAX);
+        let requested = info_request(&scene, 100, 100);
+        let _limits = crate::parcels::limits_lock();
+        let before = crate::parcels::limit_hits("region.parcel-info-text-bytes", "refuse");
+        scene.apply_parcel_info_request(agent, requested, Instant::now());
+        let replies = parcel_info_replies(&feed);
+        assert_eq!(replies.len(), 1, "the refusal still answers");
+        assert_eq!(
+            replies[0].data.parcel_id, requested,
+            "the requested id echoes"
+        );
+        assert_eq!(
+            replies[0].data.name,
+            b"Your Parcel\0".to_vec(),
+            "the reply reads the stored parcel's name"
+        );
+        assert_eq!(
+            replies[0].data.desc.len(),
+            255,
+            "the cut description field, 254 text bytes and the NUL"
+        );
+        assert_eq!(
+            replies[0].data.dwell, 12.0,
+            "the truncated dwell rides the reply"
+        );
+        assert_eq!(
+            replies[0].data.global_x,
+            1024.0 + 100.0,
+            "the handle's world metres"
+        );
+        assert_eq!(
+            replies[0].data.global_y,
+            2048.0 + 100.0,
+            "the handle's world metres"
+        );
+        let stored = scene
+            .parcels
+            .as_ref()
+            .unwrap()
+            .by_local_id(1)
+            .expect("the cover parcel");
+        assert_eq!(stored.dwell, 12.0, "the store took the truncated dwell");
+        assert_eq!(scene.parcel_info.len(), 0, "the refusal caches nothing");
+        assert_eq!(
+            crate::parcels::limit_hits("region.parcel-info-text-bytes", "refuse"),
+            before + 1,
+            "the refusal reports under its own id"
+        );
+
+        // A second request at the same point: the miss runs again, the
+        // refusal again, the answer again — nothing was retained. The
+        // helper drains the feed, so this second pass holds the second
+        // answer alone.
+        scene.apply_parcel_info_request(agent, requested, Instant::now() + Duration::from_secs(1));
+        let replies = parcel_info_replies(&feed);
+        assert_eq!(replies.len(), 1, "the second request answers again");
+        assert_eq!(
+            replies[0].data.parcel_id, requested,
+            "the second answer echoes the requested id"
+        );
+        assert_eq!(scene.parcel_info.len(), 0, "still nothing retained");
+        assert_eq!(
+            crate::parcels::limit_hits("region.parcel-info-text-bytes", "refuse"),
+            before + 2,
+            "each refusal reports once"
         );
     }
 

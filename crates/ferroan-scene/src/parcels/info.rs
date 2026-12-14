@@ -301,10 +301,23 @@ pub struct ParcelInfoEntry {
 fn text_charge(data: Option<&ParcelInfoData>) -> u64 {
     match data {
         None => 0,
-        Some(data) => u64::try_from(data.land.name.len())
-            .unwrap_or(u64::MAX)
-            .saturating_add(u64::try_from(data.land.description.len()).unwrap_or(u64::MAX)),
+        Some(data) => text_charge_of(&data.land.name, &data.land.description),
     }
+}
+
+/// The same charge computed off a stored parcel's own Name and Description.
+/// The handler's charge-before-copy decision asks it before any snapshot
+/// exists: [`ParcelInfoCache::would_refuse_text_cap`] and
+/// [`ParcelInfoCache::note_text_refusal`] run on the parcel the lookup
+/// found, so a refused insert's cache side allocates nothing.
+pub fn parcel_text_charge(parcel: &Parcel) -> u64 {
+    text_charge_of(&parcel.name, &parcel.description)
+}
+
+fn text_charge_of(name: &str, description: &str) -> u64 {
+    u64::try_from(name.len())
+        .unwrap_or(u64::MAX)
+        .saturating_add(u64::try_from(description.len()).unwrap_or(u64::MAX))
 }
 
 /// The `ParcelInfoRequest` reply cache, `m_parcelInfoCache`
@@ -351,46 +364,28 @@ impl ParcelInfoCache {
     /// empty).
     pub fn insert(&mut self, id: Uuid, data: Option<ParcelInfoData>, now: Instant) {
         let charge = text_charge(data.as_ref());
-        if let Some(old) = self.entries.get(&id) {
-            let total = self
-                .text_bytes
-                .saturating_sub(text_charge(old.data.as_ref()))
-                .saturating_add(charge);
-            if total > PARCEL_INFO_CACHE_TEXT_CAP {
-                ferroan_diag::refuse(
-                    REGION_PARCEL_INFO_TEXT_BYTES,
-                    Kind::Hard,
-                    PARCEL_INFO_CACHE_TEXT_CAP,
-                    total,
-                    "parcel-info",
-                );
-                return;
-            }
-            self.text_bytes = total;
-        } else {
-            if self.entries.len() >= PARCEL_INFO_CACHE_CAP {
-                ferroan_diag::refuse(
-                    REGION_PARCEL_INFO_CACHE,
-                    Kind::Hard,
-                    PARCEL_INFO_CACHE_CAP as u64,
-                    (self.entries.len() + 1) as u64,
-                    "parcel-info",
-                );
-                return;
-            }
-            let total = self.text_bytes.saturating_add(charge);
-            if total > PARCEL_INFO_CACHE_TEXT_CAP {
-                ferroan_diag::refuse(
-                    REGION_PARCEL_INFO_TEXT_BYTES,
-                    Kind::Hard,
-                    PARCEL_INFO_CACHE_TEXT_CAP,
-                    total,
-                    "parcel-info",
-                );
-                return;
-            }
-            self.text_bytes = total;
+        if !self.entries.contains_key(&id) && self.entries.len() >= PARCEL_INFO_CACHE_CAP {
+            ferroan_diag::refuse(
+                REGION_PARCEL_INFO_CACHE,
+                Kind::Hard,
+                PARCEL_INFO_CACHE_CAP as u64,
+                (self.entries.len() + 1) as u64,
+                "parcel-info",
+            );
+            return;
         }
+        let total = self.total_if_inserted(&id, charge);
+        if total > PARCEL_INFO_CACHE_TEXT_CAP {
+            ferroan_diag::refuse(
+                REGION_PARCEL_INFO_TEXT_BYTES,
+                Kind::Hard,
+                PARCEL_INFO_CACHE_TEXT_CAP,
+                total,
+                "parcel-info",
+            );
+            return;
+        }
+        self.text_bytes = total;
         self.entries.insert(
             id,
             ParcelInfoEntry {
@@ -401,6 +396,51 @@ impl ParcelInfoCache {
         if self.purge_at.is_none() {
             self.purge_at = Some(now + PARCEL_INFO_PURGE_PERIOD);
         }
+    }
+
+    /// The retained-text total the cache would hold after an insert of
+    /// `charge` bytes under `id`: the stored key's own charge replaced, an
+    /// absent key's added. One source for the commit inside [`insert`], the
+    /// handler's pre-refusal query ([`would_refuse_text_cap`]) and the
+    /// refusal's readout ([`note_text_refusal`]), so the query and the
+    /// insert can never disagree.
+    fn total_if_inserted(&self, id: &Uuid, charge: u64) -> u64 {
+        match self.entries.get(id) {
+            Some(old) => self
+                .text_bytes
+                .saturating_sub(text_charge(old.data.as_ref()))
+                .saturating_add(charge),
+            None => self.text_bytes.saturating_add(charge),
+        }
+    }
+
+    /// Whether an insert of `charge` bytes under `id` the text bound would
+    /// refuse — the handler asks before it copies, so a refused insert's
+    /// cache side builds no snapshot and no clone. The entry cap is
+    /// deliberately not part of the answer: a new key at the entry cap is
+    /// refused inside [`insert`] after its copies, under the entry cap's
+    /// own readout, and here the query answers `false` so that ordering
+    /// stays the insert's.
+    pub fn would_refuse_text_cap(&self, id: &Uuid, charge: u64) -> bool {
+        if !self.entries.contains_key(id) && self.entries.len() >= PARCEL_INFO_CACHE_CAP {
+            return false;
+        }
+        self.total_if_inserted(id, charge) > PARCEL_INFO_CACHE_TEXT_CAP
+    }
+
+    /// The refused insert's readout recorded without a value: the cache
+    /// holds nothing — not even the old entry an overwrite would have
+    /// replaced — and the handler's reply still goes out. The same
+    /// [`ferroan_diag::refuse`] call [`insert`] makes on the same total.
+    pub fn note_text_refusal(&mut self, id: &Uuid, charge: u64) {
+        let total = self.total_if_inserted(id, charge);
+        ferroan_diag::refuse(
+            REGION_PARCEL_INFO_TEXT_BYTES,
+            Kind::Hard,
+            PARCEL_INFO_CACHE_TEXT_CAP,
+            total,
+            "parcel-info",
+        );
     }
 
     /// The dwell write-back the pin's in-place `data.LandData.Dwell = ...`
@@ -1105,6 +1145,146 @@ mod tests {
         cache.insert(key(admitted + 1), Some(data_with(11, 2_048)), later);
         assert_eq!(cache.len(), 1);
         assert_eq!(cache.text_bytes(), charge);
+    }
+
+    /// The handler's pre-refusal query is the insert's own decision, asked
+    /// before the copies: on both branches of the bound the query answers
+    /// what the insert would do — including an overwrite whose total lands
+    /// exactly on the cap, which the bound admits (it refuses past it, not
+    /// at it) — and the entry cap stays the insert's alone, under its own
+    /// readout. (The self-review's check-2 finding: the refused insert's
+    /// cache side must allocate nothing, which only holds if the query
+    /// never misanswers.)
+    #[test]
+    fn the_text_cap_query_agrees_with_the_insert() {
+        assert_eq!(PARCEL_INFO_CACHE_TEXT_CAP, 1_048_576);
+        let _limits = crate::parcels::limits_lock();
+        let t0 = Instant::now();
+        let mut cache = ParcelInfoCache::default();
+        let charge = 11u64 + 2_048;
+        let admitted = (PARCEL_INFO_CACHE_TEXT_CAP / charge) as usize;
+        assert_eq!(admitted, 509);
+
+        // An absent key under the cap: the query admits it and the insert
+        // caches it.
+        assert!(!cache.would_refuse_text_cap(&key(0), charge));
+        cache.insert(key(0), Some(data_with(11, 2_048)), t0);
+        assert_eq!(cache.len(), 1);
+        for i in 1..admitted {
+            assert!(
+                !cache.would_refuse_text_cap(&key(i), charge),
+                "the query admits {i} under the bound"
+            );
+            cache.insert(key(i), Some(data_with(11, 2_048)), t0);
+        }
+        assert_eq!(cache.len(), admitted);
+        assert_eq!(cache.text_bytes(), (admitted as u64) * charge);
+
+        // The 510th at the full total: the query refuses before any copy,
+        // the note reports once and caches nothing, and the insert — asked
+        // the same question with the same value — refuses identically.
+        let text_before = crate::parcels::limit_hits("region.parcel-info-text-bytes", "refuse");
+        assert!(cache.would_refuse_text_cap(&key(admitted), charge));
+        cache.note_text_refusal(&key(admitted), charge);
+        assert_eq!(cache.len(), admitted, "the note caches nothing");
+        assert_eq!(cache.text_bytes(), (admitted as u64) * charge);
+        assert_eq!(
+            crate::parcels::limit_hits("region.parcel-info-text-bytes", "refuse"),
+            text_before + 1,
+            "the note reports once"
+        );
+        cache.insert(key(admitted), Some(data_with(11, 2_048)), t0);
+        assert_eq!(cache.len(), admitted, "the insert refuses too");
+        assert_eq!(
+            crate::parcels::limit_hits("region.parcel-info-text-bytes", "refuse"),
+            text_before + 2,
+            "and reports its own"
+        );
+
+        // The overwrite branch: a shrink lands, an overwrite whose total
+        // lands exactly on the cap lands, and one past the cap is refused
+        // by all three doors — query, note and insert — keeping the old
+        // entry's text and charge.
+        cache.insert(key(0), Some(data_with(4, 0)), t0);
+        let shrunk = cache.text_bytes();
+        assert_eq!(shrunk, (admitted as u64) * charge - charge + 4);
+        let room = PARCEL_INFO_CACHE_TEXT_CAP - shrunk;
+        let to_cap = room + charge;
+        assert!(
+            !cache.would_refuse_text_cap(&key(1), to_cap),
+            "the cap-exact overwrite is admitted"
+        );
+        cache.insert(
+            key(1),
+            Some(data_with(
+                11,
+                usize::try_from(to_cap - 11).expect("the test's arithmetic"),
+            )),
+            t0,
+        );
+        assert_eq!(
+            cache.text_bytes(),
+            PARCEL_INFO_CACHE_TEXT_CAP,
+            "the total sits exactly on the cap"
+        );
+        let over_cap = to_cap + 1;
+        assert!(
+            cache.would_refuse_text_cap(&key(1), over_cap),
+            "one past the cap is refused"
+        );
+        cache.note_text_refusal(&key(1), over_cap);
+        assert_eq!(
+            cache.text_bytes(),
+            PARCEL_INFO_CACHE_TEXT_CAP,
+            "the note keeps the old entry"
+        );
+        assert_eq!(cache.len(), admitted);
+        cache.insert(
+            key(1),
+            Some(data_with(
+                11,
+                usize::try_from(over_cap - 11).expect("the test's arithmetic"),
+            )),
+            t0,
+        );
+        assert_eq!(
+            cache.text_bytes(),
+            PARCEL_INFO_CACHE_TEXT_CAP,
+            "the insert keeps the old entry"
+        );
+        assert!(cache.get(key(1), t0).is_some(), "the entry still stands");
+
+        // The entry cap answers first and only for a new key: at the cap a
+        // text query answers false even for a charge past the text bound,
+        // and the insert refuses under the entry cap's own id.
+        let mut full = ParcelInfoCache::default();
+        for i in 0..PARCEL_INFO_CACHE_CAP {
+            full.insert(key(i), None, t0);
+        }
+        assert_eq!(full.len(), PARCEL_INFO_CACHE_CAP);
+        assert!(
+            !full
+                .would_refuse_text_cap(&key(PARCEL_INFO_CACHE_CAP), PARCEL_INFO_CACHE_TEXT_CAP * 2),
+            "the entry cap's ordering is the insert's"
+        );
+        let entry_before = crate::parcels::limit_hits("region.parcel-info-cache", "refuse");
+        let text_at_cap = crate::parcels::limit_hits("region.parcel-info-text-bytes", "refuse");
+        full.insert(key(PARCEL_INFO_CACHE_CAP), Some(data_with(11, 2_048)), t0);
+        assert_eq!(
+            full.len(),
+            PARCEL_INFO_CACHE_CAP,
+            "the insert refuses at the entry cap"
+        );
+        assert_eq!(
+            crate::parcels::limit_hits("region.parcel-info-cache", "refuse"),
+            entry_before + 1,
+            "under the entry cap's id"
+        );
+        assert_eq!(
+            crate::parcels::limit_hits("region.parcel-info-text-bytes", "refuse"),
+            text_at_cap,
+            "and not under the text id"
+        );
     }
 
     /// The 30 seconds, tied to the recording rather than to itself: every
