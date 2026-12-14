@@ -11078,7 +11078,7 @@ impl Scene {
             y: data.y,
             land: &land,
             sim_name: &self.region_info.sim_name,
-            world_loc: [(self.region_handle >> 32) as u32, self.region_handle as u32],
+            world_loc: crate::parcels::info::world_loc_of_handle(self.region_handle),
             region_access: data.region_access,
         };
         let reply = crate::parcels::info::reply_packet(&input);
@@ -34450,6 +34450,74 @@ mod tests {
         scene.apply_parcel_info_request(agent, requested, t0 + Duration::from_secs(41));
         let replies = parcel_info_replies(&feed);
         assert_eq!(replies[0].data.dwell, 12.0);
+    }
+
+    /// The cap's production half: `region.parcel-info-cache` refuses a new
+    /// key at the cap, and the reply still goes out — the pin's cache never
+    /// stands between a request and its answer, and Ferroan's cap may not
+    /// stand in its place either ([LIMITS.md]'s `region.parcel-info-cache`
+    /// row). The cache is filled to the cap with unrelated ids, then a new
+    /// parcel is requested through the real door: exactly one reply arrives
+    /// carrying the requested id, and the refused entry is not stored —
+    /// `len()` stays at the cap. The refusal at `ParcelInfoCache::insert`
+    /// itself is pinned by `parcels::info`'s
+    /// `the_cap_refuses_a_new_key_and_frees_room_first`; this is the
+    /// handler's half of the same rule.
+    #[test]
+    fn the_cap_refuses_the_entry_and_the_reply_still_goes_out() {
+        let owner = Uuid::from_u128(7011);
+        let agent = Uuid::from_u128(7012);
+        let mut scene = info_scene(owner, 0, |parcel| {
+            parcel.name = "Sunset Home".into();
+        });
+        let (feed, _open) = open_viewer(&mut scene, agent, true);
+        let _ = feed.take_avatar_packets(usize::MAX);
+
+        // Fill to the cap with unrelated ids: null entries, the shape the
+        // parse-failure and foreign-handle paths cache, and none of them the
+        // requested parcel's synthetic id.
+        let t0 = Instant::now();
+        for i in 0..crate::parcels::info::PARCEL_INFO_CACHE_CAP {
+            scene
+                .parcel_info
+                .insert(Uuid::from_u128(700_000 + i as u128), None, t0);
+        }
+        assert_eq!(
+            scene.parcel_info.len(),
+            crate::parcels::info::PARCEL_INFO_CACHE_CAP,
+            "the cache is filled to the cap"
+        );
+
+        // A new parcel through the real request door: the handler's `Add`
+        // (2339) is refused at the cap and the send (2370) still answers.
+        let requested = info_request(&scene, 100, 100);
+        apply(
+            Inbound::ParcelInfoRequest {
+                agent,
+                parcel_id: requested,
+            },
+            &mut scene,
+        );
+        let replies = parcel_info_replies(&feed);
+        assert_eq!(
+            replies.len(),
+            1,
+            "the reply still goes out when the cap refuses the entry"
+        );
+        assert_eq!(
+            replies[0].data.parcel_id, requested,
+            "the reply carries the requested id"
+        );
+        assert_eq!(
+            replies[0].data.name,
+            b"Sunset Home\0".to_vec(),
+            "the reply reads the stored parcel"
+        );
+        assert_eq!(
+            scene.parcel_info.len(),
+            crate::parcels::info::PARCEL_INFO_CACHE_CAP,
+            "the refused entry is not stored"
+        );
     }
 
     /// The maturity byte through the frame: the installed settings' maturity

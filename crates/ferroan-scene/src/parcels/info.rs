@@ -397,10 +397,25 @@ pub struct ParcelInfoInput<'a> {
     pub sim_name: &'a str,
     /// The handle's world metres: `GridRegion.RegionLocX/Y` copies
     /// `RegionInfo.WorldLocX/Y` (`IGridService.cs` 286-287), which the
-    /// handle packs (`RegionInfo.cs` 427-430).
+    /// handle packs (`RegionInfo.cs` 427-430). [`world_loc_of_handle`] is
+    /// the split, shared with the send path that derives it.
     pub world_loc: [u32; 2],
     /// `data.RegionAccess`, captured at the miss.
     pub region_access: u8,
+}
+
+/// The world metres a region handle carries: the pin packs
+/// `Util.UIntsToLong(WorldLocX, WorldLocY)` as `(X << 32) | Y` (`Util.cs`
+/// 398-401) and `RegionInfo.RegionHandle` returns that packing (`RegionInfo.cs`
+/// 427-430), so the high half is the world X and the low half the world Y.
+/// The production send path (`send_parcel_info` in the frame) and the fixture
+/// replay both derive [`ParcelInfoInput::world_loc`] through here, so the
+/// replay checks the split against the recorded handle instead of restating
+/// the assumption: the recorded handle's halves are asserted against the
+/// case's own configured world locs, and the recorded datagram's `GlobalX/Y`
+/// carry the high half's world metres.
+pub fn world_loc_of_handle(handle: u64) -> [u32; 2] {
+    [(handle >> 32) as u32, handle as u32]
 }
 
 /// `LLClientView.SendParcelInfo` (3836-3868), with the handler's HACK
@@ -1021,6 +1036,15 @@ mod tests {
 
     #[derive(Deserialize)]
     struct Observed {
+        /// The pin's `RegionInfo.RegionHandle` for the case: `Util.UIntsToLong
+        /// (WorldLocX, WorldLocY)` (`Util.cs` 398-401, `RegionInfo.cs`
+        /// 427-430) — the world X the oracle configured in the high half, the
+        /// world Y in the low. The replay derives the reply's world metres
+        /// from this recorded handle and asserts the halves against the
+        /// case's own `worldLocX`/`worldLocY`, so the word order is checked
+        /// against the capture and not assumed.
+        #[serde(rename = "regionHandle")]
+        region_handle: String,
         steps: Vec<Step>,
         #[serde(rename = "serviceCalls")]
         service_calls: Vec<ServiceCall>,
@@ -1247,6 +1271,32 @@ mod tests {
         let agent: Uuid = fixture.users.agent.parse().expect("the recorded agent");
         let mut compared = 0;
         for row in &fixture.cases {
+            // The word order of the recorded handle is a fact about the pin,
+            // not an assumption: the oracle configured the pin's `RegionInfo`
+            // with the case's `WorldLocX`/`WorldLocY`, and the pin's
+            // `RegionHandle` packs them through `Util.UIntsToLong` (`Util.cs`
+            // 398-401, `RegionInfo.cs` 427-430) — high half X, low half Y.
+            // The input below takes its world metres from this recorded
+            // handle through the same function the production send path
+            // uses, so a split that read the halves the other way round
+            // would answer the wrong `GlobalX`/`GlobalY` here too.
+            let handle = row
+                .observed
+                .region_handle
+                .parse::<u64>()
+                .expect("the recorded handle");
+            assert_eq!(
+                (handle >> 32) as u32,
+                row.input.world_loc_x,
+                "case {}: the recorded handle's high half is the world X",
+                row.input.id
+            );
+            assert_eq!(
+                handle as u32,
+                row.input.world_loc_y,
+                "case {}: the recorded handle's low half is the world Y",
+                row.input.id
+            );
             let mut sim_name = row.input.region_name.clone();
             for (index, step) in row.observed.steps.iter().enumerate() {
                 match step.action.as_str() {
@@ -1284,7 +1334,7 @@ mod tests {
                             y: parse.y,
                             land: &land,
                             sim_name: &sim_name,
-                            world_loc: [row.input.world_loc_x, row.input.world_loc_y],
+                            world_loc: world_loc_of_handle(handle),
                             region_access: payload.region_access,
                         };
                         let reply = reply_packet(&inp);
