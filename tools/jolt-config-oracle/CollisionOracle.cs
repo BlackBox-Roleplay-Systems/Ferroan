@@ -330,9 +330,12 @@ static class CollisionOracle
         // AvatarFeetNormalZ = 0.5 and 3353 tests `c.Normal.Z <
         // -AvatarFeetNormalZ`, so -0.49 is not the feet, exactly -0.5 is not
         // either, and only -0.51 is. The three contacts name three colliders, so
-        // none merges, and the plane comes from the one that qualifies: a wall
-        // and a near-level surface do not tilt it. An implementation reading the
-        // threshold as <=, or as 0.49, records a different plane.
+        // none merges. What binds the threshold here is the recorded feet bit,
+        // not the plane: a <= reading, or 0.49, adds the Z 9 contact as a second
+        // qualifying one and the lowest qualifying Z is 8 either way, so the
+        // plane does not move. Measured with the Rust side read as <=: sent 3
+        // and held 3 change from feet 0 to feet 1, and
+        // `plane 1 80000000 80000000 3F028F5C 40828F5C` is unchanged.
         Run(text, "avatar-feet-threshold", new[]
         {
             Frame.Make(0, false, false,
