@@ -202,6 +202,21 @@ async fn deregister_region(
     out
 }
 
+/// The five columns of `OutputRegionsToConsoleSummary` (1054–1058): the pin's
+/// names and widths — `ConsoleDisplayUtil.RegionNameSize` 20, `UuidSize` 36
+/// and `CoordTupleSize` 11 (`ConsoleDisplayUtil.cs` 35–43), then the literals
+/// 11 and 60 — in the pin's order. `show_regions` and its test build the table
+/// through this one function, so the widths are asserted on the production
+/// path: the test's literal padding arithmetic fails against a width edited
+/// here, which a test re-declaring the columns could not catch.
+fn add_summary_columns(table: &mut DisplayTable) {
+    table.add_column("Name", 20);
+    table.add_column("ID", 36);
+    table.add_column("Position", 11);
+    table.add_column("Size", 11);
+    table.add_column("Flags", 60);
+}
+
 /// `HandleShowRegions` (941–952) over `OutputRegionsToConsoleSummary`
 /// (1051–1072): every row the whole-table read answers, as one table.
 async fn show_regions(
@@ -218,11 +233,7 @@ async fn show_regions(
         return Vec::new();
     };
     let mut table = DisplayTable::new();
-    table.add_column("Name", 20);
-    table.add_column("ID", 36);
-    table.add_column("Position", 11);
-    table.add_column("Size", 11);
-    table.add_column("Flags", 60);
+    add_summary_columns(&mut table);
     // The table is built whole and written once (1063–1071), so a row the
     // pin's `Convert.ToInt32` refuses stops the command before any output.
     let mut built = Vec::with_capacity(rows.len());
@@ -664,6 +675,8 @@ fn format_line(cells: &[String], columns: &[(String, usize)], indent: usize) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::grid::GridSettings;
+    use crate::regions::NullRegionData;
 
     /// The display list pads to the longest key and joins with the divider,
     /// one line per row (`ConsoleDisplayList.GetFormatString`).
@@ -686,16 +699,14 @@ mod tests {
     /// in `fixtures/grid/service-mysql.json` carries the exact bytes of the
     /// real table and of the size lines; the Null run's `show regions` and
     /// `show grid size` steps throw before writing anything (D242), so its
-    /// replay exercises neither, and this checks the widths the port builds
-    /// them with.
+    /// replay exercises neither, and this checks the widths on the production
+    /// path: the table is built through [`add_summary_columns`], the same
+    /// function [`show_regions`] calls, and the literal padding arithmetic
+    /// below is the pin's own widths, so a width edited there turns this red.
     #[test]
     fn the_summary_table_carries_the_pins_columns() {
         let mut table = DisplayTable::new();
-        table.add_column("Name", 20);
-        table.add_column("ID", 36);
-        table.add_column("Position", 11);
-        table.add_column("Size", 11);
-        table.add_column("Flags", 60);
+        add_summary_columns(&mut table);
         table.add_row(vec![
             "Ferroan".to_owned(),
             "dddddddd-dddd-4000-8000-000000000001".to_owned(),
@@ -727,6 +738,69 @@ mod tests {
         wide.add_column("Name", 4);
         wide.add_row(vec!["Ferroan East".to_owned()]);
         assert_eq!(wide.to_string(), "Name\nFerroan East\n");
+    }
+
+    /// A row the summary table reads whole: the five cells
+    /// [`summary_row`] converts, the `flags` cell the pin's
+    /// `Convert.ToInt32` parses (1060–1069).
+    fn summary_store_row(id: u8, x: i32, y: i32, flags: &str) -> RegionData {
+        let mut data = std::collections::BTreeMap::new();
+        data.insert("flags".to_owned(), Some(flags.to_owned()));
+        RegionData::new(
+            Uuid::from_u128(u128::from(id)),
+            Uuid::nil(),
+            format!("Region {id}"),
+            x,
+            y,
+            256,
+            256,
+            data,
+        )
+    }
+
+    /// `show_regions` over the Null provider's own store, whose rows all read:
+    /// the whole production path — the whole-table read, the shared columns,
+    /// the row formatting and the single write — with the answered bytes built
+    /// independently of [`DisplayTable`], from the pin's widths and the pin's
+    /// cell order. A width edited in [`add_summary_columns`], a column dropped
+    /// from it, the call removed from [`show_regions`], or a cell read in
+    /// another order all turn this red, where the arithmetic test above sees
+    /// only the first two.
+    #[tokio::test]
+    async fn show_regions_writes_the_pins_table_over_the_null_store() {
+        let service: GridService<dyn RegionStore, SystemClock> = GridService::new(
+            Arc::new(NullRegionData::local()),
+            Arc::new(SystemClock),
+            GridSettings::default(),
+            Vec::new(),
+        );
+        // The pin's `coordX` is the position in 256 m cells (8192 reads 32),
+        // the way the seeded replay rows sit at their positions.
+        service
+            .store()
+            .store(Arc::new(summary_store_row(1, 8192, 8192, "5")))
+            .await
+            .unwrap();
+        let out = show_regions(&service, &[]).await;
+        assert_eq!(out.len(), 1, "the table is written once");
+        assert_eq!(
+            out[0],
+            format!(
+                "{:<20}  {:<36}  {:<11}  {:<11}  {:<60}\n\
+                 {:<20}  {:<36}  {:<11}  {:<11}  {:<60}\n",
+                "Name",
+                "ID",
+                "Position",
+                "Size",
+                "Flags",
+                "Region 1",
+                "00000000-0000-0000-0000-000000000001",
+                "32,32",
+                "256x256",
+                "DefaultRegion, RegionOnline",
+            ),
+            "the pin's five columns over the row's five cells"
+        );
     }
 
     /// The grid-size quotient in .NET's two notations: fixed from `0.0001` up,
