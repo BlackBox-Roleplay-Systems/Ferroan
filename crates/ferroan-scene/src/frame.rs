@@ -48873,6 +48873,230 @@ mod tests {
         );
     }
 
+    /// The runtime layer of the part branch, walked end to end for a prim
+    /// rezzed this session. Such a uuid exists only in `runtime.parts` — the
+    /// stored `by_uuid` map is written at admit alone, and `reset_ids`
+    /// (`SceneObjectGroup.ResetIDs` 3971–3983) gives the rezzed part a random
+    /// v4 uuid — so `local_of_uuid`'s stored map misses and the scan of the
+    /// runtime parts answers. D241 records that every viewer `SoundTrigger`
+    /// walks this scan, because `HandleSoundTrigger` substitutes the agent for
+    /// the three ids and an agent is never a part uuid; this is the branch
+    /// that resolves a part the scan actually holds, the composition
+    /// `local_of_uuid` → `parts_of` → `describe` on a runtime-only uuid. No
+    /// earlier sound test walked it: each admits its part through
+    /// `with_objects`, and `a_runtime_part_takes_the_radius_in_place` shadows
+    /// an admitted uuid whose `by_uuid` entry still hits.
+    ///
+    /// The prim arrives through the production rez path —
+    /// `rez_from_inventory`, the call the region's rez worker makes once it
+    /// has read the item and its asset, which lands the group through
+    /// `insert_runtime` — and the trigger drives `TerrainFrame::trigger_sound`
+    /// with that prim's uuid as the object id. The assertions are the four
+    /// reads of `sound_target` (owner, root uuid, absolute position,
+    /// attachment) and the write-back: MaxDistance lands on the runtime part
+    /// in place, and the part still holds it under a lowered MaxDistance.
+    ///
+    /// The mutation this kills: dropping the scan makes `sound_target` answer
+    /// `None` for this uuid, so the pre-trigger resolution assertion fails.
+    /// The first delivery half alone would stay green — the no-part branch
+    /// serves the same 100 m `MaxDistance` to a logged-in owner — which is why
+    /// the test reads the target and not only the feed; and the second half's
+    /// "the part still holds 100 m" fails too, because the no-part branch
+    /// reads only the lowered 10 m.
+    #[test]
+    fn a_rezzed_prim_answers_the_sound_trigger_from_the_runtime_layer() {
+        use crate::inventory_rez::{RezAsset, RezFromInventory, RezItem};
+        use crate::xml::{blank_part, to_original_xml};
+        use ferroan_types::{PERM_ALL_AND_EXPORT, PERM_MOVE, PERM_TRANSFER};
+
+        let owner = Uuid::from_u128(0x816);
+        let frame = TerrainFrame::with_object_settings(
+            None,
+            Some(estate(owner)),
+            Arc::default(),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            String::new(),
+            default_jolt_config().unwrap(),
+        )
+        .unwrap();
+        // The owner stands 10 m from the placement, `middle` 72 m and
+        // `beyond` 101 m; all three share the part's height, so the gaps are
+        // pure x. `reuse` gives each login pose the actor that makes it a
+        // root.
+        let owner_feed = attach(&frame, owner).1;
+        let middle = Uuid::from_u128(2);
+        let beyond = Uuid::from_u128(3);
+        let middle_feed = attach(&frame, middle).1;
+        let beyond_feed = attach(&frame, beyond).1;
+        login(&frame, owner, pose_at([138.0, 128.0, 25.25]));
+        login(&frame, middle, pose_at([200.0, 128.0, 25.25]));
+        login(&frame, beyond, pose_at([229.0, 128.0, 25.25]));
+        reuse(&frame, owner);
+        reuse(&frame, middle);
+        reuse(&frame, beyond);
+        frame
+            .set_sound(100.0, 0x101_0000_0003)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+
+        // The production rez: the worker's completion call, with the item and
+        // its asset as the worker's read would hand them. A copyable item
+        // stays and the answer is false.
+        let mut stored = blank_part();
+        stored.uuid = Uuid::from_u128(0x716);
+        stored.name = "Rez Box".into();
+        stored.owner_id = owner;
+        stored.owner_mask = PERM_ALL_AND_EXPORT;
+        stored.base_mask = PERM_ALL_AND_EXPORT;
+        stored.next_owner_mask = PERM_MOVE | PERM_TRANSFER;
+        stored.shape.pcode = 9;
+        stored.shape.scale = [0.5; 3];
+        let asset = to_original_xml(&ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![stored],
+        })
+        .into_bytes();
+        let consumed = frame
+            .rez_from_inventory(
+                owner,
+                RezFromInventory {
+                    item: RezItem {
+                        id: Uuid::from_u128(0x516),
+                        asset_id: Uuid::from_u128(0x517),
+                        folder: Uuid::from_u128(0x518),
+                        owner,
+                        name: "Rez Box".into(),
+                        description: "from the inventory".into(),
+                        current_permissions: PERM_ALL_AND_EXPORT,
+                        base_permissions: PERM_ALL_AND_EXPORT,
+                        next_permissions: PERM_MOVE | PERM_TRANSFER,
+                        everyone_permissions: 0,
+                        group_permissions: 0,
+                        flags: 0,
+                        sale_type: 0,
+                        sale_price: 0,
+                    },
+                    asset: RezAsset::Data(asset),
+                    ray_start: [128.0, 128.0, 40.0],
+                    ray_end: [128.0, 128.0, 25.0],
+                    ray_target: Uuid::nil(),
+                    ray_end_is_intersection: false,
+                    rez_selected: false,
+                    group: Uuid::nil(),
+                    propagate: true,
+                    bypass: false,
+                    region_name: "Fixture".into(),
+                },
+            )
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert!(!consumed, "a copyable item stays in the folder");
+        wait_until(&frame, |frame| frame.objects.runtime_ids().len() == 1);
+
+        let local_id = frame.objects.runtime_ids()[0];
+        let part = frame.objects.view(local_id).expect("the runtime part").part;
+        let prim = part.uuid;
+        let at = part.group_position;
+        assert_eq!(
+            at,
+            [128.0, 128.0, 25.25],
+            "the placement lifts the ray end by half the box"
+        );
+
+        // The stored index never saw this uuid: the admitted map is written at
+        // admit alone, and this frame's only part arrived by rez. Only the
+        // runtime scan can answer, and it does.
+        assert!(
+            frame.objects.local_id_of_uuid(prim).is_none(),
+            "the admitted index misses the rezzed uuid"
+        );
+        let target = frame
+            .objects
+            .sound_target(prim)
+            .expect("the runtime layer resolves the rezzed uuid");
+        assert_eq!(target.owner_id, owner);
+        assert_eq!(target.uuid, prim);
+        assert_eq!(
+            target.parent_id, prim,
+            "a solo runtime prim is its own root"
+        );
+        assert_eq!(target.position, at, "the part's absolute position");
+        assert!(!target.attachment, "nothing marked it an attachment");
+        assert_eq!(target.sound_radius, 0.0, "no loader left a radius on it");
+
+        let trigger = || crate::sound::TriggerSound {
+            sound_id: Uuid::from_u128(0x519),
+            owner_id: owner,
+            object_id: prim,
+            parent_id: prim,
+            gain: 1.0,
+            position: at,
+            handle: 0x101_0000_0003,
+        };
+        frame.trigger_sound(trigger()).unwrap();
+        wait_frames(&frame, 2);
+        let served = sounds_in(&owner_feed);
+        assert_eq!(served.len(), 1, "10 m is inside 100 m");
+        assert_eq!(
+            served.into_iter().next().expect("one packet").object_id,
+            prim,
+            "the request's object id travels intact"
+        );
+        assert_eq!(sounds_in(&middle_feed).len(), 1, "72 m is inside 100 m");
+        assert!(sounds_in(&beyond_feed).is_empty(), "101 m is outside 100 m");
+
+        // The write-back at SoundModule.cs 195 lands on the runtime part: the
+        // scan reads the number back, and the live part holds it in place.
+        assert_eq!(
+            frame
+                .objects
+                .sound_target(prim)
+                .expect("the runtime layer")
+                .sound_radius,
+            100.0,
+            "MaxDistance was written back"
+        );
+        assert_eq!(
+            frame
+                .objects
+                .view(local_id)
+                .expect("the runtime part")
+                .part
+                .sound_radius,
+            100.0,
+            "the runtime part holds the radius in place"
+        );
+
+        // The second half is what makes the write-back observable through the
+        // same scan: with `MaxDistance` lowered to 10 m, the 72 m presence is
+        // still served only because the runtime part stored 100 m the first
+        // time. Without the write-back the part would still hold 0 and the
+        // second trigger would use 10 m.
+        frame
+            .set_sound(10.0, 0x101_0000_0003)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        frame.trigger_sound(trigger()).unwrap();
+        wait_frames(&frame, 2);
+        assert_eq!(sounds_in(&owner_feed).len(), 1);
+        assert_eq!(
+            sounds_in(&middle_feed).len(),
+            1,
+            "the part still holds 100 m, so 72 m is served under a 10 m MaxDistance"
+        );
+        assert!(
+            sounds_in(&beyond_feed).is_empty(),
+            "101 m is outside the stored 100 m too"
+        );
+    }
+
     /// `SoundModule.TriggerSound` 179–189: an attachment is served only through
     /// its wearer, and Ferroan tracks no wearer (`SceneObjectGroup.AttachedAvatar`
     /// is not modelled), so the port returns without sending — the pin's own
