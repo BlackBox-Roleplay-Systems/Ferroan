@@ -388,17 +388,17 @@ pub struct StateDocument {
     pub snapshot: Vec<u8>,
     /// The `<Running>` element: whether the script accepts new events.
     /// `LoadScriptState` reads it with `bool.Parse` and ands it into the
-    /// instance's flag (`XMRInstCtor.cs` 651-652).
+    /// instance's flag (`XMRInstCtor.cs` 646-650).
     pub running: bool,
     /// The `<DoGblInit>` element: whether `default:state_entry()` initializes
     /// the globals.
     pub do_gbl_init: bool,
     /// The `<scrpTime>` element, when present and a `Double.TryParse` accepts
     /// it; a malformed text is ignored, as the pin's guarded parse does
-    /// (`XMRInstCtor.cs` 657-662).
+    /// (`XMRInstCtor.cs` 654-658).
     pub scrp_time: Option<f64>,
     /// The `<mEvtDly>` element, when present; a malformed text fails the load,
-    /// as `Double.Parse` does (`XMRInstCtor.cs` 664-666).
+    /// as `Double.Parse` does (`XMRInstCtor.cs` 662-664).
     pub min_event_delay: Option<f64>,
     /// The `<Permissions>` element: the grant the item carries.
     pub permissions: StatePermissions,
@@ -711,7 +711,10 @@ fn required<'a>(wrapper: &'a Element, name: &str) -> Result<&'a Element, Failure
         .ok_or_else(|| Failure::Object(format!("<ScriptState> missing <{name}> node")))
 }
 
-/// `bool.Parse`: `true` or `false`, in any case, and nothing else.
+/// `bool.Parse`: `true` or `false`, in any case, and nothing else. The pin's
+/// `bool.Parse` trims exactly the Unicode white set — measured on .NET 10 at
+/// the pin and recorded in `fixtures/experience/whitespace.json`, the set
+/// Rust's `trim` carries — so the element's text trims here as it does there.
 fn parse_flag(element: &Element, what: &str) -> Result<bool, Failure> {
     match element.text().trim().to_ascii_lowercase().as_str() {
         "true" => Ok(true),
@@ -746,7 +749,7 @@ fn decode_base64(wrapper: &Element) -> Result<Vec<u8>, Failure> {
 }
 
 /// `<scrpTime>`: the pin's guarded `Double.TryParse`
-/// (`XMRInstCtor.cs` 657-662) — absent or malformed is ignored, not an error.
+/// (`XMRInstCtor.cs` 654-658) — absent or malformed is ignored, not an error.
 /// The overload is the default-style one (`NumberStyles.Float |
 /// NumberStyles.AllowThousands`), so the text goes through the same
 /// thousands-aware rule as the parameter path's [`parse_float_kind`].
@@ -757,7 +760,7 @@ fn scrp_time(wrapper: &Element) -> Option<f64> {
 }
 
 /// `<mEvtDly>`: the pin's `Double.Parse`
-/// (`XMRInstCtor.cs` 664-666) — present and malformed fails the load. Like
+/// (`XMRInstCtor.cs` 662-664) — present and malformed fails the load. Like
 /// [`scrp_time`], the default-style overload reads group separators, so the
 /// text goes through [`parse_float_kind`] too.
 fn min_event_delay(wrapper: &Element) -> Result<Option<f64>, Failure> {
@@ -769,7 +772,7 @@ fn min_event_delay(wrapper: &Element) -> Result<Option<f64>, Failure> {
 
 /// `<Permissions>`: required, and both attributes parse or the load fails. The
 /// pin reads `granter` with `new UUID` and `mask` with `Convert.ToInt32`
-/// (`XMRInstCtor.cs` 712-716); a missing attribute is the empty text, which
+/// (`XMRInstCtor.cs` 708-715); a missing attribute is the empty text, which
 /// both reject.
 fn permissions(wrapper: &Element) -> Result<StatePermissions, Failure> {
     let element = required(wrapper, "Permissions")?;
@@ -779,29 +782,35 @@ fn permissions(wrapper: &Element) -> Result<StatePermissions, Failure> {
 }
 
 /// `<ExperienceKey>`: the pin's `UUID.Parse`
-/// (`XMRInstCtor.cs` 700-702) — malformed fails the load.
+/// (`XMRInstCtor.cs` 697-699) — malformed fails the load. The text reaches
+/// the parser untouched: the pin skips leading U+0020 only, so a leading tab
+/// throws where a Rust `trim` would not.
 fn experience_key(wrapper: &Element) -> Result<Option<Uuid>, Failure> {
     let Some(element) = wrapper.child("ExperienceKey") else {
         return Ok(None);
     };
-    let text = element.text();
-    let text = text.trim();
-    parse_uuid_field(text, "ExperienceKey").map(Some)
+    parse_uuid_field(&element.text(), "ExperienceKey").map(Some)
 }
 
-/// `<LHeapUse>`: the pin's `int.Parse` (`XMRInstCtor.cs` 704-706) — malformed
-/// fails the load.
+/// `<LHeapUse>`: the pin's `int.Parse` (`XMRInstCtor.cs` 701-703) — malformed
+/// fails the load. The text reaches the parser untouched: the pin's numeric
+/// parse trims U+0009 through U+000D and space only (measured on .NET 10),
+/// the rule [`parse_int32`] applies; a Rust `trim` would admit more.
 fn local_heap_use(wrapper: &Element) -> Result<Option<i32>, Failure> {
     let Some(element) = wrapper.child("LHeapUse") else {
         return Ok(None);
     };
-    parse_int32(element.text().trim(), "LHeapUse").map(Some)
+    parse_int32(&element.text(), "LHeapUse").map(Some)
 }
 
-/// `new UUID(text)`: the strict constructor, which throws `FormatException`
-/// on anything [`ferroan_llsd::parse_uuid_str`] refuses.
+/// `new UUID(text)` (the granter attribute, `XMRInstCtor.cs` 714) and
+/// `UUID.Parse(text)` (`<ExperienceKey>`, 697-699): the pin's constructor and
+/// static Parse skip leading U+0020 only, read the first 36 or 32 characters
+/// and ignore everything after them (`UUID.cs` 92-118 and 642-666 at the
+/// pinned `a3596616`); a text the scan refuses throws `FormatException` and
+/// fails the load.
 fn parse_uuid_field(text: &str, what: &str) -> Result<Uuid, Failure> {
-    ferroan_llsd::parse_uuid_str(text)
+    ferroan_llsd::parse_uuid_lenient_str(text)
         .ok_or_else(|| Failure::Object(format!("{what} is not a UUID")))
 }
 
@@ -1038,9 +1047,10 @@ fn typed_value_body(element: &Element, values: &mut ValueBudget) -> Result<Param
     if kind == "OpenMetaverse.UUID" {
         // `UUID.TryParse(item.InnerText, out val)` with `val` pre-set to the
         // zero key: a text that does not parse answers the zero key, not a
-        // null and not a failure.
+        // null and not a failure. The text reaches the scan untouched — the
+        // pin skips leading U+0020 only and requires spaces after the body.
         return Ok(ParamValue::Uuid(
-            ferroan_llsd::parse_uuid_str(text.trim()).unwrap_or_else(Uuid::nil),
+            ferroan_llsd::parse_uuid_str(&text).unwrap_or_else(Uuid::nil),
         ));
     }
     // The allow-list (`IsAllowedXStateType`, `XMRInstCtor.cs` 1179-1186), in
@@ -1551,11 +1561,14 @@ mod tests {
     }
 
     /// A stream carrying the pending-new-state-code marker and then the
-    /// terminator.
+    /// terminator. The marker is spelled, not imported: the test pins the
+    /// constant's text against the pin's own write (`XMRInstAbstract.cs`
+    /// 1496-1500), so a drift in the constant reddens this test.
     fn marker_blob() -> Vec<u8> {
         let mut blob = blob_prefix();
-        blob.push(NEW_STATE_CODE_MARKER.len() as u8);
-        blob.extend_from_slice(NEW_STATE_CODE_MARKER.as_bytes());
+        let marker = b"**newStateCode**";
+        blob.push(marker.len() as u8);
+        blob.extend_from_slice(marker);
         blob.extend_from_slice(&7_i32.to_le_bytes());
         blob.push(0);
         blob
@@ -1892,6 +1905,88 @@ mod tests {
         );
         let parsed = parse(document(&minimal_blob(), &body).as_bytes()).unwrap();
         assert_eq!(parsed.queue[0].params[0], ParamValue::Uuid(Uuid::nil()));
+    }
+
+    #[test]
+    fn uuid_field_reads_match_the_pin_s_parse_and_constructor() {
+        // `<ExperienceKey>`: the pin's `UUID.Parse` (`XMRInstCtor.cs`
+        // 697-699) skips leading U+0020 only and ignores everything after
+        // the first 36 or 32 characters (`UUID.cs` 642-666 at the pinned
+        // `a3596616`); the granter attribute's `new UUID` (714) reads by the
+        // same rule (`UUID.cs` 92-118).
+        let body = format!(r#"{REQUIRED_HEAD}<ExperienceKey>{GRANTER}xyz</ExperienceKey>"#);
+        let parsed = parse(document(&minimal_blob(), &body).as_bytes()).unwrap();
+        assert_eq!(
+            parsed.experience_key,
+            Some(GRANTER.parse::<Uuid>().unwrap())
+        );
+
+        let body = format!(r#"{REQUIRED_HEAD}<ExperienceKey>  {GRANTER}  </ExperienceKey>"#);
+        let parsed = parse(document(&minimal_blob(), &body).as_bytes()).unwrap();
+        assert_eq!(
+            parsed.experience_key,
+            Some(GRANTER.parse::<Uuid>().unwrap())
+        );
+
+        // A leading tab throws in the pin: only U+0020 is skipped.
+        let body = format!("{REQUIRED_HEAD}<ExperienceKey>\t{GRANTER}</ExperienceKey>");
+        assert!(matches!(
+            parse(document(&minimal_blob(), &body).as_bytes()),
+            Err(Failure::Object(_))
+        ));
+
+        // The granter attribute's tail: the pin's `new UUID` ignores it.
+        let body = format!(
+            r#"<Running>True</Running><DoGblInit>False</DoGblInit><Permissions granter="{GRANTER}xyz" mask="7"/>"#
+        );
+        let parsed = parse(document(&minimal_blob(), &body).as_bytes()).unwrap();
+        assert_eq!(parsed.permissions.granter, GRANTER.parse::<Uuid>().unwrap());
+    }
+
+    #[test]
+    fn heap_and_uuid_param_reads_match_the_pin_s_white_sets() {
+        // `<LHeapUse>`: the pin's `int.Parse` (`XMRInstCtor.cs` 701-703)
+        // trims U+0009 through U+000D and space only, measured on .NET 10 —
+        // a no-break space throws.
+        let nbsp = '\u{A0}';
+        let body = format!("{REQUIRED_HEAD}<LHeapUse>{nbsp}5</LHeapUse>");
+        assert!(matches!(
+            parse(document(&minimal_blob(), &body).as_bytes()),
+            Err(Failure::Object(_))
+        ));
+        // A tab is in the pin's set and parses.
+        let body = format!("{REQUIRED_HEAD}<LHeapUse>\t5</LHeapUse>");
+        let parsed = parse(document(&minimal_blob(), &body).as_bytes()).unwrap();
+        assert_eq!(parsed.local_heap_use, Some(5));
+
+        // The queued UUID parameter: `UUID.TryParse` skips leading U+0020
+        // only and requires spaces after the body, so a tab- or
+        // no-break-space-leading text and a text carrying a tail answer the
+        // zero key.
+        for text in [
+            format!("\t{GRANTER}"),
+            format!("{nbsp}{GRANTER}"),
+            format!("{GRANTER}xyz"),
+        ] {
+            let body = format!(
+                r#"{REQUIRED_HEAD}<EventQueue><Event Name="e"><param type="OpenMetaverse.UUID">{text}</param></Event></EventQueue>"#
+            );
+            let parsed = parse(document(&minimal_blob(), &body).as_bytes()).unwrap();
+            assert_eq!(
+                parsed.queue[0].params[0],
+                ParamValue::Uuid(Uuid::nil()),
+                "{text:?} must answer the zero key"
+            );
+        }
+        // Spaces are skipped and allowed after the body: the text parses.
+        let body = format!(
+            r#"{REQUIRED_HEAD}<EventQueue><Event Name="e"><param type="OpenMetaverse.UUID"> {GRANTER} </param></Event></EventQueue>"#
+        );
+        let parsed = parse(document(&minimal_blob(), &body).as_bytes()).unwrap();
+        assert_eq!(
+            parsed.queue[0].params[0],
+            ParamValue::Uuid(GRANTER.parse::<Uuid>().unwrap())
+        );
     }
 
     #[test]
