@@ -28,6 +28,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::sync::mpsc::{self, Receiver};
+use std::time::{Duration, Instant};
 
 use ferroan_scripting::{
     CHANGED_REGION_START, DEBUG_CHANNEL, EngineLayout, RegionEvent, RegionNote, RegionSink,
@@ -182,9 +183,13 @@ fn event_name(event: &RegionEvent) -> &'static str {
 }
 
 /// One section's run: the thread, its sink, and the collected says, event
-/// completions and throttle warnings. Every command that can drive a session is
-/// synchronous, and a drive hands its notes over before its reply, so the notes
-/// of a drain are all in the channel when the drain returns.
+/// completions and throttle warnings. The commands that drive a session are
+/// synchronous, but one drain's return is not a synchronization point: the
+/// completing drive hands its says and its ran note over microseconds apart
+/// and can run around the pump's reply, so a single quiet-channel pass can
+/// catch the one and miss the other — the miss the listen-cap harness
+/// recorded under load. The notes are therefore collected by a bounded
+/// pump-and-drain wait ([`Run::settle`]), the shape that harness adopted.
 struct Run {
     thread: ScriptThread,
     notes: Receiver<RegionNote>,
@@ -233,7 +238,7 @@ impl Run {
             events: Vec::new(),
             warned: 0,
         };
-        run.drain_notes();
+        run.settle();
         run
     }
 
@@ -252,18 +257,56 @@ impl Run {
             .unwrap();
     }
 
-    /// The pump: drain the scheduler at the current reading and read the state
+    /// The pump: settle the scheduler at the current reading and read the state
     /// back. The drain must converge — a capped drain would leave the comparison
-    /// resting on a half-run session.
+    /// resting on a half-run session — and one converging drain is not a
+    /// synchronization point, so [`Run::settle`] runs the rounds and this reads
+    /// the state once they are done.
     fn pump(&mut self) -> SessionState {
-        let report = self.thread.set_region_clock(Some(self.now)).unwrap();
-        assert!(
-            !report.capped,
-            "the drain hit a cap after {} passes and {} drives",
-            report.passes, report.drives
-        );
-        self.drain_notes();
+        self.settle();
         self.state()
+    }
+
+    /// The bounded wait: pump-and-drain rounds until two consecutive rounds are
+    /// quiet — the pump drove nothing and the drain collected no new note —
+    /// under a deadline whose failure carries the partial `said` and `events`.
+    /// The completing drive can run around a pump's reply and hand its two
+    /// notes over microseconds apart (the listen-cap harness's recorded
+    /// loaded-host miss: the say collected, the ran note missed), so a single
+    /// pass over a quiet channel proves nothing; a round that drove or
+    /// collected something is followed by another, and the queued resumes a
+    /// round trip runs land their notes in a later round's drain. The sleep
+    /// spaces the rounds as the listen-cap harness's does.
+    fn settle(&mut self) {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let mut quiet_rounds = 0;
+        loop {
+            let report = self.thread.set_region_clock(Some(self.now)).unwrap();
+            assert!(
+                !report.capped,
+                "the drain hit a cap after {} passes and {} drives",
+                report.passes, report.drives
+            );
+            let seen = self.said.len() + self.events.len() + self.warned;
+            self.drain_notes();
+            let quiet =
+                report.drives == 0 && self.said.len() + self.events.len() + self.warned == seen;
+            if quiet {
+                quiet_rounds += 1;
+                if quiet_rounds >= 2 {
+                    break;
+                }
+            } else {
+                quiet_rounds = 0;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the session never settled within the bound: said {:?}, events {:?}",
+                self.said,
+                self.events
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     /// The frozen clock to the recorded elapsed offset, and the pump at it.
@@ -895,7 +938,8 @@ fn the_reset_releases_the_listens_the_fresh_state_rearms() {
         "the sixth reset's fresh state_entry ran before its sleep"
     );
     assert_eq!(
-        state.listens, 0, "the reset did not release the session's listens"
+        state.listens, 0,
+        "the reset did not release the session's listens"
     );
 
     // The wake runs the fresh state_entry, which arms its listen again.
