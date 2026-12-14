@@ -835,12 +835,16 @@ impl<D: RegionStore + ?Sized, C: GridClock> GridService<D, C> {
     ///
     /// The snapped box is bounded before the store is asked: a box spanning
     /// more than [`MAXIMUM_RANGE_AREA`] 256 m cells refuses here and reports
-    /// `grid.range-area` (docs/LIMITS.md). The pin reads any four `Int32`
-    /// coordinates; the store answers at most `regions.results` rows from any
-    /// box, so the bound changes no answer an in-bound box could give and
-    /// refuses the world-sized boxes no map or grid client asks for. The area
-    /// is computed in `i64`: the two extents alone reach 2^32 at the ends of
-    /// `i32`, and their product would leave `i64` at a full world box.
+    /// `grid.range-area` (docs/LIMITS.md). An inverted extent is an empty box
+    /// and clamped at zero before the product, so a box inverted on both axes
+    /// — whose two negative extents would otherwise multiply past the bound —
+    /// passes and answers the store's empty list, as the pin's no-check does.
+    /// The pin reads any four `Int32` coordinates; the store answers at most
+    /// `regions.results` rows from any box, so the bound changes no answer an
+    /// in-bound box could give and refuses the world-sized boxes no map or
+    /// grid client asks for. The area is computed in `i64`: the two extents
+    /// alone reach 2^32 at the ends of `i32`, and their product would leave
+    /// `i64` at a full world box.
     pub async fn get_region_range(
         &self,
         scope: Uuid,
@@ -854,8 +858,15 @@ impl<D: RegionStore + ?Sized, C: GridClock> GridService<D, C> {
         let ymin_snap = (ymin / REGION_SIZE) * REGION_SIZE;
         let ymax_snap = (ymax / REGION_SIZE) * REGION_SIZE;
 
-        let cells_x = (i64::from(xmax_snap) - i64::from(xmin_snap)) / i64::from(REGION_SIZE) + 1;
-        let cells_y = (i64::from(ymax_snap) - i64::from(ymin_snap)) / i64::from(REGION_SIZE) + 1;
+        // An inverted extent is an empty box, not a large one: each count is
+        // clamped at zero before the product, so a box inverted on both axes
+        // — two negative extents whose product would be a large positive —
+        // passes as the pin's no-check does and answers the store's empty
+        // list, the way docs/LIMITS.md's row says every inverted area does.
+        let cells_x =
+            ((i64::from(xmax_snap) - i64::from(xmin_snap)) / i64::from(REGION_SIZE) + 1).max(0);
+        let cells_y =
+            ((i64::from(ymax_snap) - i64::from(ymin_snap)) / i64::from(REGION_SIZE) + 1).max(0);
         let area = cells_x.saturating_mul(cells_y);
         check_bound(GRID_RANGE_AREA, MAXIMUM_RANGE_AREA, area)?;
 
@@ -2292,6 +2303,33 @@ mod tests {
             *store.1.lock().unwrap(),
             vec![(0, 0, 261888, 261888)],
             "the refusals never reached the store"
+        );
+    }
+
+    /// A box inverted on both axes is an empty box, not a large one: the two
+    /// extents are each negative, and their product would be a large positive
+    /// past the bound. The pin has no check — `GetRegionRange` (726–739) hands
+    /// the snapped box straight to the store, which answers no row for it —
+    /// so the bound clamps each count at zero and the box passes with the
+    /// store's empty list. Without the clamp this refuses, where the pin and
+    /// docs/LIMITS.md's row both answer the empty list.
+    #[tokio::test]
+    async fn a_box_inverted_on_both_axes_passes_the_area_bound() {
+        let (service, store) = recording_service(Vec::new());
+
+        let regions = service
+            .get_region_range(Uuid::nil(), i32::MAX, i32::MIN, i32::MAX, i32::MIN)
+            .await
+            .expect("a box inverted on both axes is an empty box, not a large one");
+        assert!(regions.is_empty(), "the store answers no row for it");
+
+        // The clamp lets the box reach the store, inverted and all: the
+        // snapped coordinates are what the pin would have handed it too.
+        let snap_max = (i32::MAX / 256) * 256;
+        assert_eq!(
+            *store.1.lock().unwrap(),
+            vec![(snap_max, snap_max, i32::MIN, i32::MIN)],
+            "the passing box reached the store"
         );
     }
 
