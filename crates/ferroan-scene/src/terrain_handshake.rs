@@ -260,17 +260,63 @@ pub type HandshakeBuilder =
 mod tests {
     use super::*;
 
+    /// The default is the pin's fresh region, and the capture measures it.
+    ///
+    /// `RegionSettings.cs` 286-340 declares all four `Elevation1*` at 10 and
+    /// all four `Elevation2*` at 60, and the C# region's own handshake —
+    /// `fixtures/circuit/region-handshake.bin`, whose manifest records
+    /// `terrain_start_heights` and `terrain_height_ranges` — carries those eight
+    /// values and its own four detail ids on the wire. A region whose store gave
+    /// nothing starts from this default, so none of it is a Ferroan choice, and
+    /// reading the values off the capture rather than off `Default`'s own
+    /// literals is what makes each assertion below able to fail. The `pbr` half
+    /// has no capture to read — the pin's `TerrainPBR1` to `_4` start at
+    /// `UUID.Zero` (257-282) and only `Scene`'s texture fill puts the defaults
+    /// there — so `ferroan-region`'s cross-crate test pins it against
+    /// `HandshakeConfig::for_region`, the other place the pair is written.
     #[test]
     fn the_default_is_the_fresh_region_the_handshake_starts_from() {
+        let capture = include_bytes!("../../../fixtures/circuit/region-handshake.bin");
+        let packet = ferroan_protocol::packet::parse_packet(capture).expect("the capture parses");
+        let sent = packet
+            .decode::<msgs::RegionHandshake>()
+            .expect("the capture is a RegionHandshake");
         let settings = TerrainSettings::default();
-        assert_eq!(settings.textures, settings.pbr);
-        assert_eq!(settings.start_heights, [10.0; 4]);
-        assert_eq!(settings.height_ranges, [60.0; 4]);
-        assert_eq!(
-            settings.textures[0],
-            Uuid::from_u128(DEFAULT_TEXTURES[0]),
-            "the classic default texture"
-        );
+
+        // 286-340 and the wire's eight elevations, SW, NW, SE, NE.
+        let heights = [
+            sent.region_info.terrain_start_height00,
+            sent.region_info.terrain_start_height01,
+            sent.region_info.terrain_start_height10,
+            sent.region_info.terrain_start_height11,
+        ];
+        let ranges = [
+            sent.region_info.terrain_height_range00,
+            sent.region_info.terrain_height_range01,
+            sent.region_info.terrain_height_range10,
+            sent.region_info.terrain_height_range11,
+        ];
+        for index in 0..4 {
+            assert_eq!(
+                settings.start_heights[index], heights[index] as f64,
+                "Elevation1 corner {index}"
+            );
+            assert_eq!(
+                settings.height_ranges[index], ranges[index] as f64,
+                "Elevation2 corner {index}"
+            );
+        }
+        // 225-254: the capture's four detail ids, which `DEFAULT_TEXTURES`
+        // also carries.
+        let details = [
+            sent.region_info.terrain_detail0,
+            sent.region_info.terrain_detail1,
+            sent.region_info.terrain_detail2,
+            sent.region_info.terrain_detail3,
+        ];
+        for index in 0..4 {
+            assert_eq!(settings.textures[index], details[index], "corner {index}");
+        }
     }
 
     #[test]
