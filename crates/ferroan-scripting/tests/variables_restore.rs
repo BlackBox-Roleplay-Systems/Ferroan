@@ -211,6 +211,31 @@ fn recorded_says(section: &str) -> Vec<String> {
     lines
 }
 
+/// One section's recorded `running` fact, parsed from the recording's own
+/// line — the plan's flag is compared against it, not against a literal.
+fn recorded_running(section: &str) -> bool {
+    match section_fact(section, "running").as_str() {
+        "true" => true,
+        "false" => false,
+        other => panic!("the recording's {section} running line carries {other:?}"),
+    }
+}
+
+/// The recording's `state` line resolved through the script's own name
+/// table: the index the plan and the engine must land on. Derived, not a
+/// literal, so a regenerated recording with a different state name moves
+/// the expectation through the same table the reader walks — and a name the
+/// script does not declare reddens here.
+fn recorded_state_index(section: &str) -> i32 {
+    let (_, names) = tables();
+    let name = section_fact(section, "state");
+    let index = names
+        .iter()
+        .position(|entry| entry == &name)
+        .unwrap_or_else(|| panic!("the script's state table carries no {name}"));
+    i32::try_from(index).expect("the name table is short")
+}
+
 /// A fact line of one section, as its value.
 fn section_fact(section: &str, key: &str) -> String {
     let prefix = format!("{key} ");
@@ -235,17 +260,17 @@ fn the_plan_matches_the_recording_line_for_line() {
     assert_eq!(names, ["default", "two"]);
     let plan = plan_document(DOCUMENT.as_bytes(), &globals, &names)
         .unwrap_or_else(|e| panic!("the restore document: {e}"));
-    assert_eq!(plan.state_name, "two");
-    assert_eq!(plan.state_index, 1);
-    assert!(plan.running);
+    assert_eq!(plan.state_name, section_fact("restore", "state"));
+    assert_eq!(plan.state_index, recorded_state_index("restore"));
+    assert_eq!(plan.running, recorded_running("restore"));
 
     let produced: Vec<String> = plan.outcomes.iter().map(line).collect();
     assert_eq!(produced, recorded_section("restore"));
 
     let stopped = plan_document(STOPPED.as_bytes(), &globals, &names)
         .unwrap_or_else(|e| panic!("the stopped document: {e}"));
-    assert!(!stopped.running);
-    assert_eq!(stopped.state_index, 1);
+    assert_eq!(stopped.running, recorded_running("stopped"));
+    assert_eq!(stopped.state_index, recorded_state_index("stopped"));
     let stopped_lines: Vec<String> = stopped.outcomes.iter().map(line).collect();
     assert_eq!(stopped_lines, recorded_section("stopped"));
 }
@@ -535,7 +560,11 @@ fn the_restored_key_is_a_key_not_a_plain_string() {
             None,
         )
         .expect("the restore starts");
-    assert_eq!(start.current_state, 1, "the recording's `state two`");
+    assert_eq!(
+        start.current_state,
+        recorded_state_index("restore"),
+        "the recording's `state` line, through the script's own name table"
+    );
     assert!(start.failure.is_none());
     // The gate passed and the seven lines are the recording's: a plain
     // string in the slot answers the comparison false and the else line is
@@ -579,12 +608,25 @@ fn the_restore_end_to_end_says_the_recording_lines() {
             None,
         )
         .expect("the restore starts");
-    // The import moved the script to state two and the document ran.
-    assert_eq!(start.current_state, 1, "the recording's `state two`");
-    assert!(start.plan.as_ref().is_some_and(|plan| plan.running));
+    // The import moved the script to the recording's state and the document
+    // ran.
+    assert_eq!(
+        start.current_state,
+        recorded_state_index("restore"),
+        "the recording's `state` line, through the script's own name table"
+    );
+    assert_eq!(
+        start.plan.as_ref().map(|plan| plan.running),
+        Some(recorded_running("restore")),
+        "the recording's `running` line"
+    );
     assert!(start.failure.is_none());
     // The readouts: the import posts no state_entry, the region-start
-    // changed is owed and ran, and the start finished.
+    // changed is owed and ran, and the start finished. The recording's
+    // `state-entry` line is what these readouts answer — "none" is the
+    // import's cleared pending events — and a regenerated recording
+    // carrying another value reddens here before the boolean.
+    assert_eq!(section_fact("restore", "state-entry"), "none");
     assert!(!start.start.queued_state_entry);
     assert!(start.start.queued_changed);
     assert!(!start.start.ran_state_entry);
@@ -639,7 +681,11 @@ fn a_later_drive_of_the_restore_session_reads_the_placed_globals() {
             None,
         )
         .expect("the restore starts");
-    assert_eq!(start.current_state, 1, "the recording's `state two`");
+    assert_eq!(
+        start.current_state,
+        recorded_state_index("restore"),
+        "the recording's `state` line, through the script's own name table"
+    );
     let want: Vec<String> = recorded_says("restore")
         .iter()
         .map(|line| expected_say(line))
@@ -695,7 +741,11 @@ fn an_unparsable_uuid_reaches_the_scripts_key_slot_as_the_zero() {
         start.failure.is_none(),
         "the zero fallback places the entry"
     );
-    assert_eq!(start.current_state, 1, "the recording's `state two`");
+    assert_eq!(
+        start.current_state,
+        recorded_state_index("restore"),
+        "the recording's `state` line, through the script's own name table"
+    );
     // The seven says, the recording's lines with gk's at the zero.
     let says: Vec<String> = start_says(&notes).iter().map(say_text).collect();
     let want: Vec<String> = recorded_says("restore")
@@ -733,9 +783,17 @@ fn the_stopped_section_holds_paused_without_a_say() {
             None,
         )
         .expect("the stopped start runs");
-    // The import moved the script to state two; nothing ran.
-    assert_eq!(start.current_state, 1);
-    assert!(start.plan.as_ref().is_some_and(|plan| !plan.running));
+    // The import moved the script to the recording's state; nothing ran.
+    assert_eq!(
+        start.current_state,
+        recorded_state_index("stopped"),
+        "the recording's stopped `state` line, through the script's name table"
+    );
+    assert_eq!(
+        start.plan.as_ref().map(|plan| plan.running),
+        Some(recorded_running("stopped")),
+        "the recording's stopped `running` line"
+    );
     assert!(start.failure.is_none());
     assert!(!start.start.queued_changed);
     assert!(!start.start.ran_changed);
