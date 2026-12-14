@@ -416,6 +416,7 @@ pub(crate) struct GridServiceDatabases<'a> {
     pub(crate) griduser: Option<&'a Path>,
     pub(crate) agentprefs: Option<&'a Path>,
     pub(crate) avatar: Option<&'a Path>,
+    pub(crate) inventory: Option<&'a Path>,
 }
 
 /// One `ferroan-robust` for the grid `--rust` services named here.
@@ -441,6 +442,7 @@ pub(crate) fn start_grid_services(
         griduser: griduser_database,
         agentprefs: agentprefs_database,
         avatar: avatar_database,
+        inventory: inventory_database,
     } = databases;
     if asset_database.is_none()
         && account_database.is_none()
@@ -448,9 +450,10 @@ pub(crate) fn start_grid_services(
         && griduser_database.is_none()
         && agentprefs_database.is_none()
         && avatar_database.is_none()
+        && inventory_database.is_none()
     {
         return Err(
-            "ferroan-robust needs an asset, account, auth, griduser, agentprefs or avatar database"
+            "ferroan-robust needs an asset, account, auth, griduser, agentprefs, avatar or inventory database"
                 .to_string(),
         );
     }
@@ -544,6 +547,25 @@ pub(crate) fn start_grid_services(
              LocalServiceModule = \"OpenSim.Services.AvatarService.dll:AvatarService\"\n    \
              StorageProvider = \"OpenSim.Data.SQLite.dll\"\n    \
              ConnectionString = \"Data Source={db};Version=3;\"\n"
+        ));
+    }
+    if let Some(database) = inventory_database {
+        if asset_database.is_some()
+            || account_database.is_some()
+            || auth_database.is_some()
+            || griduser_database.is_some()
+            || agentprefs_database.is_some()
+            || avatar_database.is_some()
+        {
+            ini.push('\n');
+        }
+        let db = database.display();
+        ini.push_str(&format!(
+            "[InventoryService]\n    \
+             LocalServiceModule = \"OpenSim.Services.InventoryService.dll:XInventoryService\"\n    \
+             StorageProvider = \"OpenSim.Data.SQLite.dll\"\n    \
+             ConnectionString = \"Data Source={db};Version=3;\"\n    \
+             AllowDelete = true\n"
         ));
     }
     if let Some(metrics) = metrics_port {

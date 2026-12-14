@@ -161,6 +161,9 @@ pub(super) fn run(bulk: bool) -> Result<String, String> {
                 &mut robust,
                 None,
                 None,
+                // The memory run serves no Rust inventory service, so the
+                // skeleton stays on C# Robust's private port.
+                None,
                 robust_private,
                 AccountSeed {
                     first,

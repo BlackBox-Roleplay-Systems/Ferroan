@@ -315,6 +315,8 @@ jobs:
         run: cargo xtask live run login grid
       - name: Check login with the Rust avatar service
         run: cargo xtask live run login grid --rust avatar
+      - name: Check login with the Rust inventory service
+        run: cargo xtask live run login grid --rust inventory
       - name: Compare C# and Ferroan authentication services
         run: cargo xtask live compare auth
       - name: Compare C# and Ferroan grid-user services
