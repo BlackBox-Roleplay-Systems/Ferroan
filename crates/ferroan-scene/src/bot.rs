@@ -39,11 +39,20 @@
 //      423–431, the `osNpcCreate` create door 434–446, `CreateBotIn` 486–556,
 //      `RemoveBot` 558–574, `IsBot` 576–580, `GetBotOwner` 590–594 and
 //      `BotRegisterForPathUpdateEvents`' registration 1782–1791)
+//     (Q634 adds the navigation and follow state the same record carries:
+//      `StopAllMovement`'s clears 329–343, `SetBotNavigationPoints`
+//      620–647, `TeleportBot` 650–659, `HoldBot` 662–667,
+//      `MoveToNextNavPoint` 672–741, the nav poll's arrival and wait passes
+//      749–786 and the follow pass 810–818, `StartFollowingAvatar`
+//      1082–1105, the follow distance constants 1107–1110,
+//      `ReadFollowOptions` 1116–1142 and the arrival test 778–780)
 //   Source/OpenSim.Region.Framework/Interfaces/IBotManager.cs
-//     (the `IBotManager` surface 77–251, `TravelMode` 63–70)
+//     (the `IBotManager` surface 77–251, `TravelMode` 63–70, and Q634 adds
+//      `BotMovementResult` 51–57)
 //   Source/OpenSim.Region.OptionalModules/World/NPC/NPCModule.cs
 //     (`CheckPermissions` 451–467 and its private overload 482–486, the
-//      predicate the remove door's gate reads)
+//      predicate the remove door's gate reads, and Q634 adds
+//      `StopMoveToTarget` 274–292, the stop the movement doors run)
 //   the OpenMetaverse build Tranquillity ships — the NuGet packages
 //     `UtopiaSkye.OpenMetaverse.Types` 1.2.9 (`Utils.MD5String`, `UUID.Parse`),
 //     which `OutfitKey` 326 calls. The pin's own tree holds no `Utils.cs` under
@@ -86,6 +95,16 @@
 //! no persistence call either: the remove's one persistence statement
 //! (`m_persistence?.OnBotRemoved`, 573) reaches a manager P5.45a builds, and
 //! Ferroan's session holds no such manager yet.
+//!
+//! Q634 (P5.46) adds the navigation and follow half of the same record: the
+//! waypoint state `SetBotNavigationPoints` (620–647) stores and the nav poll
+//! (749–837) reads, the follow state `StartFollowingAvatar` (1082–1105) and
+//! `ReadFollowOptions` (1116–1142) store, and the two enums the doors answer
+//! with (`TravelMode`, `BotMovementResult`). The movement itself runs on the
+//! frame's scene methods, which cite their pin lines there; the wander, pause,
+//! speed and teleport-fallback fields (75, 94–99, 113–114) are P5.46a's and
+//! the collision and path-event fields (101–103, 123–134) are P5.47b's, and
+//! none of those is here.
 
 use std::collections::HashMap;
 
@@ -169,9 +188,10 @@ pub fn outfit_key(owner: Uuid, outfit_name: &str) -> Uuid {
 }
 
 /// The bot record: `BotData`'s session fields (`BotManager.cs` 63–66) as the
-/// create stores them (541–547). The navigation, collision, profile, tag and
-/// wander fields the same class carries belong to P5.46, P5.47 and P5.47c and
-/// are not here.
+/// create stores them (541–547), plus the navigation and follow state Q634
+/// adds (76–91, 108–121). The collision, profile, tag, wander, pause and
+/// speed fields the same class carries (68–75, 94–103, 113–114, 123–134)
+/// belong to P5.46a, P5.47 and P5.47b and are not here.
 #[derive(Clone, Debug)]
 pub struct BotRecord {
     /// `BotData.BotID` (543): the NPC's agent id, which `CreateNPC` drew or
@@ -189,6 +209,371 @@ pub struct BotRecord {
     /// for `bot_update` (427–429, 1782–1791), each at most once. The event
     /// itself is P5.47b; nothing reads this list until then.
     pub path_scripts: Vec<Uuid>,
+    /// `BotData.NavPoints` (76): the waypoint list `SetBotNavigationPoints`
+    /// stores (628), or `None` for the pin's null — before the first set and
+    /// after `StopAllMovement` (334) clears it.
+    pub nav_points: Option<Vec<[f32; 3]>>,
+    /// `BotData.NavModes` (77): the travel modes parallel to the waypoints
+    /// (629). The pin keeps the list the door was given, which may be shorter
+    /// than the points — the poll falls back to `Walk` past its end (706–708)
+    /// — and may not be null, which the door's binding never passes; Ferroan
+    /// holds an empty list for both cases.
+    pub nav_modes: Vec<TravelMode>,
+    /// `BotData.NavIndex` (78): the node the next move goes to, reset to 0 by
+    /// `SetBotNavigationPoints` (631) and by the follow-indefinitely loop
+    /// (690), and past the list's end when the path is done.
+    pub nav_index: usize,
+    /// `BotData.NavFollowIndefinitely` (80): `BOT_MOVEMENT_TYPE` option 0 at
+    /// 1 (639–640) repeats the path from the first point instead of reporting
+    /// the move complete (685–694).
+    pub nav_follow_indefinitely: bool,
+    /// `BotData.NavTeleportAfterMs` (81): `BOT_MOVEMENT_TELEPORT_AFTER`
+    /// option 1 in seconds times 1000 (636, 641–642), the 60 s default (166)
+    /// when the option is absent or not a number. Nothing reads it until
+    /// P5.46a's teleport fallback; the pin stores it here the same way.
+    pub nav_teleport_after_ms: i64,
+    /// `BotData.CurrentNavTarget` (108): the node the bot was last sent to,
+    /// which the arrival test (778–780) measures against.
+    pub current_nav_target: [f32; 3],
+    /// `BotData.NavInFlight` (109): the bot is walking to `CurrentNavTarget`
+    /// and the poll's arrival pass owns it (756, 775–790).
+    pub nav_in_flight: bool,
+    /// `BotData.NavNoFly` and `NavRunning` (110): how the bot was sent to
+    /// `CurrentNavTarget`, which the pause's resume (1288–1295, P5.46a) sends
+    /// again. The pin stores them with the move (734–735); nothing in this row
+    /// reads them.
+    pub nav_no_fly: bool,
+    pub nav_running: bool,
+    /// `BotData.NavWaiting` (119): a `Wait` node or the follow-indefinitely
+    /// loop's hand-off holds the bot (662–667), and the poll's wait pass ends
+    /// the hold at `NavWaitUntil` (763–773).
+    pub nav_waiting: bool,
+    /// `BotData.NavWaitUntil` (120): `Environment.TickCount64` plus the hold's
+    /// milliseconds (664). Ferroan reads the same monotonic clock the frame's
+    /// other deadlines do.
+    pub nav_wait_until: i64,
+    /// `BotData.IsFollowing` (82): the follow pass of the poll owns the bot
+    /// (811–818).
+    pub is_following: bool,
+    /// `BotData.FollowTarget` (83): the avatar the bot follows, or the zero id
+    /// after `StopAllMovement` (331).
+    pub follow_target: Uuid,
+    /// `BotData.FollowLost` (85): `BOT_MOVE_AVATAR_LOST` was raised and the
+    /// avatar has not come back since. The raise itself is P5.47b's event; the
+    /// flag the follow step reads and clears (1176–1181, 1216–1221) is here.
+    pub follow_lost: bool,
+    /// `BotData.FollowAllowRunning`, `FollowAllowFlying`, `FollowAllowJumping`
+    /// and `FollowNeedsSight` (87): `ReadFollowOptions` (1116–1142) resolves
+    /// them, the first three defaulting to yes and the last to no.
+    pub follow_allow_running: bool,
+    pub follow_allow_flying: bool,
+    pub follow_allow_jumping: bool,
+    pub follow_needs_sight: bool,
+    /// `BotData.FollowOffset` (88): `BOT_FOLLOW_OFFSET` (4), added to the
+    /// avatar's position before the clamp (1170–1176).
+    pub follow_offset: [f32; 3],
+    /// `BotData.FollowStartDistance`, `FollowStopDistance` and
+    /// `FollowLostDistance` (89): the three metres `ReadFollowOptions`
+    /// resolves (1107–1109, 1136–1139). The field initials are the pin's
+    /// zeroes; only `StartFollowingAvatar` gives them meaning.
+    pub follow_start_distance: f32,
+    pub follow_stop_distance: f32,
+    pub follow_lost_distance: f32,
+    /// `BotData.FollowAtAvatar` (90): the bot stopped beside the avatar
+    /// (Halcyon `m_toAvatar`), which swaps the stop distance for the start
+    /// distance until the avatar draws away again (1183–1194).
+    pub follow_at_avatar: bool,
+    /// `BotData.FollowJumpAttempts` (91): Halcyon `NumberOfTimesJumpAttempted`,
+    /// the counter the follow step's climb logic reads and writes (1196–1231).
+    pub follow_jump_attempts: i32,
+}
+
+impl BotRecord {
+    /// A record the create stores (541–550): the three session fields the door
+    /// gives and the empty path-event list, with the navigation and follow
+    /// fields at the pin's field initials (76–91, 108–121) — the waypoint list
+    /// at the pin's null, the mode list empty, the follow distances at the
+    /// pin's zeroes, which only `StartFollowingAvatar`'s option read (1121)
+    /// gives meaning to, and the teleport-after at the 60 s default (81).
+    pub(crate) fn new(bot_id: Uuid, owner: Uuid, script_item: Uuid) -> Self {
+        Self {
+            bot_id,
+            owner,
+            script_item,
+            path_scripts: Vec::new(),
+            nav_points: None,
+            nav_modes: Vec::new(),
+            nav_index: 0,
+            nav_follow_indefinitely: false,
+            nav_teleport_after_ms: DEFAULT_TELEPORT_AFTER_MS,
+            current_nav_target: [0.0; 3],
+            nav_in_flight: false,
+            nav_no_fly: false,
+            nav_running: false,
+            nav_waiting: false,
+            nav_wait_until: 0,
+            is_following: false,
+            follow_target: Uuid::nil(),
+            follow_lost: false,
+            follow_allow_running: false,
+            follow_allow_flying: false,
+            follow_allow_jumping: false,
+            follow_needs_sight: false,
+            follow_offset: [0.0; 3],
+            follow_start_distance: 0.0,
+            follow_stop_distance: 0.0,
+            follow_lost_distance: 0.0,
+            follow_at_avatar: false,
+            follow_jump_attempts: 0,
+        }
+    }
+}
+
+/// `IBotManager.cs` 63–70: the travel modes a waypoint carries, whose values
+/// match the `BOT_TRAVELMODE_*` LSL constants. The pin's enum starts at 1; a
+/// mode the enum does not name arrives as none of them and takes the walk
+/// branch of `MoveToNextNavPoint` (710–740), as an unnamed mode does there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TravelMode {
+    /// `BOT_TRAVELMODE_WALK`.
+    Walk = 1,
+    /// `BOT_TRAVELMODE_RUN`.
+    Run = 2,
+    /// `BOT_TRAVELMODE_FLY`.
+    Fly = 3,
+    /// `BOT_TRAVELMODE_TELEPORT`: the point is written onto the bot at once
+    /// (650–659, 713–720).
+    Teleport = 4,
+    /// `BOT_TRAVELMODE_WAIT`: the bot stands for the point's X seconds
+    /// (721–729).
+    Wait = 5,
+}
+
+/// `IBotManager.cs` 51–57: the verdict `StartFollowingAvatar` (1082–1105)
+/// answers with. `Error` is the pin's declaration and nothing on this pin
+/// returns it; the Phlox door maps the other three to the LSL integers −1, −2
+/// and 0 (`LSLSystemAPI.cs` 18999–19001), which is P4.G26.5's binding.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BotMovementResult {
+    /// `Success = 0`.
+    Success = 0,
+    /// `BotNotFound = -1`: the gate answered null (1086, 1089).
+    BotNotFound = -1,
+    /// `UserNotFound = -2`: the scene holds no presence under the target
+    /// (1092).
+    UserNotFound = -2,
+    /// `Error = -3`: declared, never returned at this pin.
+    Error = -3,
+}
+
+/// One value of the options dictionaries both movement doors take
+/// (`Dictionary<int, object>`, 621 and 1083). The pin reads three types and
+/// ignores every other (`type is int`, 639; `after is int || after is float`,
+/// 641; `v is Vector3`, 1134): a value the binding cannot carry in one of the
+/// three never reaches the door, as a string or key the pin's type tests skip.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum BotOptionValue {
+    /// An `int` value.
+    Int(i32),
+    /// A `float` value.
+    Float(f32),
+    /// A `Vector3` value, which only `BOT_FOLLOW_OFFSET` (4) reads (1134).
+    Vector([f32; 3]),
+}
+
+/// The options map, keyed the pin's `int` keys are. A .NET dictionary answers
+/// `TryGetValue` on one key and `ReadFollowOptions` walks every pair writing
+/// distinct fields (1126–1140), so no pair order is observable and Ferroan's
+/// sorted order cannot differ from the pin's undefined one.
+pub type BotOptions = std::collections::BTreeMap<i32, BotOptionValue>;
+
+/// The door input of `SetBotNavigationPoints` (620–621): the waypoint list,
+/// the travel modes parallel to it, and the options. The bound
+/// [`nav_lists_within_bound`] charges both lists before any of it is kept.
+#[derive(Clone, Debug)]
+pub struct BotNavigation {
+    /// `positions` (621): the waypoints, each a world position. A `Wait`
+    /// point's seconds ride its X (723–727).
+    pub points: Vec<[f32; 3]>,
+    /// `travelModes` (621): the mode of each waypoint, read by index with a
+    /// `Walk` fallback past the list's end (706–708).
+    pub modes: Vec<TravelMode>,
+    /// `options` (621): `BOT_MOVEMENT_TYPE` (0) and `BOT_MOVEMENT_TELEPORT_AFTER`
+    /// (1), read at 637–643. The pin keeps the dictionary on the record (630)
+    /// and nothing ever reads it back; Ferroan parses it at the door and keeps
+    /// the two resolved fields, so no unbounded dictionary is retained.
+    pub options: BotOptions,
+}
+
+/// `BotManager.cs` 162: the nav poll's interval in milliseconds. The pin runs
+/// it on a `System.Timers.Timer` (190–193); the frame's tick stands in for
+/// that clock as it does for every other driver (D6), and each pass fires at
+/// the first tick past its deadline.
+pub(crate) const NAV_POLL_INTERVAL_MS: u64 = 500;
+
+/// `BotManager.cs` 163: `NAV_ARRIVAL_TOLERANCE`, metres, horizontal. The
+/// arrival test (778–780) compares the squared horizontal distance against
+/// its square, so a bot exactly this far out has arrived.
+pub(crate) const NAV_ARRIVAL_TOLERANCE: f32 = 1.5;
+
+/// `BotManager.cs` 166: `DEFAULT_TELEPORT_AFTER_MS`, the 60 s the pin's field
+/// initial (81) and option 1's default (636) give. P5.46a's fallback reads it.
+pub(crate) const DEFAULT_TELEPORT_AFTER_MS: i64 = 60_000;
+
+/// `BotManager.cs` 1107–1110: the three follow distances' defaults
+/// (Halcyon `AvatarFollowerDescription`) and the jump impulse `ScenePresenceAnimator`
+/// gives an avatar's jump. Ferroan's walking stand-in has no actor to raise the
+/// impulse on — its jump does nothing, as `crate::animation` records for the
+/// stand-in — and the divergence is in docs/found/Q634.md.
+pub(crate) const DEFAULT_STOP_FOLLOW_DISTANCE: f32 = 2.0;
+pub(crate) const DEFAULT_START_FOLLOW_DISTANCE: f32 = 3.0;
+pub(crate) const DEFAULT_LOST_AVATAR_DISTANCE: f32 = 1000.0;
+pub(crate) const FOLLOW_JUMP_IMPULSE: f32 = 9.4;
+
+/// Waypoints one navigation set may carry (Q634, `region.bot-nav-points`). The
+/// pin reads no cap: 628 keeps the list as given and the poll walks it. The
+/// bound is far past any patrolled route and also bounds the teleport chain's
+/// recursion (713–720) at the same number.
+pub(crate) const NAV_POINTS_CAP: usize = 1024;
+
+/// The route the navigation door reports its bound under, beside the create
+/// door's ([`CREATE_ROUTE`]).
+pub(crate) const NAV_ROUTE: &str = "bot.navigation";
+
+/// Charge the waypoint bound before any of the two lists is kept (Q634,
+/// `region.bot-nav-points`): the pin reads no cap (628–629 keep both lists as
+/// given), and the travel-mode list is charged against the same id because it
+/// rides the same script input and the pin indexes it only while the index
+/// stays below the waypoint count (706–708). Past the cap the door refuses the
+/// whole set, leaving the record as it was, and reports the length that
+/// breached — the waypoint list first, as its argument order runs.
+pub(crate) fn nav_lists_within_bound(points: usize, modes: usize, route: &str) -> bool {
+    for observed in [points, modes] {
+        if observed > NAV_POINTS_CAP {
+            ferroan_diag::refuse(
+                ferroan_diag::BOT_NAV_POINTS,
+                ferroan_diag::Kind::Hard,
+                NAV_POINTS_CAP as u64,
+                observed as u64,
+                route,
+            );
+            return false;
+        }
+    }
+    true
+}
+
+/// `BotManager.cs` 778–780's arrival test: the squared horizontal distance to
+/// the node against the tolerance's square. The vertical offset never counts —
+/// a bot 10 m above its node with no horizontal offset has arrived — and the
+/// test is `<=`, so exactly 1.5 m out has arrived.
+pub(crate) fn arrived_horizontal(dx: f32, dy: f32) -> bool {
+    dx * dx + dy * dy <= NAV_ARRIVAL_TOLERANCE * NAV_ARRIVAL_TOLERANCE
+}
+
+/// The navigation options `SetBotNavigationPoints` resolves (633–643):
+/// `BOT_MOVEMENT_TYPE` (0) at the integer 1 repeats the path, and
+/// `BOT_MOVEMENT_TELEPORT_AFTER` (1) at an integer or float is the seconds
+/// before an unreached point teleports, times 1000 as the pin forms it
+/// (`(long)(Convert.ToSingle(after) * 1000f)`, 642). An option that is
+/// neither type — and one the map does not hold — leaves the field at its
+/// default, as the pin's `TryGetValue` and type tests do.
+pub(crate) fn read_nav_options(options: &BotOptions) -> (bool, i64) {
+    let follow_indefinitely = matches!(options.get(&0), Some(BotOptionValue::Int(1)));
+    let teleport_after_ms = match options.get(&1) {
+        Some(BotOptionValue::Int(seconds)) => (*seconds as f32 * 1000.0_f32) as i64,
+        Some(BotOptionValue::Float(seconds)) => (*seconds * 1000.0_f32) as i64,
+        _ => DEFAULT_TELEPORT_AFTER_MS,
+    };
+    (follow_indefinitely, teleport_after_ms)
+}
+
+/// The follow options `ReadFollowOptions` (1116–1142) resolves: the three
+/// allowances and the sight requirement at the integer 1 (keys 1, 2, 3 and 5),
+/// the offset at a `Vector3` (key 4), and the three distances at an integer or
+/// float through `Convert.ToSingle` (keys 6, 7 and 8). The allowances default
+/// to yes and the sight requirement to no (1121–1125); a key the pin's switch
+/// does not name is skipped, and a named key whose value is the wrong type is
+/// skipped by the `if (v is …)` guards (1128–1139).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct FollowSettings {
+    pub allow_running: bool,
+    pub allow_flying: bool,
+    pub allow_jumping: bool,
+    pub needs_sight: bool,
+    pub offset: [f32; 3],
+    pub start_distance: f32,
+    pub stop_distance: f32,
+    pub lost_distance: f32,
+}
+
+impl FollowSettings {
+    /// The defaults of 1121–1125, which the option read starts from.
+    fn defaults() -> Self {
+        Self {
+            allow_running: true,
+            allow_flying: true,
+            allow_jumping: true,
+            needs_sight: false,
+            offset: [0.0; 3],
+            start_distance: DEFAULT_START_FOLLOW_DISTANCE,
+            stop_distance: DEFAULT_STOP_FOLLOW_DISTANCE,
+            lost_distance: DEFAULT_LOST_AVATAR_DISTANCE,
+        }
+    }
+}
+
+/// `ReadFollowOptions`' walk (1126–1140): every pair in turn, each key
+/// writing its own field past the type guard, so the sorted walk answers
+/// the same settings as the pin's dictionary order. A free function because
+/// `BotOptions` is the standard map's alias and the orphan rule carries no
+/// inherent impl for it.
+pub(crate) fn follow_settings(options: &BotOptions) -> FollowSettings {
+    let mut settings = FollowSettings::defaults();
+    for (key, value) in options {
+        let number = matches!(value, BotOptionValue::Int(_) | BotOptionValue::Float(_));
+        match key {
+            1 => {
+                if let BotOptionValue::Int(run) = value {
+                    settings.allow_running = *run == 1;
+                }
+            }
+            2 => {
+                if let BotOptionValue::Int(fly) = value {
+                    settings.allow_flying = *fly == 1;
+                }
+            }
+            3 => {
+                if let BotOptionValue::Int(jump) = value {
+                    settings.allow_jumping = *jump == 1;
+                }
+            }
+            4 => {
+                if let BotOptionValue::Vector(offset) = value {
+                    settings.offset = *offset;
+                }
+            }
+            5 => {
+                if let BotOptionValue::Int(sight) = value {
+                    settings.needs_sight = *sight == 1;
+                }
+            }
+            6..=8 if number => {
+                let metres = match value {
+                    BotOptionValue::Int(one) => *one as f32,
+                    BotOptionValue::Float(one) => *one,
+                    BotOptionValue::Vector(_) => 0.0,
+                };
+                match key {
+                    6 => settings.start_distance = metres,
+                    7 => settings.stop_distance = metres,
+                    _ => settings.lost_distance = metres,
+                }
+            }
+            _ => {}
+        }
+    }
+    settings
 }
 
 /// The door input of the frame's bot create: one `BotManager.CreateBot` call,
@@ -352,6 +737,22 @@ impl BotSession {
     /// The record, for the frame's remove door.
     pub(crate) fn record(&self, bot: Uuid) -> Option<&BotRecord> {
         self.bots.get(&bot)
+    }
+
+    /// The record for mutation, for the frame's navigation and follow doors
+    /// (Q634). The pin's `GetBot` (267–274) answers the session's own entry
+    /// under its `lock (m_bots)`, which is the frame thread's own turn here.
+    pub(crate) fn record_mut(&mut self, bot: Uuid) -> Option<&mut BotRecord> {
+        self.bots.get_mut(&bot)
+    }
+
+    /// The ids the session holds, as a snapshot. The pin's nav poll builds its
+    /// in-flight and following lists under the lock (751–757, 810–814) and
+    /// works them outside it; the frame is one thread, so the snapshot is the
+    /// same list and a bot another bot's pass just changed is answered by its
+    /// own state when its turn comes, as it is at the pin.
+    pub(crate) fn ids(&self) -> Vec<Uuid> {
+        self.bots.keys().copied().collect()
     }
 
     /// The outfit store the create reads (497–504).
@@ -665,12 +1066,7 @@ mod tests {
         let bot = Uuid::new_v4();
         let first = Uuid::new_v4();
         let second = Uuid::new_v4();
-        session.store(BotRecord {
-            bot_id: bot,
-            owner: Uuid::new_v4(),
-            script_item: first,
-            path_scripts: Vec::new(),
-        });
+        session.store(BotRecord::new(bot, Uuid::new_v4(), first));
         session.register_path_script(bot, first);
         session.register_path_script(bot, first);
         session.register_path_script(bot, second);
@@ -707,5 +1103,167 @@ mod tests {
             before + 2,
             "the write charges the same bound"
         );
+    }
+
+    /// The enum values are the pin's `BOT_TRAVELMODE_*` and `BOT_MOVE_*`
+    /// constants (`IBotManager.cs` 51–70): a mode or a verdict spelled by a
+    /// wrong number would key the pin's own tables differently, and the values
+    /// are the ones the Phlox door maps (`LSLSystemAPI.cs` 18999–19001).
+    #[test]
+    fn the_enums_carry_the_pins_values() {
+        assert_eq!(TravelMode::Walk as i32, 1);
+        assert_eq!(TravelMode::Run as i32, 2);
+        assert_eq!(TravelMode::Fly as i32, 3);
+        assert_eq!(TravelMode::Teleport as i32, 4);
+        assert_eq!(TravelMode::Wait as i32, 5);
+        assert_eq!(BotMovementResult::Success as i32, 0);
+        assert_eq!(BotMovementResult::BotNotFound as i32, -1);
+        assert_eq!(BotMovementResult::UserNotFound as i32, -2);
+        assert_eq!(BotMovementResult::Error as i32, -3);
+    }
+
+    /// The waypoint bound (Q634, `region.bot-nav-points`): the cap itself is
+    /// admitted and the one above it refused, the waypoint list charged first
+    /// as its argument order runs, and every refusal reports once under
+    /// `bot.navigation`.
+    #[test]
+    fn the_waypoint_bound_refuses_past_the_cap_and_reports_it() {
+        let _lock = crate::parcels::limits_lock();
+        let before = limit_hits(ferroan_diag::BOT_NAV_POINTS);
+        assert!(
+            nav_lists_within_bound(NAV_POINTS_CAP, NAV_POINTS_CAP, NAV_ROUTE),
+            "the count at the bound is admitted"
+        );
+        assert_eq!(
+            limit_hits(ferroan_diag::BOT_NAV_POINTS),
+            before,
+            "an admitted set is silent"
+        );
+        assert!(!nav_lists_within_bound(NAV_POINTS_CAP + 1, 0, NAV_ROUTE));
+        assert_eq!(
+            limit_hits(ferroan_diag::BOT_NAV_POINTS),
+            before + 1,
+            "the points breach reports once"
+        );
+        // The parallel mode list is charged against the same id.
+        assert!(!nav_lists_within_bound(0, NAV_POINTS_CAP + 1, NAV_ROUTE));
+        assert_eq!(
+            limit_hits(ferroan_diag::BOT_NAV_POINTS),
+            before + 2,
+            "the modes breach reports once"
+        );
+        // The points are charged first, so a set past both reports the points.
+        assert!(!nav_lists_within_bound(
+            NAV_POINTS_CAP + 2,
+            NAV_POINTS_CAP + 1,
+            NAV_ROUTE
+        ));
+        assert_eq!(limit_hits(ferroan_diag::BOT_NAV_POINTS), before + 3);
+    }
+
+    /// `BotManager.cs` 778–780's arrival test: the squared horizontal distance
+    /// against the tolerance's square, `<=` so exactly 1.5 m out has arrived,
+    /// and the vertical offset never counted.
+    #[test]
+    fn the_arrival_test_is_the_horizontal_square_at_the_tolerance() {
+        assert!(arrived_horizontal(1.5, 0.0), "exactly at the tolerance");
+        assert!(arrived_horizontal(0.0, -1.5), "on either axis");
+        assert!(arrived_horizontal(1.0, 1.0), "inside the corner");
+        assert!(!arrived_horizontal(1.51, 0.0), "a centimetre past");
+        assert!(
+            !arrived_horizontal(1.499, 0.2),
+            "past on the sum of squares"
+        );
+        // The pin measures dx and dy only: a bot straight above its node has
+        // arrived however far up it is.
+        assert!(arrived_horizontal(0.0, 0.0));
+    }
+
+    /// `SetBotNavigationPoints`' option read (633–643): option 0 at the
+    /// integer 1 repeats the path, option 1 at an integer or float is the
+    /// seconds times 1000 formed as `(long)(Convert.ToSingle(after) * 1000f)`,
+    /// and anything else leaves the 60 s default (636).
+    #[test]
+    fn the_nav_options_read_the_pins_type_tests() {
+        let none = BotOptions::new();
+        assert_eq!(read_nav_options(&none), (false, DEFAULT_TELEPORT_AFTER_MS));
+        // Option 0: only the integer 1 sets the flag. The float 1.0 fails the
+        // `is int` test, and so does the integer 2.
+        let mut options = BotOptions::new();
+        options.insert(0, BotOptionValue::Int(1));
+        assert!(read_nav_options(&options).0);
+        options.insert(0, BotOptionValue::Float(1.0));
+        assert!(!read_nav_options(&options).0, "the float fails `is int`");
+        options.insert(0, BotOptionValue::Int(2));
+        assert!(!read_nav_options(&options).0, "2 is not the flag");
+        options.insert(0, BotOptionValue::Vector([1.0; 3]));
+        assert!(!read_nav_options(&options).0);
+        // Option 1: an integer or a float times 1000, truncated as C#'s
+        // `(long)` cast truncates.
+        options.remove(&0);
+        options.insert(1, BotOptionValue::Int(60));
+        assert_eq!(read_nav_options(&options).1, 60_000);
+        options.insert(1, BotOptionValue::Float(5.5));
+        assert_eq!(read_nav_options(&options).1, 5_500);
+        options.insert(1, BotOptionValue::Float(0.0004));
+        assert_eq!(
+            read_nav_options(&options).1,
+            0,
+            "the cast truncates toward zero"
+        );
+        options.insert(1, BotOptionValue::Vector([1.0; 3]));
+        assert_eq!(
+            read_nav_options(&options).1,
+            DEFAULT_TELEPORT_AFTER_MS,
+            "a vector fails both type tests and leaves the default"
+        );
+    }
+
+    /// `ReadFollowOptions` (1116–1142): the allowances default to yes and the
+    /// sight requirement to no, the three distances to 3, 2 and 1000 metres,
+    /// and each key reads its own type — the integer 1 for the four flags, the
+    /// `Vector3` for the offset, an integer or float through
+    /// `Convert.ToSingle` for the distances. A wrong type or an unnamed key
+    /// leaves its field alone.
+    #[test]
+    fn the_follow_options_read_each_key_past_its_type_guard() {
+        let defaults = follow_settings(&BotOptions::new());
+        assert_eq!(
+            defaults,
+            FollowSettings {
+                allow_running: true,
+                allow_flying: true,
+                allow_jumping: true,
+                needs_sight: false,
+                offset: [0.0; 3],
+                start_distance: 3.0,
+                stop_distance: 2.0,
+                lost_distance: 1000.0,
+            }
+        );
+        let mut options = BotOptions::new();
+        options.insert(1, BotOptionValue::Int(0));
+        options.insert(2, BotOptionValue::Int(0));
+        options.insert(3, BotOptionValue::Int(0));
+        options.insert(5, BotOptionValue::Int(1));
+        options.insert(4, BotOptionValue::Vector([1.0, -2.0, 0.5]));
+        options.insert(6, BotOptionValue::Float(4.5));
+        options.insert(7, BotOptionValue::Int(3));
+        options.insert(8, BotOptionValue::Float(250.25));
+        // An unnamed key and a wrong-typed value: neither is read.
+        options.insert(9, BotOptionValue::Int(1));
+        options.insert(6, BotOptionValue::Vector([9.0; 3]));
+        let settings = follow_settings(&options);
+        assert!(!settings.allow_running && !settings.allow_flying && !settings.allow_jumping);
+        assert!(settings.needs_sight);
+        assert_eq!(settings.offset, [1.0, -2.0, 0.5]);
+        assert_eq!(settings.start_distance, 3.0, "the vector fails `number`");
+        assert_eq!(settings.stop_distance, 3.0);
+        assert_eq!(settings.lost_distance, 250.25);
+        // The float 0 for an allowance is not the integer 1, so the default
+        // yes stands (1128: `if (v is int run)`).
+        let mut floaty = BotOptions::new();
+        floaty.insert(1, BotOptionValue::Float(1.0));
+        assert!(follow_settings(&floaty).allow_running);
     }
 }
