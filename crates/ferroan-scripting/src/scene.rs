@@ -30,6 +30,8 @@ use std::sync::Arc;
 use ferroan_diag::{Kind, SCRIPT_SCENE_LIST_BYTES, SCRIPT_SCENE_LIST_DEPTH, refuse};
 use uuid::Uuid;
 
+use crate::runtime::SharedRuntime;
+
 /// The bytes one scene-call list carries (docs/LIMITS.md,
 /// `script.scene-list-bytes`): every element is charged its
 /// [`SCENE_ELEMENT_BYTES`] block and every text element its bytes, and the
@@ -554,6 +556,45 @@ pub(crate) fn with_scene_context<T>(
         context.item,
         context.bridge,
     ))
+}
+
+// ── The thread's accounting runtime (Q772) ────────────────────────────────
+
+thread_local! {
+    /// The script thread's accounting runtime, installed once at the
+    /// thread's start by [`install_accounting`]. The four object-detail
+    /// accounting codes read their per-session figures through it, and the
+    /// scene-call entry publishes each call's live VM memory sample
+    /// through it ([`note_call_memory`]). A thread-local and not a field
+    /// of [`SceneContext`]: the context is installed and restored per
+    /// drive and its helpers carry the runtime as a borrow, while the
+    /// runtime is the thread's for its whole life and the entry that
+    /// publishes through it is a free function the shim calls.
+    static ACCOUNTING: RefCell<Option<Arc<SharedRuntime>>> = const { RefCell::new(None) };
+}
+
+/// Installs the thread's accounting runtime (Q772). The script thread
+/// calls it once at its start; a thread that installs another replaces
+/// the first, as a test worker restarted on its own runtime does.
+pub(crate) fn install_accounting(runtime: &Arc<SharedRuntime>) {
+    ACCOUNTING.with(|cell| {
+        *cell.borrow_mut() = Some(Arc::clone(runtime));
+    });
+}
+
+/// Publishes one scene call's live VM memory sample for the session
+/// (Q772): the shim sampled `Script::getUsedMemory` at the call and the
+/// entry hands it here, the way the pin's `ScriptTotal` reads
+/// `ScriptState.MemInfo.MemoryUsed` at the call it answers
+/// (`PhloxEngine.cs` 2278-2290). A thread that installed no runtime — a
+/// test driving a script directly — publishes nothing: the four codes
+/// read only a live region's sessions, and an id the thread published no
+/// mark under is nothing to update.
+pub(crate) fn note_call_memory(session: SessionId, used_memory: i32) {
+    let runtime = ACCOUNTING.with(|cell| cell.borrow().clone());
+    if let Some(runtime) = runtime {
+        runtime.note_memory(session, used_memory);
+    }
 }
 
 #[cfg(test)]

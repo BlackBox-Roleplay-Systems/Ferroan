@@ -1737,10 +1737,21 @@ fn drive_held(
     // events to, which the bridge carries so a handler can name the script
     // that called (Q443). A restored session has no owner yet and runs
     // without one.
+    let drive_started = Instant::now();
     let continued = {
         let _context = drive_context(bridge, held.owner, SessionId::Item(item), Some(item));
         executor::region_continue(&mut held.session, clock, held.facts, held.posted.front())
     };
+    // The drive is the scheduler's timeslice, so its elapsed folds into the
+    // session's decaying execution time as the pin's slice-end write does
+    // (Q772, PhloxExecutionScheduler.cs 1467-1471); a faulted drive is the
+    // pin's terminated slice, which that guard skips.
+    if continued.is_ok() {
+        runtime.note_drive(
+            SessionId::Item(item),
+            drive_started.elapsed().as_secs_f64() * 1000.0,
+        );
+    }
     match continued {
         Ok((mut state, drive)) => {
             state.paused = false;
@@ -1987,10 +1998,21 @@ fn run_delivery(
     // The drive runs under the session's scene-call context (Q432c), as
     // `drive_held`'s does: a scene call the delivered handler makes is
     // answered by the region frame's bridge for this session's part.
+    let drive_started = Instant::now();
     let posted = {
         let _context = drive_context(bridge, held.owner, SessionId::Item(item), Some(item));
         executor::region_post(&mut held.session, kind, arg, clock, held.facts)
     };
+    // The delivered event runs in a timeslice as the pin's scheduler runs
+    // it, so its elapsed folds into the session's decaying execution time
+    // (Q772, PhloxExecutionScheduler.cs 1467-1471); a faulted delivery is
+    // the pin's terminated slice, which that guard skips.
+    if posted.is_ok() {
+        runtime.note_drive(
+            SessionId::Item(item),
+            drive_started.elapsed().as_secs_f64() * 1000.0,
+        );
+    }
     match posted {
         Ok((mut state, drive)) => {
             state.paused = false;
@@ -4179,6 +4201,11 @@ fn script_main(
     lane_clock: Option<LaneClock>,
     runtime: Arc<SharedRuntime>,
 ) {
+    // The thread's accounting runtime for the scene-call entry's live VM
+    // memory publish (Q772): installed once, the runtime is the thread's
+    // for its whole life, and every scene call publishes its sample
+    // through it before the frame answers.
+    crate::scene::install_accounting(&runtime);
     let name = std::thread::current()
         .name()
         .unwrap_or(THREAD_NAME)
@@ -4385,6 +4412,12 @@ fn script_main(
                             // a `state_entry` that reads `llGetTime` is
                             // answered 0 on a still clock (Q510).
                             runtime.mark(SessionId::Item(item), runtime.now_ms());
+                            // The start drive's wall clock, which folds into
+                            // the session's decaying execution time when the
+                            // drive ran and completed (Q772), as the pin's
+                            // slice-end write does (PhloxExecutionScheduler.cs
+                            // 1467-1471).
+                            let drive_started = Instant::now();
                             let opened = {
                                 let _context = drive_context(
                                     scene_bridge.as_ref(),
@@ -4394,6 +4427,17 @@ fn script_main(
                                 );
                                 executor::region_open(&source, change, run, clock, facts, url)
                             };
+                            // A parcel-paused start (`run` false) ran nothing
+                            // and folds nothing, as a pin slice that never ran
+                            // carries no execution time; a faulted drive is
+                            // the pin's terminated slice, which the guard at
+                            // 1467 skips.
+                            if run && opened.is_ok() {
+                                runtime.note_drive(
+                                    SessionId::Item(item),
+                                    drive_started.elapsed().as_secs_f64() * 1000.0,
+                                );
+                            }
                             match opened {
                                 Ok((mut session, mut state, drive)) => {
                                     let held_id = next_held;
