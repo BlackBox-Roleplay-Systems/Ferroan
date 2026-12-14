@@ -39,7 +39,7 @@
 //!   index of the highest set bit, so `2 * (floor(log2(n)) + 1)`.
 //! * A partition of [`INTROSORT_SIZE_THRESHOLD`] elements or fewer stops there:
 //!   exactly two and exactly three elements get their own one- and
-//!   six-comparison swap ladders, and everything else in the range goes to
+//!   three-comparison swap ladders, and everything else in the range goes to
 //!   insertion sort.
 //! * A partition that runs its depth limit out goes to heap sort instead.
 //! * The pivot is the median of the first, the middle and the last element,
@@ -373,7 +373,7 @@ mod tests {
         assert_eq!(seen, vec![(5, 2)], "exactly one comparison");
     }
 
-    /// Three elements take the six-comparison ladder, and the order the three
+    /// Three elements take the three-comparison ladder, and the order the three
     /// `SwapIfGreater` calls happen in is part of the port. Each call reads what
     /// the one before it left, so the sequence of pairs below is the ladder's
     /// order and not the input's: the first call swaps 1 into slot 0, and the
