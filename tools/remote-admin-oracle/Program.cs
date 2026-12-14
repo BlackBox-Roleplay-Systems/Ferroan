@@ -364,6 +364,23 @@ static class Program
                 + "<member><name>message</name><value><string>hello</string></value></member>"
             ),
         };
+
+        // The deserializer boxes a `<boolean>` member as a Boolean for 0 and 1
+        // and keeps the raw text for every other integer, so a configured
+        // password of " 2 " with its spaces is the member's own text and the
+        // comparison passes. The word `true` is not this: the deserializer
+        // throws on it, which `http.json` records.
+        yield return new AuthCase
+        {
+            Label = "the password member is a boolean an integer other than 0 or 1, and its raw text is the password",
+            ConfiguredPassword = " 2 ",
+            AccessIps = [],
+            Body = RawCall(
+                FixtureMethod,
+                "<member><name>password</name><value><boolean> 2 </boolean></value></member>"
+                + "<member><name>message</name><value><string>hello</string></value></member>"
+            ),
+        };
     }
 
     /// <summary>
@@ -643,6 +660,72 @@ static class Program
             Post("a base64 password member whose trailing bits are not zero", "/", "text/xml",
                 RawCall(FixtureMethod,
                     "<member><name>password</name><value><base64>aGl=</base64></value></member>"));
+            // The `<i4>`, `<boolean>` and `<double>` grammars decide the same
+            // way: which texts the deserializer converts and which it refuses,
+            // and what it boxes the converted member as. Its source is not in
+            // the checkout, so all seven are recorded rather than read — a
+            // member the deserializer refuses takes the 404 path above, and
+            // one it converts reaches the cast at 2440, whose fault names the
+            // type it boxed. The reader Ferroan writes is compared against
+            // these, not against the XML-RPC spec's wording.
+            Post("an i4 password member past the Int32 range", "/", "text/xml",
+                RawCall(FixtureMethod,
+                    "<member><name>password</name><value><i4>2147483648</i4></value></member>"));
+            Post("an i4 password member that is not a number", "/", "text/xml",
+                RawCall(FixtureMethod,
+                    "<member><name>password</name><value><i4>abc</i4></value></member>"));
+            Post("a boolean password member reading yes", "/", "text/xml",
+                RawCall(FixtureMethod,
+                    "<member><name>password</name><value><boolean>yes</boolean></value></member>"));
+            Post("a boolean password member reading 1", "/", "text/xml",
+                RawCall(FixtureMethod,
+                    "<member><name>password</name><value><boolean>1</boolean></value></member>"));
+            Post("a boolean password member reading true", "/", "text/xml",
+                RawCall(FixtureMethod,
+                    "<member><name>password</name><value><boolean>true</boolean></value></member>"));
+            Post("a double password member that overflows", "/", "text/xml",
+                RawCall(FixtureMethod,
+                    "<member><name>password</name><value><double>1e999</double></value></member>"));
+            Post("a double password member in range", "/", "text/xml",
+                RawCall(FixtureMethod,
+                    "<member><name>password</name><value><double>7.5</double></value></member>"));
+            // What the seven cases above leave open: whether the boolean rule
+            // is the whole integer and not merely the word `1`, what a
+            // `<double>` the deserializer cannot convert becomes, whether
+            // `<int>` is a name the deserializer knows at all, and whether
+            // whitespace around an `<i4>` survives — `Int32.Parse` allows it,
+            // and a reader that trims and one that does not disagree.
+            Post("a boolean password member reading 0", "/", "text/xml",
+                RawCall(FixtureMethod,
+                    "<member><name>password</name><value><boolean>0</boolean></value></member>"));
+            Post("a boolean password member reading 2", "/", "text/xml",
+                RawCall(FixtureMethod,
+                    "<member><name>password</name><value><boolean>2</boolean></value></member>"));
+            Post("a double password member that is not a number", "/", "text/xml",
+                RawCall(FixtureMethod,
+                    "<member><name>password</name><value><double>abc</double></value></member>"));
+            Post("an int password member under the alias name", "/", "text/xml",
+                RawCall(FixtureMethod,
+                    "<member><name>password</name><value><int>7</int></value></member>"));
+            Post("an i4 password member with whitespace around it", "/", "text/xml",
+                RawCall(FixtureMethod,
+                    "<member><name>password</name><value><i4> 7 </i4></value></member>"));
+            // The two word literals are the last of the grammar: the pinned
+            // reader takes `NaN` and `Infinity` in any case and throws on the
+            // abbreviation `inf`, so the abbreviation is a 404 here even
+            // though a Rust float reader would take it as infinity.
+            Post("a double password member written INFINITY", "/", "text/xml",
+                RawCall(FixtureMethod,
+                    "<member><name>password</name><value><double>INFINITY</double></value></member>"));
+            Post("a double password member written inf", "/", "text/xml",
+                RawCall(FixtureMethod,
+                    "<member><name>password</name><value><double>inf</double></value></member>"));
+            // The boolean width's edge: the pinned converter is an Int16 one,
+            // so a member past it throws and answers the 404 even though a
+            // wider parse would have taken the text.
+            Post("a boolean password member past the Int16 range", "/", "text/xml",
+                RawCall(FixtureMethod,
+                    "<member><name>password</name><value><boolean>32768</boolean></value></member>"));
             Post("no content type at all", "/", null, Encoding.UTF8.GetBytes(Call("s3cret-pass")));
             Post("application/xml", "/", "application/xml", Encoding.UTF8.GetBytes(Call("s3cret-pass")));
             Post("text/html", "/", "text/html", Encoding.UTF8.GetBytes(Call("s3cret-pass")));

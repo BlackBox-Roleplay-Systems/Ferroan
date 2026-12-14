@@ -906,19 +906,51 @@ impl Value {
         };
         Ok(match kind.name.as_str() {
             "string" => Self::String(kind.text()),
+            // Int32 is the pinned width: `http.json` records the member past
+            // it answering 404, and the whitespace, `+` and leading-zero
+            // spellings the pinned reader takes are the ones a trim plus this
+            // parse takes.
             "i4" | "int" => Self::Integer(
                 kind.text()
                     .trim()
-                    .parse::<i64>()
-                    .map_err(|_| format!("'{}' is not an integer", kind.text()))?,
+                    .parse::<i32>()
+                    .map_err(|_| format!("'{}' is not an integer", kind.text()))
+                    .map(i64::from)?,
             ),
-            "boolean" => Self::Boolean(matches!(kind.text().trim(), "1" | "true")),
-            "double" => Self::Double(
-                kind.text()
-                    .trim()
-                    .parse::<f64>()
-                    .map_err(|_| format!("'{}' is not a number", kind.text()))?,
-            ),
+            // The pinned deserializer converts the text by Int16 rules and
+            // boxes only 0 and 1 as Booleans; every other integer stays the
+            // raw text the caller wrote, spaces and all — `auth.json` records
+            // that text passing a comparison against a configured password of
+            // " 2 " — and what the converter refuses, the word `true` among
+            // it, refuses the body: `http.json` records 404 for `yes` and
+            // `true` and the cast fault for `1`, `0` and `2`.
+            "boolean" => match kind.text().trim().parse::<i16>() {
+                Ok(0) => Self::Boolean(false),
+                Ok(1) => Self::Boolean(true),
+                Ok(_) => Self::String(kind.text().to_owned()),
+                Err(_) => return Err(format!("'{}' is not a boolean", kind.text())),
+            },
+            // Overflow saturates to infinity on both sides, which `http.json`
+            // records (`1e999` answers the cast fault, not a 404), and the
+            // pinned reader takes the signed words `NaN` and `Infinity` in
+            // any case while throwing on the abbreviation `inf` a Rust float
+            // reader would take. A thousands-separated text is the one input
+            // the pinned reader takes that this refuses
+            // (docs/found/Q688.md).
+            "double" => {
+                let text = kind.text();
+                let value = match text.trim().to_ascii_lowercase().as_str() {
+                    "nan" => f64::NAN,
+                    "infinity" | "+infinity" => f64::INFINITY,
+                    "-infinity" => f64::NEG_INFINITY,
+                    "inf" | "+inf" | "-inf" => return Err(format!("'{}' is not a number", text)),
+                    _ => text
+                        .trim()
+                        .parse::<f64>()
+                        .map_err(|_| format!("'{}' is not a number", text))?,
+                };
+                Self::Double(value)
+            }
             "dateTime.iso8601" => Self::DateTime(kind.text()),
             // The deserializer hands the plugin decoded bytes and not the
             // text, so the member is decoded here: `auth.json` records the
