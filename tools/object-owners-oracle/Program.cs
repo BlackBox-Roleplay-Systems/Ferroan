@@ -10,7 +10,7 @@
 //   Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs
 //     (8630 the registration table entry, doasync; 10951-10955
 //      HandleParcelObjectOwnersRequest; 6975-7007 SendLandObjectOwners, with
-//      the OnlineStatus literal at 6993 and the IsGroupOwned rule at 6994;
+//      the OnlineStatus literal at 6991 and the IsGroupOwned rule at 6993;
 //      12895-12902 and 12928-12971 OutPacket)
 //   Source/OpenSim.Region.CoreModules/World/Land/LandManagementModule.cs
 //     (1711-1727 ClientOnParcelObjectOwnerRequest, the gate at 1722 and the
@@ -118,7 +118,7 @@ static class Program
     /// <summary>
     /// The agents a case names. The estate owner is also an administrator:
     /// [Startup] region_owner_is_god is true for every case, and
-    /// IsAdministrator's first rule (PermissionsModule.cs 620-621) then answers
+    /// IsAdministrator's estate-owner rule (PermissionsModule.cs 622-623) then answers
     /// true for the estate owner and false for an estate manager, which is what
     /// separates the TB233 case from the administrator case.
     /// </summary>
@@ -368,7 +368,7 @@ static class Program
             Spec(new JsonArray { Obj("a", "resident", null, 1, 64, 64) })));
 
         // The estate owner is an administrator under region_owner_is_god, so
-        // IsAdministrator's first rule (620-621) admits them without the
+        // IsAdministrator's estate-owner rule (622-623) admits them without the
         // estate-manager rule the helper drops.
         cases.Add(Case("estate-owner-admitted-as-administrator", "estate_owner", "west",
             Spec(new JsonArray { Obj("a", "resident", null, 1, 64, 64) })));
@@ -454,16 +454,20 @@ static class Program
                 Obj("b", "outsider", null, 2, 32, 96),
             })));
 
-        // An object outside the region has no parcel: GetLandObject's bounds
-        // rule (1031-1038) answers null and the loop at 1140-1143 skips it.
+        // An object outside the region has no parcel, on both halves of
+        // GetLandObject's bounds rule (1031-1039), which the float wrapper at
+        // 972-975 feeds with `(int)` truncation — so x = 300 is over the region
+        // and x = -1 is under it, and neither ever indexes a cell. The add at
+        // 1140-1143 skips a null land object.
         cases.Add(Case("off-region-excluded", "parcel_owner", "west",
             Spec(new JsonArray
             {
                 Obj("a", "resident", null, 1, 64, 64),
                 Obj("b", "outsider", null, 5, 300, 64),
+                Obj("c", "outsider", null, 3, -1, 64),
             })));
 
-        // ---- IsGroupOwned (LLClientView.cs 6994) -----------------------------
+        // ---- IsGroupOwned (LLClientView.cs 6993) -----------------------------
 
         // An object deeded to its own owner: the owner id joins groups
         // (LandObject.cs 1828-1829) and the block's bit is true even though the
@@ -481,7 +485,7 @@ static class Program
             Spec(new JsonArray { Obj("a", "resident", "group", 1, 64, 64) })));
 
         // The parcel's own group id is the owner id of every object on it, so
-        // the first half of the rule (6994) fires for both.
+        // the first half of the rule (6993) fires for both.
         cases.Add(Case("group-owned-parcel-sets-the-group-bit", "group", "club",
             Spec(new JsonArray
             {

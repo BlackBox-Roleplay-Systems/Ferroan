@@ -381,7 +381,7 @@ fn replay_case(case: &serde_json::Value) {
         assert_eq!(
             row["online_status"].as_bool(),
             Some(block.online_status),
-            "{name}: a block's OnlineStatus, the pin's own true at 6993"
+            "{name}: a block's OnlineStatus, the pin's own true at 6991"
         );
     }
     assert_land_list(&frame, observed, &name);

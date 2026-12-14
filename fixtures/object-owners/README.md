@@ -63,12 +63,13 @@ reader can tell what the gate was asked under.
   `temporary-on-rez-counted` keeps a root carrying `TemporaryOnRez`, which
   the recount's own test (1205) does not exclude and `PrimCountModule.AddObject`
   (167-172) drops. `attachment-excluded` drops one, which the same test
-  excludes. `off-region-excluded` drops an object at x=300, where
-  `GetLandObject(x, y, true)` (1029-1055) answers null on the bounds rule
-  (1031-1036). `only-the-asked-parcel` puts an object over `east` while the
+  excludes. `off-region-excluded` drops objects at x=300 and at x=-1, where
+  `GetLandObject(x, y, true)` (1029-1055) answers null on both halves of the
+  bounds rule (1031-1036) — over the region and under it — so neither reaches
+  the cell read. `only-the-asked-parcel` puts an object over `east` while the
   request asks for `west`: the recount fills every parcel's list, and the
   reply carries the one asked for.
-- `IsGroupOwned` (6994) has one case per half of its rule.
+- `IsGroupOwned` (6993) has one case per half of its rule.
   `deeded-object-sets-the-group-bit` deeds an object to its own owner, so the
   owner id joins `groups` (1828-1829) and the bit is true while the parcel's
   own group id is nil. `ordinary-object-leaves-the-group-bit-false` has an

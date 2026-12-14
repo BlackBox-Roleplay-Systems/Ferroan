@@ -121,10 +121,11 @@ pub(crate) fn object_owners(
 /// `LandObject.SendLandObjectOwners` reads the pin's `Dictionary<UUID, int>` by
 /// key (`LandObject.cs` 1811 and 1822) and asks its `List<UUID>` with
 /// `Contains` (1828). Ferroan keeps the ordered vectors the reply's block order
-/// needs and indexes them here, so one request over a region of N objects costs
+/// needs and indexes them here, so the recount over a region of N objects costs
 /// O(N) and not O(N × distinct owners): without the index each object rescans
 /// its parcel's rows, and a region at `region.objects` with many owners on one
-/// parcel would spend that many comparisons on the frame thread.
+/// parcel would spend that many comparisons on the frame thread. The reply's own
+/// membership test is indexed the same way, in [`object_owner_reply`].
 #[derive(Default)]
 struct Tally {
     /// The maps the reply reads, by parcel id.
@@ -175,9 +176,9 @@ fn add_owner(
 ///
 /// One `Data` block per owner, in the map's order, each with
 /// `OnlineStatus = true` — the pin's own literal, behind its
-/// `//TODO: fix me later` at 6993 — and `IsGroupOwned` true when the parcel's
-/// group id is that owner or the owner is in the group list (6994). A parcel
-/// with no objects still sends the packet, with no blocks (7000-7003).
+/// `//TODO: fix me later` at 6991 — and `IsGroupOwned` true when the parcel's
+/// group id is that owner or the owner is in the group list (6993). A parcel
+/// with no objects still sends the packet, with no blocks (7001-7003).
 ///
 /// The block count is the distinct owners over one parcel, so it is bounded by
 /// the region's object count (`region.objects`, `MAX_REGION_OBJECTS`) and not
@@ -189,6 +190,14 @@ pub fn object_owner_reply(
     parcel: &Parcel,
     owners: &ParcelOwners,
 ) -> ferroan_protocol::msgs::ParcelObjectOwnersReply {
+    // `LLClientView.cs` 6993 asks the pin's `List<UUID>` with `Contains` per
+    // block, so the pin pays O(groups) for every one of its blocks. The set is
+    // built once here and the whole reply costs O(blocks): `groups` is a subset
+    // of the owners, so a region at `region.objects` of self-deeded solos would
+    // otherwise spend blocks-squared comparisons on the frame thread before
+    // `encode_payload` could refuse the packet. The list stays the pin's, in the
+    // order the tally filled it.
+    let deeded: HashSet<&Uuid> = owners.groups.iter().collect();
     ferroan_protocol::msgs::ParcelObjectOwnersReply {
         data: owners
             .owners
@@ -196,8 +205,7 @@ pub fn object_owner_reply(
             .map(
                 |entry| ferroan_protocol::msgs::parcel_object_owners_reply::Data {
                     owner_id: entry.owner,
-                    is_group_owned: parcel.group == entry.owner
-                        || owners.groups.contains(&entry.owner),
+                    is_group_owned: parcel.group == entry.owner || deeded.contains(&entry.owner),
                     count: entry.parts,
                     online_status: true,
                 },
@@ -392,9 +400,12 @@ mod tests {
             &HashSet::new(),
             &nothing,
         );
-        // `GetLandObject(x, y, true)`'s bounds rule (1031-1039) answers null,
-        // and `EventManagerOnParcelPrimCountAdd` (1136-1144) adds nothing for a
-        // null land object. The fixture's `off-region-excluded` case records it.
+        // `GetLandObject(x, y, true)`'s bounds rule (1031-1039) is
+        // `x >= m_regionSizeX || y >= m_regionSizeY || x < 0 || y < 0`, so both
+        // halves answer null and `EventManagerOnParcelPrimCountAdd` (1136-1144)
+        // adds nothing for a null land object. The fixture's
+        // `off-region-excluded` case records both: x = 300 over the region and
+        // x = -1 under it.
         assert!(owners.is_empty(), "{owners:?}");
     }
 
@@ -525,10 +536,10 @@ mod tests {
         let mut parcel = Parcel::estate_land(ALICE, 1);
         parcel.group = CLUB;
 
-        // 6994: `land.GroupID.Equals(owner) || groups.Contains(owner)`. The
+        // 6993: `land.GroupID.Equals(owner) || groups.Contains(owner)`. The
         // parcel's own group id is the first half, the owner-deeded list
         // (`LandObject.cs` 1828-1829) the second, and `OnlineStatus` is the
-        // pin's own `true` literal behind its `//TODO: fix me later` (6993).
+        // pin's own `true` literal behind its `//TODO: fix me later` (6991).
         let owners = ParcelOwners {
             owners: vec![
                 OwnerEntry {

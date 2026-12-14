@@ -6141,7 +6141,7 @@ async fn the_object_owners_request_posts_the_local_id_and_nothing_else() {
 /// the template marks 57 `Trusted Zerocoded`, so the payload is reliable,
 /// zero-coded and on the task outbox. Every block goes out as the scene
 /// stored it — owner, `IsGroupOwned`, `Count`, `OnlineStatus` — in order, and
-/// an empty parcel still sends the packet with no blocks (7000-7003), which
+/// an empty parcel still sends the packet with no blocks (7001-7003), which
 /// encodes as the one zero count byte. An arm that dropped or reordered a
 /// block, flipped a bit, lost the count, or queued the reply on the land
 /// outbox fails here.
@@ -6164,7 +6164,7 @@ async fn the_object_owners_reply_leaves_the_task_outbox_whole() {
             count: -1,
             online_status: true,
         });
-    // The empty parcel: the pin sends `Array.Empty<DataBlock>()` at 7002.
+    // The empty parcel: the pin sends `Array.Empty<DataBlock>()` at 7003.
     let empty = ferroan_protocol::msgs::ParcelObjectOwnersReply::default();
 
     let source = Arc::new(BlockFeed::default());
