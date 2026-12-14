@@ -2063,14 +2063,7 @@ fn run_delivery(
             // drain gate.
             let queued = !held.posted.is_empty();
             if sleep > 0.0 || !idle || queued {
-                schedule_held(
-                    host,
-                    held_id,
-                    false,
-                    &held.state,
-                    runtime.now_ms(),
-                    queued,
-                );
+                schedule_held(host, held_id, false, &held.state, runtime.now_ms(), queued);
             }
             idle && sleep <= 0.0
         }
@@ -2150,16 +2143,7 @@ fn drain_held(
             }
         };
         if !run_delivery(
-            lane,
-            started,
-            host,
-            account,
-            bridge,
-            item,
-            event.0,
-            event.1,
-            None,
-            runtime,
+            lane, started, host, account, bridge, item, event.0, event.1, None, runtime,
         ) {
             return;
         }

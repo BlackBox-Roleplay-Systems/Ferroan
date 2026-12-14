@@ -1560,9 +1560,11 @@ fn region_open_inner(
     let mut finished = 0i32;
     let mut killed = 0i32;
     let mut min_delay_ms = 0i32;
-    let mut start_count = 0i32;
     let mut start_events = [0i32; REGION_START_SLICES as usize];
     let mut start_floors = [0i32; REGION_START_SLICES as usize];
+    // The arrays' length crosses the boundary as the shim's fill capacity,
+    // the way `ran_count`'s does.
+    let mut start_count = start_events.len() as i32;
     let mut state_changed = 0i32;
     let mut timer_requested = 0i32;
     let mut timer_seconds = 0f64;
@@ -1615,9 +1617,11 @@ fn region_open_inner(
     // shim writes. `ran_codes` is the ran-event array,
     // and its length crosses the boundary as the fill capacity
     // (`ran_count`), the way `says_cap` and `err_cap` do. The two event
-    // arrays are `REGION_START_SLICES` entries each, the count the shim
-    // bounds its list to (one handler start per slice); `read_drive` clamps
-    // the copied count again.
+    // arrays are `REGION_START_SLICES` entries each, and their lengths
+    // cross the boundary as the fill capacity (`start_count`), the way
+    // `ran_count`'s does; the shim bounds its list to that and to the
+    // constant (one handler start per slice); `read_drive` clamps the
+    // copied count again.
     let raw = unsafe {
         ferroan_executor_region_open(
             text.as_ptr(),
@@ -1774,9 +1778,11 @@ fn region_continue_inner(
     let mut sleep = 0f32;
     let mut finished = 0i32;
     let mut min_delay_ms = 0i32;
-    let mut start_count = 0i32;
     let mut start_events = [0i32; REGION_START_SLICES as usize];
     let mut start_floors = [0i32; REGION_START_SLICES as usize];
+    // The arrays' length crosses the boundary as the shim's fill capacity,
+    // the way `ran_count`'s does.
+    let mut start_count = start_events.len() as i32;
     let mut state_changed = 0i32;
     let mut head_outcome = 0i32;
     let mut timer_requested = 0i32;
@@ -1900,8 +1906,10 @@ fn region_continue_inner(
     // checked when the event was posted. `ran_codes` is the ran-event array,
     // and its length crosses the boundary as the fill capacity
     // (`ran_count`), the way `says_cap` and `err_cap` do. The two event
-    // arrays are `REGION_START_SLICES` entries each, the count the shim
-    // bounds its list to; `read_drive` clamps the copied count again.
+    // arrays are `REGION_START_SLICES` entries each, and their lengths
+    // cross the boundary as the fill capacity (`start_count`), the way
+    // `ran_count`'s does; the shim bounds its list to that and to the
+    // constant; `read_drive` clamps the copied count again.
     let code = unsafe {
         ferroan_executor_region_continue(
             session.raw,
@@ -2040,9 +2048,11 @@ fn region_post_inner(
     let mut sleep = 0f32;
     let mut finished = 0i32;
     let mut min_delay_ms = 0i32;
-    let mut start_count = 0i32;
     let mut start_events = [0i32; REGION_START_SLICES as usize];
     let mut start_floors = [0i32; REGION_START_SLICES as usize];
+    // The arrays' length crosses the boundary as the shim's fill capacity,
+    // the way `ran_count`'s does.
+    let mut start_count = start_events.len() as i32;
     let mut state_changed = 0i32;
     let mut timer_requested = 0i32;
     let mut timer_seconds = 0f64;
@@ -2067,8 +2077,10 @@ fn region_post_inner(
     // Bounds: `says.len()` is `SAYS_BUFFER`, the
     // record cap the shim packs into. `err.len()` is the capacity the shim
     // writes. The two event arrays are `REGION_START_SLICES` entries each,
-    // the count the shim bounds its list to; `read_drive` clamps the copied
-    // count again.
+    // and their lengths cross the boundary as the fill capacity
+    // (`start_count`), the way `ran_count`'s does; the shim bounds its list
+    // to that and to the constant; `read_drive` clamps the copied count
+    // again.
     let code = unsafe {
         ferroan_executor_region_post(
             session.raw,

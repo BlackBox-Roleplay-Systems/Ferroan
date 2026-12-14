@@ -8918,22 +8918,31 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
 }
 
 // Copies a drive's minimum event delay observations out (P4.10). The list
-// is the drive's own: one handler start per slice, so it fits
-// `kRegionStartSlices` entries, and the clamp bounds the copy against a
-// caller that handed smaller arrays than the constant promises.
+// is the drive's own: one handler start per slice. *start_count arrives as
+// the caller's array length — the capacity crosses the boundary the way
+// *ran_count does — and leaves as the number of entries written, clamped
+// to it and to kRegionStartSlices. A drive completes at most one handler
+// start per slice, so the list never passes kRegionStartSlices; the
+// caller's cap keeps the write inside the array even if the two constants
+// ever diverge.
 void fill_region_delay_outs(const RegionSession &session, int *min_delay_ms, int *start_count,
                             int *start_events, int *start_floors, int *state_changed) {
     *min_delay_ms = session.record.min_delay_ms;
-    const int start_cap =
-        session.record.starts.size() > static_cast<size_t>(kRegionStartSlices)
-            ? kRegionStartSlices
-            : static_cast<int>(session.record.starts.size());
-    *start_count = start_cap;
-    for (int i = 0; i < start_cap; i += 1) {
-        start_events[i] = session.record.starts[static_cast<size_t>(i)].first;
-        start_floors[i] = session.record.starts[static_cast<size_t>(i)].second;
-    }
     *state_changed = session.record.state_changed;
+    const int cap = *start_count;
+    *start_count = 0;
+    if (start_events == nullptr || start_floors == nullptr || cap <= 0) {
+        return;
+    }
+    size_t limit = session.record.starts.size() < static_cast<size_t>(kRegionStartSlices)
+                       ? session.record.starts.size()
+                       : static_cast<size_t>(kRegionStartSlices);
+    size_t count = static_cast<size_t>(cap) < limit ? static_cast<size_t>(cap) : limit;
+    for (size_t i = 0; i < count; i += 1) {
+        start_events[i] = session.record.starts[i].first;
+        start_floors[i] = session.record.starts[i].second;
+    }
+    *start_count = static_cast<int>(count);
 }
 
 // Copies the drive's outbox out. The next drive empties it, so every say
@@ -10268,7 +10277,6 @@ extern "C" FerroanRegion *ferroan_executor_region_open(const uint8_t *source, si
     *finished = 0;
     *killed = 0;
     *min_delay_ms = 0;
-    *start_count = 0;
     *state_changed = 0;
     *timer_requested = 0;
     *timer_seconds = 0.0;
@@ -10479,7 +10487,6 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
     *sleep = 0.0f;
     *finished = 0;
     *min_delay_ms = 0;
-    *start_count = 0;
     *state_changed = 0;
     *head_outcome = FERROAN_HEAD_STAYS;
     *timer_requested = 0;
@@ -10626,7 +10633,6 @@ extern "C" int ferroan_executor_region_post(FerroanRegion *handle, int32_t kind,
     *sleep = 0.0f;
     *finished = 0;
     *min_delay_ms = 0;
-    *start_count = 0;
     *state_changed = 0;
     *timer_requested = 0;
     *timer_seconds = 0.0;

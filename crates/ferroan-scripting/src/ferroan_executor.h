@@ -270,11 +270,14 @@ typedef struct FerroanUrlBridge {
  *
  * The minimum event delay observations (P4.10): *min_delay_ms is the floor
  * the script's `llMinEventDelay` calls left on the session, in milliseconds
- * (the session's value now, not only this drive's). *start_count handler
- * starts this drive began, with *start_events[i] the ran-event code of the
- * event and *start_floors[i] the floor at that start in milliseconds; the
- * array takes at most FERROAN_EXECUTOR_REGION_START_SLICES entries, one per
- * slice. *state_changed is 1 when a handler this drive committed a state
+ * (the session's value now, not only this drive's). *start_count arrives as
+ * the length of the *start_events and *start_floors arrays — the capacity
+ * crosses the boundary the way *ran_count's does — and leaves as how many of
+ * the drive's handler starts were written into it, at most
+ * FERROAN_EXECUTOR_REGION_START_SLICES (one per slice) and never more than
+ * the arrays' length, with *start_events[i] the ran-event code of the event
+ * and *start_floors[i] the floor at that start in milliseconds.
+ * *state_changed is 1 when a handler this drive committed a state
  * change, which clears the scheduler's held queue as the pin's
  * StateChangePrep does.
  *
