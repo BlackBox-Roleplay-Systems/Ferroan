@@ -640,6 +640,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q375 | P4.F3.11: async notecard reads | READY after Q232, Q234, Q256 and Q271 |
 | Q376 | P4.F3.12: synchronous and `os` notecard reads | READY after Q232, Q253, Q256, Q270, Q273 and Q327 |
 | Q432c | Phase 4: the script-to-scene bridge for generated bindings, the third part after Q432 and Q432b | DONE (#653) |
+| Q432d | Phase 4: extensions to the script-to-scene bridge for generated bindings — more argument slots, a list kind, float and vector arguments, a shouting answer and the frame-to-script event channel — the fourth part after Q432c | IN PROGRESS (`refactor/q432d-bridge-extensions`) |
 | Q440 | P4.G4.1: Write, read, count and reset | BLOCKED (waits on P5.48 (Q600) and P5.49 (Q601)); then READY after Q232, Q256 and Q432 |
 | Q441 | P4.G4.2: Protected entries and delete | BLOCKED (waits on P5.48 (Q600) and P5.49 (Q601)); then READY after Q232, Q256, Q432 and Q440 |
 | Q442 | P4.G4.3: Find, list and delete found | BLOCKED (waits on P5.49 (Q601)); then READY after Q232, Q256, Q432, Q325 and Q440 |
@@ -676,7 +677,7 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q472 | P4.G8.9: Vehicle parameters | READY after Q232, Q256, Q432, Q159 and Q161 |
 | Q473 | P4.G8.10: Pathfinding | BLOCKED (waits on P5.41 (Q628), P5.42 (Q629), P5.45 (Q631), P5.46 (Q634) and P5.46a (Q635)); then READY after Q232, Q256 and Q432 |
 | Q474 | P4.G8.11: Damage and health | READY after Q232, Q256, Q432, Q273, Q270, Q272 and Q572 |
-| Q475 | P4.G9.1: Controls and the permission key | READY after Q232, Q256, Q432 and Q246 |
+| Q475 | P4.G9.1: Controls and the permission key | READY after Q232, Q256, Q432, Q246 and Q432d |
 | Q476 | P4.G9.2: Avatar animation and overrides | READY after Q232, Q256, Q432, Q246 and Q50 |
 | Q477 | P4.G9.3: Object animation | READY after Q232, Q256, Q432 and Q65 |
 | Q478 | P4.G9.4: Attach and detach | READY after Q232, Q256, Q432, Q246, Q571a, Q571c and Q571d |
@@ -701,14 +702,14 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q497 | P4.G12.3: Position and rotation | READY after Q232, Q256, Q432, Q69, Q123 and Q432c |
 | Q498 | P4.G12.4: Scale | READY after Q232, Q256, Q432, Q210, Q122 and Q432c |
 | Q499 | P4.G12.5: Colour and alpha | READY after Q232, Q256, Q432, Q210 and Q432c |
-| Q500 | P4.G12.6: Textures and texture animation | READY after Q232, Q256, Q432, Q210, Q54 and Q432c |
+| Q500 | P4.G12.6: Textures and texture animation | READY after Q232, Q256, Q432, Q210, Q54, Q432c and Q432d |
 | Q501 | P4.G12.7a: Prim params: the walk, pose, size, name and text | READY after Q232, Q256, Q432, Q69, Q210, Q211, Q122, Q123 and Q432c |
 | Q502 | P4.G12.7b: Prim params: shape | READY after Q232, Q256, Q432, Q501, Q210 and Q432c |
 | Q503 | P4.G12.7c: Prim params: faces and materials | READY after Q232, Q256, Q432, Q501, Q210, Q65c3b and Q432c |
 | Q504 | P4.G12.7d: Prim params: physics, sit and behaviour | READY after Q232, Q256, Q432, Q501, Q121, Q131, Q198, Q474 and Q432c |
 | Q505 | P4.G12.8: GLTF and render materials | READY after Q232, Q256, Q432, Q65c3b, Q210 and Q432c |
 | Q506 | P4.G12.9: Text, sit and touch text, click action and particles | READY after Q232, Q256, Q432, Q208, Q210 and Q432c |
-| Q507 | P4.G12.10: Link and unlink | READY after Q232, Q256, Q432, Q71, Q246 and Q432c |
+| Q507 | P4.G12.10: Link and unlink | READY after Q232, Q256, Q432, Q71, Q246, Q432c and Q432d |
 | Q508 | P4.G12.11: Die, pass touches, HUD position and start parameters | READY after Q232, Q256, Q432, Q213, Q450 and Q432c |
 | Q509 | P4.G12.12: Other scripts and the profiler | READY after Q232, Q256, Q432, Q245, Q235, Q238 and Q432c |
 | Q510 | P4.G12.13: Time | READY after Q232, Q256, Q432, Q237 and Q432c |
@@ -723,8 +724,8 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q519 | P4.G15.3: Terrain height and textures | BLOCKED (waits on P5.18a (Q621), P5.18d (Q623) and P5.18k (Q624)); then READY after Q232, Q256, Q432, Q253, Q418, Q14 and Q114 |
 | Q520 | P4.G15.4: Sun | BLOCKED (waits on P5.13 (Q616)); then READY after Q232, Q256, Q432, Q253, Q418 and Q569c |
 | Q521 | P4.G15.5: Parcel media, music and SIP | BLOCKED (waits on P5.71 (Q661)); then READY after Q232, Q256, Q432, Q253 and Q418 |
-| Q522 | P4.G16.1: Draw commands | READY after Q232, Q256, Q432, Q253 and Q418 |
-| Q523 | P4.G16.2: Pen, font and transforms | READY after Q232, Q256, Q432, Q253 and Q418 |
+| Q522 | P4.G16.1: Draw commands | READY after Q232, Q256, Q432, Q253, Q418 and Q432d |
+| Q523 | P4.G16.2: Pen, font and transforms | READY after Q232, Q256, Q432, Q253, Q418 and Q432d |
 | Q524 | P4.G16.3: Dynamic texture data and string size | BLOCKED (waits on P5.60 (Q604), P5.60b (Q606), P5.61 (Q602), P5.61a (Q603) and P5.62 (Q607)); then READY after Q232, Q256, Q432, Q253 and Q418 |
 | Q525 | P4.G16.4: Dynamic texture URL | BLOCKED (waits on P5.60a (Q605) and P5.60b (Q606)); then READY after Q232, Q256, Q432, Q253 and Q418 |
 | Q526 | P4.G17.1: Create, remove and list | BLOCKED (waits on P5.41 (Q628), P5.44 (Q652) and P5.45 (Q631)); then READY after Q232, Q256, Q432, Q253, Q418, Q273 and Q270 |
@@ -758,8 +759,8 @@ Items that name a GitHub issue are open to outside contributors too, but the cod
 | Q554 | P4.G26.6: Chat, IM, typing, listen and link message | BLOCKED (waits on P5.47 (Q636)); then READY after Q232, Q256, Q432, Q548, Q273, Q270, Q331, Q241 and Q243 |
 | Q555 | P4.G26.7: Sit, stand, touch, animation and give | BLOCKED (waits on P5.47 (Q636) and P5.47a (Q637)); then READY after Q232, Q256, Q432, Q548, Q273 and Q270 |
 | Q556 | P4.G26.8: Profile, events and sensors | BLOCKED (waits on P5.47a (Q637) and P5.47b (Q639)); then READY after Q232, Q256, Q432, Q548 and Q242 |
-| Q557 | P4.G27.1: Link inventory getters | READY after Q232, Q256, Q432, Q418 and Q54 |
-| Q558 | P4.G27.2: Inventory and link search, and link inventory remove | READY after Q232, Q256, Q432, Q418, Q54 and Q74 |
+| Q557 | P4.G27.1: Link inventory getters | READY after Q232, Q256, Q432, Q418, Q54 and Q432d |
+| Q558 | P4.G27.2: Inventory and link search, and link inventory remove | READY after Q232, Q256, Q432, Q418, Q54, Q74 and Q432d |
 | Q559 | P4.G27.3: Give and deliver | READY after Q232, Q256, Q432, Q418 and Q449 |
 | Q560 | P4.G27.4: Rez | READY after Q232, Q256, Q432, Q418 and Q450 |
 | Q561 | P4.G27.5: Notecard and remote script | READY after Q232, Q256, Q432, Q418, Q537 and Q452 |

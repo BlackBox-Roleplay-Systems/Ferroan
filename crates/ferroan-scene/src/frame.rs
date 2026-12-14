@@ -12491,7 +12491,7 @@ impl Scene {
     /// script of the part subscribes to `changed`; the frame does not track
     /// the subscriptions, so it posts regardless and the deliveries drop —
     /// the settled queue reads the same, and only a transient one differs
-    /// (`docs/DECISIONS.md` D242 records the approximation).
+    /// (`docs/DECISIONS.md` D243 records the approximation).
     ///
     /// The post never waits, as [`ferroan_scripting::ScriptThread::post_changed`]
     /// documents: the scene call's answer rides the bridge reply the frame
