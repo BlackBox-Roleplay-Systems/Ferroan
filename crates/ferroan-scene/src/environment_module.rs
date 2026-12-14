@@ -1288,12 +1288,13 @@ mod tests {
         let environment = ViewerEnvironment::new();
         // (3600 + 57600) % 14400 / 14400 = 3600 / 14400.
         assert_eq!(module.get_day_fraction_time(&environment, 3600.0), 0.25);
-        // The exact quotient at an unrepresentable clock: the formula is
-        // double arithmetic end to end.
-        assert_eq!(
-            module.get_day_fraction_time(&environment, 1_700_000_007.5),
-            ((1_700_000_007.5f64 + 57_600.0) % 14_400.0 / 14_400.0) as f32
-        );
+        // The double arithmetic end to end at an unrepresentable clock is
+        // the replay's: the fixture's getter cases record the pin's day
+        // fraction inside recorded unix windows, and a port that rounded the
+        // sum to f32 would answer outside every one of them — the sum's
+        // rounding alone moves it by up to 64/14400 of a day. An expected
+        // value restating the implementation's own expression grounds
+        // nothing but the implementation.
         // A negative sum takes the remainder's sign and the clamp's floor:
         // the pin answers +0.0, not the negative quotient.
         let mut negative = ViewerEnvironment::new();
@@ -1569,6 +1570,21 @@ mod pin_replay {
     /// pin's interpolated exception message — the two log lines the port
     /// records without a message of its own are the decode warning's and the
     /// load failure's, and `docs/found/Q569c.md` carries that gap.
+    /// The two endings of the failure lines whose port text is fixed while the
+    /// pin interpolates the caught exception's message into them
+    /// (`EnvironmentModule.cs` 166 and 194): the decode warning ends at its
+    /// trailing space and the load failure at "Environment", and the pin's
+    /// remainder is the exception the port's failures have none of. Store's
+    /// line (246) interpolates the port's own write error instead, and the
+    /// replay's store-throws op special-cases it, so no shortfall rule
+    /// reaches it. Every other recorded line matches exactly — a port line
+    /// truncated mid-sentence, the decode warning's trailing space dropped,
+    /// fails.
+    const EXCEPTION_ENDINGS: [&str; 2] = [
+        "failed to decode default environment asset ",
+        "failed to load initial Environment",
+    ];
+
     fn assert_logs(captured: &str, recorded: &Value, what: &str) {
         let lines: Vec<&str> = captured
             .lines()
@@ -1592,8 +1608,11 @@ mod pin_replay {
             let pin = row["message"].as_str().unwrap();
             let level = level_word(row["level"].as_str().unwrap());
             assert!(line.contains(level), "{what}: {line:?} is not at {level}");
+            let shortfall = EXCEPTION_ENDINGS
+                .iter()
+                .any(|ending| message.ends_with(ending) && pin.starts_with(message));
             assert!(
-                message == pin || pin.starts_with(message),
+                message == pin || shortfall,
                 "{what}: the port logged {message:?}, the pin recorded {pin:?}"
             );
         }
