@@ -122,6 +122,44 @@ pub struct Heightmap {
     save_pending: bool,
 }
 
+/// The shape the frame's terrain tick hands the region's store worker: one
+/// cell changed over the default height, the patch check run, and the save
+/// flag raised — [`Heightmap::check_terrain_updates`]'s answer to a taint.
+/// The region crate's store worker tests compile this crate as a dependency,
+/// so `cfg(test)` would hide them, and no public constructor sets the flag:
+/// `from_blob` clears it and `assign_cell` stays crate-private until the
+/// terrain editor (P5.18k, Q624) is the first writer of the running map.
+/// Not a production path: no production caller exists, and the contract is
+/// positive dimensions from the test callers' literals — the assert below
+/// refuses anything else loudly instead of letting it wrap through
+/// `as usize` into an allocation-sized overflow.
+#[doc(hidden)]
+pub fn heightmap_with_pending_save(
+    width: i32,
+    height: i32,
+    x: i32,
+    y: i32,
+    value: f32,
+) -> Heightmap {
+    // The assert is the contract and the refusal: the workspace lints deny
+    // `expect` in library code — this `#[doc(hidden)]` helper is compiled
+    // for every target, test or not — so the size math carries no loud form
+    // of its own. With both factors positive, `as usize` carries the same
+    // value, and the product of two positive `i32`s cannot wrap a 64-bit
+    // `usize`; `saturating_mul` keeps a narrower target's residual loud —
+    // the allocation-sized overflow the canary's mutation measured — rather
+    // than silent.
+    assert!(
+        width > 0 && height > 0,
+        "the test helper needs positive dimensions, got {width}x{height}"
+    );
+    let len = (width as usize).saturating_mul(height as usize).max(1);
+    let mut map = Heightmap::from_cells(width, height, vec![DEFAULT_HEIGHT; len]);
+    map.assign_cell(x, y, value);
+    map.check_terrain_updates();
+    map
+}
+
 impl Heightmap {
     /// A map of `width * height` cells, `y * width + x`. The caller checks
     /// the edges and the length. Patch taints start clear. That matches a
@@ -253,6 +291,14 @@ impl Heightmap {
         let pending = self.save_pending;
         self.save_pending = false;
         pending
+    }
+
+    /// `EventManager_OnTerrainTick`'s `if (m_tainted)` (`TerrainModule.cs`
+    /// 955): the read-only look the frame's tick takes before it hands the
+    /// map to the region's store worker. A clear flag hands nothing, as the
+    /// pin's clear flag stores nothing.
+    pub(crate) fn terrain_tick_pending(&self) -> bool {
+        self.save_pending
     }
 
     #[cfg(test)]
@@ -662,6 +708,15 @@ mod tests {
     fn flat(side: i32, height: f32) -> Heightmap {
         let n = (side as usize) * (side as usize);
         Heightmap::from_cells(side, side, vec![height; n])
+    }
+
+    /// The helper's contract, pinned: a non-positive dimension is refused by
+    /// the assert with its own message, not wrapped through `as usize` into
+    /// an allocation-sized overflow that aborts the process.
+    #[test]
+    #[should_panic(expected = "the test helper needs positive dimensions")]
+    fn the_pending_save_helper_refuses_non_positive_dimensions() {
+        let _ = heightmap_with_pending_save(-1, 16, 0, 0, 22.0);
     }
 
     #[test]
