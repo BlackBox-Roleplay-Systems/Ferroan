@@ -100,6 +100,9 @@
 //! body: a move, a cancel that restores gravity, hover and repel at two
 //! heights, a grab that suppresses hover, and a switch to the Second Life
 //! spring. This is not vehicle hover.
+//! P3.43 replays two airborne drags through the core grab handler and its
+//! release bit for bit (`fixtures/jolt-record/grab.txt`): the release leaves
+//! the velocity alone and gravity acts again from the release step.
 //! Unsafe is allowed in `native`, and in `ferroan-scripting` once that crate
 //! exists. The workspace forbids it everywhere else.
 
@@ -120,6 +123,8 @@ mod crossing;
 mod dilation;
 mod engine_identity;
 mod falling;
+#[cfg(test)]
+mod grab;
 mod gravity;
 mod hull_cells;
 mod jolt_config;
