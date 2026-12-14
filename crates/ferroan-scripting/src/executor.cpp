@@ -1704,7 +1704,7 @@ struct FerroanSceneArgs {
     const uint8_t *text[4];
     size_t text_len[4];
     int32_t text_count;
-    int32_t ints[4];
+    int32_t ints[5];
     int32_t int_count;
     float floats[3];
     int32_t float_count;

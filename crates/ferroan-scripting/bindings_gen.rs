@@ -36,7 +36,7 @@
 //   that many), and the counts are the `checked(strs, ints)` the generated
 //   arm runs. A scene marker takes `s` text, `i` integer, `k` key, `f`
 //   float, `v` vector, `r` rotation and `l` list arguments (at most four
-//   `s` and `k` between them, four `i`, three `f`, two `v`, two `r` and two
+//   `s` and `k` between them, five `i`, three `f`, two `v`, two `r` and two
 //   `l`: `FerroanSceneArgs` holds that many), and the counts are the tuple
 //   the generated arm checks.
 // - `result` — what the binding answers. A pure body answers `int` or `str`,
@@ -92,8 +92,11 @@ const MAX_INT_ARGS: usize = 2;
 // a key crosses as its text.
 const MAX_SCENE_TEXT_ARGS: usize = 4;
 
-// The most integer slots `FerroanSceneArgs` holds.
-const MAX_SCENE_INT_ARGS: usize = 4;
+// The most integer slots `FerroanSceneArgs` holds. Q500's
+// `llSetLinkTextureAnim` takes five (link, mode, face, sizex, sizey), so the
+// block holds five; the cap stayed at four until that row named the first
+// consumer, as Q530's three floats did.
+const MAX_SCENE_INT_ARGS: usize = 5;
 
 // The most float slots `FerroanSceneArgs` holds. Q530's
 // `osSetInertiaAsCylinder` takes three (mass, radius, length), so the block
