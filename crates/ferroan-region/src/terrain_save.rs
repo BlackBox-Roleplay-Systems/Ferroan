@@ -106,6 +106,7 @@ async fn save(store: &ObjectStore, region: Uuid, map: &mut Heightmap) -> Result<
 mod tests {
     use super::*;
     use ferroan_scene::heightmap_with_pending_save;
+    use std::sync::{Arc, Mutex};
 
     /// A copy of the committed region store, as the frame's own tests open it.
     fn copied_store(tag: &str) -> (ferroan_testkit::TempDir, ObjectStore) {
@@ -127,6 +128,65 @@ mod tests {
     /// flag raised.
     fn carrier() -> Heightmap {
         heightmap_with_pending_save(16, 16, 3, 4, 22.0)
+    }
+
+    /// A `MakeWriter` collecting everything the subscriber formats, as
+    /// `frame.rs`'s capture harness does, so the refused job's line is an
+    /// observed fact rather than a timing claim.
+    #[derive(Clone)]
+    struct CapturedLines(Arc<Mutex<Vec<u8>>>);
+
+    impl std::io::Write for CapturedLines {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for CapturedLines {
+        type Writer = CapturedLines;
+
+        fn make_writer(&'a self) -> CapturedLines {
+            self.clone()
+        }
+    }
+
+    /// Wait, bounded, for the worker's own refusal line for `region`: the
+    /// failure is observed rather than timed, so the assertions after it
+    /// cannot pass on a worker that has not taken job1 yet. The subscriber
+    /// is this thread's default, set before the worker spawns: the test's
+    /// runtime is current-thread, so the worker task is polled on this
+    /// thread and its events reach this subscriber. A global install would
+    /// be process-wide state shared with every other test in this binary,
+    /// and one subscriber per process is all there is — `ferroan_log::`
+    /// `install`'s `try_init`, which the region's serve path takes, answers
+    /// `AlreadyInstalled` once a slot is filled.
+    async fn wait_for_refusal(lines: &Arc<Mutex<Vec<u8>>>, region: Uuid) -> String {
+        let needle = format!("terrain save for region {region}");
+        let start = tokio::time::Instant::now();
+        loop {
+            let out = String::from_utf8(
+                lines
+                    .lock()
+                    .unwrap_or_else(|poison| poison.into_inner())
+                    .clone(),
+            )
+            .expect("the subscriber formats UTF-8");
+            if out.contains(&needle) {
+                return out;
+            }
+            if start.elapsed() > std::time::Duration::from_secs(10) {
+                panic!("the worker never logged the refused job within 10 s; captured:\n{out}");
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
     }
 
     /// The worker stores the row the tick handed off, and the row is the
@@ -179,7 +239,12 @@ mod tests {
     /// A worker whose store cannot be opened logs the failure and keeps
     /// draining: the job sent while the file is missing is lost, and the job
     /// sent once the store exists is stored. The pin's catch logs a failed
-    /// delegate and continues (`EventManager.cs` 1520–1525).
+    /// delegate and continues (`EventManager.cs` 1520–1525). The refusal is
+    /// waited for on the worker's own log line and the store file's absence,
+    /// not on a fixed sleep, so the kill of a worker that stopped on the
+    /// first error does not depend on how fast the host schedules the task:
+    /// a worker that returns on the error either finishes here (the
+    /// `is_finished` panic) or leaves job2 unstored (the row expectation).
     #[tokio::test]
     async fn a_failed_save_does_not_stop_the_worker() {
         let dir = ferroan_testkit::TempDir::new("ferroan-terrain-save-retry");
@@ -190,16 +255,27 @@ mod tests {
         };
         let region = Uuid::from_u128(0x384);
         let (tx, rx) = tokio::sync::mpsc::channel(4);
+        let lines = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(CapturedLines(Arc::clone(&lines)))
+            .finish();
+        // This thread's default, set before the worker spawns; the
+        // current-thread runtime polls the worker on this thread.
+        let _guard = tracing::subscriber::set_default(subscriber);
         let worker = spawn(rx, store.clone(), region);
         // The file does not exist yet: Ferroan never creates a store (the
         // pool opens with `create_if_missing(false)`), so job1's open fails
         // and the worker logs it and keeps draining.
         tx.send(carrier()).await.unwrap();
-        // Let the worker take job1 and fail on it while the file is still
-        // missing — the failed open is a local file operation. A worker that
-        // stopped on the failure has finished its task here; the one that
-        // keeps draining is still parked on the empty channel.
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        // The refusal, observed: the worker's own error line for this region
+        // proves job1 was refused while the file was still missing, and the
+        // assert proves the refused job created nothing — the
+        // `create_if_missing(false)` behaviour the test depends on.
+        wait_for_refusal(&lines, region).await;
+        assert!(
+            !path.exists(),
+            "the refused job created the store file the pin never creates"
+        );
         if worker.is_finished() {
             panic!("the worker stopped on the failed save instead of draining");
         }
