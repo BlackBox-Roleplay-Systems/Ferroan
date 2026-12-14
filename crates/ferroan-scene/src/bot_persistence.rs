@@ -1,0 +1,2374 @@
+// Copyright (c) 2026 Legion Builds
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+//
+// Ported to Rust for Ferroan from
+//   Source/OpenSim.Region.OptionalModules/World/NPC/BotPersistenceManager.cs
+//     (`BotPersistError` 33–43, `PersistentBotRecord` 48–74, the configuration
+//      fields 85–94 and the runtime fields 97–109, `Initialize` 116–167 with
+//      its section test 121–127, its `Enabled` test 129–134, its nine reads
+//      136–144 and the per-region path 146–152, `InitializeDatabase` 169–224
+//      with the WAL pragma 176–181 and the table and three indexes 183–223,
+//      `IsEnabled` 234–241, `SetPersistent` 250–380 with its disabled and
+//      already-persistent tests 253–260, its capacity call 282–285, its TTL
+//      arithmetic 287–292, its appearance serialisation 294–310 and its insert
+//      318–364, `RemovePersistent` 385–422, `IsPersistent` 427–431 and
+//      `CheckCapacityLimits` 599–647)
+//   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+// Ferroan changes: Copyright (c) 2026 Ferroan contributors,
+// SPDX-License-Identifier: MIT
+
+//! The bot persistence file, its schema and its caps (Q632, P5.45a).
+//!
+//! The pin keeps one SQLite file per region for the persistent bots and
+//! rebuilds them when the region loads. This row ports the three parts the
+//! TASKS row names — the file, the schema and the caps — and nothing else:
+//! [`BotPersistenceConfig`] is the `[BotPersistence]` section as `Initialize`
+//! reads it (121–144), [`region_database_file`] is the per-region path it
+//! builds from it (146–152), [`PERSISTENT_BOTS_SCHEMA`] and [`SCHEMA_STATEMENTS`]
+//! are the table and the three indexes it creates (183–223), [`BotPersistError`]
+//! is the eight codes at 33–43, and [`BotPersistenceStore::capacity`] is the
+//! three-count test at 599–647 that decides whether one more bot may be stored.
+//!
+//! What is *not* here, and where it goes. The respawn queue, the cleanup pass,
+//! the position-save timer and the two console commands are P5.45b (Q633),
+//! which depends on this row; `BotPersistenceManager.cs` 140–144 are its four
+//! intervals. The five `bot*` script calls are P4.S26 (Q550). The outfit and
+//! tag maps are P5.47c (Q638), so this row's insert stores SQL NULL in `tags`
+//! and `custom_data`: the pin fills `custom_data` with `DBNull.Value` on every
+//! insert (357) and takes `tags` from `BotManager.GetBotTags` (313), and
+//! Ferroan's bot session holds no tags until Q638.
+//!
+//! The scene-side half of `SetPersistent` is the caller's. The pin reads the
+//! bot's presence, the parcel under it and its rez rights before it reaches the
+//! capacity test (262–285); those are scene and land reads this crate reaches
+//! through the frame, and the row that wires them is Q550.
+//! [`PersistentBotWrite`] therefore takes the values the pin would have read —
+//! the ids, the names, the position, the rotation and the appearance bytes —
+//! and the store does the work the pin does in its own file: the disabled and
+//! already-persistent tests, the three caps in their order, the TTL arithmetic,
+//! the insert and the persistent set.
+//!
+//! Three behaviours of the pin are worth naming because they are not what a
+//! reader expects.
+//!
+//! The caps have no "unlimited" gate. `CheckCapacityLimits` compares
+//! `count >= cap` (611, 624, 636) with no `> 0` test in front, so a configured
+//! `0` or a negative value refuses every bot, where the NPC cap of P5.40 treats
+//! both as unlimited (`NPCModule.cs` 162–166).
+//!
+//! The three database failures are not failures. A capacity query that throws
+//! answers `REGION_CAP` as a fail-safe deny (642–646), and an insert that throws
+//! answers `NOT_FOUND` (374–379), each beside a log line. This port returns the
+//! same codes and logs the same cause through `ferroan-diag`, so a refusal
+//! still leaves a readout.
+//!
+//! The persistent set is memory. `m_persistentBotIDs` (104) is filled only by
+//! `SetPersistent` (366–367) and emptied by the removals; `Initialize` does not
+//! read the table into it, so a store that opens over a file an earlier process
+//! wrote starts empty and [`BotPersistenceStore::is_persistent`] answers false
+//! for every row until Q633's `LoadPersistentBots` runs.
+
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+use chrono::{DateTime, TimeDelta, Utc};
+use glam::{Quat, Vec3};
+use sqlx::sqlite::{SqlitePool, SqlitePoolOptions};
+use uuid::Uuid;
+
+/// The config section `Initialize` looks up (121). Nini matches the section
+/// name exactly, so `[botpersistence]` is not this section and leaves
+/// persistence off, as `section-missing` and `section-lower-miss` in
+/// `fixtures/bot-persistence/store.txt` record.
+pub const SECTION: &str = "BotPersistence";
+
+/// `config.GetString("DatabaseFile", "botpersistence.db")` (136).
+pub const DEFAULT_DATABASE_FILE: &str = "botpersistence.db";
+/// `config.GetInt("MaxPerParcel", 10)` (137), one of the three caps the row
+/// turns into `docs/LIMITS.md` ids.
+pub const DEFAULT_MAX_PER_PARCEL: i32 = 10;
+/// `config.GetInt("MaxPerOwner", 15)` (138).
+pub const DEFAULT_MAX_PER_OWNER: i32 = 15;
+/// `config.GetInt("MaxPerRegion", 50)` (139).
+pub const DEFAULT_MAX_PER_REGION: i32 = 50;
+/// `config.GetBoolean("SeparateAgentPool", false)` (140). Q633 reads it; this
+/// row parses it and stores it without acting on it.
+pub const DEFAULT_SEPARATE_AGENT_POOL: bool = false;
+/// `config.GetInt("DefaultTTL", 604800)` (141), seven days in seconds.
+pub const DEFAULT_TTL_SECONDS: i32 = 604_800;
+/// `config.GetInt("PositionSaveInterval", 60)` (142). Q633's timer.
+pub const DEFAULT_POSITION_SAVE_INTERVAL: i32 = 60;
+/// `config.GetInt("CleanupInterval", 21600)` (143), six hours. Q633's timer.
+pub const DEFAULT_CLEANUP_INTERVAL: i32 = 21_600;
+/// `config.GetInt("RespawnRate", 2)` (144). Q633's stagger.
+pub const DEFAULT_RESPAWN_RATE: i32 = 2;
+
+/// Bytes one stored appearance may carry: the same 1 MiB
+/// `region.npc-appearance-bytes` puts on an NPC create (Q628), which bounds the
+/// same class of value. The pin reads no cap — `SetPersistent` packs the
+/// presence's appearance and writes the result (294–310, 353–354) whatever its
+/// size — so this is Ferroan's bound, charged before any byte is bound into the
+/// statement and reported under [`SET_ROUTE`].
+pub const APPEARANCE_BYTES: u64 = 1024 * 1024;
+
+/// Bytes each of the two stored names may carry: the 255 the pin itself writes
+/// these strings in (`Util.StringToBytes256` truncates there, `Util.cs`
+/// 2880–2883), and the same number `region.npc-name-bytes` and
+/// `region.bot-outfit-name-bytes` use. Charged before either is bound or kept,
+/// under [`SET_ROUTE`].
+pub const NAME_BYTES: u64 = 255;
+
+/// The route the store reports a persistence refusal under.
+pub const SET_ROUTE: &str = "bot.set-persistent";
+/// The route the store reports a removal refusal under.
+pub const REMOVE_ROUTE: &str = "bot.remove-persistent";
+/// The route the capacity test reports a cap under.
+pub const CAPACITY_ROUTE: &str = "bot.capacity";
+/// The route a database failure the pin swallows is logged under.
+pub const STORE_ROUTE: &str = "bot.persistence";
+
+/// The eight codes `BotPersistError` (33–43) declares. The values are the
+/// pin's own literals and the oracle's `error-codes` scenario names each
+/// constant beside them, so a reading that shifted the table would not match.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BotPersistError {
+    /// `OK = 0` (35).
+    Ok,
+    /// `NOT_FOUND = -1` (36): the bot is unknown, the caller does not own it,
+    /// or the insert failed (378).
+    NotFound,
+    /// `NO_PERMISSION = -2` (37). The pin returns it for a missing parcel and
+    /// for a failed rez-right test (273, 277); both are scene reads this row
+    /// leaves to its caller.
+    NoPermission,
+    /// `PARCEL_CAP = -3` (38), `MaxPerParcel`.
+    ParcelCap,
+    /// `OWNER_CAP = -4` (39), `MaxPerOwner`.
+    OwnerCap,
+    /// `REGION_CAP = -5` (40), `MaxPerRegion`. Also the fail-safe answer of a
+    /// capacity query that throws (645).
+    RegionCap,
+    /// `DISABLED = -6` (41): the section is absent, `Enabled` is false, or the
+    /// database did not open.
+    Disabled,
+    /// `ALREADY = -7` (42): the bot is already in the persistent set.
+    Already,
+}
+
+impl BotPersistError {
+    /// The integer the pin returns. The enum carries no payload, so this is the
+    /// whole of the pin's `int` result.
+    #[must_use]
+    pub const fn code(self) -> i32 {
+        match self {
+            Self::Ok => 0,
+            Self::NotFound => -1,
+            Self::NoPermission => -2,
+            Self::ParcelCap => -3,
+            Self::OwnerCap => -4,
+            Self::RegionCap => -5,
+            Self::Disabled => -6,
+            Self::Already => -7,
+        }
+    }
+}
+
+/// The `[BotPersistence]` section as `Initialize` (121–144) resolves it.
+///
+/// The fields are the pin's own (85–94) and the defaults are the field
+/// initialisers, not the `GetInt` fallbacks: `Initialize` returns at 126 or 133
+/// before it reads any of them, so a missing section or `Enabled = false`
+/// leaves the caps at 10, 15 and 50, the TTL at 604800 and the three intervals
+/// at 60, 21600 and 2 whatever the section sets. [`Self::disabled`] is that
+/// state, and `database_file` is `None` because `m_databasePath` is still null
+/// (86): the read at 136 sits below the two returns.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BotPersistenceConfig {
+    /// `m_gridEnabled` (85), set at 124, 129 or 165.
+    pub enabled: bool,
+    /// `m_databasePath` (86), read at 136. `None` until the section is enabled.
+    pub database_file: Option<String>,
+    /// `m_maxPerParcel` (87), read at 137.
+    pub max_per_parcel: i32,
+    /// `m_maxPerOwner` (88), read at 138.
+    pub max_per_owner: i32,
+    /// `m_maxPerRegion` (89), read at 139.
+    pub max_per_region: i32,
+    /// `m_separateAgentPool` (90), read at 140.
+    pub separate_agent_pool: bool,
+    /// `m_defaultTTLSeconds` (91), read at 141.
+    pub default_ttl_seconds: i32,
+    /// `m_positionSaveInterval` (92), read at 142. Q633's timer.
+    pub position_save_interval: i32,
+    /// `m_cleanupInterval` (93), read at 143. Q633's timer.
+    pub cleanup_interval: i32,
+    /// `m_respawnRate` (94), read at 144. Q633's stagger.
+    pub respawn_rate: i32,
+}
+
+impl Default for BotPersistenceConfig {
+    /// The field initialisers at 85–94, which is also the state a missing
+    /// section or `Enabled = false` leaves (124–126, 130–133).
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            database_file: None,
+            max_per_parcel: DEFAULT_MAX_PER_PARCEL,
+            max_per_owner: DEFAULT_MAX_PER_OWNER,
+            max_per_region: DEFAULT_MAX_PER_REGION,
+            separate_agent_pool: DEFAULT_SEPARATE_AGENT_POOL,
+            default_ttl_seconds: DEFAULT_TTL_SECONDS,
+            position_save_interval: DEFAULT_POSITION_SAVE_INTERVAL,
+            cleanup_interval: DEFAULT_CLEANUP_INTERVAL,
+            respawn_rate: DEFAULT_RESPAWN_RATE,
+        }
+    }
+}
+
+impl BotPersistenceConfig {
+    /// A configuration whose section is absent or whose `Enabled` is false:
+    /// `m_gridEnabled` false (124, 130) and every other field at its initial
+    /// (85–94), because `Initialize` returns before it reads them.
+    #[must_use]
+    pub const fn disabled() -> Self {
+        Self {
+            enabled: false,
+            database_file: None,
+            max_per_parcel: DEFAULT_MAX_PER_PARCEL,
+            max_per_owner: DEFAULT_MAX_PER_OWNER,
+            max_per_region: DEFAULT_MAX_PER_REGION,
+            separate_agent_pool: DEFAULT_SEPARATE_AGENT_POOL,
+            default_ttl_seconds: DEFAULT_TTL_SECONDS,
+            position_save_interval: DEFAULT_POSITION_SAVE_INTERVAL,
+            cleanup_interval: DEFAULT_CLEANUP_INTERVAL,
+            respawn_rate: DEFAULT_RESPAWN_RATE,
+        }
+    }
+}
+
+/// The per-region database path, `Initialize` 146–152.
+///
+/// The pin combines the process base directory with the configured
+/// `DatabaseFile`, takes that path's directory, its file name without the
+/// extension and its extension, and joins the directory with
+/// `<stem>_<region id><ext>`. Three consequences are visible in the result and
+/// are why the row names the file `botpersistence_<region id>.db`:
+///
+/// - an absolute `DatabaseFile` discards the base directory, because
+///   `Path.Combine` answers its second argument;
+/// - a configured file with no extension keeps none, so the region's file is
+///   `botpersistence_<region id>`;
+/// - the directory is never empty. `GetDirectoryName` answers null only for a
+///   root, and the pin's `dbDir ?? "."` (151) turns that into the working
+///   directory.
+///
+/// `base_directory` is `AppDomain.CurrentDomain.BaseDirectory` (148), which the
+/// caller supplies; this function reads no process directory of its own.
+#[must_use]
+pub fn region_database_file(
+    base_directory: &Path,
+    database_file: &str,
+    region_id: Uuid,
+) -> PathBuf {
+    let configured = Path::new(database_file);
+    let combined = if configured.is_absolute() {
+        configured.to_path_buf()
+    } else {
+        base_directory.join(configured)
+    };
+    // `Path.Combine(dbDir ?? ".", ...)` (151): a path with no parent has a null
+    // directory and becomes the working directory.
+    let directory = match combined.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
+        _ => PathBuf::from("."),
+    };
+    let name = combined
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let (stem, extension) = split_stem_and_extension(&name);
+    directory.join(format!("{stem}_{region_id}{extension}"))
+}
+
+/// `Path.GetFileNameWithoutExtension` and `Path.GetExtension` over one file
+/// name (149–150).
+///
+/// .NET takes the extension from the last `.` and treats a leading `.` as part
+/// of the name, so `.gitignore` has no extension and `a.b.db` has `.db`. A name
+/// with no dot has an empty extension, and so has one whose only dot is first.
+fn split_stem_and_extension(name: &str) -> (String, String) {
+    match name.rfind('.') {
+        Some(index) if index > 0 => (name[..index].to_owned(), name[index..].to_owned()),
+        _ => (name.to_owned(), String::new()),
+    }
+}
+
+/// The table and the three indexes, `InitializeDatabase`'s command text
+/// (186–221), verbatim from the pin including its blank lines. This is the text
+/// the oracle's `schema-columns` scenario is measured against; the statements
+/// Ferroan executes are [`SCHEMA_STATEMENTS`], and
+/// `the_schema_statements_are_the_pins_schema_verbatim` holds the two together
+/// so neither can drift.
+pub const PERSISTENT_BOTS_SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS persistent_bots (
+    bot_id          TEXT PRIMARY KEY,
+    owner_id        TEXT NOT NULL,
+    creator_script  TEXT NOT NULL,
+    creator_object  TEXT NOT NULL,
+    region_id       TEXT NOT NULL,
+    parcel_id       TEXT NOT NULL,
+
+    bot_first_name  TEXT NOT NULL,
+    bot_last_name   TEXT NOT NULL,
+
+    position_x      REAL NOT NULL,
+    position_y      REAL NOT NULL,
+    position_z      REAL NOT NULL,
+    rotation_x      REAL NOT NULL DEFAULT 0,
+    rotation_y      REAL NOT NULL DEFAULT 0,
+    rotation_z      REAL NOT NULL DEFAULT 0,
+    rotation_w      REAL NOT NULL DEFAULT 1,
+
+    appearance_data BLOB,
+
+    tags            TEXT,
+    custom_data     TEXT,
+
+    active          INTEGER NOT NULL DEFAULT 1,
+    deactivation_reason TEXT,
+    created_at      TEXT NOT NULL,
+    updated_at      TEXT NOT NULL,
+    expires_at      TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_pb_owner ON persistent_bots(owner_id);
+CREATE INDEX IF NOT EXISTS idx_pb_region ON persistent_bots(region_id, active);
+CREATE INDEX IF NOT EXISTS idx_pb_parcel ON persistent_bots(parcel_id, active);
+";
+
+/// The four statements of [`PERSISTENT_BOTS_SCHEMA`] in the pin's order, which
+/// is the order `InitializeDatabase` runs them in (183–223). SQLite's own
+/// parser takes them one at a time here because sqlx prepares one statement per
+/// call; each is a verbatim piece of the const above.
+pub const SCHEMA_STATEMENTS: [&str; 4] = [
+    "CREATE TABLE IF NOT EXISTS persistent_bots (
+    bot_id          TEXT PRIMARY KEY,
+    owner_id        TEXT NOT NULL,
+    creator_script  TEXT NOT NULL,
+    creator_object  TEXT NOT NULL,
+    region_id       TEXT NOT NULL,
+    parcel_id       TEXT NOT NULL,
+
+    bot_first_name  TEXT NOT NULL,
+    bot_last_name   TEXT NOT NULL,
+
+    position_x      REAL NOT NULL,
+    position_y      REAL NOT NULL,
+    position_z      REAL NOT NULL,
+    rotation_x      REAL NOT NULL DEFAULT 0,
+    rotation_y      REAL NOT NULL DEFAULT 0,
+    rotation_z      REAL NOT NULL DEFAULT 0,
+    rotation_w      REAL NOT NULL DEFAULT 1,
+
+    appearance_data BLOB,
+
+    tags            TEXT,
+    custom_data     TEXT,
+
+    active          INTEGER NOT NULL DEFAULT 1,
+    deactivation_reason TEXT,
+    created_at      TEXT NOT NULL,
+    updated_at      TEXT NOT NULL,
+    expires_at      TEXT
+)",
+    "CREATE INDEX IF NOT EXISTS idx_pb_owner ON persistent_bots(owner_id)",
+    "CREATE INDEX IF NOT EXISTS idx_pb_region ON persistent_bots(region_id, active)",
+    "CREATE INDEX IF NOT EXISTS idx_pb_parcel ON persistent_bots(parcel_id, active)",
+];
+
+/// The pragma `InitializeDatabase` runs before the table (176–181), for crash
+/// safety. It changes the file's journal mode, so the file the pin writes and
+/// the file Ferroan writes carry the same `-wal` and `-shm` neighbours.
+pub const JOURNAL_MODE_WAL: &str = "PRAGMA journal_mode=WAL;";
+
+/// One bot's stored row: the values `SetPersistent` (250–380) reads out of the
+/// scene and then writes.
+///
+/// The pin takes five arguments and reads the rest from the bot's
+/// `ScenePresence`, the parcel under it and the region (262–285, 344–352). Those
+/// reads are the caller's — see the module documentation — so the caller hands
+/// them over here already resolved.
+#[derive(Debug, Clone)]
+pub struct PersistentBotWrite {
+    /// `bot_id` (188), the bot's own key.
+    pub bot_id: Uuid,
+    /// `owner_id` (189).
+    pub owner_id: Uuid,
+    /// `creator_script` (190), the script item that asked for the bot.
+    pub creator_script: Uuid,
+    /// `creator_object` (191), the part the cleanup pass orphans on.
+    pub creator_object: Uuid,
+    /// `parcel_id` (193), `parcel.LandData.GlobalID` (279).
+    pub parcel_id: Uuid,
+    /// `bot_first_name` (195), `sp.Firstname ?? "Bot"` (344).
+    pub first_name: String,
+    /// `bot_last_name` (196), `sp.Lastname ?? "Resident"` (345).
+    pub last_name: String,
+    /// `position_x`, `position_y` and `position_z` (198–200),
+    /// `sp.AbsolutePosition` (346–348).
+    pub position: Vec3,
+    /// `rotation_x` to `rotation_w` (201–204), `sp.Rotation` (349–352).
+    pub rotation: Quat,
+    /// `appearance_data` (206), the bot's own appearance: the UTF-8 bytes of the
+    /// LLSD XML `SerializeLLSDXmlString` gives the presence's packed appearance
+    /// (294–310). `None` stores SQL NULL, which is what the pin stores when the
+    /// presence has no appearance (295–296) or when packing throws (305–309).
+    pub appearance: Option<Vec<u8>>,
+    /// The `ttlSeconds` argument (251). Zero or negative falls back to
+    /// [`BotPersistenceConfig::default_ttl_seconds`] (290).
+    pub ttl_seconds: i32,
+}
+
+/// Why [`BotPersistenceStore::initialize`] could not open the region's file.
+///
+/// The pin does not answer an error here: `Initialize` catches (162–166), logs
+/// `Failed to initialize database`, sets `m_gridEnabled` false and returns
+/// normally, leaving persistence off. Ferroan hands the cause to its caller so
+/// the caller can log it and leave the store off the same way; a caller that
+/// swallows it reproduces the pin exactly.
+#[derive(Debug, thiserror::Error)]
+pub enum BotPersistenceError {
+    /// The region's file could not be opened or its schema not created.
+    #[error("bot persistence database {path}: {source}")]
+    Database {
+        /// The file the pin would have built (146–152).
+        path: PathBuf,
+        /// The driver's own cause, which the pin logs at 164.
+        #[source]
+        source: sqlx::Error,
+    },
+    /// An enabled section whose `DatabaseFile` is null, which the config read
+    /// cannot produce and the pin would combine as a null path.
+    #[error("the [BotPersistence] section is enabled with no DatabaseFile")]
+    NoDatabaseFile,
+}
+
+/// The region's persistent-bot store.
+///
+/// One instance is one region's file. The pin keeps one per `BotManager` and
+/// replaces it on every region load (`BotManager.cs` 157, 177, 218–226), which
+/// is TB241 and Q633's problem, not this row's.
+#[derive(Debug)]
+pub struct BotPersistenceStore {
+    config: BotPersistenceConfig,
+    region_id: Uuid,
+    database_file: Option<PathBuf>,
+    pool: Option<SqlitePool>,
+    /// `m_initialized` (105). [`Self::is_enabled`] is the section's `Enabled`
+    /// and this together, so a database that would not open leaves persistence
+    /// off exactly as the pin's catch at 162–166 does.
+    initialized: bool,
+    /// `m_persistentBotIDs` (104). See the module documentation: `Initialize`
+    /// does not read the table into it.
+    persistent: Mutex<HashSet<Uuid>>,
+}
+
+impl BotPersistenceStore {
+    /// `Initialize` (116–167) for the store's own half: build the region's path
+    /// (146–152), open it, run the WAL pragma (176–181) and create the table
+    /// and the three indexes (183–223).
+    ///
+    /// A configuration whose section is absent or whose `Enabled` is false
+    /// answers `Ok` with [`Self::is_enabled`] false and no file, because the pin
+    /// returns at 126 or 133 before it touches the database. An enabled
+    /// configuration whose file cannot be opened answers `Err`, which is the
+    /// pin's catch at 162–166.
+    ///
+    /// # Errors
+    ///
+    /// [`BotPersistenceError::Database`] when the section is enabled and the
+    /// file or its schema fails, and [`BotPersistenceError::NoDatabaseFile`]
+    /// when an enabled section carries no `DatabaseFile`.
+    pub async fn initialize(
+        config: &BotPersistenceConfig,
+        base_directory: &Path,
+        region_id: Uuid,
+    ) -> Result<Self, BotPersistenceError> {
+        if !config.enabled {
+            // 122–134: no section, or `Enabled` false. Nothing is read and no
+            // file is built, so `m_databasePath` stays null and the caps stay
+            // at their field initials.
+            return Ok(Self::off(config, region_id));
+        }
+        let Some(database_file) = config.database_file.as_deref() else {
+            return Err(BotPersistenceError::NoDatabaseFile);
+        };
+        let path = region_database_file(base_directory, database_file, region_id);
+        // `?mode=rwc` creates the file, as the pin's `SQLiteConnection.Open`
+        // (174) does over a path that need not exist yet.
+        let url = format!("sqlite://{}?mode=rwc", path.display());
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect(&url)
+            .await
+            .map_err(|source| BotPersistenceError::Database {
+                path: path.clone(),
+                source,
+            })?;
+        // 176–181, then 183–223. The pragma runs before the table exactly as
+        // the pin runs it, and a failure of either leaves persistence off.
+        let opened = async {
+            sqlx::query(JOURNAL_MODE_WAL).execute(&pool).await?;
+            for statement in SCHEMA_STATEMENTS {
+                sqlx::query(statement).execute(&pool).await?;
+            }
+            Ok::<_, sqlx::Error>(())
+        };
+        if let Err(source) = opened.await {
+            ferroan_db::close_sqlx_pool(&pool).await;
+            return Err(BotPersistenceError::Database { path, source });
+        }
+        Ok(Self {
+            config: config.clone(),
+            region_id,
+            database_file: Some(path),
+            pool: Some(pool),
+            initialized: true,
+            persistent: Mutex::new(HashSet::new()),
+        })
+    }
+
+    /// A store whose section is off: no pool, no file, `m_initialized` false
+    /// (105) and the persistent set empty (104).
+    fn off(config: &BotPersistenceConfig, region_id: Uuid) -> Self {
+        Self {
+            config: config.clone(),
+            region_id,
+            database_file: None,
+            pool: None,
+            initialized: false,
+            persistent: Mutex::new(HashSet::new()),
+        }
+    }
+
+    /// `IsEnabled` (234–241): the section's `Enabled` and that the database
+    /// opened. The pin's comment at 238–239 records that a region-level
+    /// `AllowBotPersistence` toggle does not exist yet, so nothing else is
+    /// consulted.
+    #[must_use]
+    pub fn is_enabled(&self) -> bool {
+        self.config.enabled && self.initialized
+    }
+
+    /// `IsPersistent` (427–431). The pin consults no table, so this answers from
+    /// memory alone.
+    #[must_use]
+    pub fn is_persistent(&self, bot: Uuid) -> bool {
+        self.set()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .contains(&bot)
+    }
+
+    /// The region's id, the `region_id` column's value (280).
+    #[must_use]
+    pub fn region_id(&self) -> Uuid {
+        self.region_id
+    }
+
+    /// The region's file, once open (146–152).
+    #[must_use]
+    pub fn database_file(&self) -> Option<&Path> {
+        self.database_file.as_deref()
+    }
+
+    /// The resolved configuration.
+    #[must_use]
+    pub const fn config(&self) -> &BotPersistenceConfig {
+        &self.config
+    }
+
+    fn set(&self) -> &Mutex<HashSet<Uuid>> {
+        &self.persistent
+    }
+
+    /// `CheckCapacityLimits` (599–647): the three caps in the pin's order, each
+    /// a count of active rows, each refused at or above its cap.
+    ///
+    /// The order is the pin's and is observable: region first (606–613), then
+    /// owner (616–626), then parcel (629–638). A store at both the region and
+    /// the owner cap answers `RegionCap`, which is what tells this order apart
+    /// from any other; the fixture's `caps-defaults` scenario records that case
+    /// from the pin.
+    ///
+    /// There is no unlimited gate. `>=` against a configured `0` or a negative
+    /// cap is true for every count, so both refuse every bot — unlike the NPC
+    /// cap of P5.40, whose `> 0` test makes the same two values unlimited.
+    ///
+    /// A query that throws answers `RegionCap` as the pin's fail-safe deny
+    /// (642–646) and logs the cause, so a broken database refuses rather than
+    /// admitting.
+    pub async fn capacity(&self, owner: Uuid, parcel: Uuid) -> BotPersistError {
+        let Some(pool) = self.pool.as_ref() else {
+            // `IsEnabled` is false. The pin reaches the test only from behind
+            // it (253, 387, 465, 658, 780), so this answers DISABLED.
+            return BotPersistError::Disabled;
+        };
+        let region = self.region_id.to_string();
+        let owner_id = owner.to_string();
+        let parcel_id = parcel.to_string();
+        let counts = async {
+            let region_count: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM persistent_bots WHERE region_id = ? AND active = 1",
+            )
+            .bind(&region)
+            .fetch_one(pool)
+            .await?;
+            let owner_count: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM persistent_bots
+WHERE owner_id = ? AND region_id = ? AND active = 1",
+            )
+            .bind(&owner_id)
+            .bind(&region)
+            .fetch_one(pool)
+            .await?;
+            let parcel_count: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM persistent_bots WHERE parcel_id = ? AND active = 1",
+            )
+            .bind(&parcel_id)
+            .fetch_one(pool)
+            .await?;
+            Ok::<_, sqlx::Error>((region_count, owner_count, parcel_count))
+        };
+        let (region_count, owner_count, parcel_count) = match counts.await {
+            Ok(counts) => counts,
+            Err(source) => {
+                // 642–646: fail safe, deny.
+                ferroan_diag::log_error(CAPACITY_ROUTE, &source);
+                return BotPersistError::RegionCap;
+            }
+        };
+        let caps = [
+            (
+                self.config.max_per_region,
+                region_count,
+                BotPersistError::RegionCap,
+                ferroan_diag::BOT_PERSISTENT_PER_REGION,
+            ),
+            (
+                self.config.max_per_owner,
+                owner_count,
+                BotPersistError::OwnerCap,
+                ferroan_diag::BOT_PERSISTENT_PER_OWNER,
+            ),
+            (
+                self.config.max_per_parcel,
+                parcel_count,
+                BotPersistError::ParcelCap,
+                ferroan_diag::BOT_PERSISTENT_PER_PARCEL,
+            ),
+        ];
+        for (cap, count, code, limit) in caps {
+            // 611, 624 and 636: `count >= cap`, with no `> 0` gate in front.
+            if count >= i64::from(cap) {
+                ferroan_diag::refuse(
+                    limit,
+                    ferroan_diag::Kind::Hard,
+                    u64::try_from(cap).unwrap_or(0),
+                    u64::try_from(count).unwrap_or(u64::MAX),
+                    CAPACITY_ROUTE,
+                );
+                return code;
+            }
+        }
+        BotPersistError::Ok
+    }
+
+    /// `SetPersistent` (250–380) for the store's own half: the disabled and
+    /// already-persistent tests (253–260), the capacity test (282–285), the TTL
+    /// arithmetic (287–292), the two bounds and the insert (318–364).
+    ///
+    /// The pin's permission, presence and parcel reads (262–280) are the
+    /// caller's; this row does not reach the scene. The insert is the pin's
+    /// `INSERT OR REPLACE` with the same column list and the same value order,
+    /// so a row written here and a row written by the pin occupy the same
+    /// columns. `active` is 1 (336), `tags` and `custom_data` are SQL NULL
+    /// (355–357 — the pin writes `DBNull` for `custom_data` on every insert and
+    /// takes `tags` from a map Ferroan does not have until Q638), and the three
+    /// timestamps are the round-trip text `DateTime.UtcNow.ToString("o")`
+    /// produces (358–361).
+    ///
+    /// An insert that throws answers `NotFound` as the pin does (374–379) and
+    /// logs the cause, so this never answers an error.
+    pub async fn set_persistent(&self, write: &PersistentBotWrite) -> BotPersistError {
+        if !self.is_enabled() {
+            return BotPersistError::Disabled;
+        }
+        // 256–260, before the scene reads the pin makes at 262–280.
+        if self.is_persistent(write.bot_id) {
+            return BotPersistError::Already;
+        }
+        // 282–285.
+        let cap = self.capacity(write.owner_id, write.parcel_id).await;
+        if cap != BotPersistError::Ok {
+            return cap;
+        }
+        // Ferroan's own bounds, which the pin does not have: the appearance and
+        // the two names are bytes and text from outside, charged before any of
+        // them reaches the statement.
+        if !within_bounds(write, SET_ROUTE) {
+            return BotPersistError::NotFound;
+        }
+        let Some(pool) = self.pool.as_ref() else {
+            return BotPersistError::Disabled;
+        };
+        // 287–292.
+        let now = Utc::now();
+        let effective_ttl = if write.ttl_seconds > 0 {
+            write.ttl_seconds
+        } else {
+            self.config.default_ttl_seconds
+        };
+        // `DateTime.AddSeconds` of an i32 count cannot leave the `DateTime`
+        // range (292), so the checked addition is a formality; a wrapping answer
+        // would store a date the pin never could.
+        let expires_at = if effective_ttl > 0 {
+            TimeDelta::try_seconds(i64::from(effective_ttl))
+                .and_then(|delta| now.checked_add_signed(delta))
+        } else {
+            None
+        };
+        let created = round_trip(&now);
+        let region_id = self.region_id.to_string();
+        let appearance = write.appearance.as_deref();
+        let inserted = async {
+            sqlx::query(
+                "INSERT OR REPLACE INTO persistent_bots
+    (bot_id, owner_id, creator_script, creator_object, region_id, parcel_id,
+     bot_first_name, bot_last_name,
+     position_x, position_y, position_z,
+     rotation_x, rotation_y, rotation_z, rotation_w,
+     appearance_data, tags, custom_data,
+     active, created_at, updated_at, expires_at)
+VALUES
+    (?, ?, ?, ?, ?, ?,
+     ?, ?,
+     ?, ?, ?,
+     ?, ?, ?, ?,
+     ?, NULL, NULL,
+     1, ?, ?, ?)",
+            )
+            .bind(write.bot_id.to_string())
+            .bind(write.owner_id.to_string())
+            .bind(write.creator_script.to_string())
+            .bind(write.creator_object.to_string())
+            .bind(&region_id)
+            .bind(write.parcel_id.to_string())
+            .bind(&write.first_name)
+            .bind(&write.last_name)
+            .bind(write.position.x)
+            .bind(write.position.y)
+            .bind(write.position.z)
+            .bind(write.rotation.x)
+            .bind(write.rotation.y)
+            .bind(write.rotation.z)
+            .bind(write.rotation.w)
+            .bind(appearance)
+            .bind(&created)
+            .bind(&created)
+            .bind(expires_at.as_ref().map(round_trip))
+            .execute(pool)
+            .await?;
+            Ok::<_, sqlx::Error>(())
+        };
+        if let Err(source) = inserted.await {
+            // 374–379: the pin logs and answers NOT_FOUND.
+            ferroan_diag::log_error(STORE_ROUTE, &source);
+            return BotPersistError::NotFound;
+        }
+        // 366–367.
+        self.set()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(write.bot_id);
+        BotPersistError::Ok
+    }
+
+    /// `RemovePersistent` (385–422): the disabled test, the set test, the
+    /// delete and the two set removals.
+    ///
+    /// The bot carries on as a non-persistent bot, as the pin's comment at 383
+    /// says: this deletes the row and forgets the key, and touches no presence.
+    /// The pin's permission test (389–390) is the caller's, as in
+    /// [`Self::set_persistent`]. A delete that throws answers `NotFound` as the
+    /// pin does (416–421).
+    pub async fn remove_persistent(&self, bot: Uuid) -> BotPersistError {
+        if !self.is_enabled() {
+            return BotPersistError::Disabled;
+        }
+        // 392–396.
+        if !self.is_persistent(bot) {
+            return BotPersistError::NotFound;
+        }
+        let Some(pool) = self.pool.as_ref() else {
+            return BotPersistError::Disabled;
+        };
+        let bot_id = bot.to_string();
+        let deleted = async {
+            sqlx::query("DELETE FROM persistent_bots WHERE bot_id = ?")
+                .bind(&bot_id)
+                .execute(pool)
+                .await?;
+            Ok::<_, sqlx::Error>(())
+        };
+        if let Err(source) = deleted.await {
+            ferroan_diag::log_error(REMOVE_ROUTE, &source);
+            return BotPersistError::NotFound;
+        }
+        // 407–411.
+        self.set()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(&bot);
+        BotPersistError::Ok
+    }
+
+    /// The journal mode the file reports, read back after the pragma ran.
+    ///
+    /// This exists so a test can hold the WAL pragma (176–181) against the file
+    /// the pin's own `InitializeDatabase` wrote; production code never asks.
+    pub async fn journal_mode(&self) -> Option<String> {
+        let pool = self.pool.as_ref()?;
+        sqlx::query_scalar::<_, String>("PRAGMA journal_mode;")
+            .fetch_one(pool)
+            .await
+            .ok()
+    }
+
+    /// Close the pool, so a caller's scratch folder can be removed.
+    pub async fn close(&self) {
+        if let Some(pool) = self.pool.as_ref() {
+            ferroan_db::close_sqlx_pool(pool).await;
+        }
+    }
+}
+
+/// Charge the two bounds this row adds before any of `write` is bound into a
+/// statement: the appearance bytes against [`APPEARANCE_BYTES`] and each name
+/// against [`NAME_BYTES`], each reporting its own id under `route` and answering
+/// false past it.
+///
+/// The pin reads neither cap. `SetPersistent` writes whatever the presence
+/// carries (294–310, 344–345), so these are Ferroan's bounds, listed in
+/// `docs/LIMITS.md` beside `region.npc-appearance-bytes` and
+/// `region.bot-outfit-name-bytes`, which bound the same two classes of value at
+/// the same numbers.
+fn within_bounds(write: &PersistentBotWrite, route: &str) -> bool {
+    if let Some(appearance) = write.appearance.as_deref() {
+        let total = u64::try_from(appearance.len()).unwrap_or(u64::MAX);
+        if total > APPEARANCE_BYTES {
+            ferroan_diag::refuse(
+                ferroan_diag::BOT_APPEARANCE_BYTES,
+                ferroan_diag::Kind::Hard,
+                APPEARANCE_BYTES,
+                total,
+                route,
+            );
+            return false;
+        }
+    }
+    for name in [&write.first_name, &write.last_name] {
+        let total = u64::try_from(name.len()).unwrap_or(u64::MAX);
+        if total > NAME_BYTES {
+            ferroan_diag::refuse(
+                ferroan_diag::BOT_NAME_BYTES,
+                ferroan_diag::Kind::Hard,
+                NAME_BYTES,
+                total,
+                route,
+            );
+            return false;
+        }
+    }
+    true
+}
+
+/// `DateTime.ToString("o")` (358–361): the round-trip form, seven fractional
+/// digits and a `Z`, because `DateTime.UtcNow` carries `Kind::Utc`.
+///
+/// The three timestamps are stored as TEXT and the pin's expiry test compares
+/// two of them as text (`expires_at < @now`, 794), which is sound only while
+/// every value carries the same fixed-width form and the same offset. That is
+/// what this function guarantees, and `the_three_timestamps_are_the_round_trip_form`
+/// holds it.
+fn round_trip(moment: &DateTime<Utc>) -> String {
+    // .NET's `DateTime` carries 100 ns ticks and `"o"` prints seven of them
+    // (358–361). chrono's own fraction specifiers stop at three, six or nine,
+    // so the seven digits are built here: its nanoseconds truncated to the
+    // 100 ns the pin's clock has, zero padded to the fixed width 794's text
+    // comparison needs.
+    let ticks = moment.timestamp_subsec_nanos() / 100;
+    format!("{}.{ticks:07}Z", moment.format("%Y-%m-%dT%H:%M:%S"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sqlx::Row;
+
+    /// Read one of the three timestamp columns back. The pin parses them with
+    /// `DateTime.Parse` (965–968), which accepts the round-trip form; Q633's
+    /// load is the production reader, and nothing in this row reads a column
+    /// back, so the helper lives with the tests that do.
+    fn parse_round_trip(text: &str) -> Option<DateTime<Utc>> {
+        DateTime::parse_from_rfc3339(text)
+            .ok()
+            .map(|moment| moment.with_timezone(&Utc))
+    }
+
+    /// A fixed region id, so the file names the tests build are literals.
+    fn region() -> Uuid {
+        Uuid::parse_str("11111111-2222-3333-4444-555555555555").expect("a literal")
+    }
+
+    fn id(n: u128) -> Uuid {
+        Uuid::from_u128(n)
+    }
+
+    /// A write with fixed values, so a test changes one field and nothing else.
+    fn write(bot: Uuid, owner: Uuid, parcel: Uuid) -> PersistentBotWrite {
+        PersistentBotWrite {
+            bot_id: bot,
+            owner_id: owner,
+            creator_script: id(0xC0),
+            creator_object: id(0xB0),
+            parcel_id: parcel,
+            first_name: "Bot".to_owned(),
+            last_name: "Resident".to_owned(),
+            position: Vec3::new(128.0, 256.0, 300.0),
+            rotation: Quat::from_xyzw(0.0, 0.0, 0.0, 1.0),
+            appearance: Some(b"<osd/>".to_vec()),
+            ttl_seconds: 0,
+        }
+    }
+
+    /// An enabled configuration at the pin's defaults.
+    fn enabled() -> BotPersistenceConfig {
+        BotPersistenceConfig {
+            enabled: true,
+            database_file: Some(DEFAULT_DATABASE_FILE.to_owned()),
+            ..BotPersistenceConfig::disabled()
+        }
+    }
+
+    /// The counter reading every limit-counter test takes, so a process-global
+    /// counter is read across the lock (`crate::parcels::limits_lock`).
+    fn limit_hits(limit: &str) -> u64 {
+        let prefix = format!("ferroan_limit_hits_total{{limit=\"{limit}\",action=\"refuse\"}} ");
+        for line in ferroan_diag::metrics().lines() {
+            if let Some(rest) = line.strip_prefix(&prefix) {
+                return rest.parse().expect("the counter is a number");
+            }
+        }
+        0
+    }
+
+    #[test]
+    fn the_eight_error_codes_are_the_pins_literals() {
+        // BotPersistError 33–43. The eight literals are the pin's own and the
+        // oracle's `error-codes` scenario names each constant beside them, so a
+        // reading that shifted the table — or one that started at 1 — fails.
+        assert_eq!(BotPersistError::Ok.code(), 0);
+        assert_eq!(BotPersistError::NotFound.code(), -1);
+        assert_eq!(BotPersistError::NoPermission.code(), -2);
+        assert_eq!(BotPersistError::ParcelCap.code(), -3);
+        assert_eq!(BotPersistError::OwnerCap.code(), -4);
+        assert_eq!(BotPersistError::RegionCap.code(), -5);
+        assert_eq!(BotPersistError::Disabled.code(), -6);
+        assert_eq!(BotPersistError::Already.code(), -7);
+        let codes: Vec<i32> = [
+            BotPersistError::Ok,
+            BotPersistError::NotFound,
+            BotPersistError::NoPermission,
+            BotPersistError::ParcelCap,
+            BotPersistError::OwnerCap,
+            BotPersistError::RegionCap,
+            BotPersistError::Disabled,
+            BotPersistError::Already,
+        ]
+        .iter()
+        .map(|code| code.code())
+        .collect();
+        assert_eq!(codes, [0, -1, -2, -3, -4, -5, -6, -7]);
+    }
+
+    #[test]
+    fn a_disabled_config_keeps_the_field_initials() {
+        // 85–94 with the two early returns at 124–126 and 130–133: a missing
+        // section and `Enabled = false` both leave every field at its initial,
+        // the caps included, because the reads at 136–144 sit below both.
+        let config = BotPersistenceConfig::disabled();
+        assert!(!config.enabled);
+        assert_eq!(config.database_file, None);
+        assert_eq!(config.max_per_parcel, 10);
+        assert_eq!(config.max_per_owner, 15);
+        assert_eq!(config.max_per_region, 50);
+        assert!(!config.separate_agent_pool);
+        assert_eq!(config.default_ttl_seconds, 604_800);
+        assert_eq!(config.position_save_interval, 60);
+        assert_eq!(config.cleanup_interval, 21_600);
+        assert_eq!(config.respawn_rate, 2);
+        assert_eq!(config, BotPersistenceConfig::default());
+        assert_eq!(SECTION, "BotPersistence");
+        assert_eq!(DEFAULT_DATABASE_FILE, "botpersistence.db");
+    }
+
+    #[test]
+    fn the_region_file_carries_the_region_id_between_stem_and_extension() {
+        // 146–152. `botpersistence.db` is the default at 136, so the stock
+        // region's file is `botpersistence_<region id>.db`, the name the row
+        // quotes.
+        let built = region_database_file(
+            Path::new("/opt/regionserver"),
+            DEFAULT_DATABASE_FILE,
+            region(),
+        );
+        assert_eq!(
+            built,
+            PathBuf::from(
+                "/opt/regionserver/botpersistence_11111111-2222-3333-4444-555555555555.db"
+            )
+        );
+        assert_eq!(
+            built.file_name().and_then(|name| name.to_str()),
+            Some("botpersistence_11111111-2222-3333-4444-555555555555.db")
+        );
+        // The directory is the base's, not the file's: 147–148 take the
+        // directory of the combined path.
+        assert_eq!(built.parent(), Some(Path::new("/opt/regionserver")));
+    }
+
+    #[test]
+    fn a_configured_file_keeps_its_own_stem_and_extension() {
+        // 149–150 take both from the configured value, so a `custom.db` gives
+        // `custom_<id>.db`, a value with no extension gives none, and the
+        // extension is the one after the last dot.
+        let base = Path::new("/opt/regionserver");
+        let suffix = "11111111-2222-3333-4444-555555555555";
+        assert_eq!(
+            region_database_file(base, "custom.db", region()),
+            PathBuf::from(format!("/opt/regionserver/custom_{suffix}.db"))
+        );
+        assert_eq!(
+            region_database_file(base, "noext", region()),
+            PathBuf::from(format!("/opt/regionserver/noext_{suffix}"))
+        );
+        assert_eq!(
+            region_database_file(base, "a.b.db", region()),
+            PathBuf::from(format!("/opt/regionserver/a.b_{suffix}.db"))
+        );
+        // A leading dot is part of the name, so there is no extension to keep.
+        assert_eq!(
+            region_database_file(base, ".hidden", region()),
+            PathBuf::from(format!("/opt/regionserver/.hidden_{suffix}"))
+        );
+    }
+
+    #[test]
+    fn an_absolute_configured_file_discards_the_base_directory() {
+        // `Path.Combine` answers its second argument when that is absolute, so
+        // 148's combine keeps the configured directory and not the base.
+        let built =
+            region_database_file(Path::new("/opt/regionserver"), "/var/db/bot.db", region());
+        assert_eq!(
+            built,
+            PathBuf::from("/var/db/bot_11111111-2222-3333-4444-555555555555.db")
+        );
+    }
+
+    #[test]
+    fn a_relative_configured_file_sits_in_the_base_directory() {
+        // 147–148 combine the base with a relative value, so a subdirectory in
+        // the configured file is kept and the region's file sits beside it.
+        let built = region_database_file(Path::new("/opt/regionserver"), "data/bot.db", region());
+        assert_eq!(
+            built,
+            PathBuf::from("/opt/regionserver/data/bot_11111111-2222-3333-4444-555555555555.db")
+        );
+    }
+
+    #[test]
+    fn the_schema_statements_are_the_pins_schema_verbatim() {
+        // The four statements are pieces of the const in the pin's order, so
+        // neither can drift from the text the fixture records.
+        for statement in SCHEMA_STATEMENTS {
+            assert!(
+                PERSISTENT_BOTS_SCHEMA.contains(statement),
+                "a statement is not in the pin's schema text: {statement}"
+            );
+        }
+        assert_eq!(PERSISTENT_BOTS_SCHEMA.matches("CREATE TABLE").count(), 1);
+        assert_eq!(PERSISTENT_BOTS_SCHEMA.matches("CREATE INDEX").count(), 3);
+        // Every column the pin declares, with its type and its constraints.
+        for column in [
+            "bot_id          TEXT PRIMARY KEY",
+            "owner_id        TEXT NOT NULL",
+            "creator_script  TEXT NOT NULL",
+            "creator_object  TEXT NOT NULL",
+            "region_id       TEXT NOT NULL",
+            "parcel_id       TEXT NOT NULL",
+            "bot_first_name  TEXT NOT NULL",
+            "bot_last_name   TEXT NOT NULL",
+            "position_x      REAL NOT NULL",
+            "position_y      REAL NOT NULL",
+            "position_z      REAL NOT NULL",
+            "rotation_x      REAL NOT NULL DEFAULT 0",
+            "rotation_y      REAL NOT NULL DEFAULT 0",
+            "rotation_z      REAL NOT NULL DEFAULT 0",
+            "rotation_w      REAL NOT NULL DEFAULT 1",
+            "appearance_data BLOB",
+            "tags            TEXT",
+            "custom_data     TEXT",
+            "active          INTEGER NOT NULL DEFAULT 1",
+            "deactivation_reason TEXT",
+            "created_at      TEXT NOT NULL",
+            "updated_at      TEXT NOT NULL",
+            "expires_at      TEXT",
+        ] {
+            assert!(PERSISTENT_BOTS_SCHEMA.contains(column), "{column}");
+        }
+        assert!(PERSISTENT_BOTS_SCHEMA.contains("idx_pb_owner ON persistent_bots(owner_id)"));
+        assert!(
+            PERSISTENT_BOTS_SCHEMA.contains("idx_pb_region ON persistent_bots(region_id, active)")
+        );
+        assert!(
+            PERSISTENT_BOTS_SCHEMA.contains("idx_pb_parcel ON persistent_bots(parcel_id, active)")
+        );
+        assert_eq!(JOURNAL_MODE_WAL, "PRAGMA journal_mode=WAL;");
+    }
+
+    #[tokio::test]
+    async fn a_disabled_config_opens_no_file_and_answers_disabled() {
+        // 122–134: neither early return touches the database, so no file is
+        // built and every operation answers DISABLED (-6).
+        let dir = ferroan_testkit::TempDir::new("ferroan-bot-persistence-off");
+        let store = BotPersistenceStore::initialize(
+            &BotPersistenceConfig::disabled(),
+            dir.path(),
+            region(),
+        )
+        .await
+        .expect("a disabled config never fails");
+        assert!(!store.is_enabled());
+        assert!(store.database_file().is_none());
+        assert_eq!(
+            store.set_persistent(&write(id(1), id(2), id(3))).await,
+            BotPersistError::Disabled
+        );
+        assert_eq!(
+            store.remove_persistent(id(1)).await,
+            BotPersistError::Disabled
+        );
+        assert_eq!(
+            store.capacity(id(2), id(3)).await,
+            BotPersistError::Disabled
+        );
+        assert!(!store.is_persistent(id(1)));
+        // The folder holds nothing: no `botpersistence_<id>.db`, no WAL pair.
+        let written: Vec<_> = std::fs::read_dir(dir.path())
+            .expect("the scratch folder")
+            .collect();
+        assert!(written.is_empty(), "a disabled store wrote {written:?}");
+        store.close().await;
+        dir.assert_removed();
+    }
+
+    #[tokio::test]
+    async fn an_enabled_config_builds_the_regions_file_with_the_pins_schema() {
+        let dir = ferroan_testkit::TempDir::new("ferroan-bot-persistence-open");
+        let store = BotPersistenceStore::initialize(&enabled(), dir.path(), region())
+            .await
+            .expect("the scratch folder is writable");
+        assert!(store.is_enabled());
+        let built = store.database_file().expect("open").to_path_buf();
+        assert_eq!(
+            built.file_name().and_then(|name| name.to_str()),
+            Some("botpersistence_11111111-2222-3333-4444-555555555555.db")
+        );
+        assert!(built.exists(), "the file was created");
+        // 176–181: the WAL pragma ran, so the mode reads back as wal.
+        assert_eq!(store.journal_mode().await.as_deref(), Some("wal"));
+        store.close().await;
+        dir.assert_removed();
+    }
+
+    #[tokio::test]
+    async fn the_table_and_the_three_indexes_exist_under_the_pins_names() {
+        let dir = ferroan_testkit::TempDir::new("ferroan-bot-persistence-schema");
+        let store = BotPersistenceStore::initialize(&enabled(), dir.path(), region())
+            .await
+            .expect("open");
+        let pool = store.pool.as_ref().expect("open");
+        let rows = sqlx::query("SELECT name, type FROM sqlite_master ORDER BY type DESC, name")
+            .fetch_all(pool)
+            .await
+            .expect("sqlite_master");
+        let mut tables = Vec::new();
+        let mut indexes = Vec::new();
+        for row in &rows {
+            let name: String = row.try_get("name").expect("name");
+            let kind: String = row.try_get("type").expect("type");
+            if kind == "table" {
+                tables.push(name);
+            } else if kind == "index" {
+                indexes.push(name);
+            }
+        }
+        assert!(tables.contains(&"persistent_bots".to_owned()), "{tables:?}");
+        // Four, not the three the pin's text creates (218–220): SQLite adds
+        // `sqlite_autoindex_persistent_bots_1` of its own for the
+        // `bot_id TEXT PRIMARY KEY` at 188, a rowid table's primary key being
+        // backed by a unique index the engine names and creates. Both files
+        // carry it, because both are made by one engine, and a comparison that
+        // counted only the pin's three statements would miss it.
+        assert_eq!(
+            indexes,
+            vec![
+                "idx_pb_owner".to_owned(),
+                "idx_pb_parcel".to_owned(),
+                "idx_pb_region".to_owned(),
+                "sqlite_autoindex_persistent_bots_1".to_owned(),
+            ],
+            "{indexes:?}"
+        );
+        store.close().await;
+        dir.assert_removed();
+    }
+
+    /// Every column of `persistent_bots` as SQLite reports it: name, declared
+    /// type, the NOT NULL flag, the default text and the primary-key position.
+    /// The values are the pin's declaration at 187–216 read back out of a file,
+    /// and the fixture's `schema-columns` scenario records the same dump from a
+    /// file the pinned `InitializeDatabase` created.
+    async fn column_dump(
+        store: &BotPersistenceStore,
+    ) -> Vec<(String, String, i64, Option<String>, i64)> {
+        let pool = store.pool.as_ref().expect("open");
+        let rows = sqlx::query(
+            "SELECT name, type, \"notnull\", dflt_value, pk \
+             FROM pragma_table_info('persistent_bots')",
+        )
+        .fetch_all(pool)
+        .await
+        .expect("table_info");
+        rows.iter()
+            .map(|row| {
+                (
+                    row.try_get("name").expect("name"),
+                    row.try_get("type").expect("type"),
+                    row.try_get("notnull").expect("notnull"),
+                    row.try_get("dflt_value").expect("dflt"),
+                    row.try_get("pk").expect("pk"),
+                )
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn every_column_matches_the_pins_declaration() {
+        // The column-for-column comparison. A column renamed, retyped, dropped
+        // or given a different default or key position fails here, and
+        // `the_store_matches_the_persistence_oracle` compares the same dump
+        // against the file the pin created.
+        let dir = ferroan_testkit::TempDir::new("ferroan-bot-persistence-columns");
+        let store = BotPersistenceStore::initialize(&enabled(), dir.path(), region())
+            .await
+            .expect("open");
+        let columns = column_dump(&store).await;
+        // A TEXT PRIMARY KEY is not NOT NULL in SQLite and reports pk 1; that
+        // is the engine's own reading of 188, measured, not assumed.
+        // Twenty-three columns, of which the insert at 324–336 writes
+        // twenty-two: `deactivation_reason` (212) is nullable with no default,
+        // so the pin leaves it out and Q633's deactivations fill it.
+        let expected: [(&str, &str, i64, Option<&str>, i64); 23] = [
+            ("bot_id", "TEXT", 0, None, 1),
+            ("owner_id", "TEXT", 1, None, 0),
+            ("creator_script", "TEXT", 1, None, 0),
+            ("creator_object", "TEXT", 1, None, 0),
+            ("region_id", "TEXT", 1, None, 0),
+            ("parcel_id", "TEXT", 1, None, 0),
+            ("bot_first_name", "TEXT", 1, None, 0),
+            ("bot_last_name", "TEXT", 1, None, 0),
+            ("position_x", "REAL", 1, None, 0),
+            ("position_y", "REAL", 1, None, 0),
+            ("position_z", "REAL", 1, None, 0),
+            ("rotation_x", "REAL", 1, Some("0"), 0),
+            ("rotation_y", "REAL", 1, Some("0"), 0),
+            ("rotation_z", "REAL", 1, Some("0"), 0),
+            ("rotation_w", "REAL", 1, Some("1"), 0),
+            ("appearance_data", "BLOB", 0, None, 0),
+            ("tags", "TEXT", 0, None, 0),
+            ("custom_data", "TEXT", 0, None, 0),
+            ("active", "INTEGER", 1, Some("1"), 0),
+            ("deactivation_reason", "TEXT", 0, None, 0),
+            ("created_at", "TEXT", 1, None, 0),
+            ("updated_at", "TEXT", 1, None, 0),
+            ("expires_at", "TEXT", 0, None, 0),
+        ];
+        assert_eq!(columns.len(), expected.len(), "{columns:#?}");
+        for (column, want) in columns.iter().zip(expected.iter()) {
+            assert_eq!(
+                (
+                    column.0.as_str(),
+                    column.1.as_str(),
+                    column.2,
+                    column.3.as_deref(),
+                    column.4
+                ),
+                (want.0, want.1, want.2, want.3, want.4),
+                "column {}",
+                column.0
+            );
+        }
+        store.close().await;
+        dir.assert_removed();
+    }
+
+    #[tokio::test]
+    async fn a_second_set_of_the_same_bot_is_already() {
+        // 256–260, before the scene reads the pin makes at 262–280.
+        let dir = ferroan_testkit::TempDir::new("ferroan-bot-persistence-already");
+        let store = BotPersistenceStore::initialize(&enabled(), dir.path(), region())
+            .await
+            .expect("open");
+        let bot = id(1);
+        assert_eq!(
+            store.set_persistent(&write(bot, id(2), id(3))).await,
+            BotPersistError::Ok
+        );
+        assert!(store.is_persistent(bot));
+        assert_eq!(
+            store.set_persistent(&write(bot, id(2), id(3))).await,
+            BotPersistError::Already
+        );
+        store.close().await;
+        dir.assert_removed();
+    }
+
+    #[tokio::test]
+    async fn the_region_cap_refuses_at_the_cap_and_admits_below_it() {
+        // 606–613 with a configured 3: `count >= cap`, so two active rows admit
+        // the third and three refuse the fourth. The boundary pair at each cap
+        // is what tells `>=` from `>`.
+        let mut config = enabled();
+        config.max_per_region = 3;
+        let dir = ferroan_testkit::TempDir::new("ferroan-bot-persistence-regioncap");
+        let store = BotPersistenceStore::initialize(&config, dir.path(), region())
+            .await
+            .expect("open");
+        for index in 0..3 {
+            assert_eq!(
+                store
+                    .set_persistent(&write(id(100 + index), id(200), id(300)))
+                    .await,
+                BotPersistError::Ok,
+                "row {index}"
+            );
+        }
+        assert_eq!(
+            store.capacity(id(200), id(300)).await,
+            BotPersistError::RegionCap
+        );
+        assert_eq!(
+            store
+                .set_persistent(&write(id(103), id(200), id(300)))
+                .await,
+            BotPersistError::RegionCap
+        );
+        store.close().await;
+        dir.assert_removed();
+    }
+
+    #[tokio::test]
+    async fn the_owner_cap_refuses_at_fifteen_and_admits_at_fourteen() {
+        // 616–626 with the default 15 (138). The region cap is raised so only
+        // the owner cap is reached, and every row has its own parcel so the
+        // parcel cap is not.
+        let mut config = enabled();
+        config.max_per_region = 40;
+        let dir = ferroan_testkit::TempDir::new("ferroan-bot-persistence-owner");
+        let store = BotPersistenceStore::initialize(&config, dir.path(), region())
+            .await
+            .expect("open");
+        for index in 0..14 {
+            assert_eq!(
+                store
+                    .set_persistent(&write(id(1000 + index), id(7), id(2000 + index)))
+                    .await,
+                BotPersistError::Ok,
+                "owner row {index}"
+            );
+        }
+        assert_eq!(
+            store
+                .set_persistent(&write(id(1014), id(7), id(2100)))
+                .await,
+            BotPersistError::Ok,
+            "the fifteenth is admitted below the cap"
+        );
+        assert_eq!(
+            store
+                .set_persistent(&write(id(1015), id(7), id(2101)))
+                .await,
+            BotPersistError::OwnerCap,
+            "the sixteenth is refused at the cap"
+        );
+        store.close().await;
+        dir.assert_removed();
+    }
+
+    #[tokio::test]
+    async fn the_parcel_cap_refuses_at_ten_and_admits_at_nine() {
+        // 629–638 with the default 10 (137). Each row has its own owner and the
+        // region cap is raised, so only the parcel cap is reached.
+        let mut config = enabled();
+        config.max_per_region = 40;
+        let dir = ferroan_testkit::TempDir::new("ferroan-bot-persistence-parcel");
+        let store = BotPersistenceStore::initialize(&config, dir.path(), region())
+            .await
+            .expect("open");
+        for index in 0..9 {
+            assert_eq!(
+                store
+                    .set_persistent(&write(id(3000 + index), id(4000 + index), id(9)))
+                    .await,
+                BotPersistError::Ok,
+                "parcel row {index}"
+            );
+        }
+        assert_eq!(
+            store
+                .set_persistent(&write(id(3009), id(4009), id(9)))
+                .await,
+            BotPersistError::Ok,
+            "the tenth is admitted below the cap"
+        );
+        assert_eq!(
+            store
+                .set_persistent(&write(id(3010), id(4010), id(9)))
+                .await,
+            BotPersistError::ParcelCap,
+            "the eleventh is refused at the cap"
+        );
+        store.close().await;
+        dir.assert_removed();
+    }
+
+    #[tokio::test]
+    async fn the_region_cap_is_tested_before_the_owner_and_the_parcel() {
+        // 606–638 in order. The first case reaches the region cap alone; the
+        // second reaches the region and the owner caps together and still
+        // answers REGION_CAP, which no other order gives. The fixture's
+        // `caps-defaults` scenario records the same from the pin.
+        let mut config = enabled();
+        config.max_per_region = 1;
+        config.max_per_owner = 1;
+        config.max_per_parcel = 5;
+        let dir = ferroan_testkit::TempDir::new("ferroan-bot-persistence-order");
+        let store = BotPersistenceStore::initialize(&config, dir.path(), region())
+            .await
+            .expect("open");
+        assert_eq!(
+            store.set_persistent(&write(id(1), id(2), id(3))).await,
+            BotPersistError::Ok
+        );
+        // Region full, owner and parcel free.
+        assert_eq!(
+            store.capacity(id(12), id(13)).await,
+            BotPersistError::RegionCap
+        );
+        // Region full, owner also full: the region still answers first.
+        assert_eq!(
+            store.set_persistent(&write(id(21), id(2), id(13))).await,
+            BotPersistError::RegionCap
+        );
+        store.close().await;
+        dir.assert_removed();
+    }
+
+    #[tokio::test]
+    async fn a_cap_of_zero_or_below_refuses_every_bot() {
+        // 611, 624 and 636 compare `count >= cap` with no `> 0` gate, unlike
+        // the NPC cap's (`NPCModule.cs` 162–166), where a configured 0 and a
+        // negative value are both unlimited. Here both refuse the first bot.
+        // The oracle's `caps-configured` scenario records both from the pin.
+        for cap in [0, -1, i32::MIN] {
+            let mut config = enabled();
+            config.max_per_region = cap;
+            let dir = ferroan_testkit::TempDir::new("ferroan-bot-persistence-zerocap");
+            let store = BotPersistenceStore::initialize(&config, dir.path(), region())
+                .await
+                .expect("open");
+            assert_eq!(
+                store.set_persistent(&write(id(1), id(2), id(3))).await,
+                BotPersistError::RegionCap,
+                "cap {cap}"
+            );
+            store.close().await;
+            dir.assert_removed();
+        }
+    }
+
+    #[tokio::test]
+    async fn the_ttl_falls_back_to_the_default_and_stores_the_round_trip_form() {
+        // 287–292: a zero or negative argument takes `DefaultTTL` and a
+        // positive one is used as given.
+        let dir = ferroan_testkit::TempDir::new("ferroan-bot-persistence-ttl");
+        let store = BotPersistenceStore::initialize(&enabled(), dir.path(), region())
+            .await
+            .expect("open");
+        let pool = store.pool.as_ref().expect("open");
+        for (bot, ttl, want) in [
+            (1_u128, 0, 604_800_i64),
+            (2, -5, 604_800),
+            (3, 60, 60),
+            (4, i32::MAX, i64::from(i32::MAX)),
+        ] {
+            let mut row = write(id(bot), id(100 + bot), id(200 + bot));
+            row.ttl_seconds = ttl;
+            assert_eq!(
+                store.set_persistent(&row).await,
+                BotPersistError::Ok,
+                "ttl {ttl}"
+            );
+            let row =
+                sqlx::query("SELECT created_at, expires_at FROM persistent_bots WHERE bot_id = ?")
+                    .bind(id(bot).to_string())
+                    .fetch_one(pool)
+                    .await
+                    .expect("the row");
+            let created: String = row.try_get("created_at").expect("created");
+            let expires: Option<String> = row.try_get("expires_at").expect("expires");
+            assert_round_trip(&created);
+            let expires = expires.expect("a positive or default TTL gives an expiry");
+            assert_round_trip(&expires);
+            let until = parse_round_trip(&expires).expect("the expires text");
+            let from = parse_round_trip(&created).expect("the created text");
+            assert_eq!(
+                (until - from).num_seconds(),
+                want,
+                "ttl {ttl} gave the wrong span"
+            );
+        }
+        store.close().await;
+        dir.assert_removed();
+    }
+
+    #[tokio::test]
+    async fn a_default_ttl_of_zero_stores_no_expiry() {
+        // 290–292: `effectiveTTL > 0` is the whole test, so a configured 0 and
+        // a zero argument both leave `expires_at` NULL, as 291 and 360–361 say.
+        let mut config = enabled();
+        config.default_ttl_seconds = 0;
+        let dir = ferroan_testkit::TempDir::new("ferroan-bot-persistence-nottl");
+        let store = BotPersistenceStore::initialize(&config, dir.path(), region())
+            .await
+            .expect("open");
+        let mut row = write(id(1), id(2), id(3));
+        row.ttl_seconds = 0;
+        assert_eq!(store.set_persistent(&row).await, BotPersistError::Ok);
+        let expires: Option<String> =
+            sqlx::query_scalar("SELECT expires_at FROM persistent_bots WHERE bot_id = ?")
+                .bind(id(1).to_string())
+                .fetch_one(store.pool.as_ref().expect("open"))
+                .await
+                .expect("the row");
+        assert!(expires.is_none());
+        store.close().await;
+        dir.assert_removed();
+    }
+
+    #[tokio::test]
+    async fn the_appearance_is_stored_as_the_bots_own_bytes_and_null_when_absent() {
+        // 294–310 and 353–354: the column holds the appearance bytes packed for
+        // this bot, and SQL NULL when there are none. The fixture's
+        // `appearance-data` scenario records the same from the pin, where the
+        // bytes are the LLSD XML of the bot's own presence.
+        let dir = ferroan_testkit::TempDir::new("ferroan-bot-persistence-look");
+        let store = BotPersistenceStore::initialize(&enabled(), dir.path(), region())
+            .await
+            .expect("open");
+        let pool = store.pool.as_ref().expect("open");
+        let marker = b"<osd><map><key>bot-marker</key><key>owner-marker</key></map></osd>";
+        let mut row = write(id(1), id(2), id(3));
+        row.appearance = Some(marker.to_vec());
+        assert_eq!(store.set_persistent(&row).await, BotPersistError::Ok);
+        let mut bare = write(id(4), id(5), id(6));
+        bare.appearance = None;
+        assert_eq!(store.set_persistent(&bare).await, BotPersistError::Ok);
+        let stored = sqlx::query(
+            "SELECT appearance_data, tags, custom_data FROM persistent_bots WHERE bot_id = ?",
+        )
+        .bind(id(1).to_string())
+        .fetch_one(pool)
+        .await
+        .expect("the row");
+        let appearance: Option<Vec<u8>> = stored.try_get("appearance_data").expect("blob");
+        assert_eq!(appearance.as_deref(), Some(&marker[..]));
+        // 355–357: tags and custom_data are NULL on this row's insert.
+        let tags: Option<String> = stored.try_get("tags").expect("tags");
+        let custom: Option<String> = stored.try_get("custom_data").expect("custom");
+        assert!(tags.is_none() && custom.is_none());
+        let bare: Option<Vec<u8>> =
+            sqlx::query_scalar("SELECT appearance_data FROM persistent_bots WHERE bot_id = ?")
+                .bind(id(4).to_string())
+                .fetch_one(pool)
+                .await
+                .expect("the row");
+        assert!(bare.is_none());
+        store.close().await;
+        dir.assert_removed();
+    }
+
+    #[tokio::test]
+    async fn an_appearance_past_the_bound_is_refused_and_reported() {
+        // Ferroan's bound, not the pin's: AGENTS.md section 6 bounds every size
+        // from outside, and the appearance is bytes a presence carries. The
+        // refusal reports `region.bot-appearance-bytes` and answers the code the
+        // pin's own catch answers, so a caller cannot tell the two apart.
+        let dir = ferroan_testkit::TempDir::new("ferroan-bot-persistence-bound");
+        let store = BotPersistenceStore::initialize(&enabled(), dir.path(), region())
+            .await
+            .expect("open");
+        let before = limit_hits(ferroan_diag::BOT_APPEARANCE_BYTES);
+        let mut row = write(id(1), id(2), id(3));
+        row.appearance = Some(vec![b'x'; APPEARANCE_BYTES as usize + 1]);
+        assert_eq!(store.set_persistent(&row).await, BotPersistError::NotFound);
+        assert_eq!(
+            limit_hits(ferroan_diag::BOT_APPEARANCE_BYTES),
+            before + 1,
+            "the refusal reports region.bot-appearance-bytes"
+        );
+        // Nothing was stored, so the cap slot is still free.
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM persistent_bots")
+            .fetch_one(store.pool.as_ref().expect("open"))
+            .await
+            .expect("count");
+        assert_eq!(count, 0);
+        // At the bound it is admitted, so the test is `>` and not `>=`.
+        let mut at = write(id(4), id(5), id(6));
+        at.appearance = Some(vec![b'x'; APPEARANCE_BYTES as usize]);
+        assert_eq!(store.set_persistent(&at).await, BotPersistError::Ok);
+        store.close().await;
+        dir.assert_removed();
+    }
+
+    #[tokio::test]
+    async fn a_name_past_the_bound_is_refused_and_reported() {
+        // The same bound over the two names, each checked on its own so a wide
+        // last name is not missed behind a short first one.
+        let dir = ferroan_testkit::TempDir::new("ferroan-bot-persistence-name");
+        let store = BotPersistenceStore::initialize(&enabled(), dir.path(), region())
+            .await
+            .expect("open");
+        let before = limit_hits(ferroan_diag::BOT_NAME_BYTES);
+        let mut first = write(id(1), id(2), id(3));
+        first.first_name = "x".repeat(NAME_BYTES as usize + 1);
+        assert_eq!(
+            store.set_persistent(&first).await,
+            BotPersistError::NotFound
+        );
+        assert_eq!(limit_hits(ferroan_diag::BOT_NAME_BYTES), before + 1);
+        let mut last = write(id(4), id(5), id(6));
+        last.last_name = "x".repeat(NAME_BYTES as usize + 1);
+        assert_eq!(store.set_persistent(&last).await, BotPersistError::NotFound);
+        assert_eq!(limit_hits(ferroan_diag::BOT_NAME_BYTES), before + 2);
+        let mut at = write(id(7), id(8), id(9));
+        at.last_name = "x".repeat(NAME_BYTES as usize);
+        assert_eq!(store.set_persistent(&at).await, BotPersistError::Ok);
+        store.close().await;
+        dir.assert_removed();
+    }
+
+    #[tokio::test]
+    async fn the_persistent_set_is_memory_and_not_the_table() {
+        // 104 and 427–431: `Initialize` does not read the table into
+        // `m_persistentBotIDs`, so a row an earlier process wrote is not
+        // persistent until `SetPersistent` says so. Q633's `LoadPersistentBots`
+        // is what fills it, and this test holds the gap the pin leaves.
+        let dir = ferroan_testkit::TempDir::new("ferroan-bot-persistence-set");
+        let bot = id(1);
+        let first = BotPersistenceStore::initialize(&enabled(), dir.path(), region())
+            .await
+            .expect("open");
+        assert_eq!(
+            first.set_persistent(&write(bot, id(2), id(3))).await,
+            BotPersistError::Ok
+        );
+        first.close().await;
+        let second = BotPersistenceStore::initialize(&enabled(), dir.path(), region())
+            .await
+            .expect("open");
+        assert!(
+            !second.is_persistent(bot),
+            "the row is in the file, not in the set"
+        );
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM persistent_bots")
+            .fetch_one(second.pool.as_ref().expect("open"))
+            .await
+            .expect("count");
+        assert_eq!(count, 1, "the file kept the row");
+        second.close().await;
+        dir.assert_removed();
+    }
+
+    #[tokio::test]
+    async fn a_remove_deletes_the_row_and_forgets_the_key() {
+        // 385–422. The bot carries on as a non-persistent bot: the row goes and
+        // the key goes, and nothing else is touched.
+        let dir = ferroan_testkit::TempDir::new("ferroan-bot-persistence-remove");
+        let store = BotPersistenceStore::initialize(&enabled(), dir.path(), region())
+            .await
+            .expect("open");
+        let bot = id(1);
+        assert_eq!(
+            store.set_persistent(&write(bot, id(2), id(3))).await,
+            BotPersistError::Ok
+        );
+        assert_eq!(store.remove_persistent(bot).await, BotPersistError::Ok);
+        assert!(!store.is_persistent(bot));
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM persistent_bots")
+            .fetch_one(store.pool.as_ref().expect("open"))
+            .await
+            .expect("count");
+        assert_eq!(count, 0);
+        // 392–396: an unknown key is NOT_FOUND, and removing twice is too.
+        assert_eq!(
+            store.remove_persistent(bot).await,
+            BotPersistError::NotFound
+        );
+        store.close().await;
+        dir.assert_removed();
+    }
+
+    #[tokio::test]
+    async fn a_removed_frees_its_cap_slot() {
+        // The cap counts active rows (608, 620, 633), so a delete releases the
+        // slot the pin's cleanup would otherwise have to.
+        let mut config = enabled();
+        config.max_per_parcel = 1;
+        let dir = ferroan_testkit::TempDir::new("ferroan-bot-persistence-slot");
+        let store = BotPersistenceStore::initialize(&config, dir.path(), region())
+            .await
+            .expect("open");
+        let parcel = id(9);
+        assert_eq!(
+            store.set_persistent(&write(id(1), id(2), parcel)).await,
+            BotPersistError::Ok
+        );
+        assert_eq!(
+            store.set_persistent(&write(id(3), id(4), parcel)).await,
+            BotPersistError::ParcelCap
+        );
+        assert_eq!(store.remove_persistent(id(1)).await, BotPersistError::Ok);
+        assert_eq!(
+            store.set_persistent(&write(id(5), id(6), parcel)).await,
+            BotPersistError::Ok
+        );
+        store.close().await;
+        dir.assert_removed();
+    }
+
+    #[test]
+    fn the_three_timestamps_are_the_round_trip_form() {
+        // 358–361 write `DateTime.UtcNow.ToString("o")` and 794 compares two of
+        // them as text, so the form has to be fixed-width with an offset: a
+        // later instant must be the greater string.
+        let moment = parse_round_trip("2026-12-14T01:02:03.0040050Z").expect("a literal");
+        assert_eq!(round_trip(&moment), "2026-12-14T01:02:03.0040050Z");
+        let earlier = round_trip(&moment);
+        let later = round_trip(&(moment + TimeDelta::seconds(1)));
+        assert!(later > earlier, "{later} is not above {earlier}");
+        assert_round_trip(&later);
+        // A sub-millisecond instant keeps seven digits, which is the tick
+        // resolution .NET's `fffffff` gives and RFC 3339's three do not.
+        let fine = parse_round_trip("2026-12-14T01:02:03.0000001Z").expect("a literal");
+        assert_eq!(round_trip(&fine), "2026-12-14T01:02:03.0000001Z");
+    }
+
+    /// The oracle's fixture, parsed into scenario blocks.
+    ///
+    /// `tools/bot-persistence-oracle` compiles the pinned
+    /// `BotPersistenceManager.cs` and records what it decided; this reads the
+    /// recording. A value the run draws is a relation in the fixture and is
+    /// compared as one, so a .NET patch change or a different scratch folder
+    /// alters no byte here.
+    fn oracle() -> std::collections::HashMap<String, std::collections::HashMap<String, String>> {
+        let path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/bot-persistence/store.txt");
+        let text = std::fs::read_to_string(&path)
+            .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+        let mut table: std::collections::HashMap<
+            String,
+            std::collections::HashMap<String, String>,
+        > = Default::default();
+        let mut block: Option<String> = None;
+        for line in text.lines() {
+            if let Some(name) = line.strip_prefix("scenario ") {
+                block = Some(name.to_owned());
+                table.entry(name.to_owned()).or_default();
+                continue;
+            }
+            let Some(name) = block.as_deref() else {
+                continue;
+            };
+            // A value may carry spaces — `table_sql` holds a whole statement —
+            // so only the first space separates.
+            let Some((key, value)) = line.split_once(' ') else {
+                continue;
+            };
+            table
+                .get_mut(name)
+                .expect("the scenario was opened")
+                .insert(key.to_owned(), value.to_owned());
+        }
+        table
+    }
+
+    /// One recorded key, failing by name when the scenario or the key is gone.
+    fn recorded(
+        table: &std::collections::HashMap<String, std::collections::HashMap<String, String>>,
+        scenario: &str,
+        key: &str,
+    ) -> String {
+        table
+            .get(scenario)
+            .unwrap_or_else(|| panic!("the fixture has no {scenario} scenario"))
+            .get(key)
+            .unwrap_or_else(|| panic!("the fixture's {scenario} records no {key}"))
+            .clone()
+    }
+
+    /// A flag recorded as `true` or `false`.
+    fn recorded_bool(
+        table: &std::collections::HashMap<String, std::collections::HashMap<String, String>>,
+        scenario: &str,
+        key: &str,
+    ) -> bool {
+        let value = recorded(table, scenario, key);
+        match value.as_str() {
+            "true" => true,
+            "false" => false,
+            other => panic!("{scenario} {key} is {other:?}, not a flag"),
+        }
+    }
+
+    /// The region id the oracle ran, from the file name it recorded. The path
+    /// rule is compared against the pin's own answer for that id, so the
+    /// literal is the fixture's and not a second transcription.
+    fn oracle_region_id(
+        table: &std::collections::HashMap<String, std::collections::HashMap<String, String>>,
+    ) -> Uuid {
+        let basename = recorded(table, "defaults", "db_basename");
+        let stem = basename
+            .strip_prefix("botpersistence_")
+            .and_then(|rest| rest.strip_suffix(".db"))
+            .unwrap_or_else(|| panic!("{basename:?} is not botpersistence_<id>.db"));
+        Uuid::parse_str(stem).unwrap_or_else(|error| panic!("{stem:?}: {error}"))
+    }
+
+    /// Q632's closing comparison, part one: the eight codes, the file name, the
+    /// WAL pragma, the whole column dump and the four indexes, against the file
+    /// the pinned `InitializeDatabase` and `SetPersistent` created.
+    ///
+    /// The column dump is the comparison `docs/LIMITS.md` and the review lessons
+    /// ask for — column for column, not a count. Two things it catches that a
+    /// count would not: SQLite stores `CREATE TABLE persistent_bots (` without
+    /// the `IF NOT EXISTS` the pin's statement carries (the fixture's
+    /// `table_sql`), and the file holds a **fourth** index,
+    /// `sqlite_autoindex_persistent_bots_1`, which SQLite creates for the
+    /// `bot_id TEXT PRIMARY KEY` and which no statement in the pin names.
+    #[tokio::test]
+    async fn the_store_matches_the_persistence_oracle() {
+        let table = oracle();
+        // 33–43: the eight codes, each named by the fixture's own key.
+        for (key, code) in [
+            ("ok", BotPersistError::Ok),
+            ("not_found", BotPersistError::NotFound),
+            ("no_permission", BotPersistError::NoPermission),
+            ("parcel_cap", BotPersistError::ParcelCap),
+            ("owner_cap", BotPersistError::OwnerCap),
+            ("region_cap", BotPersistError::RegionCap),
+            ("disabled", BotPersistError::Disabled),
+            ("already", BotPersistError::Already),
+        ] {
+            assert_eq!(
+                code.code().to_string(),
+                recorded(&table, "error-codes", key),
+                "{key}"
+            );
+        }
+        // 146–152: the per-region name, against the id the pin ran.
+        let region = oracle_region_id(&table);
+        assert_eq!(region.to_string(), "00000632-0000-4000-8000-000000a00001");
+        assert_eq!(
+            region_database_file(Path::new("/oracle/run"), DEFAULT_DATABASE_FILE, region),
+            Path::new("/oracle/run/botpersistence_00000632-0000-4000-8000-000000a00001.db")
+        );
+        assert_eq!(
+            recorded(&table, "defaults", "db_basename"),
+            "botpersistence_00000632-0000-4000-8000-000000a00001.db"
+        );
+        assert!(recorded_bool(&table, "defaults", "db_dir_matches_resolved"));
+
+        let dir = ferroan_testkit::TempDir::new("ferroan-bot-persistence-oracle");
+        let store = BotPersistenceStore::initialize(&enabled(), dir.path(), region)
+            .await
+            .expect("the scratch folder is writable");
+        assert!(store.is_enabled());
+        assert_eq!(
+            recorded(&table, "defaults", "database_file"),
+            DEFAULT_DATABASE_FILE
+        );
+        assert!(recorded_bool(&table, "defaults", "file_created"));
+        assert!(recorded_bool(&table, "defaults", "initialized"));
+        assert_eq!(
+            store.journal_mode().await.as_deref(),
+            Some(recorded(&table, "defaults", "journal_mode").as_str())
+        );
+
+        // 187–216: every column, name for name, in the pin's order.
+        let columns = column_dump(&store).await;
+        assert_eq!(
+            columns.len(),
+            recorded(&table, "schema-columns", "column_count")
+                .parse::<usize>()
+                .expect("a number"),
+            "the column count differs from the file the pin created"
+        );
+        assert_eq!(
+            recorded(&table, "schema-columns", "table_name"),
+            "persistent_bots"
+        );
+        for column in &columns {
+            let default = column.3.as_deref().unwrap_or("none");
+            // The key carries the name; the value is the four remaining fields.
+            let want = format!("{} {} {} {}", column.1, column.2, default, column.4);
+            assert_eq!(
+                want,
+                recorded(&table, "schema-columns", &format!("column_{}", column.0)),
+                "column {}",
+                column.0
+            );
+        }
+
+        // 218–220 plus the engine's own index for the primary key at 188.
+        let pool = store.pool.as_ref().expect("open");
+        let rows =
+            sqlx::query("SELECT name, sql FROM sqlite_master WHERE type = 'index' ORDER BY name")
+                .fetch_all(pool)
+                .await
+                .expect("the indexes");
+        let mut indexes = Vec::new();
+        for row in &rows {
+            let name: String = row.try_get("name").expect("name");
+            let sql: Option<String> = row.try_get("sql").expect("sql");
+            indexes.push((name, sql.unwrap_or_else(|| "none".to_owned())));
+        }
+        assert_eq!(
+            indexes.len(),
+            recorded(&table, "schema-columns", "index_count")
+                .parse::<usize>()
+                .expect("a number"),
+            "the pin's file holds {indexes:#?} besides the engine's own"
+        );
+        assert_eq!(
+            recorded(&table, "schema-columns", "explicit_index_count"),
+            "3"
+        );
+        assert_eq!(
+            recorded(&table, "schema-columns", "implicit_autoindex_count"),
+            "1"
+        );
+        for (name, sql) in &indexes {
+            assert_eq!(
+                sql.as_str(),
+                recorded(&table, "schema-columns", &format!("index_{name}")),
+                "index {name}"
+            );
+        }
+        assert!(
+            indexes
+                .iter()
+                .any(|(name, _)| name == "sqlite_autoindex_persistent_bots_1")
+        );
+        store.close().await;
+        dir.assert_removed();
+    }
+
+    /// Q632's closing comparison, part two: the three caps at their defaults and
+    /// at configured values, the order they are tested in, the TTL arithmetic
+    /// and the two nullable columns.
+    ///
+    /// Each cap is driven through the real `SetPersistent`, so the rows are
+    /// written by the code under test and counted by the code under test, and
+    /// the verdict is compared with the one the pinned `SetPersistent` and
+    /// `CheckCapacityLimits` recorded for the same counts.
+    #[tokio::test]
+    async fn the_caps_and_the_ttl_match_the_persistence_oracle() {
+        let table = oracle();
+        let region = oracle_region_id(&table);
+
+        // `caps-defaults`: the region cap at its default 50, driven to the
+        // boundary the pin recorded.
+        let dir = ferroan_testkit::TempDir::new("ferroan-bot-persistence-oracle-caps");
+        let store = BotPersistenceStore::initialize(&enabled(), dir.path(), region)
+            .await
+            .expect("open");
+        assert_eq!(
+            store.config().max_per_region,
+            recorded(&table, "caps-defaults", "region_limit")
+                .parse::<i32>()
+                .expect("a number")
+        );
+        assert_eq!(
+            store.config().max_per_owner,
+            recorded(&table, "caps-defaults", "owner_limit")
+                .parse::<i32>()
+                .expect("a number")
+        );
+        assert_eq!(
+            store.config().max_per_parcel,
+            recorded(&table, "caps-defaults", "parcel_limit")
+                .parse::<i32>()
+                .expect("a number")
+        );
+        // One owner and one parcel would be refused by their own caps first, so
+        // the region walk gives every row its own owner and its own parcel.
+        let limit: i32 = recorded(&table, "caps-defaults", "region_limit")
+            .parse()
+            .expect("a number");
+        let mut admitted = 0;
+        let mut refusal = None;
+        for index in 0..=(limit * 2) {
+            let code = store
+                .set_persistent(&write(
+                    Uuid::from_u128(0x10_0000 + index as u128),
+                    Uuid::from_u128(0x20_0000 + index as u128),
+                    Uuid::from_u128(0x30_0000 + index as u128),
+                ))
+                .await;
+            match code {
+                BotPersistError::Ok => admitted += 1,
+                other => {
+                    refusal = Some(other);
+                    break;
+                }
+            }
+        }
+        assert_eq!(
+            admitted as i32, limit,
+            "the region cap admitted past its limit"
+        );
+        assert_eq!(
+            refusal,
+            Some(BotPersistError::RegionCap),
+            "the region cap did not refuse"
+        );
+        assert_eq!(
+            refusal
+                .map(|code| code.code().to_string())
+                .unwrap_or_default(),
+            recorded(&table, "caps-defaults", "region_refusal_code")
+        );
+        assert!(recorded_bool(
+            &table,
+            "caps-defaults",
+            "region_admitted_at_49_existing"
+        ));
+        assert!(recorded_bool(
+            &table,
+            "caps-defaults",
+            "region_refused_at_50_existing"
+        ));
+        assert_eq!(recorded(&table, "caps-defaults", "order_region_rows"), "50");
+        assert_eq!(recorded(&table, "caps-defaults", "order_owner_rows"), "15");
+        // The order case: region and owner both full answers the region's code.
+        assert!(recorded_bool(
+            &table,
+            "caps-defaults",
+            "order_is_region_cap"
+        ));
+        assert!(!recorded_bool(
+            &table,
+            "caps-defaults",
+            "order_is_owner_cap"
+        ));
+        assert_eq!(
+            recorded(&table, "caps-defaults", "order_code"),
+            BotPersistError::RegionCap.code().to_string()
+        );
+        assert_eq!(
+            store
+                .capacity(Uuid::from_u128(0x20_0000), Uuid::from_u128(0x30_0000))
+                .await,
+            BotPersistError::RegionCap
+        );
+        store.close().await;
+        dir.assert_removed();
+
+        // `caps-configured`: the configured values drive the same `>=` test.
+        let dir = ferroan_testkit::TempDir::new("ferroan-bot-persistence-oracle-configured");
+        let mut config = enabled();
+        let configured: i32 = recorded(&table, "caps-configured", "configured_region_limit")
+            .parse()
+            .expect("a number");
+        config.max_per_region = configured;
+        config.max_per_owner = recorded(&table, "caps-configured", "configured_owner_limit")
+            .parse()
+            .expect("a number");
+        config.max_per_parcel = recorded(&table, "caps-configured", "configured_parcel_limit")
+            .parse()
+            .expect("a number");
+        let store = BotPersistenceStore::initialize(&config, dir.path(), region)
+            .await
+            .expect("open");
+        assert!(recorded_bool(
+            &table,
+            "caps-configured",
+            "configured_values_read_back"
+        ));
+        assert_eq!(store.config().max_per_region, configured);
+        assert_eq!(store.config().max_per_owner, config.max_per_owner);
+        assert_eq!(store.config().max_per_parcel, config.max_per_parcel);
+        // Admitted at one existing, refused at the configured two: with a limit
+        // of 2 the second row is admitted and the third is not, which is the
+        // `>=` the fixture's two boundary keys record.
+        assert_eq!(
+            store
+                .set_persistent(&write(
+                    Uuid::from_u128(1),
+                    Uuid::from_u128(2),
+                    Uuid::from_u128(3)
+                ))
+                .await,
+            BotPersistError::Ok
+        );
+        assert!(recorded_bool(
+            &table,
+            "caps-configured",
+            "configured_region_admitted_at_1_existing"
+        ));
+        assert_eq!(
+            store
+                .set_persistent(&write(
+                    Uuid::from_u128(4),
+                    Uuid::from_u128(5),
+                    Uuid::from_u128(6)
+                ))
+                .await,
+            BotPersistError::Ok,
+            "the second row is admitted at a limit of 2"
+        );
+        assert_eq!(
+            store
+                .set_persistent(&write(
+                    Uuid::from_u128(7),
+                    Uuid::from_u128(8),
+                    Uuid::from_u128(9)
+                ))
+                .await,
+            BotPersistError::RegionCap
+        );
+        assert!(recorded_bool(
+            &table,
+            "caps-configured",
+            "configured_region_refused_at_2_existing"
+        ));
+        assert_eq!(
+            recorded(&table, "caps-configured", "configured_region_refusal_code"),
+            BotPersistError::RegionCap.code().to_string()
+        );
+        assert_eq!(
+            recorded(&table, "caps-configured", "configured_owner_refusal_code"),
+            BotPersistError::OwnerCap.code().to_string()
+        );
+        assert_eq!(
+            recorded(&table, "caps-configured", "configured_parcel_refusal_code"),
+            BotPersistError::ParcelCap.code().to_string()
+        );
+        store.close().await;
+        dir.assert_removed();
+    }
+
+    /// Q632's closing comparison, part three: the TTL arithmetic at 287–292 and
+    /// the two columns the pin writes SQL NULL into (355–357, 360–361).
+    ///
+    /// The heartbeat relations in the fixture's `ttl` scenario are
+    /// `TouchHeartbeat` (528–555), which Q550's calls reach and this row does
+    /// not port; the four this test compares are the ones `SetPersistent`
+    /// decides. The appearance relations about LLSD XML and the marker word are
+    /// the pin's serialisation at 294–310, which Ferroan's caller performs; what
+    /// is compared here is what the store does with the bytes it is given.
+    #[tokio::test]
+    async fn the_ttl_and_the_appearance_columns_match_the_persistence_oracle() {
+        let table = oracle();
+        let region = oracle_region_id(&table);
+        let dir = ferroan_testkit::TempDir::new("ferroan-bot-persistence-oracle-ttl");
+        let store = BotPersistenceStore::initialize(&enabled(), dir.path(), region)
+            .await
+            .expect("open");
+        let pool = store.pool.as_ref().expect("open");
+
+        // A zero and a negative argument both take `DefaultTTL` (290).
+        for (bot, ttl, key) in [
+            (1_u128, 0_i32, "ttl_zero_falls_back_to_default"),
+            (2, -5, "ttl_negative_falls_back_to_default"),
+        ] {
+            let mut row = write(
+                Uuid::from_u128(bot),
+                Uuid::from_u128(100 + bot),
+                Uuid::from_u128(200 + bot),
+            );
+            row.ttl_seconds = ttl;
+            assert_eq!(store.set_persistent(&row).await, BotPersistError::Ok);
+            let expires: Option<String> =
+                sqlx::query_scalar("SELECT expires_at FROM persistent_bots WHERE bot_id = ?")
+                    .bind(Uuid::from_u128(bot).to_string())
+                    .fetch_one(pool)
+                    .await
+                    .expect("the row");
+            let expires = expires.expect("the default TTL gives an expiry");
+            assert_round_trip(&expires);
+            assert!(recorded_bool(&table, "ttl", key));
+        }
+        assert!(recorded_bool(&table, "ttl", "ttl_positive_used_as_given"));
+        assert!(recorded_bool(&table, "ttl", "timestamp_format_round_trips"));
+        // A positive argument is its own span.
+        let mut given = write(
+            Uuid::from_u128(3),
+            Uuid::from_u128(103),
+            Uuid::from_u128(203),
+        );
+        given.ttl_seconds = 60;
+        assert_eq!(store.set_persistent(&given).await, BotPersistError::Ok);
+        let spans =
+            sqlx::query("SELECT created_at, expires_at FROM persistent_bots WHERE bot_id = ?")
+                .bind(Uuid::from_u128(3).to_string())
+                .fetch_one(pool)
+                .await
+                .expect("the row");
+        let created: String = spans.try_get("created_at").expect("created");
+        let expires: Option<String> = spans.try_get("expires_at").expect("expires");
+        let from = parse_round_trip(&created).expect("created");
+        let until = parse_round_trip(expires.as_deref().expect("expires")).expect("expires");
+        assert_eq!((until - from).num_seconds(), 60);
+
+        // `default_ttl_zero_with_zero_seconds_stores_null`: 291 and 360–361.
+        store.close().await;
+        dir.assert_removed();
+        let dir = ferroan_testkit::TempDir::new("ferroan-bot-persistence-oracle-nottl");
+        let mut config = enabled();
+        config.default_ttl_seconds = 0;
+        let store = BotPersistenceStore::initialize(&config, dir.path(), region)
+            .await
+            .expect("open");
+        let mut row = write(Uuid::from_u128(9), Uuid::from_u128(10), Uuid::from_u128(11));
+        row.ttl_seconds = 0;
+        assert_eq!(store.set_persistent(&row).await, BotPersistError::Ok);
+        let expires: Option<String> =
+            sqlx::query_scalar("SELECT expires_at FROM persistent_bots WHERE bot_id = ?")
+                .bind(Uuid::from_u128(9).to_string())
+                .fetch_one(store.pool.as_ref().expect("open"))
+                .await
+                .expect("the row");
+        assert!(expires.is_none());
+        assert!(recorded_bool(
+            &table,
+            "ttl",
+            "default_ttl_zero_with_zero_seconds_stores_null"
+        ));
+        // 358–359 write `now` into both NOT NULL columns on an insert, so a
+        // fresh row's two instants are the same instant; the fixture records
+        // that as its own relation rather than as a date.
+        let instants = sqlx::query(
+            "SELECT created_at, updated_at, expires_at FROM persistent_bots WHERE bot_id = ?",
+        )
+        .bind(Uuid::from_u128(9).to_string())
+        .fetch_one(store.pool.as_ref().expect("open"))
+        .await
+        .expect("the row");
+        let created: String = instants.try_get("created_at").expect("created");
+        let updated: String = instants.try_get("updated_at").expect("updated");
+        assert_eq!(created, updated, "the insert wrote two instants");
+        assert!(recorded_bool(
+            &table,
+            "ttl",
+            "same_row_keeps_created_and_updated"
+        ));
+        // `null_appearance_stores_sql_null` and the two columns this row leaves
+        // NULL (355–357).
+        let stored = sqlx::query(
+            "SELECT appearance_data, tags, custom_data FROM persistent_bots WHERE bot_id = ?",
+        )
+        .bind(Uuid::from_u128(9).to_string())
+        .fetch_one(store.pool.as_ref().expect("open"))
+        .await
+        .expect("the row");
+        let appearance: Option<Vec<u8>> = stored.try_get("appearance_data").expect("blob");
+        assert!(appearance.is_some(), "the row's own appearance is stored");
+        let tags: Option<String> = stored.try_get("tags").expect("tags");
+        let custom: Option<String> = stored.try_get("custom_data").expect("custom");
+        assert!(
+            tags.is_none() && custom.is_none(),
+            "Q638 and Q550 fill these"
+        );
+        store.close().await;
+        dir.assert_removed();
+
+        // A null appearance stores SQL NULL (295–296).
+        let dir = ferroan_testkit::TempDir::new("ferroan-bot-persistence-oracle-null");
+        let store = BotPersistenceStore::initialize(&enabled(), dir.path(), region)
+            .await
+            .expect("open");
+        let mut bare = write(
+            Uuid::from_u128(21),
+            Uuid::from_u128(22),
+            Uuid::from_u128(23),
+        );
+        bare.appearance = None;
+        assert_eq!(store.set_persistent(&bare).await, BotPersistError::Ok);
+        let appearance: Option<Vec<u8>> =
+            sqlx::query_scalar("SELECT appearance_data FROM persistent_bots WHERE bot_id = ?")
+                .bind(Uuid::from_u128(21).to_string())
+                .fetch_one(store.pool.as_ref().expect("open"))
+                .await
+                .expect("the row");
+        assert!(appearance.is_none());
+        assert!(recorded_bool(
+            &table,
+            "appearance-data",
+            "null_appearance_stores_sql_null"
+        ));
+        assert!(recorded_bool(
+            &table,
+            "appearance-data",
+            "appearance_column_non_null"
+        ));
+        store.close().await;
+        dir.assert_removed();
+    }
+
+    /// The round-trip form: twenty characters of date and time, a point, seven
+    /// fractional digits and a `Z`, and it parses back to the same instant.
+    fn assert_round_trip(text: &str) {
+        assert_eq!(text.len(), 28, "{text:?} is not the round-trip width");
+        assert!(text.ends_with('Z'), "{text:?}");
+        let parsed = parse_round_trip(text).unwrap_or_else(|| panic!("{text:?} does not parse"));
+        assert_eq!(round_trip(&parsed), text, "{text:?} did not survive");
+    }
+}

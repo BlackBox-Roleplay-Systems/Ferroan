@@ -1,0 +1,1257 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
+// Bot persistence oracle for Q632: the file the pinned BotPersistenceManager
+// creates, the schema it creates in it, the three caps it enforces, the TTL
+// arithmetic it runs and the error codes it answers with.
+//
+// Compiles the pinned BotPersistenceManager.cs (the way tools/npc-oracle
+// compiles NPCModule.cs) against the world doubles in Stubs.cs, runs its real
+// `Initialize` over one configuration per scenario, and — for the cap, TTL and
+// appearance scenarios — drives the real `SetPersistent` (250-380) and
+// `TouchHeartbeat` (528-555) over those doubles so the pin writes its own rows
+// into a real SQLite file, which a second connection then reads back. Nothing
+// here reimplements the manager: the schema comes out of `PRAGMA table_info` and
+// `sqlite_master` on the file the pin created, the caps come out of the code the
+// pin's own `CheckCapacityLimits` (599-647) returned, and the TTLs come out of
+// the `created_at`/`expires_at` pair the pin's own INSERT (358-361) stored.
+//
+// Every value the run draws at runtime is recorded as a relation, never as a
+// literal: the born instants behind `created_at`/`updated_at`/`expires_at` are
+// inputs the scenarios do not control, so the fixture records that one expiry is
+// its creation plus the default TTL and that a stored timestamp parses back and
+// re-formats identically, never the timestamp. The database file name carries a
+// region id this tool chooses as a fixed literal, so the name is stable while its
+// directory — `AppDomain.CurrentDomain.BaseDirectory` plus whatever
+// `DatabaseFile` resolves against — is recorded only as a relation.
+//
+// It writes fixtures/bot-persistence/. Ordinary `cargo xtask check` does not run
+// it. See README.md.
+
+using System.Data;
+using System.Data.SQLite;
+using System.Globalization;
+using System.Reflection;
+using System.Security.Cryptography;
+using System.Text;
+using Nini.Config;
+using Nini.Ini;
+using OpenMetaverse;
+using OpenMetaverse.StructuredData;
+using OpenSim.Framework;
+using OpenSim.Region.Framework.Scenes;
+using OpenSim.Region.OptionalModules.World.NPC;
+
+static class BotPersistenceOracle
+{
+    const string StoreFile = "store.txt";
+    const string StoreDigestFile = "store-digest.txt";
+
+    // The ids every scenario uses, chosen as fixed literals so the database file
+    // name is the same on every run. The region id is the one the pin interpolates
+    // into the per-region name at BotPersistenceManager.cs 152.
+    static readonly UUID RegionID = UUID.Parse("00000632-0000-4000-8000-000000a00001");
+    const string RegionName = "Q632-Oracle";
+
+    // The `[BotPersistence]` section text each scenario hands the real Nini.
+    const string SectionAbsent = "[Terrain]\n    InitialTerrain = \"pinhead-island\"\n";
+    const string EnabledFalseSection = "[BotPersistence]\n    Enabled = false\n";
+    const string EnabledKeyAbsent = "[BotPersistence]\n\n[Terrain]\n    InitialTerrain = \"pinhead-island\"\n";
+    const string SectionLowerMissSection = "[botpersistence]\n    Enabled = true\n";
+    const string Defaults = "[BotPersistence]\n    Enabled = true\n";
+    const string ZeroTtl = "[BotPersistence]\n    Enabled = true\n    DefaultTTL = 0\n";
+    const string Explicit =
+        "[BotPersistence]\n"
+        + "    Enabled = true\n"
+        + "    DatabaseFile = custom.db\n"
+        + "    MaxPerParcel = 3\n"
+        + "    MaxPerOwner = 4\n"
+        + "    MaxPerRegion = 5\n"
+        + "    SeparateAgentPool = true\n"
+        + "    DefaultTTL = 600\n"
+        + "    PositionSaveInterval = 7\n"
+        + "    CleanupInterval = 8\n"
+        + "    RespawnRate = 9\n";
+
+    const string DefaultDatabaseFile = "botpersistence.db";
+    const string CustomDatabaseFile = "custom.db";
+
+    // The marker words the appearance-data scenario puts in three different looks.
+    // No one is a substring of another and none shares a prefix with the OSD key
+    // the double writes it under, so a match can only come from the value.
+    const string MarkerAlfa = "q632-alfa-look";
+    const string MarkerBeta = "q632-beta-look";
+    const string MarkerOwner = "q632-owner-look";
+
+    // The difference between two "o" timestamps is compared in ticks, not seconds,
+    // so the comparison is exact rather than a float tolerance.
+    const long TicksPerSecond = 10_000_000L;
+
+    // `TouchHeartbeat` draws `DateTime.UtcNow` twice — once for the expiry at
+    // BotPersistenceManager.cs 536 and once for `updated_at` at 543 — so its two
+    // stored columns are not exactly one TTL apart and its relation is a bounded
+    // one. Every other TTL relation here is exact, because `SetPersistent` draws
+    // `now` once at 288 and derives both columns from that single value.
+    const double HeartbeatToleranceSeconds = 10.0;
+
+    static uint CreateObjectsFlag;
+
+    static int Main(string[] args)
+    {
+        if (args.Length != 4 || (args[0] != "generate" && args[0] != "verify")
+            || args[2] != "--revision")
+        {
+            Console.Error.WriteLine("usage: BotPersistenceOracle generate|verify <directory> --revision <40 hex>");
+            return 2;
+        }
+        string directory = Path.GetFullPath(args[1]);
+        string revision = args[3];
+        if (revision.Length != 40 || revision.Any(ch => !Uri.IsHexDigit(ch)))
+        {
+            Console.Error.WriteLine("revision must be 40 hex characters");
+            return 1;
+        }
+        try
+        {
+            // The two parcel bits the pin casts at 582 and 587. They are OpenMetaverse's
+            // enum, not the pin's: `enum ParcelFlags` is defined nowhere under the
+            // Pin10 Source/ tree, so the values are read out of the assembly rather
+            // than transcribed. Printed here because the fixture records no literal
+            // for them and the README quotes this run.
+            CreateObjectsFlag = (uint)ParcelFlags.CreateObjects;
+            Console.WriteLine(
+                "parcel flags (UtopiaSkye.OpenMetaverse 1.2.9, OpenMetaverse.ParcelFlags): "
+                + "CreateObjects " + CreateObjectsFlag.ToString(CultureInfo.InvariantCulture)
+                + " CreateGroupObjects " + ((uint)ParcelFlags.CreateGroupObjects).ToString(CultureInfo.InvariantCulture));
+            if (args[0] == "generate")
+                Generate(directory, revision);
+            else
+                Verify(directory, revision);
+        }
+        catch (Exception exception)
+        {
+            Console.Error.WriteLine(exception.Message);
+            return 1;
+        }
+        return 0;
+    }
+
+    static void Generate(string directory, string revision)
+    {
+        string store = Render(revision);
+        string scratch = directory + ".partial";
+        if (Directory.Exists(scratch))
+            Directory.Delete(scratch, true);
+        Directory.CreateDirectory(scratch);
+        File.WriteAllText(Path.Combine(scratch, StoreFile), store);
+        File.WriteAllText(Path.Combine(scratch, StoreDigestFile), Sha256Line(store));
+        Publish(scratch, directory);
+        Directory.Delete(scratch, true);
+        Console.WriteLine("generate: 12 scenarios over the pinned BotPersistenceManager written to " + directory);
+    }
+
+    static void Verify(string directory, string revision)
+    {
+        Compare(directory, StoreFile, StoreDigestFile, ReadStore(directory), Render(revision));
+        Console.WriteLine("verify: 12 scenarios over the pinned BotPersistenceManager match the pin");
+    }
+
+    /// <summary>
+    /// One fixture file against what this run recorded: the committed bytes, then
+    /// the digest, naming the first differing line so a drift is findable.
+    /// </summary>
+    static void Compare(string directory, string file, string digestFile, string expected, string actual)
+    {
+        if (expected != actual)
+        {
+            string[] left = expected.Split('\n');
+            string[] right = actual.Split('\n');
+            for (int index = 0; index < Math.Min(left.Length, right.Length); index++)
+            {
+                if (left[index] != right[index])
+                {
+                    throw new InvalidOperationException(
+                        $"{file} line {index + 1} differs\ncommitted: {left[index]}\nrecorded:  {right[index]}");
+                }
+            }
+            throw new InvalidOperationException($"{file} length differs");
+        }
+        string digest = File.ReadAllText(Path.Combine(directory, digestFile));
+        if (digest != Sha256Line(actual))
+            throw new InvalidOperationException($"{digestFile} does not match {file}");
+    }
+
+    static void Publish(string scratch, string directory)
+    {
+        Directory.CreateDirectory(directory);
+        foreach (string name in new[] { StoreFile, StoreDigestFile })
+        {
+            string from = Path.Combine(scratch, name);
+            string to = Path.Combine(directory, name);
+            if (File.Exists(to))
+                File.Delete(to);
+            File.Copy(from, to);
+        }
+    }
+
+    static string Sha256Line(string text)
+    {
+        byte[] hash = SHA256.HashData(Encoding.UTF8.GetBytes(text));
+        return Convert.ToHexString(hash).ToLowerInvariant() + "\n";
+    }
+
+    static string ReadStore(string directory) => File.ReadAllText(Path.Combine(directory, StoreFile));
+
+    // --- the fixture ---------------------------------------------------------
+
+    /// <summary>
+    /// The fixture text: the stack, the compiled pin sources, the doubles, the
+    /// pinned methods this run, and one block per scenario.
+    /// </summary>
+    static string Render(string revision)
+    {
+        Lines lines = new();
+        lines.Header("pin", revision);
+        lines.Header("nini", "0.9.2.16");
+        lines.Header("openmetaverse", "1.2.9");
+        lines.Header("sqlite", "System.Data.SQLite 2.0.4 + SQLite 3.54.1");
+        lines.Header("source", "Source/OpenSim.Region.OptionalModules/World/NPC/BotPersistenceManager.cs");
+        lines.Header("source", "Source/OpenSim.Framework/EntityTransferContext.cs");
+        lines.Header(
+            "doubles",
+            "VersionInfo LoggerProvider CapturingLogger RegionInfo EstateSettings AvatarAppearance "
+            + "LandData ILandObject IClientAPI ILandChannel INPCModule Scene ScenePresence "
+            + "SceneObjectPart StubClient StubParcel StubLandObject StubLandChannel BotManager");
+        lines.Header(
+            "sender",
+            "BotPersistenceManager.Initialize BotPersistenceManager.InitializeDatabase "
+            + "BotPersistenceManager.IsEnabled BotPersistenceManager.SetPersistent "
+            + "BotPersistenceManager.TouchHeartbeat BotPersistenceManager.CheckCapacityLimits "
+            + "BotPersistenceManager.CheckRezRights BotPersistError");
+        lines.Header("module-section", "[BotPersistence]");
+
+        ErrorCodes(lines);
+        SectionMissing(lines);
+        EnabledFalse(lines);
+        EnabledKeyMissing(lines);
+        SectionLowerMiss(lines);
+        DefaultsScenario(lines);
+        ExplicitValues(lines);
+        SchemaColumns(lines);
+        CapsDefaults(lines);
+        CapsConfigured(lines);
+        Ttl(lines);
+        AppearanceData(lines);
+
+        return lines.ToString();
+    }
+
+    /// <summary>
+    /// Scenario 1: the eight error constants, read out of the compiled pin by
+    /// reflection rather than transcribed (BotPersistenceManager.cs 33-43).
+    /// </summary>
+    static void ErrorCodes(Lines lines)
+    {
+        lines.Scenario("error-codes");
+        lines.Value("ok", ErrorCode("OK"));
+        lines.Value("not_found", ErrorCode("NOT_FOUND"));
+        lines.Value("no_permission", ErrorCode("NO_PERMISSION"));
+        lines.Value("parcel_cap", ErrorCode("PARCEL_CAP"));
+        lines.Value("owner_cap", ErrorCode("OWNER_CAP"));
+        lines.Value("region_cap", ErrorCode("REGION_CAP"));
+        lines.Value("disabled", ErrorCode("DISABLED"));
+        lines.Value("already", ErrorCode("ALREADY"));
+    }
+
+    static string ErrorCode(string field)
+    {
+        FieldInfo info = typeof(BotPersistError).GetField(field, BindingFlags.Public | BindingFlags.Static);
+        if (info == null)
+            throw new InvalidOperationException(
+                $"BotPersistError.{field} is not a public static field of the compiled pin");
+        return Convert.ToString(
+            info.GetRawConstantValue(), CultureInfo.InvariantCulture) ?? "?";
+    }
+
+    /// <summary>
+    /// Scenario 2: an ini with no `[BotPersistence]` section at all. The pin takes
+    /// the 121-127 branch, logs the missing-section line and returns before it
+    /// reads a single key, so no database file is created.
+    /// </summary>
+    static void SectionMissing(Lines lines)
+    {
+        using Rig rig = NewRig(SectionAbsent);
+        lines.Scenario("section-missing");
+        lines.Flag("enabled", rig.Enabled);
+        lines.Flag("file_created", rig.FileCreated);
+        lines.Value("log_messages", rig.LogCount);
+        lines.Flag("log_is_missing_section", rig.LoggedMissingSection);
+        lines.Flag("log_is_disabled_in_config", rig.LoggedDisabledInConfig);
+    }
+
+    /// <summary>
+    /// Scenario 3: the section present with `Enabled = false`. The pin takes the
+    /// 129-134 branch and logs "Disabled in config." — a different line from
+    /// scenario 2's, which is what tells the two branches apart.
+    /// </summary>
+    static void EnabledFalse(Lines lines)
+    {
+        using Rig rig = NewRig(EnabledFalseSection);
+        lines.Scenario("enabled-false");
+        lines.Flag("enabled", rig.Enabled);
+        lines.Flag("file_created", rig.FileCreated);
+        lines.Value("log_messages", rig.LogCount);
+        lines.Flag("log_is_disabled_in_config", rig.LoggedDisabledInConfig);
+        lines.Flag("log_is_missing_section", rig.LoggedMissingSection);
+    }
+
+    /// <summary>
+    /// Scenario 4: the section present and `Enabled` absent. Nini's
+    /// `GetBoolean("Enabled", false)` at 129 supplies the default, so this lands
+    /// on the same 130-134 branch as scenario 3 — and the log line says which one,
+    /// because a section Nini did not find would log scenario 2's line instead.
+    /// </summary>
+    static void EnabledKeyMissing(Lines lines)
+    {
+        using Rig rig = NewRig(EnabledKeyAbsent);
+        lines.Scenario("enabled-key-missing");
+        lines.Flag("enabled", rig.Enabled);
+        lines.Flag("file_created", rig.FileCreated);
+        lines.Value("log_messages", rig.LogCount);
+        lines.Flag("log_is_disabled_in_config", rig.LoggedDisabledInConfig);
+        lines.Flag("log_is_missing_section", rig.LoggedMissingSection);
+    }
+
+    /// <summary>
+    /// Scenario 5: the section spelled `[botpersistence]`. Nini matches a section
+    /// name exactly, as fixtures/npc/config.txt's `section-lower-miss` records for
+    /// `[NPC]`, so `Configs["BotPersistence"]` at 121 answers null and the pin
+    /// takes the missing-section branch — `Enabled = true` inside the lowercase
+    /// section changes nothing.
+    /// </summary>
+    static void SectionLowerMiss(Lines lines)
+    {
+        using Rig rig = NewRig(SectionLowerMissSection);
+        lines.Scenario("section-lower-miss");
+        lines.Flag("enabled", rig.Enabled);
+        lines.Flag("file_created", rig.FileCreated);
+        lines.Value("log_messages", rig.LogCount);
+        lines.Flag("log_is_missing_section", rig.LoggedMissingSection);
+        lines.Flag("log_is_disabled_in_config", rig.LoggedDisabledInConfig);
+    }
+
+    /// <summary>
+    /// Scenario 6: `Enabled = true` and nothing else. The nine values below are
+    /// read back out of the private fields the 136-144 reads assign, which is the
+    /// Q627 pattern and the only way to tell a resolved default from a field the
+    /// pin never touched: `m_databasePath` holds the raw config value, while the
+    /// per-region name the pin builds at 147-152 is a local, so it is recorded as
+    /// the created file's base name and as a relation about its directory.
+    /// </summary>
+    static void DefaultsScenario(Lines lines)
+    {
+        using Rig rig = NewRig(Defaults);
+        Require(rig.Enabled && rig.Initialized, "the defaults section did not initialise the manager");
+        lines.Scenario("defaults");
+        WriteNine(lines, rig);
+        lines.Flag("enabled", rig.Enabled);
+        lines.Flag("initialized", rig.Initialized);
+        lines.Flag("file_created", rig.FileCreated);
+        lines.Value("journal_mode", rig.JournalMode());
+        lines.Value("db_basename", rig.CreatedBaseName);
+        lines.Flag("db_dir_matches_resolved", rig.DirMatchesResolved);
+    }
+
+    /// <summary>
+    /// Scenario 7: every key set to a distinct non-default value. This is what
+    /// proves each of the nine reads at 136-144 is a read and not a field the pin
+    /// never assigns: with `MaxPerParcel = 3` beside a field initial of 10, the
+    /// field can only hold 3 if the key was read.
+    /// </summary>
+    static void ExplicitValues(Lines lines)
+    {
+        using Rig rig = NewRig(Explicit, CustomDatabaseFile);
+        Require(rig.Enabled && rig.Initialized, "the explicit section did not initialise the manager");
+        lines.Scenario("explicit-values");
+        WriteNine(lines, rig);
+        lines.Flag("enabled", rig.Enabled);
+        lines.Flag("initialized", rig.Initialized);
+        lines.Flag("file_created", rig.FileCreated);
+        lines.Value("db_basename", rig.CreatedBaseName);
+        lines.Flag("db_dir_matches_resolved", rig.DirMatchesResolved);
+    }
+
+    /// <summary>The nine resolved configuration values, in the order 136-144 reads them.</summary>
+    static void WriteNine(Lines lines, Rig rig)
+    {
+        lines.Value("database_file", rig.ReadString("m_databasePath"));
+        lines.Value("max_per_parcel", rig.ReadInt("m_maxPerParcel"));
+        lines.Value("max_per_owner", rig.ReadInt("m_maxPerOwner"));
+        lines.Value("max_per_region", rig.ReadInt("m_maxPerRegion"));
+        lines.Flag("separate_agent_pool", rig.ReadBool("m_separateAgentPool"));
+        lines.Value("default_ttl", rig.ReadInt("m_defaultTTLSeconds"));
+        lines.Value("position_save_interval", rig.ReadInt("m_positionSaveInterval"));
+        lines.Value("cleanup_interval", rig.ReadInt("m_cleanupInterval"));
+        lines.Value("respawn_rate", rig.ReadInt("m_respawnRate"));
+    }
+
+    /// <summary>
+    /// Scenario 8: the schema of the file the pin created, dumped from SQLite
+    /// itself rather than from the CREATE TABLE text at 186-221. Every column of
+    /// `persistent_bots` in `PRAGMA table_info` order, then the table name and
+    /// column count, the index count and each index's own `sqlite_master.sql`,
+    /// then the journal mode the pin's `PRAGMA journal_mode=WAL` at 179 left in the
+    /// file. `table_sql` is this tool's addition to the brief: a schema row whose
+    /// fixture carried only the indexes could not be reviewed against the table
+    /// they index.
+    /// <para>
+    /// Two counts in the real dump differ from the brief's, and both are recorded
+    /// as measured: the table has 23 columns, not 22, and `sqlite_master` reports
+    /// four indexes for it, not three — the three `CREATE INDEX` statements at
+    /// 218-220 plus the implicit unique index `bot_id TEXT PRIMARY KEY` at 188
+    /// makes, which carries a NULL `sql`. `explicit_index_count` and
+    /// `implicit_autoindex_count` split the four so neither reading is lost.
+    /// </para>
+    /// </summary>
+    static void SchemaColumns(Lines lines)
+    {
+        using Rig rig = NewRig(Defaults);
+        Require(rig.Enabled && rig.FileCreated, "the schema scenario has no database to dump");
+
+        List<Column> columns = new();
+        List<Index> indexes = new();
+        string tableSql;
+        using (SQLiteConnection connection = OpenRead(rig.DbPath))
+        {
+            using (SQLiteCommand command = connection.CreateCommand())
+            {
+                command.CommandText = "PRAGMA table_info(persistent_bots);";
+                using SQLiteDataReader reader = command.ExecuteReader();
+                while (reader.Read())
+                {
+                    columns.Add(new Column
+                    {
+                        Name = Text(reader.GetValue(1)),
+                        Type = Text(reader.GetValue(2)),
+                        NotNull = Number(reader.GetValue(3)),
+                        Default = DefaultText(reader.GetValue(4)),
+                        PrimaryKey = Number(reader.GetValue(5)),
+                    });
+                }
+            }
+
+            using (SQLiteCommand command = connection.CreateCommand())
+            {
+                command.CommandText =
+                    "SELECT name, sql FROM sqlite_master WHERE type = 'index' "
+                    + "AND tbl_name = 'persistent_bots' ORDER BY name;";
+                using SQLiteDataReader reader = command.ExecuteReader();
+                while (reader.Read())
+                {
+                    object sql = reader.GetValue(1);
+                    indexes.Add(new Index
+                    {
+                        Name = Text(reader.GetValue(0)),
+                        SqlIsNull = sql == null || sql is DBNull,
+                        Sql = sql == null || sql is DBNull ? "" : Text(sql),
+                    });
+                }
+            }
+
+            using (SQLiteCommand command = connection.CreateCommand())
+            {
+                command.CommandText =
+                    "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'persistent_bots';";
+                object value = command.ExecuteScalar();
+                tableSql = value == null || value is DBNull ? "" : Text(value);
+            }
+        }
+
+        Require(columns.Count > 0, "PRAGMA table_info answered no columns for persistent_bots");
+        lines.Scenario("schema-columns");
+        foreach (Column column in columns)
+        {
+            lines.Raw($"column_{column.Name} {column.Type} {column.NotNull} {column.Default} {column.PrimaryKey}");
+        }
+
+        lines.Value("table_name", "persistent_bots");
+        lines.Value("column_count", columns.Count);
+        lines.Value("index_count", indexes.Count);
+        int explicitIndexes = 0;
+        int implicitIndexes = 0;
+        foreach (Index index in indexes)
+        {
+            if (index.SqlIsNull)
+                implicitIndexes++;
+            else
+                explicitIndexes++;
+            lines.Value($"index_{index.Name}", index.SqlIsNull ? "none" : Escape(index.Sql));
+        }
+
+        // The brief asked for `index_count 3`, the three `CREATE INDEX` statements
+        // at BotPersistenceManager.cs 218-220. SQLite reports four: `bot_id TEXT
+        // PRIMARY KEY` at 188 makes an implicit unique index whose `sql` column is
+        // NULL, and that index is what lets the pin's `INSERT OR REPLACE` at 324
+        // replace on the key. Both counts are recorded so neither reading is lost.
+        lines.Value("explicit_index_count", explicitIndexes);
+        lines.Value("implicit_autoindex_count", implicitIndexes);
+        lines.Value("journal_mode", rig.JournalMode());
+        lines.Value("table_sql", Escape(tableSql));
+    }
+
+    /// <summary>
+    /// Scenario 9: the three caps at their field defaults — 10 per parcel, 15 per
+    /// owner, 50 per region (87-89) — each reached on its own so no cap masks
+    /// another, then the order case. Every row below is inserted by the real
+    /// `SetPersistent`; the four sub-runs are:
+    ///
+    ///   parcel — owner 1, one parcel (parcel 1), bots 1-11 all placed inside it.
+    ///     Calls 1-10 return 0; call 11, made with 10 active rows, returns -3.
+    ///     The region holds 10 of its 50 and the owner 10 of its 15, so neither
+    ///     other cap can be what refused.
+    ///   owner — owner 2, two parcels alternating (parcels 2 and 3), bots 1-16.
+    ///     Calls 1-15 return 0; call 16, made with 15 active rows for owner 2,
+    ///     returns -4. The region holds 15 of its 50 and the two parcels hold 8
+    ///     and 7 of their 10.
+    ///   region — bots 1-51, each with its own owner and its own parcel, then bot
+    ///     51 with a 51st owner and parcel. Calls 1-50 return 0; call 51, made
+    ///     with 50 active rows in the region, returns -5. No owner holds more than
+    ///     one row and no parcel more than one.
+    ///   order — owner 9 takes bots 1-15 over parcels 2 and 3 (8 and 7 rows), then
+    ///     35 bots with 35 distinct owners and 35 distinct parcels bring the region
+    ///     to 50, then bot 51 owned by owner 9 on a fresh parcel. Both the region
+    ///     count (50) and owner 9's count (15) stand at their caps when that call
+    ///     runs, so an answer of -5 rather than -4 is the region test at 606-613
+    ///     firing before the owner test at 616-626; no other order can produce it.
+    /// </summary>
+    static void CapsDefaults(Lines lines)
+    {
+        int regionLimit = 0;
+        int ownerLimit = 0;
+        int parcelLimit = 0;
+
+        int[] parcelCodes = new int[11];
+        using (Rig parcel = NewRig(Defaults))
+        {
+            for (int bot = 1; bot <= 11; bot++)
+                parcelCodes[bot - 1] = AddBot(parcel, bot, 1, 1, 600);
+            Require(parcel.CountRegion(RegionID.ToString()) == 10, "the parcel sub-run did not leave 10 rows");
+            Require(parcelCodes[10] == BotPersistError.PARCEL_CAP, "the parcel cap did not refuse the 11th bot");
+        }
+
+        int[] ownerCodes = new int[16];
+        using (Rig owner = NewRig(Defaults))
+        {
+            for (int bot = 1; bot <= 16; bot++)
+                ownerCodes[bot - 1] = AddBot(owner, bot, 2, bot % 2 == 1 ? 2 : 3, 600);
+            Require(owner.CountOwner(OwnerId(2), RegionID.ToString()) == 15, "the owner sub-run did not leave 15 rows");
+            Require(ownerCodes[15] == BotPersistError.OWNER_CAP, "the owner cap did not refuse the 16th bot");
+        }
+
+        int[] regionCodes = new int[51];
+        using (Rig region = NewRig(Defaults))
+        {
+            for (int bot = 1; bot <= 51; bot++)
+                regionCodes[bot - 1] = AddBot(region, bot, bot, bot, 600);
+            Require(region.CountRegion(RegionID.ToString()) == 50, "the region sub-run did not leave 50 rows");
+            Require(regionCodes[50] == BotPersistError.REGION_CAP, "the region cap did not refuse the 51st bot");
+            regionLimit = region.ReadInt("m_maxPerRegion");
+            ownerLimit = region.ReadInt("m_maxPerOwner");
+            parcelLimit = region.ReadInt("m_maxPerParcel");
+        }
+
+        long orderRegionRows;
+        long orderOwnerRows;
+        int orderCode;
+        using (Rig order = NewRig(Defaults))
+        {
+            for (int bot = 1; bot <= 15; bot++)
+                AddBot(order, bot, 9, bot % 2 == 1 ? 2 : 3, 600);
+            for (int step = 0; step < 35; step++)
+                AddBot(order, 16 + step, 20 + step, 20 + step, 600);
+            orderRegionRows = order.CountRegion(RegionID.ToString());
+            orderOwnerRows = order.CountOwner(OwnerId(9), RegionID.ToString());
+            orderCode = AddBot(order, 51, 9, 60, 600);
+            Require(orderRegionRows == 50 && orderOwnerRows == 15, "the order sub-run did not reach both caps");
+        }
+
+        lines.Scenario("caps-defaults");
+        lines.Value("region_limit", regionLimit);
+        lines.Value("owner_limit", ownerLimit);
+        lines.Value("parcel_limit", parcelLimit);
+        lines.Flag("parcel_admitted_at_9_existing", parcelCodes[9] == 0);
+        lines.Flag("parcel_refused_at_10_existing", parcelCodes[10] == BotPersistError.PARCEL_CAP);
+        lines.Value("parcel_refusal_code", parcelCodes[10]);
+        lines.Flag("owner_admitted_at_14_existing", ownerCodes[13] == 0);
+        lines.Flag("owner_refused_at_15_existing", ownerCodes[15] == BotPersistError.OWNER_CAP);
+        lines.Value("owner_refusal_code", ownerCodes[15]);
+        lines.Flag("region_admitted_at_49_existing", regionCodes[49] == 0);
+        lines.Flag("region_refused_at_50_existing", regionCodes[50] == BotPersistError.REGION_CAP);
+        lines.Value("region_refusal_code", regionCodes[50]);
+        lines.Value("order_region_rows", orderRegionRows);
+        lines.Value("order_owner_rows", orderOwnerRows);
+        lines.Value("order_code", orderCode);
+        lines.Flag("order_is_region_cap", orderCode == BotPersistError.REGION_CAP);
+        lines.Flag("order_is_owner_cap", orderCode == BotPersistError.OWNER_CAP);
+    }
+
+    /// <summary>
+    /// Scenario 10: the same three boundaries with the caps configured to 2, which
+    /// is what shows the enforcement reads the configuration rather than carrying
+    /// the field initials. Each sub-run configures one cap and leaves the other two
+    /// at their defaults, because with all three at 2 the region test at 606-613
+    /// fires first and the owner and parcel boundaries could not be observed at
+    /// all — the 3rd bot would answer -5 three times over.
+    /// </summary>
+    static void CapsConfigured(Lines lines)
+    {
+        bool readBack = true;
+
+        int[] regionCodes = new int[3];
+        using (Rig region = NewRig(Cap("MaxPerRegion", 2)))
+        {
+            for (int bot = 1; bot <= 3; bot++)
+                regionCodes[bot - 1] = AddBot(region, bot, 1, bot, 600);
+            readBack &= region.ReadInt("m_maxPerRegion") == 2
+                && region.ReadInt("m_maxPerOwner") == 15
+                && region.ReadInt("m_maxPerParcel") == 10;
+            Require(region.CountRegion(RegionID.ToString()) == 2, "the configured region cap did not hold at 2");
+            Require(regionCodes[2] == BotPersistError.REGION_CAP, "the configured region cap did not refuse the 3rd bot");
+        }
+
+        int[] ownerCodes = new int[3];
+        using (Rig owner = NewRig(Cap("MaxPerOwner", 2)))
+        {
+            for (int bot = 1; bot <= 3; bot++)
+                ownerCodes[bot - 1] = AddBot(owner, bot, 1, bot % 2 == 1 ? 2 : 3, 600);
+            readBack &= owner.ReadInt("m_maxPerOwner") == 2
+                && owner.ReadInt("m_maxPerRegion") == 50
+                && owner.ReadInt("m_maxPerParcel") == 10;
+            Require(owner.CountOwner(OwnerId(1), RegionID.ToString()) == 2, "the configured owner cap did not hold at 2");
+            Require(ownerCodes[2] == BotPersistError.OWNER_CAP, "the configured owner cap did not refuse the 3rd bot");
+        }
+
+        int[] parcelCodes = new int[3];
+        using (Rig parcel = NewRig(Cap("MaxPerParcel", 2)))
+        {
+            for (int bot = 1; bot <= 3; bot++)
+                parcelCodes[bot - 1] = AddBot(parcel, bot, 1, 1, 600);
+            readBack &= parcel.ReadInt("m_maxPerParcel") == 2
+                && parcel.ReadInt("m_maxPerRegion") == 50
+                && parcel.ReadInt("m_maxPerOwner") == 15;
+            Require(parcel.CountParcel(ParcelId(1).ToString()) == 2, "the configured parcel cap did not hold at 2");
+            Require(parcelCodes[2] == BotPersistError.PARCEL_CAP, "the configured parcel cap did not refuse the 3rd bot");
+        }
+
+        lines.Scenario("caps-configured");
+        lines.Value("configured_region_limit", 2);
+        lines.Flag("configured_region_admitted_at_1_existing", regionCodes[1] == 0);
+        lines.Flag("configured_region_refused_at_2_existing", regionCodes[2] == BotPersistError.REGION_CAP);
+        lines.Value("configured_region_refusal_code", regionCodes[2]);
+        lines.Value("configured_owner_limit", 2);
+        lines.Flag("configured_owner_admitted_at_1_existing", ownerCodes[1] == 0);
+        lines.Flag("configured_owner_refused_at_2_existing", ownerCodes[2] == BotPersistError.OWNER_CAP);
+        lines.Value("configured_owner_refusal_code", ownerCodes[2]);
+        lines.Value("configured_parcel_limit", 2);
+        lines.Flag("configured_parcel_admitted_at_1_existing", parcelCodes[1] == 0);
+        lines.Flag("configured_parcel_refused_at_2_existing", parcelCodes[2] == BotPersistError.PARCEL_CAP);
+        lines.Value("configured_parcel_refusal_code", parcelCodes[2]);
+        lines.Flag("configured_values_read_back", readBack);
+    }
+
+    /// <summary>
+    /// Scenario 11: the TTL arithmetic at 288-292. `effectiveTTL` is
+    /// `ttlSeconds > 0 ? ttlSeconds : m_defaultTTLSeconds`, and the expiry column
+    /// is written only when that is greater than zero, so a zero or a negative
+    /// argument falls back to the configured default and a default of zero stores
+    /// NULL. The heartbeat at 528-555 then re-derives the expiry from the default
+    /// alone, ignoring the TTL the original call was given.
+    ///
+    /// Rows inserted: the default sub-run takes bots 1-3 under owners 1-3 with 0,
+    /// -5 and 120 seconds and heartbeats bot 3; the `DefaultTTL = 0` sub-run takes
+    /// bot 4 under owner 4 with 0 seconds and heartbeats it too; the round-trip
+    /// sub-run takes bot 5 under owner 5 with 300 seconds.
+    /// <para>
+    /// `same_row_keeps_created_and_updated` is the nullity half of the zero-TTL
+    /// case and is a different measurement from the line above it: bot 4's row
+    /// holds both NOT NULL timestamp columns while its expiry is NULL, so the
+    /// INSERT ran and stored the row and only the expiry is absent.
+    /// </para>
+    /// </summary>
+    static void Ttl(Lines lines)
+    {
+        long defaultSeconds;
+        long zeroDiff;
+        long negativeDiff;
+        long positiveDiff;
+        long heartbeatDiff;
+        bool heartbeatRewrote;
+        bool heartbeatAdvancedUpdated;
+
+        using (Rig rig = NewRig(Defaults))
+        {
+            Require(rig.Enabled && rig.Initialized, "the TTL sub-run did not initialise the manager");
+            defaultSeconds = rig.ReadInt("m_defaultTTLSeconds");
+            AddBot(rig, 1, 1, 1, 0);
+            AddBot(rig, 2, 2, 1, -5);
+            AddBot(rig, 3, 3, 1, 120);
+
+            Times first = ReadTimes(rig, BotId(1));
+            Times second = ReadTimes(rig, BotId(2));
+            Times third = ReadTimes(rig, BotId(3));
+            zeroDiff = DiffTicks(first);
+            negativeDiff = DiffTicks(second);
+            positiveDiff = DiffTicks(third);
+
+            rig.Manager.TouchHeartbeat(BotId(3));
+            Times touched = ReadTimes(rig, BotId(3));
+            heartbeatRewrote = Parse(touched.Expires) > Parse(third.Expires);
+            heartbeatAdvancedUpdated = Parse(touched.Updated) > Parse(third.Updated);
+            heartbeatDiff = DiffTicks(touched);
+        }
+
+        bool defaultZeroStoresNull;
+        bool zeroRowKeepsTheOtherTwo;
+        bool heartbeatWithZeroKeepsNull;
+        using (Rig rig = NewRig(ZeroTtl))
+        {
+            Require(rig.ReadInt("m_defaultTTLSeconds") == 0, "the zero-TTL sub-run did not read DefaultTTL = 0");
+            AddBot(rig, 4, 4, 1, 0);
+            Times zeroRow = ReadTimes(rig, BotId(4));
+            defaultZeroStoresNull = zeroRow.ExpiresIsNull;
+            zeroRowKeepsTheOtherTwo = !zeroRow.CreatedIsNull && !zeroRow.UpdatedIsNull;
+            rig.Manager.TouchHeartbeat(BotId(4));
+            heartbeatWithZeroKeepsNull = ReadTimes(rig, BotId(4)).ExpiresIsNull;
+        }
+
+        bool roundTrips;
+        using (Rig rig = NewRig(Defaults))
+        {
+            AddBot(rig, 5, 5, 1, 300);
+            Times row = ReadTimes(rig, BotId(5));
+            roundTrips = RoundTrips(row.Created) && RoundTrips(row.Updated) && RoundTrips(row.Expires);
+        }
+
+        lines.Scenario("ttl");
+        lines.Flag("ttl_zero_falls_back_to_default", zeroDiff == defaultSeconds * TicksPerSecond);
+        lines.Flag("ttl_negative_falls_back_to_default", negativeDiff == defaultSeconds * TicksPerSecond);
+        lines.Flag("ttl_positive_used_as_given", positiveDiff == 120 * TicksPerSecond);
+        lines.Flag("heartbeat_rewrites_expiry", heartbeatRewrote);
+        lines.Flag(
+            "heartbeat_expiry_is_touch_plus_default_ttl",
+            Math.Abs(heartbeatDiff / (double)TicksPerSecond - defaultSeconds) <= HeartbeatToleranceSeconds);
+        lines.Flag(
+            "heartbeat_ignores_the_call_ttl",
+            Math.Abs(heartbeatDiff / (double)TicksPerSecond - 120.0) > HeartbeatToleranceSeconds);
+        lines.Flag("heartbeat_advances_updated_at", heartbeatAdvancedUpdated);
+        lines.Flag("default_ttl_zero_with_zero_seconds_stores_null", defaultZeroStoresNull);
+        lines.Flag("same_row_keeps_created_and_updated", zeroRowKeepsTheOtherTwo);
+        lines.Flag("heartbeat_with_default_ttl_zero_keeps_null", heartbeatWithZeroKeepsNull);
+        lines.Flag("timestamp_format_round_trips", roundTrips);
+    }
+
+    /// <summary>
+    /// Scenario 12: `appearance_data` is the bot's own look (294-310, 353-354).
+    /// The stored bytes of bot 1 must be the map its own presence packed — valid
+    /// UTF-8, parseable by the pin's own `OSDParser.DeserializeLLSDXml`, carrying
+    /// that bot's marker and neither the other bot's nor the owner's — and the two
+    /// ways the pack produces nothing must store SQL NULL: a presence whose
+    /// `Appearance` is null never enters the block at 296, and a `Pack` that throws
+    /// is caught at 305-309, logs a warning and leaves the call succeeding.
+    ///
+    /// Rows inserted: bots 1-4 under owner 1 on parcel 1. Bot 1 packs
+    /// <c>MarkerAlfa</c>, bot 2 <c>MarkerBeta</c>, bot 3 has no appearance at all
+    /// and bot 4's appearance refuses to pack. Owner 1 is also seated in the scene
+    /// under its own id carrying <c>MarkerOwner</c>, so a stored owner's look could
+    /// not pass for a stored bot's; the owner is never persisted and has no row.
+    /// </summary>
+    static void AppearanceData(Lines lines)
+    {
+        using Rig rig = NewRig(Defaults);
+        Require(rig.Enabled && rig.Initialized, "the appearance sub-run did not initialise the manager");
+        SeatOwner(rig, OwnerId(1), MarkerOwner);
+
+        AddBot(rig, 1, 1, 1, 600, MarkerAlfa);
+        AddBot(rig, 2, 1, 1, 600, MarkerBeta);
+        AddBot(rig, 3, 1, 1, 600, nullAppearance: true);
+        LoggerProvider.Clear();
+        int throwingCode = AddBot(rig, 4, 1, 1, 600, throwOnPack: true);
+
+        byte[] alfa = ReadAppearance(rig, BotId(1));
+        byte[] beta = ReadAppearance(rig, BotId(2));
+        byte[] none = ReadAppearance(rig, BotId(3));
+        byte[] threw = ReadAppearance(rig, BotId(4));
+
+        string alfaText = alfa == null ? null : DecodeUtf8(alfa);
+        string betaText = beta == null ? null : DecodeUtf8(beta);
+        bool parses = false;
+        bool parsesToMap = false;
+        if (alfaText != null)
+        {
+            try
+            {
+                OSD osd = OSDParser.DeserializeLLSDXml(alfaText);
+                parses = true;
+                parsesToMap = osd is OSDMap;
+            }
+            catch (Exception)
+            {
+                parses = false;
+            }
+        }
+
+        int warnings = 0;
+        foreach (string message in LoggerProvider.Messages())
+        {
+            if (message.StartsWith("warning ", StringComparison.Ordinal))
+                warnings++;
+        }
+
+        lines.Scenario("appearance-data");
+        lines.Flag("appearance_column_non_null", alfa != null);
+        lines.Flag("appearance_is_valid_utf8", alfaText != null);
+        lines.Flag("appearance_parses_as_llsd_xml", parses);
+        lines.Flag("appearance_parses_to_an_osd_map", parsesToMap);
+        lines.Flag("appearance_carries_its_own_marker", alfaText != null && alfaText.Contains(MarkerAlfa, StringComparison.Ordinal));
+        lines.Flag("appearance_carries_not_the_other_bot_marker", alfaText != null && !alfaText.Contains(MarkerBeta, StringComparison.Ordinal));
+        lines.Flag("appearance_carries_not_the_owner_marker", alfaText != null && !alfaText.Contains(MarkerOwner, StringComparison.Ordinal));
+        lines.Flag("other_bot_stores_its_own_marker", betaText != null && betaText.Contains(MarkerBeta, StringComparison.Ordinal));
+        lines.Flag("null_appearance_stores_sql_null", none == null);
+        lines.Flag("throwing_pack_stores_sql_null", threw == null);
+        lines.Flag("throwing_pack_returns_ok", throwingCode == 0);
+        lines.Flag("throwing_pack_logs_warning", warnings == 1);
+        lines.Value("throwing_pack_warning_count", warnings);
+    }
+
+    // --- the rig -------------------------------------------------------------
+
+    static string Cap(string key, int value) =>
+        "[BotPersistence]\n    Enabled = true\n    " + key + " = "
+        + value.ToString(CultureInfo.InvariantCulture) + "\n";
+
+    /// <summary>
+    /// A fresh manager over a fresh doubled world, with the database file the pin
+    /// is about to create removed first so `file_created` means what it says.
+    /// </summary>
+    static Rig NewRig(string section, string databaseFile = DefaultDatabaseFile)
+    {
+        Purge(databaseFile);
+        Rig rig = new();
+        rig.DatabaseFile = databaseFile;
+        rig.Scene = new Scene();
+        // Qualified: `System.Globalization` also has a RegionInfo, and this file
+        // imports both namespaces.
+        rig.Scene.RegionInfo = new OpenSim.Framework.RegionInfo { RegionID = RegionID, RegionName = RegionName };
+        rig.Land = new StubLandChannel();
+        rig.Scene.LandChannel = rig.Land;
+        rig.Bots = new BotManager();
+        rig.Manager = new BotPersistenceManager();
+        LoggerProvider.Clear();
+        IConfigSource source = new IniConfigSource(new StringReader(section));
+        rig.Manager.Initialize(rig.Scene, rig.Bots, source);
+        rig.DbPath = ResolveDbPath(databaseFile);
+        return rig;
+    }
+
+    /// <summary>Seats the owner as an agent of its own, with a look of its own.</summary>
+    static void SeatOwner(Rig rig, UUID ownerID, string marker)
+    {
+        rig.Scene.AddPresence(
+            ownerID,
+            new ScenePresence
+            {
+                AbsolutePosition = new Vector3(0.5f, 0f, 0f),
+                Rotation = new Quaternion(0f, 0f, 0f, 1f),
+                Firstname = "Owner",
+                Lastname = "Resident",
+                ControllingClient = new StubClient(),
+                Appearance = new AvatarAppearance { Marker = marker },
+            });
+    }
+
+    /// <summary>
+    /// Seats one bot and runs the pinned `SetPersistent` over it, returning the
+    /// error code the pin answered. The bot is placed inside the parcel with this
+    /// global id, because the pin resolves the parcel from the presence's absolute
+    /// position at 271-272.
+    /// </summary>
+    static int AddBot(
+        Rig rig,
+        int bot,
+        int owner,
+        int parcel,
+        int ttlSeconds,
+        string marker = null,
+        bool nullAppearance = false,
+        bool throwOnPack = false)
+    {
+        UUID botID = BotId(bot);
+        UUID ownerID = OwnerId(owner);
+        StubParcel parcelSpec = rig.Land.Parcel(ParcelId(parcel), CreateObjectsFlag);
+        ScenePresence presence = new()
+        {
+            AbsolutePosition = new Vector3(parcelSpec.MinX + 0.5f, 0f, 0f),
+            Rotation = new Quaternion(0f, 0f, 0f, 1f),
+            Firstname = "Bot",
+            Lastname = "Resident",
+            ControllingClient = new StubClient(),
+        };
+        if (!nullAppearance)
+        {
+            presence.Appearance = new AvatarAppearance { Marker = marker ?? "" };
+            if (throwOnPack)
+                presence.Appearance.ThrowOnPack = true;
+        }
+
+        rig.Scene.AddPresence(botID, presence);
+        rig.Bots.SetOwner(botID, ownerID);
+        return rig.Manager.SetPersistent(botID, ownerID, ScriptId(bot), ObjectId(bot), ttlSeconds);
+    }
+
+    static UUID BotId(int n) => UUID.Parse($"00000632-0000-4000-8000-000000b0{n:d4}");
+    static UUID OwnerId(int n) => UUID.Parse($"00000632-0000-4000-8000-000000c0{n:d4}");
+    static UUID ParcelId(int n) => UUID.Parse($"00000632-0000-4000-8000-000000d0{n:d4}");
+    static UUID ScriptId(int n) => UUID.Parse($"00000632-0000-4000-8000-000000e0{n:d4}");
+    static UUID ObjectId(int n) => UUID.Parse($"00000632-0000-4000-8000-000000f0{n:d4}");
+
+    /// <summary>
+    /// The per-region database path, rebuilt exactly as BotPersistenceManager.cs
+    /// 147-152 builds it. The tool needs the path to open a second reader and to
+    /// delete the file before the next run; the fixture records only its base name
+    /// and a relation about its directory, never the absolute path.
+    /// </summary>
+    static string ResolveDbPath(string databaseFile)
+    {
+        string dbDir = Path.GetDirectoryName(
+            Path.Combine(AppDomain.CurrentDomain.BaseDirectory, databaseFile));
+        string dbName = Path.GetFileNameWithoutExtension(databaseFile);
+        string dbExt = Path.GetExtension(databaseFile);
+        return Path.Combine(dbDir ?? ".", $"{dbName}_{RegionID}{dbExt}");
+    }
+
+    static void Purge(string databaseFile)
+    {
+        string path = ResolveDbPath(databaseFile);
+        foreach (string suffix in new[] { "", "-wal", "-shm" })
+        {
+            string candidate = path + suffix;
+            if (File.Exists(candidate))
+                File.Delete(candidate);
+        }
+    }
+
+    static SQLiteConnection OpenRead(string path)
+    {
+        SQLiteConnection connection = new($"Data Source={path}");
+        connection.Open();
+        return connection;
+    }
+
+    static long CountRows(SQLiteConnection connection, string sql, string name, object value)
+    {
+        using SQLiteCommand command = connection.CreateCommand();
+        command.CommandText = sql;
+        command.Parameters.AddWithValue(name, value);
+        object result = command.ExecuteScalar();
+        if (result == null || result is DBNull)
+            throw new InvalidOperationException("a COUNT(*) query answered no value");
+        return Convert.ToInt64(result, CultureInfo.InvariantCulture);
+    }
+
+    static Times ReadTimes(Rig rig, UUID botID)
+    {
+        using SQLiteConnection connection = OpenRead(rig.DbPath);
+        using SQLiteCommand command = connection.CreateCommand();
+        command.CommandText =
+            "SELECT created_at, updated_at, expires_at FROM persistent_bots WHERE bot_id = @id";
+        command.Parameters.AddWithValue("@id", botID.ToString());
+        using SQLiteDataReader reader = command.ExecuteReader();
+        if (!reader.Read())
+            throw new InvalidOperationException($"bot {botID} has no row to read");
+        object created = reader.GetValue(0);
+        object updated = reader.GetValue(1);
+        object expires = reader.GetValue(2);
+        return new Times
+        {
+            Created = Text(created),
+            Updated = Text(updated),
+            Expires = Text(expires),
+            CreatedIsNull = created is DBNull,
+            UpdatedIsNull = updated is DBNull,
+            ExpiresIsNull = expires is DBNull,
+        };
+    }
+
+    static byte[] ReadAppearance(Rig rig, UUID botID)
+    {
+        using SQLiteConnection connection = OpenRead(rig.DbPath);
+        using SQLiteCommand command = connection.CreateCommand();
+        command.CommandText = "SELECT appearance_data FROM persistent_bots WHERE bot_id = @id";
+        command.Parameters.AddWithValue("@id", botID.ToString());
+        object value = command.ExecuteScalar();
+        if (value == null || value is DBNull)
+            return null;
+        return (byte[])value;
+    }
+
+    /// <summary>
+    /// The strict decode: a byte sequence that is not valid UTF-8 throws here
+    /// rather than silently becoming replacement characters, so the recorded
+    /// relation means something.
+    /// </summary>
+    static string DecodeUtf8(byte[] bytes) => new UTF8Encoding(false, true).GetString(bytes);
+
+    static long DiffTicks(Times row) =>
+        row.ExpiresIsNull ? long.MinValue : (Parse(row.Expires) - Parse(row.Created)).Ticks;
+
+    static DateTime Parse(string text) =>
+        DateTime.Parse(text, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind);
+
+    /// <summary>
+    /// Whether the pin's `ToString("o")` at 358-361 survives a parse and a
+    /// re-format unchanged — the relation that says the column holds the round-trip
+    /// format without recording a timestamp.
+    /// </summary>
+    static bool RoundTrips(string text)
+    {
+        if (string.IsNullOrEmpty(text))
+            return false;
+        try
+        {
+            return Parse(text).ToString("o", CultureInfo.InvariantCulture) == text;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
+    static string Text(object value) =>
+        value == null || value is DBNull ? "" : Convert.ToString(value, CultureInfo.InvariantCulture);
+
+    static long Number(object value) =>
+        value == null || value is DBNull ? 0 : Convert.ToInt64(value, CultureInfo.InvariantCulture);
+
+    static string DefaultText(object value) =>
+        value == null || value is DBNull ? "none" : Convert.ToString(value, CultureInfo.InvariantCulture);
+
+    /// <summary>
+    /// Newlines and tabs escaped so a whole SQL statement fits one fixture line.
+    /// </summary>
+    static string Escape(string sql) => sql.Replace("\n", "\\n").Replace("\t", "\\t");
+
+    static object PrivateField(BotPersistenceManager manager, string name)
+    {
+        FieldInfo info = typeof(BotPersistenceManager).GetField(
+            name, BindingFlags.NonPublic | BindingFlags.Instance);
+        if (info == null)
+            throw new InvalidOperationException($"{name} is not a private instance field of the compiled pin");
+        return info.GetValue(manager);
+    }
+
+    static void Require(bool condition, string message)
+    {
+        if (!condition)
+            throw new InvalidOperationException(message);
+    }
+
+    // --- the rig type --------------------------------------------------------
+
+    sealed class Rig : IDisposable
+    {
+        public Scene Scene;
+        public StubLandChannel Land;
+        public BotManager Bots;
+        public BotPersistenceManager Manager;
+        public string DatabaseFile;
+        public string DbPath;
+
+        public bool Enabled => Manager.IsEnabled();
+
+        public bool Initialized => (bool)PrivateField(Manager, "m_initialized");
+
+        public int ReadInt(string name) => Convert.ToInt32(PrivateField(Manager, name), CultureInfo.InvariantCulture);
+
+        public bool ReadBool(string name) => (bool)PrivateField(Manager, name);
+
+        public string ReadString(string name) => (string)PrivateField(Manager, name);
+
+        public int LogCount => LoggerProvider.Messages().Count;
+
+        public bool LoggedMissingSection => AnyMessage("No [BotPersistence] section");
+
+        public bool LoggedDisabledInConfig => AnyMessage("Disabled in config.");
+
+        /// <summary>The database files this run's <c>DatabaseFile</c> produced.</summary>
+        private string[] Created()
+        {
+            string stem = Path.GetFileNameWithoutExtension(DatabaseFile);
+            return Directory.GetFiles(
+                AppDomain.CurrentDomain.BaseDirectory, $"{stem}_{RegionID}.db");
+        }
+
+        public bool FileCreated => Created().Length > 0;
+
+        public string CreatedBaseName => Created().Length == 1 ? Path.GetFileName(Created()[0]) : "";
+
+        /// <summary>
+        /// Whether the created file sits in the directory <c>DatabaseFile</c>
+        /// resolves against — the 147-148 combination — without naming it.
+        /// </summary>
+        public bool DirMatchesResolved
+        {
+            get
+            {
+                string[] created = Created();
+                if (created.Length != 1)
+                    return false;
+                string expected = Path.GetDirectoryName(
+                    Path.Combine(AppDomain.CurrentDomain.BaseDirectory, DatabaseFile));
+                return string.Equals(
+                    Path.GetFullPath(Path.GetDirectoryName(created[0])),
+                    Path.GetFullPath(expected ?? "."),
+                    StringComparison.Ordinal);
+            }
+        }
+
+        public string JournalMode()
+        {
+            using SQLiteConnection connection = OpenRead(DbPath);
+            using SQLiteCommand command = connection.CreateCommand();
+            command.CommandText = "PRAGMA journal_mode;";
+            object value = command.ExecuteScalar();
+            return value == null || value is DBNull
+                ? ""
+                : Convert.ToString(value, CultureInfo.InvariantCulture).ToLowerInvariant();
+        }
+
+        public long CountRegion(string regionID)
+        {
+            using SQLiteConnection connection = OpenRead(DbPath);
+            return CountRows(
+                connection,
+                "SELECT COUNT(*) FROM persistent_bots WHERE region_id = @rid AND active = 1",
+                "@rid", regionID);
+        }
+
+        public long CountOwner(UUID ownerID, string regionID)
+        {
+            using SQLiteConnection connection = OpenRead(DbPath);
+            using SQLiteCommand command = connection.CreateCommand();
+            command.CommandText =
+                "SELECT COUNT(*) FROM persistent_bots "
+                + "WHERE owner_id = @oid AND region_id = @rid AND active = 1";
+            command.Parameters.AddWithValue("@oid", ownerID.ToString());
+            command.Parameters.AddWithValue("@rid", regionID);
+            object result = command.ExecuteScalar();
+            if (result == null || result is DBNull)
+                throw new InvalidOperationException("the owner COUNT(*) query answered no value");
+            return Convert.ToInt64(result, CultureInfo.InvariantCulture);
+        }
+
+        public long CountParcel(string parcelID)
+        {
+            using SQLiteConnection connection = OpenRead(DbPath);
+            return CountRows(
+                connection,
+                "SELECT COUNT(*) FROM persistent_bots WHERE parcel_id = @pid AND active = 1",
+                "@pid", parcelID);
+        }
+
+        private static bool AnyMessage(string fragment)
+        {
+            foreach (string message in LoggerProvider.Messages())
+            {
+                if (message.Contains(fragment, StringComparison.Ordinal))
+                    return true;
+            }
+
+            return false;
+        }
+
+        public void Dispose()
+        {
+            object db = PrivateField(Manager, "m_db");
+            if (db is SQLiteConnection connection)
+            {
+                try
+                {
+                    connection.Close();
+                }
+                catch (Exception)
+                {
+                }
+
+                try
+                {
+                    connection.Dispose();
+                }
+                catch (Exception)
+                {
+                }
+            }
+
+            Purge(DatabaseFile);
+        }
+    }
+
+    sealed class Column
+    {
+        public string Name;
+        public string Type;
+        public long NotNull;
+        public string Default;
+        public long PrimaryKey;
+    }
+
+    sealed class Index
+    {
+        public string Name;
+
+        /// <summary>True for SQLite's own implicit indexes, whose sql is NULL.</summary>
+        public bool SqlIsNull;
+
+        public string Sql;
+    }
+
+    /// <summary>The three timestamp columns of one row, with the expiry's nullity.</summary>
+    sealed class Times
+    {
+        public string Created;
+        public string Updated;
+        public string Expires;
+        public bool CreatedIsNull;
+        public bool UpdatedIsNull;
+        public bool ExpiresIsNull;
+    }
+
+    /// <summary>
+    /// The fixture text as it is appended: `key value` lines under a
+    /// `scenario <name>` heading, the format fixtures/npc uses.
+    /// </summary>
+    sealed class Lines
+    {
+        private readonly StringBuilder m_text = new();
+
+        public void Header(string key, string value) => Raw($"{key} {value}");
+
+        public void Scenario(string name) => Raw($"scenario {name}");
+
+        public void Raw(string line) => m_text.Append(line).Append('\n');
+
+        public void Value(string key, string value) => Raw($"{key} {value}");
+
+        public void Value(string key, long value) =>
+            Raw($"{key} {value.ToString(CultureInfo.InvariantCulture)}");
+
+        public void Value(string key, int value) =>
+            Raw($"{key} {value.ToString(CultureInfo.InvariantCulture)}");
+
+        public void Value(string key, bool value) =>
+            Raw($"{key} {(value ? "true" : "false")}");
+
+        public void Flag(string key, bool value) => Value(key, value);
+
+        public override string ToString() => m_text.ToString();
+    }
+}

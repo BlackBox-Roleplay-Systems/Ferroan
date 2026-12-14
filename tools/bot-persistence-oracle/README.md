@@ -1,0 +1,214 @@
+# Bot persistence oracle
+
+Runs the pinned `BotPersistenceManager` — compiled from the pin as a single file,
+the way [the npc oracle](../npc-oracle/README.md) compiles `NPCModule.cs` —
+against the pin's own Nini, its own OpenMetaverse and a real SQLite engine, and
+writes the evidence under `fixtures/bot-persistence` for Q632: the file the
+manager creates and where it puts it, the schema it creates in that file, the
+three capacity limits it enforces and in which order, the TTL arithmetic it runs,
+and the eight error codes it answers with.
+
+For every scenario it records what the pin decided. The configuration scenarios
+read the nine resolved values back out of the private fields the reads at
+`BotPersistenceManager.cs` 136–144 assign; the schema scenario dumps the created
+file with `PRAGMA table_info` and `sqlite_master`; the cap, TTL and appearance
+scenarios drive the real `SetPersistent` (250–380) and `TouchHeartbeat`
+(528–555) over the doubles so the pin writes its own rows, and then read those
+rows back with a second connection. Nothing here reimplements the manager, and no
+value the run draws at runtime is recorded as a literal — see
+[the fixture README](../../fixtures/bot-persistence/README.md).
+
+It is not part of `cargo xtask check`. Set `FERROAN_REF` to the absolute
+reference root:
+
+```sh
+FERROAN_REF=/abs/path/to/reference-root cargo xtask bot-persistence-oracle verify
+FERROAN_REF=/abs/path/to/reference-root cargo xtask bot-persistence-oracle generate
+```
+
+`generate` rewrites `fixtures/bot-persistence/store.txt` and its
+`store-digest.txt`; `verify` regenerates the fixture into memory, compares it
+byte for byte, names the first differing line, and then checks the digest. The
+recording host had SDK 10.0.114 with `Microsoft.NETCore.App` 10.0.14 and 10.0.15
+installed; the project's `runtimeconfig` asks for 10.0.0 and rolls forward, so no
+`--fx-version` flag is needed and none of the verdicts depends on which patch
+answered.
+
+The run writes its database files next to the built assembly, in
+`AppDomain.CurrentDomain.BaseDirectory`, and deletes each one before the next
+scenario and after it. Point the build somewhere ignored — `xtask` uses
+`-p:ArtifactsPath=.scratch/bot-persistence-oracle/artifacts` — and no database
+file ever appears in the worktree.
+
+## What is compiled, what is doubled and what comes from a package
+
+`BotPersistenceOracle.csproj` has **no pin `ProjectReference`**, so the shared
+depth-1 reference root builds it as it stands and Nerdbank.GitVersioning is never
+involved. It compiles two files from the checkout in place:
+
+- `Source/OpenSim.Region.OptionalModules/World/NPC/BotPersistenceManager.cs` —
+  the whole row: the `BotPersistError` constants (33–43), `Initialize` (116–167),
+  `InitializeDatabase` with the `CREATE TABLE` and the three `CREATE INDEX`
+  statements (169–224), `SetPersistent` (250–380), `TouchHeartbeat` (528–555),
+  `CheckRezRights` (571–591) and `CheckCapacityLimits` (599–647).
+- `Source/OpenSim.Framework/EntityTransferContext.cs` — the context the pin
+  constructs at 300 and hands to `AvatarAppearance.Pack`. Its only collaborator
+  outside OpenMetaverse.StructuredData is `OpenSim.VersionInfo`, whose three
+  `const string` members are Nerdbank.GitVersioning's `ThisAssembly` generated
+  fields, so that one class is doubled and this file is the pin's.
+
+Everything else is either a package or a double:
+
+| What | Where it comes from |
+| --- | --- |
+| `nini-core` 0.9.2.16 | the package the pin's `Directory.Build.props` names; `IniConfigSource` parses every scenario's section text |
+| `UtopiaSkye.OpenMetaverse` / `.Types` / `.StructuredData` 1.2.9 | `UUID`, `Vector3`, `Quaternion`, `ParcelFlags`, `DllmapConfigHelper.RegisterAssembly`, `OSDMap`, `OSD`, `OSDParser` |
+| `System.Data.SQLite` 2.0.4 + `SQLite` 3.54.1 | the same two the pin's own `OpenSim.Region.OptionalModules.csproj` 39–41 references for this very file; a real database file on disk |
+| `Microsoft.Extensions.Logging.Abstractions` 10.0.15 | `ILogger`, and the `LogInformation`/`LogWarning`/`LogError`/`LogDebug` extension methods the manager calls |
+| nineteen world types | `Stubs.cs`, listed under "What the doubles stand in for" |
+
+`ParcelFlags` deserves the note it gets everywhere else in this repository: it is
+**not** defined under the pin's `Source/` — a `find`-and-`grep` over all 3574
+`.cs` files of the Pin10 checkout for `enum ParcelFlags` returns nothing — it is
+OpenMetaverse's, and `BotPersistenceManager.cs` 582 and 587 cast it. This tool
+reads the two bits it needs out of the assembly instead of transcribing them, and
+prints them on every run: `CreateObjects` 64 and `CreateGroupObjects` 67108864.
+
+`DllmapConfigHelper.RegisterAssembly`, called at 171 before the connection opens,
+is likewise not in the pin's `Source/`. A byte search of every assembly in the
+NuGet cache finds the symbol in exactly one, `OpenMetaverse.dll` from
+`UtopiaSkye.OpenMetaverse` 1.2.9, and the pinned file resolves it through its
+`using OpenMetaverse;`: the `OpenMetaverse.StructuredData` namespace is never
+imported, and the file fully qualifies `OpenMetaverse.StructuredData.OSDParser`
+at 303 and 719 precisely because that namespace is not in scope. So the package's
+real code runs here and nothing is doubled for it.
+
+## What the doubles stand in for
+
+`Stubs.cs` holds the world the pinned manager touches and nothing else. Each
+entry carries only the member the pinned file names, at the pin's own shape and
+namespace, with a note at the type about what it leaves out:
+
+- `OpenSim.VersionInfo` — the two version floats `EntityTransferContext`'s
+  constructor reads. Doubled because the pin's class needs a version generator.
+- `OpenSim.Framework.LoggerProvider` and `CapturingLogger` — the ambient logger
+  the manager's static field calls at 82. Every call is recorded as
+  `"<level> <message>"`, which is how the three scenarios that assert on a log
+  line tell the missing-section line (125) from "Disabled in config." (132) and
+  how the appearance scenario reads the serialisation warning (307–308). No
+  recorded message is ever printed: the initialization line at 159–160 carries
+  the absolute database path, so the fixture takes booleans and counts derived
+  from the messages, never the messages.
+- `RegionInfo`, `EstateSettings` — `RegionID` for the per-region file name and
+  every capacity query, `RegionName` for the log lines, `IsBanned` for the
+  respawn validator.
+- `AvatarAppearance` — `Pack(EntityTransferContext)` and `Unpack(OSDMap)`, the
+  pin's own signatures (781, 939). The real pack walks twenty-odd appearance
+  fields; the double writes one marker word the scenarios choose, which is what
+  makes "the stored bytes are this bot's own look" a checkable claim.
+- `LandData`, `ILandObject`, `ILandChannel`, `IClientAPI` — the four parcel
+  members the rez-right check reads, the one parcel member the manager reads off
+  the land object, the one `GetLandObject` overload it calls, and the one client
+  member it reads. `StubLandChannel` answers with world-coordinate bands rather
+  than the real 4 m grid, because the manager passes a position and reads back one
+  `LandData`; a band can be made to cover nothing, which is the `NO_PERMISSION`
+  return at 273.
+- `Scene`, `ScenePresence`, `SceneObjectPart`, `StubClient` — the scene the
+  manager queries, the presence whose position, rotation, look and names go into
+  the row, and the two types it only null-tests.
+- `INPCModule` — only `SetNPCAppearance`, the one member 1112 calls.
+- `BotManager` — the five members the manager calls (263, 313, 1096, 1128, 1268).
+  The real one is not compiled: Q631 records it in its own fixture against the
+  real file, and compiling it would drag in the NPC module, the outfit store and
+  the scene's rez path for members this row never reaches.
+
+## The twelve scenarios
+
+- `error-codes` — the eight `BotPersistError` constants (33–43) read out of the
+  compiled pin by reflection, not transcribed.
+- `section-missing` — an ini with no `[BotPersistence]` section: the pin takes
+  121–127, logs the missing-section line and creates no file.
+- `enabled-false` — the section present with `Enabled = false`: the 129–134
+  branch, and the log line says which of the two it was.
+- `enabled-key-missing` — the section present and `Enabled` absent, so Nini's
+  `GetBoolean("Enabled", false)` default decides; the log line is the same
+  130–134 branch's, which is what separates it from `section-missing`.
+- `section-lower-miss` — the section spelled `[botpersistence]`. Nini matches a
+  section name exactly, as `fixtures/npc/config.txt`'s `section-lower-miss`
+  records for `[NPC]`, so `Configs["BotPersistence"]` answers null and
+  `Enabled = true` inside the lowercase section changes nothing.
+- `defaults` — `Enabled = true` and nothing else: the nine resolved values read
+  back out of the private fields, `journal_mode wal`, and the two relations about
+  the created file's base name and directory.
+- `explicit-values` — every key set to a distinct non-default value, which is
+  what proves each of the nine reads at 136–144 is a read rather than a field the
+  pin never assigns.
+- `schema-columns` — the created file's real schema, dumped from SQLite. See
+  "Two counts that differ from the brief" below.
+- `caps-defaults` — the three boundary pairs at the field defaults 10/15/50, each
+  cap reached on its own with distinct owners and parcels so no cap masks another,
+  plus the order case where the region and owner caps stand at their limits at the
+  same moment and the answer is `-5`. The rows each sub-run inserts are listed in
+  the doc comment on `CapsDefaults` in `Program.cs`.
+- `caps-configured` — the same three boundaries with each cap configured to 2, one
+  cap per sub-run, which is what shows the enforcement reads the configuration
+  rather than carrying the field initials.
+- `ttl` — the 288–292 arithmetic: a zero or negative `ttlSeconds` falls back to
+  `DefaultTTL`, a positive one is used as given, a `DefaultTTL` of 0 stores NULL,
+  and the heartbeat re-derives the expiry from the default alone.
+- `appearance-data` — the stored bytes are the bot's own packed look: valid
+  UTF-8, parseable by the pin's own `OSDParser.DeserializeLLSDXml`, carrying that
+  bot's marker and neither another bot's nor its owner's; and the two ways the
+  pack produces nothing store SQL NULL, the throwing one logging a warning and
+  leaving the call succeeding.
+
+## Two counts that differ from the brief
+
+The brief for this row asked for 22 columns and `index_count 3`. The real dump
+says otherwise, and the fixture records what SQLite answered:
+
+- **23 columns.** The `CREATE TABLE` at 187–216 declares `bot_id` plus five id
+  columns, two name columns, three position and four rotation columns,
+  `appearance_data`, `tags`, `custom_data`, `active`, `deactivation_reason`,
+  `created_at`, `updated_at` and `expires_at`.
+- **Four indexes**, not three. `sqlite_master` reports the three `CREATE INDEX`
+  statements at 218–220 *plus* `sqlite_autoindex_persistent_bots_1`, the implicit
+  unique index `bot_id TEXT PRIMARY KEY` at 188 makes, whose `sql` column is
+  NULL. That index is not incidental: it is what lets the pin's
+  `INSERT OR REPLACE` at 324 replace on the key. `index_count` is the four
+  SQLite reports, and `explicit_index_count` 3 and `implicit_autoindex_count` 1
+  split them so neither reading is lost.
+
+Both counts were cross-checked outside this tool: the same DDL block, extracted
+from the pinned file by an independent script and run through a different SQLite
+build (python's, 3.54.1), gives the same 23 columns with the same types, nullability,
+defaults and key flag, and the same four indexes.
+
+The dump also shows that SQLite normalises both statements as it stores them:
+`sqlite_master.sql` for the table reads `CREATE TABLE persistent_bots (...)` and
+for the indexes `CREATE INDEX idx_pb_owner ON persistent_bots(owner_id)` — the
+`IF NOT EXISTS` the pin writes at 186, 218–220 is not part of the stored text.
+
+## What this recording does not exercise
+
+The manager's respawn half is not run: `LoadPersistentBots` (903–1016),
+`ValidateForRespawn` (1018–1046), `SpawnBot` (1069–1153), `UpdateBotIDInDb`
+(1155–1175) and the three `System.Timers` timers (656–674) need a live region, a
+respawn rate and an NPC module, and the row's evidence is the file, the schema and
+the caps. With them go `EstateSettings.IsBanned`, `Scene.GetSceneObjectPart`,
+`Scene.RequestModuleInterface`, `INPCModule.SetNPCAppearance`,
+`BotManager.RespawnBot` and `BotManager.AddTagToBot` — declared in `Stubs.cs`
+because the pinned file names them, never called. `RunCleanup` (778–853),
+`SaveAllPositions` (684–764), `OnRegionShutdown` (862–893), `RemovePersistent`
+(385–422), `GetPersistentData`/`SetPersistentData` (436–518) and
+`ClearAllPersistentBots`/`ClearOwnerPersistentBots`/`ListActiveBots`/`OnBotRemoved`
+are likewise not run.
+
+Within `SetPersistent` itself, three returns are unreachable in these scenarios
+and are recorded only as constants in `error-codes`: `ALREADY` at 258–259 (no
+scenario persists the same bot twice), `NOT_FOUND` at 263–268 (every seeded bot
+has an owner and a presence) and `NO_PERMISSION` at 271–277 (every parcel carries
+`CreateObjects`, and the group branch at 580–584 needs a `GroupID` and an active
+group neither the pin's caller nor this double supplies). The `tags` column is
+SQL NULL in every row here, because the doubled `GetBotTags` answers an empty
+list; `custom_data` is always NULL because 357 binds `DBNull.Value` unconditionally.

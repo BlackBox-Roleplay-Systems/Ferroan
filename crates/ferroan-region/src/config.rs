@@ -327,6 +327,16 @@ pub struct RegionConfig {
     /// or `true`/`false` stops startup, as the pin's `GetInt`/`GetBoolean`
     /// throwing out of `Initialise` does.
     pub npc: ferroan_scene::npc::NpcModuleConfig,
+    /// `[BotPersistence]`: the bot persistence file, its three caps and its
+    /// default TTL (Q632). The section is absent from the shipped defaults, so
+    /// a region that does not name it leaves persistence off, and `Enabled`
+    /// defaults false here (129) where `[NPC]`'s defaults true (58). A missing
+    /// section or `Enabled = false` returns before the nine reads at 136–144,
+    /// so the caps stay at their field initials — 10, 15 and 50 — whatever the
+    /// section spells them. A value that is not `true`/`false` or not a signed
+    /// 32-bit integer stops startup, as the pin's `GetBoolean`/`GetInt` throwing
+    /// out of `Initialize` does.
+    pub bot_persistence: ferroan_scene::bot_persistence::BotPersistenceConfig,
     /// Region store for prims. `[SimulationDataStore]` replaces
     /// `[DatabaseService]` when its key is present. SQLite, MySQL and
     /// PostgreSQL providers are kept. A null provider leaves this empty.
@@ -715,6 +725,7 @@ impl RegionConfig {
             grid_economy_url,
             agent_capacity: agent_capacity(regions, name)?,
             npc: npc_config(server)?,
+            bot_persistence: bot_persistence_config(server)?,
             object_store: object_store(server),
             udp_capture: server
                 .get("ClientStack.LindenUDP", "CaptureFile")
@@ -1229,6 +1240,90 @@ fn npc_int(config: &Config) -> Result<i32, RegionConfigError> {
             value(
                 "NPC",
                 "MaxNumberNPCsPerScene",
+                "expected a signed 32-bit integer",
+            )
+        }),
+    }
+}
+
+/// `[BotPersistence]`: `BotPersistenceManager.Initialize` 121–144 at Pin10.
+///
+/// The section is absent from the shipped defaults, so a region that does not
+/// name it leaves persistence off, as a missing `[NPC]` leaves the NPC module
+/// off. `Enabled` defaults **false** here (129) where `[NPC]`'s defaults true
+/// (58), and `Initialize` returns at 126 or 133 before it reads anything else,
+/// so a disabled section leaves the caps at their field initials — `MaxPerParcel`
+/// 10, `MaxPerOwner` 15 and `MaxPerRegion` 50 (87–89) — the TTL at 604800 (91)
+/// and the three intervals at 60, 21600 and 2 (92–94), however the section
+/// spells them. Nini matches the section and key names exactly, so
+/// `[botpersistence]` and `enabled` are not the reads at 129 and 136–144.
+///
+/// The nine reads run in the pin's order (136–144), so a section with two bad
+/// values stops startup on the first one the pin would have reached.
+/// [`csharp_int`] is the `trim` and `i32` parse the region already applies, and
+/// [`boolean_or`] the `GetBoolean` test: a value that is neither `true` nor
+/// `false`, and an integer past the i32 range, stop startup as Nini's
+/// `ArgumentException`, `FormatException` and `OverflowException` out of
+/// `Initialize` do.
+fn bot_persistence_config(
+    server: &Config,
+) -> Result<ferroan_scene::bot_persistence::BotPersistenceConfig, RegionConfigError> {
+    use ferroan_scene::bot_persistence as persistence;
+    if !server
+        .section_names()
+        .any(|name| name == persistence::SECTION)
+    {
+        return Ok(persistence::BotPersistenceConfig::disabled());
+    }
+    let mut config = persistence::BotPersistenceConfig::disabled();
+    config.enabled = boolean_or(server, persistence::SECTION, "Enabled", false)?;
+    if !config.enabled {
+        // 130–134: the nine reads below sit under this return, so a disabled
+        // section keeps every field initial.
+        return Ok(config);
+    }
+    // 136–144, in the pin's order.
+    config.database_file = Some(
+        server
+            .get(persistence::SECTION, "DatabaseFile")
+            .unwrap_or(persistence::DEFAULT_DATABASE_FILE)
+            .to_owned(),
+    );
+    config.max_per_parcel = bot_int(server, "MaxPerParcel", persistence::DEFAULT_MAX_PER_PARCEL)?;
+    config.max_per_owner = bot_int(server, "MaxPerOwner", persistence::DEFAULT_MAX_PER_OWNER)?;
+    config.max_per_region = bot_int(server, "MaxPerRegion", persistence::DEFAULT_MAX_PER_REGION)?;
+    config.separate_agent_pool = boolean_or(
+        server,
+        persistence::SECTION,
+        "SeparateAgentPool",
+        persistence::DEFAULT_SEPARATE_AGENT_POOL,
+    )?;
+    config.default_ttl_seconds = bot_int(server, "DefaultTTL", persistence::DEFAULT_TTL_SECONDS)?;
+    config.position_save_interval = bot_int(
+        server,
+        "PositionSaveInterval",
+        persistence::DEFAULT_POSITION_SAVE_INTERVAL,
+    )?;
+    config.cleanup_interval = bot_int(
+        server,
+        "CleanupInterval",
+        persistence::DEFAULT_CLEANUP_INTERVAL,
+    )?;
+    config.respawn_rate = bot_int(server, "RespawnRate", persistence::DEFAULT_RESPAWN_RATE)?;
+    Ok(config)
+}
+
+/// Nini `GetInt` over `[BotPersistence]`: absent keeps the field initial the
+/// pin declares at 87–94, which is the same number as the `GetInt` fallback at
+/// 137–144, so a disabled and an enabled section that omits a key agree.
+fn bot_int(config: &Config, key: &'static str, default: i32) -> Result<i32, RegionConfigError> {
+    use ferroan_scene::bot_persistence as persistence;
+    match config.get(persistence::SECTION, key) {
+        None => Ok(default),
+        Some(text) => csharp_int(text).ok_or_else(|| {
+            value(
+                persistence::SECTION,
+                key,
                 "expected a signed 32-bit integer",
             )
         }),
@@ -1918,6 +2013,360 @@ mod tests {
         assert!(read(&server).unwrap().fly_slow);
         server.set("Startup", "enableflyslow", "maybe");
         assert!(read(&server).is_err());
+    }
+
+    /// Q632: the `[BotPersistence]` section as `BotPersistenceManager.Initialize`
+    /// 121–144 resolves it, read through the production resolver rather than
+    /// from the section alone.
+    ///
+    /// The section is absent from the shipped defaults, so a region that does not
+    /// name it leaves persistence off with every field at its initial (85–94).
+    /// `Enabled` defaults false here (129) where `[NPC]`'s defaults true (58),
+    /// and both early returns sit above the nine reads, so a disabled section
+    /// keeps the caps at 10, 15 and 50 however it spells them.
+    #[test]
+    fn bot_persistence_is_off_without_an_enabled_section() {
+        let read = |server: &Config| RegionConfig::from_configs(server, &regions());
+        // No section at all: the shipped region's state.
+        let absent = read(&server()).expect("the stock region");
+        assert_eq!(
+            absent.bot_persistence,
+            ferroan_scene::bot_persistence::BotPersistenceConfig::disabled()
+        );
+        assert!(!absent.bot_persistence.enabled);
+        assert_eq!(absent.bot_persistence.database_file, None);
+        assert_eq!(absent.bot_persistence.max_per_parcel, 10);
+        assert_eq!(absent.bot_persistence.max_per_owner, 15);
+        assert_eq!(absent.bot_persistence.max_per_region, 50);
+        assert_eq!(absent.bot_persistence.default_ttl_seconds, 604_800);
+
+        // A section with `Enabled = false` and every cap set to something else:
+        // the reads at 136–144 sit below the return at 133, so none of them
+        // runs and the field initials stand.
+        let mut off = server();
+        off.set("BotPersistence", "Enabled", "false");
+        off.set("BotPersistence", "MaxPerParcel", "3");
+        off.set("BotPersistence", "MaxPerOwner", "4");
+        off.set("BotPersistence", "MaxPerRegion", "5");
+        off.set("BotPersistence", "DefaultTTL", "600");
+        let resolved = read(&off).expect("a disabled section still resolves");
+        assert!(!resolved.bot_persistence.enabled);
+        assert_eq!(resolved.bot_persistence.database_file, None);
+        assert_eq!(resolved.bot_persistence.max_per_parcel, 10);
+        assert_eq!(resolved.bot_persistence.max_per_owner, 15);
+        assert_eq!(resolved.bot_persistence.max_per_region, 50);
+        assert_eq!(resolved.bot_persistence.default_ttl_seconds, 604_800);
+
+        // A section with no `Enabled` key: `GetBoolean`'s default is false (129).
+        let mut keyless = server();
+        keyless.set("BotPersistence", "MaxPerParcel", "3");
+        assert!(
+            !read(&keyless)
+                .expect("a keyless section")
+                .bot_persistence
+                .enabled
+        );
+    }
+
+    /// Q632: the section name and the key names are matched exactly, as Nini
+    /// matches them, so a lowercase spelling is not the read at 129.
+    #[test]
+    fn bot_persistence_matches_the_section_and_key_names_exactly() {
+        let read = |server: &Config| RegionConfig::from_configs(server, &regions());
+        let mut lower_section = server();
+        lower_section.set("botpersistence", "Enabled", "true");
+        assert!(
+            !read(&lower_section)
+                .expect("a lowercase section")
+                .bot_persistence
+                .enabled,
+            "[botpersistence] is not Configs[\"BotPersistence\"]"
+        );
+        let mut lower_key = server();
+        lower_key.set("BotPersistence", "enabled", "true");
+        assert!(
+            !read(&lower_key)
+                .expect("a lowercase key")
+                .bot_persistence
+                .enabled,
+            "enabled is not GetBoolean(\"Enabled\")"
+        );
+        // The exact spelling turns it on.
+        let mut exact = server();
+        exact.set("BotPersistence", "Enabled", "true");
+        assert!(
+            read(&exact)
+                .expect("the exact spelling")
+                .bot_persistence
+                .enabled
+        );
+    }
+
+    /// Q632: an enabled section resolves the nine reads at 136–144, at their
+    /// defaults when the section omits them and at the configured value when it
+    /// carries one. The oracle's `defaults` and `explicit-values` scenarios
+    /// record both from the pin; this test holds the resolver to them.
+    #[test]
+    fn bot_persistence_reads_the_nine_keys_in_the_pins_order() {
+        let read = |server: &Config| RegionConfig::from_configs(server, &regions());
+        let mut bare = server();
+        bare.set("BotPersistence", "Enabled", "true");
+        let resolved = read(&bare).expect("an enabled section");
+        assert_eq!(
+            resolved.bot_persistence,
+            ferroan_scene::bot_persistence::BotPersistenceConfig {
+                enabled: true,
+                database_file: Some("botpersistence.db".to_owned()),
+                max_per_parcel: 10,
+                max_per_owner: 15,
+                max_per_region: 50,
+                separate_agent_pool: false,
+                default_ttl_seconds: 604_800,
+                position_save_interval: 60,
+                cleanup_interval: 21_600,
+                respawn_rate: 2,
+            }
+        );
+
+        // Every key set to a distinct non-default value, so a key the resolver
+        // never reads shows as its default.
+        let mut full = server();
+        full.set("BotPersistence", "Enabled", "true");
+        full.set("BotPersistence", "DatabaseFile", "custom.db");
+        full.set("BotPersistence", "MaxPerParcel", "3");
+        full.set("BotPersistence", "MaxPerOwner", "4");
+        full.set("BotPersistence", "MaxPerRegion", "5");
+        full.set("BotPersistence", "SeparateAgentPool", "true");
+        full.set("BotPersistence", "DefaultTTL", "600");
+        full.set("BotPersistence", "PositionSaveInterval", "7");
+        full.set("BotPersistence", "CleanupInterval", "8");
+        full.set("BotPersistence", "RespawnRate", "9");
+        assert_eq!(
+            read(&full).expect("every key").bot_persistence,
+            ferroan_scene::bot_persistence::BotPersistenceConfig {
+                enabled: true,
+                database_file: Some("custom.db".to_owned()),
+                max_per_parcel: 3,
+                max_per_owner: 4,
+                max_per_region: 5,
+                separate_agent_pool: true,
+                default_ttl_seconds: 600,
+                position_save_interval: 7,
+                cleanup_interval: 8,
+                respawn_rate: 9,
+            }
+        );
+    }
+
+    /// Q632's closing comparison for the section: every verdict the pinned
+    /// `BotPersistenceManager.Initialize` recorded in
+    /// `fixtures/bot-persistence/store.txt` is reproduced by the resolver, from
+    /// the section text that scenario ran on.
+    ///
+    /// The fixture records the verdicts and not the section text, so the text is
+    /// rebuilt here from what each scenario names: no section, `Enabled = false`,
+    /// a section with no `Enabled` key, and `[botpersistence]` spelled in lower
+    /// case. The oracle ran the pin's own Nini over that text and read the
+    /// module's private fields back by reflection; this runs `Initialize`'s reads
+    /// through `RegionConfig::from_configs` and compares all nine.
+    #[test]
+    fn bot_persistence_verdicts_match_the_persistence_oracle() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/bot-persistence/store.txt");
+        let text = std::fs::read_to_string(&path)
+            .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+        let mut table: std::collections::HashMap<
+            String,
+            std::collections::HashMap<String, String>,
+        > = Default::default();
+        let mut block: Option<String> = None;
+        for line in text.lines() {
+            if let Some(name) = line.strip_prefix("scenario ") {
+                block = Some(name.to_owned());
+                table.entry(name.to_owned()).or_default();
+                continue;
+            }
+            let Some(name) = block.as_deref() else {
+                continue;
+            };
+            let Some((key, value)) = line.split_once(' ') else {
+                continue;
+            };
+            table
+                .get_mut(name)
+                .expect("the scenario was opened")
+                .insert(key.to_owned(), value.to_owned());
+        }
+        let recorded = |scenario: &str, key: &str| -> String {
+            table
+                .get(scenario)
+                .unwrap_or_else(|| panic!("the fixture has no {scenario} scenario"))
+                .get(key)
+                .unwrap_or_else(|| panic!("the fixture's {scenario} records no {key}"))
+                .clone()
+        };
+        // The same base the other resolver tests use, with the scenario's
+        // section appended, so `from_configs` still finds the sections it
+        // requires and the only variable is `[BotPersistence]`.
+        let base = "[Network]\nhttp_listener_port=9100\nbind_ip_address=127.0.0.2\n[GridService]\nGridServerURI=http://127.0.0.1:8003\n[PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n[GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n[Map]\nGenerateMaptiles=false\n";
+        let read = |section: &str| -> ferroan_scene::bot_persistence::BotPersistenceConfig {
+            let server = Config::parse(&format!("{base}{section}")).expect("the section parses");
+            RegionConfig::from_configs(&server, &regions())
+                .expect("the section resolves")
+                .bot_persistence
+        };
+
+        // The four ways persistence stays off (121–134).
+        for scenario in [
+            "section-missing",
+            "enabled-false",
+            "enabled-key-missing",
+            "section-lower-miss",
+        ] {
+            let section = match scenario {
+                "section-missing" => "",
+                "enabled-false" => "[BotPersistence]\nEnabled = false\n",
+                "enabled-key-missing" => "[BotPersistence]\nMaxPerParcel = 3\n",
+                _ => "[botpersistence]\nEnabled = true\n",
+            };
+            let resolved = read(section);
+            assert!(!resolved.enabled, "{scenario} should leave it off");
+            assert_eq!(
+                resolved.database_file, None,
+                "{scenario}: the reads at 136–144 sit below the return"
+            );
+            assert_eq!(resolved.max_per_parcel, 10, "{scenario}");
+            assert_eq!(resolved.max_per_owner, 15, "{scenario}");
+            assert_eq!(resolved.max_per_region, 50, "{scenario}");
+            assert_eq!(resolved.default_ttl_seconds, 604_800, "{scenario}");
+            assert_eq!(
+                recorded(scenario, "enabled"),
+                "false",
+                "{scenario}: the pin answered true"
+            );
+            assert_eq!(recorded(scenario, "file_created"), "false", "{scenario}");
+        }
+        // The two log lines the pin answers for distinguish the missing section
+        // from a disabled one (125 and 132), and a lower-case section is the
+        // former: Nini does not find it.
+        assert_eq!(
+            recorded("section-missing", "log_is_missing_section"),
+            "true"
+        );
+        assert_eq!(
+            recorded("section-lower-miss", "log_is_missing_section"),
+            "true"
+        );
+        assert_eq!(
+            recorded("enabled-false", "log_is_disabled_in_config"),
+            "true"
+        );
+        assert_eq!(
+            recorded("enabled-key-missing", "log_is_disabled_in_config"),
+            "true"
+        );
+
+        // The nine defaults (136–144), and the nine explicit values.
+        for scenario in ["defaults", "explicit-values"] {
+            let mut lines = vec!["[BotPersistence]".to_owned(), "Enabled = true".to_owned()];
+            if scenario == "explicit-values" {
+                lines.extend([
+                    "DatabaseFile = custom.db".to_owned(),
+                    "MaxPerParcel = 3".to_owned(),
+                    "MaxPerOwner = 4".to_owned(),
+                    "MaxPerRegion = 5".to_owned(),
+                    "SeparateAgentPool = true".to_owned(),
+                    "DefaultTTL = 600".to_owned(),
+                    "PositionSaveInterval = 7".to_owned(),
+                    "CleanupInterval = 8".to_owned(),
+                    "RespawnRate = 9".to_owned(),
+                ]);
+            }
+            let resolved = read(&format!("{}\n", lines.join("\n")));
+            assert!(resolved.enabled, "{scenario}");
+            for (field, key) in [
+                ("database_file", "database_file"),
+                ("max_per_parcel", "max_per_parcel"),
+                ("max_per_owner", "max_per_owner"),
+                ("max_per_region", "max_per_region"),
+                ("separate_agent_pool", "separate_agent_pool"),
+                ("default_ttl_seconds", "default_ttl"),
+                ("position_save_interval", "position_save_interval"),
+                ("cleanup_interval", "cleanup_interval"),
+                ("respawn_rate", "respawn_rate"),
+            ] {
+                let want = recorded(scenario, key);
+                let got = match field {
+                    "database_file" => resolved
+                        .database_file
+                        .as_deref()
+                        .unwrap_or("<none>")
+                        .to_owned(),
+                    "max_per_parcel" => resolved.max_per_parcel.to_string(),
+                    "max_per_owner" => resolved.max_per_owner.to_string(),
+                    "max_per_region" => resolved.max_per_region.to_string(),
+                    "separate_agent_pool" => resolved.separate_agent_pool.to_string(),
+                    "default_ttl_seconds" => resolved.default_ttl_seconds.to_string(),
+                    "position_save_interval" => resolved.position_save_interval.to_string(),
+                    "cleanup_interval" => resolved.cleanup_interval.to_string(),
+                    _ => resolved.respawn_rate.to_string(),
+                };
+                assert_eq!(got, want, "{scenario} {field}");
+            }
+            assert_eq!(recorded(scenario, "initialized"), "true", "{scenario}");
+            assert_eq!(recorded(scenario, "file_created"), "true", "{scenario}");
+        }
+    }
+
+    /// Q632: a value Nini's `GetBoolean` or `GetInt` throws on stops startup, as
+    /// the `ArgumentException`, `FormatException` and `OverflowException` out of
+    /// `Initialize` do. The reason names the key, and the first bad value in the
+    /// pin's read order is the one reported.
+    #[test]
+    fn bot_persistence_stops_startup_on_a_value_nini_throws_on() {
+        let read = |server: &Config| RegionConfig::from_configs(server, &regions());
+        let mut bad_boolean = server();
+        bad_boolean.set("BotPersistence", "Enabled", "maybe");
+        assert!(matches!(
+            read(&bad_boolean),
+            Err(RegionConfigError::Value { section, key, .. })
+                if section == "BotPersistence" && key == "Enabled"
+        ));
+
+        let mut bad_int = server();
+        bad_int.set("BotPersistence", "Enabled", "true");
+        bad_int.set("BotPersistence", "MaxPerParcel", "seven");
+        assert!(matches!(
+            read(&bad_int),
+            Err(RegionConfigError::Value { section, key, .. })
+                if section == "BotPersistence" && key == "MaxPerParcel"
+        ));
+
+        // Past the i32 range, as `2147483648` is in the NPC oracle.
+        let mut overflow = server();
+        overflow.set("BotPersistence", "Enabled", "true");
+        overflow.set("BotPersistence", "MaxPerRegion", "2147483648");
+        assert!(matches!(
+            read(&overflow),
+            Err(RegionConfigError::Value { key, .. }) if key == "MaxPerRegion"
+        ));
+
+        // A disabled section never reaches the reads, so a bad value below it
+        // is not reported.
+        let mut unused = server();
+        unused.set("BotPersistence", "Enabled", "false");
+        unused.set("BotPersistence", "MaxPerParcel", "seven");
+        assert!(read(&unused).is_ok());
+
+        // The pin's own accepted spellings still resolve: `+12` and `007` are
+        // what `Convert.ToSingle`-style parses answer, as the NPC oracle records.
+        let mut signed = server();
+        signed.set("BotPersistence", "Enabled", "true");
+        signed.set("BotPersistence", "MaxPerParcel", "+12");
+        signed.set("BotPersistence", "MaxPerOwner", "007");
+        let resolved = read(&signed).expect("the pin's spellings").bot_persistence;
+        assert_eq!(resolved.max_per_parcel, 12);
+        assert_eq!(resolved.max_per_owner, 7);
     }
 
     /// Q496's god-function switch (D222): false by default, the `[YEngine]`

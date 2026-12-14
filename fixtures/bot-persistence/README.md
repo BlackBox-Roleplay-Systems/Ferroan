@@ -1,0 +1,197 @@
+# Bot persistence
+
+The output of [tools/bot-persistence-oracle](../../tools/bot-persistence-oracle/README.md)
+on Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`: what Q632 compares
+against — the file the pinned `BotPersistenceManager` creates and where it puts
+it, the schema it creates in that file, the three capacity limits it enforces and
+in which order, the TTL arithmetic it runs, and the eight error codes it answers
+with. The stack is .NET 10 (no patch recorded, see below), Nini 0.9.2.16,
+OpenMetaverse 1.2.9 and System.Data.SQLite 2.0.4 over the native SQLite 3.54.1
+engine; the first lines of `store.txt` record the pin, those packages, the two pin
+files compiled in, the doubles and the pinned methods the run drove.
+
+`store.txt` holds one block per scenario, each a list of `key value` lines in the
+format `fixtures/npc` uses. Twelve scenarios, in this order: `error-codes`,
+`section-missing`, `enabled-false`, `enabled-key-missing`, `section-lower-miss`,
+`defaults`, `explicit-values`, `schema-columns`, `caps-defaults`,
+`caps-configured`, `ttl` and `appearance-data`.
+
+**Every value the run draws at runtime is recorded as a relation, never as a
+literal.** The born instants behind `created_at`, `updated_at` and `expires_at`
+are inputs no scenario controls, so `ttl` records that a zero-seconds expiry is
+its creation plus the default TTL and that a stored timestamp parses back and
+re-formats identically, and never the timestamp. The database path is
+`AppDomain.CurrentDomain.BaseDirectory` plus whatever `DatabaseFile` resolves
+against, so `defaults` and `explicit-values` record the created file's *base*
+name — `botpersistence_00000632-0000-4000-8000-000000a00001.db` and
+`custom_00000632-0000-4000-8000-000000a00001.db`, the region id being a fixed
+literal this tool chooses — and record its directory only as
+`db_dir_matches_resolved true`. Every UUID in the run is likewise a fixed
+literal, so no scenario draws one.
+
+## What each scenario proves
+
+`error-codes` reads the eight `BotPersistError` constants (33–43) out of the
+compiled pin by reflection: `ok 0`, `not_found -1`, `no_permission -2`,
+`parcel_cap -3`, `owner_cap -4`, `region_cap -5`, `disabled -6`, `already -7`.
+
+The four configuration scenarios separate the two disabled branches by their log
+line, because `IsEnabled()` alone answers false for both. `section-missing` (an
+ini with no `[BotPersistence]` section at all) and `section-lower-miss` (the
+section spelled `[botpersistence]`, which Nini does not match — the same exact-case
+behaviour `fixtures/npc/config.txt`'s `section-lower-miss` records for `[NPC]`)
+each record `log_is_missing_section true` and `log_is_disabled_in_config false`:
+the pin took 121–127. `enabled-false` and `enabled-key-missing` record the
+opposite pair — the section was found, `GetBoolean("Enabled", false)` at 129
+answered false, and the pin took 130–134 — the second of the two with `Enabled`
+absent from the section entirely, so the recorded pair is what distinguishes "Nini
+found no section" from "Nini found a section whose `Enabled` defaulted false". All
+four record `enabled false` and `file_created false`: neither branch reaches the
+database.
+
+`defaults` and `explicit-values` read the nine resolved values back out of the
+private fields the reads at 136–144 assign. The nine are the same keys in both,
+and the second sets every one to a distinct non-default value — `MaxPerParcel = 3`
+against a field initial of 10, `DefaultTTL = 600` against 604800, `DatabaseFile =
+custom.db` against `botpersistence.db` — so a field the pin never assigned could
+not produce them. `defaults` also records `journal_mode wal`, the mode the
+`PRAGMA journal_mode=WAL` at 179 left in the file.
+
+`schema-columns` dumps the created file from SQLite itself rather than from the
+`CREATE TABLE` text at 186–221: one `column_<name> <type> <notnull>
+<dflt_or_none> <pk>` line per column in `PRAGMA table_info` order, with the
+literal `none` where a column has no default, then `table_name`, `column_count`,
+`index_count`, one `index_<name>` line per index holding its `sqlite_master.sql`
+with newlines escaped as `\n` and tabs as `\t`, `journal_mode`, and `table_sql`.
+
+Two counts here differ from the number this row was briefed with, and the
+fixture records what SQLite answered. The table has **23 columns**, not 22. And
+`sqlite_master` reports **four indexes** for it, not three: the three `CREATE
+INDEX` statements at 218–220 plus `sqlite_autoindex_persistent_bots_1`, the
+implicit unique index `bot_id TEXT PRIMARY KEY` at 188 makes, whose `sql` column
+is NULL and whose line therefore reads `none`. That fourth index is not
+incidental — it is what lets the pin's `INSERT OR REPLACE` at 324 replace on the
+key — so `index_count` is the four SQLite reports and
+`explicit_index_count 3` with `implicit_autoindex_count 1` split them, keeping
+both readings. The dump also shows SQLite normalising both statements as it
+stores them: the `IF NOT EXISTS` the pin writes at 186 and 218–220 is not part of
+the stored text.
+
+The full schema the pin creates, as `table_sql` and the three `index_` lines
+record it:
+
+```sql
+CREATE TABLE persistent_bots (
+    bot_id          TEXT PRIMARY KEY,
+    owner_id        TEXT NOT NULL,
+    creator_script  TEXT NOT NULL,
+    creator_object  TEXT NOT NULL,
+    region_id       TEXT NOT NULL,
+    parcel_id       TEXT NOT NULL,
+
+    bot_first_name  TEXT NOT NULL,
+    bot_last_name   TEXT NOT NULL,
+
+    position_x      REAL NOT NULL,
+    position_y      REAL NOT NULL,
+    position_z      REAL NOT NULL,
+    rotation_x      REAL NOT NULL DEFAULT 0,
+    rotation_y      REAL NOT NULL DEFAULT 0,
+    rotation_z      REAL NOT NULL DEFAULT 0,
+    rotation_w      REAL NOT NULL DEFAULT 1,
+
+    appearance_data BLOB,
+
+    tags            TEXT,
+    custom_data     TEXT,
+
+    active          INTEGER NOT NULL DEFAULT 1,
+    deactivation_reason TEXT,
+    created_at      TEXT NOT NULL,
+    updated_at      TEXT NOT NULL,
+    expires_at      TEXT
+)
+```
+
+with `CREATE INDEX idx_pb_owner ON persistent_bots(owner_id)`,
+`CREATE INDEX idx_pb_parcel ON persistent_bots(parcel_id, active)`,
+`CREATE INDEX idx_pb_region ON persistent_bots(region_id, active)` and the
+implicit unique index on `bot_id`.
+
+`caps-defaults` drives the real `SetPersistent` at the field defaults 10/15/50 and
+records the three boundary pairs and the order. Each pair is an admission made
+with one fewer active row than the cap and a refusal made with the cap reached,
+which is what the pin's `>=` tests at 611, 624 and 636 mean: the parcel cap
+admits at 9 existing rows and refuses the call made with 10 (`-3`), the owner cap
+at 14 and 15 (`-4`), the region cap at 49 and 50 (`-5`). Each cap is reached on
+its own — the parcel sub-run gives owner 1 one parcel and eleven bots, the owner
+sub-run gives owner 2 two parcels and sixteen bots, the region sub-run gives
+fifty-one bots fifty-one owners and fifty-one parcels — so no cap can be what
+answered for another. The four sub-runs' rows are listed in the doc comment on
+`CapsDefaults` in `Program.cs`.
+
+The order case is the one that separates 606–638 from any other order. Owner 9
+takes fifteen bots over two parcels, thirty-five further bots with thirty-five
+distinct owners and parcels bring the region to fifty, and a fifty-first bot owned
+by owner 9 is then persisted: `order_region_rows 50` and `order_owner_rows 15`
+record that both caps stand at their limits when that call runs, and
+`order_code -5` with `order_is_region_cap true` and `order_is_owner_cap false`
+records that the region test answered. An owner-first order would have answered
+`-4`, and a parcel-first order `-3` had the parcel been at its limit too.
+
+`caps-configured` repeats the three boundaries with each cap configured to 2, one
+cap per sub-run and the other two left at their defaults — with all three at 2 the
+region test fires first and the other two boundaries could not be observed at all.
+`configured_values_read_back true` records that each sub-run's reflection read
+returned exactly the configured value for its own cap and the field default for
+the other two, which is what shows the enforcement reads the configuration rather
+than carrying 10/15/50.
+
+`ttl` records the 288–292 arithmetic as relations: a `ttlSeconds` of 0 and of -5
+each store an expiry exactly `DefaultTTL` seconds past the row's own `created_at`
+(the two comparisons are in ticks, not seconds, so they are exact), a
+`ttlSeconds` of 120 stores one exactly 120 seconds past, and with `DefaultTTL = 0`
+and `ttlSeconds` 0 the `expires_at` column is SQL NULL. `timestamp_format_round_trips
+true` records that `created_at`, `updated_at` and `expires_at` each hold the
+round-trip `"o"` format the pin writes at 358–361 — the text parses back and
+re-formats identically — without recording a timestamp. The four heartbeat lines
+cover `TouchHeartbeat` (528–555): it rewrites the expiry, sets it to the touch
+instant plus `DefaultTTL` rather than plus the TTL the original call was given,
+and moves `updated_at`; with `DefaultTTL = 0` it leaves the expiry NULL. The
+heartbeat relations are bounded rather than exact, and that is the pin's doing,
+not the harness's: `TouchHeartbeat` draws `DateTime.UtcNow` twice, once for the
+expiry at 536 and once for `updated_at` at 543, so its two stored columns are not
+exactly one TTL apart. `SetPersistent` draws `now` once at 288 and derives both
+columns from that single value, which is why every other TTL relation here can be
+exact. `same_row_keeps_created_and_updated true` is the nullity half of the
+zero-TTL case rather than a repeat of it: that row holds both NOT NULL timestamp
+columns while its expiry is NULL, so the INSERT ran and stored the row and only
+the expiry is absent.
+
+`appearance-data` records that `appearance_data` is the bot's own look. Bot 1's
+stored bytes are non-null, decode as strict UTF-8, parse with the pin's own
+`OSDParser.DeserializeLLSDXml` into an `OSDMap`, and carry the marker word put in
+*that* bot's appearance — and carry neither the marker of the other bot persisted
+in the same run nor the marker of the owner, who is seated in the scene under its
+own id with its own look and is never persisted. The two ways the pack produces
+nothing both store SQL NULL: a presence whose `Appearance` is null never enters
+the block at 296, and a `Pack` that throws is caught at 305–309, logs one warning
+(`throwing_pack_warning_count 1`) and still answers `0`, so a look that will not
+serialize costs the row its appearance and not the persistence.
+
+## Reproducibility
+
+`store-digest.txt` is the lowercase hex SHA-256 of `store.txt`'s text plus its
+trailing newline, the same convention `fixtures/npc` uses. The fixture records no
+runtime line on purpose: no Nini read, no field assignment, no schema dump, no
+capacity COUNT and no TTL difference consults a runtime table, so a .NET 10 patch
+change alters no byte and `verify` stays green across one. The run is
+reproducible — six runs over the same pin wrote identical bytes, one digest
+`2a682762876877e025ba6370c482d7bc70782afe5cdac0af33eb73c649cfacc9`, which is also
+the SHA-256 of `store.txt` itself — and regenerating over the committed files
+leaves `git status` clean. The one relation that could in principle be
+timing-sensitive, `heartbeat_advances_updated_at`, held true in all six.
+
+The database files the run creates are deleted before the next scenario and after
+it, and the build output goes to `.scratch`, so no database file is ever left in
+the worktree.
