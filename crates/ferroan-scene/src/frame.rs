@@ -15575,12 +15575,12 @@ impl Scene {
         // The pin's `floatYN == 1` at the setter (`SceneObjectPart.cs`
         // 3796): only the one stores true.
         let on = flag == 1;
-        if let Some(physics) = physics {
-            if let Err(error) = physics.set_scene_prim_float_on_water(root, on) {
-                log::error!(
-                    "ferroan-scene: the float-on-water flag did not reach the worker: {error}"
-                );
-            }
+        if let Some(physics) = physics
+            && let Err(error) = physics.set_scene_prim_float_on_water(root, on)
+        {
+            log::error!(
+                "ferroan-scene: the float-on-water flag did not reach the worker: {error}"
+            );
         }
         // Tests only: the record the replay reads back, the seam storing the
         // flag nowhere (the field's own comment).
