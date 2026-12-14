@@ -558,3 +558,60 @@ fn authentication_service(config: &Config) -> Result<(), GridError> {
         _ => Ok(()),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The alias shapes the wire recording does not seed, each answered the
+    /// way the pinned `OSHHTPHost` (`GridInfo.cs` 187–278) answers it, as
+    /// docs/found/Q29e.md's OSHHTPHost section reads them: a missing port
+    /// takes 80 or 443 with the port written into the URI, one trailing `/`
+    /// is dropped, the four-character text and the off-range ports are the
+    /// constructor's caught exceptions, and a scheme-less text starts at 0
+    /// and is a valid DNS name unless `CheckHostName` refuses it. The
+    /// recording's alias steps carry the bare host, the host with a port and
+    /// the space refusal; these carry the rest, so a mutation of any arm
+    /// below turns a case red. The recorded alias steps and the
+    /// `GateURLAlias` join (TB352) stay the wire witnesses for the shapes
+    /// they carry.
+    #[test]
+    fn the_alias_shapes_the_recording_does_not_seed_answer_as_the_pin_does() {
+        // A missing port takes 80 or 443, written into the URI, and the text
+        // is lower-cased on the way (the pin's `ToLowerInvariant`, 199).
+        assert_eq!(
+            http_host_uri("https://gate.example.com").as_deref(),
+            Some("https://gate.example.com:443")
+        );
+        assert_eq!(
+            http_host_uri("HTTP://Gate.Example.COM").as_deref(),
+            Some("http://gate.example.com:80")
+        );
+        // One trailing `/` is dropped from the counted length; a second
+        // stays in the host, and `CheckHostName` refuses it.
+        assert_eq!(
+            http_host_uri("gate.example.com/").as_deref(),
+            Some("http://gate.example.com:80")
+        );
+        assert_eq!(http_host_uri("gate.example.com//"), None);
+        // The four-character text: the pin's `url[4]` (205) runs off the end
+        // into the catch (273–278), and `https`'s start past its end the same.
+        assert_eq!(http_host_uri("http"), None);
+        assert_eq!(http_host_uri("https"), None);
+        // The port is an `Int32` inside 0..=65535: above the range, negative,
+        // and at the range's top edge.
+        assert_eq!(http_host_uri("gate.example.com:70000"), None);
+        assert_eq!(http_host_uri("gate.example.com:-1"), None);
+        assert_eq!(
+            http_host_uri("gate.example.com:65535").as_deref(),
+            Some("http://gate.example.com:65535")
+        );
+        // A scheme-less text starts at 0: a hyphenated name is a valid DNS
+        // name, and the empty text is refused before the walk.
+        assert_eq!(
+            http_host_uri("not-a-host").as_deref(),
+            Some("http://not-a-host:80")
+        );
+        assert_eq!(http_host_uri(""), None);
+    }
+}
