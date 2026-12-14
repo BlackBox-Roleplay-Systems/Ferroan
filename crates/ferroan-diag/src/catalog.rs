@@ -694,3 +694,9 @@ pub const PROFILES_ROWS: &str = "profiles.rows";
 
 /// Text bytes one profiles list read keeps.
 pub const PROFILES_ROW_BYTES: &str = "profiles.row-bytes";
+
+/// Bytes one JSON-RPC profiles request body may carry.
+pub const PROFILES_RPC_BYTES: &str = "profiles.rpc-bytes";
+
+/// Nesting depth one JSON-RPC profiles request body may reach.
+pub const PROFILES_RPC_DEPTH: &str = "profiles.rpc-depth";
