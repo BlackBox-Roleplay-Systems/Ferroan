@@ -1566,25 +1566,11 @@ mod pin_replay {
     }
 
     /// The phase's captured lines against the pin's recorded ones: same
-    /// count, same levels, and each message either equal or extended by the
-    /// pin's interpolated exception message — the two log lines the port
-    /// records without a message of its own are the decode warning's and the
-    /// load failure's, and `docs/found/Q569c.md` carries that gap.
-    /// The two endings of the failure lines whose port text is fixed while the
-    /// pin interpolates the caught exception's message into them
-    /// (`EnvironmentModule.cs` 166 and 194): the decode warning ends at its
-    /// trailing space and the load failure at "Environment", and the pin's
-    /// remainder is the exception the port's failures have none of. Store's
-    /// line (246) interpolates the port's own write error instead, and the
-    /// replay's store-throws op special-cases it, so no shortfall rule
-    /// reaches it. Every other recorded line matches exactly — a port line
-    /// truncated mid-sentence, the decode warning's trailing space dropped,
-    /// fails.
-    const EXCEPTION_ENDINGS: [&str; 2] = [
-        "failed to decode default environment asset ",
-        "failed to load initial Environment",
-    ];
-
+    /// count, same levels, and each message either equal or — for the two
+    /// lines whose port text is fixed — a shortfall of the pin's interpolated
+    /// exception. [`EXCEPTION_ENDINGS`] names those two, and
+    /// `docs/found/Q569c.md` carries the gap; every other recorded line
+    /// matches exactly.
     fn assert_logs(captured: &str, recorded: &Value, what: &str) {
         let lines: Vec<&str> = captured
             .lines()
@@ -1617,6 +1603,21 @@ mod pin_replay {
             );
         }
     }
+
+    /// The two endings of the failure lines whose port text is fixed while the
+    /// pin interpolates the caught exception's message into them
+    /// (`EnvironmentModule.cs` 166 and 194): the decode warning ends at its
+    /// trailing space and the load failure at "Environment", and the pin's
+    /// remainder is the exception the port's failures have none of. Store's
+    /// line (246) interpolates the port's own write error instead, and the
+    /// replay's store-throws op special-cases it, so no shortfall rule
+    /// reaches it. Every other recorded line matches exactly — a port line
+    /// truncated mid-sentence, the decode warning's trailing space dropped,
+    /// fails.
+    const EXCEPTION_ENDINGS: [&str; 2] = [
+        "failed to decode default environment asset ",
+        "failed to load initial Environment",
+    ];
 
     fn assert_env(got: Option<&ViewerEnvironment>, want: &Value, what: &str) {
         if want.is_null() {
