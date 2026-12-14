@@ -127,8 +127,8 @@ use ferroan_diag::{
 use uuid::Uuid;
 
 use crate::events::{
-    ListenPost, POST_DATA_BYTES, POST_KEY_BYTES, POST_MESSAGE_BYTES, POST_NAME_BYTES, PostRef,
-    PostedQueue, RemoteDataPost, SessionPost,
+    ControlPost, ListenPost, POST_DATA_BYTES, POST_KEY_BYTES, POST_MESSAGE_BYTES, POST_NAME_BYTES,
+    PostRef, PostedQueue, RemoteDataPost, SessionPost,
 };
 use crate::executor::{
     self, CHUNK_BYTES, ExecError, Executor, HeadOutcome, HostSay, HostScriptRun, MemoryFault,
@@ -521,6 +521,27 @@ enum Command {
     PostRemoteData {
         item: Uuid,
         post: RemoteDataPost,
+    },
+    /// Post one `changed` event to the held region-start session `item`
+    /// (Q507's channel): the frame posts a part's changed mask when a write
+    /// fires the pin's `TriggerScriptChangedEvent`. Like `PostRemoteData`
+    /// this carries no reply and is never blocked on: the frame posts it
+    /// while the script thread may sit inside a scene call whose answer the
+    /// frame owes. An item the thread does not hold is dropped, as the pin's
+    /// `PostScriptEvent` answers false and its lane ignores the answer.
+    PostChanged {
+        item: Uuid,
+        change: i32,
+    },
+    /// Post one `control` event to the held region-start session `item`
+    /// (Q475's channel): the viewer's control input, for the scripts holding
+    /// the controls. The never-wait shape of `PostChanged`, and the one post
+    /// the command loop may drop on the queue's own state: a control whose
+    /// change word is zero while a control already waits (Halcyon's
+    /// client-spam rule, `PhloxExecutionScheduler.cs` 1860-1865).
+    PostControl {
+        item: Uuid,
+        post: ControlPost,
     },
     /// The timer state of the held region-start session `item`, if it is
     /// held (P4.6's observation seam: the recording's engine read-backs).
@@ -2863,6 +2884,48 @@ impl ScriptThread {
         self.submit(Command::PostRemoteData { item, post })
     }
 
+    /// Post one `changed` event to the held region-start session `item`
+    /// (Q507's channel): the frame posts a part's changed mask to every LSL
+    /// script of the part when a write fires the pin's
+    /// `TriggerScriptChangedEvent` (`SceneObjectPart.cs` 4751-4756), as the
+    /// pin's `DrainPrimLane` posts to every `LSLText` item.
+    ///
+    /// The never-wait shape of [`ScriptThread::post_remote_data`], for the
+    /// same reason: the frame posts while the script thread may sit inside a
+    /// scene call the frame owes, so a wait for admission would deadlock the
+    /// call in flight; a full queue is [`ScheduleError::Backlog`] the caller
+    /// can log, and an item the thread does not hold is dropped, as the pin's
+    /// `PostScriptEvent` answers false.
+    ///
+    /// A script whose state has no `changed()` handler drops the event at
+    /// delivery, as the pin's `FindEventHandler` does. The frame does not
+    /// track the per-script changed subscriptions the pin's part-level
+    /// aggregate gate reads (`SceneObjectPart.cs` 4755's
+    /// `ScriptEvents & scriptEvents.changed`), so a part whose scripts
+    /// subscribe to none still gets the posts and the deliveries drop them —
+    /// the settled queue reads the same, and only a transient one differs.
+    pub fn post_changed(&self, item: Uuid, change: i32) -> Result<(), ScheduleError> {
+        self.submit(Command::PostChanged { item, change })
+    }
+
+    /// Post one `control` event to the held region-start session `item`
+    /// (Q475's channel): the viewer's control input — the agent's key and
+    /// the held and edge flag words — for the scripts holding the controls,
+    /// as the pin's `SendControlsToScripts` posts them per registered script
+    /// (`ScenePresence.cs` 6679-6740).
+    ///
+    /// The never-wait shape of [`ScriptThread::post_remote_data`], and an
+    /// item the thread does not hold is dropped, as the pin's
+    /// `PostScriptEvent` answers false. A control whose change word is zero
+    /// — the viewer repeating held keys, nothing new — is dropped on the
+    /// command loop while a control already waits, as the pin's admission
+    /// drops it (`IsNullChangeControl` + `ControlQueued`,
+    /// `PhloxExecutionScheduler.cs` 1860-1865 and 2000-2008); the pin posts
+    /// the same zero-change control when no control waits, and so does this.
+    pub fn post_control(&self, item: Uuid, post: ControlPost) -> Result<(), ScheduleError> {
+        self.submit(Command::PostControl { item, post })
+    }
+
     /// Save every held script's thread, the region stop's save half.
     ///
     /// The command runs on the script thread's command loop, and that loop
@@ -3958,6 +4021,36 @@ fn script_main(
                     let queued = held.posted.push(SessionPost::RemoteData(post));
                     if queued {
                         let _ = region_host.enqueue(held.held_id);
+                    }
+                }
+            }
+            Command::PostChanged { item, change } => {
+                // The same drop-not-held shape as the remote-data post, and
+                // the same runnable mark: a queued changed event makes the
+                // session runnable for its next drive, as the pin's
+                // QueueEvent does for every event (`PostEvent` →
+                // `m_WorkArrived`).
+                if let Some(held) = started.get_mut(&item) {
+                    let queued = held.posted.push(SessionPost::Changed(change));
+                    if queued {
+                        let _ = region_host.enqueue(held.held_id);
+                    }
+                }
+            }
+            Command::PostControl { item, post } => {
+                if let Some(held) = started.get_mut(&item) {
+                    // Halcyon's rule the pin keeps: a control whose change
+                    // word is zero — the viewer repeating held keys, nothing
+                    // new — is not queued while a control already waits
+                    // (`PhloxExecutionScheduler.cs` 1860-1865,
+                    // `IsNullChangeControl` + `ControlQueued`). With nothing
+                    // waiting it queues, as the pin's does.
+                    let suppressed = post.changed == 0 && held.posted.has_control();
+                    if !suppressed {
+                        let queued = held.posted.push(SessionPost::Control(post));
+                        if queued {
+                            let _ = region_host.enqueue(held.held_id);
+                        }
                     }
                 }
             }

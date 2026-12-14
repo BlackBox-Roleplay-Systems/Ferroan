@@ -308,11 +308,14 @@ pub enum RanEvent {
     /// A posted `remote_data` event ran to completion (Q443): the module's
     /// drained inbound request or send answer, or the open's own channel.
     RemoteData,
+    /// A posted `control` event ran to completion (Q475): the viewer's
+    /// control input the frame posted to the scripts holding the controls.
+    Control,
 }
 
 impl RanEvent {
     /// The event a wire code names. `None` for a code the shim never writes
-    /// (the drive's own completion list only carries these six). The codes
+    /// (the drive's own completion list only carries these seven). The codes
     /// are `ferroan_executor.h`'s ran-event codes.
     fn from_code(code: i32) -> Option<Self> {
         match code {
@@ -322,6 +325,7 @@ impl RanEvent {
             4 => Some(Self::Timer),
             5 => Some(Self::Listen),
             6 => Some(Self::RemoteData),
+            7 => Some(Self::Control),
             _ => None,
         }
     }
@@ -336,6 +340,7 @@ impl fmt::Display for RanEvent {
             Self::Timer => "TIMER",
             Self::Listen => "LISTEN",
             Self::RemoteData => "REMOTE_DATA",
+            Self::Control => "CONTROL",
         })
     }
 }
@@ -1710,6 +1715,10 @@ fn region_continue_inner(
         head_rd_idata,
         head_rd_sdata,
         head_rd_sdata_len,
+        head_change,
+        head_ctrl_agent,
+        head_ctrl_held,
+        head_ctrl_change,
     );
     match head {
         Some(crate::events::PostRef::Listen(listen)) => {
@@ -1728,6 +1737,10 @@ fn region_continue_inner(
             head_rd_idata = 0;
             head_rd_sdata = core::ptr::null();
             head_rd_sdata_len = 0;
+            head_change = 0;
+            head_ctrl_agent = core::ptr::null();
+            head_ctrl_held = 0;
+            head_ctrl_change = 0;
         }
         Some(crate::events::PostRef::Timer) => {
             head_kind = 1;
@@ -1745,6 +1758,10 @@ fn region_continue_inner(
             head_rd_idata = 0;
             head_rd_sdata = core::ptr::null();
             head_rd_sdata_len = 0;
+            head_change = 0;
+            head_ctrl_agent = core::ptr::null();
+            head_ctrl_held = 0;
+            head_ctrl_change = 0;
         }
         Some(crate::events::PostRef::RemoteData(remote)) => {
             head_kind = 3;
@@ -1762,6 +1779,55 @@ fn region_continue_inner(
             head_rd_idata = remote.idata;
             head_rd_sdata = remote.sdata.as_ptr();
             head_rd_sdata_len = remote.sdata.len();
+            head_change = 0;
+            head_ctrl_agent = core::ptr::null();
+            head_ctrl_held = 0;
+            head_ctrl_change = 0;
+        }
+        Some(crate::events::PostRef::Changed(change)) => {
+            // The part's changed mask (Q507): one integer, no payload.
+            head_kind = 4;
+            head_channel = 0;
+            head_name = core::ptr::null();
+            head_name_len = 0;
+            head_key = core::ptr::null();
+            head_message = core::ptr::null();
+            head_message_len = 0;
+            head_rd_type = 0;
+            head_rd_channel = core::ptr::null();
+            head_rd_channel_len = 0;
+            head_rd_message = core::ptr::null();
+            head_rd_message_len = 0;
+            head_rd_idata = 0;
+            head_rd_sdata = core::ptr::null();
+            head_rd_sdata_len = 0;
+            head_change = *change;
+            head_ctrl_agent = core::ptr::null();
+            head_ctrl_held = 0;
+            head_ctrl_change = 0;
+        }
+        Some(crate::events::PostRef::Control(control)) => {
+            // The agent's key and the two flag words (Q475): the key rides
+            // as the queue's 16 bytes, the shape the shim pushes whole.
+            head_kind = 5;
+            head_channel = 0;
+            head_name = core::ptr::null();
+            head_name_len = 0;
+            head_key = core::ptr::null();
+            head_message = core::ptr::null();
+            head_message_len = 0;
+            head_rd_type = 0;
+            head_rd_channel = core::ptr::null();
+            head_rd_channel_len = 0;
+            head_rd_message = core::ptr::null();
+            head_rd_message_len = 0;
+            head_rd_idata = 0;
+            head_rd_sdata = core::ptr::null();
+            head_rd_sdata_len = 0;
+            head_change = 0;
+            head_ctrl_agent = control.agent.as_ptr();
+            head_ctrl_held = control.held;
+            head_ctrl_change = control.changed;
         }
         None => {
             head_kind = 0;
@@ -1779,6 +1845,10 @@ fn region_continue_inner(
             head_rd_idata = 0;
             head_rd_sdata = core::ptr::null();
             head_rd_sdata_len = 0;
+            head_change = 0;
+            head_ctrl_agent = core::ptr::null();
+            head_ctrl_held = 0;
+            head_ctrl_change = 0;
         }
     }
     // SAFETY:
@@ -1799,9 +1869,12 @@ fn region_continue_inner(
     // writes. The head's lengths are at the caps the shim refuses a longer
     // event at (`POST_NAME_BYTES`, `POST_MESSAGE_BYTES` for a listen,
     // `POST_KEY_BYTES` and `POST_DATA_BYTES` for a remote_data, Q443),
-    // checked when the event was posted. `ran_codes` is the ran-event array,
-    // and its length crosses the boundary as the fill capacity
-    // (`ran_count`), the way `says_cap` and `err_cap` do.
+    // checked when the event was posted. A control head's agent is the
+    // queue's fixed 16 bytes (`ControlPost::agent`), non-null by shape, and
+    // a changed head's mask is one integer; neither crosses as a length the
+    // shim must bound. `ran_codes` is the ran-event array, and its length
+    // crosses the boundary as the fill capacity (`ran_count`), the way
+    // `says_cap` and `err_cap` do.
     let code = unsafe {
         ferroan_executor_region_continue(
             session.raw,
@@ -1822,6 +1895,10 @@ fn region_continue_inner(
             head_rd_idata,
             head_rd_sdata,
             head_rd_sdata_len,
+            head_change,
+            head_ctrl_agent,
+            head_ctrl_held,
+            head_ctrl_change,
             says.as_mut_ptr(),
             says.len(),
             &mut says_len,
@@ -3962,6 +4039,10 @@ unsafe extern "C" {
         head_rd_idata: i32,
         head_rd_sdata: *const u8,
         head_rd_sdata_len: usize,
+        head_change: i32,
+        head_ctrl_agent: *const u8,
+        head_ctrl_held: i32,
+        head_ctrl_change: i32,
         says: *mut u8,
         says_cap: usize,
         says_len: *mut usize,

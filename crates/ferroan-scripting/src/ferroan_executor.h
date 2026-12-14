@@ -107,11 +107,15 @@ extern "C" {
 #define FERROAN_EXECUTOR_POST_DATA_BYTES 8192
 
 /* The posted event kinds a drive is handed (the head of the session's
- * posted queue, P4.6; the remote_data kind, Q443). */
+ * posted queue, P4.6; the remote_data kind, Q443; the changed and control
+ * kinds, Q432d — the frame posts a part's changed mask to its scripts and
+ * the viewer's control flags to the scripts holding the controls). */
 #define FERROAN_HEAD_NONE 0
 #define FERROAN_HEAD_TIMER 1
 #define FERROAN_HEAD_LISTEN 2
 #define FERROAN_HEAD_REMOTE_DATA 3
+#define FERROAN_HEAD_CHANGED 4
+#define FERROAN_HEAD_CONTROL 5
 
 /* The posted event's outcome a drive reports: 0 it stays queued, 1 it was
  * delivered to its handler, 2 the current state has no handler for it and it
@@ -123,13 +127,15 @@ extern "C" {
 #define FERROAN_HEAD_REPLACED 3
 
 /* The ran-event codes, the Phlox event names the recording's trace spells:
- * 1 STATE_ENTRY, 2 STATE_EXIT, 3 CHANGED, 4 TIMER, 5 LISTEN, 6 REMOTE_DATA. */
+ * 1 STATE_ENTRY, 2 STATE_EXIT, 3 CHANGED, 4 TIMER, 5 LISTEN, 6 REMOTE_DATA,
+ * 7 CONTROL (Q432d). */
 #define FERROAN_RAN_STATE_ENTRY 1
 #define FERROAN_RAN_STATE_EXIT 2
 #define FERROAN_RAN_CHANGED 3
 #define FERROAN_RAN_TIMER 4
 #define FERROAN_RAN_LISTEN 5
 #define FERROAN_RAN_REMOTE_DATA 6
+#define FERROAN_RAN_CONTROL 7
 
 /* Bytes one saved thread payload may carry, saved out and restored in. Keep
  * these equal to STATE_BYTES in src/executor.rs. The pin caps the state an
@@ -288,15 +294,20 @@ FerroanRegion *ferroan_executor_region_open(const uint8_t *source, size_t len, i
  * the pending state bits and the posted changed, and delivers the posted head
  * event when the session reaches its delivery point. The head is the front of
  * the session's posted queue: head_kind is FERROAN_HEAD_NONE, _TIMER,
- * _LISTEN or _REMOTE_DATA; a listen head carries its four arguments
- * (head_channel, the name bytes, the 16-byte key, the message bytes), each
- * pointer valid for the call and its length at most
+ * _LISTEN, _REMOTE_DATA, _CHANGED or _CONTROL (Q432d); a listen head carries
+ * its four arguments (head_channel, the name bytes, the 16-byte key, the
+ * message bytes), each pointer valid for the call and its length at most
  * FERROAN_EXECUTOR_POST_NAME_BYTES / FERROAN_EXECUTOR_POST_MESSAGE_BYTES. A
  * remote-data head carries the event's arguments but the sender, which every
  * kind posts empty (head_rd_type, the channel bytes, the message-id bytes,
  * head_rd_idata, the sdata bytes), each pointer valid for the call and its
  * length at most FERROAN_EXECUTOR_POST_KEY_BYTES for the two keys and
- * FERROAN_EXECUTOR_POST_DATA_BYTES for the sdata. *head_outcome reports what the drive
+ * FERROAN_EXECUTOR_POST_DATA_BYTES for the sdata. A changed head carries the
+ * part's changed mask (head_change); a control head carries the agent's key
+ * (head_ctrl_agent, the 16 bytes, valid for the call) and the two flag words
+ * the pin's SendControlsToScripts posts (head_ctrl_held, head_ctrl_change,
+ * ScenePresence.cs 6679-6740 at Pin10); a control head whose agent is null
+ * or short is refused. *head_outcome reports what the drive
  * did with the head (the codes above). The other outputs have the shape of
  * ferroan_executor_region_open's. Returns 0 when the drive ran,
  * 1 on a fault or an engine refusal (text in err), 2 when the record does
@@ -317,6 +328,10 @@ int ferroan_executor_region_continue(FerroanRegion *region, float sim_fps, float
                                      int32_t head_rd_idata,
                                      const uint8_t *head_rd_sdata,
                                      size_t head_rd_sdata_len,
+                                     int32_t head_change,
+                                     const uint8_t *head_ctrl_agent,
+                                     int32_t head_ctrl_held,
+                                     int32_t head_ctrl_change,
                                      uint8_t *says, size_t says_cap, size_t *says_len,
                                      int *truncated, int *trunc_says, int *trunc_bytes,
                                      size_t *trunc_observed, int *queued_state_entry,

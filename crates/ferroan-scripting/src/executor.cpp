@@ -7769,6 +7769,7 @@ int ran_code(int event) {
     case Luau::LSLEvent::Timer: return FERROAN_RAN_TIMER;
     case Luau::LSLEvent::Listen: return FERROAN_RAN_LISTEN;
     case Luau::LSLEvent::RemoteData: return FERROAN_RAN_REMOTE_DATA;
+    case Luau::LSLEvent::Control: return FERROAN_RAN_CONTROL;
     default: return 0;
     }
 }
@@ -8514,7 +8515,9 @@ void populate_start(IEnvironment &environment, lua_State *L) {
 }
 
 // `changed(integer)` takes an LSL integer, the same push the memory
-// functions use (llsl.cpp 1374-1385).
+// functions use (llsl.cpp 1374-1385). The context is the mask's address —
+// `session.change` for the start's own post, `head.change` for a changed
+// head (Q507); both are `int32_t`, and the drive picks the source.
 void push_start_change(lua_State *handler, void *ctx) {
     luaSL_pushnativeinteger(handler, *static_cast<const int32_t *>(ctx));
 }
@@ -8594,6 +8597,20 @@ struct HeadEvent {
     int32_t rd_idata = 0;
     const uint8_t *rd_sdata = nullptr;
     size_t rd_sdata_len = 0;
+    // The `changed` event's mask (Q507): the part's `Changed` flag word the
+    // frame posted, the one integer the handler reads. The start-posted
+    // changed rides `session.change`; this one rides the head, and the
+    // delivery arm pushes whichever the event came from.
+    int32_t change = 0;
+    // The `control` event's values (Q475): the agent's 16 key bytes and the
+    // two flag words the pin's `SendControlsToScripts` posts per registered
+    // script (`ScenePresence.cs` 6679-6740 at Pin10) — the held word and the
+    // edge word, which the handler reads as `level` and `edge`
+    // (`builtins.txt` 1629). The entry refuses a head without the full 16
+    // bytes, so the pusher reads them whole.
+    const uint8_t *ctrl_agent = nullptr; // 16 bytes
+    int32_t ctrl_held = 0;
+    int32_t ctrl_change = 0;
 };
 
 // The `listen()` handler's four arguments (integer channel, string name, key
@@ -8643,6 +8660,23 @@ void push_remote_data_args(lua_State *handler, void *ctx) {
     lua_pushliteral(handler, "");
     luaSL_pushnativeinteger(handler, head->rd_idata);
     lua_pushlstring(handler, reinterpret_cast<const char *>(head->rd_sdata), head->rd_sdata_len);
+}
+
+// The `control()` handler's three arguments (key agent, integer held,
+// integer changed), pushed from the head the drive was handed (Q475): the
+// pin's `SendControlsToScripts` posts the agent's key and the two flag words
+// per registered script (`ScenePresence.cs` 6679-6740 at Pin10), and both
+// the engine's event table (`builtins.txt` 1629, `control(key id, integer
+// level, integer edge)`) and the pin's (`SupportedEventList.cs` 124-131)
+// declare the handler in this order. The key rides the same interned push
+// the listen event's does (`luaSL_pushuuidbytes`, llsl.cpp 1244-1247) — the
+// 16 bytes are the engine's compact form, and the entry refuses a head whose
+// agent is not the full 16, so the push reads them whole.
+void push_control_args(lua_State *handler, void *ctx) {
+    const HeadEvent *head = static_cast<const HeadEvent *>(ctx);
+    luaSL_pushuuidbytes(handler, head->ctrl_agent);
+    luaSL_pushnativeinteger(handler, head->ctrl_held);
+    luaSL_pushnativeinteger(handler, head->ctrl_change);
 }
 
 // Why a drive stopped.
@@ -8706,6 +8740,12 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
     // point takes it keeps a later slice from delivering it twice; the host
     // pops or removes it from its queue on the reported outcome.
     HeadEvent head = head_in;
+    // Whether a head delivered a CHANGED this drive (Q507): the Changed arm
+    // then pushes the head's mask, where a start-posted changed pushes
+    // `session.change`. Set once at the delivery and read once by the arm —
+    // a resumed handler does not re-run the arm, and a start-posted changed
+    // always runs before any head, so the flag cannot misattribute.
+    bool head_changed = false;
     // A kill marker from an earlier drive does not carry over: this drive's
     // `handler_killed` reads only a kill this drive raised (Q353).
     t_host_kill.clear();
@@ -8743,10 +8783,10 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
                 event = Luau::LSLEvent::Changed;
             } else if (head.kind != FERROAN_HEAD_NONE) {
                 // The posted event: the fired timer's TIMER, the region's
-                // LISTEN (P4.6) or the module's REMOTE_DATA (Q443) — the
-                // drained inbound request and send answer, and the open's
-                // own channel. A timer request recorded during this drive
-                // already removed a TIMER — SetTimer's RemovePendingTimerEvent
+                // LISTEN (P4.6), the module's REMOTE_DATA (Q443), the part's
+                // CHANGED (Q507) or the viewer's CONTROL (Q475). A timer
+                // request recorded during this drive already removed a TIMER
+                // — SetTimer's RemovePendingTimerEvent
                 // (PhloxExecutionScheduler.cs 1248) runs while the handler
                 // is in flight, before this delivery point — and a state
                 // without the handler drops it, as the pin's delivery does
@@ -8758,21 +8798,52 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
                     out.finished = session.record.lane_events.empty();
                     return 0;
                 }
-                const uint64_t bit = head.kind == FERROAN_HEAD_TIMER
-                                         ? Luau::LSLEventBit::Timer
-                                         : (head.kind == FERROAN_HEAD_LISTEN
-                                                    ? Luau::LSLEventBit::Listen
-                                                    : Luau::LSLEventBit::RemoteData);
+                // The kind's bit and event in one switch: a kind outside the
+                // five carries no bit, and the check below drops it there as
+                // a state without the handler does — the entry's whitelist
+                // refuses such a head before the drive, so this is the second
+                // line, not the first.
+                uint64_t bit = 0;
+                int kind_event = Luau::LSLEvent::None;
+                switch (head.kind) {
+                case FERROAN_HEAD_TIMER:
+                    bit = Luau::LSLEventBit::Timer;
+                    kind_event = Luau::LSLEvent::Timer;
+                    break;
+                case FERROAN_HEAD_LISTEN:
+                    bit = Luau::LSLEventBit::Listen;
+                    kind_event = Luau::LSLEvent::Listen;
+                    break;
+                case FERROAN_HEAD_REMOTE_DATA:
+                    bit = Luau::LSLEventBit::RemoteData;
+                    kind_event = Luau::LSLEvent::RemoteData;
+                    break;
+                case FERROAN_HEAD_CHANGED:
+                    bit = Luau::LSLEventBit::Changed;
+                    kind_event = Luau::LSLEvent::Changed;
+                    break;
+                case FERROAN_HEAD_CONTROL:
+                    bit = Luau::LSLEventBit::Control;
+                    kind_event = Luau::LSLEvent::Control;
+                    break;
+                default:
+                    break;
+                }
                 if ((script->getEventHandlers() & bit) == 0) {
                     out.head_outcome = FERROAN_HEAD_DROPPED;
                     out.finished = session.record.lane_events.empty();
                     return 0;
                 }
-                event = head.kind == FERROAN_HEAD_TIMER
-                            ? Luau::LSLEvent::Timer
-                            : (head.kind == FERROAN_HEAD_LISTEN
-                                       ? Luau::LSLEvent::Listen
-                                       : Luau::LSLEvent::RemoteData);
+                event = kind_event;
+                if (head.kind == FERROAN_HEAD_CHANGED) {
+                    // The delivery arm pushes the mask this head carries,
+                    // not the start-posted one (Q507). A start-posted changed
+                    // runs before any head — the chain above prefers it — and
+                    // once it has run `changed_owed` is false for the rest of
+                    // the drive, so the flag cannot misattribute a later arm;
+                    // a resumed handler does not re-run the arm at all.
+                    head_changed = true;
+                }
                 out.head_outcome = FERROAN_HEAD_DELIVERED;
                 head.kind = FERROAN_HEAD_NONE;
             } else if (!session.record.lane_events.empty()) {
@@ -8819,7 +8890,11 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
         RunWindow window(*script, kRegionStartQuanta);
         RunResult result;
         if (event == Luau::LSLEvent::Changed) {
-            result = script->callEventHandler(event, push_start_change, &session.change);
+            // The mask comes from whichever source posted this changed (Q507):
+            // the head the drive was handed, or the start's own post.
+            result = script->callEventHandler(event, push_start_change,
+                                              head_changed ? static_cast<void *>(&head.change)
+                                                           : static_cast<void *>(&session.change));
         } else if (event == Luau::LSLEvent::HttpRequest) {
             // The delivered event's bit is raised as the pin's dispatch
             // raises it, and the push carries the post's three arguments
@@ -8840,6 +8915,11 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
             result = script->callEventHandler(event, push_listen_args, &head);
         } else if (event == Luau::LSLEvent::RemoteData) {
             result = script->callEventHandler(event, push_remote_data_args, &head);
+        } else if (event == Luau::LSLEvent::Control) {
+            // The viewer's control event: the agent's key and the two flag
+            // words the head carries (Q475), in the order the handler
+            // declares them.
+            result = script->callEventHandler(event, push_control_args, &head);
         } else if (event == Luau::LSLEvent::Dataserver) {
             // The lane's dataserver event: the query key and the data the
             // call's body posted (the pin's PostDataserverEvent shape). The
@@ -10419,6 +10499,10 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
                                                 size_t head_rd_message_len, int32_t head_rd_idata,
                                                 const uint8_t *head_rd_sdata,
                                                 size_t head_rd_sdata_len,
+                                                int32_t head_change,
+                                                const uint8_t *head_ctrl_agent,
+                                                int32_t head_ctrl_held,
+                                                int32_t head_ctrl_change,
                                                 uint8_t *says, size_t says_cap, size_t *says_len,
                                                 int *truncated, int *trunc_says, int *trunc_bytes,
                                                 size_t *trunc_observed, int *queued_state_entry,
@@ -10477,8 +10561,13 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
     head.rd_idata = head_rd_idata;
     head.rd_sdata = head_rd_sdata;
     head.rd_sdata_len = head_rd_sdata_len;
+    head.change = head_change;
+    head.ctrl_agent = head_ctrl_agent;
+    head.ctrl_held = head_ctrl_held;
+    head.ctrl_change = head_ctrl_change;
     if (head_kind != FERROAN_HEAD_NONE && head_kind != FERROAN_HEAD_TIMER &&
-        head_kind != FERROAN_HEAD_LISTEN && head_kind != FERROAN_HEAD_REMOTE_DATA) {
+        head_kind != FERROAN_HEAD_LISTEN && head_kind != FERROAN_HEAD_REMOTE_DATA &&
+        head_kind != FERROAN_HEAD_CHANGED && head_kind != FERROAN_HEAD_CONTROL) {
         write_cstr(err, err_cap, "unknown posted event kind");
         return 1;
     }
@@ -10495,6 +10584,14 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
          head_rd_message_len > FERROAN_EXECUTOR_POST_KEY_BYTES ||
          head_rd_sdata_len > FERROAN_EXECUTOR_POST_DATA_BYTES)) {
         write_cstr(err, err_cap, "posted remote_data event is not valid");
+        return 1;
+    }
+    // A control head's agent is the fixed 16 bytes the pusher reads whole
+    // (Q475): a null pointer is the only invalid shape — the length is the
+    // type, not a parameter — and a changed head carries nothing but the
+    // mask integer, which needs no check.
+    if (head_kind == FERROAN_HEAD_CONTROL && head_ctrl_agent == nullptr) {
+        write_cstr(err, err_cap, "posted control event is not valid");
         return 1;
     }
     *lane_parked = 0;

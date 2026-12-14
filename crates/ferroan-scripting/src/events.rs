@@ -363,9 +363,31 @@ pub const POST_KEY_BYTES: usize = 64;
 /// `script.remote-data-post-bytes` before the copy.
 pub const POST_DATA_BYTES: usize = 8192;
 
+/// The three values one posted `control` event carries (Q475): the agent's
+/// key and the two flag words the pin's `SendControlsToScripts` posts to
+/// each registered script (`ScenePresence.cs` 6679-6740 at Pin10) —
+/// `localHeld`, the controls the agent holds within the mask `llTakeControls`
+/// asked for, and `localChange`, the held word XOR the last commands word
+/// over the two masks the script holds. The handler reads them as
+/// `control(key id, integer level, integer edge)` (`builtins.txt` 1629, the
+/// pin's own declaration `SupportedEventList.cs` 124-131).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ControlPost {
+    /// The agent's key: the 16 bytes the engine interns as a key — the
+    /// hyphenated text's bytes in order, the way `parse_uuid_str` assembles
+    /// them (`llsl.cpp` 810-905); a frame-side producer takes
+    /// `Uuid::as_bytes()`, the same order.
+    pub agent: [u8; 16],
+    /// `localHeld`: the held controls within the mask the script asked for.
+    pub held: i32,
+    /// `localChange`: the edges since the last posting.
+    pub changed: i32,
+}
+
 /// One event posted to a held session's queue: a fired timer's `TIMER`, a
-/// listen event with its four arguments, or a `remote_data` event with the
-/// module's five (Q443).
+/// listen event with its four arguments, a `remote_data` event with the
+/// module's five (Q443), a `changed` event with a part's mask or a `control`
+/// event with the agent's key and flags (Q432d).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SessionPost {
     /// The `timer` a fired timer wake posts (`PhloxExecutionScheduler.cs`
@@ -377,15 +399,33 @@ pub enum SessionPost {
     /// reads (Q443): the module's pump posts the drained requests and answers,
     /// and the open's own body posts the opened channel.
     RemoteData(RemoteDataPost),
+    /// A `changed` event, with the part's changed mask (Q507's channel): the
+    /// pin fires `TriggerScriptChangedEvent(Changed.X)` from a part's setters
+    /// (`SceneObjectPart.cs` 1273 for the scale, the flag word `Changed`
+    /// carries), and the frame posts the mask to every LSL script of the
+    /// part, as the pin's `DrainPrimLane` posts to every `LSLText` item. A
+    /// script whose state has no `changed()` drops it at delivery, as the
+    /// pin's `FindEventHandler` does.
+    Changed(i32),
+    /// A `control` event, with the agent's key and the two flag words
+    /// (Q475's channel): the pin posts the viewer's control input to the
+    /// scripts holding the controls permission (`SendControlsToScripts`,
+    /// `ScenePresence.cs` 6679-6740).
+    Control(ControlPost),
 }
 
 impl SessionPost {
     /// The admission kind Phlox queues this event under: `timer` is an
-    /// overflow kind, a listen event and a `remote_data` event ordinary ones.
+    /// overflow kind, a listen event, a `remote_data` event, a `changed`
+    /// event and a `control` event ordinary ones — the pin keeps past the
+    /// depth limit only `ON_REZ`, `STATE_ENTRY`, `STATE_EXIT` and `TIMER`
+    /// (`OverflowsQueueLimit`, `PhloxExecutionScheduler.cs` 1996-1997).
     fn posted(&self) -> Posted {
         match self {
             Self::Timer => Posted::Timer,
-            Self::Listen(_) | Self::RemoteData(_) => Posted::Ordinary,
+            Self::Listen(_) | Self::RemoteData(_) | Self::Changed(_) | Self::Control(_) => {
+                Posted::Ordinary
+            }
         }
     }
 }
@@ -398,6 +438,10 @@ enum PostPayload {
     Listen(ListenPost),
     /// A `remote_data` event's five values (Q443).
     Remote(RemoteDataPost),
+    /// A `changed` event's mask (Q507).
+    Changed(i32),
+    /// A `control` event's key and flags (Q475).
+    Control(ControlPost),
 }
 
 /// The front of a [`PostedQueue`], by reference: what one drive is handed to
@@ -410,6 +454,10 @@ pub enum PostRef<'a> {
     Listen(&'a ListenPost),
     /// A `remote_data` event, with its five values (Q443).
     RemoteData(&'a RemoteDataPost),
+    /// A `changed` event, with its mask (Q507).
+    Changed(&'a i32),
+    /// A `control` event, with its key and flags (Q475).
+    Control(&'a ControlPost),
 }
 
 /// One held session's posted-event queue: the kinds ride [`EventQueue`], the
@@ -418,12 +466,15 @@ pub enum PostRef<'a> {
 /// `script.event-retain` readouts), and a posted event's arguments ride a
 /// parallel deque kept in lockstep, so every operation moves both or neither:
 /// a `Timer` kind's slot holds no payload, a `Listen` kind's holds the
-/// listen's arguments and a `RemoteData` kind's holds the event's values.
+/// listen's arguments, a `RemoteData` kind's holds the event's values, a
+/// `Changed` kind's its mask and a `Control` kind's its key and flags
+/// (Q432d).
 ///
 /// This is the queue a fired timer's `TIMER` waits in while its script sleeps
-/// and a listen event waits in while its script is busy (P4.6), and the queue
-/// a `remote_data` event waits in the same way (Q443). Delivery takes the
-/// front, as that queue runs.
+/// and a listen event waits in while its script is busy (P4.6), the queue a
+/// `remote_data` event waits in the same way (Q443), and — since Q432d — the
+/// queue a `changed` or `control` event waits in. Delivery takes the front,
+/// as that queue runs.
 #[derive(Debug, Default)]
 pub struct PostedQueue {
     kinds: EventQueue,
@@ -455,6 +506,8 @@ impl PostedQueue {
             Some(None) => Some(PostRef::Timer),
             Some(Some(PostPayload::Listen(listen))) => Some(PostRef::Listen(listen)),
             Some(Some(PostPayload::Remote(remote))) => Some(PostRef::RemoteData(remote)),
+            Some(Some(PostPayload::Changed(change))) => Some(PostRef::Changed(change)),
+            Some(Some(PostPayload::Control(control))) => Some(PostRef::Control(control)),
             None => None,
         }
     }
@@ -469,6 +522,8 @@ impl PostedQueue {
             SessionPost::Timer => None,
             SessionPost::Listen(listen) => Some(PostPayload::Listen(listen)),
             SessionPost::RemoteData(remote) => Some(PostPayload::Remote(remote)),
+            SessionPost::Changed(change) => Some(PostPayload::Changed(change)),
+            SessionPost::Control(control) => Some(PostPayload::Control(control)),
         };
         self.payloads.push_back(payload);
         true
@@ -482,7 +537,20 @@ impl PostedQueue {
             None => Some(SessionPost::Timer),
             Some(PostPayload::Listen(listen)) => Some(SessionPost::Listen(listen)),
             Some(PostPayload::Remote(remote)) => Some(SessionPost::RemoteData(remote)),
+            Some(PostPayload::Changed(change)) => Some(SessionPost::Changed(change)),
+            Some(PostPayload::Control(control)) => Some(SessionPost::Control(control)),
         }
+    }
+
+    /// Whether a `control` event already waits (Q475): the pin does not queue
+    /// a control whose change word is zero — the viewer repeating held keys,
+    /// nothing new — while a control waits (`IsNullChangeControl` +
+    /// `ControlQueued`, `PhloxExecutionScheduler.cs` 1860-1865 and
+    /// 2000-2008, Halcyon's client-spam rule).
+    pub fn has_control(&self) -> bool {
+        self.payloads
+            .iter()
+            .any(|payload| matches!(payload, Some(PostPayload::Control(_))))
     }
 
     /// Remove the oldest queued timer event, if one waits (pin9
@@ -498,14 +566,17 @@ impl PostedQueue {
     }
 
     /// The waiting kinds' names, front first, for the recorded queue phrase:
-    /// `TIMER` for a fired timer's event, `LISTEN` for a listen event and
-    /// `REMOTE_DATA` for a remote-data event (Q443), as the harness's
+    /// `TIMER` for a fired timer's event, `LISTEN` for a listen event,
+    /// `REMOTE_DATA` for a remote-data event (Q443), `CHANGED` for a changed
+    /// event and `CONTROL` for a control event (Q432d), as the harness's
     /// `QueueText` spells the event types.
     pub fn kind_names(&self) -> impl Iterator<Item = &'static str> + '_ {
         self.payloads.iter().map(|payload| match payload {
             None => "TIMER",
             Some(PostPayload::Listen(_)) => "LISTEN",
             Some(PostPayload::Remote(_)) => "REMOTE_DATA",
+            Some(PostPayload::Changed(_)) => "CHANGED",
+            Some(PostPayload::Control(_)) => "CONTROL",
         })
     }
 }
@@ -1965,6 +2036,14 @@ mod tests {
         })
     }
 
+    fn control(agent: [u8; 16], held: i32, changed: i32) -> SessionPost {
+        SessionPost::Control(ControlPost {
+            agent,
+            held,
+            changed,
+        })
+    }
+
     /// The posted queue keeps arrival order with its arguments, takes the
     /// front, and reports the recorded phrase.
     #[test]
@@ -2040,6 +2119,77 @@ mod tests {
         assert_eq!(queue.pop(), Some(remote_data(b'2', 2)));
         assert_eq!(queue.pop(), Some(remote_data(b'3', 3)));
         assert_eq!(queue.pop(), None);
+        assert!(queue.is_empty());
+    }
+
+    /// The `changed` and `control` events (Q432d) join the posted queue with
+    /// their arguments: the changed mask and the control's key and flags ride
+    /// the payload deque in lockstep with the kinds, the recorded phrase names
+    /// the waiting kinds in order, and the front ref names the payload the
+    /// drive reads.
+    #[test]
+    fn the_posted_queue_keeps_changed_and_control_events() {
+        let mut queue = PostedQueue::new();
+        assert!(queue.push(SessionPost::Changed(8)));
+        assert!(queue.push(control([0x74; 16], 4, 2)));
+        assert!(queue.push(SessionPost::Changed(0x400)));
+        assert_eq!(queue.len(), 3);
+        assert_eq!(
+            queue.kind_names().collect::<Vec<_>>(),
+            ["CHANGED", "CONTROL", "CHANGED"],
+            "the recorded phrase is not the waiting kinds in order"
+        );
+        assert!(queue.has_control(), "the queued control is not spotted");
+        assert_eq!(queue.pop(), Some(SessionPost::Changed(8)));
+        assert_eq!(
+            queue.front(),
+            Some(PostRef::Control(&ControlPost {
+                agent: [0x74; 16],
+                held: 4,
+                changed: 2,
+            })),
+            "the front is not the queued control with its arguments"
+        );
+        assert_eq!(
+            queue.pop(),
+            Some(control([0x74; 16], 4, 2)),
+            "the control event lost its arguments"
+        );
+        assert!(
+            !queue.has_control(),
+            "a popped control still holds the queue"
+        );
+        assert_eq!(
+            queue.pop(),
+            Some(SessionPost::Changed(0x400)),
+            "the changed behind the control is gone or lost its mask"
+        );
+        assert_eq!(queue.pop(), None);
+        assert!(queue.is_empty());
+    }
+
+    /// `has_control` spots a queued control and nothing else — the read the
+    /// command loop takes for the pin's zero-change rule (`IsNullChangeControl`
+    /// + `ControlQueued`, `PhloxExecutionScheduler.cs` 1860-1865 and
+    /// 2000-2008): a changed mask and a timer are not controls, and an empty
+    /// queue holds none.
+    #[test]
+    fn has_control_spots_only_a_queued_control() {
+        let mut queue = PostedQueue::new();
+        assert!(!queue.has_control(), "an empty queue holds a control");
+        assert!(queue.push(SessionPost::Changed(8)));
+        assert!(queue.push(SessionPost::Timer));
+        assert!(
+            !queue.has_control(),
+            "a changed or a timer reads as a control"
+        );
+        assert!(queue.push(control([0; 16], 1, 0)));
+        assert!(queue.has_control());
+        assert_eq!(queue.pop(), Some(SessionPost::Changed(8)));
+        assert_eq!(queue.pop(), Some(SessionPost::Timer));
+        assert!(queue.has_control(), "the queue lost its control");
+        assert_eq!(queue.pop(), Some(control([0; 16], 1, 0)));
+        assert!(!queue.has_control());
         assert!(queue.is_empty());
     }
 
