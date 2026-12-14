@@ -713,11 +713,18 @@ fn required<'a>(wrapper: &'a Element, name: &str) -> Result<&'a Element, Failure
 }
 
 /// `bool.Parse`: `true` or `false`, in any case, and nothing else. The pin's
-/// `bool.Parse` trims exactly the Unicode white set — measured on .NET 10 at
-/// the pin and recorded in `fixtures/experience/whitespace.json`, the set
-/// Rust's `trim` carries — so the element's text trims here as it does there.
+/// `bool.Parse` trims the Unicode white set — measured on .NET 10 at the pin
+/// and recorded in `fixtures/experience/whitespace.json`, the set Rust's
+/// `trim` carries — plus runs of NULs on both ends, repeated and
+/// interleaved (the round-6 probe: a NUL-padded `True` reads, an interior
+/// NUL throws), so the element's text trims here as it does there.
 fn parse_flag(element: &Element, what: &str) -> Result<bool, Failure> {
-    match element.text().trim().to_ascii_lowercase().as_str() {
+    match element
+        .text()
+        .trim_matches(|c: char| c.is_whitespace() || c == char::from(0u8))
+        .to_ascii_lowercase()
+        .as_str()
+    {
         "true" => Ok(true),
         "false" => Ok(false),
         _ => Err(Failure::Object(format!("{what} is not a boolean"))),
@@ -795,8 +802,9 @@ fn experience_key(wrapper: &Element) -> Result<Option<Uuid>, Failure> {
 
 /// `<LHeapUse>`: the pin's `int.Parse` (`XMRInstCtor.cs` 701-703) — malformed
 /// fails the load. The text reaches the parser untouched: the pin's numeric
-/// parse trims U+0009 through U+000D and space only (measured on .NET 10),
-/// the rule [`parse_int32`] applies; a Rust `trim` would admit more.
+/// parse drops a trailing run of NULs and trims U+0009 through U+000D and
+/// space only (measured on .NET 10; the round-6 probe records the NULs), the
+/// rule [`parse_int32`] applies; a Rust `trim` would admit more.
 fn local_heap_use(wrapper: &Element) -> Result<Option<i32>, Failure> {
     let Some(element) = wrapper.child("LHeapUse") else {
         return Ok(None);
@@ -815,11 +823,14 @@ fn parse_uuid_field(text: &str, what: &str) -> Result<Uuid, Failure> {
         .ok_or_else(|| Failure::Object(format!("{what} is not a UUID")))
 }
 
-/// `Int32.Parse(text)` with the default `NumberStyles.Integer`: surrounding
-/// white, an optional sign and digits, and nothing else; overflow and anything
-/// else throw.
+/// `Int32.Parse(text)` with the default `NumberStyles.Integer`: a trailing
+/// run of NULs dropped first (the runtime parser's, as the round-6 probe
+/// records — `42` with a trailing NUL reads 42 while NUL-then-white, a
+/// leading NUL and an interior one throw), then surrounding numeric white,
+/// an optional sign and digits, and nothing else; overflow and anything else
+/// throw. [`parse_i64`] drops the NULs the same way.
 fn parse_int32(text: &str, what: &str) -> Result<i32, Failure> {
-    let trimmed = trim_number_white(text);
+    let trimmed = trim_number_white(text.trim_end_matches(char::from(0u8)));
     let (negative, digits) = match trimmed.strip_prefix('-') {
         Some(rest) => (true, rest),
         None => (false, trimmed.strip_prefix('+').unwrap_or(trimmed)),
@@ -1064,9 +1075,7 @@ fn typed_value_body(element: &Element, values: &mut ValueBudget) -> Result<Param
         "System.Int32" => parse_int32(&text, "param").map(ParamValue::Integer),
         "System.Int64" => parse_i64(&text, "param").map(ParamValue::Long),
         "System.Double" => parse_float_kind(&text, "param").map(ParamValue::Float),
-        "System.Single" => {
-            parse_float_kind(&text, "param").map(|value| ParamValue::Single(value as f32))
-        }
+        "System.Single" => parse_single_kind(&text, "param").map(ParamValue::Single),
         "System.String" => Ok(ParamValue::Text(text)),
         "System.Boolean" => parse_bool(&text).map(ParamValue::Bool),
         "OpenSim.Region.ScriptEngine.Shared.LSL_Types+LSLInteger" => {
@@ -1101,9 +1110,18 @@ fn typed_value_body(element: &Element, values: &mut ValueBudget) -> Result<Param
     }
 }
 
-/// `bool.Parse`: the two words, in any case.
+/// `bool.Parse`, as `Convert.ChangeType` reaches it for `System.Boolean`
+/// (`XMRInstCtor.cs` 1332-1364): the two words, in any case, on the text
+/// trimmed of the Unicode white set and of NULs on both ends, repeated and
+/// mixed — the measured set (`fixtures/experience/whitespace.json` for the
+/// white characters, the round-6 probe for the NULs: a NUL-padded word
+/// reads on either end in any count, an interior NUL throws).
 fn parse_bool(text: &str) -> Result<bool, Failure> {
-    match trim_number_white(text).to_ascii_lowercase().as_str() {
+    match text
+        .trim_matches(|c: char| c.is_whitespace() || c == char::from(0u8))
+        .to_ascii_lowercase()
+        .as_str()
+    {
         "true" => Ok(true),
         "false" => Ok(false),
         _ => Err(Failure::Object(
@@ -1113,9 +1131,10 @@ fn parse_bool(text: &str) -> Result<bool, Failure> {
 }
 
 /// `Int64.Parse` with `NumberStyles.Integer`, as `Convert.ChangeType` reaches
-/// it for `System.Int64`.
+/// it for `System.Int64`: the same trailing-NUL drop and digit rule
+/// [`parse_int32`] applies.
 fn parse_i64(text: &str, what: &str) -> Result<i64, Failure> {
-    let trimmed = trim_number_white(text);
+    let trimmed = trim_number_white(text.trim_end_matches(char::from(0u8)));
     let (negative, digits) = match trimmed.strip_prefix('-') {
         Some(rest) => (true, rest),
         None => (false, trimmed.strip_prefix('+').unwrap_or(trimmed)),
@@ -1129,21 +1148,179 @@ fn parse_i64(text: &str, what: &str) -> Result<i64, Failure> {
     Ok(if negative { -parsed } else { parsed })
 }
 
-/// `Double.Parse` / `Single.Parse` with their default styles
-/// (`NumberStyles.Float | NumberStyles.AllowThousands`; `Convert.ChangeType`
-/// reaches the same for the two): the [`ferroan_llsd::parse_double`] rule plus
-/// the group separators that style accepts. The rule is the measured one from
-/// `ferroan-scene`'s OAR console port (`oar/console.rs` `parse_rotation`): a
-/// leading comma fails, and every other comma is removed, which is what the
-/// overload did to `1,23`, `1,,234` and `12,34`.
+/// `Double.Parse` / `Double.TryParse` with their default styles, as
+/// `Convert.ChangeType` reaches them for `System.Double`
+/// (`XMRInstCtor.cs` 1332-1364) and as the guarded `scrpTime` and the
+/// strict `mEvtDly` call them (`XMRInstCtor.cs` 654-664):
+/// [`runtime_double`]'s rule.
 fn parse_float_kind(text: &str, what: &str) -> Result<f64, Failure> {
-    let trimmed = trim_number_white(text);
-    if trimmed.starts_with(',') {
-        return Err(Failure::Object(format!("{what} is not a number")));
+    runtime_double(text).ok_or_else(|| Failure::Object(format!("{what} is not a number")))
+}
+
+/// `Convert.ChangeType(text, typeof(float))` for `System.Single`
+/// (`XMRInstCtor.cs` 1332-1364): [`runtime_single`]'s rule.
+fn parse_single_kind(text: &str, what: &str) -> Result<f32, Failure> {
+    runtime_single(text).ok_or_else(|| Failure::Object(format!("{what} is not a number")))
+}
+
+/// The runtime's numeric body for the float conversions, as they all reach
+/// it — `Convert.ChangeType`, `Convert.ToSingle`/`ToDouble` and
+/// `Double.Parse`/`TryParse` share the parser (the round-6 probe, runtime
+/// 10.0.14 under the culture the pin fixes, recorded 2026-12-14): a
+/// trailing run of NULs dropped first, then the numeric white set, then the
+/// en-US group rule, then the ASCII keyword family refused before Rust's
+/// parser sees it. The shape is `ferroan-scene`'s measured `to_single` (the
+/// Q73 probe), which this round's probe re-confirms at both float widths.
+/// The integer paths drop the same trailing NUL run — [`parse_int32`] and
+/// [`parse_i64`] — and keep the `NumberStyles.Integer` digit rule.
+fn runtime_numeric_body(text: &str) -> Option<String> {
+    let trimmed = trim_number_white(text.trim_end_matches(char::from(0u8)));
+    if trimmed.is_empty() {
+        return None;
     }
-    let stripped: String = trimmed.chars().filter(|c| *c != ',').collect();
-    ferroan_llsd::parse_double(&stripped)
-        .ok_or_else(|| Failure::Object(format!("{what} is not a number")))
+    let plain = strip_en_us_groups(trimmed)?;
+    if is_refused_keyword(&plain) {
+        return None;
+    }
+    Some(plain)
+}
+
+/// The en-US group rule, stripped the way the runtime's parser strips it:
+/// a comma is a group separator only in the integer portion and only after
+/// a digit. Later groups may be empty or any width, and a trailing comma is
+/// kept; a leading comma, or a comma in the fraction or the exponent, fails
+/// (the probe: `1,000`, `1,,024`, `1024,`, `1,000.5` and `12,345.678e1`
+/// read; `1.2,3` and `1e1,2` throw).
+fn strip_en_us_groups(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let mut index = 0;
+    let mut out = String::with_capacity(text.len());
+    if bytes[0] == b'+' || bytes[0] == b'-' {
+        out.push(bytes[0] as char);
+        index = 1;
+    }
+    let mut seen_digit = false;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if byte.is_ascii_digit() {
+            seen_digit = true;
+            out.push(byte as char);
+            index += 1;
+            continue;
+        }
+        if byte == b',' {
+            if !seen_digit {
+                return None;
+            }
+            index += 1;
+            continue;
+        }
+        break;
+    }
+    if index < bytes.len() {
+        let rest = &text[index..];
+        if rest.as_bytes().contains(&b',') {
+            return None;
+        }
+        out.push_str(rest);
+    }
+    if out.is_empty() || out == "+" || out == "-" {
+        return None;
+    }
+    Some(out)
+}
+
+/// `[+-]?(inf|infinity|nan)` in any case: the ASCII keyword family the
+/// runtime refuses under the reference culture and Rust's parser accepts,
+/// so the numeric path refuses it before parsing. The words the runtime
+/// does read as special values — the `nan` word and the culture's infinity
+/// symbol — are [`special_word`]'s, not this family's: a NUL-padded or
+/// otherwise malformed spelling never reaches them.
+fn is_refused_keyword(text: &str) -> bool {
+    let bare = match text.as_bytes().first() {
+        Some(b'+') | Some(b'-') => &text[1..],
+        _ => text,
+    };
+    bare.eq_ignore_ascii_case("inf")
+        || bare.eq_ignore_ascii_case("infinity")
+        || bare.eq_ignore_ascii_case("nan")
+}
+
+/// The runtime's special words, read on the Unicode-trimmed text with no
+/// NUL strip: the `nan` family and the en-US infinity symbol with an
+/// optional `+` and a required `-`. A NUL-padded spelling is not a word
+/// here and throws, as the probe records for a NUL-padded `nan`.
+enum SpecialWord {
+    Nan,
+    PosInf,
+    NegInf,
+}
+
+fn special_word(text: &str) -> Option<SpecialWord> {
+    let trimmed = text.trim();
+    let (sign, word) = match trimmed.as_bytes().first() {
+        Some(b'+') | Some(b'-') => (&trimmed[..1], &trimmed[1..]),
+        _ => ("", trimmed),
+    };
+    if word.eq_ignore_ascii_case("nan") {
+        // The runtime's NaN carries its sign bit under every spelling.
+        return Some(SpecialWord::Nan);
+    }
+    if word == "\u{221E}" {
+        return Some(if sign == "-" {
+            SpecialWord::NegInf
+        } else {
+            SpecialWord::PosInf
+        });
+    }
+    None
+}
+
+/// The runtime's float grammar at double width: the numeric body rides
+/// [`ferroan_llsd::parse_double`]'s rule — its syntax gate over Rust's
+/// correctly-rounded f64 parse, plus the culture's infinity symbols — and
+/// the special-value fallback reads the `nan` word at the runtime's bits
+/// on the Unicode-trimmed text, where the NUL-padded spellings stay
+/// refused.
+fn runtime_double(text: &str) -> Option<f64> {
+    if let Some(body) = runtime_numeric_body(text)
+        && let Some(value) = ferroan_llsd::parse_double(&body)
+    {
+        return Some(value);
+    }
+    match special_word(text) {
+        // The probe's double bits: the runtime's NaN at its sign-bit
+        // spelling and the infinity symbols at the culture's infinities.
+        Some(SpecialWord::Nan) => Some(f64::from_bits(0xfff8_0000_0000_0000)),
+        Some(SpecialWord::PosInf) => Some(f64::INFINITY),
+        Some(SpecialWord::NegInf) => Some(f64::NEG_INFINITY),
+        None => None,
+    }
+}
+
+/// The same grammar at single width. The decimal body parses at float
+/// width directly: the runtime rounds the text once, and an f64 route
+/// double-rounds (the probe reads the text one part in 1e17 above the f32
+/// midpoint as `0x3F800001`, where the double route lands on the midpoint
+/// and ties to even). Out-of-range text saturates to the runtime's
+/// infinities and zeroes, as the probe and the Q73 battery record — the
+/// parser never refuses a range. The `nan` word and the infinity symbol
+/// answer at the runtime's own bits.
+fn runtime_single(text: &str) -> Option<f32> {
+    if let Some(body) = runtime_numeric_body(text)
+        && let Some(value) = body
+            .parse::<f32>()
+            .ok()
+            .or_else(|| ferroan_llsd::parse_double(&body).map(|value| value as f32))
+    {
+        return Some(value);
+    }
+    match special_word(text) {
+        Some(SpecialWord::Nan) => Some(f32::from_bits(0xffc0_0000)),
+        Some(SpecialWord::PosInf) => Some(f32::INFINITY),
+        Some(SpecialWord::NegInf) => Some(f32::NEG_INFINITY),
+        None => None,
+    }
 }
 
 /// `LSLInteger(ReadOnlySpan<char>)` (`LSL_Types.cs` 2574-2658): leading
@@ -1993,6 +2170,235 @@ mod tests {
         );
     }
 
+    /// The round-6 probe (runtime 10.0.14, en-US, recorded 2026-12-14): the
+    /// `System.Boolean` parameter reaches `bool.Parse` through
+    /// `Convert.ChangeType` (`XMRInstCtor.cs` 1332-1364), whose trim set is
+    /// the Unicode white set plus NULs on both ends, repeated and mixed — a
+    /// NUL-padded word reads on either end, in any count and interleaved
+    /// with white, while an interior NUL throws. The `<Running>` and
+    /// `<DoGblInit>` flags reach the same method (`XMRInstCtor.cs`
+    /// 646-650); the white set alone is what
+    /// `fixtures/experience/whitespace.json` records.
+    #[test]
+    fn boolean_reads_take_the_measured_trim_set_and_nuls() {
+        let nul = char::from(0u8);
+        let nbsp = '\u{A0}';
+        for (text, expected) in [
+            (format!("{nbsp}true{nbsp}"), true),
+            (format!("true{nul}"), true),
+            (format!("{nul}false"), false),
+            (format!("true{nul}{nbsp}"), true),
+            (format!("{nul}{nul}true"), true),
+            (format!("{nbsp}TRUE{nbsp}"), true),
+        ] {
+            let body = format!(
+                r#"{REQUIRED_HEAD}<EventQueue><Event Name="e"><param type="System.Boolean">{text}</param></Event></EventQueue>"#
+            );
+            let parsed = parse(document(&minimal_blob(), &body).as_bytes()).unwrap();
+            assert_eq!(
+                parsed.queue[0].params[0],
+                ParamValue::Bool(expected),
+                "{text:?} must read {expected}"
+            );
+        }
+        // The interior stays exact and the two words stay the only words.
+        for text in [
+            format!("t{nul}rue"),
+            format!("{nbsp}yes{nbsp}"),
+            "1".to_string(),
+            String::new(),
+        ] {
+            let body = format!(
+                r#"{REQUIRED_HEAD}<EventQueue><Event Name="e"><param type="System.Boolean">{text}</param></Event></EventQueue>"#
+            );
+            assert!(
+                matches!(
+                    parse(document(&minimal_blob(), &body).as_bytes()),
+                    Err(Failure::Object(_))
+                ),
+                "{text:?} must fail the load"
+            );
+        }
+        // The flags read the same way: a NUL-padded `<Running>` loads.
+        let head = format!(
+            r#"<Running>True{nul}</Running><DoGblInit>False</DoGblInit><Permissions granter="{GRANTER}" mask="7"/>"#
+        );
+        let parsed = parse(document(&minimal_blob(), &head).as_bytes()).unwrap();
+        assert!(parsed.running);
+    }
+
+    /// The round-6 probe: `System.Single` reads through
+    /// `Convert.ChangeType(text, typeof(float))` (`XMRInstCtor.cs`
+    /// 1332-1364), and the runtime parses the decimal once at float width —
+    /// the text one part in 1e17 above the f32 midpoint reads the bit above
+    /// the midpoint, where an f64 route lands on the midpoint and ties to
+    /// even — saturates past the range to the runtime's infinities and
+    /// zeroes instead of refusing, reads the en-US group separators, drops
+    /// trailing NULs, and reads the `nan` word and the culture's infinity
+    /// symbol at the runtime's bits (the symbol's spelling is recorded by
+    /// the Q73 probe; the NaN bits by this round's).
+    #[test]
+    fn single_param_rounds_once_at_float_width() {
+        let nul = char::from(0u8);
+        let nbsp = '\u{A0}';
+        let inf = '\u{221E}';
+        let rows: Vec<(String, u32)> = vec![
+            ("1.000000059604644785390625".to_string(), 0x3F80_0001),
+            ("1.000000059604644775390625".to_string(), 0x3F80_0000),
+            ("1e40".to_string(), 0x7F80_0000),
+            ("1e400".to_string(), 0x7F80_0000),
+            ("3.4028235e38".to_string(), 0x7F7F_FFFF),
+            ("3.4028236e38".to_string(), 0x7F80_0000),
+            ("1e-400".to_string(), 0x0000_0000),
+            ("1e-45".to_string(), 0x0000_0001),
+            ("5e-46".to_string(), 0x0000_0000),
+            ("1,000".to_string(), 0x447A_0000),
+            ("12,345.678e1".to_string(), 0x47F1_2064),
+            ("-0.0".to_string(), 0x8000_0000),
+            ("nan".to_string(), 0xFFC0_0000),
+            (format!("12{nul}"), 0x4140_0000),
+            (format!(" 12{nul}"), 0x4140_0000),
+            (inf.to_string(), 0x7F80_0000),
+            (format!("-{inf}"), 0xFF80_0000),
+            // The no-break-space-padded symbol: the Q73 probe records it
+            // reading at the infinity bits, and the special-word fallback
+            // trims the full Unicode white set to get there.
+            (format!("{nbsp}{inf}"), 0x7F80_0000),
+        ];
+        for (text, bits) in rows {
+            let body = format!(
+                r#"{REQUIRED_HEAD}<EventQueue><Event Name="e"><param type="System.Single">{text}</param></Event></EventQueue>"#
+            );
+            let parsed = parse(document(&minimal_blob(), &body).as_bytes()).unwrap();
+            match &parsed.queue[0].params[0] {
+                ParamValue::Single(value) => assert_eq!(
+                    value.to_bits(),
+                    bits,
+                    "{text:?} must read the bits {bits:#010X}"
+                ),
+                other => panic!("{text:?} must read a Single, got {other:?}"),
+            }
+        }
+        // The refused spellings fail the whole load, as the probe's
+        // FormatException rows do: a misplaced group separator, the
+        // no-break space the numeric white set refuses, the NUL placements
+        // the parser refuses, the sign-then-space text and the ASCII
+        // infinity family.
+        for text in [
+            "1.2,3".to_string(),
+            "1e1,2".to_string(),
+            format!("{nbsp}12"),
+            format!("{nul}12"),
+            format!("12{nul}\t"),
+            format!("12{nul} "),
+            "+ 12".to_string(),
+            "inf".to_string(),
+            "Infinity".to_string(),
+            format!("nan{nul}"),
+        ] {
+            let body = format!(
+                r#"{REQUIRED_HEAD}<EventQueue><Event Name="e"><param type="System.Single">{text}</param></Event></EventQueue>"#
+            );
+            assert!(
+                matches!(
+                    parse(document(&minimal_blob(), &body).as_bytes()),
+                    Err(Failure::Object(_))
+                ),
+                "{text:?} must fail the load"
+            );
+        }
+    }
+
+    /// The round-6 probe: every numeric conversion in the load shares the
+    /// runtime's parser — `Convert.ChangeType` for the typed parameters and
+    /// `Double.TryParse`/`Double.Parse` for the guarded timer and the delay
+    /// — and its grammar is the measured one: the en-US group separators in
+    /// the integer portion only, trailing NULs, the numeric white set, and
+    /// the special words on the Unicode-trimmed text (the no-break-space-
+    /// padded `NaN` reads at the runtime's bits, as `docs/found/Q73.md`
+    /// records for the same grammar at single width, while a NUL-padded
+    /// spelling throws).
+    #[test]
+    fn numeric_reads_take_the_runtime_s_grammar() {
+        let nul = char::from(0u8);
+        let nbsp = '\u{A0}';
+        let inf = '\u{221E}';
+        // The double parameter reads at its own width: the group spellings
+        // at the bits the probe records, the sign of a negative zero kept,
+        // the overflow saturating, and the special words at the runtime's
+        // NaN and infinity bits.
+        for (text, bits) in [
+            ("1,23".to_string(), 0x405E_C000_0000_0000u64),
+            ("1024,".to_string(), 0x4090_0000_0000_0000),
+            ("0.1".to_string(), 0x3FB9_9999_9999_999A),
+            ("-0.0".to_string(), 0x8000_0000_0000_0000),
+            ("1e400".to_string(), 0x7FF0_0000_0000_0000),
+            ("nan".to_string(), 0xFFF8_0000_0000_0000),
+            (format!("12{nul}"), 0x4028_0000_0000_0000),
+            (format!("{nbsp}NaN{nbsp}"), 0xFFF8_0000_0000_0000),
+            (inf.to_string(), 0x7FF0_0000_0000_0000),
+        ] {
+            let body = format!(
+                r#"{REQUIRED_HEAD}<EventQueue><Event Name="e"><param type="System.Double">{text}</param></Event></EventQueue>"#
+            );
+            let parsed = parse(document(&minimal_blob(), &body).as_bytes()).unwrap();
+            match &parsed.queue[0].params[0] {
+                ParamValue::Float(value) => assert_eq!(
+                    value.to_bits(),
+                    bits,
+                    "{text:?} must read the bits {bits:#018X}"
+                ),
+                other => panic!("{text:?} must read a Float, got {other:?}"),
+            }
+        }
+        // The refused spellings fail the whole load.
+        for text in [
+            "1.2,3".to_string(),
+            "1e1,2".to_string(),
+            format!("{nbsp}12"),
+            format!("{nul}12"),
+            format!("12{nul}\t"),
+            format!("12{nul} "),
+            "+ 12".to_string(),
+            "inf".to_string(),
+            "Infinity".to_string(),
+            format!("nan{nul}"),
+        ] {
+            let body = format!(
+                r#"{REQUIRED_HEAD}<EventQueue><Event Name="e"><param type="System.Double">{text}</param></Event></EventQueue>"#
+            );
+            assert!(
+                matches!(
+                    parse(document(&minimal_blob(), &body).as_bytes()),
+                    Err(Failure::Object(_))
+                ),
+                "{text:?} must fail the load"
+            );
+        }
+        // The guarded timer ignores a malformed text and keeps a NUL-padded
+        // one; the delay fails the load on the malformed text.
+        let body = format!("{REQUIRED_HEAD}<scrpTime>12{nul}</scrpTime>");
+        let parsed = parse(document(&minimal_blob(), &body).as_bytes()).unwrap();
+        assert_eq!(parsed.scrp_time, Some(12.0));
+        let body = format!("{REQUIRED_HEAD}<scrpTime>1.2,3</scrpTime>");
+        let parsed = parse(document(&minimal_blob(), &body).as_bytes()).unwrap();
+        assert_eq!(parsed.scrp_time, None);
+        let body = format!("{REQUIRED_HEAD}<scrpTime>{nbsp}NaN{nbsp}</scrpTime>");
+        let parsed = parse(document(&minimal_blob(), &body).as_bytes()).unwrap();
+        assert_eq!(
+            parsed.scrp_time.map(f64::to_bits),
+            Some(0xFFF8_0000_0000_0000)
+        );
+        let body = format!("{REQUIRED_HEAD}<mEvtDly>12{nul}</mEvtDly>");
+        let parsed = parse(document(&minimal_blob(), &body).as_bytes()).unwrap();
+        assert_eq!(parsed.min_event_delay, Some(12.0));
+        let body = format!("{REQUIRED_HEAD}<mEvtDly>1.2,3</mEvtDly>");
+        assert!(matches!(
+            parse(document(&minimal_blob(), &body).as_bytes()),
+            Err(Failure::Object(_))
+        ));
+    }
+
     #[test]
     fn list_items_nest() {
         let body = format!(
@@ -2530,19 +2936,50 @@ mod tests {
         assert!(parse_int32("abc", "t").is_err());
         assert!(parse_int32("", "t").is_err());
         assert!(parse_int32("  ", "t").is_err());
+        // The round-6 probe (runtime 10.0.14, en-US, recorded 2026-12-14):
+        // the integer parser drops a trailing run of NULs — `42` with NULs,
+        // and white-then-NUL, read 42 — while NUL-then-white, a leading NUL
+        // and an interior NUL throw, as does a grouped text.
+        let nul = char::from(0u8);
+        assert_eq!(parse_int32(&format!("42{nul}"), "t").unwrap(), 42);
+        assert_eq!(parse_int32(&format!(" 42{nul}"), "t").unwrap(), 42);
+        assert_eq!(parse_int32(&format!("42{nul}{nul}"), "t").unwrap(), 42);
+        assert!(parse_int32(&format!("42{nul} "), "t").is_err());
+        assert!(parse_int32(&format!("{nul}42"), "t").is_err());
+        assert!(parse_int32(&format!("4{nul}2"), "t").is_err());
+        assert!(parse_int32("1,000", "t").is_err());
     }
 
     #[test]
     fn float_kind_comma_rule() {
-        // The measured rule from the OAR console port: a leading comma
-        // fails, and every other comma is removed.
+        // The runtime's group rule, as the round-6 probe and the Q73
+        // battery record it: a comma is a group separator only in the
+        // integer portion and only after a digit; a leading comma, or a
+        // comma in the fraction or the exponent, fails.
         assert_eq!(parse_float_kind("1.5", "t").unwrap(), 1.5);
         assert_eq!(parse_float_kind("1,234.5", "t").unwrap(), 1234.5);
         assert_eq!(parse_float_kind("1,23", "t").unwrap(), 123.0);
         assert_eq!(parse_float_kind("1,,234", "t").unwrap(), 1234.0);
+        assert_eq!(parse_float_kind("1024,", "t").unwrap(), 1024.0);
         assert!(parse_float_kind(",1.5", "t").is_err());
+        assert!(parse_float_kind("1.2,3", "t").is_err());
+        assert!(parse_float_kind("1e1,2", "t").is_err());
         assert!(parse_float_kind("abc", "t").is_err());
         assert!(parse_float_kind("", "t").is_err());
+        // The trailing-NUL drop and the special words ride the same rule:
+        // a NUL-padded number reads, a NUL behind white does not, a
+        // no-break-space-padded number never does, and the `nan` word
+        // reads at the runtime's bits while a NUL-padded spelling throws.
+        let nul = char::from(0u8);
+        let nbsp = '\u{A0}';
+        assert_eq!(parse_float_kind(&format!("12{nul}"), "t").unwrap(), 12.0);
+        assert!(parse_float_kind(&format!("12{nul}\t"), "t").is_err());
+        assert!(parse_float_kind(&format!("{nbsp}12"), "t").is_err());
+        assert!(parse_float_kind(&format!("nan{nul}"), "t").is_err());
+        assert_eq!(
+            parse_float_kind("nan", "t").unwrap().to_bits(),
+            0xFFF8_0000_0000_0000
+        );
     }
 
     #[test]
