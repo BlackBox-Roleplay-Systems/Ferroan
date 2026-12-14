@@ -14,11 +14,12 @@ use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
 
 use ferroan_diag::{PROFILES_RPC_BYTES, PROFILES_RPC_DEPTH};
+use uuid::Uuid;
 
 use super::rpc::{MAX_RPC_BODY_BYTES, MAX_RPC_DEPTH};
 use super::{
-    JsonRpcRegistry, JsonRpcResponse, Osd, OsdMembers, deserialize_json, deserialize_members,
-    handle_post_root, serialize_json_string,
+    JsonError, JsonRpcRegistry, JsonRpcResponse, Osd, OsdMembers, deserialize_json,
+    deserialize_members, handle_post_root, serialize_json_string,
 };
 use crate::profiles::{
     UserAppData, UserClassifiedAdd, UserPreferences, UserProfileNotes, UserProfilePick,
@@ -36,6 +37,35 @@ fn local() -> IpAddr {
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
+
+/// The bytes a recorded `*_hex` field holds, so a test drives the body the pin
+/// read rather than one it re-encodes and hopes agrees.
+fn unhex(text: &str) -> Vec<u8> {
+    assert!(
+        text.len().is_multiple_of(2),
+        "the recorded hex is whole pairs of digits"
+    );
+    (0..text.len() / 2)
+        .map(|index| {
+            let pair = text
+                .get(index * 2..index * 2 + 2)
+                .expect("a whole pair of digits");
+            u8::from_str_radix(pair, 16)
+                .unwrap_or_else(|error| panic!("the recorded hex holds digits: {pair}: {error}"))
+        })
+        .collect()
+}
+
+/// The five byte order marks `decode` switches on, the two UTF-32 ones first
+/// because `FF FE 00 00` is both a UTF-32LE mark and the start of a UTF-16LE
+/// one, and the order is what decides between them.
+const BYTE_ORDER_MARKS: [&[u8]; 5] = [
+    &[0x00, 0x00, 0xFE, 0xFF],
+    &[0xFF, 0xFE, 0x00, 0x00],
+    &[0xFE, 0xFF],
+    &[0xFF, 0xFE],
+    &[0xEF, 0xBB, 0xBF],
+];
 
 /// `fixtures/profiles/scalars.json`, compiled in so a fixture that is missing or
 /// moved fails the build rather than skipping the comparison.
@@ -70,14 +100,30 @@ fn recorded(row: &serde_json::Value, key: &str, context: &str) -> String {
 }
 
 /// The input one recorded row carries. A Real arrives by its bits, because `NaN`
-/// and the two infinities have no JSON number that round trips to them; every
-/// other form is the JSON text the pin's own writer gave it, which `coerce`
-/// records as `text` and `osd_as_string` as `json`.
+/// and the two infinities have no JSON number that round trips to them, and a
+/// UUID-typed member by the `input` column beside the text, because a UUID's JSON
+/// is a string and reading that text back gives a string rather than the UUID the
+/// pin was handed. Every other form is the JSON text the pin's own writer gave
+/// it, which `coerce` records as `text` and `osd_as_string` as `json`.
 fn recorded_input(row: &serde_json::Value, context: &str) -> Osd {
     if let Some(bits) = row["bits"].as_str() {
         let value = u64::from_str_radix(bits, 16)
             .unwrap_or_else(|error| panic!("{context}the recorded bits are hex: {error}"));
         return Osd::Real(f64::from_bits(value));
+    }
+    if row["input"].as_str() == Some("UUID") {
+        let written = row["text"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{context}the row carries no text: {row}"));
+        // The record's `text` column is the value's JSON, and a UUID's JSON is a
+        // quoted string — which is what a request body carries one in — so it is
+        // unwrapped before it is parsed. Reading it as the body would give a
+        // string, and the pin was handed a UUID.
+        let inner: String = serde_json::from_str(written)
+            .unwrap_or_else(|error| panic!("{context}the recorded UUID is a JSON string: {error}"));
+        let value = Uuid::parse_str(&inner)
+            .unwrap_or_else(|error| panic!("{context}the recorded UUID text parses: {error}"));
+        return Osd::Uuid(value);
     }
     let text = row["text"]
         .as_str()
@@ -559,6 +605,7 @@ fn a_real_id_reaches_the_reply_as_the_pin_writes_it() {
         }
 
         let expected = row["as_string"].as_str().expect("as_string");
+        let id_json = recorded(row, "id_json", &context);
         assert_eq!(reply.status, 200, "{context}the pin answers 200");
         let sent = String::from_utf8_lossy(&reply.body);
         // The handler sets `jsonRpcResponse.Id = val.AsString()`
@@ -579,8 +626,19 @@ fn a_real_id_reaches_the_reply_as_the_pin_writes_it() {
                 "{context}the envelope opens with what it does carry: {sent}"
             );
         } else {
+            // The recorded opening is the pin's own serialization of the
+            // one-member reply map, so a non-ASCII `AsString` is compared as the
+            // escaped text the wire carries and not as the raw characters —
+            // `1e400`'s infinity is U+221E to `AsString`, and the wire
+            // carries the escape for that code point rather than the
+            // character itself.
+            // The map's closing brace is not part of the reply's opening,
+            // because the reply's map carries `jsonrpc` and `error` after the id.
+            let opening = id_json
+                .strip_suffix('}')
+                .unwrap_or_else(|| panic!("{context}the recorded id member is a map: {id_json}"));
             assert!(
-                sent.starts_with(&format!("{{\"id\":\"{expected}\"")),
+                sent.starts_with(opening),
                 "{context}the reply's id is not the recorded AsString: {sent}"
             );
         }
@@ -669,6 +727,261 @@ fn the_as_string_forms_match_the_pinned_runtime() {
         rows.len() >= 12,
         "the record carries a boolean both ways, four integers, five reals \
          including `NaN` and an infinity, and a string both ways"
+    );
+}
+
+/// Whether a run of UTF-16 units holds a surrogate that belongs to no pair: a
+/// high one with no low after it, or a low one with no high before it. A *paired*
+/// surrogate is not broken, and the row carrying one is the row the reader's
+/// rejoin has to answer — so the test's two branches turn on this and not on
+/// whether the units hold any surrogate at all.
+fn unpaired(units: &[u32]) -> bool {
+    let mut index = 0;
+    while index < units.len() {
+        let unit = units[index];
+        if (0xD800..=0xDBFF).contains(&unit) {
+            match units.get(index + 1) {
+                Some(low) if (0xDC00..=0xDFFF).contains(low) => index += 2,
+                _ => return true,
+            }
+        } else if (0xDC00..=0xDFFF).contains(&unit) {
+            return true;
+        } else {
+            index += 1;
+        }
+    }
+    false
+}
+
+/// The `u`-escape forms a request body can carry inside a string, measured at the
+/// pin twice over: what its reader leaves in the string, and what its writer gives
+/// back for that string.
+///
+/// The pair is the row that decides the reader — a Rust `char` cannot hold a
+/// broken half, so the port rejoins a high escape with the low one that follows
+/// it — and the four rows whose units hold a lone surrogate are the divergence
+/// `docs/found/Q34d.md` records: the pin keeps the unit and writes it back
+/// unchanged, while the port reads U+FFFD and writes that. They are asserted to
+/// differ rather than to match, so the test cannot pass by comparing nothing.
+#[test]
+fn the_string_escapes_match_the_pinned_reader_and_writer() {
+    let fixture = scalars();
+    let rows = fixture["string_bodies"]
+        .as_array()
+        .expect("string_bodies is an array");
+    let mut read = 0;
+    let mut written = 0;
+    let mut diverged = 0;
+    for row in rows {
+        let label = row["label"].as_str().expect("label");
+        let context = format!("{label}: ");
+        let body = row["body"].as_str().expect("body").as_bytes();
+        assert!(
+            row["ok"].as_bool().expect("ok"),
+            "{context}the pin reads it"
+        );
+        assert_eq!(
+            row["type"].as_str().expect("type"),
+            "String",
+            "{context}the pin boxes it as a string"
+        );
+        let parsed = deserialize_json(body, MAX_RPC_DEPTH)
+            .unwrap_or_else(|error| panic!("{context}{label} parses: {error:?}"));
+        let Osd::String(text) = parsed.get("v") else {
+            panic!("{context}the pin boxes it as a string and so does this reader")
+        };
+
+        // What the reader's string encodes to, which is what a Rust consumer of
+        // the same value holds: the pin's UTF-16 units joined for a pair and
+        // U+FFFD for a broken half, both of which this reader answers the same.
+        assert_eq!(
+            hex(text.as_bytes()).to_uppercase(),
+            row["utf8_hex"].as_str().expect("utf8_hex"),
+            "{context}the bytes the reader's string encodes to"
+        );
+
+        let units: Vec<u32> = row["units"]
+            .as_array()
+            .expect("units is an array")
+            .iter()
+            .map(|unit| unit.as_u64().expect("a unit") as u32)
+            .collect();
+        let serialized = serialize_json_string(&parsed);
+        if unpaired(&units) {
+            diverged += 1;
+            assert_ne!(
+                hex(serialized.as_bytes()).to_uppercase(),
+                row["serialized_hex"].as_str().expect("serialized_hex"),
+                "{context}a lone surrogate is the recorded divergence, not a match"
+            );
+        } else {
+            written += 1;
+            assert_eq!(
+                hex(serialized.as_bytes()).to_uppercase(),
+                row["serialized_hex"].as_str().expect("serialized_hex"),
+                "{context}the writer's text for the recorded value"
+            );
+        }
+        read += 1;
+    }
+    assert_eq!(read, rows.len(), "every recorded body is read");
+    assert!(
+        rows.len() >= 28 && written >= 24 && diverged >= 4,
+        "the record carries the pair, the four broken halves, both boundaries of \
+         the raw run, the five short forms, the two characters always escaped, and \
+         the non-ASCII characters posted raw and as an escape alike"
+    );
+}
+
+/// The bodies the handler answers `-32604` for, and the two it reads. The pin's
+/// message is recorded for each, and the record says the two agree on four of the
+/// refusals and not on the other ten: LitJson has a second and a third message,
+/// for a token and for a character the reader did not expect, while the port
+/// sends the one text the capture's single case recorded for every refusal.
+///
+/// That divergence is `docs/found/Q34d.md`'s and not something this test closes.
+/// The reader is a NuGet assembly with no source in the pin, and the rule that
+/// separates the two messages cannot be derived from these rows — `{"a":}` and
+/// `{"a":1,}` both answer "Invalid token" where `{"a":.5}` answers "Invalid
+/// character", so the split is neither positional nor by character class. What
+/// the test pins is the part that is functional: which bodies the pin reads,
+/// which it refuses, which refusal the catch clause catches, and the text of the
+/// two it reads.
+#[test]
+fn the_malformed_bodies_are_read_and_refused_as_the_pin_reads_them() {
+    let fixture = scalars();
+    let rows = fixture["malformed_bodies"]
+        .as_array()
+        .expect("malformed_bodies is an array");
+    let mut read = 0;
+    let mut caught = 0;
+    let mut escaped = 0;
+    let mut same_text = 0;
+    for row in rows {
+        let label = row["label"].as_str().expect("label");
+        let context = format!("{label}: ");
+        let body = row["body"].as_str().expect("body").as_bytes();
+        let outcome = deserialize_json(body, MAX_RPC_DEPTH);
+        if row["ok"].as_bool().expect("ok") {
+            read += 1;
+            let parsed =
+                outcome.unwrap_or_else(|error| panic!("{context}the pin reads it: {error:?}"));
+            assert_eq!(
+                hex(serialize_json_string(&parsed).as_bytes()).to_uppercase(),
+                row["serialized_hex"].as_str().expect("serialized_hex"),
+                "{context}the value this reader built"
+            );
+            continue;
+        }
+        let is_json_exception = row["json_exception"].as_bool().expect("json_exception");
+        match outcome {
+            Ok(value) => panic!("{context}the pin refuses it and this reader read {value:?}"),
+            Err(JsonError::Invalid(text)) => {
+                assert!(
+                    is_json_exception,
+                    "{context}the pin's refusal is the caught type"
+                );
+                caught += 1;
+                if text == row["message"].as_str().expect("message") {
+                    same_text += 1;
+                }
+            }
+            Err(error) => {
+                assert!(
+                    !is_json_exception,
+                    "{context}the pin's refusal is a cast that escapes the catch \
+                     clause, and this reader's is {error:?}"
+                );
+                escaped += 1;
+            }
+        }
+    }
+    assert_eq!(
+        (read, caught, escaped, same_text),
+        (2, 14, 1, 4),
+        "the record reads two bodies, refuses fourteen as the type the catch clause \
+         names and one as a cast that escapes it, and four of those fourteen carry \
+         the text this port sends for every refusal"
+    );
+}
+
+/// The four byte orders a request body can arrive in, each as the pin reads it.
+///
+/// All four marks are honoured: a UTF-16LE, a UTF-16BE and a UTF-32LE body read
+/// beside the two UTF-8 ones, so `decode` switching on the mark is the pin's
+/// rule and not a tolerance this port added. The first run of this array
+/// measured nothing and said otherwise — `Encoding.GetBytes` does not write the
+/// preamble, so every "with BOM" row went out unmarked and the pin refused all
+/// six as UTF-8 full of NUL bytes. The mark check below is what stops that
+/// recurring: a row that carries no mark is not a decoder row.
+///
+/// The rows that decide the decoder's pairing are the four emoji ones. A UTF-16
+/// body carries U+1F600 as two units, D83D and DE00, and the pin rejoins them;
+/// a decoder that reads each unit on its own answers two replacement characters,
+/// which is what `units16` did until this row was written.
+#[test]
+fn a_body_in_any_of_the_four_encodings_is_read_as_the_pin_reads_it() {
+    let fixture = scalars();
+    let rows = fixture["decoder_bodies"]
+        .as_array()
+        .expect("decoder_bodies is an array");
+    let mut marked = 0;
+    let mut paired = 0;
+    for row in rows {
+        let label = row["label"].as_str().expect("label");
+        let context = format!("{label}: ");
+        let body = unhex(row["body_hex"].as_str().expect("body_hex"));
+        let codec = row["codec"].as_u64().expect("codec");
+        assert!(
+            codec == 4 || BYTE_ORDER_MARKS.iter().any(|mark| body.starts_with(mark)),
+            "{context}a row is a marked body or the unmarked UTF-8 control, and an \
+             unmarked body measures nothing here"
+        );
+        if codec == 4 {
+            marked += 1;
+        }
+
+        let units: Vec<u32> = row["units"]
+            .as_array()
+            .expect("units is an array")
+            .iter()
+            .map(|unit| unit.as_u64().expect("a unit") as u32)
+            .collect();
+        if units.iter().any(|unit| (0xD800..=0xDFFF).contains(unit)) {
+            paired += 1;
+            assert!(
+                !unpaired(&units),
+                "{context}no row here carries a broken half; the pair rows are the \
+                 ones that decide the rejoin"
+            );
+        }
+
+        assert!(
+            row["ok"].as_bool().expect("ok"),
+            "{context}the pin reads it"
+        );
+        let parsed = deserialize_json(&body, MAX_RPC_DEPTH)
+            .unwrap_or_else(|error| panic!("{context}{label} parses: {error:?}"));
+        let Osd::String(text) = parsed.get("v") else {
+            panic!("{context}the pin boxes it as a string and so does this reader")
+        };
+        assert_eq!(
+            hex(text.as_bytes()).to_uppercase(),
+            row["utf8_hex"].as_str().expect("utf8_hex"),
+            "{context}the bytes the reader's string encodes to"
+        );
+        assert_eq!(
+            hex(serialize_json_string(&parsed).as_bytes()).to_uppercase(),
+            row["serialized_hex"].as_str().expect("serialized_hex"),
+            "{context}the writer's text for the recorded value"
+        );
+    }
+    assert_eq!(
+        (rows.len(), rows.len() - marked, paired),
+        (9, 8, 4),
+        "the record carries six marked non-UTF-8 bodies across all three of the \
+         other encodings, the unmarked UTF-8 control beside the marked UTF-8 one, \
+         and four bodies whose character is a surrogate pair"
     );
 }
 
@@ -871,10 +1184,11 @@ fn the_coerced_forms_match_what_deserialize_members_answers() {
     }
     assert_eq!(checked, rows.len(), "every recorded cell is read");
     assert!(
-        rows.len() >= 150,
+        rows.len() >= 270,
         "the record carries every declared kind against every form a body can \
-         carry it in, and a fixture that lost rows would still pass the floor \
-         only by losing them in whole kinds"
+         carry it in, the six compounds and the JSON null among them, and a \
+         fixture that lost rows would still pass the floor only by losing them \
+         in whole kinds"
     );
 }
 

@@ -225,6 +225,28 @@ static class MemberCases
             OSD.FromReal(double.NegativeInfinity),
             OSD.FromBoolean(true),
             OSD.FromBoolean(false),
+            // The compound forms. A request body cannot carry one as a member of
+            // itself — JSON has no UUID type, and a body's map is the one the
+            // reader built — but a map assembled in code can, and
+            // `DeserializeMembers` reads it the same way. Each decides what the
+            // port's `_ =>` arm answers for that field kind, and until now no
+            // recorded cell reached one: `int_of` and `bool_of` had no measured
+            // answer for a map or an array, and `uuid_of` had no measured
+            // UUID-typed value.
+            new OSDMap(),
+            new OSDMap { ["n"] = OSD.FromInteger(7) },
+            new OSDArray(),
+            new OSDArray { OSD.FromInteger(7) },
+            (OSD)UUID.Parse(Id),
+            // Two cells that decide what the bool read is. An array holding a
+            // single false tells "the container is not empty" apart from "the
+            // container holds something truthy", and the zero UUID tells whether
+            // a UUID is always true or only a non-zero one. A map holding a zero
+            // is not here: `SerializeJsonString` drops the member, so the record
+            // would carry `{}` and the reader could not rebuild the input it
+            // answered. The array cell asks the same question and survives.
+            new OSDArray { OSD.FromBoolean(false) },
+            (OSD)UUID.Zero,
         };
 
         // JSON null, which is not the same OSD as an empty string and which a

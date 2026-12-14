@@ -182,6 +182,156 @@ static class ScalarCases
         ("", OSD.FromString("")),
     };
 
+    /// The `u`-escape forms a request body can carry inside a string. The port's
+    /// reader documents each one as "the one character its code point names" and
+    /// says a surrogate pair is not rejoined; a .NET `string` holds UTF-16 code
+    /// units and so can hold a broken half, while a Rust `char` cannot, which is
+    /// exactly the case that decides whether the two agree.
+    ///
+    /// Every escape below is built from its code point's number and from
+    /// `Backslash`, because a literal backslash-u sequence written into this file
+    /// is read by the tooling that edits it as the character it names rather than
+    /// as the six characters the wire carries. The raw emoji and the replacement
+    /// character are the controls: they say what the reader does with a non-ASCII
+    /// byte and with U+FFFD itself.
+    const char Backslash = (char)92;
+
+    /// The escape text for one or more code points.
+    static string Escaped(params int[] codePoints)
+    {
+        var text = new StringBuilder();
+        foreach (int code in codePoints)
+        {
+            text.Append(Backslash).Append('u').Append(code.ToString("x4"));
+        }
+        return text.ToString();
+    }
+
+    /// A request body whose `v` member is the given text.
+    static string BodyOf(string text) => "{\"v\":\"" + text + "\"}";
+
+    static readonly (string Label, string Body)[] StringBodies =
+    {
+        ("paired emoji", BodyOf(Escaped(0xD83D, 0xDE00))),
+        ("paired emoji twice", BodyOf(Escaped(0xD83D, 0xDE00, 0xD83D, 0xDE00))),
+        ("paired after text", BodyOf("a" + Escaped(0xD83D, 0xDE00) + "b")),
+        ("lone high", BodyOf(Escaped(0xD83D))),
+        ("lone low", BodyOf(Escaped(0xDE00))),
+        ("high then BMP", BodyOf(Escaped(0xD83D) + "A")),
+        ("low then high", BodyOf(Escaped(0xDE00, 0xD83D))),
+        ("non-character", BodyOf(Escaped(0xFFFF))),
+        ("replacement", BodyOf(Escaped(0xFFFD))),
+        ("nul", BodyOf(Escaped(0x0000))),
+        ("raw emoji", BodyOf(char.ConvertFromUtf32(0x1F600))),
+        // The BMP controls for the same question at one code unit: whether the
+        // writer escapes a non-ASCII character or leaves it, raw in the body and
+        // as an escape in it alike.
+        ("raw accent", BodyOf(char.ConvertFromUtf32(0x00E9))),
+        ("raw cjk", BodyOf(char.ConvertFromUtf32(0x4E2D))),
+        ("accent as escape", BodyOf(Escaped(0x00E9))),
+        ("cjk as escape", BodyOf(Escaped(0x4E2D))),
+        // The two boundaries of the escape rule and one C0 control whose hex
+        // carries a letter, which is what decides the digit case: 0x7F is the
+        // last character below 0x80 and 0x80 the first above it, and 0x1F is a
+        // control with no short form whose text is F.
+        ("del escape", BodyOf(Escaped(0x007F))),
+        ("x80 escape", BodyOf(Escaped(0x0080))),
+        ("control 1F", BodyOf(Escaped(0x001F))),
+        ("raw del", BodyOf(char.ConvertFromUtf32(0x007F))),
+        ("raw x80", BodyOf(char.ConvertFromUtf32(0x0080))),
+        ("slash", BodyOf("/")),
+        // The five controls with a short form, and the two characters the
+        // writer must escape whatever else it does. Both are built from code
+        // points so this file carries no literal quote or backslash for the
+        // tooling that edits it to read as something else.
+        ("tab", BodyOf(Escaped(0x0009))),
+        ("newline", BodyOf(Escaped(0x000A))),
+        ("carriage return", BodyOf(Escaped(0x000D))),
+        ("backspace", BodyOf(Escaped(0x0008))),
+        ("form feed", BodyOf(Escaped(0x000C))),
+        ("quote", BodyOf(char.ConvertFromUtf32(92) + char.ConvertFromUtf32(34))),
+        ("backslash", BodyOf(char.ConvertFromUtf32(92) + char.ConvertFromUtf32(92))),
+        ("space", BodyOf(" ")),
+        ("exclamation", BodyOf("!")),
+        ("tilde", BodyOf(char.ConvertFromUtf32(0x007E))),
+    };
+
+    /// The same question at the byte decoder rather than at the escape reader.
+    /// A body whose BOM names UTF-16 or UTF-32 is decoded by the `StreamReader`
+    /// under `DeserializeJson`, and an astral character arrives there as two code
+    /// units and not as two escapes, so `wire/parse.rs`'s `decode` is a second
+    /// place a pair can be lost. Each row is the inner text of a `{"v":...}`
+    /// body; the codec is 0 for UTF-16LE, 1 for UTF-16BE, 2 for UTF-32LE, 3 for
+    /// UTF-8 with a BOM and 4 for UTF-8 without one.
+    static readonly (string Label, string Text, int Codec)[] DecoderBodies =
+    {
+        ("paired emoji, UTF-16LE", char.ConvertFromUtf32(0x1F600), 0),
+        ("paired emoji, UTF-16BE", char.ConvertFromUtf32(0x1F600), 1),
+        ("paired emoji, UTF-32LE", char.ConvertFromUtf32(0x1F600), 2),
+        ("accent, UTF-16LE", char.ConvertFromUtf32(0x00E9), 0),
+        ("nul, UTF-16LE", char.ConvertFromUtf32(0x0000), 0),
+        ("plain, UTF-16LE", "abc", 0),
+        // The two controls for the BOM rows: a UTF-8 body with the BOM a viewer
+        // may prefix it with, and the same body without one. The first decides
+        // whether the reader honours a BOM at all, the second is what the
+        // `string_bodies` rows already answer.
+        ("plain, UTF-8 with BOM", "abc", 3),
+        ("plain, UTF-8 no BOM", "abc", 4),
+        ("paired emoji, UTF-8 with BOM", char.ConvertFromUtf32(0x1F600), 3),
+    };
+
+    /// A body encoded with the BOM that names the codec, so the reader under
+    /// `DeserializeJson` picks it up the way it picks up a viewer's.
+    static byte[] Encode(string text, int codec)
+    {
+        Encoding encoding = codec switch
+        {
+            1 => new UnicodeEncoding(bigEndian: true, byteOrderMark: true),
+            2 => new UTF32Encoding(bigEndian: false, byteOrderMark: true),
+            3 => new UTF8Encoding(encoderShouldEmitUTF8Identifier: true),
+            4 => new UTF8Encoding(encoderShouldEmitUTF8Identifier: false),
+            _ => new UnicodeEncoding(bigEndian: false, byteOrderMark: true),
+        };
+        // `GetBytes` does not write the preamble; only `GetPreamble` carries the
+        // mark. A body built from `GetBytes` alone is a BOM-less body, and the
+        // first run of this array was exactly that — every "with BOM" row came
+        // back without one, and codec 3 and codec 4 produced the same bytes.
+        byte[] body = encoding.GetBytes("{\"v\":\"" + text + "\"}");
+        byte[] mark = encoding.GetPreamble();
+        byte[] whole = new byte[mark.Length + body.Length];
+        Buffer.BlockCopy(mark, 0, whole, 0, mark.Length);
+        Buffer.BlockCopy(body, 0, whole, mark.Length, body.Length);
+        return whole;
+    }
+
+    /// The bodies `HandleJsonRpcRequests` answers `-32604` for. The capture
+    /// records exactly one of them, so the port sends one fixed text for every
+    /// malformed body and no fixture said whether the pin does the same. Each row
+    /// is the thrown type's full name, its message, and whether the type is the
+    /// one the catch clause names — matched by walking the base chain, as
+    /// `JsonId` does, so the oracle needs no compile-time dependency on the
+    /// lexer.
+    static readonly (string Label, string Body)[] MalformedBodies =
+    {
+        ("the capture's", @"{""jsonrpc"":""2.0"",""id"":"),
+        ("unterminated object", @"{""a"""),
+        ("missing value", @"{""a"":}"),
+        ("trailing comma", @"{""a"":1,}"),
+        ("leading zero", @"{""a"":01}"),
+        ("leading dot", @"{""a"":.5}"),
+        ("bad exponent", @"{""a"":1e}"),
+        ("plus sign", @"{""a"":+1}"),
+        ("hex literal", @"{""a"":0x10}"),
+        ("overflowing real", @"{""a"":1e999}"),
+        ("unterminated string", @"{""a"":""x}"),
+        ("bad escape", "{\"a\":\"" + Backslash + "q\"}"),
+        ("unterminated array", @"[1,2"),
+        ("bad literal", @"tru"),
+        ("empty body", ""),
+        ("junk", @"nope"),
+        ("two documents", @"{""a"":1}{""b"":2}"),
+    };
+
     public static int Run()
     {
         var json = new JsonObject
@@ -190,9 +340,138 @@ static class ScalarCases
             ["uuid_text"] = UuidText(),
             ["json_id"] = JsonId(),
             ["osd_as_string"] = AsStringRows(),
+            ["string_bodies"] = StringBodyRows(),
+            ["malformed_bodies"] = MalformedRows(),
+            ["decoder_bodies"] = DecoderRows(),
         };
         Console.WriteLine(json.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
         return 0;
+    }
+
+    /// What the pin's reader makes of each string body, recorded three ways
+    /// because one of them is not enough: `units` is what the .NET string holds,
+    /// `utf8_hex` is what .NET puts on the wire for it and `serialized_hex` is
+    /// what the writer gives back. All three are hex so a lone surrogate cannot
+    /// break the record's own encoding.
+    static JsonArray StringBodyRows()
+    {
+        var rows = new JsonArray();
+        foreach ((string label, string body) in StringBodies)
+        {
+            var row = new JsonObject { ["label"] = label, ["body"] = body };
+            try
+            {
+                using var stream = new MemoryStream(Encoding.UTF8.GetBytes(body));
+                OSDMap map = (OSDMap)OSDParser.DeserializeJson(stream);
+                string text = map["v"].AsString();
+                row["ok"] = true;
+                row["type"] = map["v"].Type.ToString();
+                row["units"] = Units(text);
+                row["utf8_hex"] = Convert.ToHexString(Encoding.UTF8.GetBytes(text));
+                row["serialized_hex"] = Convert.ToHexString(
+                    Encoding.UTF8.GetBytes(OSDParser.SerializeJsonString(map)));
+            }
+            catch (Exception error)
+            {
+                row["ok"] = false;
+                row["error"] = error.GetType().FullName;
+                row["message"] = error.Message;
+            }
+            rows.Add(row);
+        }
+        return rows;
+    }
+
+    /// What the pin throws for each malformed body, and the message the handler
+    /// would copy into the reply.
+    static JsonArray MalformedRows()
+    {
+        var rows = new JsonArray();
+        foreach ((string label, string body) in MalformedBodies)
+        {
+            var row = new JsonObject { ["label"] = label, ["body"] = body };
+            try
+            {
+                using var stream = new MemoryStream(Encoding.UTF8.GetBytes(body));
+                OSDMap map = (OSDMap)OSDParser.DeserializeJson(stream);
+                row["ok"] = true;
+                row["serialized_hex"] = Convert.ToHexString(
+                    Encoding.UTF8.GetBytes(OSDParser.SerializeJsonString(map)));
+            }
+            catch (Exception error)
+            {
+                row["ok"] = false;
+                row["error"] = error.GetType().FullName;
+                row["message"] = error.Message;
+                row["json_exception"] = IsJsonException(error);
+            }
+            rows.Add(row);
+        }
+        return rows;
+    }
+
+    /// What the pin's reader makes of each BOM-encoded body, recorded the same
+    /// three ways as `string_bodies`.
+    static JsonArray DecoderRows()
+    {
+        var rows = new JsonArray();
+        foreach ((string label, string text, int codec) in DecoderBodies)
+        {
+            var row = new JsonObject
+            {
+                ["label"] = label,
+                ["codec"] = codec,
+                // The bytes the pin read, so a test drives the same body rather
+                // than re-encoding the text and hoping it agrees.
+                ["body_hex"] = Convert.ToHexString(Encode(text, codec)),
+            };
+            try
+            {
+                using var stream = new MemoryStream(Encode(text, codec));
+                OSDMap map = (OSDMap)OSDParser.DeserializeJson(stream);
+                string value = map["v"].AsString();
+                row["ok"] = true;
+                row["type"] = map["v"].Type.ToString();
+                row["units"] = Units(value);
+                row["utf8_hex"] = Convert.ToHexString(Encoding.UTF8.GetBytes(value));
+                row["serialized_hex"] = Convert.ToHexString(
+                    Encoding.UTF8.GetBytes(OSDParser.SerializeJsonString(map)));
+            }
+            catch (Exception error)
+            {
+                row["ok"] = false;
+                row["error"] = error.GetType().FullName;
+                row["message"] = error.Message;
+            }
+            rows.Add(row);
+        }
+        return rows;
+    }
+
+    /// The UTF-16 code units of a .NET string, which is what it can hold that a
+    /// Rust `char` cannot.
+    static JsonArray Units(string text)
+    {
+        var units = new JsonArray();
+        foreach (char unit in text)
+        {
+            units.Add((int)unit);
+        }
+        return units;
+    }
+
+    /// Whether the throw is a `LitJson.JsonException`, the one type
+    /// `HandleJsonRpcRequests` catches.
+    static bool IsJsonException(Exception error)
+    {
+        for (Type type = error.GetType(); type is not null; type = type.BaseType)
+        {
+            if (type.FullName == "LitJson.JsonException")
+            {
+                return true;
+            }
+        }
+        return false;
     }
 
     /// `OSD.AsString` of each form, and the JSON the same value writes as.
@@ -239,6 +518,22 @@ static class ScalarCases
                 row["ok"] = true;
                 row["id_type"] = id.Type.ToString();
                 row["as_string"] = id.AsString();
+                // The reply's opening for this id, written by the pin's own
+                // serializer. The handler copies `AsString` into
+                // `JsonRpcResponse.Id`, whose setter is
+                // `Reply["id"] = OSD.FromString(value)`, so the reply carries the
+                // *text* as a string and not the value the body boxed: a Real id
+                // goes out quoted, a boolean id goes out as `"1"`, and an id whose
+                // `AsString` is empty is dropped from the map entirely. The map's
+                // own serialization is what the end-to-end test compares against,
+                // because a non-ASCII `AsString` is escaped there rather than
+                // written raw.
+                row["id_json"] = Guard(() =>
+                {
+                    var reply = new OSDMap();
+                    reply["id"] = OSD.FromString(id.AsString());
+                    return OSDParser.SerializeJsonString(reply);
+                });
             }
             catch (Exception error)
             {

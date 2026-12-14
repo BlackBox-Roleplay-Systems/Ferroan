@@ -198,13 +198,30 @@ fn write_value(value: &Osd, out: &mut String) {
     }
 }
 
-/// A JSON string literal: the characters `SerializeJsonString` escapes and no
-/// others. The pin leaves `/` and non-ASCII bytes as they are (the recorded
-/// messages carry an unescaped `http://`), so only `"`, `\` and the C0 controls
-/// are escaped.
+/// A JSON string literal, measured form by form in
+/// `fixtures/profiles/scalars.json`'s `string_bodies` array: `"` and `\` are
+/// escaped, the five controls with a short form are short, `/` and every
+/// character from space to tilde are raw, and **everything else is escaped as
+/// `\uXXXX` with upper-case digits** — a control with no short form is `\u001F`,
+/// DEL is `\u007F`, an accented `e` posted raw comes back as `\u00E9`, and an
+/// astral character comes back as the two escapes its UTF-16 units are,
+/// `\uD83D\uDE00`.
+///
+/// The upper-case digit is the record's and not Rust's default, and the raw run
+/// is measured at both ends: `~` (0x7E) is raw and DEL (0x7F) is escaped.
+///
+/// A lone surrogate is the one form the port cannot carry. A Rust `String` holds
+/// no broken half, so a body's high surrogate reads here as U+FFFD and writes
+/// back as `\uFFFD`, where the pin's string keeps the unit and writes it back
+/// unchanged. The record's `lone high`, `lone low`, `high then BMP` and
+/// `low then high` rows are that divergence, and `docs/found/Q34d.md` records it
+/// rather than the port closing it: doing so would mean carrying UTF-16 code
+/// units through every string the wire layer holds, which is a different value
+/// type than this row's `Osd::String`.
 fn write_string(text: &str, out: &mut String) {
     out.push('"');
     for ch in text.chars() {
+        let code = ch as u32;
         match ch {
             '"' => out.push_str("\\\""),
             '\\' => out.push_str("\\\\"),
@@ -213,14 +230,31 @@ fn write_string(text: &str, out: &mut String) {
             '\u{0a}' => out.push_str("\\n"),
             '\u{0c}' => out.push_str("\\f"),
             '\u{0d}' => out.push_str("\\r"),
-            ch if (ch as u32) < 0x20 => {
-                use std::fmt::Write;
-                let _ = write!(out, "\\u{:04x}", ch as u32);
-            }
-            ch => out.push(ch),
+            // Everything the record escapes: the controls without a short form
+            // above, DEL and every character above it.
+            _ if !(0x20..0x7F).contains(&code) => write_escape(code, out),
+            _ => out.push(ch),
         }
     }
     out.push('"');
+}
+
+/// One code point as the writer escapes it. An astral character is two escapes,
+/// its UTF-16 units, because that is what the pin's string holds and what its
+/// writer writes back.
+fn write_escape(code: u32, out: &mut String) {
+    use std::fmt::Write;
+    if code >= 0x10000 {
+        let paired = code - 0x10000;
+        let _ = write!(
+            out,
+            "\\u{:04X}\\u{:04X}",
+            0xD800 + (paired >> 10),
+            0xDC00 + (paired & 0x3FF)
+        );
+    } else {
+        let _ = write!(out, "\\u{code:04X}");
+    }
 }
 
 /// A `Real` as `OSDParser.SerializeJsonString` writes it: .NET's
@@ -333,11 +367,15 @@ mod tests {
         assert_eq!(Osd::Undef.as_string(), "");
     }
 
+    /// The escaping rule on one string holding all five of its kinds at once. The
+    /// per-form measurement is `string_bodies` in the fixture and
+    /// `the_string_escapes_match_the_pinned_writer` in `wire/tests.rs`; this is
+    /// the unit that fails first.
     #[test]
-    fn strings_escape_only_what_json_requires() {
+    fn strings_escape_what_the_pin_escapes() {
         let mut map = IndexMap::new();
         map.insert("m".to_string(), Osd::String("a\"b\\c/d\u{0}é".to_string()));
         let json = serialize_json_string(&Osd::Map(map));
-        assert_eq!(json, r#"{"m":"a\"b\\c/d\u0000é"}"#);
+        assert_eq!(json, r#"{"m":"a\"b\\c/d\u0000\u00E9"}"#);
     }
 }

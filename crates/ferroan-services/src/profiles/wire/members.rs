@@ -199,6 +199,15 @@ fn bool_of(osd: &Osd) -> bool {
         // A text is not read as a number here: `"abc"` and `"42.5"` are true,
         // while the empty string, `"0"` and `"false"` in either case are false.
         Osd::String(text) => !text.is_empty() && text != "0" && !text.eq_ignore_ascii_case("false"),
+        // A container is true when it holds something, and a UUID when it is not
+        // the zero one. Two recorded cells decide each: `[false]` answers true,
+        // which is what tells "not empty" apart from "holds something truthy",
+        // and `UUID.Zero` answers false, which is what tells a UUID apart from a
+        // container. An undef is the one form left to the catch-all, and the
+        // record answers a JSON null false.
+        Osd::Map(map) => !map.is_empty(),
+        Osd::Array(items) => !items.is_empty(),
+        Osd::Uuid(value) => !value.is_nil(),
         _ => false,
     }
 }

@@ -109,6 +109,10 @@ pub fn deserialize_json(body: &[u8], max_depth: usize) -> Result<Osd, JsonError>
 
 /// `StreamReader(stream)`: UTF-8 unless a byte order mark names UTF-16 or
 /// UTF-32. Undecodable input becomes U+FFFD.
+///
+/// All four marks are the pin's too. `decoder_bodies` in
+/// `fixtures/profiles/scalars.json` measures it over a UTF-16LE, a UTF-16BE and
+/// a UTF-32LE body beside the two UTF-8 ones, and the pin reads every one.
 fn decode(body: &[u8]) -> Vec<char> {
     let mut out = match body {
         [0x00, 0x00, 0xFE, 0xFF, rest @ ..] => units32(rest, true),
@@ -135,19 +139,42 @@ fn utf8(bytes: &[u8]) -> Vec<char> {
 }
 
 fn units16(rest: &[u8], big: bool) -> Vec<char> {
-    let mut out = Vec::with_capacity(rest.len() / 2);
-    for pair in rest.as_chunks::<2>().0 {
-        let unit = if big {
-            u16::from_be_bytes(*pair)
-        } else {
-            u16::from_le_bytes(*pair)
-        };
+    let units: Vec<u16> = rest
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| {
+            if big {
+                u16::from_be_bytes(*pair)
+            } else {
+                u16::from_le_bytes(*pair)
+            }
+        })
+        .collect();
+    let mut out = Vec::with_capacity(units.len());
+    let mut index = 0;
+    while index < units.len() {
+        let unit = units[index];
+        // A high unit takes the low unit after it, which is what the pin's reader
+        // does with a pair a body carries as two units: `decoder_bodies`' three
+        // emoji rows hold D83D and DE00 and answer U+1F600, not two replacement
+        // characters. A unit that is not paired answers U+FFFD, as before.
+        if (0xD800..=0xDBFF).contains(&unit)
+            && let Some(low) = units.get(index + 1)
+            && (0xDC00..=0xDFFF).contains(low)
+        {
+            let paired = 0x10000 + (u32::from(unit) - 0xD800) * 0x400 + (u32::from(*low) - 0xDC00);
+            out.push(char::from_u32(paired).unwrap_or(char::REPLACEMENT_CHARACTER));
+            index += 2;
+            continue;
+        }
         out.push(
             char::decode_utf16([unit])
                 .next()
                 .and_then(|unit| unit.ok())
                 .unwrap_or(char::REPLACEMENT_CHARACTER),
         );
+        index += 1;
     }
     if !rest.len().is_multiple_of(2) {
         out.push(char::REPLACEMENT_CHARACTER);
@@ -325,8 +352,10 @@ impl<'a> Parser<'a> {
     }
 
     /// A double- or single-quoted string with the escapes LitJson's lexer accepts.
-    /// A `\uXXXX` escape becomes the one character its code point names; a
-    /// surrogate pair is not rejoined, which no recorded case reaches.
+    /// A `\uXXXX` escape becomes the one character its code point names, and a
+    /// high one takes the low escape that follows it as a pair — see
+    /// [`Parser::escaped`], which is measured row by row in
+    /// `fixtures/profiles/scalars.json`'s `string_bodies` array.
     fn parse_string(&mut self) -> Result<String, JsonError> {
         let quote = self
             .peek()
@@ -370,13 +399,59 @@ impl<'a> Parser<'a> {
                                         JsonError::Invalid(PARSE_ERROR.to_string())
                                     })?;
                             }
-                            out.push(char::from_u32(code).unwrap_or(char::REPLACEMENT_CHARACTER));
+                            out.push(self.escaped(code));
                         }
                         _ => return Err(JsonError::Invalid(PARSE_ERROR.to_string())),
                     }
                 }
                 _ => out.push(c),
             }
+        }
+    }
+
+    /// One `u`-escape's character, its code point already read.
+    ///
+    /// A high surrogate takes the low escape that follows it as a pair, and the
+    /// two become the one astral character. That is what the pin's reader leaves
+    /// in its UTF-16 string and what its UTF-8 encoding then writes: the record's
+    /// `paired emoji` row holds the units D83D and DE00 and answers the bytes
+    /// `f0 9f 98 80`, which is U+1F600 and not two replacement characters. A Rust
+    /// `char` cannot hold a broken half, so a surrogate that is not paired — or
+    /// that is followed by something which is not a low escape — answers U+FFFD,
+    /// which is also what the pin's own UTF-8 encoding writes for it: the record's
+    /// `lone high`, `lone low`, `high then BMP` and `low then high` rows each
+    /// answer `ef bf bd` for the half and keep whatever follows it.
+    ///
+    /// The second escape is consumed only once its four digits are hex and it is a
+    /// low one, so a high surrogate followed by anything else leaves that text to
+    /// be read on its own.
+    fn escaped(&mut self, high: u32) -> char {
+        if !(0xD800..=0xDBFF).contains(&high) {
+            return char::from_u32(high).unwrap_or(char::REPLACEMENT_CHARACTER);
+        }
+        let another_escape = self.peek() == Some('\\') && self.peek_at(1) == Some('u');
+        if !another_escape {
+            return char::REPLACEMENT_CHARACTER;
+        }
+        let mut low = 0u32;
+        for offset in 2..6 {
+            let Some(digit) = self.peek_at(offset).and_then(|c| c.to_digit(16)) else {
+                return char::REPLACEMENT_CHARACTER;
+            };
+            low = low * 16 + digit;
+        }
+        if !(0xDC00..=0xDFFF).contains(&low) {
+            return char::REPLACEMENT_CHARACTER;
+        }
+        // A valid pair always names an astral character, so the `None` arm is a
+        // bound and not a case the record reaches.
+        let paired = 0x10000 + (high - 0xD800) * 0x400 + (low - 0xDC00);
+        match char::from_u32(paired) {
+            Some(value) => {
+                self.pos += 6;
+                value
+            }
+            None => char::REPLACEMENT_CHARACTER,
         }
     }
 

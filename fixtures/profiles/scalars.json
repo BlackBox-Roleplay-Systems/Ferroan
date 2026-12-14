@@ -1128,56 +1128,88 @@
       "body": "{\u0022jsonrpc\u0022:\u00222.0\u0022,\u0022id\u0022:2.0,\u0022method\u0022:\u0022no_such\u0022}",
       "ok": true,
       "id_type": "Real",
-      "as_string": "2"
+      "as_string": "2",
+      "id_json": {
+        "ok": true,
+        "value": "{\u0022id\u0022:\u00222\u0022}"
+      }
     },
     {
       "literal": "1e15",
       "body": "{\u0022jsonrpc\u0022:\u00222.0\u0022,\u0022id\u0022:1e15,\u0022method\u0022:\u0022no_such\u0022}",
       "ok": true,
       "id_type": "Real",
-      "as_string": "1000000000000000"
+      "as_string": "1000000000000000",
+      "id_json": {
+        "ok": true,
+        "value": "{\u0022id\u0022:\u00221000000000000000\u0022}"
+      }
     },
     {
       "literal": "1e16",
       "body": "{\u0022jsonrpc\u0022:\u00222.0\u0022,\u0022id\u0022:1e16,\u0022method\u0022:\u0022no_such\u0022}",
       "ok": true,
       "id_type": "Real",
-      "as_string": "10000000000000000"
+      "as_string": "10000000000000000",
+      "id_json": {
+        "ok": true,
+        "value": "{\u0022id\u0022:\u002210000000000000000\u0022}"
+      }
     },
     {
       "literal": "1e17",
       "body": "{\u0022jsonrpc\u0022:\u00222.0\u0022,\u0022id\u0022:1e17,\u0022method\u0022:\u0022no_such\u0022}",
       "ok": true,
       "id_type": "Real",
-      "as_string": "1e\u002B17"
+      "as_string": "1e\u002B17",
+      "id_json": {
+        "ok": true,
+        "value": "{\u0022id\u0022:\u00221e\u002B17\u0022}"
+      }
     },
     {
       "literal": "1e-5",
       "body": "{\u0022jsonrpc\u0022:\u00222.0\u0022,\u0022id\u0022:1e-5,\u0022method\u0022:\u0022no_such\u0022}",
       "ok": true,
       "id_type": "Real",
-      "as_string": "1e-05"
+      "as_string": "1e-05",
+      "id_json": {
+        "ok": true,
+        "value": "{\u0022id\u0022:\u00221e-05\u0022}"
+      }
     },
     {
       "literal": "0.5",
       "body": "{\u0022jsonrpc\u0022:\u00222.0\u0022,\u0022id\u0022:0.5,\u0022method\u0022:\u0022no_such\u0022}",
       "ok": true,
       "id_type": "Real",
-      "as_string": "0.5"
+      "as_string": "0.5",
+      "id_json": {
+        "ok": true,
+        "value": "{\u0022id\u0022:\u00220.5\u0022}"
+      }
     },
     {
       "literal": "-0.0",
       "body": "{\u0022jsonrpc\u0022:\u00222.0\u0022,\u0022id\u0022:-0.0,\u0022method\u0022:\u0022no_such\u0022}",
       "ok": true,
       "id_type": "Real",
-      "as_string": "-0"
+      "as_string": "-0",
+      "id_json": {
+        "ok": true,
+        "value": "{\u0022id\u0022:\u0022-0\u0022}"
+      }
     },
     {
       "literal": "1e400",
       "body": "{\u0022jsonrpc\u0022:\u00222.0\u0022,\u0022id\u0022:1e400,\u0022method\u0022:\u0022no_such\u0022}",
       "ok": true,
       "id_type": "Real",
-      "as_string": "\u221E"
+      "as_string": "\u221E",
+      "id_json": {
+        "ok": true,
+        "value": "{\u0022id\u0022:\u0022\\u221E\u0022}"
+      }
     },
     {
       "literal": "9223372036854775808",
@@ -1192,49 +1224,77 @@
       "body": "{\u0022jsonrpc\u0022:\u00222.0\u0022,\u0022id\u0022:true,\u0022method\u0022:\u0022no_such\u0022}",
       "ok": true,
       "id_type": "Boolean",
-      "as_string": "1"
+      "as_string": "1",
+      "id_json": {
+        "ok": true,
+        "value": "{\u0022id\u0022:\u00221\u0022}"
+      }
     },
     {
       "literal": "false",
       "body": "{\u0022jsonrpc\u0022:\u00222.0\u0022,\u0022id\u0022:false,\u0022method\u0022:\u0022no_such\u0022}",
       "ok": true,
       "id_type": "Boolean",
-      "as_string": "0"
+      "as_string": "0",
+      "id_json": {
+        "ok": true,
+        "value": "{\u0022id\u0022:\u00220\u0022}"
+      }
     },
     {
       "literal": "7",
       "body": "{\u0022jsonrpc\u0022:\u00222.0\u0022,\u0022id\u0022:7,\u0022method\u0022:\u0022no_such\u0022}",
       "ok": true,
       "id_type": "Integer",
-      "as_string": "7"
+      "as_string": "7",
+      "id_json": {
+        "ok": true,
+        "value": "{\u0022id\u0022:\u00227\u0022}"
+      }
     },
     {
       "literal": "\u00222.0\u0022",
       "body": "{\u0022jsonrpc\u0022:\u00222.0\u0022,\u0022id\u0022:\u00222.0\u0022,\u0022method\u0022:\u0022no_such\u0022}",
       "ok": true,
       "id_type": "String",
-      "as_string": "2.0"
+      "as_string": "2.0",
+      "id_json": {
+        "ok": true,
+        "value": "{\u0022id\u0022:\u00222.0\u0022}"
+      }
     },
     {
       "literal": "null",
       "body": "{\u0022jsonrpc\u0022:\u00222.0\u0022,\u0022id\u0022:null,\u0022method\u0022:\u0022no_such\u0022}",
       "ok": true,
       "id_type": "Unknown",
-      "as_string": ""
+      "as_string": "",
+      "id_json": {
+        "ok": true,
+        "value": "{}"
+      }
     },
     {
       "literal": "{}",
       "body": "{\u0022jsonrpc\u0022:\u00222.0\u0022,\u0022id\u0022:{},\u0022method\u0022:\u0022no_such\u0022}",
       "ok": true,
       "id_type": "Map",
-      "as_string": ""
+      "as_string": "",
+      "id_json": {
+        "ok": true,
+        "value": "{}"
+      }
     },
     {
       "literal": "[]",
       "body": "{\u0022jsonrpc\u0022:\u00222.0\u0022,\u0022id\u0022:[],\u0022method\u0022:\u0022no_such\u0022}",
       "ok": true,
       "id_type": "Array",
-      "as_string": ""
+      "as_string": "",
+      "id_json": {
+        "ok": true,
+        "value": "{}"
+      }
     }
   ],
   "osd_as_string": [
@@ -1398,6 +1458,613 @@
         "ok": true,
         "value": "\u0022\u0022"
       }
+    }
+  ],
+  "string_bodies": [
+    {
+      "label": "paired emoji",
+      "body": "{\u0022v\u0022:\u0022\\ud83d\\ude00\u0022}",
+      "ok": true,
+      "type": "String",
+      "units": [
+        55357,
+        56832
+      ],
+      "utf8_hex": "F09F9880",
+      "serialized_hex": "7B2276223A225C75443833445C7544453030227D"
+    },
+    {
+      "label": "paired emoji twice",
+      "body": "{\u0022v\u0022:\u0022\\ud83d\\ude00\\ud83d\\ude00\u0022}",
+      "ok": true,
+      "type": "String",
+      "units": [
+        55357,
+        56832,
+        55357,
+        56832
+      ],
+      "utf8_hex": "F09F9880F09F9880",
+      "serialized_hex": "7B2276223A225C75443833445C75444530305C75443833445C7544453030227D"
+    },
+    {
+      "label": "paired after text",
+      "body": "{\u0022v\u0022:\u0022a\\ud83d\\ude00b\u0022}",
+      "ok": true,
+      "type": "String",
+      "units": [
+        97,
+        55357,
+        56832,
+        98
+      ],
+      "utf8_hex": "61F09F988062",
+      "serialized_hex": "7B2276223A22615C75443833445C754445303062227D"
+    },
+    {
+      "label": "lone high",
+      "body": "{\u0022v\u0022:\u0022\\ud83d\u0022}",
+      "ok": true,
+      "type": "String",
+      "units": [
+        55357
+      ],
+      "utf8_hex": "EFBFBD",
+      "serialized_hex": "7B2276223A225C7544383344227D"
+    },
+    {
+      "label": "lone low",
+      "body": "{\u0022v\u0022:\u0022\\ude00\u0022}",
+      "ok": true,
+      "type": "String",
+      "units": [
+        56832
+      ],
+      "utf8_hex": "EFBFBD",
+      "serialized_hex": "7B2276223A225C7544453030227D"
+    },
+    {
+      "label": "high then BMP",
+      "body": "{\u0022v\u0022:\u0022\\ud83dA\u0022}",
+      "ok": true,
+      "type": "String",
+      "units": [
+        55357,
+        65
+      ],
+      "utf8_hex": "EFBFBD41",
+      "serialized_hex": "7B2276223A225C754438334441227D"
+    },
+    {
+      "label": "low then high",
+      "body": "{\u0022v\u0022:\u0022\\ude00\\ud83d\u0022}",
+      "ok": true,
+      "type": "String",
+      "units": [
+        56832,
+        55357
+      ],
+      "utf8_hex": "EFBFBDEFBFBD",
+      "serialized_hex": "7B2276223A225C75444530305C7544383344227D"
+    },
+    {
+      "label": "non-character",
+      "body": "{\u0022v\u0022:\u0022\\uffff\u0022}",
+      "ok": true,
+      "type": "String",
+      "units": [
+        65535
+      ],
+      "utf8_hex": "EFBFBF",
+      "serialized_hex": "7B2276223A225C7546464646227D"
+    },
+    {
+      "label": "replacement",
+      "body": "{\u0022v\u0022:\u0022\\ufffd\u0022}",
+      "ok": true,
+      "type": "String",
+      "units": [
+        65533
+      ],
+      "utf8_hex": "EFBFBD",
+      "serialized_hex": "7B2276223A225C7546464644227D"
+    },
+    {
+      "label": "nul",
+      "body": "{\u0022v\u0022:\u0022\\u0000\u0022}",
+      "ok": true,
+      "type": "String",
+      "units": [
+        0
+      ],
+      "utf8_hex": "00",
+      "serialized_hex": "7B2276223A225C7530303030227D"
+    },
+    {
+      "label": "raw emoji",
+      "body": "{\u0022v\u0022:\u0022\uD83D\uDE00\u0022}",
+      "ok": true,
+      "type": "String",
+      "units": [
+        55357,
+        56832
+      ],
+      "utf8_hex": "F09F9880",
+      "serialized_hex": "7B2276223A225C75443833445C7544453030227D"
+    },
+    {
+      "label": "raw accent",
+      "body": "{\u0022v\u0022:\u0022\u00E9\u0022}",
+      "ok": true,
+      "type": "String",
+      "units": [
+        233
+      ],
+      "utf8_hex": "C3A9",
+      "serialized_hex": "7B2276223A225C7530304539227D"
+    },
+    {
+      "label": "raw cjk",
+      "body": "{\u0022v\u0022:\u0022\u4E2D\u0022}",
+      "ok": true,
+      "type": "String",
+      "units": [
+        20013
+      ],
+      "utf8_hex": "E4B8AD",
+      "serialized_hex": "7B2276223A225C7534453244227D"
+    },
+    {
+      "label": "accent as escape",
+      "body": "{\u0022v\u0022:\u0022\\u00e9\u0022}",
+      "ok": true,
+      "type": "String",
+      "units": [
+        233
+      ],
+      "utf8_hex": "C3A9",
+      "serialized_hex": "7B2276223A225C7530304539227D"
+    },
+    {
+      "label": "cjk as escape",
+      "body": "{\u0022v\u0022:\u0022\\u4e2d\u0022}",
+      "ok": true,
+      "type": "String",
+      "units": [
+        20013
+      ],
+      "utf8_hex": "E4B8AD",
+      "serialized_hex": "7B2276223A225C7534453244227D"
+    },
+    {
+      "label": "del escape",
+      "body": "{\u0022v\u0022:\u0022\\u007f\u0022}",
+      "ok": true,
+      "type": "String",
+      "units": [
+        127
+      ],
+      "utf8_hex": "7F",
+      "serialized_hex": "7B2276223A225C7530303746227D"
+    },
+    {
+      "label": "x80 escape",
+      "body": "{\u0022v\u0022:\u0022\\u0080\u0022}",
+      "ok": true,
+      "type": "String",
+      "units": [
+        128
+      ],
+      "utf8_hex": "C280",
+      "serialized_hex": "7B2276223A225C7530303830227D"
+    },
+    {
+      "label": "control 1F",
+      "body": "{\u0022v\u0022:\u0022\\u001f\u0022}",
+      "ok": true,
+      "type": "String",
+      "units": [
+        31
+      ],
+      "utf8_hex": "1F",
+      "serialized_hex": "7B2276223A225C7530303146227D"
+    },
+    {
+      "label": "raw del",
+      "body": "{\u0022v\u0022:\u0022\u007F\u0022}",
+      "ok": true,
+      "type": "String",
+      "units": [
+        127
+      ],
+      "utf8_hex": "7F",
+      "serialized_hex": "7B2276223A225C7530303746227D"
+    },
+    {
+      "label": "raw x80",
+      "body": "{\u0022v\u0022:\u0022\u0080\u0022}",
+      "ok": true,
+      "type": "String",
+      "units": [
+        128
+      ],
+      "utf8_hex": "C280",
+      "serialized_hex": "7B2276223A225C7530303830227D"
+    },
+    {
+      "label": "slash",
+      "body": "{\u0022v\u0022:\u0022/\u0022}",
+      "ok": true,
+      "type": "String",
+      "units": [
+        47
+      ],
+      "utf8_hex": "2F",
+      "serialized_hex": "7B2276223A222F227D"
+    },
+    {
+      "label": "tab",
+      "body": "{\u0022v\u0022:\u0022\\u0009\u0022}",
+      "ok": true,
+      "type": "String",
+      "units": [
+        9
+      ],
+      "utf8_hex": "09",
+      "serialized_hex": "7B2276223A225C74227D"
+    },
+    {
+      "label": "newline",
+      "body": "{\u0022v\u0022:\u0022\\u000a\u0022}",
+      "ok": true,
+      "type": "String",
+      "units": [
+        10
+      ],
+      "utf8_hex": "0A",
+      "serialized_hex": "7B2276223A225C6E227D"
+    },
+    {
+      "label": "carriage return",
+      "body": "{\u0022v\u0022:\u0022\\u000d\u0022}",
+      "ok": true,
+      "type": "String",
+      "units": [
+        13
+      ],
+      "utf8_hex": "0D",
+      "serialized_hex": "7B2276223A225C72227D"
+    },
+    {
+      "label": "backspace",
+      "body": "{\u0022v\u0022:\u0022\\u0008\u0022}",
+      "ok": true,
+      "type": "String",
+      "units": [
+        8
+      ],
+      "utf8_hex": "08",
+      "serialized_hex": "7B2276223A225C62227D"
+    },
+    {
+      "label": "form feed",
+      "body": "{\u0022v\u0022:\u0022\\u000c\u0022}",
+      "ok": true,
+      "type": "String",
+      "units": [
+        12
+      ],
+      "utf8_hex": "0C",
+      "serialized_hex": "7B2276223A225C66227D"
+    },
+    {
+      "label": "quote",
+      "body": "{\u0022v\u0022:\u0022\\\u0022\u0022}",
+      "ok": true,
+      "type": "String",
+      "units": [
+        34
+      ],
+      "utf8_hex": "22",
+      "serialized_hex": "7B2276223A225C22227D"
+    },
+    {
+      "label": "backslash",
+      "body": "{\u0022v\u0022:\u0022\\\\\u0022}",
+      "ok": true,
+      "type": "String",
+      "units": [
+        92
+      ],
+      "utf8_hex": "5C",
+      "serialized_hex": "7B2276223A225C5C227D"
+    },
+    {
+      "label": "space",
+      "body": "{\u0022v\u0022:\u0022 \u0022}",
+      "ok": true,
+      "type": "String",
+      "units": [
+        32
+      ],
+      "utf8_hex": "20",
+      "serialized_hex": "7B2276223A2220227D"
+    },
+    {
+      "label": "exclamation",
+      "body": "{\u0022v\u0022:\u0022!\u0022}",
+      "ok": true,
+      "type": "String",
+      "units": [
+        33
+      ],
+      "utf8_hex": "21",
+      "serialized_hex": "7B2276223A2221227D"
+    },
+    {
+      "label": "tilde",
+      "body": "{\u0022v\u0022:\u0022~\u0022}",
+      "ok": true,
+      "type": "String",
+      "units": [
+        126
+      ],
+      "utf8_hex": "7E",
+      "serialized_hex": "7B2276223A227E227D"
+    }
+  ],
+  "malformed_bodies": [
+    {
+      "label": "the capture\u0027s",
+      "body": "{\u0022jsonrpc\u0022:\u00222.0\u0022,\u0022id\u0022:",
+      "ok": false,
+      "error": "LitJson.JsonException",
+      "message": "Input doesn\u0027t evaluate to proper JSON text",
+      "json_exception": true
+    },
+    {
+      "label": "unterminated object",
+      "body": "{\u0022a\u0022",
+      "ok": false,
+      "error": "LitJson.JsonException",
+      "message": "Input doesn\u0027t evaluate to proper JSON text",
+      "json_exception": true
+    },
+    {
+      "label": "missing value",
+      "body": "{\u0022a\u0022:}",
+      "ok": false,
+      "error": "LitJson.JsonException",
+      "message": "Invalid token \u0027125\u0027 in input string",
+      "json_exception": true
+    },
+    {
+      "label": "trailing comma",
+      "body": "{\u0022a\u0022:1,}",
+      "ok": false,
+      "error": "LitJson.JsonException",
+      "message": "Invalid token \u0027125\u0027 in input string",
+      "json_exception": true
+    },
+    {
+      "label": "leading zero",
+      "body": "{\u0022a\u0022:01}",
+      "ok": false,
+      "error": "LitJson.JsonException",
+      "message": "Invalid character \u00271\u0027 in input string",
+      "json_exception": true
+    },
+    {
+      "label": "leading dot",
+      "body": "{\u0022a\u0022:.5}",
+      "ok": false,
+      "error": "LitJson.JsonException",
+      "message": "Invalid character \u0027.\u0027 in input string",
+      "json_exception": true
+    },
+    {
+      "label": "bad exponent",
+      "body": "{\u0022a\u0022:1e}",
+      "ok": false,
+      "error": "LitJson.JsonException",
+      "message": "Invalid character \u0027}\u0027 in input string",
+      "json_exception": true
+    },
+    {
+      "label": "plus sign",
+      "body": "{\u0022a\u0022:\u002B1}",
+      "ok": false,
+      "error": "LitJson.JsonException",
+      "message": "Invalid character \u0027\u002B\u0027 in input string",
+      "json_exception": true
+    },
+    {
+      "label": "hex literal",
+      "body": "{\u0022a\u0022:0x10}",
+      "ok": false,
+      "error": "LitJson.JsonException",
+      "message": "Invalid character \u0027x\u0027 in input string",
+      "json_exception": true
+    },
+    {
+      "label": "overflowing real",
+      "body": "{\u0022a\u0022:1e999}",
+      "ok": true,
+      "serialized_hex": "7B2261223A496E66696E6974792E307D"
+    },
+    {
+      "label": "unterminated string",
+      "body": "{\u0022a\u0022:\u0022x}",
+      "ok": false,
+      "error": "LitJson.JsonException",
+      "message": "Input doesn\u0027t evaluate to proper JSON text",
+      "json_exception": true
+    },
+    {
+      "label": "bad escape",
+      "body": "{\u0022a\u0022:\u0022\\q\u0022}",
+      "ok": false,
+      "error": "LitJson.JsonException",
+      "message": "Invalid character \u0027q\u0027 in input string",
+      "json_exception": true
+    },
+    {
+      "label": "unterminated array",
+      "body": "[1,2",
+      "ok": false,
+      "error": "LitJson.JsonException",
+      "message": "Input doesn\u0027t evaluate to proper JSON text",
+      "json_exception": true
+    },
+    {
+      "label": "bad literal",
+      "body": "tru",
+      "ok": false,
+      "error": "LitJson.JsonException",
+      "message": "Invalid character \u0027\uFFFF\u0027 in input string",
+      "json_exception": true
+    },
+    {
+      "label": "empty body",
+      "body": "",
+      "ok": false,
+      "error": "System.InvalidCastException",
+      "message": "Unable to cast object of type \u0027OpenMetaverse.StructuredData.OSD\u0027 to type \u0027OpenMetaverse.StructuredData.OSDMap\u0027.",
+      "json_exception": false
+    },
+    {
+      "label": "junk",
+      "body": "nope",
+      "ok": false,
+      "error": "LitJson.JsonException",
+      "message": "Invalid character \u0027o\u0027 in input string",
+      "json_exception": true
+    },
+    {
+      "label": "two documents",
+      "body": "{\u0022a\u0022:1}{\u0022b\u0022:2}",
+      "ok": true,
+      "serialized_hex": "7B2261223A317D"
+    }
+  ],
+  "decoder_bodies": [
+    {
+      "label": "paired emoji, UTF-16LE",
+      "codec": 0,
+      "body_hex": "FFFE7B002200760022003A0022003DD800DE22007D00",
+      "ok": true,
+      "type": "String",
+      "units": [
+        55357,
+        56832
+      ],
+      "utf8_hex": "F09F9880",
+      "serialized_hex": "7B2276223A225C75443833445C7544453030227D"
+    },
+    {
+      "label": "paired emoji, UTF-16BE",
+      "codec": 1,
+      "body_hex": "FEFF007B002200760022003A0022D83DDE000022007D",
+      "ok": true,
+      "type": "String",
+      "units": [
+        55357,
+        56832
+      ],
+      "utf8_hex": "F09F9880",
+      "serialized_hex": "7B2276223A225C75443833445C7544453030227D"
+    },
+    {
+      "label": "paired emoji, UTF-32LE",
+      "codec": 2,
+      "body_hex": "FFFE00007B0000002200000076000000220000003A0000002200000000F60100220000007D000000",
+      "ok": true,
+      "type": "String",
+      "units": [
+        55357,
+        56832
+      ],
+      "utf8_hex": "F09F9880",
+      "serialized_hex": "7B2276223A225C75443833445C7544453030227D"
+    },
+    {
+      "label": "accent, UTF-16LE",
+      "codec": 0,
+      "body_hex": "FFFE7B002200760022003A002200E90022007D00",
+      "ok": true,
+      "type": "String",
+      "units": [
+        233
+      ],
+      "utf8_hex": "C3A9",
+      "serialized_hex": "7B2276223A225C7530304539227D"
+    },
+    {
+      "label": "nul, UTF-16LE",
+      "codec": 0,
+      "body_hex": "FFFE7B002200760022003A002200000022007D00",
+      "ok": true,
+      "type": "String",
+      "units": [
+        0
+      ],
+      "utf8_hex": "00",
+      "serialized_hex": "7B2276223A225C7530303030227D"
+    },
+    {
+      "label": "plain, UTF-16LE",
+      "codec": 0,
+      "body_hex": "FFFE7B002200760022003A00220061006200630022007D00",
+      "ok": true,
+      "type": "String",
+      "units": [
+        97,
+        98,
+        99
+      ],
+      "utf8_hex": "616263",
+      "serialized_hex": "7B2276223A22616263227D"
+    },
+    {
+      "label": "plain, UTF-8 with BOM",
+      "codec": 3,
+      "body_hex": "EFBBBF7B2276223A22616263227D",
+      "ok": true,
+      "type": "String",
+      "units": [
+        97,
+        98,
+        99
+      ],
+      "utf8_hex": "616263",
+      "serialized_hex": "7B2276223A22616263227D"
+    },
+    {
+      "label": "plain, UTF-8 no BOM",
+      "codec": 4,
+      "body_hex": "7B2276223A22616263227D",
+      "ok": true,
+      "type": "String",
+      "units": [
+        97,
+        98,
+        99
+      ],
+      "utf8_hex": "616263",
+      "serialized_hex": "7B2276223A22616263227D"
+    },
+    {
+      "label": "paired emoji, UTF-8 with BOM",
+      "codec": 3,
+      "body_hex": "EFBBBF7B2276223A22F09F9880227D",
+      "ok": true,
+      "type": "String",
+      "units": [
+        55357,
+        56832
+      ],
+      "utf8_hex": "F09F9880",
+      "serialized_hex": "7B2276223A225C75443833445C7544453030227D"
     }
   ]
 }
