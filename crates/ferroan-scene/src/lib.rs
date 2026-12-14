@@ -227,7 +227,7 @@ pub use frame::{
     HopReturn, Leaving, LocalTeleport, MovedAway, ParcelSender, Pending, Presence, Seat,
     StatsSnapshot, TELEPORT_IS_FLYING, TeleportStored, TerrainFrame, ViewerLink, landed_z,
 };
-pub use height::{Heightmap, REVISION_V2_GZIP, movement_z};
+pub use height::{Heightmap, REVISION_V2_GZIP, heightmap_with_pending_save, movement_z};
 pub use initial::{DEFAULT_INITIAL_TERRAIN, InitialTerrain};
 pub use linkset_store::{LINKSETDATA_MAX, LinksetStore, LinksetStoreEntry};
 pub use media_write::{MediaError, MediaWrite};
