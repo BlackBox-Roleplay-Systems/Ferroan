@@ -17419,6 +17419,79 @@ mod tests {
         });
     }
 
+    /// The body destroy's clear of the script-force attachment. Every destroy
+    /// this scene runs drops the body's step providers, and the destroy also
+    /// clears the owning prim's `script.attachment`/`attached_body`
+    /// (`drop_providers_of_body`), so a Jolt body id the manager recycles
+    /// cannot read as "the provider is still there" on the next walk
+    /// (`JoltPhysicsBackend.StepProviders.cs` 151-155, Pin9; the clear is the
+    /// Rust equivalent of C# comparing generation-unique backend handles, which
+    /// its table never reuses). The recording's recreate changes the handle
+    /// every time, so the walk's reuse check (`attached_body == id`) goes false
+    /// on its own and no recorded beat can tell the clear from its absence —
+    /// which is why this drives the attachment directly. A local script force
+    /// is run through the walk so the attachment is held, the body is retired
+    /// under a weld rebuild, and the attachment is held cleared and then
+    /// re-armed: the cleared assertion goes red when the clear is dropped,
+    /// since the stale id would survive the destroy.
+    #[test]
+    fn the_script_force_attachment_is_cleared_when_its_body_is_retired() {
+        let _hold = hold_jolt();
+        run_scene(|scene| {
+            let prim = |local: u32, link: u32| ScenePrim {
+                local,
+                shape: crate::ScenePrimShape::Analytic(crate::AnalyticShape::Box {
+                    half: [0.25; 3],
+                }),
+                position: [128.0, 128.0, 45.0],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                sensor: false,
+                phantom: false,
+                physical: true,
+                convex: false,
+                shape_none: false,
+                dynamics: Some(crate::PrimDynamics {
+                    density: 1000.0,
+                    gravity_modifier: 0.0,
+                    buoyancy: 0.0,
+                }),
+                link_root: link,
+                friction: 0.6,
+                restitution: 0.0,
+            };
+            assert_eq!(scene.sync_prims(&[], &[prim(5150, 5150)]), 1);
+            // A local script force; the walk attaches the provider on the step.
+            assert!(scene.set_script_force(5150, [25.0, 0.0, 0.0], true));
+            scene.advance(1, (1.0 / HEARTBEAT_HZ) as f32, 6)?;
+            assert!(
+                scene.prims[&5150].script.attachment.is_some(),
+                "the walk did not attach the script-force provider"
+            );
+            let old_body = scene.prims[&5150].id;
+            // Welding a child rebuilds the root, retiring its body. The destroy
+            // takes the provider with it and clears the prim's attachment.
+            assert_eq!(scene.sync_prims(&[], &[prim(5151, 5150)]), 1);
+            scene.drain_dirty_links();
+            assert_ne!(
+                scene.prims[&5150].id,
+                old_body,
+                "the rebuild did not replace the root's body"
+            );
+            assert!(
+                scene.prims[&5150].script.attachment.is_none(),
+                "the retired body left the script-force attachment stale"
+            );
+            // The next walk re-arms the attachment on the rebuilt body, the
+            // recreation path the recording's recreate case runs.
+            scene.advance(1, (1.0 / HEARTBEAT_HZ) as f32, 6)?;
+            assert!(
+                scene.prims[&5150].script.attachment.is_some(),
+                "the walk did not re-arm the attachment after the rebuild"
+            );
+            Ok(())
+        })
+    }
+
     /// The fallback the recording never reaches. A backend that refuses the
     /// provider attach — here the `physics.step-providers` cap full — takes the
     /// pin's 1740-1745 path: the body-frame vector turned by the part's live
