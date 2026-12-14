@@ -371,6 +371,57 @@ async fn the_shared_server_answers_only_its_root() {
     );
 }
 
+/// `root_with` reads the caller from the connect-info extension and refuses
+/// without it: a listener that cannot know the caller's address cannot satisfy
+/// the address list, and refusing is the only answer that is not a guess. The
+/// region's production server carries the extension
+/// (`crates/ferroan-region/src/main.rs` 1003–1006), so the branch is one the
+/// shipped wiring never enters — and this test is what makes a wiring change
+/// that drops the extension fail here instead of 404ing every admin call in
+/// production.
+#[tokio::test]
+async fn a_root_request_with_no_connect_info_is_refused() {
+    let admin = Arc::new(RemoteAdmin::new(&settings("s3cret-pass", &[])).expect("a listener"));
+    let socket = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let address = socket.local_addr().expect("the address");
+    // The same app as `the_shared_server_answers_only_its_root`, served with
+    // the plain Router and therefore without the extension.
+    let app = axum::Router::new()
+        .fallback(not_found)
+        .layer(axum::middleware::from_fn_with_state(
+            admin,
+            RemoteAdmin::middleware,
+        ));
+    tokio::spawn(async move {
+        axum::serve(socket, app).await.expect("the listener serves");
+    });
+    // A body the dispatch would answer 200 for if it ever saw one with an
+    // address — the wrong-password `admin_broadcast` the test above sends —
+    // so the 404 below can only come from the refusal and not from an
+    // unparsable body.
+    let body = "<methodCall><methodName>admin_broadcast</methodName><params><param><value><struct>\
+                   <member><name>password</name><value><string>nope</string></value></member>\
+                   </struct></value></param></params></methodCall>";
+    let refused = reqwest::Client::new()
+        .post(format!("http://{address}/"))
+        .header(reqwest::header::CONTENT_TYPE, "text/xml")
+        .body(body.to_owned())
+        .send()
+        .await
+        .expect("the refusal answers");
+    assert_eq!(
+        refused.status().as_u16(),
+        404,
+        "no connect info carries no caller address, and the refusal answers 404"
+    );
+    assert!(
+        refused.bytes().await.expect("the reply").is_empty(),
+        "the refusal carries no body, as `Reply::NotFound` writes"
+    );
+}
+
 async fn not_found() -> (axum::http::StatusCode, String) {
     (axum::http::StatusCode::NOT_FOUND, String::new())
 }
