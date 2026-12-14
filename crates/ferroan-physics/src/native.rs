@@ -27127,51 +27127,72 @@ mod tests {
             .parse()
             .expect("max bodies");
         let fill_count: usize = case_field(filled, "filled").parse().expect("filled");
+        // The fill's bound, so the SAFETY comment below states an enforced
+        // fact rather than a hope about the fixture: the recording's count
+        // against the table's capacity, and the capacity against the pin's
+        // own default table — the open case's recorded `max_bodies 65536` —
+        // so a corrupt or edited fixture fails here instead of driving the
+        // allocation below.
+        assert!(
+            max_bodies > 0 && max_bodies <= 65536 && fill_count <= max_bodies as usize,
+            "the fill's count or capacity is not the pin's table"
+        );
         let (handle, states, counts_before, counts_after, ray, plain) = run_scene_with(
             SceneSettings::new(GRAVITY_Z, max_bodies).expect("settings"),
             move |scene| {
                 let mut fill: Vec<(u32, *mut JPH_Shape)> = Vec::with_capacity(fill_count);
-                {
-                    let _guard = system_lock();
-                    // SAFETY:
-                    // Ownership: each box shape is cooked here with one owner
-                    // ref and each body is created here with
-                    // `CreateAndAddBody`; the body holds its own ref to its
-                    // shape. This closure removes each body and destroys each
-                    // shape exactly once below, before the scene drops.
-                    // Lifetime: the pointers live until that cleanup; the
-                    // lock is held across the fill.
-                    // Threading: the physics thread holds `system_lock`, so
-                    // no step, create or destroy runs during the fill.
-                    // Bounds: `fill_count` is the recording's count and the
-                    // table's capacity; every position is a finite offset.
-                    unsafe {
-                        for index in 0..fill_count {
-                            let (shape, _rotation) = cook_analytic(AnalyticKind::Box, [0.5; 3])?;
-                            let id = add_static_body(
-                                scene.bodies,
-                                shape,
-                                JPH_Vec3 {
-                                    x: 10.0 + 2.0 * index as f32,
-                                    y: 10.0,
-                                    z: 10.0,
-                                },
-                                BOX_FRICTION,
-                                BOX_RESTITUTION,
-                                LAYER_STATIC,
-                            )?;
-                            fill.push((id, shape));
+                // The fill and the reads run as one captured fallible block,
+                // so the teardown below runs on every exit path: an error
+                // from any of them must not leave the fill's owner refs
+                // behind for the scene's drop to orphan.
+                let result = (|scene: &mut RegionScene| -> Result<_, NativeError> {
+                    {
+                        let _guard = system_lock();
+                        // SAFETY:
+                        // Ownership: each box shape is cooked here with one owner
+                        // ref and each body is created here with
+                        // `CreateAndAddBody`; the body holds its own ref to its
+                        // shape. The teardown after this block removes each body
+                        // and destroys each shape exactly once, on every exit
+                        // path, before the scene drops.
+                        // Lifetime: the pointers live until that teardown; the
+                        // lock is held across the fill.
+                        // Threading: the physics thread holds `system_lock`, so
+                        // no step, create or destroy runs during the fill.
+                        // Bounds: `fill_count` is the recording's count against
+                        // the table's capacity, asserted above, and every
+                        // position is a finite offset.
+                        unsafe {
+                            for index in 0..fill_count {
+                                let (shape, _rotation) =
+                                    cook_analytic(AnalyticKind::Box, [0.5; 3])?;
+                                let id = add_static_body(
+                                    scene.bodies,
+                                    shape,
+                                    JPH_Vec3 {
+                                        x: 10.0 + 2.0 * index as f32,
+                                        y: 10.0,
+                                        z: 10.0,
+                                    },
+                                    BOX_FRICTION,
+                                    BOX_RESTITUTION,
+                                    LAYER_STATIC,
+                                )?;
+                                fill.push((id, shape));
+                            }
                         }
                     }
-                }
-                let counts_before = scene.scene_counts();
-                let handle = scene.add_character(&desc)?;
-                let states = scene.character_states()?;
-                let counts_after = scene.scene_counts();
-                let ray = scene.ray_cast(ray_origin, ray_dir, ray_max, QUERY_AVATAR)?;
-                let plain = scene.ray_cast(ray_origin, ray_dir, ray_max, plain_filter)?;
+                    let counts_before = scene.scene_counts();
+                    let handle = scene.add_character(&desc)?;
+                    let states = scene.character_states()?;
+                    let counts_after = scene.scene_counts();
+                    let ray = scene.ray_cast(ray_origin, ray_dir, ray_max, QUERY_AVATAR)?;
+                    let plain = scene.ray_cast(ray_origin, ray_dir, ray_max, plain_filter)?;
+                    Ok((handle, states, counts_before, counts_after, ray, plain))
+                })(scene);
                 // The fill leaves the table before the scene drops, as the
-                // terrain-refusal test's does.
+                // terrain-refusal test's does — and on every exit path, the
+                // captured error above included.
                 {
                     let _guard = system_lock();
                     // SAFETY:
@@ -27191,7 +27212,7 @@ mod tests {
                         }
                     }
                 }
-                Ok((handle, states, counts_before, counts_after, ray, plain))
+                result
             },
         );
         assert_ne!(handle, 0, "the full table refused the character itself");
