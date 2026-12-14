@@ -308,11 +308,23 @@ pub enum RanEvent {
     /// A posted `remote_data` event ran to completion (Q443): the module's
     /// drained inbound request or send answer, or the open's own channel.
     RemoteData,
+    /// A posted touch of the region ran to completion (P4.10): the
+    /// minimum event delay's held `touch_start`, delivered by the row's own
+    /// post entry with the detected count the pin posts.
+    Touch,
 }
+
+/// The ran-event codes of the two stimuli the region posts (P4.10), equal to
+/// `FERROAN_RAN_TOUCH_START` and `FERROAN_RAN_CHANGED` in
+/// `ferroan_executor.h`: the post entry's `kind` and the drive report's
+/// handler starts name their events with the ran-event vocabulary, so the
+/// Rust side never reads the engine's own event numbers.
+pub const RAN_TOUCH_START: i32 = 7;
+pub const RAN_CHANGED: i32 = 3;
 
 impl RanEvent {
     /// The event a wire code names. `None` for a code the shim never writes
-    /// (the drive's own completion list only carries these six). The codes
+    /// (the drive's own completion list only carries these seven). The codes
     /// are `ferroan_executor.h`'s ran-event codes.
     fn from_code(code: i32) -> Option<Self> {
         match code {
@@ -322,6 +334,7 @@ impl RanEvent {
             4 => Some(Self::Timer),
             5 => Some(Self::Listen),
             6 => Some(Self::RemoteData),
+            7 => Some(Self::Touch),
             _ => None,
         }
     }
@@ -336,6 +349,7 @@ impl fmt::Display for RanEvent {
             Self::Timer => "TIMER",
             Self::Listen => "LISTEN",
             Self::RemoteData => "REMOTE_DATA",
+            Self::Touch => "TOUCH_START",
         })
     }
 }
@@ -419,6 +433,33 @@ pub struct RegionStart {
     /// the parked handler nor ran the session's remaining events, and the
     /// session is off the run queue and the sleep heap while this holds.
     pub lane_parked: bool,
+}
+
+/// One drive's minimum event delay observations (P4.10), beside the
+/// [`RegionStart`] record the drive wrote.
+///
+/// The pin's scheduler holds the floor (`RuntimeState.MinEventDelayMs`,
+/// set by `SetMinEventDelay` from `llMinEventDelay`) and arms it at every
+/// handler start but the wake delivery's (TB258). The shim holds the floor
+/// the session's script last set and reports it with the drive's handler
+/// starts, so the scheduler can arm exactly as the pin does.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct RegionDrive {
+    /// The floor the session's script last set with `llMinEventDelay`, in
+    /// milliseconds. Zero is no floor.
+    pub min_delay_ms: u64,
+    /// This drive's handler starts, as `(event code, floor ms at the start)`
+    /// pairs in start order. The scheduler arms the floor at each start
+    /// whose floor is above zero, the pin's `ArmMinDelay`
+    /// (`PhloxExecutionScheduler.cs` 3162-3167 at Pin10 `7dbaf74dd6`),
+    /// except the one a minimum-delay wake delivered (TB258). The codes are
+    /// the ran-event codes; an event outside that vocabulary reads as 0,
+    /// which still arms — the floor is the pin's, not the code's.
+    pub starts: Vec<(i32, u64)>,
+    /// A handler this drive ran committed a state change, which clears the
+    /// scheduler's held queue as the pin's `StateChangePrep` clears
+    /// `EventQueue` (`RuntimeState.cs` 520-537 at Pin10 `7dbaf74dd6`).
+    pub state_changed: bool,
 }
 
 /// Bytes one script's memory account may grow to.
@@ -1189,6 +1230,33 @@ fn read_start(
     })
 }
 
+/// Build the [`RegionDrive`] half of a drive's reply from the shim's out
+/// scalars and arrays. The shim bounds the list to
+/// [`REGION_START_SLICES`] entries (one handler start per slice) and the
+/// floor to the non-negative int range; the clamps here bound the copy
+/// against a count that crossed either promise, so a malformed report reads
+/// as fewer entries, never as an out-of-range slice.
+fn read_drive(
+    min_delay_ms: i32,
+    start_count: i32,
+    start_events: &[i32],
+    start_floors: &[i32],
+    state_changed: i32,
+) -> RegionDrive {
+    let start_cap = (REGION_START_SLICES as usize)
+        .min(start_events.len())
+        .min(start_floors.len())
+        .min(usize::try_from(start_count.max(0)).unwrap_or(0));
+    let starts: Vec<(i32, u64)> = (0..start_cap)
+        .map(|i| (start_events[i], u64::try_from(start_floors[i]).unwrap_or(0)))
+        .collect();
+    RegionDrive {
+        min_delay_ms: u64::try_from(min_delay_ms).unwrap_or(0),
+        starts,
+        state_changed: state_changed != 0,
+    }
+}
+
 /// A region-start drive that faulted, or that the engine refused, with the
 /// says the drive made before it, in order. The pin's `llSay` publishes each
 /// message inside the call (`LSLSystemAPI.cs` 1542), so a later fault does
@@ -1451,7 +1519,9 @@ pub(crate) fn set_format_clock(clock: Option<Arc<dyn Fn() -> u64>>) {
 ///
 /// `facts` are the session's OSSL gate facts (Q347), in place for the drives
 /// inside this call and cleared once they are: a later drive that is not this
-/// session's must not read a stale session's host.
+/// session's must not read a stale session's host. The reply carries the
+/// start drive's minimum event delay observations beside the record
+/// ([`RegionDrive`], P4.10).
 pub(crate) fn region_open(
     source: &[u8],
     change: i32,
@@ -1459,7 +1529,7 @@ pub(crate) fn region_open(
     clock: crate::stats::RegionClock,
     facts: Option<GateFacts>,
     url: Option<Arc<dyn UrlHost>>,
-) -> Result<(RegionSession, RegionStart), RegionFault> {
+) -> Result<(RegionSession, RegionStart, RegionDrive), RegionFault> {
     set_drive_facts(facts);
     let result = region_open_inner(source, change, run, clock, url);
     set_drive_facts(None);
@@ -1472,7 +1542,7 @@ fn region_open_inner(
     run: bool,
     clock: crate::stats::RegionClock,
     url: Option<Arc<dyn UrlHost>>,
-) -> Result<(RegionSession, RegionStart), RegionFault> {
+) -> Result<(RegionSession, RegionStart, RegionDrive), RegionFault> {
     install_limit_report();
     admit_source_len(source.len())?;
     let text = asset_text(source);
@@ -1489,6 +1559,13 @@ fn region_open_inner(
     let mut sleep = 0f32;
     let mut finished = 0i32;
     let mut killed = 0i32;
+    let mut min_delay_ms = 0i32;
+    let mut start_events = [0i32; REGION_START_SLICES as usize];
+    let mut start_floors = [0i32; REGION_START_SLICES as usize];
+    // The arrays' length crosses the boundary as the shim's fill capacity,
+    // the way `ran_count`'s does.
+    let mut start_count = start_events.len() as i32;
+    let mut state_changed = 0i32;
     let mut timer_requested = 0i32;
     let mut timer_seconds = 0f64;
     let mut ran_codes = [0i32; REGION_START_SLICES as usize];
@@ -1539,7 +1616,12 @@ fn region_open_inner(
     // the outbox cap the shim packs into. `err.len()` is the capacity the
     // shim writes. `ran_codes` is the ran-event array,
     // and its length crosses the boundary as the fill capacity
-    // (`ran_count`), the way `says_cap` and `err_cap` do.
+    // (`ran_count`), the way `says_cap` and `err_cap` do. The two event
+    // arrays are `REGION_START_SLICES` entries each, and their lengths
+    // cross the boundary as the fill capacity (`start_count`), the way
+    // `ran_count`'s does; the shim bounds its list to that and to the
+    // constant (one handler start per slice); `read_drive` clamps the
+    // copied count again.
     let raw = unsafe {
         ferroan_executor_region_open(
             text.as_ptr(),
@@ -1562,6 +1644,11 @@ fn region_open_inner(
             &mut sleep,
             &mut finished,
             &mut killed,
+            &mut min_delay_ms,
+            &mut start_count,
+            start_events.as_mut_ptr(),
+            start_floors.as_mut_ptr(),
+            &mut state_changed,
             &mut timer_requested,
             &mut timer_seconds,
             &mut ran_count,
@@ -1615,6 +1702,13 @@ fn region_open_inner(
         0,
         lane_parked,
     );
+    let drive = read_drive(
+        min_delay_ms,
+        start_count,
+        &start_events,
+        &start_floors,
+        state_changed,
+    );
     match start {
         Ok(start) => Ok((
             RegionSession {
@@ -1623,6 +1717,7 @@ fn region_open_inner(
                 _nosend: PhantomData,
             },
             start,
+            drive,
         )),
         Err(error) => {
             // The session owns both frees now: closing the handle ends the
@@ -1638,8 +1733,9 @@ fn region_open_inner(
 }
 
 /// One region start that carries an imported state (Q247): the record the
-/// drive produced, the engine's state register after the import and the
-/// drive, and whether the engine took the import.
+/// drive produced, the drive's minimum event delay observations, the engine's
+/// state register after the import and the drive, and whether the engine
+/// took the import.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct DocumentRestore {
     /// The record [`region_open`] would have produced for the same source:
@@ -1648,6 +1744,11 @@ pub(crate) struct DocumentRestore {
     /// the document's Running flag conjoined with the imported state
     /// handling `changed()`.
     pub start: RegionStart,
+    /// The drive's minimum event delay observations (P4.10), as
+    /// [`region_open`]'s third reply element is: the floor the imported
+    /// state's `llMinEventDelay` left, the deadline its handler starts
+    /// armed and the trace's lines.
+    pub drive: RegionDrive,
     /// The engine's `mCurrentState` after the import and the drive: the
     /// index the recording's `state` line resolves through the name table.
     pub current_state: i32,
@@ -1727,6 +1828,13 @@ fn region_open_document_inner(
     let mut sleep = 0f32;
     let mut finished = 0i32;
     let mut killed = 0i32;
+    let mut min_delay_ms = 0i32;
+    let mut start_events = [0i32; REGION_START_SLICES as usize];
+    let mut start_floors = [0i32; REGION_START_SLICES as usize];
+    // The arrays' length crosses the boundary as the shim's fill capacity,
+    // the way `ran_count`'s does.
+    let mut start_count = start_events.len() as i32;
+    let mut state_changed = 0i32;
     let mut timer_requested = 0i32;
     let mut timer_seconds = 0f64;
     let mut ran_codes = [0i32; REGION_START_SLICES as usize];
@@ -1781,7 +1889,11 @@ fn region_open_document_inner(
     // outbox cap the shim packs into. `err.len()` is the capacity the shim
     // writes. `ran_codes` is the ran-event array, and its length crosses
     // the boundary as the fill capacity (`ran_count`), the way `says_cap`
-    // and `err_cap` do.
+    // and `err_cap` do. The two event arrays are `REGION_START_SLICES`
+    // entries each, and their lengths cross the boundary as the fill
+    // capacity (`start_count`), the way `ran_count`'s does; the shim bounds
+    // its list to that and to the constant (one handler start per slice);
+    // `read_drive` clamps the copied count again.
     let raw = unsafe {
         ferroan_executor_region_open_document(
             text.as_ptr(),
@@ -1808,6 +1920,11 @@ fn region_open_document_inner(
             &mut sleep,
             &mut finished,
             &mut killed,
+            &mut min_delay_ms,
+            &mut start_count,
+            start_events.as_mut_ptr(),
+            start_floors.as_mut_ptr(),
+            &mut state_changed,
             &mut timer_requested,
             &mut timer_seconds,
             &mut ran_count,
@@ -1891,6 +2008,13 @@ fn region_open_document_inner(
         0,
         lane_parked,
     );
+    let drive = read_drive(
+        min_delay_ms,
+        start_count,
+        &start_events,
+        &start_floors,
+        state_changed,
+    );
     match start {
         Ok(start) => Ok((
             RegionSession {
@@ -1900,6 +2024,7 @@ fn region_open_document_inner(
             },
             DocumentRestore {
                 start,
+                drive,
                 current_state,
                 imported: imported != 0,
             },
@@ -1930,13 +2055,15 @@ fn region_open_document_inner(
 /// ([`RegionFault`]), and a kill reports itself as one.
 ///
 /// `facts` are the session's OSSL gate facts (Q347), in place for the drive
-/// and cleared once it is, as [`region_open`] holds them.
+/// and cleared once it is, as [`region_open`] holds them. The reply carries
+/// the drive's minimum event delay observations beside the record
+/// ([`RegionDrive`], P4.10).
 pub(crate) fn region_continue(
     session: &mut RegionSession,
     clock: crate::stats::RegionClock,
     facts: Option<GateFacts>,
     head: Option<crate::events::PostRef<'_>>,
-) -> Result<RegionStart, RegionFault> {
+) -> Result<(RegionStart, RegionDrive), RegionFault> {
     set_drive_facts(facts);
     let result = region_continue_inner(session, clock, head);
     set_drive_facts(None);
@@ -1947,7 +2074,7 @@ fn region_continue_inner(
     session: &mut RegionSession,
     clock: crate::stats::RegionClock,
     head: Option<crate::events::PostRef<'_>>,
-) -> Result<RegionStart, RegionFault> {
+) -> Result<(RegionStart, RegionDrive), RegionFault> {
     let mut says = says_buffer();
     let mut says_len = 0usize;
     let mut truncated = 0i32;
@@ -1960,6 +2087,13 @@ fn region_continue_inner(
     let mut ran_changed = 0i32;
     let mut sleep = 0f32;
     let mut finished = 0i32;
+    let mut min_delay_ms = 0i32;
+    let mut start_events = [0i32; REGION_START_SLICES as usize];
+    let mut start_floors = [0i32; REGION_START_SLICES as usize];
+    // The arrays' length crosses the boundary as the shim's fill capacity,
+    // the way `ran_count`'s does.
+    let mut start_count = start_events.len() as i32;
+    let mut state_changed = 0i32;
     let mut head_outcome = 0i32;
     let mut timer_requested = 0i32;
     let mut timer_seconds = 0f64;
@@ -2081,7 +2215,11 @@ fn region_continue_inner(
     // `POST_KEY_BYTES` and `POST_DATA_BYTES` for a remote_data, Q443),
     // checked when the event was posted. `ran_codes` is the ran-event array,
     // and its length crosses the boundary as the fill capacity
-    // (`ran_count`), the way `says_cap` and `err_cap` do.
+    // (`ran_count`), the way `says_cap` and `err_cap` do. The two event
+    // arrays are `REGION_START_SLICES` entries each, and their lengths
+    // cross the boundary as the fill capacity (`start_count`), the way
+    // `ran_count`'s does; the shim bounds its list to that and to the
+    // constant; `read_drive` clamps the copied count again.
     let code = unsafe {
         ferroan_executor_region_continue(
             session.raw,
@@ -2115,6 +2253,11 @@ fn region_continue_inner(
             &mut ran_changed,
             &mut sleep,
             &mut finished,
+            &mut min_delay_ms,
+            &mut start_count,
+            start_events.as_mut_ptr(),
+            start_floors.as_mut_ptr(),
+            &mut state_changed,
             &mut head_outcome,
             &mut timer_requested,
             &mut timer_seconds,
@@ -2140,7 +2283,7 @@ fn region_continue_inner(
         });
     }
     let ran_count = ran_count.max(0).min(ran_codes.len() as i32) as usize;
-    read_start(
+    let start = read_start(
         &says,
         says_len,
         truncated,
@@ -2158,8 +2301,197 @@ fn region_continue_inner(
         &ran_codes[..ran_count],
         head_outcome,
         lane_parked,
-    )
-    .map_err(RegionFault::from)
+    )?;
+    let drive = read_drive(
+        min_delay_ms,
+        start_count,
+        &start_events,
+        &start_floors,
+        state_changed,
+    );
+    Ok((start, drive))
+}
+
+/// Deliver one posted event of a kept region-start session (P4.10): the
+/// scheduler hands the session the event the pin's scheduler would have
+/// delivered, and this drive runs its handler. `kind` is [`RAN_TOUCH_START`]
+/// (the argument is the detected count the pin posts, 1) or [`RAN_CHANGED`]
+/// (the argument is the changed mask); the shim refuses any other kind. The
+/// scheduler resolved the handler before it posted (`region_handles`, the
+/// pin's FindEventHandler drop, which the scheduler owns), so the drive runs
+/// it. A state change inside the handler takes the posted event with it, as
+/// the pin's `OnStateChange` clears the queue. The script thread owns the
+/// session; the reply carries the drive's record and minimum event delay
+/// observations. `facts` are the session's OSSL gate facts (Q347), in place
+/// for this drive and cleared once it is, as [`region_continue`] holds
+/// them. A drive that faults reports the says it made before the fault with
+/// it ([`RegionFault`]), and a kill reports itself as one.
+pub(crate) fn region_post(
+    session: &mut RegionSession,
+    kind: i32,
+    arg: i32,
+    clock: crate::stats::RegionClock,
+    facts: Option<GateFacts>,
+) -> Result<(RegionStart, RegionDrive), RegionFault> {
+    set_drive_facts(facts);
+    let result = region_post_inner(session, kind, arg, clock);
+    set_drive_facts(None);
+    result
+}
+
+fn region_post_inner(
+    session: &mut RegionSession,
+    kind: i32,
+    arg: i32,
+    clock: crate::stats::RegionClock,
+) -> Result<(RegionStart, RegionDrive), RegionFault> {
+    let mut says = says_buffer();
+    let mut says_len = 0usize;
+    let mut truncated = 0i32;
+    let mut trunc_says = 0i32;
+    let mut trunc_bytes = 0i32;
+    let mut trunc_observed = 0usize;
+    let mut queued_state_entry = 0i32;
+    let mut queued_changed = 0i32;
+    let mut ran_state_entry = 0i32;
+    let mut ran_changed = 0i32;
+    let mut sleep = 0f32;
+    let mut finished = 0i32;
+    let mut min_delay_ms = 0i32;
+    let mut start_events = [0i32; REGION_START_SLICES as usize];
+    let mut start_floors = [0i32; REGION_START_SLICES as usize];
+    // The arrays' length crosses the boundary as the shim's fill capacity,
+    // the way `ran_count`'s does.
+    let mut start_count = start_events.len() as i32;
+    let mut state_changed = 0i32;
+    let mut timer_requested = 0i32;
+    let mut timer_seconds = 0f64;
+    let mut ran_codes = [0i32; REGION_START_SLICES as usize];
+    // The array's length crosses the boundary as the shim's fill capacity,
+    // the way says_cap and err_cap do.
+    let mut ran_count = ran_codes.len() as i32;
+    let mut lane_parked = 0i32;
+    let mut url_dropped = 0u64;
+    let mut err = [0u8; 512];
+    // SAFETY:
+    // Ownership: `raw` is the handle `region_open` returned and this value
+    // still owns; the call does not free it. `says` and `err` are ours, and
+    // the shim copies the record into `says`. `kind` and `arg` are passed
+    // by value: the shim copies the argument into the session's own fields.
+    // Lifetime: the shim keeps `says`, `err` and the integer outs for the
+    // call only, and does not keep the record: the host context points into
+    // the session itself, never into anything the caller owns.
+    // Threading: the script thread is the caller and owns this value; it is
+    // not `Send`. A say callback runs on this same thread, and the shim
+    // flags a say from another.
+    // Bounds: `says.len()` is `SAYS_BUFFER`, the
+    // record cap the shim packs into. `err.len()` is the capacity the shim
+    // writes. The two event arrays are `REGION_START_SLICES` entries each,
+    // and their lengths cross the boundary as the fill capacity
+    // (`start_count`), the way `ran_count`'s does; the shim bounds its list
+    // to that and to the constant; `read_drive` clamps the copied count
+    // again.
+    let code = unsafe {
+        ferroan_executor_region_post(
+            session.raw,
+            kind,
+            arg,
+            clock.sim_fps,
+            clock.time_dilation,
+            says.as_mut_ptr(),
+            says.len(),
+            &mut says_len,
+            &mut truncated,
+            &mut trunc_says,
+            &mut trunc_bytes,
+            &mut trunc_observed,
+            &mut queued_state_entry,
+            &mut queued_changed,
+            &mut ran_state_entry,
+            &mut ran_changed,
+            &mut sleep,
+            &mut finished,
+            &mut min_delay_ms,
+            &mut start_count,
+            start_events.as_mut_ptr(),
+            start_floors.as_mut_ptr(),
+            &mut state_changed,
+            &mut timer_requested,
+            &mut timer_seconds,
+            &mut ran_count,
+            ran_codes.as_mut_ptr(),
+            &mut lane_parked,
+            err.as_mut_ptr().cast::<c_char>(),
+            err.len(),
+            &mut url_dropped,
+        )
+    };
+    report_url_dropped(url_dropped);
+    if code == 2 {
+        return Err(ExecError::Engine("say record exceeds the buffer".to_owned()).into());
+    }
+    if code != 0 {
+        return Err(RegionFault {
+            says: faulted_says(&says, says_len, trunc_says, trunc_bytes, trunc_observed),
+            error: ExecError::Engine(message_from(&err)),
+            // The shim's kill code: the script was stopped by an unhandled
+            // error, and `err` carries the engine's message (Q336).
+            killed: code == 3,
+        });
+    }
+    let ran_count = ran_count.max(0).min(ran_codes.len() as i32) as usize;
+    let start = read_start(
+        &says,
+        says_len,
+        truncated,
+        trunc_says,
+        trunc_bytes,
+        trunc_observed,
+        queued_state_entry,
+        queued_changed,
+        ran_state_entry,
+        ran_changed,
+        sleep,
+        finished,
+        timer_requested,
+        timer_seconds,
+        &ran_codes[..ran_count],
+        0,
+        lane_parked,
+    )?;
+    let drive = read_drive(
+        min_delay_ms,
+        start_count,
+        &start_events,
+        &start_floors,
+        state_changed,
+    );
+    Ok((start, drive))
+}
+
+/// Whether the session's current state handles `kind` (P4.10): the pin's
+/// delivery loop looks the handler up before it queues or holds an event,
+/// and an event with no handler is dropped, not queued
+/// (`PhloxExecutionScheduler.cs` `PostEvent`'s `FindEventHandler` at Pin10
+/// `7dbaf74dd6`). The script thread owns the session.
+pub(crate) fn region_handles(session: &RegionSession, kind: i32) -> Result<bool, ExecError> {
+    // SAFETY:
+    // Ownership: `raw` is the handle `region_open` returned and this value
+    // still owns; the call neither frees it nor keeps it. The query takes
+    // the pointer and one integer by value.
+    // Lifetime: nothing the call writes outlives it; it returns one int.
+    // Threading: the script thread is the caller and owns this value; it is
+    // not `Send`, and the shim reads the session's handler mask on this
+    // thread only.
+    // Bounds: the call reads no buffer and allocates nothing.
+    let answer = unsafe { ferroan_executor_region_handles(session.raw, kind) };
+    match answer {
+        1 => Ok(true),
+        0 => Ok(false),
+        _ => Err(ExecError::Engine(
+            "the shim refused the posted-event handler query".to_owned(),
+        )),
+    }
 }
 
 /// Serialize one kept region-start session's thread into `buf`.
@@ -4212,6 +4544,11 @@ unsafe extern "C" {
         sleep: *mut f32,
         finished: *mut i32,
         killed: *mut i32,
+        min_delay_ms: *mut i32,
+        start_count: *mut i32,
+        start_events: *mut i32,
+        start_floors: *mut i32,
+        state_changed: *mut i32,
         timer_requested: *mut i32,
         timer_seconds: *mut f64,
         ran_count: *mut i32,
@@ -4248,6 +4585,11 @@ unsafe extern "C" {
         sleep: *mut f32,
         finished: *mut i32,
         killed: *mut i32,
+        min_delay_ms: *mut i32,
+        start_count: *mut i32,
+        start_events: *mut i32,
+        start_floors: *mut i32,
+        state_changed: *mut i32,
         timer_requested: *mut i32,
         timer_seconds: *mut f64,
         ran_count: *mut i32,
@@ -4295,6 +4637,11 @@ unsafe extern "C" {
         ran_changed: *mut i32,
         sleep: *mut f32,
         finished: *mut i32,
+        min_delay_ms: *mut i32,
+        start_count: *mut i32,
+        start_events: *mut i32,
+        start_floors: *mut i32,
+        state_changed: *mut i32,
         head_outcome: *mut i32,
         timer_requested: *mut i32,
         timer_seconds: *mut f64,
@@ -4305,6 +4652,40 @@ unsafe extern "C" {
         err_cap: usize,
         url_dropped: *mut u64,
     ) -> c_int;
+    fn ferroan_executor_region_post(
+        region: *mut FerroanRegion,
+        kind: i32,
+        arg: i32,
+        sim_fps: f32,
+        time_dilation: f32,
+        says: *mut u8,
+        says_cap: usize,
+        says_len: *mut usize,
+        truncated: *mut i32,
+        trunc_says: *mut i32,
+        trunc_bytes: *mut i32,
+        trunc_observed: *mut usize,
+        queued_state_entry: *mut i32,
+        queued_changed: *mut i32,
+        ran_state_entry: *mut i32,
+        ran_changed: *mut i32,
+        sleep: *mut f32,
+        finished: *mut i32,
+        min_delay_ms: *mut i32,
+        start_count: *mut i32,
+        start_events: *mut i32,
+        start_floors: *mut i32,
+        state_changed: *mut i32,
+        timer_requested: *mut i32,
+        timer_seconds: *mut f64,
+        ran_count: *mut i32,
+        ran_kinds: *mut i32,
+        lane_parked: *mut i32,
+        err: *mut c_char,
+        err_cap: usize,
+        url_dropped: *mut u64,
+    ) -> c_int;
+    fn ferroan_executor_region_handles(region: *mut FerroanRegion, kind: i32) -> c_int;
     fn ferroan_executor_region_close(region: *mut FerroanRegion);
     fn ferroan_executor_region_save(
         region: *mut FerroanRegion,
