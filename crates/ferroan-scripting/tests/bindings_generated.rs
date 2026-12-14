@@ -41,7 +41,7 @@ mod bindings_gen {
 }
 
 use bindings_gen::{
-    Arg, BindingFile, Marker, MarkerKind, ResultKind, SceneArg, SceneMark, SceneResult,
+    Arg, BindingFile, Gate, Marker, MarkerKind, ResultKind, SceneArg, SceneMark, SceneResult,
 };
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -74,6 +74,7 @@ fn marker(
         lsl: lsl.to_string(),
         cfn: cfn.to_string(),
         tables: vec!["ll".to_string()],
+        gate: Gate::Checked,
     }
 }
 
@@ -95,6 +96,7 @@ fn scene_marker(
         lsl: lsl.to_string(),
         cfn: cfn.to_string(),
         tables: vec!["ll".to_string()],
+        gate: Gate::Checked,
     }
 }
 
@@ -221,6 +223,34 @@ fn the_parser_reads_a_shipped_scene_marker() {
 }
 
 #[test]
+fn the_parser_reads_the_ungated_ossl_marker() {
+    // The shipped wall-clock marker's own line from get_pst_wallclock.cpp
+    // (Q546's review round): `gate=none` parses as `Gate::None` on the
+    // `ossl` table, and the same marker without the key parses as
+    // `Gate::Checked` — the default every other `ossl`-table scene marker
+    // takes, the pin's `OsslCheck()` at the top of the body answered by the
+    // generated arm's master-switch test (Q530).
+    let text = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("src/bindings/get_pst_wallclock.cpp"),
+    )
+    .expect("could not read get_pst_wallclock.cpp");
+    let line = text
+        .lines()
+        .find(|line| line.trim().starts_with("// ferroan-binding "))
+        .expect("the binding file carries no marker");
+    let marker =
+        bindings_gen::parse_marker_line(line, 1).expect("the shipped wall-clock marker parses");
+    assert_eq!(marker.gate, Gate::None);
+    assert_eq!(marker.id, 54603);
+    assert_eq!(marker.name, "GET_PST_WALLCLOCK");
+    assert_eq!(marker.tables, vec!["ossl".to_string()]);
+    let without = line.replace(" gate=none", "");
+    let checked = bindings_gen::parse_marker_line(&without, 1)
+        .expect("the same marker without the gate key parses");
+    assert_eq!(checked.gate, Gate::Checked);
+}
+
+#[test]
 fn the_parser_refuses_a_malformed_marker() {
     // Every line below is a marker the build must not accept.
     let bad = [
@@ -233,13 +263,18 @@ fn the_parser_refuses_a_malformed_marker() {
         "// ferroan-binding id=99999999999999 name=X rust=f args=s result=int lsl=L cfn=c tables=ll",
         "// ferroan-binding id=0 name=x rust=f args=s result=int lsl=L cfn=c tables=ll",
         "// ferroan-binding id=0 name=X rust=Function args=s result=int lsl=L cfn=c tables=ll",
-        "// ferroan-binding id=0 name=X rust=f args=ssss result=int lsl=L cfn=c tables=ll",
+        // Five strings, one past the bound Q344 raised to four for
+        // `llVerifyRSA`; four strings is a valid argument list now.
+        "// ferroan-binding id=0 name=X rust=f args=sssss result=int lsl=L cfn=c tables=ll",
         "// ferroan-binding id=0 name=X rust=f args=ssiii result=int lsl=L cfn=c tables=ll",
         "// ferroan-binding id=0 name=X rust=f args=x result=int lsl=L cfn=c tables=ll",
         "// ferroan-binding id=0 name=X rust=f args=s result=string lsl=L cfn=c tables=ll",
         "// ferroan-binding id=0 name=X rust=f args=s result=int lsl=L cfn=c tables=",
         "// ferroan-binding id=0 name=X rust=f args=s result=int lsl=L cfn=c tables=ll,ll",
         "// ferroan-binding id=0 name=X rust=f args=s result=int lsl=L cfn=ll-string tables=ll",
+        // `gate` on a pure marker: its body runs the pin's gate test itself,
+        // and the key suppresses nothing a pure arm carries.
+        "// ferroan-binding id=0 name=X rust=f args=s result=int lsl=L cfn=c tables=ossl gate=none",
     ];
     for line in bad {
         assert!(
@@ -268,14 +303,21 @@ fn the_parser_refuses_a_malformed_scene_marker() {
         // An argument letter outside the scene alphabet.
         "// ferroan-binding id=43200 name=X args=q result=void lsl=L cfn=c tables=ll scene=read",
         // Argument counts past FerroanSceneArgs: five vectors, five
-        // integers, three floats, five texts (`s` and `k` between them),
+        // integers, four floats, five texts (`s` and `k` between them),
         // three rotations, three lists.
         "// ferroan-binding id=43200 name=X args=vvvvv result=void lsl=L cfn=c tables=ll scene=read",
         "// ferroan-binding id=43200 name=X args=iiiii result=void lsl=L cfn=c tables=ll scene=read",
-        "// ferroan-binding id=43200 name=X args=fff result=void lsl=L cfn=c tables=ll scene=read",
+        "// ferroan-binding id=43200 name=X args=ffff result=void lsl=L cfn=c tables=ll scene=read",
         "// ferroan-binding id=43200 name=X args=skksk result=void lsl=L cfn=c tables=ll scene=read",
         "// ferroan-binding id=43200 name=X args=rrr result=void lsl=L cfn=c tables=ll scene=read",
         "// ferroan-binding id=43200 name=X args=lll result=void lsl=L cfn=c tables=ll scene=read",
+        // `gate=none` off the `ossl` table: those arms carry no generated
+        // master-switch test, so the key would suppress nothing.
+        "// ferroan-binding id=43200 name=X args= result=void lsl=L cfn=c tables=ll scene=read gate=none",
+        // A gate value outside the grammar; the two values are `none`
+        // and `handler`.
+        "// ferroan-binding id=43200 name=X args= result=void lsl=L cfn=c tables=ossl scene=read gate=off",
+        "// ferroan-binding id=43200 name=X args= result=void lsl=L cfn=c tables=ossl scene=read gate=",
     ];
     for line in bad {
         assert!(
@@ -291,18 +333,18 @@ fn the_parser_reads_a_scene_marker_at_its_bounds() {
     // them, and the generated arm's counts tuple is what refuses a call that
     // arrives with a different shape. One over each limit is refused above.
     let at_bounds = [
-        "",         // no arguments
-        "s",        // one text
-        "k",        // one key
-        "sk",       // text and key share the text budget
-        "ssss",     // four texts
-        "skks",     // four text and key between them
-        "iiii",     // four integers
-        "ff",       // two floats
-        "vv",       // two vectors
-        "rr",       // two rotations
-        "ll",       // two lists
-        "ffvvrrll", // two of each of the rest
+        "",          // no arguments
+        "s",         // one text
+        "k",         // one key
+        "sk",        // text and key share the text budget
+        "ssss",      // four texts
+        "skks",      // four text and key between them
+        "iiii",      // four integers
+        "fff",       // three floats
+        "vv",        // two vectors
+        "rr",        // two rotations
+        "ll",        // two lists
+        "fffvvrrll", // three floats and two of each of the rest
     ];
     for args in at_bounds {
         let line = format!(
@@ -587,13 +629,13 @@ fn the_scene_generators_emit_the_ids_arms_and_registration() {
     // vector, rotation, list — the order `scene_arm` checks the block in.
     assert!(
         dispatch.contains(
-            "crate::scene_ids::SCENE_GET_SCALE => scene_arm(args, owner, &bridge, func, (0, 0, 0, 0, 0, 0), crate::scene::SceneExpect::Vector, err, err_cap),"
+            "crate::scene_ids::SCENE_GET_SCALE => scene_arm(args, owner, session, item, &bridge, func, (0, 0, 0, 0, 0, 0), crate::scene::SceneExpect::Vector, err, err_cap),"
         ),
         "{dispatch}"
     );
     assert!(
         dispatch.contains(
-            "crate::scene_ids::SCENE_SET_SCALE => scene_arm(args, owner, &bridge, func, (2, 1, 1, 1, 1, 1), crate::scene::SceneExpect::Void, err, err_cap),"
+            "crate::scene_ids::SCENE_SET_SCALE => scene_arm(args, owner, session, item, &bridge, func, (2, 1, 1, 1, 1, 1), crate::scene::SceneExpect::Void, err, err_cap),"
         ),
         "{dispatch}"
     );
@@ -605,6 +647,159 @@ fn the_scene_generators_emit_the_ids_arms_and_registration() {
     assert!(
         !bindings_gen::generate_dispatch(&files).contains("GET_SCALE"),
         "a scene marker leaked into the pure dispatch"
+    );
+}
+
+#[test]
+fn the_ossl_scene_arms_run_the_master_switch_first() {
+    // Q530: the pin's `os*` bodies open with `OsslCheck()`, and a scene call
+    // has no Rust body to run it in, so the generator puts the master-switch
+    // test in front of every `ossl`-table scene arm — before the count check,
+    // so a denied call dies with the pin's thrown text without decoding the
+    // block or asking the frame. An `ll`-table arm keeps the plain shape, and
+    // so does an `ossl`-table arm whose marker carries `gate=none` (Q546):
+    // the pin's body for `osGetPSTWallclock` reaches neither the gate nor a
+    // helper that does (`LSLSystemAPI.cs` 14144-14148 at Pin10), and a test
+    // the pin's body never runs would kill the script under
+    // `AllowOSFunctions = false` where the pin answers the reading.
+    let mut ossl = scene_marker(
+        53001,
+        "SET_INERTIA",
+        SceneMark::Write,
+        vec![
+            SceneArg::Float,
+            SceneArg::Vector,
+            SceneArg::Vector,
+            SceneArg::Rotation,
+        ],
+        SceneResult::Void,
+        "osSetInertia",
+        "os_set_inertia",
+    );
+    ossl.tables = vec!["ossl".to_string()];
+    let mut ungated = scene_marker(
+        54603,
+        "GET_PST_WALLCLOCK",
+        SceneMark::Read,
+        Vec::new(),
+        SceneResult::Float,
+        "osGetPSTWallclock",
+        "os_get_pst_wallclock",
+    );
+    ungated.tables = vec!["ossl".to_string()];
+    ungated.gate = Gate::None;
+    let files = vec![file(
+        "set_inertia.cpp",
+        vec![
+            ossl,
+            ungated,
+            scene_marker(
+                43200,
+                "GET_SCALE",
+                SceneMark::Read,
+                Vec::new(),
+                SceneResult::Vector,
+                "GetScale",
+                "ll_get_scale",
+            ),
+        ],
+    )];
+    let dispatch = bindings_gen::generate_scene_dispatch(&files);
+    assert!(
+        dispatch.contains(
+            "    crate::scene_ids::SCENE_SET_INERTIA => {\n        if let Err(text) = ossl_scene_gate_check() {\n            write_err(err, err_cap, &text);\n            return Err(SCENE_KILL);\n        }\n        scene_arm(args, owner, session, item, &bridge, func, (0, 0, 1, 2, 1, 0), crate::scene::SceneExpect::Void, err, err_cap)\n    },"
+        ),
+        "the ossl arm does not run the gate first:\n{dispatch}"
+    );
+    assert!(
+        dispatch.contains(
+            "crate::scene_ids::SCENE_GET_PST_WALLCLOCK => scene_arm(args, owner, session, item, &bridge, func, (0, 0, 0, 0, 0, 0), crate::scene::SceneExpect::Float, err, err_cap),"
+        ),
+        "the gate=none ossl arm grew the master-switch test the pin's body never runs:\n{dispatch}"
+    );
+    assert!(
+        !dispatch.contains("SCENE_GET_PST_WALLCLOCK => {\n"),
+        "the gate=none arm took the gated arm's shape:\n{dispatch}"
+    );
+    assert!(
+        dispatch.contains(
+            "crate::scene_ids::SCENE_GET_SCALE => scene_arm(args, owner, session, item, &bridge, func, (0, 0, 0, 0, 0, 0), crate::scene::SceneExpect::Vector, err, err_cap),"
+        ),
+        "an ll arm grew a gate or lost its shape:\n{dispatch}"
+    );
+}
+
+#[test]
+fn the_gate_handler_marker_omits_the_master_switch_test() {
+    // Q531's third merge onto Q530's generator gate: the pin's
+    // `osGetPhysicsEngineType` body is the non-throwing one — a denial
+    // answers the empty string, the pin's own "High, but NON-throwing"
+    // note at LSLSystemAPI.cs 11828 — and its frame handler carries both
+    // non-throwing shapes, so the marker's `gate=handler` keeps the
+    // generated master-switch denial, which would kill the script, from
+    // reaching it. The other `ossl` arms keep the gate; the test above
+    // pins that. The shipped marker line the binding file carries is the
+    // first line parsed here.
+    let parsed = bindings_gen::parse_marker_line(
+        "// ferroan-binding id=53100 name=GET_PHYSICS_ENGINE_TYPE args= result=text lsl=osGetPhysicsEngineType cfn=os_get_physics_engine_type tables=ossl scene=read gate=handler",
+        1,
+    )
+    .expect("the shipped gate=handler form parses");
+    assert_eq!(
+        parsed.gate,
+        Gate::Handler,
+        "the parsed marker dropped the key"
+    );
+    assert!(
+        bindings_gen::parse_marker_line(
+            "// ferroan-binding id=5 name=INSERT_STRING rust=insert_string args=s result=str lsl=InsertString cfn=ll_insert_string tables=ll gate=handler",
+            1,
+        )
+        .is_err(),
+        "a pure marker grew the scene-only key"
+    );
+    assert!(
+        bindings_gen::parse_marker_line(
+            "// ferroan-binding id=53100 name=GET_PHYSICS_ENGINE_TYPE args= result=text lsl=osGetPhysicsEngineType cfn=os_get_physics_engine_type tables=ossl scene=read gate=throw",
+            1,
+        )
+        .is_err(),
+        "a gate value outside the grammar parsed"
+    );
+    let mut exempt = scene_marker(
+        53100,
+        "GET_PHYSICS_ENGINE_TYPE",
+        SceneMark::Read,
+        Vec::new(),
+        SceneResult::Text,
+        "osGetPhysicsEngineType",
+        "os_get_physics_engine_type",
+    );
+    exempt.tables = vec!["ossl".to_string()];
+    exempt.gate = Gate::Handler;
+    let mut gated = scene_marker(
+        53000,
+        "GET_INERTIA_DATA",
+        SceneMark::Read,
+        Vec::new(),
+        SceneResult::List,
+        "osGetInertiaData",
+        "os_get_inertia_data",
+    );
+    gated.tables = vec!["ossl".to_string()];
+    let files = vec![file("type.cpp", vec![exempt, gated])];
+    let dispatch = bindings_gen::generate_scene_dispatch(&files);
+    assert!(
+        dispatch.contains(
+            "crate::scene_ids::SCENE_GET_PHYSICS_ENGINE_TYPE => scene_arm(args, owner, session, item, &bridge, func, (0, 0, 0, 0, 0, 0), crate::scene::SceneExpect::Text, err, err_cap),"
+        ),
+        "the gate=handler arm grew the master-switch test:\n{dispatch}"
+    );
+    assert!(
+        dispatch.contains(
+            "    crate::scene_ids::SCENE_GET_INERTIA_DATA => {\n        if let Err(text) = ossl_scene_gate_check() {\n            write_err(err, err_cap, &text);\n            return Err(SCENE_KILL);\n        }\n        scene_arm(args, owner, session, item, &bridge, func, (0, 0, 0, 0, 0, 0), crate::scene::SceneExpect::List, err, err_cap)\n    },"
+        ),
+        "the unmarked ossl arm lost its gate:\n{dispatch}"
     );
 }
 
@@ -782,7 +977,7 @@ fn the_markers_tables_are_the_tables_the_call_sites_fill() {
         found, expected,
         "the register_pure call sites are not the environments the shim makes: \
          parsed {parsed:?}, expected {expected:?}. A setup that stops calling \
-         register_pure leaves its scripts without the fifteen functions, with \
+         register_pure leaves its scripts without the seventeen pure functions, with \
          no build error and nothing else to catch it."
     );
 

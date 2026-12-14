@@ -29,24 +29,28 @@ use std::error::Error;
 use std::ffi::CStr;
 use std::fmt;
 use std::marker::PhantomData;
-use std::os::raw::{c_char, c_int};
+use std::os::raw::{c_char, c_int, c_void};
 use std::ptr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::ossl_gate::OsslGate;
+use uuid::Uuid;
+
+use crate::ossl_gate::{GateFacts, NoWorld, OsslGate, ThreatLevel};
+
 use crate::scene::{
     EncodedElement, ListValue, RawElement, SceneAnswer, SceneArgs, SceneBridge, SceneCall,
-    SceneExpect, SceneOwner, SceneValue,
+    SceneExpect, SceneOwner, SceneValue, SessionId,
 };
 use ferroan_diag::{
     Action, Hit, Kind, SCRIPT_ASSET_BYTES, SCRIPT_CHAT_BYTES, SCRIPT_CHUNK_BYTES,
     SCRIPT_CLOCK_FINITE, SCRIPT_FORMAT_BYTES, SCRIPT_JSON_BYTES, SCRIPT_LANE_ANSWER_BYTES,
-    SCRIPT_LANE_EVENT_BYTES, SCRIPT_LANE_EVENTS, SCRIPT_MEMORY_GROW, SCRIPT_PERMS_EVENTS,
-    SCRIPT_PERMS_KEY, SCRIPT_PERMS_SAYS, SCRIPT_PERMS_SLICES, SCRIPT_QUANTA_RESUMES,
-    SCRIPT_RESTORED_MEMORY, SCRIPT_SAY_LIST, SCRIPT_SCENE_KEY_BYTES, SCRIPT_SNAPSHOT_BYTES,
-    SCRIPT_SNAPSHOT_DEPTH, SCRIPT_SNAPSHOT_PARSE_BYTES, SCRIPT_START_SAYS, SCRIPT_STATE_BYTES,
-    drop_bound, hit, refuse,
+    SCRIPT_LANE_EVENT_BYTES, SCRIPT_LANE_EVENTS, SCRIPT_MEMORY_GROW, SCRIPT_PERLIN_OCTAVES,
+    SCRIPT_PERMS_EVENTS, SCRIPT_PERMS_KEY, SCRIPT_PERMS_SAYS, SCRIPT_PERMS_SLICES,
+    SCRIPT_QUANTA_RESUMES, SCRIPT_REGEX_KILL_BYTES, SCRIPT_RESTORED_MEMORY, SCRIPT_SAY_LIST,
+    SCRIPT_SCENE_KEY_BYTES, SCRIPT_SNAPSHOT_BYTES, SCRIPT_SNAPSHOT_DEPTH,
+    SCRIPT_SNAPSHOT_PARSE_BYTES, SCRIPT_START_SAYS, SCRIPT_STAT_DIGITS, SCRIPT_STATE_BYTES,
+    SCRIPT_URL_ANSWER, SCRIPT_URL_EVENTS, drop_bound, hit, refuse,
 };
 #[cfg(feature = "conformance")]
 use ferroan_diag::{
@@ -173,11 +177,19 @@ pub fn admit_asset_len(len: usize) -> Result<(), ExecError> {
 /// next drive starts with it empty. The outbox stops at either cap and
 /// reports itself truncated; the script's events still ran. The pin caps one
 /// chat message at 1,024 bytes (`LSLSystemAPI.cs` `CapChatBytes`), so the
-/// byte cap holds 64 full messages. `FERROAN_EXECUTOR_START_SAYS` and
+/// byte cap is 128 full messages at that cap, and both bounds are Ferroan's
+/// own. The pin's per-script memory budget is the same number
+/// (`MemoryInfo.MAX_MEMORY` 0x20000, `Source/InWorldz.Phlox/VM/MemoryInfo.cs`
+/// 26) without being where this one comes from: that budget is the script's
+/// heap, and this outbox is the shim's own packed buffer. The say count
+/// doubled from 64 at Q476: the pin's own recorded animation script says 95
+/// times inside one region-start drive, which the pin delivers whole and the
+/// 64-say outbox would have cut, and the bound is Ferroan's own - the pin
+/// caps no say count at a region start. `FERROAN_EXECUTOR_START_SAYS` and
 /// `FERROAN_EXECUTOR_START_SAY_BYTES` in `ferroan_executor.h` are the same
 /// numbers.
-pub const START_SAYS: usize = 64;
-pub const START_SAY_BYTES: usize = 65_536;
+pub const START_SAYS: usize = 128;
+pub const START_SAY_BYTES: usize = 131_072;
 
 /// Slices one drive of a held region-start session runs, each a 2.5 ms
 /// engine window, before the rest of the start goes back to the run queue.
@@ -293,11 +305,26 @@ pub enum RanEvent {
     Timer,
     /// A posted listen event ran to completion.
     Listen,
+    /// A posted `remote_data` event ran to completion (Q443): the module's
+    /// drained inbound request or send answer, or the open's own channel.
+    RemoteData,
+    /// A posted touch of the region ran to completion (P4.10): the
+    /// minimum event delay's held `touch_start`, delivered by the row's own
+    /// post entry with the detected count the pin posts.
+    Touch,
 }
+
+/// The ran-event codes of the two stimuli the region posts (P4.10), equal to
+/// `FERROAN_RAN_TOUCH_START` and `FERROAN_RAN_CHANGED` in
+/// `ferroan_executor.h`: the post entry's `kind` and the drive report's
+/// handler starts name their events with the ran-event vocabulary, so the
+/// Rust side never reads the engine's own event numbers.
+pub const RAN_TOUCH_START: i32 = 7;
+pub const RAN_CHANGED: i32 = 3;
 
 impl RanEvent {
     /// The event a wire code names. `None` for a code the shim never writes
-    /// (the drive's own completion list only carries these five). The codes
+    /// (the drive's own completion list only carries these seven). The codes
     /// are `ferroan_executor.h`'s ran-event codes.
     fn from_code(code: i32) -> Option<Self> {
         match code {
@@ -306,6 +333,8 @@ impl RanEvent {
             3 => Some(Self::Changed),
             4 => Some(Self::Timer),
             5 => Some(Self::Listen),
+            6 => Some(Self::RemoteData),
+            7 => Some(Self::Touch),
             _ => None,
         }
     }
@@ -319,6 +348,8 @@ impl fmt::Display for RanEvent {
             Self::Changed => "CHANGED",
             Self::Timer => "TIMER",
             Self::Listen => "LISTEN",
+            Self::RemoteData => "REMOTE_DATA",
+            Self::Touch => "TOUCH_START",
         })
     }
 }
@@ -404,6 +435,33 @@ pub struct RegionStart {
     pub lane_parked: bool,
 }
 
+/// One drive's minimum event delay observations (P4.10), beside the
+/// [`RegionStart`] record the drive wrote.
+///
+/// The pin's scheduler holds the floor (`RuntimeState.MinEventDelayMs`,
+/// set by `SetMinEventDelay` from `llMinEventDelay`) and arms it at every
+/// handler start but the wake delivery's (TB258). The shim holds the floor
+/// the session's script last set and reports it with the drive's handler
+/// starts, so the scheduler can arm exactly as the pin does.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct RegionDrive {
+    /// The floor the session's script last set with `llMinEventDelay`, in
+    /// milliseconds. Zero is no floor.
+    pub min_delay_ms: u64,
+    /// This drive's handler starts, as `(event code, floor ms at the start)`
+    /// pairs in start order. The scheduler arms the floor at each start
+    /// whose floor is above zero, the pin's `ArmMinDelay`
+    /// (`PhloxExecutionScheduler.cs` 3162-3167 at Pin10 `7dbaf74dd6`),
+    /// except the one a minimum-delay wake delivered (TB258). The codes are
+    /// the ran-event codes; an event outside that vocabulary reads as 0,
+    /// which still arms — the floor is the pin's, not the code's.
+    pub starts: Vec<(i32, u64)>,
+    /// A handler this drive ran committed a state change, which clears the
+    /// scheduler's held queue as the pin's `StateChangePrep` clears
+    /// `EventQueue` (`RuntimeState.cs` 520-537 at Pin10 `7dbaf74dd6`).
+    pub state_changed: bool,
+}
+
 /// Bytes one script's memory account may grow to.
 ///
 /// Phlox `MemoryInfo.MAX_MEMORY` is `0x20000` and Linden's
@@ -434,6 +492,45 @@ pub fn admit_memory_grow(bytes: u64) -> Result<(), ExecError> {
 /// Resumes of one quanta slice. The pin's loop has no cap. This stops a
 /// stuck script from spinning the script thread.
 pub const QUANTA_RESUMES: u32 = 32;
+
+/// The native limit reporter: the shim calls it on the thread that runs the
+/// script when a bound inside the shim refuses. Today that is the statistics
+/// digit budget, reported on `script.stat-digits`; the route names the LSL
+/// function the bound guards.
+unsafe extern "C" fn native_limit_report(configured: u64, observed: u64) {
+    // SAFETY:
+    // Ownership: the two integers are values the shim computed; this function
+    // borrows and keeps nothing.
+    // Lifetime: no reference crosses the boundary in either direction.
+    // Threading: the shim calls this on the thread that runs the script.
+    // `ferroan_diag::refuse` takes its own mutex and writes through tracing,
+    // and it never calls back into the shim, so there is no re-entry.
+    // Bounds: both values are plain integers; `refuse` dereferences nothing
+    // they name.
+    refuse(
+        SCRIPT_STAT_DIGITS,
+        Kind::Hard,
+        configured,
+        observed,
+        "llListStatistics",
+    );
+}
+
+/// Install the limit reporter before the first shim call that can run a
+/// script. The shim stores the pointer in an atomic, so this is idempotent
+/// and every wrapper may call it.
+fn install_limit_report() {
+    // SAFETY:
+    // Ownership: the shim stores the code pointer and calls it later; it owns
+    // nothing and never frees the pointer.
+    // Lifetime: `native_limit_report` is a code pointer, valid for the
+    // process.
+    // Threading: the shim loads the pointer on the thread that runs the
+    // script; the atomic store makes the handoff defined even if a store and
+    // a load ever overlap.
+    // Bounds: the call takes no buffer.
+    unsafe { ferroan_executor_set_limit_report(Some(native_limit_report)) };
+}
 
 /// Say lines one recorded run keeps. Phlox has no cap on how many lines one
 /// script says. This stops a say loop from filling the script thread's
@@ -511,6 +608,7 @@ pub(crate) fn run_script(
     lsl: bool,
     clock: crate::stats::RegionClock,
 ) -> Result<HostSay, ExecError> {
+    install_limit_report();
     let len = u64::try_from(source.len()).unwrap_or(u64::MAX);
     if len > CHUNK_BYTES {
         refuse(
@@ -600,6 +698,7 @@ pub(crate) fn run_snapshot_script(
     blob: &[u8],
     clock: crate::stats::RegionClock,
 ) -> Result<HostSay, ExecError> {
+    install_limit_report();
     let len = u64::try_from(source.len()).unwrap_or(u64::MAX);
     if len > CHUNK_BYTES {
         refuse(
@@ -699,6 +798,277 @@ pub(crate) fn run_snapshot_script(
     Ok(HostSay { channel, message })
 }
 
+// ── The URL host bridge (P4.F3.9, Q373) ───────────────────────────────────
+
+/// The `http_request` posts the engine's URL queue holds for one session:
+/// the pin's per-script event depth (`RuntimeState.cs` `QueueEvent`, the 64
+/// the flood recording shows). `kUrlEvents` in `executor.cpp` is the same
+/// number; a post past it is dropped and reported as `script.url-events`.
+pub(crate) const URL_EVENTS: u64 = 64;
+
+/// The region's URL module as the engine's four URL calls reach it
+/// (`llGetFreeURLs`, `llRequestURL`, `llRequestSecureURL`, `llReleaseURL` —
+/// `LSLSystemAPI.cs` 15393-15422, the inline shims of `SyscallShim.cs`
+/// 4397-4428). The pin's calls are inline: every entry runs on the script
+/// thread inside one call, and the module's `http_request` post rides the
+/// engine's event queue, not the service lane (P4.21 is not a dependency).
+/// A missing module is a missing bridge — the calls answer the pin's
+/// no-module returns without reaching the host.
+pub trait UrlHost: Send + Sync {
+    /// `llRequestURL` / `llRequestSecureURL` (`UrlModule.cs` 223-284 and
+    /// 286-352): the module draws the key, registers it or denies, and the
+    /// answer carries the key the call returns and the two arguments the
+    /// module's post carries beside it. Err is an internal bound the pin
+    /// has no path for; the refusal reports its own readout.
+    fn request(&self, secure: bool) -> Result<UrlRequestAnswer, String>;
+    /// `llGetFreeURLs` (`UrlModule.cs` 453-456): the total minus the map
+    /// count.
+    fn free_urls(&self) -> i32;
+    /// `llReleaseURL` (`UrlModule.cs` 354-377): the URL's bytes, borrowed
+    /// for the call. A bound refusal is the module's own no-op with its
+    /// readout, not an error.
+    fn release(&self, url: &str);
+}
+
+/// One request's answer: the key the call returns, and the status word and
+/// event body the module's `http_request` post carries (`UrlModule.cs`
+/// 227-230).
+pub struct UrlRequestAnswer {
+    /// The key the call returns and the post's first argument.
+    pub code: String,
+    /// `URL_REQUEST_GRANTED` or `URL_REQUEST_DENIED`.
+    pub status: String,
+    /// The URL with the legacy ending slash, or the denial reason.
+    pub body: String,
+}
+
+/// The bridge's three entry signatures, the `FerroanUrlBridge` fields of
+/// `ferroan_executor.h`: the engine calls each inside one URL call, on the
+/// script thread, with the buffers it declared for that call.
+type UrlRequestEntry = unsafe extern "C" fn(
+    user: *mut c_void,
+    secure: c_int,
+    code: *mut c_char,
+    code_cap: usize,
+    status: *mut c_char,
+    status_cap: usize,
+    body: *mut c_char,
+    body_cap: usize,
+    body_len: *mut usize,
+    err: *mut c_char,
+    err_cap: usize,
+) -> c_int;
+
+type UrlFreeUrlsEntry = unsafe extern "C" fn(
+    user: *mut c_void,
+    free_count: *mut i32,
+    err: *mut c_char,
+    err_cap: usize,
+) -> c_int;
+
+type UrlReleaseEntry = unsafe extern "C" fn(
+    user: *mut c_void,
+    url: *const c_char,
+    url_len: usize,
+    err: *mut c_char,
+    err_cap: usize,
+) -> c_int;
+
+/// The C struct of `ferroan_executor.h`, mirrored. The engine's record
+/// copies it at the open; `user` is the [`UrlBridgeBox`] pointer below.
+#[repr(C)]
+struct FerroanUrlBridge {
+    user: *mut c_void,
+    request: Option<UrlRequestEntry>,
+    free_urls: Option<UrlFreeUrlsEntry>,
+    release: Option<UrlReleaseEntry>,
+}
+
+/// The boxed host the bridge's `user` points at. The box lives from the
+/// open until the session's handle closes; only the script thread calls
+/// through it.
+struct UrlBridgeBox {
+    host: Arc<dyn UrlHost>,
+}
+
+/// Writes the NUL-terminated text into the engine's buffer. False, with the
+/// reason in err, when the text does not fit: an answer is refused, never
+/// cut, and the refusal reports the bound as `script.url-answer`.
+fn write_url_text(
+    dst: *mut c_char,
+    cap: usize,
+    text: &str,
+    err: *mut c_char,
+    err_cap: usize,
+) -> bool {
+    let bytes = text.as_bytes();
+    if bytes.len() + 1 > cap {
+        refuse(
+            SCRIPT_URL_ANSWER,
+            Kind::Hard,
+            cap as u64,
+            (bytes.len() + 1) as u64,
+            "script.url",
+        );
+        write_err(
+            err,
+            err_cap,
+            &format!("the url answer does not fit its {cap}-byte buffer"),
+        );
+        return false;
+    }
+    // SAFETY: `dst` is the engine's buffer of `cap` bytes for this call,
+    // and `bytes.len() + 1` is at most `cap`, checked above.
+    unsafe {
+        ptr::copy_nonoverlapping(bytes.as_ptr() as *const c_char, dst, bytes.len());
+        *dst.add(bytes.len()) = 0;
+    }
+    true
+}
+
+/// The bridge's request entry: the module's answer into the engine's
+/// buffers. The engine posts the queued `http_request` from these three.
+unsafe extern "C" fn url_request_tramp(
+    user: *mut c_void,
+    secure: c_int,
+    code: *mut c_char,
+    code_cap: usize,
+    status: *mut c_char,
+    status_cap: usize,
+    body: *mut c_char,
+    body_cap: usize,
+    body_len: *mut usize,
+    err: *mut c_char,
+    err_cap: usize,
+) -> c_int {
+    // SAFETY:
+    // Ownership: `user` is the `UrlBridgeBox` pointer `region_open` boxed
+    // for this session. The box is freed only after the engine's handle
+    // closes (`RegionSession::drop`), and the engine calls this entry only
+    // while the session is open.
+    // Lifetime: the borrow below lives for the call; the answer's strings
+    // are copied into the engine's buffers before it ends.
+    // Threading: the script thread is the caller and owns the box; the host
+    // is `Send + Sync`, and the engine never calls it off its thread.
+    // Bounds: every buffer is the cap the C side declared, and
+    // `write_url_text` checks each length before the copy.
+    let bridge = unsafe { &*(user as *const UrlBridgeBox) };
+    let answer = match bridge.host.request(secure != 0) {
+        Ok(answer) => answer,
+        Err(why) => {
+            write_err(err, err_cap, &why);
+            return 1;
+        }
+    };
+    if !write_url_text(code, code_cap, &answer.code, err, err_cap) {
+        return 1;
+    }
+    if !write_url_text(status, status_cap, &answer.status, err, err_cap) {
+        return 1;
+    }
+    if !write_url_text(body, body_cap, &answer.body, err, err_cap) {
+        return 1;
+    }
+    if body_len.is_null() {
+        write_err(err, err_cap, "missing body length");
+        return 1;
+    }
+    // SAFETY: `body_len` is the call's writable out parameter, as the
+    // engine's contract states.
+    unsafe { *body_len = answer.body.len() };
+    0
+}
+
+/// The bridge's free-count entry (`llGetFreeURLs`).
+unsafe extern "C" fn url_free_tramp(
+    user: *mut c_void,
+    free_count: *mut i32,
+    err: *mut c_char,
+    err_cap: usize,
+) -> c_int {
+    // SAFETY: as `url_request_tramp`'s for the box, its lifetime and the
+    // thread.
+    let bridge = unsafe { &*(user as *const UrlBridgeBox) };
+    if free_count.is_null() {
+        write_err(err, err_cap, "missing free count");
+        return 1;
+    }
+    // SAFETY: `free_count` is the call's writable out parameter, as the
+    // engine's contract states — the C side passes the address of its own
+    // stack integer — and the count is the host's own integer; no buffer
+    // is written.
+    unsafe { *free_count = bridge.host.free_urls() };
+    0
+}
+
+/// The bridge's release entry (`llReleaseURL`).
+unsafe extern "C" fn url_release_tramp(
+    user: *mut c_void,
+    url: *const c_char,
+    url_len: usize,
+    err: *mut c_char,
+    err_cap: usize,
+) -> c_int {
+    // SAFETY: as `url_request_tramp`'s for the box, its lifetime and the
+    // thread.
+    let bridge = unsafe { &*(user as *const UrlBridgeBox) };
+    if url.is_null() && url_len != 0 {
+        write_err(err, err_cap, "missing release url");
+        return 1;
+    }
+    // A zero-length argument is the empty slice: the block below never
+    // sees a null pointer, whatever a caller passed. What the slice holds
+    // is the module's lookup's business below, not a refusal here.
+    let bytes: &[u8] = if url_len == 0 {
+        &[]
+    } else {
+        // SAFETY:
+        // Ownership: `url` is the Lua string's own buffer the C side read
+        // with `lua_tolstring`; the engine owns it for the call and this
+        // block borrows it, freeing nothing.
+        // Lifetime: the borrow ends before the call returns, and the
+        // string stays on the Lua stack for the whole call.
+        // Threading: the bridge entry runs on the script thread, which
+        // owns the Lua state and the string.
+        // Bounds: `url_len` is the length `lua_tolstring` reported and the
+        // C side checked at most `FERROAN_EXECUTOR_CHUNK_BYTES` and not
+        // null before the call; the check above is the second guard
+        // against null, and the zero-length case never reaches this
+        // block. The module bounds its own copy before it keeps anything.
+        unsafe { std::slice::from_raw_parts(url as *const u8, url_len) }
+    };
+    // The engine hands a lone unpaired UTF-16 unit on as its three-byte
+    // encoding (ED [A0-BF] [80-BF]), which is not strict UTF-8; the
+    // engine's own strict-UTF-8 records treat each such encoding as
+    // U+FFFD rather than a fault (`strict_utf8_text` in `executor.cpp`).
+    // The pin's `ReleaseURL` holds the argument as an ordinary .NET string
+    // and returns on a lookup miss (`UrlModule.cs` 354-377) — the url
+    // recording's second release of the same URL is that miss, a no-op.
+    // So the argument crosses the bridge lossily, replacement characters
+    // where the strict validation fails, and the module's lookup misses
+    // exactly as the pin's miss does: a release argument never faults the
+    // script. The null guard above stays as defensive depth; the C side
+    // never reaches it with a null pointer.
+    let text = String::from_utf8_lossy(bytes);
+    bridge.host.release(&text);
+    0
+}
+
+/// Reports the `http_request` posts a drive dropped at the queue's depth,
+/// once per drive that dropped any: the pin drops them at the same depth
+/// (`RuntimeState.cs` `QueueEvent`), and the readout names the bound.
+fn report_url_dropped(dropped: u64) {
+    if dropped > 0 {
+        drop_bound(
+            SCRIPT_URL_EVENTS,
+            Kind::Hard,
+            URL_EVENTS,
+            URL_EVENTS.saturating_add(1),
+            "script.url",
+        );
+    }
+}
+
 /// One kept region-start session on the script thread.
 ///
 /// The shim keeps the instance the fresh start made, as Phlox keeps the
@@ -707,24 +1077,44 @@ pub(crate) fn run_snapshot_script(
 /// opens, drives and frees the handle.
 pub(crate) struct RegionSession {
     raw: *mut FerroanRegion,
+    /// The boxed URL host the engine's record calls through, or null for
+    /// the missing module (P4.F3.9). The record holds a copy of the bridge
+    /// struct; the box outlives the handle's close, so no call can reach
+    /// the host after it.
+    bridge: *mut UrlBridgeBox,
     _nosend: PhantomData<*const ()>,
 }
 
 impl Drop for RegionSession {
     fn drop(&mut self) {
-        if self.raw.is_null() {
-            return;
+        if !self.raw.is_null() {
+            // SAFETY:
+            // Ownership: `raw` is the handle `region_open` returned and this
+            // value still owns. This is the one free, and the pointer is
+            // cleared so a second drop does not free it.
+            // Lifetime: no borrow of the session outlives this call, and
+            // the engine's record — which holds the bridge struct pointing
+            // at `bridge` — dies with the handle, so the box below is freed
+            // only after every call through it has ended.
+            // Threading: drop runs on the thread that owns the value; the type
+            // is not `Send`, so the instance is not freed from another thread.
+            // Bounds: the call takes that one pointer and no buffer.
+            unsafe { ferroan_executor_region_close(self.raw) }
+            self.raw = ptr::null_mut();
         }
-        // SAFETY:
-        // Ownership: `raw` is the handle `region_open` returned and this
-        // value still owns. This is the one free, and the pointer is
-        // cleared so a second drop does not free it.
-        // Lifetime: no borrow of the session outlives this call.
-        // Threading: drop runs on the thread that owns the value; the type
-        // is not `Send`, so the instance is not freed from another thread.
-        // Bounds: the call takes that one pointer and no buffer.
-        unsafe { ferroan_executor_region_close(self.raw) }
-        self.raw = ptr::null_mut();
+        if !self.bridge.is_null() {
+            // SAFETY:
+            // Ownership: the box `region_open` allocated for this session
+            // and nothing else holds; this is the one free, and the pointer
+            // is cleared so a second drop does not free it.
+            // Lifetime: the engine's handle is closed above, so no call
+            // reaches the host again.
+            // Threading: drop runs on the thread that owns the value; the
+            // type is not `Send`.
+            // Bounds: the free takes that one pointer and no buffer.
+            unsafe { drop(Box::from_raw(self.bridge)) }
+            self.bridge = ptr::null_mut();
+        }
     }
 }
 
@@ -811,7 +1201,7 @@ fn read_start(
     report_truncation(trunc_says, trunc_bytes, trunc_observed);
     let mut ran = Vec::with_capacity(ran_codes.len());
     for &code in ran_codes {
-        // The shim writes only the five codes it has; a code outside them is
+        // The shim writes only the six codes it has; a code outside them is
         // the boundary's own bound being crossed, and the event is skipped
         // rather than guessed.
         if let Some(event) = RanEvent::from_code(code) {
@@ -838,6 +1228,33 @@ fn read_start(
         timer_request: (timer_requested != 0).then_some(timer_seconds),
         lane_parked: lane_parked != 0,
     })
+}
+
+/// Build the [`RegionDrive`] half of a drive's reply from the shim's out
+/// scalars and arrays. The shim bounds the list to
+/// [`REGION_START_SLICES`] entries (one handler start per slice) and the
+/// floor to the non-negative int range; the clamps here bound the copy
+/// against a count that crossed either promise, so a malformed report reads
+/// as fewer entries, never as an out-of-range slice.
+fn read_drive(
+    min_delay_ms: i32,
+    start_count: i32,
+    start_events: &[i32],
+    start_floors: &[i32],
+    state_changed: i32,
+) -> RegionDrive {
+    let start_cap = (REGION_START_SLICES as usize)
+        .min(start_events.len())
+        .min(start_floors.len())
+        .min(usize::try_from(start_count.max(0)).unwrap_or(0));
+    let starts: Vec<(i32, u64)> = (0..start_cap)
+        .map(|i| (start_events[i], u64::try_from(start_floors[i]).unwrap_or(0)))
+        .collect();
+    RegionDrive {
+        min_delay_ms: u64::try_from(min_delay_ms).unwrap_or(0),
+        starts,
+        state_changed: state_changed != 0,
+    }
 }
 
 /// A region-start drive that faulted, or that the engine refused, with the
@@ -909,6 +1326,87 @@ pub(crate) fn set_ossl_denial(denial: Option<&str>) -> bool {
     code == 0
 }
 
+/// The longest count of named OSSL verdicts the shim takes, in entries, and
+/// the longest a verdict's name is, in bytes. Keep these equal to
+/// `FERROAN_EXECUTOR_OSSL_NAMED_MAX` and `FERROAN_EXECUTOR_OSSL_NAME_BYTES` in
+/// `src/ferroan_executor.h`. A row gates on a key of its own only where the
+/// pin's body passes one, which is one name in this row's eleven; eight leaves
+/// room for a family to grow. A name is an LSL function name, far under 64
+/// bytes. Neither cap bounds outside input, so neither carries a limit id in
+/// `docs/LIMITS.md`: the table is built here from `NAMED_GATE_KEYS` in
+/// `thread.rs`, a compile-time constant, and the denial text is the gate's own,
+/// capped the way `OSSL_DENIAL_BYTES` caps the master switch's.
+pub(crate) const OSSL_NAMED_MAX: usize = 8;
+pub(crate) const OSSL_NAMED_NAME_BYTES: usize = 64;
+
+/// One named OSSL verdict across the boundary: the name the patched compiler
+/// imports a call of from, and the gate's denial text for it. Mirrors
+/// `FerroanOsslNamedVerdict` in `ferroan_executor.h`.
+#[repr(C)]
+struct FerroanOsslNamedVerdict {
+    name: *const c_char,
+    name_len: usize,
+    denial: *const c_char,
+    denial_len: usize,
+}
+
+/// Installs the named OSSL verdicts for every script the calling thread runs
+/// from now on (Q345), replacing whatever was there. Each entry is a name the
+/// shim asks about and the gate's denial text for it; a name the gate allows
+/// is left out, and an empty denial is one the shim reads as allowed. A body
+/// the pin gates on a key of its own — `osMax`, which the pin gates on
+/// `osGetRezzingObject` (`LSLSystemAPI.cs` 12406-12410, TB288) — asks for its
+/// name and kills the script with the text when the table carries one, as the
+/// pin's gate throws a `VMException` the tick catch stops the script on
+/// (`OsslGate.cs` 121-128).
+///
+/// Returns false, and changes nothing, when `verdicts` is longer than
+/// [`OSSL_NAMED_MAX`], a name is longer than [`OSSL_NAMED_NAME_BYTES`], a
+/// denial is longer than [`OSSL_DENIAL_BYTES`], or two entries carry one name.
+pub(crate) fn set_ossl_named_verdicts(verdicts: &[(&str, &str)]) -> bool {
+    if verdicts.len() > OSSL_NAMED_MAX {
+        return false;
+    }
+    let mut block: Vec<FerroanOsslNamedVerdict> = Vec::with_capacity(verdicts.len());
+    let mut seen: Vec<&str> = Vec::with_capacity(verdicts.len());
+    for (name, denial) in verdicts {
+        let name_bytes = name.as_bytes();
+        let denial_bytes = denial.as_bytes();
+        if name_bytes.len() > OSSL_NAMED_NAME_BYTES || denial_bytes.len() > OSSL_DENIAL_BYTES {
+            return false;
+        }
+        // Two entries for one name would leave the shim answering whichever
+        // came first, which is a bug here rather than a verdict.
+        if seen.contains(name) {
+            return false;
+        }
+        seen.push(name);
+        block.push(FerroanOsslNamedVerdict {
+            name: name_bytes.as_ptr().cast(),
+            name_len: name_bytes.len(),
+            denial: denial_bytes.as_ptr().cast(),
+            denial_len: denial_bytes.len(),
+        });
+    }
+    let count = match i32::try_from(block.len()) {
+        Ok(count) => count,
+        // Unreachable: `verdicts` is at most OSSL_NAMED_MAX entries.
+        Err(_) => return false,
+    };
+    // SAFETY: ownership: `block` is owned here and outlives the call, and the
+    // shim copies every entry into its own thread-local table before
+    // returning; it keeps no pointer into this block or into `verdicts`.
+    // Lifetime: the two byte slices each borrow a `&str` the caller's slice
+    // outlives the call with. Threading: the table is thread-local in the
+    // shim, so it only affects scripts this thread runs, and the call touches
+    // no engine state. Bounds: `count` is `block.len()`, at most
+    // OSSL_NAMED_MAX, and every length above was checked against its own cap
+    // before the pointer was taken; an empty name or denial passes a dangling
+    // but unread pointer with length 0, which the shim checks again.
+    let code = unsafe { ferroan_executor_set_ossl_named_verdicts(block.as_ptr(), count) };
+    code == 0
+}
+
 // ── The engine state the Q348 format-string bindings read (P4.F1.13b) ─────
 //
 // The OSSL gate and the two engine throttles are per-region facts the script
@@ -918,10 +1416,20 @@ pub(crate) fn set_ossl_denial(denial: Option<&str>) -> bool {
 // never receives either runs the pin's defaults: no gate (the switch on, as
 // `OsslGate(null)` is) and both throttles on (`PhloxEngine.cs` 185, 203-204).
 
+// The gate's per-function checks read the session's host and item facts
+// too (Q347), which the script thread sets around each drive.
+
 thread_local! {
-    /// The region's gate for the `os*` bodies this thread runs, or `None`
-    /// for the pin's default stance.
+    /// The region's OSSL gate, stored when the script thread's `Ossl`
+    /// command carries it (Q347). [`set_ossl_denial`] beside it carries the
+    /// master switch's text to the shim's placeholders; the per-function
+    /// checks read this. A thread that never got a gate runs with the switch
+    /// on, as the pin's `OsslGate(null)` does.
     static OSSL_GATE: RefCell<Option<Arc<OsslGate>>> = const { RefCell::new(None) };
+    /// The held session's host and item facts, set around each drive. The
+    /// nil default stands for a script whose facts the thread does not hold
+    /// (a restored thread, a default-script run).
+    static OSSL_FACTS: RefCell<GateFacts> = RefCell::new(GateFacts::default());
     /// `[InWorldz.Phlox] FormatStringThrottle` (`PhloxEngine.cs` 310).
     static FORMAT_THROTTLE: Cell<bool> = const { Cell::new(true) };
     /// `[InWorldz.Phlox] ChatThrottle` (`PhloxEngine.cs` 304), read by the
@@ -945,6 +1453,29 @@ pub(crate) fn set_ossl_gate_state(gate: Option<Arc<OsslGate>>) {
     OSSL_GATE.with(|slot| {
         *slot.borrow_mut() = gate;
     });
+}
+
+/// Sets the held session's facts for the drives that follow, until the next
+/// call (Q347). `None` restores the nil default. The script thread calls this
+/// around each drive, which runs on that thread.
+pub(crate) fn set_drive_facts(facts: Option<GateFacts>) {
+    OSSL_FACTS.with(|slot| *slot.borrow_mut() = facts.unwrap_or_default());
+}
+
+/// One `os*` body's gate line — the pin's `OsslCheck`, the master switch
+/// first and then the per-function test (`OsslGate.cs` 115-128, 133-247).
+/// `Err` carries the exact text the pin throws, and the caller turns it into
+/// the script stop. The world is [`NoWorld`]: the estate, parcel and god
+/// tokens need Phase 5 data, and a call allowed only for one of them is
+/// refused with the pin's text, as the gate's own row records.
+fn ossl_check(level: ThreatLevel, function: &str) -> Result<(), String> {
+    let gate = OSSL_GATE.with(|slot| slot.borrow().clone());
+    let Some(gate) = gate else {
+        return Ok(());
+    };
+    let facts = OSSL_FACTS.with(|slot| *slot.borrow());
+    gate.check_call(level, function, &facts.call_context(), &NoWorld)
+        .map_err(|error| error.to_string())
 }
 
 /// The region's two engine throttles for the `iwFormatString` body on this
@@ -977,17 +1508,42 @@ pub(crate) fn set_format_clock(clock: Option<Arc<dyn Fn() -> u64>>) {
 ///
 /// `change` is the `changed()` argument (`CHANGED_REGION_START` for a region
 /// start). `run` false is the parcel-paused start: the source is compiled and
-/// the queued events reported, and nothing runs. The script thread is the
+/// the queued events reported, and nothing runs. `url` is the region's URL
+/// module for the session's four URL calls (P4.F3.9, Q373); `None` is the
+/// missing module, and the calls answer the pin's no-module returns
+/// (`LSLSystemAPI.cs` 15393-15422). The script thread is the
 /// caller. The source is bounded by [`CHUNK_BYTES`] before the call and goes
 /// through the reference asset text conversion ([`asset_text`]) before it is
 /// compiled. A first drive that faults reports the says it made before the
 /// fault with it ([`RegionFault`]), and a kill reports itself as one.
+///
+/// `facts` are the session's OSSL gate facts (Q347), in place for the drives
+/// inside this call and cleared once they are: a later drive that is not this
+/// session's must not read a stale session's host. The reply carries the
+/// start drive's minimum event delay observations beside the record
+/// ([`RegionDrive`], P4.10).
 pub(crate) fn region_open(
     source: &[u8],
     change: i32,
     run: bool,
     clock: crate::stats::RegionClock,
-) -> Result<(RegionSession, RegionStart), RegionFault> {
+    facts: Option<GateFacts>,
+    url: Option<Arc<dyn UrlHost>>,
+) -> Result<(RegionSession, RegionStart, RegionDrive), RegionFault> {
+    set_drive_facts(facts);
+    let result = region_open_inner(source, change, run, clock, url);
+    set_drive_facts(None);
+    result
+}
+
+fn region_open_inner(
+    source: &[u8],
+    change: i32,
+    run: bool,
+    clock: crate::stats::RegionClock,
+    url: Option<Arc<dyn UrlHost>>,
+) -> Result<(RegionSession, RegionStart, RegionDrive), RegionFault> {
+    install_limit_report();
     admit_source_len(source.len())?;
     let text = asset_text(source);
     let mut says = says_buffer();
@@ -1003,6 +1559,13 @@ pub(crate) fn region_open(
     let mut sleep = 0f32;
     let mut finished = 0i32;
     let mut killed = 0i32;
+    let mut min_delay_ms = 0i32;
+    let mut start_events = [0i32; REGION_START_SLICES as usize];
+    let mut start_floors = [0i32; REGION_START_SLICES as usize];
+    // The arrays' length crosses the boundary as the shim's fill capacity,
+    // the way `ran_count`'s does.
+    let mut start_count = start_events.len() as i32;
+    let mut state_changed = 0i32;
     let mut timer_requested = 0i32;
     let mut timer_seconds = 0f64;
     let mut ran_codes = [0i32; REGION_START_SLICES as usize];
@@ -1011,26 +1574,54 @@ pub(crate) fn region_open(
     let mut ran_count = ran_codes.len() as i32;
     let mut compile_refused = 0i32;
     let mut lane_parked = 0i32;
+    let mut url_dropped = 0u64;
     let mut err = [0u8; ERR_BYTES];
+    // The bridge's box: the engine's record copies the struct, and the box
+    // rides the session until its handle closes (P4.F3.9). A null bridge
+    // struct is the missing module, and the call takes a null pointer.
+    let box_ptr = url.map(|host| Box::into_raw(Box::new(UrlBridgeBox { host })));
+    let mut bridge = FerroanUrlBridge {
+        user: ptr::null_mut(),
+        request: Some(url_request_tramp),
+        free_urls: Some(url_free_tramp),
+        release: Some(url_release_tramp),
+    };
+    if let Some(boxed) = box_ptr {
+        bridge.user = boxed.cast();
+    }
+    let bridge_arg = if box_ptr.is_some() {
+        &bridge as *const FerroanUrlBridge
+    } else {
+        ptr::null()
+    };
     // SAFETY:
     // Ownership: the call returns the one handle of this session. This
     // value frees it through `ferroan_executor_region_close` in `Drop`, and
-    // nothing else frees it. `text` is borrowed for the call: the shim
+    // nothing else frees it. The bridge box belongs to the returned
+    // `RegionSession`, which frees it after the handle closes; a refused
+    // open frees it here. `text` is borrowed for the call: the shim
     // compiles and copies what it reads. `says` and `err` are ours, and the
     // shim copies the record into `says`.
     // Lifetime: the shim keeps `says`, `err` and the integer outs for the
-    // call only. The record's host context points into the session itself,
-    // never into anything the caller owns.
+    // call only, and the record keeps a copy of the bridge struct; the
+    // struct's `user` points at the box, which outlives the handle. The
+    // record's host context points into the session itself, never into
+    // anything the caller owns.
     // Threading: the script thread is the caller; the handle is opened,
     // driven and closed on this thread, and `RegionSession` is not `Send`.
-    // A say callback runs on this same thread, and the shim flags a say
-    // from another.
+    // A say callback and the bridge entries run on this same thread, and
+    // the shim flags a say from another.
     // Bounds: `source.len()` is at most `CHUNK_BYTES`, checked above, and
     // `text` is no longer than `source`. `says.len()` is `SAYS_BUFFER`,
     // the outbox cap the shim packs into. `err.len()` is the capacity the
     // shim writes. `ran_codes` is the ran-event array,
     // and its length crosses the boundary as the fill capacity
-    // (`ran_count`), the way `says_cap` and `err_cap` do.
+    // (`ran_count`), the way `says_cap` and `err_cap` do. The two event
+    // arrays are `REGION_START_SLICES` entries each, and their lengths
+    // cross the boundary as the fill capacity (`start_count`), the way
+    // `ran_count`'s does; the shim bounds its list to that and to the
+    // constant (one handler start per slice); `read_drive` clamps the
+    // copied count again.
     let raw = unsafe {
         ferroan_executor_region_open(
             text.as_ptr(),
@@ -1053,6 +1644,11 @@ pub(crate) fn region_open(
             &mut sleep,
             &mut finished,
             &mut killed,
+            &mut min_delay_ms,
+            &mut start_count,
+            start_events.as_mut_ptr(),
+            start_floors.as_mut_ptr(),
+            &mut state_changed,
             &mut timer_requested,
             &mut timer_seconds,
             &mut ran_count,
@@ -1061,9 +1657,17 @@ pub(crate) fn region_open(
             &mut lane_parked,
             err.as_mut_ptr().cast::<c_char>(),
             err.len(),
+            bridge_arg,
+            &mut url_dropped,
         )
     };
+    report_url_dropped(url_dropped);
     if raw.is_null() {
+        if let Some(boxed) = box_ptr {
+            // SAFETY: the box this call allocated and nothing else holds;
+            // the open was refused, so no session owns it.
+            unsafe { drop(Box::from_raw(boxed)) };
+        }
         // The compile phase refused the source: nothing ran, so there are no
         // says. The script thread turns a YEngine-routed compile refusal
         // into the refusal (thread.rs); any other failure is ordinary.
@@ -1098,19 +1702,31 @@ pub(crate) fn region_open(
         0,
         lane_parked,
     );
+    let drive = read_drive(
+        min_delay_ms,
+        start_count,
+        &start_events,
+        &start_floors,
+        state_changed,
+    );
     match start {
         Ok(start) => Ok((
             RegionSession {
                 raw,
+                bridge: box_ptr.unwrap_or_else(ptr::null_mut),
                 _nosend: PhantomData,
             },
             start,
+            drive,
         )),
         Err(error) => {
-            // SAFETY: `raw` is the handle this call just returned, and
-            // nothing else holds it. This is the one free; the read failure
-            // leaves the session without an owner.
-            unsafe { ferroan_executor_region_close(raw) }
+            // The session owns both frees now: closing the handle ends the
+            // engine's calls through the bridge, and the box goes with it.
+            drop(RegionSession {
+                raw,
+                bridge: box_ptr.unwrap_or_else(ptr::null_mut),
+                _nosend: PhantomData,
+            });
             Err(error.into())
         }
     }
@@ -1127,11 +1743,28 @@ pub(crate) fn region_open(
 /// says the sequence ran to its end. The script thread owns the session. A
 /// drive that faults reports the says it made before the fault with it
 /// ([`RegionFault`]), and a kill reports itself as one.
+///
+/// `facts` are the session's OSSL gate facts (Q347), in place for the drive
+/// and cleared once it is, as [`region_open`] holds them. The reply carries
+/// the drive's minimum event delay observations beside the record
+/// ([`RegionDrive`], P4.10).
 pub(crate) fn region_continue(
     session: &mut RegionSession,
     clock: crate::stats::RegionClock,
+    facts: Option<GateFacts>,
     head: Option<crate::events::PostRef<'_>>,
-) -> Result<RegionStart, RegionFault> {
+) -> Result<(RegionStart, RegionDrive), RegionFault> {
+    set_drive_facts(facts);
+    let result = region_continue_inner(session, clock, head);
+    set_drive_facts(None);
+    result
+}
+
+fn region_continue_inner(
+    session: &mut RegionSession,
+    clock: crate::stats::RegionClock,
+    head: Option<crate::events::PostRef<'_>>,
+) -> Result<(RegionStart, RegionDrive), RegionFault> {
     let mut says = says_buffer();
     let mut says_len = 0usize;
     let mut truncated = 0i32;
@@ -1144,6 +1777,13 @@ pub(crate) fn region_continue(
     let mut ran_changed = 0i32;
     let mut sleep = 0f32;
     let mut finished = 0i32;
+    let mut min_delay_ms = 0i32;
+    let mut start_events = [0i32; REGION_START_SLICES as usize];
+    let mut start_floors = [0i32; REGION_START_SLICES as usize];
+    // The arrays' length crosses the boundary as the shim's fill capacity,
+    // the way `ran_count`'s does.
+    let mut start_count = start_events.len() as i32;
+    let mut state_changed = 0i32;
     let mut head_outcome = 0i32;
     let mut timer_requested = 0i32;
     let mut timer_seconds = 0f64;
@@ -1152,11 +1792,12 @@ pub(crate) fn region_continue(
     // the way says_cap and err_cap do.
     let mut ran_count = ran_codes.len() as i32;
     let mut lane_parked = 0i32;
+    let mut url_dropped = 0u64;
     let mut err = [0u8; 512];
     // The posted head: the front of the session's queue, handed to the drive
-    // to deliver. The listen payload stays in the queue for the call's
-    // duration; the shim reads it only while the engine sets up the handler's
-    // arguments.
+    // to deliver. The listen and remote_data payloads stay in the queue for
+    // the call's duration; the shim reads them only while the engine sets up
+    // the handler's arguments.
     let (
         head_kind,
         head_channel,
@@ -1165,6 +1806,14 @@ pub(crate) fn region_continue(
         head_key,
         head_message,
         head_message_len,
+        head_rd_type,
+        head_rd_channel,
+        head_rd_channel_len,
+        head_rd_message,
+        head_rd_message_len,
+        head_rd_idata,
+        head_rd_sdata,
+        head_rd_sdata_len,
     );
     match head {
         Some(crate::events::PostRef::Listen(listen)) => {
@@ -1175,6 +1824,14 @@ pub(crate) fn region_continue(
             head_key = listen.key.as_ptr();
             head_message = listen.message.as_ptr();
             head_message_len = listen.message.len();
+            head_rd_type = 0;
+            head_rd_channel = core::ptr::null();
+            head_rd_channel_len = 0;
+            head_rd_message = core::ptr::null();
+            head_rd_message_len = 0;
+            head_rd_idata = 0;
+            head_rd_sdata = core::ptr::null();
+            head_rd_sdata_len = 0;
         }
         Some(crate::events::PostRef::Timer) => {
             head_kind = 1;
@@ -1184,6 +1841,31 @@ pub(crate) fn region_continue(
             head_key = core::ptr::null();
             head_message = core::ptr::null();
             head_message_len = 0;
+            head_rd_type = 0;
+            head_rd_channel = core::ptr::null();
+            head_rd_channel_len = 0;
+            head_rd_message = core::ptr::null();
+            head_rd_message_len = 0;
+            head_rd_idata = 0;
+            head_rd_sdata = core::ptr::null();
+            head_rd_sdata_len = 0;
+        }
+        Some(crate::events::PostRef::RemoteData(remote)) => {
+            head_kind = 3;
+            head_channel = 0;
+            head_name = core::ptr::null();
+            head_name_len = 0;
+            head_key = core::ptr::null();
+            head_message = core::ptr::null();
+            head_message_len = 0;
+            head_rd_type = remote.kind;
+            head_rd_channel = remote.channel.as_ptr();
+            head_rd_channel_len = remote.channel.len();
+            head_rd_message = remote.message_id.as_ptr();
+            head_rd_message_len = remote.message_id.len();
+            head_rd_idata = remote.idata;
+            head_rd_sdata = remote.sdata.as_ptr();
+            head_rd_sdata_len = remote.sdata.len();
         }
         None => {
             head_kind = 0;
@@ -1193,6 +1875,14 @@ pub(crate) fn region_continue(
             head_key = core::ptr::null();
             head_message = core::ptr::null();
             head_message_len = 0;
+            head_rd_type = 0;
+            head_rd_channel = core::ptr::null();
+            head_rd_channel_len = 0;
+            head_rd_message = core::ptr::null();
+            head_rd_message_len = 0;
+            head_rd_idata = 0;
+            head_rd_sdata = core::ptr::null();
+            head_rd_sdata_len = 0;
         }
     }
     // SAFETY:
@@ -1203,17 +1893,23 @@ pub(crate) fn region_continue(
     // Lifetime: the shim keeps `says`, `err` and the integer outs for the
     // call only, does not keep `source` (there is none here), and does not
     // keep the head's payload: the engine reads it while it sets up the
-    // handler's arguments, inside this call.
+    // handler's arguments, inside this call. The bridge box `RegionSession`
+    // owns outlives every call through it.
     // Threading: the script thread is the caller and owns this value; it is
-    // not `Send`. A say callback runs on this same thread, and the shim
-    // flags a say from another.
+    // not `Send`. A say callback and the bridge entries run on this same
+    // thread, and the shim flags a say from another.
     // Bounds: `says.len()` is `SAYS_BUFFER`, the
     // record cap the shim packs into. `err.len()` is the capacity the shim
     // writes. The head's lengths are at the caps the shim refuses a longer
-    // event at (`POST_NAME_BYTES`, `POST_MESSAGE_BYTES`), checked when the
-    // event was posted. `ran_codes` is the ran-event array,
+    // event at (`POST_NAME_BYTES`, `POST_MESSAGE_BYTES` for a listen,
+    // `POST_KEY_BYTES` and `POST_DATA_BYTES` for a remote_data, Q443),
+    // checked when the event was posted. `ran_codes` is the ran-event array,
     // and its length crosses the boundary as the fill capacity
-    // (`ran_count`), the way `says_cap` and `err_cap` do.
+    // (`ran_count`), the way `says_cap` and `err_cap` do. The two event
+    // arrays are `REGION_START_SLICES` entries each, and their lengths
+    // cross the boundary as the fill capacity (`start_count`), the way
+    // `ran_count`'s does; the shim bounds its list to that and to the
+    // constant; `read_drive` clamps the copied count again.
     let code = unsafe {
         ferroan_executor_region_continue(
             session.raw,
@@ -1226,6 +1922,14 @@ pub(crate) fn region_continue(
             head_key,
             head_message,
             head_message_len,
+            head_rd_type,
+            head_rd_channel,
+            head_rd_channel_len,
+            head_rd_message,
+            head_rd_message_len,
+            head_rd_idata,
+            head_rd_sdata,
+            head_rd_sdata_len,
             says.as_mut_ptr(),
             says.len(),
             &mut says_len,
@@ -1239,6 +1943,11 @@ pub(crate) fn region_continue(
             &mut ran_changed,
             &mut sleep,
             &mut finished,
+            &mut min_delay_ms,
+            &mut start_count,
+            start_events.as_mut_ptr(),
+            start_floors.as_mut_ptr(),
+            &mut state_changed,
             &mut head_outcome,
             &mut timer_requested,
             &mut timer_seconds,
@@ -1247,8 +1956,10 @@ pub(crate) fn region_continue(
             &mut lane_parked,
             err.as_mut_ptr().cast::<c_char>(),
             err.len(),
+            &mut url_dropped,
         )
     };
+    report_url_dropped(url_dropped);
     if code == 2 {
         return Err(ExecError::Engine("say record exceeds the buffer".to_owned()).into());
     }
@@ -1262,7 +1973,7 @@ pub(crate) fn region_continue(
         });
     }
     let ran_count = ran_count.max(0).min(ran_codes.len() as i32) as usize;
-    read_start(
+    let start = read_start(
         &says,
         says_len,
         truncated,
@@ -1280,8 +1991,197 @@ pub(crate) fn region_continue(
         &ran_codes[..ran_count],
         head_outcome,
         lane_parked,
-    )
-    .map_err(RegionFault::from)
+    )?;
+    let drive = read_drive(
+        min_delay_ms,
+        start_count,
+        &start_events,
+        &start_floors,
+        state_changed,
+    );
+    Ok((start, drive))
+}
+
+/// Deliver one posted event of a kept region-start session (P4.10): the
+/// scheduler hands the session the event the pin's scheduler would have
+/// delivered, and this drive runs its handler. `kind` is [`RAN_TOUCH_START`]
+/// (the argument is the detected count the pin posts, 1) or [`RAN_CHANGED`]
+/// (the argument is the changed mask); the shim refuses any other kind. The
+/// scheduler resolved the handler before it posted (`region_handles`, the
+/// pin's FindEventHandler drop, which the scheduler owns), so the drive runs
+/// it. A state change inside the handler takes the posted event with it, as
+/// the pin's `OnStateChange` clears the queue. The script thread owns the
+/// session; the reply carries the drive's record and minimum event delay
+/// observations. `facts` are the session's OSSL gate facts (Q347), in place
+/// for this drive and cleared once it is, as [`region_continue`] holds
+/// them. A drive that faults reports the says it made before the fault with
+/// it ([`RegionFault`]), and a kill reports itself as one.
+pub(crate) fn region_post(
+    session: &mut RegionSession,
+    kind: i32,
+    arg: i32,
+    clock: crate::stats::RegionClock,
+    facts: Option<GateFacts>,
+) -> Result<(RegionStart, RegionDrive), RegionFault> {
+    set_drive_facts(facts);
+    let result = region_post_inner(session, kind, arg, clock);
+    set_drive_facts(None);
+    result
+}
+
+fn region_post_inner(
+    session: &mut RegionSession,
+    kind: i32,
+    arg: i32,
+    clock: crate::stats::RegionClock,
+) -> Result<(RegionStart, RegionDrive), RegionFault> {
+    let mut says = says_buffer();
+    let mut says_len = 0usize;
+    let mut truncated = 0i32;
+    let mut trunc_says = 0i32;
+    let mut trunc_bytes = 0i32;
+    let mut trunc_observed = 0usize;
+    let mut queued_state_entry = 0i32;
+    let mut queued_changed = 0i32;
+    let mut ran_state_entry = 0i32;
+    let mut ran_changed = 0i32;
+    let mut sleep = 0f32;
+    let mut finished = 0i32;
+    let mut min_delay_ms = 0i32;
+    let mut start_events = [0i32; REGION_START_SLICES as usize];
+    let mut start_floors = [0i32; REGION_START_SLICES as usize];
+    // The arrays' length crosses the boundary as the shim's fill capacity,
+    // the way `ran_count`'s does.
+    let mut start_count = start_events.len() as i32;
+    let mut state_changed = 0i32;
+    let mut timer_requested = 0i32;
+    let mut timer_seconds = 0f64;
+    let mut ran_codes = [0i32; REGION_START_SLICES as usize];
+    // The array's length crosses the boundary as the shim's fill capacity,
+    // the way says_cap and err_cap do.
+    let mut ran_count = ran_codes.len() as i32;
+    let mut lane_parked = 0i32;
+    let mut url_dropped = 0u64;
+    let mut err = [0u8; 512];
+    // SAFETY:
+    // Ownership: `raw` is the handle `region_open` returned and this value
+    // still owns; the call does not free it. `says` and `err` are ours, and
+    // the shim copies the record into `says`. `kind` and `arg` are passed
+    // by value: the shim copies the argument into the session's own fields.
+    // Lifetime: the shim keeps `says`, `err` and the integer outs for the
+    // call only, and does not keep the record: the host context points into
+    // the session itself, never into anything the caller owns.
+    // Threading: the script thread is the caller and owns this value; it is
+    // not `Send`. A say callback runs on this same thread, and the shim
+    // flags a say from another.
+    // Bounds: `says.len()` is `SAYS_BUFFER`, the
+    // record cap the shim packs into. `err.len()` is the capacity the shim
+    // writes. The two event arrays are `REGION_START_SLICES` entries each,
+    // and their lengths cross the boundary as the fill capacity
+    // (`start_count`), the way `ran_count`'s does; the shim bounds its list
+    // to that and to the constant; `read_drive` clamps the copied count
+    // again.
+    let code = unsafe {
+        ferroan_executor_region_post(
+            session.raw,
+            kind,
+            arg,
+            clock.sim_fps,
+            clock.time_dilation,
+            says.as_mut_ptr(),
+            says.len(),
+            &mut says_len,
+            &mut truncated,
+            &mut trunc_says,
+            &mut trunc_bytes,
+            &mut trunc_observed,
+            &mut queued_state_entry,
+            &mut queued_changed,
+            &mut ran_state_entry,
+            &mut ran_changed,
+            &mut sleep,
+            &mut finished,
+            &mut min_delay_ms,
+            &mut start_count,
+            start_events.as_mut_ptr(),
+            start_floors.as_mut_ptr(),
+            &mut state_changed,
+            &mut timer_requested,
+            &mut timer_seconds,
+            &mut ran_count,
+            ran_codes.as_mut_ptr(),
+            &mut lane_parked,
+            err.as_mut_ptr().cast::<c_char>(),
+            err.len(),
+            &mut url_dropped,
+        )
+    };
+    report_url_dropped(url_dropped);
+    if code == 2 {
+        return Err(ExecError::Engine("say record exceeds the buffer".to_owned()).into());
+    }
+    if code != 0 {
+        return Err(RegionFault {
+            says: faulted_says(&says, says_len, trunc_says, trunc_bytes, trunc_observed),
+            error: ExecError::Engine(message_from(&err)),
+            // The shim's kill code: the script was stopped by an unhandled
+            // error, and `err` carries the engine's message (Q336).
+            killed: code == 3,
+        });
+    }
+    let ran_count = ran_count.max(0).min(ran_codes.len() as i32) as usize;
+    let start = read_start(
+        &says,
+        says_len,
+        truncated,
+        trunc_says,
+        trunc_bytes,
+        trunc_observed,
+        queued_state_entry,
+        queued_changed,
+        ran_state_entry,
+        ran_changed,
+        sleep,
+        finished,
+        timer_requested,
+        timer_seconds,
+        &ran_codes[..ran_count],
+        0,
+        lane_parked,
+    )?;
+    let drive = read_drive(
+        min_delay_ms,
+        start_count,
+        &start_events,
+        &start_floors,
+        state_changed,
+    );
+    Ok((start, drive))
+}
+
+/// Whether the session's current state handles `kind` (P4.10): the pin's
+/// delivery loop looks the handler up before it queues or holds an event,
+/// and an event with no handler is dropped, not queued
+/// (`PhloxExecutionScheduler.cs` `PostEvent`'s `FindEventHandler` at Pin10
+/// `7dbaf74dd6`). The script thread owns the session.
+pub(crate) fn region_handles(session: &RegionSession, kind: i32) -> Result<bool, ExecError> {
+    // SAFETY:
+    // Ownership: `raw` is the handle `region_open` returned and this value
+    // still owns; the call neither frees it nor keeps it. The query takes
+    // the pointer and one integer by value.
+    // Lifetime: nothing the call writes outlives it; it returns one int.
+    // Threading: the script thread is the caller and owns this value; it is
+    // not `Send`, and the shim reads the session's handler mask on this
+    // thread only.
+    // Bounds: the call reads no buffer and allocates nothing.
+    let answer = unsafe { ferroan_executor_region_handles(session.raw, kind) };
+    match answer {
+        1 => Ok(true),
+        0 => Ok(false),
+        _ => Err(ExecError::Engine(
+            "the shim refused the posted-event handler query".to_owned(),
+        )),
+    }
 }
 
 /// Serialize one kept region-start session's thread into `buf`.
@@ -1391,6 +2291,7 @@ pub(crate) fn region_restore(
     state: &[u8],
     clock: crate::stats::RegionClock,
 ) -> Result<(RegionSession, RegionStart), RegionFault> {
+    install_limit_report();
     admit_source_len(source.len())?;
     admit_state_len(state.len())?;
     let mut sleep = 0f32;
@@ -1477,6 +2378,12 @@ pub(crate) fn region_restore(
     Ok((
         RegionSession {
             raw,
+            // A restored session carries no URL bridge: the restore path
+            // carries no host wiring, as it carries no routing (the
+            // `restore_script` note), so a URL call there answers the
+            // pin's missing-module returns until the restore wiring carries
+            // the region's module.
+            bridge: ptr::null_mut(),
             _nosend: PhantomData,
         },
         start,
@@ -1589,6 +2496,7 @@ impl SavedThread {
     /// `script.restored-memory`, as the region restore entry refuses it. The
     /// reply is the restored registers.
     pub fn open(asset: &[u8], state: &[u8]) -> Result<(Self, SavedRegisters), ExecError> {
+        install_limit_report();
         admit_asset_len(asset.len())?;
         admit_state_len(state.len())?;
         let mut current_handler = 0i64;
@@ -2121,6 +3029,7 @@ pub(crate) fn run_script_says(
     lsl: bool,
     clock: crate::stats::RegionClock,
 ) -> Result<HostScriptRun, ExecError> {
+    install_limit_report();
     let len = u64::try_from(source.len()).unwrap_or(u64::MAX);
     if len > CHUNK_BYTES {
         refuse(
@@ -2436,6 +3345,7 @@ pub struct MemoryPair {
 ///
 /// The script thread is the caller. A public entry point does not call this.
 pub(crate) fn memory_grow(requested: u64, source: &[u8]) -> Result<MemoryGrow, ExecError> {
+    install_limit_report();
     admit_memory_grow(requested)?;
     bound_source(source)?;
     let mut grew = 0;
@@ -2483,6 +3393,7 @@ pub(crate) fn memory_grow(requested: u64, source: &[u8]) -> Result<MemoryGrow, E
 ///
 /// The script thread is the caller. A public entry point does not call this.
 pub(crate) fn memory_host(source: &[u8]) -> Result<MemoryHost, ExecError> {
+    install_limit_report();
     bound_source(source)?;
     let mut limit = 0;
     let mut same = 0;
@@ -2539,6 +3450,7 @@ pub(crate) fn memory_host(source: &[u8]) -> Result<MemoryHost, ExecError> {
 ///
 /// The script thread is the caller. A public entry point does not call this.
 pub(crate) fn memory_fault(source: &[u8]) -> Result<MemoryFault, ExecError> {
+    install_limit_report();
     bound_source(source)?;
     let mut seen = 0;
     let mut fault = [0u8; 512];
@@ -2578,6 +3490,7 @@ pub(crate) fn memory_fault(source: &[u8]) -> Result<MemoryFault, ExecError> {
 ///
 /// The script thread is the caller. A public entry point does not call this.
 pub(crate) fn memory_pair(source: &[u8]) -> Result<MemoryPair, ExecError> {
+    install_limit_report();
     bound_source(source)?;
     let mut first_base = 0;
     let mut second_base = 0;
@@ -2650,6 +3563,7 @@ pub struct Executor {
 impl Executor {
     /// Open one environment. The script thread is the caller.
     pub(crate) fn open() -> Result<Self, ExecError> {
+        install_limit_report();
         // SAFETY:
         // Ownership: the pointer is the one `ferroan_executor_open` allocated.
         // This value frees it in `Drop`, and nowhere else stores it.
@@ -2754,6 +3668,7 @@ pub(crate) fn run_quanta(
     clock_step: f64,
     quanta: f64,
 ) -> Result<QuantaRun, ExecError> {
+    install_limit_report();
     if !clock_step.is_finite() || !quanta.is_finite() || clock_step < 0.0 || quanta <= 0.0 {
         return Err(ExecError::Clock);
     }
@@ -3124,6 +4039,7 @@ pub(crate) fn run_conformance(
     name: &str,
     case: ConformanceCase,
 ) -> Result<ConformanceRun, ExecError> {
+    install_limit_report();
     bound_source(source)?;
     admit_conformance_name(name)?;
     let mut result = vec![0u8; CONFORMANCE_RESULT_BYTES];
@@ -3275,6 +4191,7 @@ struct FerroanExecutor {
 unsafe extern "C" {
     fn ferroan_executor_open() -> *mut FerroanExecutor;
     fn ferroan_executor_close(vm: *mut FerroanExecutor);
+    fn ferroan_executor_set_limit_report(report: Option<unsafe extern "C" fn(u64, u64)>);
     fn ferroan_executor_eval(
         vm: *mut FerroanExecutor,
         chunk: *const u8,
@@ -3317,6 +4234,11 @@ unsafe extern "C" {
         sleep: *mut f32,
         finished: *mut i32,
         killed: *mut i32,
+        min_delay_ms: *mut i32,
+        start_count: *mut i32,
+        start_events: *mut i32,
+        start_floors: *mut i32,
+        state_changed: *mut i32,
         timer_requested: *mut i32,
         timer_seconds: *mut f64,
         ran_count: *mut i32,
@@ -3325,6 +4247,8 @@ unsafe extern "C" {
         lane_parked: *mut i32,
         err: *mut c_char,
         err_cap: usize,
+        bridge: *const FerroanUrlBridge,
+        url_dropped: *mut u64,
     ) -> *mut FerroanRegion;
     fn ferroan_executor_region_continue(
         region: *mut FerroanRegion,
@@ -3337,6 +4261,14 @@ unsafe extern "C" {
         head_key: *const u8,
         head_message: *const u8,
         head_message_len: usize,
+        head_rd_type: i32,
+        head_rd_channel: *const u8,
+        head_rd_channel_len: usize,
+        head_rd_message: *const u8,
+        head_rd_message_len: usize,
+        head_rd_idata: i32,
+        head_rd_sdata: *const u8,
+        head_rd_sdata_len: usize,
         says: *mut u8,
         says_cap: usize,
         says_len: *mut usize,
@@ -3350,6 +4282,11 @@ unsafe extern "C" {
         ran_changed: *mut i32,
         sleep: *mut f32,
         finished: *mut i32,
+        min_delay_ms: *mut i32,
+        start_count: *mut i32,
+        start_events: *mut i32,
+        start_floors: *mut i32,
+        state_changed: *mut i32,
         head_outcome: *mut i32,
         timer_requested: *mut i32,
         timer_seconds: *mut f64,
@@ -3358,7 +4295,42 @@ unsafe extern "C" {
         lane_parked: *mut i32,
         err: *mut c_char,
         err_cap: usize,
+        url_dropped: *mut u64,
     ) -> c_int;
+    fn ferroan_executor_region_post(
+        region: *mut FerroanRegion,
+        kind: i32,
+        arg: i32,
+        sim_fps: f32,
+        time_dilation: f32,
+        says: *mut u8,
+        says_cap: usize,
+        says_len: *mut usize,
+        truncated: *mut i32,
+        trunc_says: *mut i32,
+        trunc_bytes: *mut i32,
+        trunc_observed: *mut usize,
+        queued_state_entry: *mut i32,
+        queued_changed: *mut i32,
+        ran_state_entry: *mut i32,
+        ran_changed: *mut i32,
+        sleep: *mut f32,
+        finished: *mut i32,
+        min_delay_ms: *mut i32,
+        start_count: *mut i32,
+        start_events: *mut i32,
+        start_floors: *mut i32,
+        state_changed: *mut i32,
+        timer_requested: *mut i32,
+        timer_seconds: *mut f64,
+        ran_count: *mut i32,
+        ran_kinds: *mut i32,
+        lane_parked: *mut i32,
+        err: *mut c_char,
+        err_cap: usize,
+        url_dropped: *mut u64,
+    ) -> c_int;
+    fn ferroan_executor_region_handles(region: *mut FerroanRegion, kind: i32) -> c_int;
     fn ferroan_executor_region_close(region: *mut FerroanRegion);
     fn ferroan_executor_region_save(
         region: *mut FerroanRegion,
@@ -3468,6 +4440,10 @@ unsafe extern "C" {
         err_cap: usize,
     ) -> c_int;
     fn ferroan_executor_set_ossl_denial(text: *const c_char, len: usize) -> c_int;
+    fn ferroan_executor_set_ossl_named_verdicts(
+        entries: *const FerroanOsslNamedVerdict,
+        count: c_int,
+    ) -> c_int;
     fn ferroan_executor_lane_take_request(
         region: *mut FerroanRegion,
         buf: *mut u8,
@@ -3648,12 +4624,15 @@ unsafe extern "C" {
 // ---------------------------------------------------------------------------
 
 /// The argument block, mirroring `FerroanPureArgs` in `executor.cpp`. Up to
-/// three string arguments and up to two integer arguments, in call order
-/// within each kind. The ids know the layout.
+/// four string arguments and up to two integer arguments, in call order
+/// within each kind. The ids know the layout, and `checked` refuses a call
+/// whose counts do not match the id's own, so a slot past the count is never
+/// read. Q344 raised the string count from three to four for `llVerifyRSA`,
+/// which takes `(data, signature, publicKeyPem, algorithm)`.
 #[repr(C)]
 pub(crate) struct FerroanPureArgs {
-    pub(crate) str_ptr: [*const u8; 3],
-    pub(crate) str_len: [usize; 3],
+    pub(crate) str_ptr: [*const u8; 4],
+    pub(crate) str_len: [usize; 4],
     pub(crate) str_count: c_int,
     pub(crate) ints: [c_int; 2],
     pub(crate) int_count: c_int,
@@ -3714,6 +4693,48 @@ static PURE_BLOCKS_IN_FLIGHT: AtomicU64 = AtomicU64::new(0);
 #[cfg(test)]
 fn pure_blocks_in_flight() -> u64 {
     PURE_BLOCKS_IN_FLIGHT.load(Ordering::SeqCst)
+}
+
+/// Reports a Ferroan bound the shim refused from inside a running script, so
+/// the crossing leaves a readout the way every other bound does (Q345). The
+/// shim hands the id as text because the catalog is Rust's; an id this build
+/// does not know is dropped rather than reported under another row's name.
+///
+/// # Safety
+///
+/// `id` and `route` are NUL-terminated strings this crate's own shim passes:
+/// the only caller is the declaration in `executor.cpp`, and every call site
+/// hands one of its own string literals. Each is read once, up to its
+/// terminator, and nothing is kept past the call. `configured` and `observed`
+/// are plain integers. The call happens on the script thread inside a run;
+/// `ferroan_diag` keeps its own counters, so no state here is shared with the
+/// shim beyond the two strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ferroan_limit_refuse(
+    id: *const c_char,
+    configured: u64,
+    observed: u64,
+    route: *const c_char,
+) {
+    if id.is_null() || route.is_null() {
+        return;
+    }
+    // SAFETY: the shim passes one of its own NUL-terminated string literals
+    // for each, and both live for the duration of the call — the same
+    // contract `ferroan_pure_call`'s declaration in `executor.cpp` carries.
+    // Neither is kept past the call.
+    let (id, route) = unsafe { (CStr::from_ptr(id), CStr::from_ptr(route)) };
+    // The catalog is Rust's, so the shim's id is matched against it rather
+    // than trusted: an unknown id is dropped, and a crossing is never reported
+    // under another row's name.
+    let catalog_id: &'static str = match id.to_str() {
+        Ok("script.perlin-octaves") => SCRIPT_PERLIN_OCTAVES,
+        _ => return,
+    };
+    // The route is the readout's own text. A route the shim could not hand as
+    // UTF-8 is reported under the generic one rather than dropping the crossing.
+    let route = route.to_str().unwrap_or("script");
+    refuse(catalog_id, Kind::Hard, configured, observed, route);
 }
 
 // SAFETY: the shim's C side of the same observation for the hash family
@@ -3864,16 +4885,372 @@ pub unsafe extern "C" fn ferroan_pure_free_string(ptr: *mut u8, len: usize, cap:
     PURE_BLOCKS_IN_FLIGHT.fetch_sub(1, Ordering::SeqCst);
 }
 
+/// The length the copy into an `err` buffer of `err_cap` bytes keeps: the
+/// message's own length when it fits the buffer's text bytes, and otherwise the
+/// last UTF-8 character boundary at or below `err_cap - 1`, so the buffer never
+/// ends on a split sequence and the bytes the shim hands back are text. A
+/// `&str`'s own length is always a boundary, so the walk moves only a message
+/// that was already too long. The convention is `routing.rs`'s refusal cut, which
+/// walks the same way at the same buffer's size - `REFUSAL_REASON_BYTES` ties to
+/// `ERR_BYTES` - and `ferroan-scene`'s `floor_char_boundary` cuts at its own
+/// limits.
+fn err_cut(msg: &str, err_cap: usize) -> usize {
+    // The subtraction is the helper's own and saturating: both writers today
+    // early-return at a zero cap before they reach here, so the value is exactly
+    // `err_cap - 1` for every live caller, and a future writer that forgets that
+    // guard gets 0 back instead of a wrapped `usize::MAX` handing the copy the
+    // whole message past a zero-byte buffer.
+    let mut end = msg.len().min(err_cap.saturating_sub(1));
+    while end > 0 && !msg.is_char_boundary(end) {
+        end -= 1;
+    }
+    end
+}
+
 fn write_err(err: *mut c_char, err_cap: usize, msg: &str) {
     if err.is_null() || err_cap == 0 {
         return;
     }
+    // The copy stops at a character boundary, by `err_cut`, so a message past
+    // the buffer ends on a whole code point. The flow that can reach here past
+    // the buffer is the regex kill text, which quotes a script-controlled
+    // pattern whole (`script.regex-kill-bytes`).
     // SAFETY: the caller passes a writable `err` of `err_cap` bytes, as
     // the contract states.
     unsafe {
-        let n = msg.len().min(err_cap - 1);
+        let n = err_cut(msg, err_cap);
         std::ptr::copy_nonoverlapping(msg.as_ptr() as *const c_char, err, n);
         *err.add(n) = 0;
+    }
+}
+
+// ── The four regex calls of P4.F1.13 (Q347) ───────────────────────────────
+//
+// The bodies are Rust, in `src/functions/regex.rs`, and this entry is the
+// D123 boundary that marshals the Lua values, the gate line the `os*` bodies
+// open with, and the block shapes the shim pushes. The ids, the status codes
+// and the shout kinds match the constants in `executor.cpp`.
+
+/// The element tags a [`FerroanRegexList`] carries.
+const REGEX_LIST_STR: c_int = 0;
+const REGEX_LIST_INT: c_int = 1;
+
+/// One `osMatchString` list element, mirroring `FerroanRegexElement` in
+/// `executor.cpp`. A string element's bytes live in the block
+/// [`FerroanRegexList`] carries, as the JSON list's do.
+#[repr(C)]
+pub struct FerroanRegexElement {
+    /// [`REGEX_LIST_STR`] or [`REGEX_LIST_INT`].
+    pub tag: c_int,
+    /// The integer element's value.
+    pub int_value: c_int,
+    /// The string element's bytes, into the block's strings arena.
+    pub str: *const u8,
+    /// The string element's byte count; zero never dereferences the pointer.
+    pub str_len: usize,
+}
+
+/// The list block [`ferroan_regex_call`] returns for `osMatchString`,
+/// mirroring `FerroanJsonList`'s shape: the elements pointing into one
+/// strings arena, both vectors' counts and capacities carried so the shim
+/// can free the whole block with [`ferroan_regex_list_free`] after it
+/// pushed the table.
+#[repr(C)]
+pub struct FerroanRegexList {
+    /// The element array.
+    pub elements: *const FerroanRegexElement,
+    /// The element count.
+    pub element_count: usize,
+    /// The element array's capacity.
+    pub element_cap: usize,
+    /// The strings arena.
+    pub strings: *const u8,
+    /// The arena's byte count.
+    pub strings_len: usize,
+    /// The arena's capacity.
+    pub strings_cap: usize,
+}
+
+/// The function ids [`ferroan_regex_call`] takes. They match the
+/// `FERROAN_REGEX_*` defines in `executor.cpp`.
+pub(crate) const REGEX_OS_MATCH_STRING: c_int = 0;
+pub(crate) const REGEX_OS_REGEX_IS_MATCH: c_int = 1;
+pub(crate) const REGEX_OS_REPLACE_STRING: c_int = 2;
+pub(crate) const REGEX_IW_MATCH_STRING: c_int = 3;
+
+/// The status codes [`ferroan_regex_call`] returns.
+pub(crate) const REGEX_OK_INT: c_int = 0;
+pub(crate) const REGEX_OK_STR: c_int = 1;
+pub(crate) const REGEX_OK_LIST: c_int = 2;
+/// The script dies: the shim marks the fault with `err`'s text and raises a
+/// Lua error, the path the pin's uncaught exception and the gate's denial
+/// take (Q336, Q418). `err` carries the text.
+pub(crate) const REGEX_KILL: c_int = 3;
+/// An internal error: the shim raises a Lua error with the text in `err`.
+pub(crate) const REGEX_INTERNAL: c_int = 4;
+
+/// The shout kinds, matching the shim's constants: none, the timeout
+/// ("regex timed out") and the invalid pattern ("Possible invalid regular
+/// expression detected."). The shim prefixes `Script error: ` and speaks it
+/// on the debug channel before the result.
+pub(crate) const REGEX_SHOUT_NONE: c_int = 0;
+pub(crate) const REGEX_SHOUT_TIMEOUT: c_int = 1;
+pub(crate) const REGEX_SHOUT_INVALID: c_int = 2;
+
+/// One regex call: `func` is a [`REGEX_*`] id, the argument block is a
+/// [`FerroanPureArgs`] (the ids know which slots the call uses), and the out
+/// pointers follow the contract in `executor.cpp`.
+///
+/// # Safety
+///
+/// `func` is a known id, `args` points at a filled `FerroanPureArgs` whose
+/// string pointers and lengths the shim has bounds-checked, and `int_result`,
+/// `out`, `out_len`, `out_cap`, `list`, `shout`, `err` and `err_cap` are
+/// valid for writing per the contract. The shim calls this on the script
+/// thread; the gate and the facts it reads are thread-locals of that thread,
+/// so the call sees the session it drives.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ferroan_regex_call(
+    func: c_int,
+    args: *const FerroanPureArgs,
+    int_result: *mut c_int,
+    out: *mut *mut u8,
+    out_len: *mut usize,
+    out_cap: *mut usize,
+    list: *mut *mut FerroanRegexList,
+    shout: *mut c_int,
+    err: *mut c_char,
+    err_cap: usize,
+) -> c_int {
+    use crate::functions::{
+        ROUTE, RegexListEntry, RegexOutcome, Shout, iw_match_string, os_match_string,
+        os_regex_is_match, os_replace_string,
+    };
+
+    if args.is_null() {
+        write_err(err, err_cap, "regex call without arguments");
+        return REGEX_INTERNAL;
+    }
+    // SAFETY: the caller guarantees `args` points at a filled block that
+    // outlives the call, and the string slots it declares hold the bytes
+    // the shim read off the Lua stack.
+    let args = unsafe { &*args };
+    let checked = |want_strs: c_int, want_ints: c_int| -> Result<(), c_int> {
+        if args.str_count == want_strs && args.int_count == want_ints {
+            Ok(())
+        } else {
+            write_err(err, err_cap, "regex call argument count");
+            Err(REGEX_INTERNAL)
+        }
+    };
+    let str_at = |i: usize| -> &'static [u8] {
+        // SAFETY: `checked` ran first and guarantees the slot is present;
+        // the shim filled every present slot with a pointer and a length
+        // that bounds the bytes, and the block outlives the call.
+        unsafe { std::slice::from_raw_parts(args.str_ptr[i], args.str_len[i]) }
+    };
+    let int_at = |i: usize| -> c_int {
+        // `ints` is a plain array inside the block the caller owns for
+        // the call, and `checked` ran first.
+        args.ints[i]
+    };
+
+    // The pin's `OsslCheck` line each `os*` body opens with (12382, 12420,
+    // 13110); `iwMatchString` (15636) carries none. A denial is the script
+    // stop, and `err` carries the text the pin throws.
+    let gate = match func {
+        REGEX_OS_MATCH_STRING => Some((ThreatLevel::VeryLow, "osMatchString")),
+        REGEX_OS_REGEX_IS_MATCH => Some((ThreatLevel::Low, "osRegexIsMatch")),
+        REGEX_OS_REPLACE_STRING => Some((ThreatLevel::VeryLow, "osReplaceString")),
+        _ => None,
+    };
+    if let Some((level, name)) = gate
+        && let Err(denial) = ossl_check(level, name)
+    {
+        write_err(err, err_cap, &denial);
+        return REGEX_KILL;
+    }
+
+    let call = match func {
+        REGEX_OS_MATCH_STRING => {
+            checked(2, 1).map(|()| os_match_string(str_at(0), str_at(1), int_at(0)))
+        }
+        REGEX_OS_REGEX_IS_MATCH => checked(2, 0).map(|()| os_regex_is_match(str_at(0), str_at(1))),
+        REGEX_OS_REPLACE_STRING => checked(3, 2)
+            .map(|()| os_replace_string(str_at(0), str_at(1), str_at(2), int_at(0), int_at(1))),
+        REGEX_IW_MATCH_STRING => {
+            checked(2, 1).map(|()| iw_match_string(str_at(0), str_at(1), int_at(0)))
+        }
+        _ => {
+            write_err(err, err_cap, "regex call without a function id");
+            return REGEX_INTERNAL;
+        }
+    };
+    let call = match call {
+        Ok(call) => call,
+        Err(status) => return status,
+    };
+
+    // The shout the pin raises inside the call, before the value exists;
+    // the shim speaks it first and pushes the result after.
+    let kind = match call.shout {
+        None => REGEX_SHOUT_NONE,
+        Some(Shout::Timeout) => REGEX_SHOUT_TIMEOUT,
+        Some(Shout::Invalid) => REGEX_SHOUT_INVALID,
+    };
+    if shout.is_null() {
+        if kind != REGEX_SHOUT_NONE {
+            write_err(err, err_cap, "regex call without a shout slot");
+            return REGEX_INTERNAL;
+        }
+    } else {
+        // SAFETY: the caller passes a writable `shout` for every status.
+        unsafe { *shout = kind };
+    }
+
+    match call.outcome {
+        RegexOutcome::Int(value) => {
+            if int_result.is_null() {
+                write_err(err, err_cap, "regex call without an integer result");
+                return REGEX_INTERNAL;
+            }
+            // SAFETY: the caller passes a writable `int_result` for an
+            // integer-status return.
+            unsafe { *int_result = value };
+            REGEX_OK_INT
+        }
+        RegexOutcome::Str(value) => {
+            if out.is_null() || out_len.is_null() || out_cap.is_null() {
+                write_err(err, err_cap, "regex call without a string result");
+                return REGEX_INTERNAL;
+            }
+            let mut value = std::mem::ManuallyDrop::new(value);
+            // SAFETY: the caller passes writable `out`, `out_len` and
+            // `out_cap` for a string-status return, and frees the block
+            // with `ferroan_pure_free_string` — the same `Vec<u8>` layout
+            // this pushes — using the length and capacity this writes.
+            unsafe {
+                *out = value.as_mut_ptr();
+                *out_len = value.len();
+                *out_cap = value.capacity();
+            }
+            PURE_BLOCKS_IN_FLIGHT.fetch_add(1, Ordering::SeqCst);
+            REGEX_OK_STR
+        }
+        RegexOutcome::List(entries) => {
+            if list.is_null() {
+                write_err(err, err_cap, "regex call without a list slot");
+                return REGEX_INTERNAL;
+            }
+            // The strings one concatenation, then the elements pointing
+            // into it, as `ferroan_json_2_list` builds its block.
+            let mut strings: Vec<u8> = Vec::new();
+            let mut spans: Vec<(usize, usize)> = Vec::with_capacity(entries.len());
+            for entry in &entries {
+                match entry {
+                    RegexListEntry::Str(text) => {
+                        spans.push((strings.len(), text.len()));
+                        strings.extend_from_slice(text);
+                    }
+                    RegexListEntry::Int(_) => spans.push((0, 0)),
+                }
+            }
+            let base = strings.as_ptr();
+            let mut elements: Vec<FerroanRegexElement> = Vec::with_capacity(entries.len());
+            for (entry, (offset, len)) in entries.iter().zip(spans) {
+                elements.push(match entry {
+                    RegexListEntry::Int(value) => FerroanRegexElement {
+                        tag: REGEX_LIST_INT,
+                        int_value: *value,
+                        str: ptr::null(),
+                        str_len: 0,
+                    },
+                    RegexListEntry::Str(_) => FerroanRegexElement {
+                        tag: REGEX_LIST_STR,
+                        int_value: 0,
+                        // The pointer names `offset` bytes of the strings
+                        // arena below, which outlives the element block's
+                        // life. An empty element never dereferences it,
+                        // and the shim pushes `""` for it.
+                        str: base.wrapping_add(offset),
+                        str_len: len,
+                    },
+                });
+            }
+            let strings = std::mem::ManuallyDrop::new(strings);
+            let elements = std::mem::ManuallyDrop::new(elements);
+            let block = FerroanRegexList {
+                elements: elements.as_ptr(),
+                element_count: elements.len(),
+                element_cap: elements.capacity(),
+                strings: strings.as_ptr(),
+                strings_len: strings.len(),
+                strings_cap: strings.capacity(),
+            };
+            // SAFETY: the caller receives the one block and frees it with
+            // `ferroan_regex_list_free` using the counts and capacities
+            // this writes.
+            unsafe { *list = Box::into_raw(Box::new(block)) };
+            REGEX_OK_LIST
+        }
+        RegexOutcome::Die(text) => {
+            // The engine's kill text is its whole wording, and the `Invalid`
+            // message quotes the pattern inside it, so a script-controlled
+            // pattern can carry the text past this buffer's cap: the input
+            // bound admits patterns to 524,288 bytes and the pin's
+            // `TerminateWithError` carries its message uncapped, so the cut
+            // is the divergence (docs/found/Q347.md). The buffer is the
+            // shim's fixed `ERR_BYTES`, the figure the refusal bound ties to,
+            // and a cut reports as a truncate with the observed length, so
+            // the divergence leaves a readout instead of vanishing into the
+            // truncation (docs/LIMITS.md, `script.regex-kill-bytes`). The
+            // other texts this boundary writes are fixed and short; this is
+            // the one unbounded, script-controlled flow through the buffer.
+            if !err.is_null() && err_cap > 0 && text.len() >= err_cap {
+                hit(&Hit {
+                    id: SCRIPT_REGEX_KILL_BYTES,
+                    kind: Kind::Hard,
+                    configured: u64::try_from(ERR_BYTES).unwrap_or(u64::MAX),
+                    observed: u64::try_from(text.len()).unwrap_or(u64::MAX),
+                    action: Action::Truncate,
+                    route: ROUTE,
+                    agent_id: None,
+                });
+            }
+            write_err(err, err_cap, &text);
+            REGEX_KILL
+        }
+    }
+}
+
+/// Frees the block [`ferroan_regex_call`] wrote.
+///
+/// # Safety
+///
+/// `list` is exactly the pointer the last call wrote, and it is freed at most
+/// once. A null pointer does nothing.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ferroan_regex_list_free(list: *mut FerroanRegexList) {
+    if list.is_null() {
+        return;
+    }
+    // SAFETY: the caller guarantees the pointer, the counts and the
+    // capacities came from one `ferroan_regex_call` return, that the shim
+    // finished reading the elements, and that no other call frees the
+    // block. The element and string vectors are the ones this module
+    // pushed; their pointers are plain data with no drop glue.
+    unsafe {
+        let list = *Box::from_raw(list);
+        drop(Vec::from_raw_parts(
+            list.elements as *mut FerroanRegexElement,
+            list.element_count,
+            list.element_cap,
+        ));
+        drop(Vec::from_raw_parts(
+            list.strings as *mut u8,
+            list.strings_len,
+            list.strings_cap,
+        ));
     }
 }
 
@@ -3890,7 +5267,7 @@ fn write_err(err: *mut c_char, err_cap: usize, msg: &str) {
 
 /// The argument block, mirroring `FerroanSceneArgs` in `executor.cpp`. The
 /// caps are the marker grammar's: at most four text slots (`s` and `k`
-/// between them, a key crossing as its text), four integers, two floats, two
+/// between them, a key crossing as its text), four integers, three floats, two
 /// vectors, two rotations and two lists, in call order within each kind. A
 /// list argument is the flat preorder the engine's own type numbers mark;
 /// the pointers it carries are the shim's for the duration of the call.
@@ -3901,7 +5278,7 @@ pub(crate) struct FerroanSceneArgs {
     pub text_count: c_int,
     pub ints: [c_int; 4],
     pub int_count: c_int,
-    pub floats: [f32; 2],
+    pub floats: [f32; 3],
     pub float_count: c_int,
     pub vectors: [[f32; 3]; 2],
     pub vector_count: c_int,
@@ -3976,6 +5353,12 @@ pub(crate) const SCENE_LIST: c_int = 7;
 pub(crate) const SCENE_THROW: c_int = 8;
 /// An internal error: the shim raises a Lua error with the text in `err`.
 pub(crate) const SCENE_INTERNAL: c_int = 9;
+/// The pin's throw: the script dies with the text in `err` as a kill — the
+/// gate's master-switch denial the OSSL scene arms raise. Unlike [`SCENE_THROW`],
+/// the shim marks the fault (`FaultKind::Unknown`) and this thread's kill
+/// marker before it raises, as the format kill does, so the engine keeps the
+/// text and the drive stops the script with it (Q530).
+pub(crate) const SCENE_KILL: c_int = 10;
 
 /// The list element kinds: the engine's own `LSLIType` numbers (llsl.h), so
 /// a list element crosses as the type the engine gave it.
@@ -4015,6 +5398,27 @@ pub(crate) fn scene_blocks_in_flight() -> u64 {
     SCENE_BLOCKS_IN_FLIGHT.with(|count| count.get())
 }
 
+// SAFETY: this is the shim's own counter entry (`executor.cpp`, the scene
+// list-arena registry D181's closing guard names): it reads the calling
+// thread's registry size and touches nothing else. The registry lives and is
+// drained on the script thread, and the tests read it on the thread the run
+// made the calls on. Gated with its only caller, as a declaration nothing
+// reads outside tests would warn.
+#[cfg(test)]
+unsafe extern "C" {
+    fn ferroan_scene_arenas_in_flight() -> usize;
+}
+
+/// Test-only: the scene list arenas this thread's registry holds — the calls'
+/// in-flight arenas plus any the engine's own raises left for a later entry's
+/// clear. A refused or raised call that built an arena must read the count back
+/// to its baseline, as [`scene_blocks_in_flight`] does for the result blocks.
+#[cfg(test)]
+pub(crate) fn scene_arenas_in_flight() -> usize {
+    // SAFETY: the entry reads this thread's registry and keeps no pointer.
+    unsafe { ferroan_scene_arenas_in_flight() }
+}
+
 /// One scene-call function call. `func` is a `crate::scene_ids::SCENE_*`
 /// id; the argument block, the result slot and the error text follow the
 /// contract in `executor.cpp`.
@@ -4049,7 +5453,7 @@ pub unsafe extern "C" fn ferroan_scene_call(
     // start on a part — an eval, a quanta session, a restored script until
     // P4.27c wires its routing — runs without one, and its scene calls are
     // refused here with the text below rather than answered from nowhere.
-    let answer = crate::scene::with_scene_context(|owner, bridge| {
+    let answer = crate::scene::with_scene_context(|owner, session, item, bridge| {
         // The dispatch, generated from the same marker scan as the ids
         // (Q432c): one arm per scene binding id, in id order. An arm checks
         // the block's counts against the marker's `args`, decodes it, hands
@@ -4081,6 +5485,8 @@ pub unsafe extern "C" fn ferroan_scene_call(
 fn scene_arm(
     args: &FerroanSceneArgs,
     owner: SceneOwner,
+    session: SessionId,
+    item: Option<Uuid>,
     bridge: &Arc<dyn SceneBridge>,
     func: c_int,
     counts: (c_int, c_int, c_int, c_int, c_int, c_int),
@@ -4105,9 +5511,18 @@ fn scene_arm(
             return Err(SCENE_INTERNAL);
         }
     };
+    // The session rides the call (Q510): the entry above read it from the
+    // drive's installed context, and the frame answers the run-time calls
+    // from the mark the session's identity keys.
     match bridge.call(SceneCall {
         func,
         owner,
+        session,
+        // The item the drive's context carries (the pin's `m_itemID`), read
+        // once by the context entry and passed down; Q443's remote-data
+        // bodies key their channels by it, and the animation handlers read
+        // `None` as the pin's null item.
+        item,
         args: decoded,
     }) {
         SceneAnswer::Value(value) if value.expect() == expect => Ok(value),
@@ -4350,6 +5765,16 @@ fn encode_scene_result(
 /// [`ferroan_scene_free_result`] after its push copied the bytes.
 fn write_scene_text(bytes: Vec<u8>, result: *mut FerroanSceneResult, status: c_int) -> c_int {
     let mut block = std::mem::ManuallyDrop::new(bytes);
+    if block.is_empty() {
+        // The empty answer still owns a real allocation: the shim hands the
+        // block's pointer and length to the engine's push untouched, and
+        // the free rebuilds a Vec from the recorded pointer, so an empty
+        // Vec's dangling pointer must not cross either boundary. One
+        // reserved byte is the whole difference; the length stays 0, and
+        // the pin's empty-text answers (the send pre-check's refusal,
+        // 15522) ride it.
+        block.reserve(1);
+    }
     // SAFETY: the caller passes a writable result slot for a text-status
     // return, and frees the block with `ferroan_scene_free_result` using
     // the pointer, length and capacity written here. The call runs on the
@@ -4677,10 +6102,22 @@ fn write_json_err(err: *mut c_char, err_cap: usize, msg: &str) {
     if err.is_null() || err_cap == 0 {
         return;
     }
+    // The copy stops at a character boundary, by `err_cut`, for the same reason
+    // `write_err` does. This boundary's four non-literal call sites are neither
+    // script text nor variable in length: two render a `TranscodeError`, a unit
+    // struct with one fixed message, and two render a `JsonThrow`, whose two
+    // forms differ only in a four-digit hex field. The widest is 82 bytes
+    // against this buffer's 511 text bytes, so the cut is unreachable here and
+    // no limit id is owed for it. A test below measures the four renderings
+    // against the buffer's cap, and the match inside it has no wildcard arm, so
+    // a new variant fails the build there until an arm names it; what no test
+    // can do is invent an instance, since Rust does not enumerate variants at
+    // runtime, and the readout that would cover a future variable-length
+    // message is a limit id owed only if this cut ever becomes reachable.
     // SAFETY: the caller passes a writable `err` of `err_cap` bytes, as the
     // declaration in executor.cpp states.
     unsafe {
-        let n = msg.len().min(err_cap - 1);
+        let n = err_cut(msg, err_cap);
         std::ptr::copy_nonoverlapping(msg.as_ptr() as *const c_char, err, n);
         *err.add(n) = 0;
     }
@@ -5701,6 +7138,33 @@ fn format_gate_check() -> Result<(), String> {
     }
 }
 
+/// The master-switch test the `ossl` scene bindings run (Q530): the pin's
+/// bare `OsslCheck()` — `OsslGate.Check` (`OsslGate.cs` 115–119), the master
+/// switch alone, no per-function test — against the region's gate the command
+/// loop delivered (the `OSSL_GATE` thread-local above). The generator puts
+/// this in front of every `ossl`-table scene arm whose pin body opens with
+/// the gate, where the pin puts it at the top of the body: a scene call has
+/// no Rust body of its own to run the test, and the frame answers on another
+/// thread with no session facts to test. A marker carrying `gate=none`
+/// (Q546's `osGetPSTWallclock`, whose pin body reaches neither the gate nor
+/// a helper that does) gets the plain arm instead, because a test the pin's
+/// body never runs would kill the script under `AllowOSFunctions = false`
+/// where the pin answers. `Err` carries the pin's thrown text, `(OWNER)`
+/// included; a denial dies as the pin's throw the tick catch stops the
+/// script with, the [`SCENE_KILL`] status the shim raises the text from as a
+/// kill. A thread that never received a gate runs with the switch on, as the
+/// pin's `OsslGate(null)` does.
+fn ossl_scene_gate_check() -> Result<(), String> {
+    let gate = OSSL_GATE.with(|slot| slot.borrow().clone());
+    let Some(gate) = gate else {
+        return Ok(());
+    };
+    match gate.check() {
+        Ok(()) => Ok(()),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
 /// `osFormatString` and `iwFormatString`, the two bodies of P4.F1.13b
 /// (Q348). The shim marshals the format text and the member list into
 /// [`FerroanFormatMember`] blocks and calls this; the result block comes
@@ -5945,6 +7409,7 @@ pub(crate) fn open_session(
     clock_step: f64,
     quanta: f64,
 ) -> Result<(QuantaSession, QuantaSlice), ExecError> {
+    install_limit_report();
     if !clock_step.is_finite() || !quanta.is_finite() || clock_step < 0.0 || quanta <= 0.0 {
         return Err(ExecError::Clock);
     }
@@ -6643,6 +8108,366 @@ seen = 1
             .find_map(|line| line.strip_prefix(&prefix))
             .and_then(|count| count.trim().parse().ok())
             .unwrap_or(0)
+    }
+
+    /// The truncate readouts of one limit id, counted from the diag metrics,
+    /// the twin of [`refuse_hits`] for the bounds that cut rather than refuse.
+    fn truncate_hits(id: &str) -> u64 {
+        let prefix = format!("ferroan_limit_hits_total{{limit=\"{id}\",action=\"truncate\"}} ");
+        ferroan_diag::metrics()
+            .lines()
+            .find_map(|line| line.strip_prefix(&prefix))
+            .and_then(|count| count.trim().parse().ok())
+            .unwrap_or(0)
+    }
+
+    /// One `iwMatchString` call through the [`ferroan_regex_call`] boundary,
+    /// with the shim's fixed 512-byte error buffer, answering the status and
+    /// the text written into `err` up to its first NUL.
+    fn drive_regex_kill(subject: &[u8], pattern: &[u8], match_type: c_int) -> (c_int, Vec<u8>) {
+        let args = FerroanPureArgs {
+            str_ptr: [
+                subject.as_ptr(),
+                pattern.as_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+            ],
+            str_len: [subject.len(), pattern.len(), 0, 0],
+            str_count: 2,
+            ints: [match_type, 0],
+            int_count: 1,
+        };
+        let mut int_result = 0;
+        let mut out: *mut u8 = std::ptr::null_mut();
+        let mut out_len = 0usize;
+        let mut out_cap = 0usize;
+        let mut list: *mut FerroanRegexList = std::ptr::null_mut();
+        let mut shout = 0;
+        let mut err = [0i8; 512];
+        // SAFETY: `args` names the two string slots and the one int this test
+        // holds alive across the call, and the bytes they point at are this
+        // test's own; `out`, `out_len`, `out_cap`, `list`, `shout` and `err`
+        // are this test's writable buffers, `err` being the shim's fixed 512
+        // bytes, and the call runs on this test's thread with no other user of
+        // any block. A list block, written only on the list status, is freed
+        // here exactly once below.
+        let status = unsafe {
+            ferroan_regex_call(
+                REGEX_IW_MATCH_STRING,
+                &args,
+                &mut int_result,
+                &mut out,
+                &mut out_len,
+                &mut out_cap,
+                &mut list,
+                &mut shout,
+                err.as_mut_ptr(),
+                err.len(),
+            )
+        };
+        // SAFETY: the block, if the call wrote one, came from this call and
+        // no other call frees it; every other status left the null pointer,
+        // which frees nothing.
+        unsafe { ferroan_regex_list_free(list) };
+        let text = err
+            .iter()
+            .take_while(|&&byte| byte != 0)
+            .map(|&byte| byte as u8)
+            .collect();
+        (status, text)
+    }
+
+    /// The kill text a regex call stops the script with is the engine's whole
+    /// wording, and a pattern the parse rejects can be longer than the shim's
+    /// fixed 512-byte `err` buffer: the `Invalid` message quotes the pattern
+    /// whole, the input bound admits patterns to 524,288 bytes, and the pin's
+    /// `TerminateWithError` carries the engine's message uncapped. The cut is
+    /// the divergence, and it reports as `script.regex-kill-bytes` with the
+    /// observed length (docs/LIMITS.md, docs/found/Q347.md). The
+    /// short-pattern control proves the report is the cut and not the kill: a
+    /// kill text that fits reports nothing, and the two past-the-buffer shapes
+    /// keep their 511 text bytes and report one truncate each. The 461-group
+    /// shape is the boundary: its message is exactly the buffer's size, the
+    /// one cut a `>` where `>=` belongs would miss, so that shape is what
+    /// kills the off-by-one. Only this test drives a kill text past the
+    /// buffer through this boundary, so the before-and-after counts are
+    /// race-free against the shared counter.
+    #[test]
+    fn the_regex_kill_text_reports_its_cut() {
+        let id = ferroan_diag::SCRIPT_REGEX_KILL_BYTES;
+        let before = truncate_hits(id);
+
+        // A 600-byte pattern of unclosed groups: inside the input bound,
+        // invalid at the parse, and quoted whole in the engine's wording —
+        // `iwMatchString`'s type 2 anchors it, so the kill text quotes
+        // "^(" plus the 600 groups plus "$", and the quote alone is past the
+        // buffer's 511 text bytes.
+        let long_pattern: Vec<u8> = vec![b'('; 600];
+        let (status, text) = drive_regex_kill(b"abc", &long_pattern, 2);
+        assert_eq!(
+            status, REGEX_KILL,
+            "the invalid pattern still stops the script"
+        );
+        assert_eq!(
+            text.len(),
+            511,
+            "the buffer keeps 511 text bytes and the NUL"
+        );
+        assert!(
+            text.starts_with(b"Invalid pattern '^("),
+            "the kill text quotes the anchored pattern whole: {}",
+            String::from_utf8_lossy(&text)
+        );
+        assert_eq!(
+            truncate_hits(id),
+            before + 1,
+            "the cut reports script.regex-kill-bytes"
+        );
+
+        // The boundary shape: 461 unclosed groups anchor to 463 characters,
+        // the message's fixed parts measure 46 (the control's recorded text
+        // over its own quote and offset), and the offset is three digits, so
+        // the message is exactly 512 bytes — the buffer's size, one past the
+        // 511 text bytes `write_err` keeps. The report must fire here, where
+        // a `>` condition instead of `>=` misses the cut by the one byte.
+        let edge_pattern: Vec<u8> = vec![b'('; 461];
+        let (status, text) = drive_regex_kill(b"abc", &edge_pattern, 2);
+        assert_eq!(
+            status, REGEX_KILL,
+            "the exact-cap pattern also stops the script"
+        );
+        assert_eq!(
+            text.len(),
+            511,
+            "the exact-cap text is cut to the same 511 bytes"
+        );
+        assert_eq!(
+            truncate_hits(id),
+            before + 2,
+            "the cut at the buffer's own size reports"
+        );
+
+        // The control: the same kill with a pattern that fits the buffer
+        // reports no cut and keeps the whole text. `(a` is two characters, an
+        // unclosed group, so the anchored form is `^(a$` and the engine's
+        // wording is the recorded one, docs/found/Q347.md entry 5.
+        let (status, text) = drive_regex_kill(b"abc", b"(a", 2);
+        assert_eq!(
+            status, REGEX_KILL,
+            "the short control also stops the script"
+        );
+        assert_eq!(
+            text,
+            b"Invalid pattern '^(a$' at offset 4. Not enough )'s.".to_vec(),
+            "the control's kill text is the engine's recorded wording"
+        );
+        assert!(text.len() < 511, "the control's text fits the buffer");
+        assert_eq!(
+            truncate_hits(id),
+            before + 2,
+            "a kill text that fits reports no cut"
+        );
+    }
+
+    /// The bytes the shim left before the buffer's NUL, as the reader sees
+    /// them. Every byte `write_err` can leave is non-zero, so the first NUL is
+    /// its terminator and not part of the message.
+    fn read_err(buf: &[i8]) -> Vec<u8> {
+        let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+        buf[..end].iter().map(|&b| b as u8).collect()
+    }
+
+    /// The copy into the shim's `err` buffer stops at a character boundary,
+    /// the way `routing.rs`'s `refuse_yengine_only` cuts the compiler's reason
+    /// at the same buffer's size - `REFUSAL_REASON_BYTES` ties to `ERR_BYTES`,
+    /// so the bound and the buffer cannot drift - and as `ferroan-scene` cuts
+    /// with `floor_char_boundary` at its own limits. A message that runs past
+    /// the buffer ends on a whole code point and never on a split one, so the
+    /// bytes the shim hands back are text and not a sequence the reader's lossy
+    /// conversion has to replace. The kill text is the flow that can reach
+    /// here past the buffer: the engine's `Invalid` wording quotes a
+    /// script-controlled pattern whole and `script.regex-bytes` admits patterns
+    /// at 524,288 bytes.
+    ///
+    /// Two-byte characters make the straddle arithmetic exact. 400 copies of
+    /// U+00E9 are 800 bytes, the buffer keeps 511 text bytes, and character 255
+    /// occupies bytes 510 and 511, so a raw byte count leaves byte 510's lead
+    /// with no continuation behind it. A boundary cut leaves 510 bytes and 255
+    /// whole characters. The control is the other half of the claim: a message
+    /// that fits is written byte for byte, because a `&str`'s own length is
+    /// always a character boundary and the walk never moves it.
+    #[test]
+    fn write_err_cuts_at_a_character_boundary() {
+        let fits = "ab\u{e9}cd";
+        let mut small = [0i8; ERR_BYTES];
+        // Neither writer is an `unsafe fn` - the raw copy is inside it, which
+        // is why each carries a SAFETY comment of its own - so the call needs no
+        // `unsafe` block, and `unused_unsafe` reads an unnecessary one as an
+        // error under this workspace's `-D warnings`. The buffers are this test's
+        // own, of `ERR_BYTES` bytes each, on this test's thread, with no other
+        // user of either and nothing to free.
+        write_err(small.as_mut_ptr(), ERR_BYTES, fits);
+        assert_eq!(
+            read_err(&small),
+            fits.as_bytes().to_vec(),
+            "a message that fits the buffer is written whole"
+        );
+
+        let long = "\u{e9}".repeat(400);
+        assert_eq!(
+            long.len(),
+            800,
+            "the message is past the buffer's 511 text bytes"
+        );
+        assert!(
+            !long.is_char_boundary(511),
+            "byte 511 is inside character 255, so a raw count splits it"
+        );
+        let mut big = [0i8; ERR_BYTES];
+        // As above: `write_err` is a safe function, so no `unsafe` block, and
+        // `big` is this test's own writable buffer on this test's thread with no
+        // other user and nothing to free.
+        write_err(big.as_mut_ptr(), ERR_BYTES, &long);
+        let written = read_err(&big);
+        assert_eq!(
+            written.len(),
+            510,
+            "the copy stops at the last boundary at or below 511, not inside a character"
+        );
+        assert!(
+            std::str::from_utf8(&written).is_ok(),
+            "the bytes the shim leaves are valid UTF-8, not a split sequence"
+        );
+        assert_eq!(
+            written.iter().filter(|&&b| b == 0xC3).count(),
+            255,
+            "every character the buffer keeps is whole: 255 lead bytes, one per character"
+        );
+    }
+
+    /// The same cut in the JSON boundary's own writer. `write_json_err` copies
+    /// into the same `ERR_BYTES` buffer with the same raw byte count, and four
+    /// of its nineteen call sites are non-literal - two `error.to_string()`,
+    /// two `throw.to_string()` - but none is variable in length: the four
+    /// render two types, both in `crate::json`, a `TranscodeError`, a unit
+    /// struct with one fixed message, and a `JsonThrow`, whose two variants
+    /// are the runtime's exact wording and differ only in a four-digit hex
+    /// field. The widest rendering is 82 bytes against the buffer's 511 text
+    /// bytes, so the cut is unreachable here and no limit id is owed for it,
+    /// as `write_json_err`'s own comment states and the measurement test below
+    /// proves; this test pins the writer rather than a reachable flow. The
+    /// review named only `write_err`; this is the twin a scan of the file for
+    /// the pattern found, and it is fixed by the same walk for the same reason.
+    #[test]
+    fn write_json_err_cuts_at_a_character_boundary() {
+        let long = "\u{e9}".repeat(400);
+        assert_eq!(
+            long.len(),
+            800,
+            "the message is past the buffer's 511 text bytes"
+        );
+        assert!(
+            !long.is_char_boundary(511),
+            "byte 511 is inside character 255, so a raw count splits it"
+        );
+        let mut big = [0i8; ERR_BYTES];
+        // As above for `write_json_err`, which is a safe function too: the raw
+        // copy is inside it, so no `unsafe` block, and `big` is this test's own
+        // writable buffer with nothing for the call to free.
+        write_json_err(big.as_mut_ptr(), ERR_BYTES, &long);
+        let written = read_err(&big);
+        assert_eq!(
+            written.len(),
+            510,
+            "the JSON writer stops at the last boundary at or below 511 too"
+        );
+        assert!(
+            std::str::from_utf8(&written).is_ok(),
+            "the bytes the JSON writer leaves are valid UTF-8, not a split sequence"
+        );
+    }
+
+    /// A `JsonThrow`'s variant name, read through a match with **no wildcard
+    /// arm**: the compiler rejects a new variant here until an arm names it, so
+    /// a variant cannot pass the build unnamed. The arms return different
+    /// strings, so `match_same_arms` does not read the match as one.
+    fn json_throw_label(throw: &crate::json::JsonThrow) -> &'static str {
+        use crate::json::JsonThrow;
+        match throw {
+            JsonThrow::MissingLowSurrogate => "missing-low-surrogate",
+            JsonThrow::InvalidSurrogate(_) => "invalid-surrogate",
+        }
+    }
+
+    /// The JSON boundary's cut is unreachable, and this is the measurement the
+    /// claim rests on. Its four non-literal `write_json_err` call sites render
+    /// two types, both in `crate::json`: a `TranscodeError`, which is a unit
+    /// struct with one fixed message, and a `JsonThrow`, whose two variants are
+    /// the runtime's exact wording and differ only in a four-digit hex field.
+    /// The widest rendering is 82 bytes against the buffer's 511 text bytes and
+    /// the other fifteen of the boundary's nineteen call sites are fixed
+    /// literals, so `err_cut` never moves one of them and no limit id is owed
+    /// for a cut that cannot fire.
+    ///
+    /// **What this test guards and what it does not, written down because a
+    /// first draft of it claimed more and the review caught it.** The draft
+    /// asserted `renderings.len() == 4` over a four-element array literal - a
+    /// compile-time 4 that can never fail - and both this doc and the comment
+    /// above `write_json_err` said a new `JsonThrow` variant carrying a script's
+    /// text would redden here. It would not: a new variant is never added to a
+    /// hand-written list. What actually guards it is [`json_throw_label`], whose
+    /// match has no wildcard arm, so a new variant **fails the build** until an
+    /// arm names it; that part is compiler-enforced and exhaustive. What no
+    /// assertion can do is invent an instance, because Rust does not enumerate
+    /// variants at runtime, so the arm's author still has to add the instance to
+    /// the loop below - and the label assertion is what pins the loop, by
+    /// variant name, so dropping or reordering one reddens while a variant with
+    /// an arm and no instance does not. A longer `TranscodeError` message **is**
+    /// caught, because this test reads the message and not a constant. Neither
+    /// is a readout: the `ferroan_diag` report that would leave one on any
+    /// future variable-length message is a limit id, and it is owed only if the
+    /// cut becomes reachable, which the measurement above says it does not.
+    #[test]
+    fn the_json_boundary_messages_are_fixed_and_far_under_the_cap() {
+        let cap = ERR_BYTES - 1;
+        let mut measured: Vec<(&str, String)> =
+            vec![("transcode", crate::json::TranscodeError.to_string())];
+        for throw in [
+            crate::json::JsonThrow::MissingLowSurrogate,
+            crate::json::JsonThrow::InvalidSurrogate(0x0000),
+            crate::json::JsonThrow::InvalidSurrogate(0xFFFF),
+        ] {
+            measured.push((json_throw_label(&throw), throw.to_string()));
+        }
+        // The variant names the exhaustive match produced for the instances the
+        // loop holds. This is the assertion that pins the loop: a dropped or
+        // reordered instance reddens it, and so does an arm the match grew.
+        assert_eq!(
+            measured.iter().map(|(label, _)| *label).collect::<Vec<_>>(),
+            vec![
+                "transcode",
+                "missing-low-surrogate",
+                "invalid-surrogate",
+                "invalid-surrogate"
+            ],
+            "the renderings measured are the boundary's four non-literal ones, by variant name"
+        );
+        for (label, text) in &measured {
+            assert!(
+                text.len() <= cap,
+                "a JSON boundary message ({label}) is {} bytes against the buffer's {} text bytes, so its cut is reachable: {}",
+                text.len(),
+                cap,
+                text
+            );
+        }
+        // The two surrogate forms differ only in a fixed-width hex field, which
+        // is what makes the widest one fixed rather than merely small today.
+        assert_eq!(
+            measured[2].1.len(),
+            measured[3].1.len(),
+            "the two surrogate forms must differ only in the fixed-width hex field"
+        );
     }
 
     /// The most entries whose blocks alone fit the budget.
@@ -8602,7 +10427,7 @@ seen = 1
             text_count: 0,
             ints: [0; 4],
             int_count: 0,
-            floats: [0.0; 2],
+            floats: [0.0; 3],
             float_count: 0,
             vectors: [[0.0; 3]; 2],
             vector_count: 0,
@@ -8756,6 +10581,205 @@ seen = 1
             "the refusal held a block"
         );
         assert!(result.text_ptr.is_null() && result.list.is_null());
+    }
+
+    /// The scene list arena registry returns to its baseline on the no-host
+    /// refusal after a successful walk (D181's Notes, the registry Q505
+    /// settled): the trampoline registers the arena, the walk fills it, the
+    /// Rust entry refuses the call with no scene context installed, and
+    /// `scene_invoke`'s raise drains the registry before its `luaL_error`
+    /// longjmps — a longjmp across the arenas skips their destructors. The
+    /// say before the call is the window detector: without it, a run refused
+    /// earlier — at compile, at the walk's own budget — would fault with a
+    /// different text and prove nothing about this drain. The mutation that
+    /// proves this test is the default branch's `scene_arena_drain()` in
+    /// `scene_invoke`: without it the arena stays registered and the count
+    /// moves by one per run.
+    #[test]
+    fn a_refused_scene_call_drains_the_list_arenas() {
+        let source = b"default {\n\
+                         state_entry() {\n\
+                             llSay(0, \"before\");\n\
+                             llParticleSystem([1, 2]);\n\
+                             llSay(0, \"after\");\n\
+                         }\n\
+                     }";
+        let baseline = scene_arenas_in_flight();
+        let run = run_script_says(source, true, crate::RegionClock::default()).unwrap();
+        assert_eq!(
+            run.says.len(),
+            1,
+            "the say before the scene call is kept; a missing \"before\" means the run \
+             never reached the call, and this proves nothing about the drain"
+        );
+        assert_eq!(run.says[0].message, b"before");
+        let fault = run.fault.expect("the no-host refusal stopped the run");
+        assert!(
+            fault.contains("scene call without a host"),
+            "the fault is not the no-host refusal: {fault}"
+        );
+        assert_eq!(
+            scene_arenas_in_flight(),
+            baseline,
+            "the refused call left its walk's arena registered"
+        );
+    }
+
+    /// The walk's own budget refusals drain the registry at the refusal site
+    /// (`scene_list_refuse`): the argument list is depth 0, every nested
+    /// list is charged at its own depth, and the depth past the cap of 16
+    /// (`script.scene-list-depth`) is refused at the element that crosses —
+    /// after the arena holds every element the walk read before it. The
+    /// nesting is charged at the entry, so the innermost empty list still
+    /// crosses at its own depth: seventeen nested lists are eighteen
+    /// brackets. The LSL compiler refuses list nesting outright ("Lists may
+    /// not contain other lists" — the language's lists are flat), so the
+    /// depth surface is the Luau environment, where a table is a list in the
+    /// walk (`LUA_TTABLE` is `LST_LIST`) and tables nest. The mutation that
+    /// proves this test is the drain in `scene_list_refuse`: without it the
+    /// refused run leaves the arena the walk built registered.
+    #[test]
+    fn a_depth_refused_scene_list_drains_the_arenas() {
+        let mut source = String::from("ll.ParticleSystem(");
+        source.push_str(&"{".repeat(18));
+        source.push_str(&"}".repeat(18));
+        source.push(')');
+        let baseline = scene_arenas_in_flight();
+        let run = run_script_says(source.as_bytes(), false, crate::RegionClock::default());
+        let run = match run {
+            Ok(run) => run,
+            // A compile refusal here would fail the test: the refusal this
+            // test proves is the walk's budget, and a compile refusal never
+            // reaches it.
+            Err(error) => panic!("the depth-nested list did not compile: {error:?}"),
+        };
+        let fault = run.fault.expect("the depth refusal stopped the run");
+        assert!(
+            fault.contains("past its budget"),
+            "the fault is not the walk's budget refusal: {fault}"
+        );
+        assert_eq!(
+            scene_arenas_in_flight(),
+            baseline,
+            "the refused walk left its arena registered"
+        );
+    }
+
+    /// The success path's bridge: records the func id of every call and
+    /// answers void, the kind both particle markers name (`result=void`).
+    /// The recording keeps the arena test honest about which call it
+    /// counted — a run that died before the binding proved nothing — and
+    /// an answer of another kind would fault the run instead of answering
+    /// it, as the arm's kind check refuses it.
+    struct VoidBridge {
+        calls: Arc<std::sync::Mutex<Vec<i32>>>,
+    }
+
+    impl SceneBridge for VoidBridge {
+        fn call(&self, call: SceneCall) -> SceneAnswer {
+            self.calls
+                .lock()
+                .expect("the test's mutex is not poisoned")
+                .push(call.func);
+            SceneAnswer::Value(SceneValue::Void)
+        }
+    }
+
+    /// The success path of the list bindings returns the arena registry to
+    /// its baseline — the other half of D181's Notes, the refusal tests
+    /// above proving the drain half: the trampoline registers the arena,
+    /// the walk fills it, the bridge answers, and the binding's
+    /// `scene_arena_free` frees it before the return. Without the free
+    /// every answered `llParticleSystem` and `llLinkParticleSystem` leaks
+    /// its arena for the life of the script thread, and nothing else in
+    /// the suite reads the registry after a successful call. Each binding
+    /// is proved in its own run, and the count reads back before the next
+    /// run starts: a call's entry `scene_arena_drain` clears whatever the
+    /// registry holds, so one run carrying both calls would hide the first
+    /// call's leak behind the second's clear. The mutations that prove
+    /// each half are removing that binding's `scene_arena_free`.
+    #[test]
+    fn a_successful_particle_call_drops_its_arena() {
+        let baseline = scene_arenas_in_flight();
+        let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let bridge: Arc<dyn SceneBridge> = Arc::new(VoidBridge {
+            calls: Arc::clone(&calls),
+        });
+
+        // The say after the call is the window detector, as the refusal
+        // tests' say before theirs is: it proves the script ran past the
+        // scene call, so the count read back below is the post-success-
+        // path count and not the count of a run that died inside the call.
+        let source = b"default {\n\
+                         state_entry() {\n\
+                             llSay(0, \"before\");\n\
+                             llParticleSystem([1, 2]);\n\
+                             llSay(0, \"after\");\n\
+                         }\n\
+                     }";
+        {
+            let _context = crate::scene::drive_context(
+                Some(&bridge),
+                Some(SceneOwner::Part(Uuid::nil())),
+                SessionId::Item(Uuid::nil()),
+                None,
+            )
+            .expect("the bridge and the owner are both present");
+            let run = run_script_says(source, true, crate::RegionClock::default()).unwrap();
+            assert!(
+                run.fault.is_none(),
+                "the answered call stopped the run: {:?}",
+                run.fault
+            );
+            assert_eq!(run.says.len(), 2, "the run lost a say");
+            assert_eq!(run.says[0].message, b"before");
+            assert_eq!(run.says[1].message, b"after");
+            assert_eq!(
+                scene_arenas_in_flight(),
+                baseline,
+                "the answered llParticleSystem left its arena registered"
+            );
+        }
+
+        let source = b"default {\n\
+                         state_entry() {\n\
+                             llSay(0, \"before\");\n\
+                             llLinkParticleSystem(2, [1, 2]);\n\
+                             llSay(0, \"after\");\n\
+                         }\n\
+                     }";
+        {
+            let _context = crate::scene::drive_context(
+                Some(&bridge),
+                Some(SceneOwner::Part(Uuid::nil())),
+                SessionId::Item(Uuid::nil()),
+                None,
+            )
+            .expect("the bridge and the owner are both present");
+            let run = run_script_says(source, true, crate::RegionClock::default()).unwrap();
+            assert!(
+                run.fault.is_none(),
+                "the answered call stopped the run: {:?}",
+                run.fault
+            );
+            assert_eq!(run.says.len(), 2, "the run lost a say");
+            assert_eq!(run.says[0].message, b"before");
+            assert_eq!(run.says[1].message, b"after");
+            assert_eq!(
+                scene_arenas_in_flight(),
+                baseline,
+                "the answered llLinkParticleSystem left its arena registered"
+            );
+        }
+
+        assert_eq!(
+            *calls.lock().expect("the test's mutex is not poisoned"),
+            vec![
+                crate::scene_ids::SCENE_PARTICLE_SYSTEM,
+                crate::scene_ids::SCENE_LINK_PARTICLE_SYSTEM,
+            ],
+            "the bridge did not answer the two particle writes in order"
+        );
     }
 
     /// The hash family's refused push holds no string (P4.F1.9's review
@@ -8920,6 +10944,7 @@ seen = 1
                 true,
                 Box::new(|_| {}),
                 test_routing(),
+                None,
             )
             .unwrap();
         assert_eq!(
@@ -8941,6 +10966,7 @@ seen = 1
                 true,
                 Box::new(|_| {}),
                 test_routing(),
+                None,
             )
             .unwrap();
         assert_eq!(
@@ -8955,16 +10981,16 @@ seen = 1
 
     /// The truncation readout names the cap that stopped the outbox and
     /// reports the observed quantity in that cap's unit: the say count for
-    /// the 64-say bound, the message bytes for the 65,536-byte bound. A
+    /// the 128-say bound, the message bytes for the 131,072-byte bound. A
     /// byte-only overflow on the first message reports the bytes, not the
     /// say count.
     #[test]
     fn the_truncation_readout_reports_the_unit_that_reached_its_limit() {
-        // The says cap: 65 says observed against the 64-say bound.
-        assert_eq!(truncation_report(1, 0, 65), Some((64, 65)));
+        // The says cap: 129 says observed against the 128-say bound.
+        assert_eq!(truncation_report(1, 0, 129), Some((128, 129)));
         // The bytes cap on the first message: the message bytes observed
-        // against the 65,536-byte bound, not the say count.
-        assert_eq!(truncation_report(0, 1, 70_000), Some((65_536, 70_000)));
+        // against the 131,072-byte bound, not the say count.
+        assert_eq!(truncation_report(0, 1, 140_000), Some((131_072, 140_000)));
         // No cap flag: nothing to report.
         assert_eq!(truncation_report(0, 0, 0), None);
     }

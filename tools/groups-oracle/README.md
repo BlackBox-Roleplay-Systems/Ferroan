@@ -7,7 +7,7 @@ process against the pinned `SQLiteGroupsData`, `MySQLGroupsData` or
 compare the Rust groups stores with the C# stores in both directions over the
 eight `os_groups_*` tables. The two HTTP shapes drive the real
 `GroupsServicePostHandler` over a loopback `BaseHttpServer`, always over the
-SQLite plugin: `service` records the nine `POST /groups` reads into
+SQLite plugin: `service` records the nine `POST /groups` reads and the eleven writes into
 `fixtures/groups/service.json`, and `memberships` records the three
 `GETMEMBERSHIP` bodies in `fixtures/group-memberships`.
 `cargo xtask groups service-generate` and `service-verify` run both HTTP shapes. The fourth, `membership`, records the three seed agents' active-membership answers (Q745) and `cargo xtask groups membership-generate` and `membership-verify` run it.
@@ -26,6 +26,18 @@ seed's `Bans` role carries exactly bit 51 and its holder, who is not the
 owners role, is answered the ban list, while a member who holds only
 Everyone is refused, so a mirror whose bit is any other answers one of the
 two steps differently.
+
+The write shape (Q33e) records the eleven write handlers' steps: each step's
+reply, and for 133 of them a dump of the eight tables the step left, every
+column cast to text. `CreateGroup` draws random ids and every stamp is the
+wall clock, so the dump and the recorded replies carry placeholders both sides
+substitute from their own run — the created group's three ids, discovered from
+the reply and one database query, and stamps inside a 300-second margin of the
+run's clock — and the rows are sorted after substitution with an ordinal
+compare, so the dump compares exact about what the pin guarantees. One read the
+pin does not fix, `RetrieveRoles`' order over a created group's roles, is not
+recorded at all; [docs/found/Q33e.md](../../docs/found/Q33e.md) carries the
+measurement and the design.
 
 The `membership` mode is the tool's fourth shape (Q745). It records what the
 pinned code answers for the three seed agents of

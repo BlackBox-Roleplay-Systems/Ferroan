@@ -1,0 +1,145 @@
+pin 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+engine InWorldz.Phlox
+physics JoltScene
+section engine-default
+script 14bafe96f2805fa0b5ceb2d0ba6b60e15835ce4bb576a231a930b81f8384623c
+said 0 74797065205b5d
+said 0 6e616d65205b4a6f6c7420352e785d
+said 0 6f6465205b305d
+run-state Waiting
+queue 0
+section engine-allow
+script 14bafe96f2805fa0b5ceb2d0ba6b60e15835ce4bb576a231a930b81f8384623c
+said 0 74797065205b4a6f6c745d
+said 0 6e616d65205b4a6f6c7420352e785d
+said 0 6f6465205b305d
+run-state Waiting
+queue 0
+section engine-threat
+script 14bafe96f2805fa0b5ceb2d0ba6b60e15835ce4bb576a231a930b81f8384623c
+said 0 74797065205b4a6f6c745d
+said 0 6e616d65205b4a6f6c7420352e785d
+said 0 6f6465205b305d
+run-state Waiting
+queue 0
+section disabled-type
+script aa78252f3a6dadaa64763bb977cd01e90f91816f86ae203d99e28c0ee455725d
+said 0 6265666f7265
+said 0 6166746572205b5d
+run-state Waiting
+queue 0
+section disabled-name
+script 07bd9febb2923ca07c72a514bbc186771965b2fbafcf394cd0636ce1dcd3d371
+asset 00000000-0000-0000-0000-000005310001
+said 0 6265666f7265
+said 2147483647 536372697074206572726f723a205363726970742030303030303030302d303030302d303030302d303030302d30303030303533313030303120656e636f756e746572656420612070726f626c656d20616e64207761732073746f707065643a204f53534c205065726d697373696f6e204572726f723a20416c6c20756e73616665204f53534c2066756e74696f6e732064697361626c6564
+status Found=True RunState=Killed Enabled=False GeneralEnable=False LocalDisable=None queued=0 terminated=OSSL Permission Error: All unsafe OSSL funtions disabled
+on-run-queue false
+section disabled-ode
+script 5f0fffa2191d3bbc601f46936d162327125e3d29f86ef66709d48f13a5ea3784
+asset 00000000-0000-0000-0000-000005310002
+said 0 6265666f7265
+said 2147483647 536372697074206572726f723a205363726970742030303030303030302d303030302d303030302d303030302d30303030303533313030303220656e636f756e746572656420612070726f626c656d20616e64207761732073746f707065643a204f53534c205065726d697373696f6e204572726f723a20416c6c20756e73616665204f53534c2066756e74696f6e732064697361626c6564
+status Found=True RunState=Killed Enabled=False GeneralEnable=False LocalDisable=None queued=0 terminated=OSSL Permission Error: All unsafe OSSL funtions disabled
+on-run-queue false
+section disabled-volume
+script 2079e135b04fc68ee0ae221b1880a2f5beb4d2275ac19eb91244fd5bbe10296e
+asset 00000000-0000-0000-0000-000005310003
+flags root before physics=0 phantom=0 volume=0
+said 0 6265666f7265
+said 2147483647 536372697074206572726f723a205363726970742030303030303030302d303030302d303030302d303030302d30303030303533313030303320656e636f756e746572656420612070726f626c656d20616e64207761732073746f707065643a204f53534c205065726d697373696f6e204572726f723a20416c6c20756e73616665204f53534c2066756e74696f6e732064697361626c6564
+flags root after physics=0 phantom=0 volume=0
+status Found=True RunState=Killed Enabled=False GeneralEnable=False LocalDisable=None queued=0 terminated=OSSL Permission Error: All unsafe OSSL funtions disabled
+on-run-queue false
+section volume-root-on
+script 2079e135b04fc68ee0ae221b1880a2f5beb4d2275ac19eb91244fd5bbe10296e
+flags root before physics=0 phantom=0 volume=0
+said 0 6265666f7265
+said 0 6166746572
+flags root after physics=0 phantom=1 volume=1
+run-state Waiting
+queue 0
+section volume-root-off
+script d40e2c4066a65a344e6b89a235a5a88ee36706aa260263447175d0a13d844b4f
+flags root before physics=0 phantom=0 volume=0
+said 0 6265666f7265
+said 0 6166746572
+flags root after physics=0 phantom=0 volume=0
+run-state Waiting
+queue 0
+section volume-off-keeps-phantom
+script 38b1ccf5c812632992ae1dd837caa474aa50f8a670b7eb51f469e6d3ae120acd
+flags root before physics=0 phantom=1 volume=0
+said 0 6265666f7265
+said 0 6166746572
+flags root after physics=0 phantom=1 volume=0
+run-state Waiting
+queue 0
+section volume-off-clears-phantom
+script d40e2c4066a65a344e6b89a235a5a88ee36706aa260263447175d0a13d844b4f
+flags root before physics=0 phantom=1 volume=0
+said 0 6265666f7265
+said 0 6166746572
+flags root after physics=0 phantom=0 volume=0
+run-state Waiting
+queue 0
+section volume-two
+script ad20713206f9911f6a1e6b814c173edd6d93ef57a3281c15a788eaba297b7be3
+flags root before physics=0 phantom=0 volume=0
+said 0 6265666f7265
+said 0 6166746572
+flags root after physics=0 phantom=1 volume=1
+run-state Waiting
+queue 0
+section volume-neg
+script c75d5d5d2325125a8020a208a84a0cc862283e00c53db350330ee7500224b515
+flags root before physics=0 phantom=0 volume=0
+said 0 6265666f7265
+said 0 6166746572
+flags root after physics=0 phantom=1 volume=1
+run-state Waiting
+queue 0
+section volume-zero
+script 38b1ccf5c812632992ae1dd837caa474aa50f8a670b7eb51f469e6d3ae120acd
+flags root before physics=0 phantom=0 volume=0
+said 0 6265666f7265
+said 0 6166746572
+flags root after physics=0 phantom=0 volume=0
+run-state Waiting
+queue 0
+section volume-child
+script 2079e135b04fc68ee0ae221b1880a2f5beb4d2275ac19eb91244fd5bbe10296e
+flags root before physics=0 phantom=0 volume=0
+flags child before physics=1 phantom=0 volume=0
+said 0 6265666f7265
+said 0 6166746572
+flags root after physics=0 phantom=0 volume=0
+flags child after physics=0 phantom=1 volume=1
+run-state Waiting
+queue 0
+section volume-child-rootvd
+script 2079e135b04fc68ee0ae221b1880a2f5beb4d2275ac19eb91244fd5bbe10296e
+flags root before physics=0 phantom=0 volume=1
+flags child before physics=0 phantom=0 volume=0
+said 0 6265666f7265
+said 0 6166746572
+flags root after physics=0 phantom=0 volume=1
+flags child after physics=0 phantom=0 volume=0
+run-state Waiting
+queue 0
+section volume-attachment
+script 2079e135b04fc68ee0ae221b1880a2f5beb4d2275ac19eb91244fd5bbe10296e
+flags root before physics=0 phantom=0 volume=0
+said 0 6265666f7265
+said 0 6166746572
+flags root after physics=0 phantom=0 volume=0
+run-state Waiting
+queue 0
+section volume-physical-root
+script 2079e135b04fc68ee0ae221b1880a2f5beb4d2275ac19eb91244fd5bbe10296e
+flags root before physics=1 phantom=0 volume=0
+said 0 6265666f7265
+said 0 6166746572
+flags root after physics=1 phantom=1 volume=1
+run-state Waiting
+queue 0

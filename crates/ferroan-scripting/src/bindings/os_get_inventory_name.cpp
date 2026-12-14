@@ -15,13 +15,14 @@
 // argument through `ConvToString`, 53-58), so the shim renders the engine's
 // key to that text and the frame parses it with the pin's own `UUID.TryParse`
 // (`ferroan_scripting::parse_openmetaverse_uuid`, the port `ossl_gate.rs`
-// 768-814 carries and tests). The task inventory is the script's own prim's
+// 818-853 carries and tests). The task inventory is the script's own prim's
 // (P2.4a2). The frame thread answers this call (D39).
 //
 // A fragment of the shim's one translation unit, not a standalone source: the
 // generated ferroan_bindings.inc includes it at the register_pure and
-// register_scene site in executor.cpp, where FerroanSceneArgs, scene_key_arg
-// and scene_invoke and the FERROAN_SCENE_* enum sit above. build.rs scans this
+// register_scene site in executor.cpp, where FerroanSceneArgs, SceneArena,
+// scene_arena_drain, scene_arena_new, scene_arena_free, scene_key,
+// scene_invoke and the FERROAN_SCENE_* enum sit above. build.rs scans this
 // directory and generates the enum, the registration and the Rust dispatch
 // from the marker below, so no shared file lists this binding, and a scene
 // binding's row edits no shared Rust file at all: the answer is the frame's
@@ -30,12 +31,16 @@
 // ferroan-binding id=53502 name=OS_GET_INVENTORY_NAME args=k result=text lsl=osGetInventoryName cfn=os_get_inventory_name tables=ossl scene=read
 
 int os_get_inventory_name(lua_State *L) {
+    // The key argument crosses through the arena `scene_key` renders into:
+    // a compressed key's 36 characters are the arena's own string, an
+    // uncompressed key's text is the VM's own for the call, and the block
+    // carries pointers only. The arena outlives `scene_invoke`, the only
+    // reader of the slots, and is freed after it.
+    scene_arena_drain();
     FerroanSceneArgs args{};
-    // The rendered key text lives in this frame, which outlives the call
-    // below, and the block points into it. A key argument is the one kind
-    // that needs bytes of its own: a text argument's pointer is the VM's
-    // interned string, but a key's rendering is a string the shim made.
-    char key_text[FERROAN_SCENE_KEY_BYTES + 1];
-    scene_key_arg(L, 1, args, 0, key_text);
-    return scene_invoke(L, FERROAN_SCENE_OS_GET_INVENTORY_NAME, args);
+    SceneArena *arena = scene_arena_new();
+    scene_key(L, 1, args, 0, *arena);
+    int result = scene_invoke(L, FERROAN_SCENE_OS_GET_INVENTORY_NAME, args);
+    scene_arena_free(arena);
+    return result;
 }

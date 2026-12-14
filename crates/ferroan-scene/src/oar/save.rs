@@ -1179,7 +1179,7 @@ mod tests {
             path: "region.oar".to_owned(),
             home: None,
             no_assets: false,
-            wipe_owners: false,
+            wipe_owners: None,
             check_permissions: None,
             all: false,
             notices: Vec::new(),
@@ -1548,7 +1548,7 @@ mod tests {
             path: "region.oar".to_owned(),
             home: None,
             no_assets: false,
-            wipe_owners: false,
+            wipe_owners: None,
             check_permissions: None,
             all: false,
             notices: Vec::new(),
@@ -1565,7 +1565,7 @@ mod tests {
             path: "region.oar".to_owned(),
             home: None,
             no_assets: true,
-            wipe_owners: false,
+            wipe_owners: None,
             check_permissions: None,
             all: false,
             notices: Vec::new(),
@@ -1632,7 +1632,7 @@ mod tests {
             path: "region.oar".to_owned(),
             home: None,
             no_assets: false,
-            wipe_owners: false,
+            wipe_owners: None,
             check_permissions: None,
             all: false,
             notices: Vec::new(),
@@ -1842,7 +1842,7 @@ mod tests {
     fn the_recorded_grammar_cases_are_what_the_parser_answers() {
         let document = save_fixture();
         let cases = document["grammar"].as_array().unwrap();
-        assert_eq!(cases.len(), 18, "the fixture's grammar cases");
+        assert_eq!(cases.len(), 19, "the fixture's grammar cases");
 
         // Each notice is one `Console.WriteLine` of the literal, and
         // `WriteLine` appends the platform's line feed; the oracle runs on
@@ -1940,11 +1940,31 @@ mod tests {
                             )
                         }
                     }
-                    for (key, filled) in [
-                        ("noassets", options.no_assets),
-                        ("wipe-owners", options.wipe_owners),
-                        ("all", options.all),
-                    ] {
+                    // `wipe-owners` is the one flag whose field keeps both halves
+                    // of the dictionary's answer, because the pin's eleven reads of
+                    // it are all `ContainsKey` and none reads the value: an absent
+                    // key is `None` and a present one is `Some` of what the handler
+                    // stored. `--publish-` stores `false` there, which is the state
+                    // the grammar case `publish-minus` records, so a parser that
+                    // collapsed that form to an absent key goes red on it.
+                    match recorded.get("wipe-owners") {
+                        Some(value) => {
+                            let was = value.as_bool();
+                            assert!(
+                                was.is_some(),
+                                "{name}: the pin stored a non-boolean wipe-owners"
+                            );
+                            assert_eq!(options.wipe_owners, was, "{name}: wipe-owners");
+                        }
+                        None => {
+                            assert_eq!(options.wipe_owners, None, "{name}: wipe-owners")
+                        }
+                    }
+                    // The other two flags are read by `ArchiveWriteRequest.cs` 136
+                    // and 140 as `ContainsKey(key) && (bool)options[key]`, presence
+                    // and value together, which a plain `bool` already carries: an
+                    // absent key and a `-` suffix both leave them false.
+                    for (key, filled) in [("noassets", options.no_assets), ("all", options.all)] {
                         match recorded.get(key).and_then(|value| value.as_bool()) {
                             Some(was) => assert_eq!(filled, was, "{name}: {key}"),
                             None => assert!(!filled, "{name}: {key}"),

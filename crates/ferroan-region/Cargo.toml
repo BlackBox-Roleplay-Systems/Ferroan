@@ -20,6 +20,7 @@ ferroan-log = { path = "../ferroan-log" }
 ferroan-outbound = { path = "../ferroan-outbound" }
 ferroan-protocol = { path = "../ferroan-protocol" }
 ferroan-scene = { path = "../ferroan-scene" }
+ferroan-scripting = { path = "../ferroan-scripting" }
 ferroan-services = { path = "../ferroan-services" }
 ferroan-types = { path = "../ferroan-types" }
 tracing = "0.1"

@@ -43,6 +43,14 @@
 
 //! One script's event queue.
 //!
+//! Each queued event carries the detect array it posts: Phlox's `PostedEvent`
+//! holds its `DetectVariables[]` beside the kind (`PostedEvent.cs` 22), the
+//! posting attaches the records when it posts the event (`PhloxEngine.cs`
+//! 1790) and the getters read them from the running event (`LSLSystemAPI.cs`
+//! 5198), so in Ferroan too the array rides the queued event and survives the
+//! push and the pop (P4.5). A touch carries its one record; a link message
+//! the empty array.
+//!
 //! Phlox drops an ordinary event once the queue holds
 //! [`EVENT_QUEUE_DEPTH`] events, and drops another script's answer once it
 //! holds [`OTHER_ANSWER_LIMIT`]. `on_rez`, `state_entry`, `state_exit` and
@@ -64,6 +72,8 @@
 
 use std::collections::VecDeque;
 
+use crate::detect::DetectVars;
+
 use ferroan_diag::{
     Kind, SCRIPT_EVENT_QUEUE, SCRIPT_EVENT_RETAIN, SCRIPT_OTHER_ANSWER, drop_bound,
 };
@@ -80,7 +90,8 @@ pub const OTHER_ANSWER_LIMIT: usize = EVENT_QUEUE_DEPTH / 2;
 /// Pin9 has no such cap. This is the resource bound.
 pub const EVENT_RETAIN: usize = 256;
 
-/// One posted event.
+/// The kind of one posted event: what the admission rules act on. The event
+/// itself is a [`PostedEvent`], the kind beside the detect array it carries.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Posted {
     /// Anything that is not an overflow event or another script's answer.
@@ -110,10 +121,49 @@ impl Posted {
     }
 }
 
+/// One queued event: the kind the admission rules act on and the detect array
+/// the event carries. Phlox's `PostedEvent` holds its `DetectVariables[]`
+/// beside the kind (`PostedEvent.cs` 22): the posting attaches the records
+/// when it posts the event (`PhloxEngine.cs` 1790) and the getters read them
+/// from the running event (`LSLSystemAPI.cs` 5198), so in Ferroan the array
+/// travels with the queued event and survives the push and the pop. A touch
+/// carries its one record; a link message the empty array (P4.5).
+#[derive(Clone, Debug, PartialEq)]
+pub struct PostedEvent {
+    kind: Posted,
+    detect: DetectVars,
+}
+
+impl PostedEvent {
+    /// An event of `kind` carrying no detect records: the empty array a link
+    /// message posts (`ConvertDetectParams` of null, `PhloxEngine.cs` 2479).
+    pub fn new(kind: Posted) -> Self {
+        Self {
+            kind,
+            detect: DetectVars::empty(),
+        }
+    }
+
+    /// An event of `kind` carrying `detect`, the records the event posts.
+    pub fn with_detect(kind: Posted, detect: DetectVars) -> Self {
+        Self { kind, detect }
+    }
+
+    /// The event's kind.
+    pub fn kind(&self) -> Posted {
+        self.kind
+    }
+
+    /// The detect array the event carries.
+    pub fn detect(&self) -> &DetectVars {
+        &self.detect
+    }
+}
+
 /// The events still waiting for one script, in arrival order.
 #[derive(Debug, Default)]
 pub struct EventQueue {
-    items: VecDeque<Posted>,
+    items: VecDeque<PostedEvent>,
 }
 
 impl EventQueue {
@@ -135,13 +185,13 @@ impl EventQueue {
     }
 
     /// Take the oldest event. The next ordinary post can use that room.
-    pub fn pop(&mut self) -> Option<Posted> {
+    pub fn pop(&mut self) -> Option<PostedEvent> {
         self.items.pop_front()
     }
 
     /// Queue `event`. False when Phlox would drop it, or when the queue
     /// already holds [`EVENT_RETAIN`] events.
-    pub fn push(&mut self, event: Posted) -> bool {
+    pub fn push(&mut self, event: PostedEvent) -> bool {
         let depth = u64::try_from(self.items.len()).unwrap_or(u64::MAX);
         let retain = u64::try_from(EVENT_RETAIN).unwrap_or(u64::MAX);
         if depth >= retain {
@@ -154,7 +204,9 @@ impl EventQueue {
             );
             return false;
         }
-        if event.other_answer() && depth >= u64::try_from(OTHER_ANSWER_LIMIT).unwrap_or(u64::MAX) {
+        if event.kind().other_answer()
+            && depth >= u64::try_from(OTHER_ANSWER_LIMIT).unwrap_or(u64::MAX)
+        {
             drop_bound(
                 SCRIPT_OTHER_ANSWER,
                 Kind::Hard,
@@ -164,7 +216,9 @@ impl EventQueue {
             );
             return false;
         }
-        if depth >= u64::try_from(EVENT_QUEUE_DEPTH).unwrap_or(u64::MAX) && !event.overflows() {
+        if depth >= u64::try_from(EVENT_QUEUE_DEPTH).unwrap_or(u64::MAX)
+            && !event.kind().overflows()
+        {
             drop_bound(
                 SCRIPT_EVENT_QUEUE,
                 Kind::Hard,
@@ -191,7 +245,7 @@ impl EventQueue {
         let at = self
             .items
             .iter()
-            .position(|event| *event == Posted::Timer)?;
+            .position(|event| event.kind() == Posted::Timer)?;
         self.items.remove(at);
         Some(at)
     }
@@ -239,8 +293,79 @@ pub const POST_NAME_BYTES: usize = 255;
 /// bound, the same value `script.chat-bytes` reports.
 pub const POST_MESSAGE_BYTES: usize = 1024;
 
-/// One event posted to a held session's queue: a fired timer's `TIMER`, or a
-/// listen event with its four arguments.
+/// The five values one posted `remote_data` event carries beside the script
+/// item it belongs to: the event's type, the channel, the message id and the
+/// data, as the module's pump posts them to the one script they are for
+/// (`XmlRequest.CheckXMLRPCRequests`,
+/// `Source/Phlox.ScriptEngine/AsyncCommand/Plugins/XmlRequest.cs` 55-112 at
+/// Pin10 `7dbaf74dd6`), and as the open's own body posts them (`LSLSystemAPI.cs`
+/// 15484-15510). The `sender` argument the pin passes is `String.Empty` on all
+/// three kinds (the open's `string.Empty` at 15497, `XmlRequest.cs` 81 and 103),
+/// so the delivery pushes the empty string and the payload does not carry it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RemoteDataPost {
+    /// The event's type: 1 the channel opened (`LSLSystemAPI.cs` 15497's
+    /// `1`), 2 an inbound request (`XmlRequest.cs` 78), 3 an outbound send's
+    /// answer (`XmlRequest.cs` 100).
+    pub kind: i32,
+    /// The channel's text: the opened channel for kinds 1 and 2, and the
+    /// `llSendRemoteData` channel argument as the script passed it for kind 3
+    /// (`srdInfo.Channel`, `XmlRequest.cs` 101 — the raw text, which is the
+    /// method name when it is not a UUID, `XMLRPCModule.cs` 706-711). At most
+    /// [`POST_KEY_BYTES`] bytes.
+    pub channel: Vec<u8>,
+    /// The message id's text: the zero key for the open, the request's random
+    /// message id for the inbound (`RPCRequestInfo`'s `UUID.Random()`,
+    /// `XMLRPCModule.cs` 537), and the send's request id for the answer. At
+    /// most [`POST_KEY_BYTES`] bytes.
+    pub message_id: Vec<u8>,
+    /// The data's integer: the inbound request's `IntValue`, the answer's
+    /// reply integer or the fault code, and 0 for the open.
+    pub idata: i32,
+    /// The data's text: the inbound request's `StringValue`, the answer's
+    /// reply string or the failure's message, and the empty text for the open.
+    /// At most [`POST_DATA_BYTES`] bytes.
+    pub sdata: Vec<u8>,
+}
+
+/// The cap on a posted `remote_data` event's channel and message-id bytes.
+/// Ferroan's own bound, not the pin's: the pin's pump passes both as strings
+/// with no cap (`XmlRequest.cs` 79-80 and 101-102, every bare `XmlRequest.cs`
+/// citation in this file naming the Phlox pump the header above cites). A
+/// kind-1 or kind-2 channel and both message ids are UUID text on every path
+/// that posts them, and 64 is the cap the scene-call keys already ride under
+/// (`script.scene-key-bytes`, `crates/ferroan-scripting/src/scene.rs`). A
+/// kind-3 channel is the one slot that need not be a UUID: it is the script's
+/// own `llSendRemoteData` channel argument, the raw text the module puts on
+/// the wire as the method name when it is not a UUID (`XMLRPCModule.cs`
+/// 706-711), and the pin carries it at any length — the body takes it as a
+/// `string` and passes it on whole (`LSLSystemAPI.cs` 15511-15534, the call at
+/// 15525), `SendRemoteData` stores it in the request with no length test
+/// (`XMLRPCModule.cs` 383-400, the field at 637 and its assignment at 678),
+/// and the pump posts it back (`XmlRequest.cs` 101). Ferroan bounds the slot
+/// at this same 64 twice instead: the scene-call key reader refuses the
+/// argument past it and stops the script (`FERROAN_SCENE_KEY_BYTES`,
+/// `executor.cpp`, reported under `script.scene-key-bytes`), and this cap
+/// refuses the answer past it. A channel text over 64 bytes therefore runs at
+/// the pin and is refused here. That is a divergence, not a cap no pinned path
+/// reaches, and `docs/found/Q443.md` records it with its evidence.
+pub const POST_KEY_BYTES: usize = 64;
+
+/// The cap on a posted `remote_data` event's data bytes. Ferroan's own bound,
+/// not the pin's: the module bounds the inbound request's members at 8,192
+/// bytes when it parses them (`xmlrpc.value-bytes`,
+/// `crates/ferroan-region/src/xmlrpc.rs`) and bounds an answer's members the
+/// same way, but the send's failure text is the transport's own exception
+/// message with no cap at the pin (`SendRequest`'s catch, `XMLRPCModule.cs`
+/// 783-788, stores `we.Message` whole). 8,192 is that same number reused, so
+/// every text the module itself bounds rides through and only an unbounded
+/// transport failure text is refused, reported under
+/// `script.remote-data-post-bytes` before the copy.
+pub const POST_DATA_BYTES: usize = 8192;
+
+/// One event posted to a held session's queue: a fired timer's `TIMER`, a
+/// listen event with its four arguments, or a `remote_data` event with the
+/// module's five (Q443).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SessionPost {
     /// The `timer` a fired timer wake posts (`PhloxExecutionScheduler.cs`
@@ -248,17 +373,31 @@ pub enum SessionPost {
     Timer,
     /// A listen event, with the arguments its `listen()` handler reads.
     Listen(ListenPost),
+    /// A `remote_data` event, with the values its `remote_data()` handler
+    /// reads (Q443): the module's pump posts the drained requests and answers,
+    /// and the open's own body posts the opened channel.
+    RemoteData(RemoteDataPost),
 }
 
 impl SessionPost {
     /// The admission kind Phlox queues this event under: `timer` is an
-    /// overflow kind, a listen event an ordinary one.
+    /// overflow kind, a listen event and a `remote_data` event ordinary ones.
     fn posted(&self) -> Posted {
         match self {
             Self::Timer => Posted::Timer,
-            Self::Listen(_) => Posted::Ordinary,
+            Self::Listen(_) | Self::RemoteData(_) => Posted::Ordinary,
         }
     }
+}
+
+/// The payload beside a [`PostedQueue`] kind, in the queue's parallel deque.
+/// A timer's slot holds none.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum PostPayload {
+    /// A listen event's four arguments.
+    Listen(ListenPost),
+    /// A `remote_data` event's five values (Q443).
+    Remote(RemoteDataPost),
 }
 
 /// The front of a [`PostedQueue`], by reference: what one drive is handed to
@@ -269,23 +408,26 @@ pub enum PostRef<'a> {
     Timer,
     /// A listen event, with its four arguments.
     Listen(&'a ListenPost),
+    /// A `remote_data` event, with its five values (Q443).
+    RemoteData(&'a RemoteDataPost),
 }
 
 /// One held session's posted-event queue: the kinds ride [`EventQueue`], the
 /// one owner of the pin's `RuntimeState.EventQueue` admission rules
 /// ([`EVENT_QUEUE_DEPTH`], [`EVENT_RETAIN`], the `script.event-queue` and
-/// `script.event-retain` readouts), and a listen event's arguments ride a
+/// `script.event-retain` readouts), and a posted event's arguments ride a
 /// parallel deque kept in lockstep, so every operation moves both or neither:
-/// a `Timer` kind's slot holds no payload and a `Listen` kind's holds its
-/// arguments.
+/// a `Timer` kind's slot holds no payload, a `Listen` kind's holds the
+/// listen's arguments and a `RemoteData` kind's holds the event's values.
 ///
 /// This is the queue a fired timer's `TIMER` waits in while its script sleeps
-/// and a listen event waits in while its script is busy (P4.6). Delivery
-/// takes the front, as that queue runs.
+/// and a listen event waits in while its script is busy (P4.6), and the queue
+/// a `remote_data` event waits in the same way (Q443). Delivery takes the
+/// front, as that queue runs.
 #[derive(Debug, Default)]
 pub struct PostedQueue {
     kinds: EventQueue,
-    payloads: VecDeque<Option<ListenPost>>,
+    payloads: VecDeque<Option<PostPayload>>,
 }
 
 impl PostedQueue {
@@ -311,7 +453,8 @@ impl PostedQueue {
     pub fn front(&self) -> Option<PostRef<'_>> {
         match self.payloads.front() {
             Some(None) => Some(PostRef::Timer),
-            Some(Some(listen)) => Some(PostRef::Listen(listen)),
+            Some(Some(PostPayload::Listen(listen))) => Some(PostRef::Listen(listen)),
+            Some(Some(PostPayload::Remote(remote))) => Some(PostRef::RemoteData(remote)),
             None => None,
         }
     }
@@ -319,12 +462,13 @@ impl PostedQueue {
     /// Queue `event`. False when the admission rules drop it, which
     /// [`EventQueue::push`] reports through its own limit id.
     pub fn push(&mut self, event: SessionPost) -> bool {
-        if !self.kinds.push(event.posted()) {
+        if !self.kinds.push(PostedEvent::new(event.posted())) {
             return false;
         }
         let payload = match event {
             SessionPost::Timer => None,
-            SessionPost::Listen(listen) => Some(listen),
+            SessionPost::Listen(listen) => Some(PostPayload::Listen(listen)),
+            SessionPost::RemoteData(remote) => Some(PostPayload::Remote(remote)),
         };
         self.payloads.push_back(payload);
         true
@@ -336,7 +480,8 @@ impl PostedQueue {
         self.kinds.pop()?;
         match self.payloads.pop_front()? {
             None => Some(SessionPost::Timer),
-            Some(listen) => Some(SessionPost::Listen(listen)),
+            Some(PostPayload::Listen(listen)) => Some(SessionPost::Listen(listen)),
+            Some(PostPayload::Remote(remote)) => Some(SessionPost::RemoteData(remote)),
         }
     }
 
@@ -353,12 +498,14 @@ impl PostedQueue {
     }
 
     /// The waiting kinds' names, front first, for the recorded queue phrase:
-    /// `TIMER` for a fired timer's event and `LISTEN` for a listen event, as
-    /// the harness's `QueueText` spells the event types.
+    /// `TIMER` for a fired timer's event, `LISTEN` for a listen event and
+    /// `REMOTE_DATA` for a remote-data event (Q443), as the harness's
+    /// `QueueText` spells the event types.
     pub fn kind_names(&self) -> impl Iterator<Item = &'static str> + '_ {
         self.payloads.iter().map(|payload| match payload {
             None => "TIMER",
-            Some(_) => "LISTEN",
+            Some(PostPayload::Listen(_)) => "LISTEN",
+            Some(PostPayload::Remote(_)) => "REMOTE_DATA",
         })
     }
 }
@@ -366,6 +513,7 @@ impl PostedQueue {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::detect::{DetectRecord, DetectVars};
     use crate::lane::LaneArg;
     use crate::thread::{RegionNote, RegionSink, ScriptThread};
     use std::sync::{Arc, Mutex};
@@ -389,25 +537,25 @@ mod tests {
         // Source-derived from those two pin conditions, not from a second model.
         let mut queue = EventQueue::new();
         for _ in 0..parsed.depth {
-            assert!(queue.push(Posted::Ordinary));
+            assert!(queue.push(PostedEvent::new(Posted::Ordinary)));
         }
-        assert!(!queue.push(Posted::Ordinary));
+        assert!(!queue.push(PostedEvent::new(Posted::Ordinary)));
         for event in [
             Posted::OnRez,
             Posted::StateEntry,
             Posted::StateExit,
             Posted::Timer,
         ] {
-            assert!(queue.push(event));
+            assert!(queue.push(PostedEvent::new(event)));
         }
-        assert!(!queue.push(Posted::Ordinary));
+        assert!(!queue.push(PostedEvent::new(Posted::Ordinary)));
         assert_eq!(queue.len(), parsed.depth + 4);
 
         let mut other = EventQueue::new();
         for _ in 0..parsed.other {
-            assert!(other.push(Posted::OtherAnswer));
+            assert!(other.push(PostedEvent::new(Posted::OtherAnswer)));
         }
-        assert!(!other.push(Posted::OtherAnswer));
+        assert!(!other.push(PostedEvent::new(Posted::OtherAnswer)));
         assert_eq!(other.len(), parsed.other);
     }
 
@@ -415,11 +563,11 @@ mod tests {
     fn a_take_admits_the_next_ordinary_event() {
         let mut queue = EventQueue::new();
         for _ in 0..EVENT_QUEUE_DEPTH {
-            assert!(queue.push(Posted::Ordinary));
+            assert!(queue.push(PostedEvent::new(Posted::Ordinary)));
         }
-        assert!(!queue.push(Posted::Ordinary));
-        assert_eq!(queue.pop(), Some(Posted::Ordinary));
-        assert!(queue.push(Posted::Ordinary));
+        assert!(!queue.push(PostedEvent::new(Posted::Ordinary)));
+        assert_eq!(queue.pop(), Some(PostedEvent::new(Posted::Ordinary)));
+        assert!(queue.push(PostedEvent::new(Posted::Ordinary)));
         assert_eq!(queue.len(), EVENT_QUEUE_DEPTH);
     }
 
@@ -427,17 +575,49 @@ mod tests {
     fn exceptional_posts_stop_at_the_retention_cap() {
         let mut queue = EventQueue::new();
         for _ in 0..EVENT_QUEUE_DEPTH {
-            assert!(queue.push(Posted::Ordinary));
+            assert!(queue.push(PostedEvent::new(Posted::Ordinary)));
         }
-        assert!(queue.push(Posted::Timer));
+        assert!(queue.push(PostedEvent::new(Posted::Timer)));
         while queue.len() < EVENT_RETAIN {
-            assert!(queue.push(Posted::OnRez));
+            assert!(queue.push(PostedEvent::new(Posted::OnRez)));
         }
         assert_eq!(queue.len(), EVENT_RETAIN);
-        assert!(!queue.push(Posted::Timer));
-        assert!(!queue.push(Posted::StateEntry));
+        assert!(!queue.push(PostedEvent::new(Posted::Timer)));
+        assert!(!queue.push(PostedEvent::new(Posted::StateEntry)));
         assert!(queue.pop().is_some());
-        assert!(queue.push(Posted::Timer));
+        assert!(queue.push(PostedEvent::new(Posted::Timer)));
+    }
+
+    /// P4.5 (Q239): the detect array rides the queued event, as
+    /// `PostedEvent.DetectVars` does in Phlox, and comes out with the event
+    /// it was posted with, in arrival order: each event keeps its own array,
+    /// and an event posted without one carries the empty array.
+    #[test]
+    fn the_queue_carries_each_events_detect_array() {
+        let record = |link: i32| DetectRecord {
+            link_number: link,
+            ..DetectRecord::default()
+        };
+        let mut queue = EventQueue::new();
+        assert!(queue.push(PostedEvent::with_detect(
+            Posted::Ordinary,
+            DetectVars::one(record(7)),
+        )));
+        assert!(queue.push(PostedEvent::with_detect(
+            Posted::Ordinary,
+            DetectVars::one(record(9)),
+        )));
+        assert!(queue.push(PostedEvent::new(Posted::Ordinary)));
+
+        let first = queue.pop().expect("the first event is queued");
+        assert_eq!(first.kind(), Posted::Ordinary);
+        assert_eq!(first.detect().get(0).map(|r| r.link_number), Some(7));
+        let second = queue.pop().expect("the second event is queued");
+        assert_eq!(second.kind(), Posted::Ordinary);
+        assert_eq!(second.detect().get(0).map(|r| r.link_number), Some(9));
+        let third = queue.pop().expect("the third event is queued");
+        assert!(third.detect().is_empty());
+        assert!(queue.pop().is_none());
     }
 
     /// P4.2's flood against the Phlox recording (P4.19, `tools/script-oracle`).
@@ -472,7 +652,7 @@ mod tests {
                 ["post", index, name, outcome] => {
                     let index: usize = index.parse().unwrap();
                     assert_eq!(index, posts.len() + 1);
-                    let accepted = queue.push(kind(name));
+                    let accepted = queue.push(PostedEvent::new(kind(name)));
                     assert_eq!(
                         accepted,
                         *outcome == "queued",
@@ -498,7 +678,7 @@ mod tests {
         assert!(kept.len() > EVENT_QUEUE_DEPTH, "the flood passes the depth");
         let mut left = Vec::new();
         while let Some(event) = queue.pop() {
-            left.push(event);
+            left.push(event.kind());
         }
         assert_eq!(left, kept);
     }
@@ -524,7 +704,7 @@ mod tests {
                 assert_eq!(number.parse::<usize>().expect("a number"), posts + 1);
                 assert_eq!(kind, "TOUCH_START");
                 assert!(
-                    queue.push(Posted::Ordinary),
+                    queue.push(PostedEvent::new(Posted::Ordinary)),
                     "{section}: Phlox queued touch {}, the Rust queue refused it",
                     posts + 1
                 );
@@ -539,7 +719,7 @@ mod tests {
         );
         let mut left = Vec::new();
         while let Some(event) = queue.pop() {
-            left.push(event);
+            left.push(event.kind());
         }
         assert_eq!(
             left,
@@ -1115,6 +1295,7 @@ mod tests {
                 true,
                 sink,
                 test_routing(),
+                None,
             )
             .expect("the start opens");
         lane_poll("the fault to reach the sink", || {
@@ -1266,6 +1447,7 @@ mod tests {
                 true,
                 sink,
                 test_routing(),
+                None,
             )
             .expect("the parked start opens");
         assert!(start.lane_parked, "the parked call did not park the script");
@@ -1448,6 +1630,7 @@ mod tests {
                 true,
                 sink,
                 test_routing(),
+                None,
             )
             .expect("the deadline-first start opens");
         lane_poll("the first call to reach the gate", || {
@@ -1628,6 +1811,7 @@ mod tests {
                     true,
                     sink,
                     test_routing(),
+                    None,
                 )
                 .expect("an async start opens");
         }
@@ -1767,6 +1951,20 @@ mod tests {
         })
     }
 
+    fn remote_data(tag: u8, kind: i32) -> SessionPost {
+        // `tag` is an ASCII digit byte: the fields carry the digit the way
+        // the test's literals read (`remote_data(b'1', 1)` posts
+        // "ch-1", idata 1), not the byte's value.
+        let digit = char::from(tag);
+        SessionPost::RemoteData(RemoteDataPost {
+            kind,
+            channel: format!("ch-{digit}").into_bytes(),
+            message_id: format!("msg-{digit}").into_bytes(),
+            idata: i32::from(digit as u8 - b'0'),
+            sdata: format!("s-{digit}").into_bytes(),
+        })
+    }
+
     /// The posted queue keeps arrival order with its arguments, takes the
     /// front, and reports the recorded phrase.
     #[test]
@@ -1796,6 +1994,51 @@ mod tests {
             Some(listen(b'a')),
             "the listen event lost its arguments"
         );
+        assert_eq!(queue.pop(), None);
+        assert!(queue.is_empty());
+    }
+
+    /// The `remote_data` events join the posted queue with their arguments,
+    /// as the pin's pump posts them (`XmlRequest.cs` 76-84 and 98-106 at
+    /// Pin10), report their recorded phrase beside the timer's and the
+    /// listen's, and the front ref names the payload the drive reads
+    /// (Q443).
+    #[test]
+    fn the_posted_queue_keeps_remote_data_events() {
+        let mut queue = PostedQueue::new();
+        assert!(queue.push(SessionPost::Timer));
+        assert!(queue.push(listen(b'a')));
+        assert!(queue.push(remote_data(b'1', 1)));
+        assert!(queue.push(remote_data(b'2', 2)));
+        assert!(queue.push(remote_data(b'3', 3)));
+        assert_eq!(queue.len(), 5);
+        assert_eq!(
+            queue.kind_names().collect::<Vec<_>>(),
+            [
+                "TIMER",
+                "LISTEN",
+                "REMOTE_DATA",
+                "REMOTE_DATA",
+                "REMOTE_DATA"
+            ],
+            "the recorded phrase is not the waiting kinds in order"
+        );
+        assert_eq!(queue.pop(), Some(SessionPost::Timer));
+        assert_eq!(queue.pop(), Some(listen(b'a')));
+        assert_eq!(
+            queue.front(),
+            Some(PostRef::RemoteData(&RemoteDataPost {
+                kind: 1,
+                channel: b"ch-1".to_vec(),
+                message_id: b"msg-1".to_vec(),
+                idata: 1,
+                sdata: b"s-1".to_vec(),
+            })),
+            "the front is not the queued open event with its arguments"
+        );
+        assert_eq!(queue.pop(), Some(remote_data(b'1', 1)));
+        assert_eq!(queue.pop(), Some(remote_data(b'2', 2)));
+        assert_eq!(queue.pop(), Some(remote_data(b'3', 3)));
         assert_eq!(queue.pop(), None);
         assert!(queue.is_empty());
     }

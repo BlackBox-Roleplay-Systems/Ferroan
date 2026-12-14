@@ -323,6 +323,7 @@ fn replay_kill_section(
         true,
         sink,
         routing(),
+        None,
     );
     match result {
         Err(ScheduleError::Engine(message)) => assert_eq!(
@@ -684,6 +685,7 @@ fn the_engine_throttle_switch_reaches_the_binding() {
             true,
             Box::new(|_| {}),
             routing(),
+            None,
         )
         .unwrap();
     assert!(
@@ -730,6 +732,7 @@ fn the_engine_throttle_switch_reaches_the_binding() {
             true,
             Box::new(|_| {}),
             routing(),
+            None,
         )
         .unwrap();
     assert_eq!(start.sleep, 0.0, "the chat-throttle-off start parked");

@@ -20,6 +20,7 @@ hover-ground-east
 toggle
 resize
 pose
+grab
 keyframed
 camera-cast
 camera-shapes
@@ -42,6 +43,7 @@ resize-cells
 landing-ray
 rez-ray
 hull-fallback
+complexity
 float-on-water
 ray-budgets
 avatar-stand

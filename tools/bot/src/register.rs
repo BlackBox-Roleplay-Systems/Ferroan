@@ -82,6 +82,8 @@ pub enum Bot {
     Uploads,
     ObjectCross,
     SeatedCross,
+    /// One rider sits on the seeded sit-target prim; no crossing.
+    SeatedSit,
     PrimArrival,
     MaterialOverride,
     ObjectProperties,
@@ -131,6 +133,10 @@ pub enum Compare {
     ParcelProperties,
     ObjectCross,
     SeatedCross,
+    /// A C# run finishes the seeded sit-target capture in
+    /// `fixtures/seeded-sit/`. The Ferroan-against-capture comparison is the
+    /// `ferroan-scene` test that reads that capture.
+    SeatedSit,
     PrimCapture,
     PrimCompressed,
     PrimProbes,
@@ -401,6 +407,11 @@ const HELP_OBJECT_CROSS: &str = concat!(
 const HELP_SEATED_CROSS: &str = concat!(
     "       cargo xtask live run seated-cross grid --physics basicphysics\n",
     "       cargo xtask live seated-cross-fixtures <capture-dir>\n",
+);
+
+const HELP_SEATED_SIT: &str = concat!(
+    "       cargo xtask live run seeded-sit grid --physics basicphysics\n",
+    "       cargo xtask live seeded-sit-fixtures <capture-dir>\n",
 );
 
 const HELP_PARCEL_TIMING: &str = concat!(
@@ -894,6 +905,16 @@ pub const SCENARIOS: &[Scenario] = &[
     .neighbour(Store::EmptyPrim)
     .settle_second()
     .help(11, HELP_SEATED_CROSS),
+    row(
+        "seeded-sit",
+        Flags::Pin8,
+        Ferroan::Deny,
+        Bot::SeatedSit,
+        Compare::SeatedSit,
+    )
+    .home(Store::Prim)
+    .neighbour(Store::EmptyPrim)
+    .help(12, HELP_SEATED_SIT),
     row(
         "child-view",
         Flags::ChildView,

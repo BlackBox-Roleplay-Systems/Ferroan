@@ -579,6 +579,51 @@ pub fn experience_service(writing: bool) -> ExitCode {
     )
 }
 
+/// Record or check the pinned region connector's forms, replies and parsed
+/// answers (Q641, P5.51a): the `ExperienceServicesConnector` the region
+/// loads, run through a recording handler in front of the pinned experience
+/// service over MySQL, so the Rust client in `ferroan-region` compares
+/// against the pinned connector's own output. Skips when
+/// `FERROAN_EXPERIENCE_ADO_MYSQL` is unset, as the service capture does.
+pub fn experience_connector(writing: bool) -> ExitCode {
+    service_http(
+        &EXPERIENCE_SERVICE,
+        writing,
+        &[(
+            "experience-connector",
+            "connector.json",
+            Some("FERROAN_EXPERIENCE_ADO_MYSQL"),
+        )],
+    )
+}
+
+/// Record or check the pinned connector's parse acceptance over hand-made
+/// replies (Q641, P5.51a): the same `ExperienceServicesConnector` answering a
+/// loopback server that replies with a fixed document per case, so the padded
+/// ids, the padded permission texts and the ids that carry a tail reach the
+/// pin's `UUID.TryParse`, `UUID.Parse` and `bool.Parse` and their answers are
+/// recorded. No store and no `FERROAN_EXPERIENCE_ADO_MYSQL`: the documents are
+/// hand-made, so this leg always runs.
+///
+/// The second mode records, beside those replies, the character sets
+/// `bool.Parse`'s trim rests on (`whitespace.json`): the runtime's own
+/// `char.IsWhiteSpace` enumeration over both planes and its `bool.Parse`
+/// answer for every character of that set and for the disputed outsiders. It
+/// starts no server, so it shares this command's port argument and runs on the
+/// same generate and verify; the region test reads the record instead of
+/// carrying a hand transcription of a probe that lives under the ignored
+/// `.scratch`.
+pub fn experience_reply(writing: bool) -> ExitCode {
+    service_http(
+        &EXPERIENCE_SERVICE,
+        writing,
+        &[
+            ("experience-reply", "replies.json", None),
+            ("experience-whitespace", "whitespace.json", None),
+        ],
+    )
+}
+
 /// Rust writes `os_groups_*` rows and the pinned groups plugin reads them,
 /// then the reverse, over the eight tables of `os_groups_Store` on SQLite.
 /// No MySQL, no PostgreSQL, no HTTP and no live harness.

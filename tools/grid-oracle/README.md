@@ -152,3 +152,52 @@ publication step to get wrong.
 writes a private copy of the migrated schema, past `regions.results`, and
 checks the refusal, so it runs in either order with the cross-read and never
 touches its table.
+
+## Grid service
+
+`cargo xtask grid service-generate` and `service-verify` run the pinned
+`GridService` and `GridServerPostHandler` on a loopback `BaseHttpServer` over
+the Null provider and over MySQL, and write or check
+`fixtures/grid/service.json` and `service-mysql.json`.
+`crates/ferroan-services/tests/grid_service.rs` replays both.
+
+The recording carries four step kinds. A `seed` step stores a row the register
+flow cannot write and records what the pin's `Store` answered, including the
+exception name where it threw. A `sql` step exists only on the MySQL provider
+and records one setup statement with no reply beside it: the realm table is
+created `LIKE regions` and then emptied, because the service constructor has
+already run the pin's `GridStore` migration and the pin's `Store` swallows a
+failed statement and answers `false`, so a seed against a table that does not
+exist would record `false` for every row. The replay runs the same two
+statements and so starts from the same empty table. A `post` step sends one
+`POST /grid` body and records the status, the content type and the reply as
+lower-case hex. A `uri` step parses one `NAME` form with the pinned
+`RegionURI` and records `IsValid`, the `URIFlags` word, `Schema`, `Host`,
+`Port`, `RegionName`, `Username`, `X`, `Y`, `Z`, `HostUrl`,
+`RegionHostPortSpaceName` and `IsLocalGrid`, or the exception the constructor
+threw.
+
+The `uri` steps exist because the wire cannot tell two answers apart: a `NAME`
+the parser refuses and one it accepts with no matching row both answer
+`<result>null</result>` from `get_region_by_name`, and both answer the same
+document from `get_regions_by_name`. The task row asks for cases over each
+`RegionURI` form the parser accepts and refuses, so the recording carries the
+parse beside the reply and the replay compares every field of it. No form
+carries a password: `HasUserPass` is a bit of the flags word, so the parse is
+recorded from the user-only and empty-password forms and a credential's text
+stays out of a committed fixture (AGENTS.md section 4).
+
+The eight methods this build serves are the only ones recorded. The name
+lookups cover the two read styles the handlers differ in — `GetRegionByName`
+and `GetLocalRegionByName` type-test `NAME`, `GetRegionsByName` calls
+`ToString()` on it — and the three answers a host-bearing URI gets while
+hypergrid map search stays off (D201).
+
+The three wire steps that carry a host use `http://0.0.0.0/Ferroan`. The pin
+resolves the host before it asks the hypergrid linker (`GridService.cs` 543,
+601 and 642), so a host that resolves records what *this* machine's resolver and
+this oracle's incomplete linker setup answer rather than what the pin answers:
+`127.0.0.1` recorded the bare Failure document while a name that does not
+resolve recorded the null one. `Util.GetHostFromDNS` (`Util.cs` 1774–1800)
+refuses `0.0.0.0` without a DNS query, so that step records the same bytes
+everywhere. Resolvable hosts stay in the `uri` steps, which perform no lookup.

@@ -1,0 +1,63 @@
+# The Time row's measured .NET runtime values (Q510, P4.G12.13). Written
+# by tools/time-oracle; regenerate with the command in README.md beside
+# this file. The pin's lines delegate these to the runtime:
+# LSLSystemAPI.cs 1883, 1884, 1913 and 1914, WallclockZone.cs 45-48 and
+# RuntimeState.cs 296-300 at the pin below. The values the pin's own
+# engine answers are in fixtures/script-oracle/time.txt; the literals in
+# crates/ferroan-scripting/src/wallclock.rs, src/runtime.rs and
+# crates/ferroan-scene/src/frame/tests/time_replay.rs cite this file.
+# Sections: wall — the ten instants' answers, the GMT bit case and
+# the getters section's injected instant;
+# truncate — the tick-level digits the millisecond instants never
+# carried; runtime — the six spans and the carried case in the pin's
+# float order; order — the same spans with the f64 order beside them
+# and the wrapped span; winid — the Windows zone id on this host;
+# culture — the two format strings under both cultures.
+#
+# runtime: .NET 10.0.15
+# pin: 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+# culture: English (United States)
+# section wall
+2026-03-08T09:59:59.0000000+00:00 date=2026-03-08 ts=2026-03-08T09:59:59.000000Z gmt=35999 unix=1772963999 la=7199 utc=35999
+2026-03-08T10:00:00.0000000+00:00 date=2026-03-08 ts=2026-03-08T10:00:00.000000Z gmt=36000 unix=1772964000 la=10800 utc=36000
+2026-03-08T09:59:59.7500000+00:00 date=2026-03-08 ts=2026-03-08T09:59:59.750000Z gmt=35999.75 unix=1772963999 la=7199 utc=35999
+2026-11-01T08:59:59.0000000+00:00 date=2026-11-01 ts=2026-11-01T08:59:59.000000Z gmt=32399 unix=1793523599 la=7199 utc=32399
+2026-11-01T09:00:00.0000000+00:00 date=2026-11-01 ts=2026-11-01T09:00:00.000000Z gmt=32400 unix=1793523600 la=3600 utc=32400
+2026-11-01T09:59:59.0000000+00:00 date=2026-11-01 ts=2026-11-01T09:59:59.000000Z gmt=35999 unix=1793527199 la=7199 utc=35999
+2026-01-15T19:30:45.5000000+00:00 date=2026-01-15 ts=2026-01-15T19:30:45.500000Z gmt=70245.5 unix=1768505445 la=41445 utc=70245
+2026-07-15T19:30:45.0000000+00:00 date=2026-07-15 ts=2026-07-15T19:30:45.000000Z gmt=70245 unix=1784143845 la=45045 utc=70245
+2026-07-15T07:00:00.0000000+00:00 date=2026-07-15 ts=2026-07-15T07:00:00.000000Z gmt=25200 unix=1784098800 la=0 utc=25200
+2026-07-15T06:59:59.9990000+00:00 date=2026-07-15 ts=2026-07-15T06:59:59.999000Z gmt=25199.998 unix=1784098799 la=86399 utc=25199
+gmt ms 2026-07-15T19:30:45.7500000+00:00 bits=478932e0 val=70245.75
+getters ts=2026-03-08T10:00:00.250000Z date=2026-03-08 gmt=36000.25 gmtbits=470ca040 unix=1772964000
+# section truncate
+ticks=1000000 seven=2026-07-15T19:30:45.1000000Z six=2026-07-15T19:30:45.100000Z padded=2026-07-15T19:30:45.100000000Z gmt=70245.1 gmtbits=4789328d
+ticks=1234567 seven=2026-07-15T19:30:45.1234567Z six=2026-07-15T19:30:45.123456Z padded=2026-07-15T19:30:45.123456700Z gmt=70245.125 gmtbits=47893290
+ticks=9999999 seven=2026-07-15T19:30:45.9999999Z six=2026-07-15T19:30:45.999999Z padded=2026-07-15T19:30:45.999999900Z gmt=70246 gmtbits=47893300
+ticks=5000000 seven=2026-07-15T19:30:45.5000000Z six=2026-07-15T19:30:45.500000Z padded=2026-07-15T19:30:45.500000000Z gmt=70245.5 gmtbits=478932c0
+wall ticks=1000000 -> 45045
+wall ticks=1234567 -> 45045
+wall ticks=9999999 -> 45045
+wall ticks=5000000 -> 45045
+# section runtime
+runtime now=1000000 -> 0 bits=00000000
+runtime now=1002500 -> 2.5 bits=40200000
+runtime now=1000750 -> 0.75 bits=3f400000
+runtime now=1090061 -> 90.061 bits=42b41f3b
+runtime now=17779717 -> 16779.717 bits=4683176f
+runtime now=18779717 -> 17779.717 bits=468ae76f
+runtime other=100.25 now=1002500 -> 102.75 bits=42cd8000
+# section order
+other=0 delta=0 f32order=0 bits=00000000 f64order=0 bits=00000000 same=True
+other=0 delta=2500 f32order=2.5 bits=40200000 f64order=2.5 bits=40200000 same=True
+other=0 delta=750 f32order=0.75 bits=3f400000 f64order=0.75 bits=3f400000 same=True
+other=0 delta=90061 f32order=90.061 bits=42b41f3b f64order=90.061 bits=42b41f3b same=True
+other=0 delta=16779717 f32order=16779.717 bits=4683176f f64order=16779.717 bits=4683176f same=True
+other=0 delta=17779717 f32order=17779.717 bits=468ae76f f64order=17779.717 bits=468ae76f same=True
+other=100.25 delta=2500 f32order=102.75 bits=42cd8000 f64order=102.75 bits=42cd8000 same=True
+wrap delta=18446744073709051616 f32order=1.8446745E+16 bits=5a83126f f64order=1.8446745E+16 bits=5a83126f same=True
+# section winid
+winid: resolved -> Pacific Standard Time base -08:00:00
+# section culture
+inv date=2026-12-12 enus date=2026-12-12
+inv ts=2026-12-12T06:58:12.123000Z enus ts=2026-12-12T06:58:12.123000Z
