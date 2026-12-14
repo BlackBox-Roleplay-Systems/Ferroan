@@ -88,7 +88,7 @@ The 38 cases, in file order:
   `BinaryCycle`, no warning) and `load-default-asset-binary-head2` (the
   unspaced `<?llsd/binary?>` header the library's own writer prepends, which
   the dispatcher does not route: the bytes fall to the JSON arm, the decode
-  throws and the warning logs — [TB350](../../docs/TRANQUILLITY_BUGS.md)).
+  throws and the warning logs — [TB351](../../docs/TRANQUILLITY_BUGS.md)).
 - **Stored row (21–24).** `load-stored-map-cell` (a map cell: `FromOSD`, the
   version seeded from `env_version` or incremented, no write-back),
   `load-stored-windlight-array` (an array: `FromWLOSD`, then `StoreOnRegion`

@@ -114,7 +114,7 @@ static class Program
     // reader only on the spaced `<? llsd/binary` prefix, while the library's
     // writer prepends its unspaced `<?llsd/binary?>` (BinaryLLSD.cs 55-56,
     // 73) — the writer's own bytes never reach the reader through
-    // Deserialize(byte[]) and fall to the JSON arm instead (TB350). The two
+    // Deserialize(byte[]) and fall to the JSON arm instead (TB351). The two
     // binary cases record both halves: the spaced header the dispatcher
     // accepts, here written the way the reader's own head constant reads,
     // and the writer's header as it comes out.
@@ -232,7 +232,7 @@ static class Program
         // the pin's own writers produced. The binary arms' bytes are not
         // text, so the spec carries their hex encodings and the fake decodes
         // them. The dispatcher routes only the spaced binary header while
-        // the library's writer prepends its unspaced one (TB350), so the two
+        // the library's writer prepends its unspaced one (TB351), so the two
         // binary cases record both halves.
         new() { Name = "load-default-asset-empty", AssetPresent = true, AssetBody = "", PresetFramets = true },
         new() { Name = "load-default-asset-xml", AssetPresent = true, AssetBody = XmlDayAssetBody, PresetFramets = true },
