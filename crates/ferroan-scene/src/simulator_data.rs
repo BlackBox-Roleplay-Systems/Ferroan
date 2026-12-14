@@ -561,10 +561,25 @@ fn rating(maturity: i32) -> &'static str {
 }
 
 /// `ulong.TryParse(info.RegionSecret, out handle)` (LSLSystemAPI.cs
-/// 16881): the secret's decimal text, trimmed as .NET's numeric parse allows
-/// surrounding white space, and nothing else.
+/// 16881): the secret's decimal text under the pinned runtime's own parse
+/// rules, which [`ferroan_services::parse_u64`] carries once for the
+/// workspace — leading U+0009 through U+000D and U+0020 and nothing else,
+/// then trailing NULs, then trailing whitespace of that same six with no
+/// loop, then the unsigned 64-bit range. Probed on .NET 10.0.15 under both
+/// cultures, over the spellings `docs/found/Q33d.md`'s round-8 probe ran:
+/// `"8\0"`, `"8 \0"` and `"18446744073709551615\0"` parse, while `"\08"`,
+/// `"8\0 "` and every leading, interior or post-whitespace NUL do not.
+///
+/// Rust's `str::trim` is not that rule, and the secret is a grid's own text:
+/// `trim` strips every Unicode `White_Space` character the pinned parsers
+/// refuse (U+0085, U+00A0, U+1680, U+2000 through U+200A, U+2028, U+2029,
+/// U+202F, U+205F and U+3000), so a padded secret would send the POS answer
+/// to a handle the pin refuses, and it keeps the trailing NUL `"8\0"`
+/// parses, so the same secret would fall back to the region's own metres
+/// where the pin answers the handle. Q33d's round 8 moved the six stored-cell
+/// sites off `str::trim` onto this helper for the same reason.
 fn parse_secret(secret: &str) -> Option<u64> {
-    secret.trim().parse().ok()
+    ferroan_services::parse_u64(secret)
 }
 
 /// `Utils.LongToUInts(handle, out rx, out ry)` (LSLSystemAPI.cs 16882): the
@@ -808,6 +823,22 @@ mod tests {
         assert_eq!(parse_secret(""), None);
         assert_eq!(parse_secret("register-secret"), None);
         assert_eq!(parse_secret("-1"), None);
+        // The pinned runtime's own edges, the spellings Q33d's round-8 probe
+        // ran against `UInt64.TryParse` on .NET 10.0.15 under both cultures.
+        // The first three are where `str::trim` and the pin part company: the
+        // NUL tail the pin accepts and Rust's `trim` keeps, and the two
+        // non-breaking spaces the pin refuses and `trim` strips. Each of the
+        // last five is a secret the pin refuses, so each leaves the POS answer
+        // on the region's own metres rather than on a handle.
+        assert_eq!(parse_secret("8\0"), Some(8));
+        assert_eq!(parse_secret("8 \0"), Some(8));
+        assert_eq!(parse_secret("18446744073709551615"), Some(u64::MAX));
+        assert_eq!(parse_secret("\08"), None);
+        assert_eq!(parse_secret("8\0 "), None);
+        assert_eq!(parse_secret("8\0\t"), None);
+        assert_eq!(parse_secret("\u{a0}8"), None);
+        assert_eq!(parse_secret("8\u{a0}"), None);
+        assert_eq!(parse_secret("18446744073709551616"), None);
     }
 
     #[test]
@@ -882,5 +913,105 @@ mod tests {
         assert_eq!(outcome.event, None);
         drop(tx);
         drop(responder);
+    }
+
+    /// The grid the hypergrid leg asks: one neighbour under
+    /// `NeighbourRegion`, carrying the flags word and the secret the case
+    /// sets, at the world metres the pin's `else` branch reads.
+    struct SecretNeighbourGrid {
+        flags: i32,
+        secret: String,
+    }
+
+    impl SimulatorGrid for SecretNeighbourGrid {
+        fn region_by_name(&self, _scope_id: Uuid, name: &str) -> Option<NeighbourRegion> {
+            (name == "NeighbourRegion").then(|| NeighbourRegion {
+                loc_x: 256_256,
+                loc_y: 256_000,
+                flags: self.flags,
+                maturity: 2,
+                secret: self.secret.clone(),
+            })
+        }
+    }
+
+    /// The body's `DATA_SIM_POS` event text for that neighbour, with the
+    /// facts served over the same request channel the lane rides (D39), the
+    /// way `the_data_code_gate_sleeps_and_raises_no_event` serves them.
+    fn neighbour_pos(flags: i32, secret: &str) -> Vec<u8> {
+        // Owned before the spawn: the responder thread outlives this frame's
+        // borrow, as the channel's reader does.
+        let secret = secret.to_owned();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let responder = std::thread::spawn(move || {
+            for request in rx {
+                if let Request::SimulatorFacts { reply } = request {
+                    let _ = reply.send(Some(SimulatorFacts {
+                        region_name: "Unit test region".to_owned(),
+                        maturity: 0,
+                        world_loc: (256_000, 256_000),
+                        scope_id: Uuid::nil(),
+                        grid: Some(Arc::new(SecretNeighbourGrid {
+                            flags,
+                            secret: secret.clone(),
+                        })),
+                    }));
+                }
+            }
+        });
+        let outcome = request_simulator_data(
+            &[
+                LaneArg::String(b"NeighbourRegion".to_vec()),
+                LaneArg::Int(DATA_SIM_POS),
+            ],
+            &tx,
+        )
+        .unwrap();
+        assert_eq!(outcome.delay_ms, 1000);
+        let event = outcome.event.expect("the grid leg posts the event");
+        drop(tx);
+        drop(responder);
+        event.data
+    }
+
+    #[test]
+    fn the_hypergrid_leg_reads_the_handle_and_the_two_refusals_read_the_regions_metres() {
+        // 16884-16886: `if ((flags & RegionFlags.Hyperlink) != 0 &&
+        // ulong.TryParse(info.RegionSecret, out handle))` answers
+        // `PosOf(Utils.LongToUInts(handle, out rx, out ry))`, and the `else`
+        // answers `PosOf((uint)info.RegionLocX, (uint)info.RegionLocY)`. The
+        // recording carries only the first branch — the registered hypergrid
+        // neighbour's secret parses, `pos-hypergrid ds <258048, 256256, 0>` —
+        // and the plain neighbour's own-metres line rides the bit being clear,
+        // so neither half of the pin's `&&` refusing a *set* bit is captured.
+        // The pin's own `else` is what those two are read against here.
+        let handle = (258_048u64 << 32) | 256_256;
+        assert_eq!(
+            neighbour_pos(FLAG_HYPERLINK, &handle.to_string()),
+            b"<258048, 256256, 0>".to_vec()
+        );
+        // Not a number at all: the region's own metres.
+        assert_eq!(
+            neighbour_pos(FLAG_HYPERLINK, "register-secret"),
+            b"<256256, 256000, 0>".to_vec()
+        );
+        // A leading NUL is one of the spellings `ulong.TryParse` refuses
+        // (docs/found/Q33d.md round 8), so the fallback takes it too — while a
+        // trailing NUL, which the pin accepts, still answers the handle. The
+        // pair is what ties the fallback to the parse and not to the padding.
+        assert_eq!(
+            neighbour_pos(FLAG_HYPERLINK, "\u{0}258048"),
+            b"<256256, 256000, 0>".to_vec()
+        );
+        assert_eq!(
+            neighbour_pos(FLAG_HYPERLINK, &format!("{handle}\0")),
+            b"<258048, 256256, 0>".to_vec()
+        );
+        // The Hyperlink bit clear answers the region's own metres whatever the
+        // secret says, which is the plain neighbour's recorded line.
+        assert_eq!(
+            neighbour_pos(0, &handle.to_string()),
+            b"<256256, 256000, 0>".to_vec()
+        );
     }
 }
