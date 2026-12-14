@@ -35969,10 +35969,14 @@ mod tests {
 
     /// `ClientOnParcelSelectObjects` (LandManagementModule.cs 1705-1708) into
     /// `SendForceObjectSelect` (LandObject.cs 1743-1780) over real prims: the
-    /// LandOptions gate admits the parcel owner, the request type filters the
-    /// prims over the parcel, and the ids are forced onto the requester. A
-    /// refused caller, an unknown local id (TB234, the pin throws at 1707) and
-    /// an admitted caller with no match all send nothing.
+    /// LandOptions gate admits the parcel owner and an administrator, the
+    /// request type filters the prims over the parcel, and the ids are forced
+    /// onto the requester. A refused caller — a stranger or, on TB233, an estate
+    /// manager the gate refuses despite `allowManager` — an unknown local id
+    /// (TB234, the pin throws at 1707) and an admitted caller with no match all
+    /// send nothing. The gate's group-member power branch is the one
+    /// `parcels::edit::every_case_matches_the_pin` replays against the pin's
+    /// parcel-property fixture; this path calls that same gate.
     #[tokio::test]
     async fn a_parcel_selection_forces_the_admitted_prims() {
         let parcels = loaded_region_parcels().await;
@@ -35980,6 +35984,8 @@ mod tests {
         let local_id = parcels.at_metres(128.0, 128.0).unwrap().local_id;
         let owner = default_parcel_owner();
         let stranger = Uuid::from_u128(71);
+        let manager = Uuid::from_u128(72);
+        let admin = Uuid::from_u128(73);
         // `LandChannel.LAND_SELECT_OBJECTS_*` (LandChannel.cs 49-51) and
         // `ObjectReturnType.List` (OpenMetaverse ParcelManager.cs 44-58), the
         // same values `parcels::properties::SELECT_*` carries.
@@ -36050,6 +36056,52 @@ mod tests {
         // (LLClientView.cs 6925) never runs on an empty list. A LIST naming an
         // owner with no prim over the parcel matches nothing.
         assert!(select(&mut scene, LIST, vec![Uuid::from_u128(88)]).is_empty());
+
+        // TB233: an estate manager is refused the LandOptions gate even though
+        // the call site passes `allowManager` true — `CanEditParcelProperties`
+        // (PermissionsModule.cs 1410) drops it — so the selection sends nothing.
+        scene
+            .parcels
+            .as_ref()
+            .unwrap()
+            .set_estate(None, vec![manager], false);
+        let (mfeed, _mopen) = open_viewer_flags(&mut scene, manager, true, 1 << 7);
+        apply(
+            Inbound::ParcelSelectObjects {
+                agent: manager,
+                local_id,
+                request_type: OWNER,
+                return_ids: Vec::new(),
+            },
+            &mut scene,
+        );
+        assert!(
+            force_selects(&mfeed).is_empty(),
+            "the estate manager is refused"
+        );
+
+        // An administrator is admitted by the gate's IsAdministrator term, and
+        // the OWNER selection then forces the parcel owner's prim over the parcel.
+        scene
+            .parcels
+            .as_ref()
+            .unwrap()
+            .set_administrator(Arc::new(move |agent| agent == admin));
+        let (afeed, _aopen) = open_viewer_flags(&mut scene, admin, true, 1 << 7);
+        apply(
+            Inbound::ParcelSelectObjects {
+                agent: admin,
+                local_id,
+                request_type: OWNER,
+                return_ids: Vec::new(),
+            },
+            &mut scene,
+        );
+        assert_eq!(
+            force_selects(&afeed),
+            vec![100],
+            "the administrator is admitted"
+        );
     }
 
     /// `SendForceClientSelectObjects` (LLClientView.cs 6920-6962) splits the

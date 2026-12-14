@@ -4457,9 +4457,6 @@ fn posted_animations(seen: &[SceneCall]) -> Vec<(u128, bool)> {
     posted
 }
 
-/// A full `region.scene-inbound` keeps every start and stop, oldest first,
-/// and a later maintenance pass posts them in that order. One free slot
-/// takes only the oldest.
 /// `ParcelSelectObjects` (Q705) posts the parcel's local id, the request type
 /// and the returned owner list as `SceneCall::ParcelSelectObjects`, the owner
 /// list in packet order, as `HandleParcelSelectObjects` (LLClientView.cs
@@ -4523,6 +4520,9 @@ async fn the_parcel_select_objects_packet_posts_its_ids_and_type() {
     }
 }
 
+/// A full `region.scene-inbound` keeps every start and stop, oldest first,
+/// and a later maintenance pass posts them in that order. One free slot
+/// takes only the oldest.
 #[tokio::test]
 async fn a_full_inbound_queue_keeps_a_start_and_a_stop_in_order() {
     let expect = identity(Uuid::from_u128(1));
