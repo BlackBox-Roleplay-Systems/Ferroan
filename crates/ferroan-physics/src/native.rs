@@ -37540,4 +37540,338 @@ mod tests {
             "the region provider in the slot ran"
         );
     }
+
+    /// `JoltVehicleBody.CastRayNearest` (`JoltVehicleBody.cs` 146-163, Pin9
+    /// `41f18f983b`): the nearest hit along the ray other than the vehicle's own
+    /// body, and `None` when nothing but the vehicle lies inside `max_distance`.
+    /// The pin's filter is `if (hits[i].Body.Equals(_prim.BodyHandle)) continue;`
+    /// over hits that "come in distance order", so the first that is not the body
+    /// answers and its `Distance` is the answer.
+    ///
+    /// The scene is the recording's own world — the boat box at the recorded
+    /// place over the recorded terrain, the obstacle being the ground the
+    /// motor-height rule would cast at. Every distance below is worked out from
+    /// the recording's own `box_position`, `box_size` and `terrain_level` and
+    /// from the ray's origin, never read back off Ferroan's cast: the box's top
+    /// is `box_position[2] + box_size[2] / 2` and the ground is `terrain_level`.
+    /// The cast's own hit list is read beside it only to show the filter had
+    /// something to skip.
+    ///
+    /// No capture on this channel records a cast. The pin's harness never calls
+    /// `CastRayNearest` in the `boat` scenario, because the rule that would cast
+    /// is off for a buoyant vehicle (`VehicleController.cs` 3070-3077), and
+    /// `RecordOracle` runs the harness program and holds no prim to cast through.
+    /// The evidence for this routine is therefore the pin's cited lines and the
+    /// fixture's own geometry, and docs/found/Q161.md records the gap.
+    #[test]
+    fn the_vehicle_cast_answers_the_ground_and_not_its_own_body() {
+        let _hold = hold_jolt();
+        let text =
+            std::fs::read_to_string(fixture("jolt-record/boat.txt")).expect("the boat recording");
+        let run = parse_boat(&text);
+        let local = 1u32;
+        let map = level_map(run.terrain_level);
+        let down = [0.0f32, 0.0, -1.0];
+        // Five metres above the box's top, so the box is the nearest thing on
+        // the way down and the ground lies past it.
+        let top = run.box_position[2] + run.box_size[2] / 2.0;
+        let origin = [run.box_position[0], run.box_position[1], top + 5.0];
+        let own_distance = origin[2] - top;
+        let ground_distance = origin[2] - run.terrain_level;
+        let reach = ground_distance + 1.0;
+        run_scene_with(SceneSettings::SHIPPED, move |scene| {
+            boat_configure(scene, &run, &map, local)?;
+            let body = scene.prim_body_id(local).expect("the box has a body");
+            let own = scene.handle_of(body);
+            // The box is in the list and nearer than the ground. This is the
+            // pair the filter has to tell apart.
+            let mut hits = [SceneRayHit::default(); 16];
+            let found = scene
+                .ray_cast_all(origin, down, reach, QUERY_DEFAULT_BITS, &mut hits)
+                .expect("the cast");
+            assert!(found >= 2, "the own body and the ground, {found} hits");
+            assert_eq!(hits[0].body, own, "the nearest hit is the vehicle's own");
+            assert!(
+                (hits[0].distance - own_distance).abs() < 1e-3,
+                "the box's top at {top} is {own_distance} below the ray, got {:?}",
+                hits[0].distance
+            );
+            // The ground lies past it. It is read by the rule the routine
+            // applies — the nearest thing that is not the vehicle's — and not by
+            // a slot in the list, so however many triangles the terrain's own
+            // faces answer on this host, the number the test means is the one it
+            // compares.
+            let listed_ground = hits[..found]
+                .iter()
+                .filter(|hit| hit.body != own)
+                .map(|hit| hit.distance)
+                .fold(f32::INFINITY, f32::min);
+            assert!(
+                listed_ground.is_finite(),
+                "the ground at {} is in the list",
+                run.terrain_level
+            );
+            assert!(
+                (listed_ground - ground_distance).abs() < 1e-3,
+                "the ground at {} is {ground_distance} below the ray, got {listed_ground}",
+                run.terrain_level
+            );
+            // The answer is the ground's, not the body the cast belongs to.
+            let answer = scene
+                .cast_ray_nearest_ignoring(body, origin, down, reach)
+                .expect("the ground answers");
+            assert!(
+                (answer - ground_distance).abs() < 1e-3,
+                "the cast answers the ground at {ground_distance}, got {answer}"
+            );
+            assert!(
+                (answer - own_distance).abs() > 1.0,
+                "the cast answers the ground, not the vehicle's own body at {own_distance}"
+            );
+            // A ray that starts inside the vehicle: the pin's own named case,
+            // where the body's hit sits at the ray's origin and the ground is
+            // the only thing past it.
+            let inside = run.box_position;
+            let inside_ground = inside[2] - run.terrain_level;
+            let mut inside_hits = [SceneRayHit::default(); 16];
+            let inside_found = scene
+                .ray_cast_all(
+                    inside,
+                    down,
+                    inside_ground + 1.0,
+                    QUERY_DEFAULT_BITS,
+                    &mut inside_hits,
+                )
+                .expect("the cast");
+            assert!(
+                inside_found >= 2,
+                "the own body and the ground, {inside_found} hits"
+            );
+            assert_eq!(inside_hits[0].body, own, "the own body is hit first");
+            // The body's own hit sits at the ray's origin: no distance along it.
+            // It is read as what it is rather than as a bit pattern, because the
+            // fraction Jolt answers for a ray that starts inside a convex is not
+            // a value this row's channel records, and CI runs this suite on
+            // windows and macOS as well as here.
+            assert!(
+                inside_hits[0].distance.abs() < 1e-3,
+                "the own body's hit is at the ray's own origin, got {:?}",
+                inside_hits[0].distance
+            );
+            let inside_answer = scene
+                .cast_ray_nearest_ignoring(body, inside, down, inside_ground + 1.0)
+                .expect("the ground answers from inside the vehicle too");
+            assert!(
+                (inside_answer - inside_ground).abs() < 1e-3,
+                "from inside the box the cast still answers the ground at \
+                 {inside_ground}, got {inside_answer}"
+            );
+            // Nothing but the vehicle inside the range: the filter leaves no
+            // answer, where a cast that answered its own body would answer one.
+            let short = own_distance + 0.25;
+            let mut short_hits = [SceneRayHit::default(); 16];
+            let short_found = scene
+                .ray_cast_all(origin, down, short, QUERY_DEFAULT_BITS, &mut short_hits)
+                .expect("the cast");
+            assert!(short_found >= 1, "the vehicle's own body is in range");
+            assert!(
+                short_hits[..short_found].iter().all(|hit| hit.body == own),
+                "and it is the only thing in range"
+            );
+            assert_eq!(
+                scene.cast_ray_nearest_ignoring(body, origin, down, short),
+                None,
+                "with nothing but the vehicle in range the cast answers nothing"
+            );
+            Ok(())
+        });
+    }
+
+    /// The cast's hit window is the pin's own sixteen: `JoltVehicleBody.cs`
+    /// 151-153 keeps `stackalloc RayHit[16]` "so a ray starting inside the
+    /// vehicle gets past it", and the same comment names the case the window is
+    /// for — "The vehicle's own body (a linkset is one body) is skipped". A
+    /// welded linkset is one compound body, so a ray down its column meets every
+    /// part's top face and all of those hits carry the vehicle's own handle.
+    ///
+    /// That is what makes the window observable. The hits come in distance
+    /// order and the answer is the first one that is not the body's, so a window
+    /// that keeps every hit the own body makes drops the ground and answers
+    /// `None`. This linkset makes eight, so the pin's sixteen reaches the ground
+    /// and a window of four or eight does not.
+    #[test]
+    fn the_cast_window_outlives_a_linksets_own_hits() {
+        let _hold = hold_jolt();
+        run_scene_with(SceneSettings::SHIPPED, |scene| {
+            scene.set_height_map(&level_map(0.0))?;
+            // A column of eight one-metre boxes three metres apart, the lowest
+            // at 20 m and the terrain at 0 m.
+            let part = |local: u32, at: [f32; 3]| ScenePrim {
+                local,
+                shape: ScenePrimShape::Analytic(crate::AnalyticShape::Box { half: [0.5; 3] }),
+                position: at,
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                sensor: false,
+                phantom: false,
+                physical: true,
+                convex: false,
+                shape_none: false,
+                dynamics: Some(crate::PrimDynamics {
+                    density: 1000.0,
+                    gravity_modifier: 1.0,
+                    buoyancy: 0.0,
+                }),
+                link_root: local,
+                friction: 0.6,
+                restitution: 0.5,
+            };
+            let mut placed = Vec::with_capacity(8);
+            placed.push(part(700, [128.0, 128.0, 20.0]));
+            for (index, local) in (701u32..).take(7).enumerate() {
+                placed.push(part(
+                    local,
+                    [128.0, 128.0, 20.0 + 3.0 * (index as f32 + 1.0)],
+                ));
+            }
+            assert_eq!(scene.sync_prims(&[], &placed), 8, "the column is placed");
+            for child in 701u32..708u32 {
+                assert!(scene.link_prim(child, 700), "the linkset takes {child}");
+            }
+            scene.drain_dirty_links();
+            let body = scene.prim_body_id(700).expect("the root has a body");
+            let own = scene.handle_of(body);
+            let origin = [128.0f32, 128.0, 60.0];
+            let down = [0.0f32, 0.0, -1.0];
+            let ground_distance = origin[2];
+            // Eight parts, so eight top faces, all on the one compound body.
+            let mut hits = [SceneRayHit::default(); 16];
+            let found = scene
+                .ray_cast_all(
+                    origin,
+                    down,
+                    ground_distance + 5.0,
+                    QUERY_DEFAULT_BITS,
+                    &mut hits,
+                )
+                .expect("the cast");
+            let own_hits = hits[..found].iter().filter(|hit| hit.body == own).count();
+            assert_eq!(
+                own_hits, 8,
+                "the welded linkset answers as one body, on its eight top faces, \
+                 which is past a four-entry window"
+            );
+            assert!(
+                hits[..found].iter().any(|hit| hit.body != own),
+                "the ground is in the list beside the linkset's own hits"
+            );
+            // The pin's sixteen keeps all nine, so the ground answers. A window
+            // of four keeps the first four — all the vehicle's own — and finds
+            // nothing to answer with.
+            let answer = scene
+                .cast_ray_nearest_ignoring(body, origin, down, ground_distance + 5.0)
+                .expect("the ground answers through the whole linkset");
+            assert!(
+                (answer - ground_distance).abs() < 1e-3,
+                "the cast answers the ground at {ground_distance}, got {answer}"
+            );
+            Ok(())
+        });
+    }
+
+    /// `JoltPrim.TryGetVehicleBounds` (`JoltPrim.cs` 2550-2573, Pin9), the
+    /// bounds the motor-height rule reads. For a lone part C# takes
+    /// `min = _size * -0.5f` and `max = _size * 0.5f` (2552), so `mid` is zero
+    /// and `h` is half the size (2569), and it answers true only while every
+    /// half size is positive (2572). The port answers the same pair for a lone
+    /// analytic box and `None` where C# would grow the box over welded children
+    /// (2553-2567): the Rust scene keeps a size only for an analytic box or a
+    /// shape it has not cooked yet, so a part with children carries none and the
+    /// rule never finds it high. docs/found/Q161.md records that divergence and
+    /// why nothing on this channel can see it — the rule is off for a hovering
+    /// or buoyant vehicle, which is every vehicle the boat channel drives.
+    #[test]
+    fn vehicle_bounds_answers_a_lone_box_and_none_once_it_welds() {
+        let _hold = hold_jolt();
+        let text =
+            std::fs::read_to_string(fixture("jolt-record/boat.txt")).expect("the boat recording");
+        let run = parse_boat(&text);
+        let local = 1u32;
+        let map = level_map(run.terrain_level);
+        // The recording's box: `AddBox`'s full dimensions at the recorded place
+        // (`Harness.cs` 981), so half the size is what C#'s 2552 and 2569 give.
+        let half = [
+            run.box_size[0] / 2.0,
+            run.box_size[1] / 2.0,
+            run.box_size[2] / 2.0,
+        ];
+        run_scene_with(SceneSettings::SHIPPED, move |scene| {
+            boat_configure(scene, &run, &map, local)?;
+            // The lone part: centred, at the box's own half sizes.
+            assert_eq!(
+                scene.vehicle_bounds(local),
+                Some(([0.0; 3], half)),
+                "a lone analytic box answers its own half sizes about its centre"
+            );
+            // The same part once a child is welded into it. C# grows the root's
+            // box over the child's at the child's place (2553-2567) and would
+            // answer a larger box; the scene keeps no size for a part with
+            // children, so the rule is never told the vehicle is high.
+            let child = 2u32;
+            assert_eq!(
+                scene.sync_prims(
+                    &[],
+                    std::slice::from_ref(&ScenePrim {
+                        local: child,
+                        shape: ScenePrimShape::Analytic(crate::AnalyticShape::Box {
+                            half: [0.25; 3]
+                        }),
+                        position: [
+                            run.box_position[0],
+                            run.box_position[1],
+                            run.box_position[2] + 1.0
+                        ],
+                        rotation: [0.0, 0.0, 0.0, 1.0],
+                        sensor: false,
+                        phantom: false,
+                        physical: true,
+                        convex: false,
+                        shape_none: false,
+                        dynamics: Some(crate::PrimDynamics {
+                            density: 1000.0,
+                            gravity_modifier: 1.0,
+                            buoyancy: 0.0,
+                        }),
+                        link_root: local,
+                        friction: run.friction,
+                        restitution: run.restitution,
+                    })
+                ),
+                1,
+                "the child is placed"
+            );
+            assert!(scene.link_prim(child, local), "the linkset takes the child");
+            scene.drain_dirty_links();
+            assert_eq!(
+                scene.vehicle_bounds(local),
+                None,
+                "a part with welded children carries no size for the rule"
+            );
+            // The child itself is no longer a part the scene holds: `rebuild`
+            // takes its entry out of the table and moves its shape into the
+            // root's compound, so the root is the only part left to answer for.
+            let mut held: Vec<u32> = scene
+                .read_prims()
+                .expect("the read")
+                .into_iter()
+                .map(|(local, _, _)| local)
+                .collect();
+            held.sort_unstable();
+            assert_eq!(
+                held,
+                vec![local],
+                "the weld took the child into the root's compound"
+            );
+            Ok(())
+        });
+    }
 }
