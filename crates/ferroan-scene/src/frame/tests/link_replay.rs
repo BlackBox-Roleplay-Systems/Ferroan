@@ -38,7 +38,7 @@
 //! match neither test.
 
 use super::*;
-use ferroan_scripting::{LinkMessagePost, RanEvent, RegionNote};
+use ferroan_scripting::{LinkMessagePost, POST_LINK_TEXT_BYTES, RanEvent, RegionNote};
 
 /// The pin the recording is of (REFERENCES.md, `OpenSim-Tranquillity`).
 const LINK_PIN: &str = "7dbaf74dd6d4c520d31875b7e37a31fade29323a";
@@ -70,7 +70,7 @@ impl LinkArgs {
         LinkMessagePost {
             sender_link: self.sender_link,
             num: self.num,
-            text: self.text.clone(),
+            text: self.text.clone().into(),
             key: uuid_key(&self.key),
         }
     }
@@ -706,8 +706,8 @@ fn the_linkset_section_matches_the_p4_19e_recording() {
         "the recording's message is not the one replayed"
     );
     assert_eq!(
-        post.text,
-        b"hello".to_vec(),
+        post.text.as_ref(),
+        b"hello".as_slice(),
         "the recording's str is not replayed"
     );
     assert_eq!(
@@ -1238,7 +1238,7 @@ fn the_key_crosses_the_boundary_in_string_order() {
             LinkMessagePost {
                 sender_link: args.sender_link,
                 num: args.num,
-                text: args.text.clone(),
+                text: args.text.clone().into(),
                 key: uuid_key(KEY_PROBE_UUID),
             },
         )
@@ -1273,4 +1273,97 @@ fn the_key_crosses_the_boundary_in_string_order() {
         ],
         "the handler did not read the key back in the order its bytes went in"
     );
+}
+
+/// An oversized `str` is refused before the walk, as one refusal and not one
+/// per item.
+///
+/// `ScriptThread::post_link_message` enforces the same cap on every post it
+/// takes, but it takes one post per LSL item and the frame's walk hands it a
+/// post for each, so a cap checked only there lets one oversized message be
+/// copied once per item of the targeted prim before any of them is refused, and
+/// reads as one `script.link-message-bytes` refusal per item rather than one.
+/// `docs/LIMITS.md` claims the bound fixes what one fan-out can hold, and a cap
+/// enforced after the copy does not fix it.
+///
+/// The post is one byte past the cap and goes to the recording's child prim,
+/// which holds two handler-carrying scripts, so a fan-out that reached the walk
+/// would offer 2 and refuse twice. The test asserts the error, that the counter
+/// moved by exactly one, that no script holds anything after a drain, and that
+/// none of them ran a handler or said more than its entry.
+#[test]
+fn an_oversized_str_is_refused_before_the_walk() {
+    let _limits = crate::parcels::limits_lock();
+    let recording = link_recording();
+    let (child, _) = recording.prim("child");
+    let frame = link_frame(&recording);
+    let linkset = start_linkset(&frame, &recording);
+
+    let oversized = POST_LINK_TEXT_BYTES + 1;
+    let mut post = recording.args("target").post();
+    post.text = vec![b'h'; oversized].into();
+    assert_eq!(
+        post.text.len(),
+        oversized,
+        "the post is not one byte past the cap"
+    );
+
+    let before = crate::parcels::limit_hits("script.link-message-bytes", "refuse");
+    let error = frame.post_link_message(child, post).unwrap_err();
+    let after = crate::parcels::limit_hits("script.link-message-bytes", "refuse");
+    assert!(
+        matches!(error, TerrainError::LinkMessageText),
+        "an oversized str was not refused as the cap: {error:?}"
+    );
+    assert_eq!(
+        after,
+        before + 1,
+        "one oversized post must read as exactly one refusal, where a cap checked after \
+         the walk would read as one per item the walk offered"
+    );
+
+    let thread = link_thread(&frame);
+    let report = thread.set_region_clock(Some(1_000)).unwrap();
+    assert!(!report.capped, "the drain hit a cap");
+
+    for (tag, held) in [
+        ("sender", linkset.sender.0),
+        ("target", linkset.target.0),
+        ("plain", linkset.plain.0),
+    ] {
+        let state = thread
+            .session_state(held)
+            .unwrap()
+            .unwrap_or_else(|| panic!("the {tag} session is gone"));
+        assert!(
+            state.queue.is_empty(),
+            "the {tag} script holds {:?} after an oversized post",
+            state.queue
+        );
+    }
+
+    let sender_run = ScriptRun::from_notes(&drain_notes(&linkset.sender.1));
+    let target_run = ScriptRun::from_notes(&drain_notes(&linkset.target.1));
+    let plain_run = ScriptRun::from_notes(&drain_notes(&linkset.plain.1));
+    for (tag, run, entry) in [
+        ("sender", &sender_run, &linkset.sender.2),
+        ("target", &target_run, &linkset.target.2),
+        ("plain", &plain_run, &linkset.plain.2),
+    ] {
+        assert!(
+            run.faults.is_empty(),
+            "the {tag} script faulted: {:?}",
+            run.faults
+        );
+        assert!(
+            !run.ran_link_message(),
+            "the {tag} script ran a message refused at the cap: {:?}",
+            run.ran
+        );
+        assert_eq!(
+            run.says,
+            vec![entry.clone()],
+            "the {tag} script said more than its entry"
+        );
+    }
 }

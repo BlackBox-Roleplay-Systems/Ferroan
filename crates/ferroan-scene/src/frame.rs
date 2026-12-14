@@ -79,7 +79,7 @@ use ferroan_diag::{
     Action, Hit, Kind, PHYSICS_REQUEST_QUEUE, REGION_APPEARANCE_SAVES, REGION_BUY_JOBS,
     REGION_CHILD_NOTICES, REGION_CROSS_JOBS, REGION_GIVE_JOBS, REGION_INVENTORY_REZ_JOBS,
     REGION_SCENE_INBOUND, REGION_TAKE_JOBS, SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME,
-    SCRIPT_REZ_REQUESTS, hit, refuse,
+    SCRIPT_LINK_MESSAGE_POST, SCRIPT_REZ_REQUESTS, hit, refuse,
 };
 use ferroan_llsd::{Llsd, format_real};
 use ferroan_physics::{
@@ -112,10 +112,10 @@ use ferroan_scripting::scene_ids::{
 };
 use ferroan_scripting::{
     CallContext, EngineLayout, EngineThrottles, ExecError, HostSay, LinkMessagePost, ListValue,
-    NoWorld, OsslGate, RegionClock, RegionSink, RemoteDataPost, RezError, RezRouting, SceneAnswer,
-    SceneBridge, SceneCall, SceneOwner, SceneValue, ScriptThread, SharedRuntime, ThreatLevel,
-    WallNow, WallclockZone, ZoneLookup, date_text, gmt_seconds, lookup_zone, timestamp_text,
-    unix_seconds, wallclock_seconds,
+    NoWorld, OsslGate, POST_LINK_TEXT_BYTES, RegionClock, RegionSink, RemoteDataPost, RezError,
+    RezRouting, SceneAnswer, SceneBridge, SceneCall, SceneOwner, SceneValue, ScriptThread,
+    SharedRuntime, ThreatLevel, WallNow, WallclockZone, ZoneLookup, date_text, gmt_seconds,
+    lookup_zone, timestamp_text, unix_seconds, wallclock_seconds,
 };
 use glam::Vec3;
 use tokio::sync::oneshot;
@@ -5029,11 +5029,33 @@ impl TerrainFrame {
     /// `PostObjectEvent` answering false for a part the world does not have.
     /// Which prims a link number selects is the call's own resolution
     /// (P4.F3.7, Q371); this takes the prim the caller already resolved.
+    ///
+    /// An `str` longer than [`POST_LINK_TEXT_BYTES`] is refused here with
+    /// [`TerrainError::LinkMessageText`] before the walk runs, on the same
+    /// `script.link-message-bytes` limit the script thread reports. The thread
+    /// enforces the cap on every post it takes, but it takes one post per item
+    /// and the walk clones the text into each of them, so refusing there would
+    /// let one oversized message be copied once per LSL item of the targeted
+    /// prim and read as one refusal per item. The text itself is shared rather
+    /// than owned by [`LinkMessagePost`], so the walk that does run copies the
+    /// items and not the buffer.
     pub fn post_link_message(
         &self,
         part: Uuid,
         post: LinkMessagePost,
     ) -> Result<Pending<usize>, TerrainError> {
+        let configured = u64::try_from(POST_LINK_TEXT_BYTES).unwrap_or(u64::MAX);
+        let text_len = u64::try_from(post.text.len()).unwrap_or(u64::MAX);
+        if text_len > configured {
+            refuse(
+                SCRIPT_LINK_MESSAGE_POST,
+                Kind::Hard,
+                configured,
+                text_len,
+                "link-message-post",
+            );
+            return Err(TerrainError::LinkMessageText);
+        }
         let (reply, answer) = pending();
         self.request(Request::PostLinkMessage { part, post, reply })?;
         Ok(answer)

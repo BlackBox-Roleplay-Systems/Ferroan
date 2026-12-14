@@ -7697,7 +7697,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 LinkMessagePost {
                     sender_link: 1,
                     num: 42,
-                    text: vec![b'h'; 1_048_576],
+                    text: Arc::from(vec![b'h'; 1_048_576]),
                     key: [0x42; 16],
                 },
             )
@@ -7709,7 +7709,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 LinkMessagePost {
                     sender_link: 1,
                     num: 42,
-                    text: vec![b'h'; 1_048_577],
+                    text: Arc::from(vec![b'h'; 1_048_577]),
                     key: [0x42; 16],
                 },
             )

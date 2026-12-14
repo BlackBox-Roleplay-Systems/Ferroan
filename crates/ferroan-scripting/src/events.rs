@@ -71,6 +71,7 @@
 //! arm makes first.
 
 use std::collections::VecDeque;
+use std::sync::Arc;
 
 use crate::detect::DetectVars;
 
@@ -384,8 +385,15 @@ pub struct LinkMessagePost {
     /// The call's `num`.
     pub num: i32,
     /// The call's `str`, empty when the pin's caller passed none. At most
-    /// [`POST_LINK_TEXT_BYTES`] bytes.
-    pub text: Vec<u8>,
+    /// [`POST_LINK_TEXT_BYTES`] bytes. Shared, not owned: the frame's fan-out
+    /// offers one message to every LSL item of the targeted prim, and a `Vec`
+    /// here would copy the whole text once per item. The cap is enforced
+    /// inside `ScriptThread::post_link_message`, after the fan-out has already
+    /// cloned, so a per-item copy lets one oversized post allocate the cap
+    /// once per item before a single one of them is refused. Cloning this
+    /// field is a reference count, so the walk's cost stays in the items and
+    /// the bound fixes what one fan-out can hold.
+    pub text: Arc<[u8]>,
     /// The call's `id`, the zero key when the pin's caller passed none.
     pub key: [u8; 16],
 }
@@ -2122,7 +2130,7 @@ mod tests {
         SessionPost::LinkMessage(LinkMessagePost {
             sender_link,
             num,
-            text: text.to_vec(),
+            text: Arc::from(text.to_vec()),
             key: [0x42; 16],
         })
     }
@@ -2175,7 +2183,7 @@ mod tests {
             Some(PostRef::LinkMessage(&LinkMessagePost {
                 sender_link: 1,
                 num: 42,
-                text: b"hello".to_vec(),
+                text: Arc::from(b"hello".to_vec()),
                 key: [0x42; 16],
             })),
             "the front is not the queued link message with its arguments"
