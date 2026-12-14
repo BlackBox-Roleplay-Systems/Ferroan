@@ -34998,6 +34998,80 @@ mod tests {
         assert_eq!(queued.len(), 1);
     }
 
+    /// An unknown local id: both handlers return before they store and before
+    /// they send, and the mark returns *before* its configuration gate. The
+    /// force owner is 1737-1738 (`TryGetValue` and a silent return, after the
+    /// `IsGod` at 1731); the mark is 2404-2415, the parcel search, which sits
+    /// between the `sp.IsGod` at 2398 and the two service tests at 2417 and
+    /// 2422.
+    ///
+    /// The order is the observation. On the stock configuration neither id is
+    /// configured, so 2426-2430 would answer `CHECK_INI_FILES` — and a config
+    /// gate moved ahead of the search would give a god marking a parcel the map
+    /// does not hold exactly that, where the pin is silent. The six cases above
+    /// and below would not notice, because each marks a parcel the map holds;
+    /// the fixture records both refusals (`force-owner-an-unknown-parcel` and
+    /// `mark-on-an-unknown-parcel`) but the replay hands them to the pure
+    /// functions, which take the parcel the caller already found. The search is
+    /// the frame's, and this is where it is read.
+    #[tokio::test]
+    async fn the_god_handlers_take_an_unknown_local_id_silently() {
+        let parcels = loaded_region_parcels().await;
+        let god = Uuid::from_u128(74);
+        let map = god_map(&parcels, god);
+        let mut scene = scene_with(&map);
+        let sent = record_parcels_by_agent(&mut scene);
+        let (feed, _) = open_viewer_flags(&mut scene, god, true, 1 << 7);
+        arrive_in(&mut scene, god, [128.0, 128.0, 25.0]);
+        let absent = 12_345;
+        assert!(
+            scene
+                .parcels
+                .as_ref()
+                .unwrap()
+                .by_local_id(absent)
+                .is_none(),
+            "the id the map does not hold"
+        );
+
+        // 1737-1738: the force owner refuses silently, after 1731's gate, which
+        // this god passes.
+        apply(
+            Inbound::ParcelGodForceOwner {
+                agent: god,
+                local_id: absent,
+                owner: Uuid::from_u128(0xa2),
+            },
+            &mut scene,
+        );
+        let (chunks, texts) = drain(&feed);
+        assert!(chunks.is_empty(), "no overlay goes out");
+        assert!(texts.is_empty(), "and no alert: 1738 is silent");
+
+        // 2404-2415 before 2426-2430: the stock configuration, both answers
+        // false, and an id the map does not hold.
+        apply(
+            Inbound::ParcelGodMark {
+                agent: god,
+                local_id: absent,
+                config: Default::default(),
+                owner_exists: false,
+                group_exists: false,
+            },
+            &mut scene,
+        );
+        let (chunks, texts) = drain(&feed);
+        assert!(
+            texts.is_empty(),
+            "the search at 2404-2415 comes before the configuration gate at 2426, so the pin is silent here and not CHECK_INI_FILES; the alerts were {texts:?}"
+        );
+        assert!(chunks.is_empty(), "and no overlay goes out");
+        assert!(
+            sent.lock().unwrap().is_empty(),
+            "no properties go out for either handler"
+        );
+    }
+
     /// 2396-2397: a child agent and an NPC take the silent return, so neither
     /// the alert nor the reset runs even for a god.
     #[tokio::test]
