@@ -14,6 +14,10 @@
   </PropertyGroup>
 
   <PropertyGroup>
+    <!-- One root for the build and the revision check. FERROAN_REF wins when
+         FerroanRef was not passed as a property; the error text below names
+         both, so the environment variable it points at has to resolve. -->
+    <FerroanRef Condition="'$(FerroanRef)' == '' AND '$(FERROAN_REF)' != ''">$(FERROAN_REF)</FerroanRef>
     <FerroanRef Condition="'$(FerroanRef)' == '' AND '$(HOME)' != ''">$(HOME)/Git/reference</FerroanRef>
     <FerroanRef Condition="'$(FerroanRef)' == '' AND '$(USERPROFILE)' != ''">$(USERPROFILE)/Git/reference</FerroanRef>
   </PropertyGroup>
