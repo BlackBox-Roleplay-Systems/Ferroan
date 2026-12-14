@@ -21,13 +21,30 @@
 //! later row; this is the typeface it will draw with.
 
 use ab_glyph::{Font, FontArc, Glyph, PxScale, point};
+use ferroan_diag::{Kind, VECTOR_GLYPH_SAMPLES, refuse};
 use tiny_skia::{Pixmap, PremultipliedColorU8};
+
+/// The route name a font refusal readout carries.
+const ROUTE: &str = "vector-render.font";
 
 /// The family `VectorRenderModule` draws text in before `[VectorRender]
 /// font_name` says otherwise (`VectorRenderModule.cs` 99). The row draws with
 /// DejaVu Sans, set on the pin's side through the key at 227; this is the
 /// default the key overrides.
 pub const DEFAULT_FONT_FAMILY: &str = "Arial";
+
+/// The most pixels one glyph's coverage pixmap may hold. `Draw` clamps each
+/// canvas edge to [`MAX_EDGE`](super::params::MAX_EDGE) (2048), so the largest
+/// canvas a draw can build is `2048 * 2048` pixels and a glyph raster larger
+/// than that can never be shown in full; the bound is that canvas ceiling, the
+/// same one [`MAX_ENCODE_SAMPLES`](super::codestream::MAX_ENCODE_SAMPLES) gives
+/// the encode input, and it is here so a caller that bypasses the parameter
+/// walk cannot ask the rasteriser for an unbounded pixmap. The pin clamps no
+/// font size — `FontSize` takes `Convert.ToSingle` as it comes (790–797) — so
+/// this is Ferroan's bound, not the pin's. It runs before either allocation
+/// (`Pixmap::new`'s zeroed buffer and `ab_glyph`'s rasteriser coverage plane)
+/// and reports `modules.vector-glyph-samples`.
+pub const MAX_GLYPH_SAMPLES: u64 = 2048 * 2048;
 
 /// Why a font could not be loaded.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -39,6 +56,12 @@ pub enum FontError {
     /// surprise.
     #[error("the font file is not a font ab_glyph reads: {reason}")]
     Invalid { reason: String },
+    /// The glyph's pixel bounds hold more than [`MAX_GLYPH_SAMPLES`] pixels.
+    /// The pin caps no font size — `FontSize` takes `Convert.ToSingle` with no
+    /// clamp (`VectorRenderModule.cs` 790–797) — so Ferroan refuses before
+    /// either allocation and reports `modules.vector-glyph-samples`.
+    #[error("the glyph raster is {observed} pixels, past the {configured} pixel limit")]
+    TooManySamples { configured: u64, observed: u64 },
 }
 
 /// Load a font from its file bytes.
@@ -59,23 +82,67 @@ pub fn load_font(bytes: &[u8]) -> Result<FontArc, FontError> {
 ///
 /// The pixmap is the glyph's own pixel bounds; each pixel's alpha is the
 /// fraction of it the outline covers, as `ab_glyph`'s callback reports it, with
-/// the colour channels left at zero so a later row can tint the coverage. `None`
-/// is a character with no outline to draw (a space, or a code point the font
-/// has no glyph for) or a size too small to bound.
-pub fn rasterise(font: &FontArc, ch: char, size: f32) -> Option<Pixmap> {
+/// the colour channels left at zero so a later row can tint the coverage.
+/// `Ok(None)` is a character with no outline to draw (a space, or a code point
+/// the font has no glyph for) or a size that bounds to nothing — zero,
+/// negative, or non-finite, where the outline's extent leaves the pixel bounds
+/// without a size to allocate.
+///
+/// # Errors
+///
+/// [`FontError::TooManySamples`] when the glyph's pixel bounds hold more than
+/// [`MAX_GLYPH_SAMPLES`] pixels. The bound runs before either allocation — the
+/// `tiny_skia::Pixmap` this fills and the coverage plane `ab_glyph`'s
+/// rasteriser allocates — so a size from outside, which the later `Text` row
+/// will be driven with and which the pin clamps nowhere, cannot ask for an
+/// unbounded one; the refusal reports `modules.vector-glyph-samples`.
+pub fn rasterise(font: &FontArc, ch: char, size: f32) -> Result<Option<Pixmap>, FontError> {
     let glyph = Glyph {
         id: font.glyph_id(ch),
         scale: PxScale::from(size),
         position: point(0.0, 0.0),
     };
-    let outlined = font.outline_glyph(glyph)?;
+    let Some(outlined) = font.outline_glyph(glyph) else {
+        return Ok(None);
+    };
     // The rasteriser `OutlinedGlyph::draw` runs is bounded by these same pixel
     // bounds, truncated the same way, so the callback's coordinates land inside
     // the pixmap; `get_mut` below keeps a bounds disagreement from panicking.
     let bounds = outlined.px_bounds();
-    let width = bounds.width() as u32;
-    let height = bounds.height() as u32;
-    let mut pixmap = Pixmap::new(width, height)?;
+    // The bound runs before either allocation. `as u64` saturates, so a
+    // non-finite bound reads 0 — which bounds to nothing and answers `Ok(None)`
+    // below, where `Pixmap::new` refuses the zero dimensions anyway — and an
+    // infinite one reads `u64::MAX`, which the product refuses; the saturating
+    // multiplication keeps a pair of large finite bounds from wrapping.
+    let width = bounds.width() as u64;
+    let height = bounds.height() as u64;
+    let samples = width.saturating_mul(height);
+    if samples > MAX_GLYPH_SAMPLES {
+        refuse(
+            VECTOR_GLYPH_SAMPLES,
+            Kind::Hard,
+            MAX_GLYPH_SAMPLES,
+            samples,
+            ROUTE,
+        );
+        return Err(FontError::TooManySamples {
+            configured: MAX_GLYPH_SAMPLES,
+            observed: samples,
+        });
+    }
+    // The bound leaves each dimension at most 4,194,304 pixels, inside a
+    // `u32`; a dimension outside it can only arrive with the other at zero,
+    // which bounds to nothing, so the checked casts answer `Ok(None)` rather
+    // than wrapping.
+    let Ok(width) = u32::try_from(width) else {
+        return Ok(None);
+    };
+    let Ok(height) = u32::try_from(height) else {
+        return Ok(None);
+    };
+    let Some(mut pixmap) = Pixmap::new(width, height) else {
+        return Ok(None);
+    };
     let stride = pixmap.width() as usize;
     outlined.draw(|x, y, coverage| {
         let alpha = (coverage.clamp(0.0, 1.0) * 255.0).round() as u8;
@@ -87,7 +154,7 @@ pub fn rasterise(font: &FontArc, ch: char, size: f32) -> Option<Pixmap> {
             *pixel = color;
         }
     });
-    Some(pixmap)
+    Ok(Some(pixmap))
 }
 
 #[cfg(test)]
@@ -145,8 +212,12 @@ mod tests {
     fn a_glyph_rasterises_to_coverage() {
         let font = load_font(&committed_font()).expect("DejaVu Sans loads");
         // A letter has an outline; at a size with room for it the coverage is
-        // not empty.
-        let glyph = rasterise(&font, 'A', 32.0).expect("'A' has an outline");
+        // not empty. The size is the pin's own default order (14 at 582) and
+        // far inside the bound, so this is the accept path the refusal tests
+        // below must not break.
+        let glyph = rasterise(&font, 'A', 32.0)
+            .expect("32px is inside the bound")
+            .expect("'A' has an outline");
         assert!(glyph.width() > 0 && glyph.height() > 0);
         let covered = glyph
             .pixels()
@@ -154,6 +225,63 @@ mod tests {
             .filter(|pixel| pixel.alpha() > 0)
             .count();
         assert!(covered > 0, "'A' at 32px covered no pixel");
+    }
+
+    #[test]
+    fn a_glyph_past_the_sample_bound_is_refused_before_it_is_allocated() {
+        // The size the later `Text` row will be driven with is a draw-list
+        // number, and the pin clamps none — `FontSize` takes `Convert.ToSingle`
+        // as it comes (`VectorRenderModule.cs` 790–797) — so this is the size
+        // that must not reach an allocation. The refusal carries the limit's
+        // configured and observed values and reports the id.
+        let font = load_font(&committed_font()).expect("DejaVu Sans loads");
+        let error = rasterise(&font, 'A', 100_000.0).expect_err("past the bound");
+        let FontError::TooManySamples {
+            configured,
+            observed,
+        } = error
+        else {
+            panic!("the refusal is not the bound's: {error:?}");
+        };
+        assert_eq!(configured, MAX_GLYPH_SAMPLES);
+        assert!(
+            observed > MAX_GLYPH_SAMPLES,
+            "the observed {observed} is inside the bound {MAX_GLYPH_SAMPLES}"
+        );
+        assert!(
+            ferroan_diag::metrics().contains(VECTOR_GLYPH_SAMPLES),
+            "the refusal left no readout under {VECTOR_GLYPH_SAMPLES}"
+        );
+    }
+
+    #[test]
+    fn a_size_that_bounds_to_nothing_rasterises_no_glyph() {
+        // A zero, negative or non-finite size leaves the pixel bounds without
+        // an extent to allocate: the rasteriser answers `Ok(None)` and neither
+        // allocation runs, where the pin's `SKFont` would take whatever
+        // `Convert.ToSingle` answered (790–797). An infinite size is the one
+        // non-finite size that can bound to an extent — the outline's extent
+        // times an infinite scale is infinite on one axis — and it is refused
+        // like any raster past the ceiling; which of the two arms an
+        // infinite size answers depends on the outline's extent, so the
+        // assertion is the safe pair, and neither arm allocates.
+        let font = load_font(&committed_font()).expect("DejaVu Sans loads");
+        assert!(rasterise(&font, 'A', 0.0).expect("0px answers").is_none());
+        assert!(
+            rasterise(&font, 'A', -14.0)
+                .expect("-14px answers")
+                .is_none()
+        );
+        assert!(
+            rasterise(&font, 'A', f32::NAN)
+                .expect("NaN answers")
+                .is_none()
+        );
+        let infinite = rasterise(&font, 'A', f32::INFINITY);
+        assert!(
+            matches!(infinite, Ok(None) | Err(FontError::TooManySamples { .. })),
+            "an infinite size answered something else"
+        );
     }
 
     #[test]
