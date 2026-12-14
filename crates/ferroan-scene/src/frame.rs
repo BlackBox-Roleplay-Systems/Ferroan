@@ -46622,6 +46622,182 @@ mod tests {
         );
     }
 
+    /// A sitter on a child part selects the whole linkset: the pin's
+    /// `GetSittingAvatarsCount` covers every sitter on any part of the group,
+    /// and the fixture's `sitting-on-child-counts` case answers Selected += 2
+    /// for a two-part group with a sitter on the child. The resolution under
+    /// test is `sitting_roots`' `root_of_uuid` — the seated part's own local
+    /// id would key a set the group's root never reads, and every other test
+    /// here seats the root or hands the root-keyed set in directly (the
+    /// second self-review's coverage gap).
+    #[test]
+    fn a_sitter_on_a_child_part_selects_the_whole_linkset() {
+        let owner = Uuid::from_u128(85);
+        let root = link_part(83, owner, [10.0, 2.0, 30.0]);
+        let mut child = link_part(84, owner, [12.0, 2.0, 30.0]);
+        child.sit_target_position = [0.0, 0.0, 1.0];
+        child.sit_target_rotation = [0.0, 0.0, 0.0, 1.0];
+        child.sit_target_active = true;
+        child.sit_active_range = 0.0;
+        let frame = link_test_frame(
+            crate::parcels::ParcelMap::test_cover(owner, 1 | 2 | 8 | (1 << 13) | (1 << 29)),
+            vec![crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![root, child],
+            }],
+        );
+        let (_id, _feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([10.0, 2.0, 32.0]));
+        let sent = Arc::new(std::sync::Mutex::new(Vec::<Vec<u8>>::new()));
+        let sink = Arc::clone(&sent);
+        frame
+            .set_parcel_sender(Arc::new(move |_agent, bytes| {
+                sink.lock().unwrap().push(bytes.to_vec());
+            }))
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        let ask = || {
+            sent.lock().unwrap().clear();
+            frame
+                .parcel_request(
+                    owner,
+                    crate::parcels::PropertiesRequest {
+                        west: 8.0,
+                        south: 0.0,
+                        east: 14.0,
+                        north: 4.0,
+                        sequence_id: 1,
+                        snap_selection: false,
+                    },
+                )
+                .unwrap()
+                .blocking_wait()
+                .unwrap();
+            String::from_utf8(sent.lock().unwrap().last().unwrap().clone()).unwrap()
+        };
+        let before = ask();
+        assert!(
+            before.contains("<key>OwnerPrims</key><integer>2</integer>"),
+            "{before}"
+        );
+        assert!(
+            before.contains("<key>SelectedPrims</key><integer />"),
+            "{before}"
+        );
+        frame
+            .sit_request(owner, Uuid::from_u128(84), [0.0, 0.0, 0.0])
+            .unwrap();
+        wait_frames(&frame, 5);
+        let after = ask();
+        assert!(
+            after.contains("<key>SelectedPrims</key><integer>2</integer>"),
+            "{after}"
+        );
+        assert!(
+            after.contains("<key>OwnerPrims</key><integer>2</integer>"),
+            "{after}"
+        );
+    }
+
+    /// A sitting NPC counts the prim as selected through the body-seat branch
+    /// of `sitting_roots`: the NPC door's sit writes `body.set_sit`, not the
+    /// viewer's `avatar.seat`, so dropping the `sitting_on()` fallback would
+    /// silently drop every NPC sitter from the tally while the viewer test
+    /// above stays green (the second self-review's coverage gap). The seat
+    /// carries an explicit sit target with no range limit, so the sit needs
+    /// no proximity check, as the pin's manual sit does not.
+    #[test]
+    fn an_npc_sitter_counts_the_prim_as_selected() {
+        let owner = Uuid::from_u128(86);
+        let mut seat = crate::xml::blank_part();
+        seat.uuid = Uuid::from_u128(87);
+        seat.owner_id = owner;
+        seat.group_position = [10.0, 2.0, 30.0];
+        seat.shape.pcode = 9;
+        seat.shape.scale = [1.0, 1.0, 1.0];
+        seat.sit_target_position = [0.0, 0.0, 1.0];
+        seat.sit_target_rotation = [0.0, 0.0, 0.0, 1.0];
+        seat.sit_target_active = true;
+        seat.sit_active_range = 0.0;
+        let frame = link_test_frame(
+            crate::parcels::ParcelMap::test_cover(owner, 1 | 2 | 8 | (1 << 13) | (1 << 29)),
+            vec![crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![seat],
+            }],
+        );
+        let (_id, _feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([10.0, 2.0, 32.0]));
+        let sent = Arc::new(std::sync::Mutex::new(Vec::<Vec<u8>>::new()));
+        let sink = Arc::clone(&sent);
+        frame
+            .set_parcel_sender(Arc::new(move |_agent, bytes| {
+                sink.lock().unwrap().push(bytes.to_vec());
+            }))
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        let ask = || {
+            sent.lock().unwrap().clear();
+            frame
+                .parcel_request(
+                    owner,
+                    crate::parcels::PropertiesRequest {
+                        west: 8.0,
+                        south: 0.0,
+                        east: 12.0,
+                        north: 4.0,
+                        sequence_id: 1,
+                        snap_selection: false,
+                    },
+                )
+                .unwrap()
+                .blocking_wait()
+                .unwrap();
+            String::from_utf8(sent.lock().unwrap().last().unwrap().clone()).unwrap()
+        };
+        let before = ask();
+        assert!(
+            before.contains("<key>OwnerPrims</key><integer>1</integer>"),
+            "{before}"
+        );
+        assert!(
+            before.contains("<key>SelectedPrims</key><integer />"),
+            "{before}"
+        );
+        let npc = frame
+            .create_npc(npc_input(
+                Some(Uuid::from_u128(65601)),
+                "Sitter",
+                "Npc",
+                [10.0, 2.0, 30.0],
+            ))
+            .unwrap()
+            .blocking_wait()
+            .unwrap()
+            .expect("the npc's id");
+        assert!(
+            frame
+                .npc_sit(npc, Uuid::from_u128(87))
+                .unwrap()
+                .blocking_wait()
+                .unwrap(),
+            "the sit"
+        );
+        let after = ask();
+        assert!(
+            after.contains("<key>SelectedPrims</key><integer>1</integer>"),
+            "{after}"
+        );
+        assert!(
+            after.contains("<key>OwnerPrims</key><integer>1</integer>"),
+            "{after}"
+        );
+    }
+
     /// An attachment is not counted (`AddObject` 169–170 skips `IsAttachment`).
     /// The attachment registry is the flag's writer (Q571a); a rezzed prim the
     /// registry carries leaves the parcel tally until it is cleared.
