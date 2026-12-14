@@ -1494,6 +1494,19 @@ async fn load_terrain(config: &RegionConfig) -> Result<Option<Arc<TerrainFrame>>
         .wait()
         .await
         .map_err(|error| RunError::Terrain(error.to_string()))?;
+    // The script engine's god-function switch (Q496, D222):
+    // `PhloxEngine.Initialise` reads `AllowGodFunctions` from
+    // `[InWorldz.Phlox]` then `[YEngine]` before anything runs
+    // (`PhloxEngine.cs` 293-298), and `llSetObjectPermMask` gates on it
+    // before the administrator rule. Installed before logins, as the
+    // engine's own `Initialise` is; false until then, as the engine's
+    // default is.
+    frame
+        .set_allow_god_functions(config.allow_god_functions)
+        .map_err(|error| RunError::Terrain(error.to_string()))?
+        .wait()
+        .await
+        .map_err(|error| RunError::Terrain(error.to_string()))?;
     // `Scene.LegacySitOffsets` (`Scene.cs` 236, 985): the seated pose lift the
     // region's config picks, installed before logins as the pin's `Initialise`
     // runs before the first client and each presence copies the scene's value
