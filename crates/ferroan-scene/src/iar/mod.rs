@@ -110,7 +110,7 @@ pub use push::{
     FolderContents, IarFolderContents, PushFolder, PushItem, folder_packets, item_event,
 };
 pub use save::{
-    IarSaveError, IarSaveReport, IarSavedMember, MemberKind, SaveOutcome, save_iar,
+    IarSaveError, IarSaveFailure, IarSaveReport, IarSavedMember, MemberKind, SaveOutcome, save_iar,
     save_iar_command, save_iar_to_file,
 };
 pub use save_console::{

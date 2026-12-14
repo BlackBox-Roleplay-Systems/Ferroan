@@ -80,11 +80,16 @@
 //! path, one member body, the control file's text, the two walk counts and the
 //! aggregate the report retains are bounded before a header is written, under the
 //! seven `iar.save-*` rows of `docs/LIMITS.md`; the first six carry the figure
-//! this crate's reader already enforces, so an archive Ferroan writes is one
-//! Ferroan reads back, and the seventh — `iar.save-retained-bytes` — bounds what
-//! the report keeps, which the pin does not keep at all. The pin caps none of
-//! them. Two of the six cannot fire, because the walk caps and the control-file
-//! cap bound the product before they are reached; the constant's comment says so.
+//! this crate's reader already enforces, with one recorded exception — an item's
+//! XML body is charged here against `iar.save-control-bytes`'s 8 MiB while the
+//! reader refuses an `inventory/` member past `iar.item-bytes`'s 1 MiB, so a body
+//! in that range is one Ferroan writes and then refuses to read; the pin caps
+//! neither side, and lowering this side would refuse a save the pin writes, so
+//! the figure stays at the family's — and the seventh, `iar.save-retained-bytes`,
+//! bounds what the report keeps, which the pin does not keep at all. The pin caps
+//! none of them. Two of the six cannot fire, because the walk caps and the
+//! control-file cap bound the product before they are reached; the constant's
+//! comment says so.
 //!
 //! The asset gatherer's three log lines are not this row's: `SaveInvItem`
 //! 233–253 logs one per item whose asset could not be fetched and `Execute`
@@ -140,14 +145,19 @@ const STAR_WILDCARD: &str = "*";
 /// `InventoryFolderImpl.PATH_DELIMITER`.
 const PATH_DELIMITER: char = '/';
 
-/// The first six bounds, each the figure this crate's IAR reader already enforces.
-/// One row each in `docs/LIMITS.md`. Two of the six cannot fire, and `docs/found/
+/// The first six bounds. Five carry the figure this crate's IAR reader already
+/// enforces; `MAX_SAVE_CONTROL_BYTES` carries it for the `archive.xml` text, and
+/// for an item's XML body it stays at the family's 8 MiB while the reader refuses
+/// an `inventory/` member past `iar.item-bytes`'s 1 MiB — a body in that range is
+/// one this crate writes and then refuses to read, the pin caps neither side, and
+/// lowering the save's figure would refuse a save the pin writes. One row each in
+/// `docs/LIMITS.md`. Two of the six cannot fire, and `docs/found/
 /// Q684.md` records them as belt-and-braces rather than load-bearing: the walk
 /// caps the folders and the items at 65,536 each, so the member count stops at
 /// 131,073 against `MAX_SAVE_MEMBERS`, and every body this file builds is charged
 /// against `MAX_SAVE_CONTROL_BYTES` before `write_member` sees it, so no member
 /// body reaches `MAX_SAVE_MEMBER_BYTES`. They keep the family's figures rather
-/// than the reachable ones, so an archive this crate writes is one it reads back.
+/// than the reachable ones.
 const MAX_SAVE_MEMBERS: u64 = 262_144;
 const MAX_SAVE_PATH_BYTES: u64 = 1024;
 const MAX_SAVE_MEMBER_BYTES: u64 = 1_610_612_736;
@@ -295,6 +305,29 @@ impl From<io::Error> for IarSaveError {
         Self::Io(error)
     }
 }
+
+/// A save that ended in an error the pin's handler does not catch, with the
+/// lines the handler had already logged when it threw. The pin's console keeps
+/// those lines — the fixture's `no-root-folder` case records the "Saving
+/// archive" line beside its `NullReferenceException` — so a caller that
+/// reproduces the handler has to be able to log them too; dropping them with
+/// the error would lose an observable the recording carries.
+#[derive(Debug)]
+pub struct IarSaveFailure {
+    /// The error the save ended in.
+    pub error: IarSaveError,
+    /// The lines logged before the error, in the order the pin logs them: the
+    /// `--home` warning, the "Saving archive" line and any lookup line.
+    pub notices: Vec<Notice>,
+}
+
+impl fmt::Display for IarSaveFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(&self.error, f)
+    }
+}
+
+impl std::error::Error for IarSaveFailure {}
 
 /// `InventoryArchiveWriteRequest.Execute` over the stream the caller supplies:
 /// the path resolution, the control file, the folder walk and the item members.
@@ -472,13 +505,16 @@ pub fn save_iar<W: Write>(
 /// A path that resolved to nothing fires the saved event and then throws, and
 /// this reports both: the failure line and the event in [`IarSaveReport`], with
 /// `Ok`. What escapes the handler without an event — the null-root dereference
-/// and Ferroan's own bound refusals — is the `Err`.
+/// and Ferroan's own bound refusals — is the `Err`, which carries the lines the
+/// handler had already logged: the pin's console keeps them past its exception,
+/// and the fixture's `no-root-folder` case records the "Saving archive" line
+/// beside it, so a caller reproducing the handler logs them too.
 pub fn save_iar_command<W: Write>(
     args: &[&str],
     out: W,
     inventory: &mut impl IarSaveInventory,
     accounts: &mut impl IarAccounts,
-) -> Result<IarSaveReport, IarSaveError> {
+) -> Result<IarSaveReport, IarSaveFailure> {
     let mut notices = Vec::new();
     let command = match parse_save_iar(args) {
         SaveIarParse::Ready(command) => command,
@@ -545,7 +581,7 @@ pub fn save_iar_command<W: Write>(
                 ..Default::default()
             });
         }
-        Err(error) => return Err(error),
+        Err(error) => return Err(IarSaveFailure { error, notices }),
     };
     // The request's own lines sit between the handler's two: the "Saving archive"
     // line is already in `notices` and the completion line goes on after them.

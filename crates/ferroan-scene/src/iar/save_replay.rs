@@ -31,7 +31,11 @@
 //! * the `NullReferenceException` the pin lets out of its handler when the user
 //!   has no root folder. Ferroan reports the same failure as
 //!   [`IarSaveError::NullRootFolder`], which is what a structured error has to
-//!   be; the case's empty file and absent event still compare.
+//!   be; the case's empty file and absent event still compare, and so do the log
+//!   lines the pin recorded before its exception — the port's [`super::IarSaveFailure`]
+//!   carries them out with the error, as the pin's console kept them, and
+//!   `run_case` compares them through the same log comparison every other case
+//!   gets, so a command that logged nothing cannot match the recording.
 
 use std::collections::HashSet;
 
@@ -129,10 +133,17 @@ fn run_case(case: &Value, name: &str) {
             thrown.contains("NullReferenceException"),
             "{context}: the fixture records an exception this port cannot answer: {thrown}"
         );
+        let Err(failure) = result else {
+            panic!("{context}: the pin died on a null root folder and the port answered Ok")
+        };
         assert!(
-            matches!(result, Err(IarSaveError::NullRootFolder)),
-            "{context}: the pin died on a null root folder and the port answered {result:?}"
+            matches!(failure.error, IarSaveError::NullRootFolder),
+            "{context}: the pin died on a null root folder and the port answered {failure:?}"
         );
+        // The lines the pin logged before its exception: the fixture records
+        // them beside the thrown exception, and the port has to carry them out
+        // with the error, or a command that logged nothing would still match.
+        compare_logs(case, &failure.notices, no_assets, &members, &context);
         assert_eq!(
             case["event"],
             Value::Null,
