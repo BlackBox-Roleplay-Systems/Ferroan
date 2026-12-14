@@ -567,6 +567,7 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     let mut take_drive = None;
     let mut buy_drive = None;
     let mut appearance_save = None;
+    let mut terrain_save = None;
     let mut cross_drive = None;
     let mut rez_drive = None;
     let mut give_drive = None;
@@ -691,6 +692,24 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
             }
             None => {
                 tracing::warn!("ferroan-region: the appearance save queue was already taken");
+            }
+        }
+        // The terrain store worker (Q382). The frame's terrain tick hands a
+        // tainted map over every `UpdateTerrainEveryNFrames` frames; a region
+        // without an object store has no map and never fills the channel. The
+        // receiver is taken either way: with no worker it is dropped, which
+        // closes the queue, so the frame takes the abandoning closed path
+        // instead of filling the channel and reporting a full-queue refusal
+        // for a write nothing would perform.
+        match (frame.terrain_inbox(), config.object_store.clone()) {
+            (Some(inbox), Some(store)) => {
+                terrain_save = Some(ferroan_region::terrain_save::spawn(inbox, store, config.id));
+            }
+            (Some(_inbox), None) => {
+                // No object store: dropping the receiver closes the queue.
+            }
+            (None, _) => {
+                tracing::warn!("ferroan-region: the terrain save queue was already taken");
             }
         }
         // The object crossing worker (Q77). A missing worker leaves the
@@ -1026,6 +1045,13 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
             task.abort();
             let _ = task.await;
         }
+        // The terrain store worker goes with it. The pin has no shutdown
+        // terrain save — the tick is the only writer — so a region that
+        // stops between ticks loses the change there too.
+        if let Some(task) = terrain_save.as_mut() {
+            task.abort();
+            let _ = task.await;
+        }
         if let Some(task) = cross_drive.as_mut() {
             task.abort();
             let _ = task.await;
@@ -1136,8 +1162,14 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         let _ = task.await;
     }
     // The appearance save worker goes with it: a row write in flight is
-    // abandoned the same way.
+    // abandoned the same way. The terrain store worker too, and the pin has
+    // no shutdown terrain save at all — the tick is the only writer, so a
+    // region that stops between ticks loses the change there as well.
     if let Some(task) = appearance_save.as_mut() {
+        task.abort();
+        let _ = task.await;
+    }
+    if let Some(task) = terrain_save.as_mut() {
         task.abort();
         let _ = task.await;
     }
