@@ -1550,6 +1550,65 @@ mod tests {
         assert_eq!(fault.message, "the body is broken");
     }
 
+    /// `forget` retires a closing session's per-item body registrations
+    /// (Q273a): the door is the region's state for as long as its session is
+    /// held, so a lane that kept one would keep the region's service state
+    /// alive past the session — and past the region — for as long as the item
+    /// id was reused. The registration here sits only in the per-item map (the
+    /// thread-level map stays empty, as it does for a function only this
+    /// session's door answers), so a lane that kept the registration would
+    /// answer a later call for the same item from the retired door instead of
+    /// faulting with its own message.
+    #[test]
+    fn forget_retires_the_per_item_body_registrations() {
+        let core = LaneCore::new(Arc::new(|| true));
+        let mut lane = Lane::new(
+            Arc::clone(&core),
+            LaneMode::Never,
+            LaneClock::Injected {
+                cell: Arc::new(AtomicU64::new(0)),
+            },
+        );
+        let item = Uuid::from_u128(7);
+        lane.register_for(
+            item,
+            "llGetNextEmail".to_owned(),
+            LaneRegistration {
+                kind: LaneKind::Service,
+                failure: LaneAnswer::Void,
+                body: Arc::new(|_args| {
+                    Ok(LaneOutcome {
+                        value: LaneAnswer::Void,
+                        delay_ms: 0,
+                        event: None,
+                        email: None,
+                    })
+                }),
+            },
+        );
+        // While the session is held the registered body answers inline.
+        match lane.defer(item, "llGetNextEmail", Vec::new()) {
+            Ok(LanePark::Inline(Ok(_))) => {}
+            _ => panic!("the registered body should answer inline while the session is held"),
+        }
+        lane.forget(item);
+        // The retirement is the point: a later call for the same item — a
+        // reused id — finds no registration and faults with the lane's own
+        // message instead of reaching the retired door.
+        match lane.defer(item, "llGetNextEmail", Vec::new()) {
+            Err(fault) => {
+                assert_eq!(
+                    fault.message,
+                    "no service body is registered for llGetNextEmail"
+                );
+            }
+            Ok(LanePark::Inline(Ok(_))) => {
+                panic!("the retired registration answered instead of faulting");
+            }
+            _ => panic!("the retired registration went to the lane instead of faulting"),
+        }
+    }
+
     /// A return for the rouse tests. The value never reaches the guarded apply
     /// here; only the queue, the counter and the wake are under test.
     fn rouse_return() -> LaneReturn {
