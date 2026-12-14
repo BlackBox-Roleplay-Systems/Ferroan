@@ -4569,14 +4569,24 @@ pub unsafe extern "C" fn ferroan_pure_call(
         // the call, and `checked` ran first.
         args.ints[i]
     };
-    // The float, vector and list readers (`float_at`, `vector_at` and
-    // `list_at`, Q432d) land with the first binding whose marker names
-    // them: the grammar and the argument block carry the slots, `checked`
-    // already counts all five kinds, and a reader nothing calls is dead
-    // code the crate forbids. The list reader will share
-    // [`decode_list_slot`] with the scene arm, the same walk-shaped block
-    // refusing a malformed slot with the internal status.
+    // The float and vector readers (`float_at` and `vector_at`, Q432d) land
+    // with the first binding whose marker names them: the grammar and the
+    // argument block carry the slots and `checked` counts all five kinds,
+    // but a reader nothing calls is dead code the crate forbids.
     //
+    // The list slot's decode (Q432d): the same walk-shaped block the scene
+    // arm's slots carry, into the owned tree a pure body reads. A malformed
+    // slot — the shape the charged walk cannot produce — refuses with the
+    // internal status, as the count check does.
+    let list_at = |i: usize| -> Result<Vec<ListValue>, c_int> {
+        match decode_list_slot(args.lists[i], args.list_slots[i], args.list_tops[i]) {
+            Ok(list) => Ok(list),
+            Err(text) => {
+                write_err(err, err_cap, &text);
+                Err(PURE_INTERNAL)
+            }
+        }
+    };
     // The dispatch, generated from the same marker scan as the ids above
     // (Q432b): one arm per binding id, in id order, calling the safe Rust
     // body the marker names with the argument block's slots in the
@@ -6974,6 +6984,21 @@ fn ossl_scene_gate_check() -> Result<(), String> {
         Ok(()) => Ok(()),
         Err(error) => Err(error.to_string()),
     }
+}
+
+/// The master-switch test a pure `ossl` body runs itself (Q432d): the pin's
+/// bare `OsslCheck()` — `OsslGate.Check` (`OsslGate.cs` 115–119), the master
+/// switch alone — against the region's gate the command loop delivered, the
+/// same test [`ossl_scene_gate_check`] runs for the scene arms, which have
+/// no Rust body of their own to run it in. A pure body has its own code and
+/// the pin's `OsslCheck` line opens each body, so the body calls this and
+/// maps a denial to [`Outcome::Kill`], the status the pure path raises as
+/// the pin's throw stop, the way the regex entries' call site does. The
+/// generated pure arm never runs it: the four `osAES` bodies the lane
+/// shipped first are ungated upstream (Q353), so the pin's own line decides
+/// per body, not per table.
+pub(crate) fn ossl_pure_gate_check() -> Result<(), String> {
+    ossl_scene_gate_check()
 }
 
 /// `osFormatString` and `iwFormatString`, the two bodies of P4.F1.13b
