@@ -72,7 +72,7 @@
 //! 207-215, "replaced in tests"), so the oracle records the pinned notifier
 //! through the same seams and the Rust tests drive it through them.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
@@ -488,16 +488,18 @@ struct Inner {
 }
 
 /// The pending groups and avatars (198-202). The pin's dictionaries are
-/// unordered; the vectors and the map keep insertion order so a run's body is
-/// reproducible, which is a difference only in an order the pin does not
-/// guarantee — its own tests sort both sides (its 170).
+/// unordered and its own tests sort both sides (its 170); both vectors keep
+/// first-seen order so a run's body is reproducible, a difference only in an
+/// order the pin does not guarantee.
 #[derive(Default)]
 struct Pending {
     groups: Vec<Uuid>,
-    /// Keyed by the ASCII-folded text (`StringComparer.OrdinalIgnoreCase`'s
-    /// place, 202), holding the first text seen for the key, as
-    /// `TryAdd` does.
-    agents: HashMap<String, String>,
+    /// `(ASCII-folded text, first text seen)` pairs in first-seen order —
+    /// the folded key is `StringComparer.OrdinalIgnoreCase`'s place (202),
+    /// and a repeat of a seen key keeps the first text, as `TryAdd` does.
+    /// A window's avatars are few, so the dedupe scans: one field cannot
+    /// drift out of step with the drain the way a second set could.
+    agents: Vec<(String, String)>,
 }
 
 impl GroupsChangeNotifier {
@@ -597,10 +599,9 @@ impl GroupsChangeNotifier {
             }
             if let Some(agent) = agent_id.filter(|a| !a.is_empty()) {
                 let key = agent.to_ascii_lowercase();
-                pending
-                    .agents
-                    .entry(key)
-                    .or_insert_with(|| agent.to_string());
+                if !pending.agents.iter().any(|(seen, _)| *seen == key) {
+                    pending.agents.push((key, agent.to_string()));
+                }
             }
         }
         if !self.inner.scheduled.swap(true, Ordering::SeqCst) {
@@ -630,7 +631,10 @@ async fn send_soon(inner: Arc<Inner>) {
     let (groups, agents) = {
         let mut pending = inner.pending.lock().unwrap_or_else(|e| e.into_inner());
         let groups = std::mem::take(&mut pending.groups);
-        let agents: Vec<String> = pending.agents.drain().map(|(_, text)| text).collect();
+        let agents: Vec<String> = std::mem::take(&mut pending.agents)
+            .into_iter()
+            .map(|(_, text)| text)
+            .collect();
         (groups, agents)
     };
     if groups.is_empty() {
@@ -1121,6 +1125,43 @@ mod tests {
         );
         tokio::time::sleep(Duration::from_millis(120)).await;
         assert!(recording.posts.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_gathered_agents_keep_the_order_they_were_told_in() {
+        // `Pending`'s record: first-seen order, the folded key deduping and
+        // the first text kept (`StringComparer.OrdinalIgnoreCase`'s place,
+        // 202; `TryAdd`). An empty name never gathers (228-229).
+        let recording = Arc::new(Recording::default());
+        let notifier = GroupsChangeNotifier::new(
+            recording_lister(vec![Ok("http://sim.example:9000".to_string())]),
+            KEY,
+            Some(recording_poster(&recording)),
+            Some(Duration::from_millis(20)),
+        );
+        let group = Uuid::parse_str("00000000-0000-4000-8000-0000000000a1").unwrap();
+        notifier.changed(group, Some("zed@example.com"));
+        notifier.changed(group, Some("abe@example.com"));
+        notifier.changed(group, Some("ZED@EXAMPLE.COM"));
+        notifier.changed(group, Some("mia@example.com"));
+        notifier.changed(group, Some(""));
+
+        let mut waited = Duration::from_millis(0);
+        while recording.posts.lock().unwrap().is_empty() && waited < Duration::from_secs(5) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            waited += Duration::from_millis(20);
+        }
+        let posts = recording.posts.lock().unwrap().clone();
+        assert_eq!(posts.len(), 1);
+        assert_eq!(
+            agents_of(&posts[0].1),
+            vec![
+                "zed@example.com".to_string(),
+                "abe@example.com".to_string(),
+                "mia@example.com".to_string()
+            ],
+            "first-seen order, the folded repeat keeping the first text"
+        );
     }
 
     #[tokio::test]
