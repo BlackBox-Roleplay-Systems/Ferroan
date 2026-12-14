@@ -771,6 +771,8 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             | SceneCall::ObjectBuy { .. }
             | SceneCall::ParcelPropertiesUpdate { .. }
             | SceneCall::ParcelSetOtherCleanTime { .. }
+            | SceneCall::ParcelAccessRequest { .. }
+            | SceneCall::ParcelAccessUpdate { .. }
             | SceneCall::ObjectDeselect(_)
             | SceneCall::MultipleObjectUpdate(_)
             | SceneCall::PrimAppearance(_)
@@ -4274,6 +4276,204 @@ async fn the_parcel_packets_forward_and_the_update_bounds_its_text() {
         .unwrap();
     let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
     assert_eq!(calls.len(), 3, "the clean-time mismatch posted nothing");
+}
+
+// ---- Q651: the access and ban list packets ----
+
+/// Q651's two inbound packets forward the way the pin's handlers pass
+/// them on: the request carries the parcel's local id and nothing else —
+/// `SendAccessList` (LandObject.cs 1075-1077) reads none of the request's
+/// ids — and the update posts the packet's flags, transaction id and local
+/// id with each block's ID and Time in packet order; the block's own flags
+/// never travel, because a stored row carries the packet's flags word
+/// (LandObject.cs 1157-1162). A mismatched session drops at the generic
+/// check for both.
+#[tokio::test]
+async fn the_access_list_packets_forward_the_ids_and_the_blocks() {
+    let expect = identity(Uuid::from_u128(1));
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let store = Arc::clone(&seen);
+    state.login_scene = Some(Arc::new(move |_agent, call| {
+        store
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(call);
+        Ok(SceneReply::Applied).into()
+    }));
+    let io = FakeIo::default();
+
+    // The request: flags and sequence stay in the packet; only the local
+    // id forwards.
+    let mut request = ferroan_protocol::msgs::ParcelAccessListRequest::default();
+    request.agent_data.agent_id = expect.agent_id;
+    request.agent_data.session_id = expect.session_id;
+    request.data.sequence_id = 42;
+    request.data.flags = 0x1B;
+    request.data.local_id = 7;
+    let bytes = wire(&request, 1, &[]);
+    let packet = parse_packet(&bytes).unwrap();
+    assert!(valid_packet_ids(&packet, &expect), "the ids match");
+    state
+        .handle(&io, peer(), &expect, &packet, bytes.len())
+        .await
+        .unwrap();
+    {
+        let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+        assert_eq!(calls.len(), 1);
+        match &calls[0] {
+            SceneCall::ParcelAccessRequest { local_id } => {
+                assert_eq!(*local_id, 7);
+            }
+            other => panic!("expected an access request, got {other:?}"),
+        }
+    }
+
+    // The update: every block's ID and Time posts, in packet order, under
+    // the packet's flags and transaction.
+    let transaction = Uuid::from_u128(0x7a1);
+    let agent_a = Uuid::from_u128(0x61);
+    let agent_b = Uuid::from_u128(0x62);
+    let mut update = ferroan_protocol::msgs::ParcelAccessListUpdate::default();
+    update.agent_data.agent_id = expect.agent_id;
+    update.agent_data.session_id = expect.session_id;
+    update.data.flags = 3;
+    update.data.local_id = 7;
+    update.data.transaction_id = transaction;
+    update.data.sequence_id = 9;
+    update.list.push(ferroan_protocol::msgs::parcel_access_list_update::List {
+        id: agent_a,
+        time: 100,
+        flags: 1,
+    });
+    update.list.push(ferroan_protocol::msgs::parcel_access_list_update::List {
+        id: agent_b,
+        time: 0,
+        flags: 2,
+    });
+    let bytes = wire(&update, 2, &[]);
+    let packet = parse_packet(&bytes).unwrap();
+    assert!(valid_packet_ids(&packet, &expect), "the ids match");
+    state
+        .handle(&io, peer(), &expect, &packet, bytes.len())
+        .await
+        .unwrap();
+    {
+        let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+        assert_eq!(calls.len(), 2);
+        match &calls[1] {
+            SceneCall::ParcelAccessUpdate {
+                flags,
+                transaction_id,
+                local_id,
+                entries,
+            } => {
+                assert_eq!(*flags, 3, "the packet's raw flags post");
+                assert_eq!(*transaction_id, transaction);
+                assert_eq!(*local_id, 7);
+                assert_eq!(
+                    entries.as_slice(),
+                    &[(agent_a, 100), (agent_b, 0)][..],
+                    "only the block's ID and Time travel"
+                );
+            }
+            other => panic!("expected an access update, got {other:?}"),
+        }
+    }
+
+    // A mismatched session drops both packets at the generic check.
+    let mut foreign = ferroan_protocol::msgs::ParcelAccessListUpdate::default();
+    foreign.agent_data.agent_id = expect.agent_id;
+    foreign.agent_data.session_id = Uuid::from_u128(99);
+    foreign.data.flags = 1;
+    foreign.data.local_id = 7;
+    let bytes = wire(&foreign, 3, &[]);
+    let packet = parse_packet(&bytes).unwrap();
+    assert!(!valid_packet_ids(&packet, &expect));
+    state
+        .handle(&io, peer(), &expect, &packet, bytes.len())
+        .await
+        .unwrap();
+    let mut foreign_request =
+        ferroan_protocol::msgs::ParcelAccessListRequest::default();
+    foreign_request.agent_data.agent_id = expect.agent_id;
+    foreign_request.agent_data.session_id = Uuid::from_u128(99);
+    foreign_request.data.local_id = 7;
+    let bytes = wire(&foreign_request, 4, &[]);
+    let packet = parse_packet(&bytes).unwrap();
+    assert!(!valid_packet_ids(&packet, &expect));
+    state
+        .handle(&io, peer(), &expect, &packet, bytes.len())
+        .await
+        .unwrap();
+    let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert_eq!(calls.len(), 2, "the mismatches posted nothing");
+}
+
+/// The reply datagram against the pinned assembly's own bytes: for each
+/// of the fixture's five wire cases, the message the frame builds and the
+/// circuit encodes is byte-identical to the packet
+/// `SendLandAccessListData` (LLClientView.cs 6895-6920) put on the wire —
+/// the flag byte 0xC0 (reliable and zero-coded, the packet class's
+/// defaults), sequence 0, the parcel's local id, the bucket's flag on the
+/// packet and stamped on every block including the zero entry's, and the
+/// entries in the order the frame queued them. The plain recording is the
+/// same packet before the run-length zero coder; the datagram that leaves
+/// is the zero-coded one.
+#[test]
+fn the_access_list_reply_bytes_match_the_pinned_packets() {
+    let text = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/access-list/observations.json"),
+    )
+    .expect("the fixture reads");
+    let fixture: serde_json::Value =
+        serde_json::from_str(&text).expect("the fixture parses");
+    assert_eq!(
+        fixture["revision"].as_str().expect("the pin"),
+        "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+        "the fixture records the row's pin"
+    );
+    let users = fixture["users"].as_object().expect("the users map");
+    let user = |name: &str| {
+        Uuid::parse_str(users[name].as_str().expect("a user uuid"))
+            .unwrap_or_else(|error| panic!("the fixture's {name} parses: {error}"))
+    };
+    let cases = fixture["wire"].as_array().expect("the wire cases");
+    assert_eq!(cases.len(), 5, "the five recorded packets");
+    for case in cases {
+        let id = case["id"].as_str().expect("the case name");
+        let mut message =
+            ferroan_protocol::msgs::ParcelAccessListReply::default();
+        message.data.agent_id = user(case["agent"].as_str().expect("the agent"));
+        message.data.sequence_id = 0;
+        message.data.flags = case["flags"].as_u64().expect("the bucket flag") as u32;
+        message.data.local_id = case["localId"].as_i64().expect("the local id") as i32;
+        for entry in case["entries"].as_array().expect("the entries") {
+            message
+                .list
+                .push(ferroan_protocol::msgs::parcel_access_list_reply::List {
+                    id: user(entry["agent"].as_str().expect("the entry agent")),
+                    time: entry["time"].as_i64().expect("the entry time") as i32,
+                    flags: entry["blockFlags"].as_u64().expect("the block flags") as u32,
+                });
+        }
+        let bytes = wire(&message, 0, &[]);
+        // The fixture records upper-case hex, the way the pin's
+        // `Convert.ToHexString` writes it.
+        let hex: String = bytes.iter().map(|byte| format!("{byte:02X}")).collect();
+        assert_eq!(
+            hex,
+            case["zero"].as_str().expect("the recorded datagram"),
+            "{id}: the datagram is the pinned packet's"
+        );
+        // The flag byte reads off both recordings: 0xC0 is
+        // MSG_RELIABLE (0x40) with MSG_ZEROCODED (0x80), the packet
+        // class's own defaults the pin's send path leaves alone.
+        assert!(bytes[0] & 0xC0 == 0xC0, "{id}: reliable and zero-coded");
+        assert_eq!(bytes[1..5], [0, 0, 0, 0], "{id}: sequence 0");
+    }
 }
 
 fn animation_blocks(expect: &CircuitExpect, sequence: u32, blocks: &[(u128, bool)]) -> Vec<u8> {

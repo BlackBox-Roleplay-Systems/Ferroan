@@ -102,8 +102,9 @@ use ferroan_protocol::msgs::{
     MultipleObjectUpdate, ObjectAdd, ObjectBuy, ObjectClickAction, ObjectDelink, ObjectDescription,
     ObjectDeselect, ObjectDuplicate, ObjectExtraParams, ObjectFlagUpdate, ObjectImage, ObjectLink,
     ObjectMaterial, ObjectName, ObjectPermissions, ObjectSaleInfo, ObjectSelect, ObjectShape,
-    PacketAck, ParcelOverlay, ParcelPropertiesRequest, ParcelPropertiesUpdate,
-    ParcelSetOtherCleanTime, RegionHandshakeReply, RequestMultipleObjects,
+    PacketAck, ParcelAccessListRequest, ParcelAccessListUpdate, ParcelOverlay,
+    ParcelPropertiesRequest, ParcelPropertiesUpdate, ParcelSetOtherCleanTime,
+    RegionHandshakeReply, RequestMultipleObjects,
     RequestObjectPropertiesFamily, RequestPayPrice, RezObject, SetAlwaysRun, StartPingCheck,
     TeleportLocal, TeleportLocationRequest, UUIDNameRequest, UseCircuitCode, logout_reply,
     packet_ack, start_ping_check,
@@ -451,6 +452,23 @@ pub enum SceneCall {
     /// `ParcelSetOtherCleanTime` (Q647). One post, no answer. The general id
     /// check already covered the agent and the session.
     ParcelSetOtherCleanTime { local_id: i32, seconds: i32 },
+    /// `ParcelAccessListRequest` (Q651). The frame queues the two
+    /// `ParcelAccessListReply` packets to this viewer, then answers. The pin's
+    /// handler passes the packet's agent, session, flags and sequence to
+    /// `SendAccessList`, which reads none of them (LandObject.cs 1075-1077);
+    /// the general id check already covered the two ids.
+    ParcelAccessRequest { local_id: i32 },
+    /// `ParcelAccessListUpdate` (Q651). One post, no answer: the pin's update
+    /// path sends no packet. Each entry is the block's `(ID, Time)`; the
+    /// block's own flags never reach a stored entry (LandObject.cs
+    /// 1157-1162). The general id check already covered the agent and the
+    /// session, and the update's own gates run at the frame.
+    ParcelAccessUpdate {
+        flags: u32,
+        transaction_id: Uuid,
+        local_id: i32,
+        entries: Vec<(Uuid, i32)>,
+    },
     /// `ObjectDeselect`. One post, no answer. A still prim sends no terse update.
     ObjectDeselect(Vec<u32>),
     /// `MultipleObjectUpdate`. One post, no answer. The general id check already covered the agent and the session.
@@ -1454,6 +1472,12 @@ impl State {
                     message.parcel_data.data = data.to_vec();
                     encode_payload(&message)?
                 }
+                // `SendLandAccessListData` (Q651): `LLClientView.cs` 6918-6919
+                // zero-codes the packet and writes it on the task category;
+                // the packet class defaults the reliable flag (probed from
+                // UtopiaSkye.OpenMetaverse 1.2.9), which is the default
+                // `encode_payload` gives, and the template marks 216 zerocoded.
+                AvatarPacket::AccessListReply(packet) => encode_payload(packet)?,
             };
             self.pending_task.push_back(payload);
         }
@@ -2400,6 +2424,42 @@ impl State {
             if let Ok(request) = packet.decode::<ParcelPropertiesRequest>() {
                 self.forward_parcel_request(expect, &request).await?;
             }
+        } else if packet.id == ParcelAccessListRequest::ID {
+            // HandleParcelAccessListRequest (LLClientView.cs 10838-10844)
+            // passes the packet's ids to the module, whose SendAccessList
+            // reads none of them; the general check already covered the two.
+            if let Ok(request) = packet.decode::<ParcelAccessListRequest>() {
+                self.forward_access_request(expect, &request).await?;
+            }
+        } else if packet.id == ParcelAccessListUpdate::ID {
+            // HandleParcelAccessListUpdate (10846-10872) builds each entry
+            // from the block's ID, Time and Flags and passes the packet's
+            // AgentData, Flags, TransactionID and LocalID to the module. The
+            // block's own flags never reach a stored entry (LandObject.cs
+            // 1157-1162), so only the ID and the Time travel. The arm checks
+            // the ids again, as the pin's handler passes them on, and the
+            // general check runs first.
+            if let Ok(request) = packet.decode::<ParcelAccessListUpdate>()
+                && same_agent(
+                    request.agent_data.agent_id,
+                    request.agent_data.session_id,
+                    expect,
+                )
+            {
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::ParcelAccessUpdate {
+                        flags: request.data.flags,
+                        transaction_id: request.data.transaction_id,
+                        local_id: request.data.local_id,
+                        entries: request
+                            .list
+                            .iter()
+                            .map(|block| (block.id, block.time))
+                            .collect(),
+                    },
+                );
+            }
         } else if packet.id == RegionHandshakeReply::ID {
             if let Ok(reply) = packet.decode::<RegionHandshakeReply>() {
                 self.forward_handshake_reply(expect, reply.region_info.flags);
@@ -3217,6 +3277,30 @@ impl State {
                 sequence_id: data.sequence_id,
                 snap_selection: data.snap_selection,
             }),
+        )
+        .reply()
+        .await;
+        Ok(())
+    }
+
+    /// `ParcelAccessListRequest` (Q651). The frame queues the two
+    /// `ParcelAccessListReply` packets to this viewer before this returns. No
+    /// scene, or a stopped frame, sends nothing: the packet has no failure
+    /// reply, and neither has the pin's (`land?.SendAccessList`,
+    /// LandManagementModule.cs 680).
+    async fn forward_access_request(
+        &self,
+        expect: &CircuitExpect,
+        request: &ParcelAccessListRequest,
+    ) -> Result<(), CircuitError> {
+        let Some(scene) = self.login_scene.clone() else {
+            return Ok(());
+        };
+        let _ = scene(
+            expect.agent_id,
+            SceneCall::ParcelAccessRequest {
+                local_id: request.data.local_id,
+            },
         )
         .reply()
         .await;
@@ -5770,6 +5854,8 @@ mod tests {
                 | SceneCall::ObjectBuy { .. }
                 | SceneCall::ParcelPropertiesUpdate { .. }
                 | SceneCall::ParcelSetOtherCleanTime { .. }
+                | SceneCall::ParcelAccessRequest { .. }
+                | SceneCall::ParcelAccessUpdate { .. }
                 | SceneCall::ObjectDeselect(_)
                 | SceneCall::MultipleObjectUpdate(_)
                 | SceneCall::PrimAppearance(_)

@@ -62,7 +62,7 @@ use ferroan_protocol::msgs::{
     AgentAlertMessage, AlertMessage, AvatarAnimation, AvatarAppearance, AvatarSitResponse,
     CameraConstraint, CoarseLocationUpdate, EconomyData, ImprovedInstantMessage,
     ImprovedTerseObjectUpdate, KillObject, MoneyBalanceReply, ObjectUpdate, PayPriceReply,
-    avatar_animation, kill_object,
+    ParcelAccessListReply, avatar_animation, kill_object,
 };
 use ferroan_protocol::str_field;
 use tokio::sync::Notify;
@@ -173,6 +173,12 @@ pub enum AvatarPacket {
     /// `ParcelOverlay`; the circuit encodes the chunk the way the arrival
     /// path stages its copies.
     ParcelOverlay { sequence_id: i32, data: Vec<u8> },
+    /// `SendLandAccessListData` (Q651): one `ParcelAccessListReply` of the
+    /// access or the ban bucket, built by the frame for the requesting viewer.
+    /// C# writes it reliable on the task category (`OutPacket`,
+    /// `LLClientView.cs` 6919) and zero-codes it (`Header.Zerocoded`, 6918;
+    /// the packet class defaults the reliable flag), as the template marks 216.
+    AccessListReply(ParcelAccessListReply),
 }
 
 /// `SendAlertMessage`. The body is a NUL-terminated variable field. An empty
