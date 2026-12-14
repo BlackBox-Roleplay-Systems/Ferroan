@@ -26285,9 +26285,9 @@ mod tests {
     /// Q700 first-pass review: the managed `NPCs` stat publishes the scene's
     /// NPC count, and the only production source of that figure is
     /// `live_stats`' `self.npcs.len()` (`crates/ferroan-scene/src/frame.rs`
-    /// 7158), which `note_script_frame` writes into the reporter's shared sums
-    /// every frame (6732, `set_live` at `sim_stats.rs` 261) and
-    /// `TerrainFrame::stats_snapshot` reads out (3074–3076). Nothing else
+    /// 8371), which `note_script_frame` writes into the reporter's shared sums
+    /// every frame (7907, `set_live` at `sim_stats.rs` 261) and
+    /// `TerrainFrame::stats_snapshot` reads out (3626–3628). Nothing else
     /// exercises the leg: the region's recording tests build a `StatsSnapshot`
     /// by hand (`crates/ferroan-region/src/status.rs` 1219) and
     /// `the_published_array_is_the_packet_the_viewer_receives` sets `npcs: 4`
@@ -26301,7 +26301,7 @@ mod tests {
     /// a figure that read the roots or the presences instead of the NPC
     /// records would match in a scene holding nothing else. It arrives rather
     /// than only logging in because `is_child` is `child || !actor`
-    /// (`motion.rs` 469–471): a login holds its actor until the arrival
+    /// (`motion.rs` 559–561): a login holds its actor until the arrival
     /// samples it, so an unarrived viewer is a child agent and joins neither
     /// count. Two NPCs through the real create path, one frame past them, the
     /// snapshot reads two; one deleted, another frame, one.

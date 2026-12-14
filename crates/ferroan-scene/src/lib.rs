@@ -207,10 +207,10 @@ pub use region_info::{EstateInfo, RegionInfoModel, RegionInfoSettings, RegionInf
 // The viewer stat slots and the published array cross the same way (Q700).
 // The scene owns the reporter that writes them and the packet that carries
 // them, and the region's monitor page, managed stats and `monitor report`
-// read the same numbers through the scene's snapshot, so a second
-// production dependency here would link the engine into the region binary a
-// second time. `crates/ferroan-scripting/tests/script_thread.rs` asserts
-// that only the scene and `tools/script-link` carry one.
+// read the same numbers through the scene's snapshot, so `status.rs`
+// names the slot constants through this re-export. The guard in
+// `crates/ferroan-scripting/tests/script_thread.rs` admits the crates that
+// link the engine at run time; the region is on the list for Q373's bridge.
 pub use ferroan_scripting::{
     EngineLayout, HostSay, RegionNote, RegionSink, RemoteDataPost, RezRouting,
     VIEWER_SLOT_ACTIVE_PRIM, VIEWER_SLOT_ACTIVE_SCRIPTS, VIEWER_SLOT_AGENT_MS,
