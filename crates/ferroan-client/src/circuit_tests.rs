@@ -784,7 +784,8 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             | SceneCall::SitRequest { .. }
             | SceneCall::AgentSit
             | SceneCall::ObjectDuplicate { .. }
-            | SceneCall::SetRegionInfo(_) => Ok(SceneReply::Applied),
+            | SceneCall::SetRegionInfo(_)
+            | SceneCall::SetRegionDebug(_) => Ok(SceneReply::Applied),
             SceneCall::Departure => Ok(SceneReply::Departure(crate::circuit::SceneDeparture {
                 flying: false,
                 pose: crate::source_hop::HopPose::default(),
@@ -4676,6 +4677,235 @@ async fn estate_owner_message_set_region_info_posts_converted_arguments() {
     assert_eq!(write.mature_level, 20);
     assert!(write.restrict_push_object);
     assert!(write.allow_parcel_changes);
+}
+
+/// The (260) `setregiondebug` packet (Q741) posts the three converted words,
+/// and every case the pin does not act on posts nothing: a mismatched
+/// AgentData, fewer than three parameter blocks (the pin's
+/// `IndexOutOfRangeException` at `ParamList[2]`, `LLClientView.cs` 11209,
+/// which the job queue drops), and the other method name — the two cases are
+/// mutually exclusive, and `setregioninfo` wants nine blocks.
+/// `HandleEstateOwnerMessage`'s `setregiondebug` case is
+/// `LLClientView.cs` 11202–11214.
+#[tokio::test]
+async fn estate_owner_message_set_region_debug_posts_converted_words() {
+    let expect = identity(Uuid::from_u128(1));
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let store = Arc::clone(&seen);
+    state.login_scene = Some(Arc::new(move |_agent, call| {
+        store
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(call);
+        Ok(SceneReply::Applied).into()
+    }));
+    let io = FakeIo::default();
+    let mut message = ferroan_protocol::msgs::EstateOwnerMessage::default();
+    message.method_data.method = b"setregiondebug".to_vec();
+    for parameter in ["1", "y", "TRUE"] {
+        message
+            .param_list
+            .push(ferroan_protocol::msgs::estate_owner_message::ParamList {
+                parameter: parameter.as_bytes().to_vec(),
+            });
+    }
+    // A mismatched AgentData never reaches the handler.
+    message.agent_data.agent_id = Uuid::nil();
+    message.agent_data.session_id = Uuid::nil();
+    let bytes = wire(&message, 4, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    assert!(
+        seen.lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .is_empty()
+    );
+    // The ids this circuit expects, and the three words post.
+    message.agent_data.agent_id = expect.agent_id;
+    message.agent_data.session_id = expect.session_id;
+    let bytes = wire(&message, 5, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    // Fewer than three blocks post nothing: the pin reads `ParamList[2]` and
+    // throws, and the job queue logs and continues.
+    message.param_list.pop();
+    let bytes = wire(&message, 6, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    message.param_list.pop();
+    let bytes = wire(&message, 7, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        seen.lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .len(),
+        1,
+        "two and one block post nothing"
+    );
+    // The other method name posts nothing either: three blocks are fewer than
+    // the nine `setregioninfo` reads, and this case does not run for it.
+    message
+        .param_list
+        .push(ferroan_protocol::msgs::estate_owner_message::ParamList {
+            parameter: b"1".to_vec(),
+        });
+    message
+        .param_list
+        .push(ferroan_protocol::msgs::estate_owner_message::ParamList {
+            parameter: b"1".to_vec(),
+        });
+    message.method_data.method = b"setregioninfo".to_vec();
+    let bytes = wire(&message, 8, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        seen.lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .len(),
+        1,
+        "setregioninfo with three blocks posts nothing"
+    );
+    // Back to this method with refusing words, and the post carries false.
+    message.method_data.method = b"setregiondebug".to_vec();
+    message.param_list.clear();
+    for parameter in ["0", "no", ""] {
+        message
+            .param_list
+            .push(ferroan_protocol::msgs::estate_owner_message::ParamList {
+                parameter: parameter.as_bytes().to_vec(),
+            });
+    }
+    let bytes = wire(&message, 9, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    let seen = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert_eq!(seen.len(), 2);
+    // "1", "y" and "TRUE" are the table's accepting forms, whatever their
+    // case; "0", "no" and the empty field are not.
+    assert_eq!(
+        set_region_debug_words(&seen, 0),
+        (true, true, true),
+        "the accepting words"
+    );
+    assert_eq!(
+        set_region_debug_words(&seen, 1),
+        (false, false, false),
+        "the refusing words"
+    );
+}
+
+/// The three words are `convertParamStringToBool`'s, not `bool.TryParse`'s:
+/// the packet's table takes `"1"`, `"y"`, `"t"` and `"true"` and refuses
+/// `" true"` and `"FALSE"`, where `bool.TryParse` — the console key's
+/// function (`SceneCommandsModule.cs` 188-193) — takes the second pair and
+/// refuses the first. A debug request that parsed with `TryParse` would flip
+/// all three flags the wrong way on these three words, so the recording
+/// separates the two.
+#[tokio::test]
+async fn estate_owner_message_set_region_debug_uses_the_param_table() {
+    let expect = identity(Uuid::from_u128(1));
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let store = Arc::clone(&seen);
+    state.login_scene = Some(Arc::new(move |_agent, call| {
+        store
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(call);
+        Ok(SceneReply::Applied).into()
+    }));
+    let io = FakeIo::default();
+    let mut message = ferroan_protocol::msgs::EstateOwnerMessage::default();
+    message.method_data.method = b"setregiondebug".to_vec();
+    message.agent_data.agent_id = expect.agent_id;
+    message.agent_data.session_id = expect.session_id;
+    for parameter in ["1", " true", "t"] {
+        message
+            .param_list
+            .push(ferroan_protocol::msgs::estate_owner_message::ParamList {
+                parameter: parameter.as_bytes().to_vec(),
+            });
+    }
+    let bytes = wire(&message, 4, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        set_region_debug_words(&seen.lock().unwrap_or_else(|poison| poison.into_inner()), 0),
+        (true, false, true),
+        "the packet's table, not bool.TryParse"
+    );
+}
+
+/// The one `SetRegionDebug` post at `index`, as its three flags.
+fn set_region_debug_words(seen: &[SceneCall], index: usize) -> (bool, bool, bool) {
+    let Some(SceneCall::SetRegionDebug(debug)) = seen.get(index) else {
+        panic!("post {index} is not a SetRegionDebug");
+    };
+    (
+        debug.disable_scripts,
+        debug.disable_collisions,
+        debug.disable_physics,
+    )
 }
 
 /// `ObjectSaleInfo` posts every block in packet order, and a packet whose

@@ -1904,6 +1904,59 @@ fn set_region_info_write(
     SceneAnswer::Ready(Ok(SceneReply::Applied))
 }
 
+/// The (260) `setregiondebug` request (Q741): the gate and the two frame
+/// calls. `LLClientView.cs` 11202-11214 asks `CanIssueEstateCommand` first and
+/// converts the three parameter words; a gate failure is the pin's silent
+/// return (11203) — no alert, no write, and the connection lives. Then
+/// `HandleEstateDebugRegionRequest` (`EstateManagementModule.cs` 1633-1656)
+/// runs, and this is its two halves in its order.
+///
+/// The stored half goes first: the three `RegionSettings` disable flags and
+/// `Scene.ScriptsEnabled` (1637-1639, 1644). The commands module's
+/// `SetSceneDebugOptions` (1646-1656) follows and reaches the physics worker
+/// through P3.58's [`TerrainFrame::estate_debug`], which changes the worker
+/// only when the module is present. Of its three keys only `physics` moves
+/// anything here: `scripting` re-assigns the value the stored half just wrote,
+/// and the pin's `collisions` branch is a commented-out TODO
+/// (`SceneCommandsModule.cs` 202-206).
+///
+/// `Save()` (1640) and `TriggerRegionInfoChange()` (1641) are not this row's.
+/// The stored-row swap waits on the settings writer, the trigger's only
+/// subscriber is the covenant check that a write never touching `Covenant`
+/// leaves inert, and the row does not resend the handshake. Nothing goes back
+/// to the viewer: the pin's delegate returns void.
+fn set_region_debug(
+    frame: &std::sync::Arc<TerrainFrame>,
+    staff: &StaffGate,
+    commands_present: bool,
+    agent: Uuid,
+    debug: ferroan_client::RegionDebugMessage,
+) -> SceneAnswer {
+    if !staff.can_issue_estate_command(agent) {
+        return SceneAnswer::Ready(Ok(SceneReply::Applied));
+    }
+    let frame = std::sync::Arc::clone(frame);
+    SceneAnswer::wait(async move {
+        let state = frame
+            .write_region_debug(
+                debug.disable_scripts,
+                debug.disable_collisions,
+                debug.disable_physics,
+            )
+            .map_err(|_| SceneRefused)?
+            .wait()
+            .await
+            .map_err(|_| SceneRefused)?;
+        frame
+            .estate_debug(commands_present, state.disable_physics)
+            .map_err(|_| SceneRefused)?
+            .wait()
+            .await
+            .map_err(|_| SceneRefused)?;
+        Ok(SceneReply::Applied)
+    })
+}
+
 /// `GroupsModule.SendDataUpdate`: the 387 `AgentDataUpdate` for one agent.
 /// With the module off — the shipped config — no group is answered and no 387
 /// goes out. The membership and the account name are looked up per request, as
@@ -2153,6 +2206,13 @@ fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> SceneAnswer
             // is no queue to hand the write to.
             SceneAnswer::Ready(Err(SceneRefused))
         }
+        SceneCall::SetRegionDebug(_) => {
+            // The login-scene closure routes this call too (Q741): it needs
+            // the staff gate and the commands module's presence, which this
+            // dispatcher does not carry. The arm keeps the match exhaustive
+            // and refuses if it is reached directly, where neither is in hand.
+            SceneAnswer::Ready(Err(SceneRefused))
+        }
     }
 }
 
@@ -2300,6 +2360,10 @@ async fn dispatch_circuits(
         // `config` move into the dispatch context below.
         let estate_gate = staff.clone();
         let capacity = config.agent_capacity;
+        // The commands module's presence for the (260) `setregiondebug`
+        // request (Q741), resolved from `[Modules]` at startup and copied out
+        // for the same reason.
+        let scene_commands = config.scene_commands_module;
         circuit.set_login_scene(Arc::new(move |agent, call| {
             if let SceneCall::AgentDataUpdateRequest = call {
                 return agent_data_update(groups.clone(), Arc::clone(&grid_names), agent);
@@ -2312,6 +2376,9 @@ async fn dispatch_circuits(
                     agent,
                     write,
                 );
+            }
+            if let SceneCall::SetRegionDebug(debug) = call {
+                return set_region_debug(&frame, &estate_gate, scene_commands, agent, debug);
             }
             scene_call(&frame, agent, call)
         }));
@@ -3553,6 +3620,145 @@ mod tests {
             "a refused agent queues nothing"
         );
         harness.finish().await.unwrap();
+    }
+
+    /// The (260) `setregiondebug` request's production routing (Q741): a
+    /// packet on an admitted circuit reaches the login-scene closure
+    /// `dispatch_circuits` installs, the gate lets the estate owner through,
+    /// and the three stored flags land on the frame's model with
+    /// `Scene.ScriptsEnabled` moving in the same call
+    /// (`EstateManagementModule.cs` 1637-1644). The physics worker stops too,
+    /// because a stock region has the commands module:
+    /// `RegionModulesControllerPlugin.cs` 352-356 loads every registered
+    /// non-shared module unless `[Modules] Setup_<id>` is exactly `disabled`,
+    /// and the harness config names none.
+    ///
+    /// A stranger's packet reaches the same closure and changes nothing, which
+    /// is `LLClientView.cs` 11203's silent return. Deleting the closure's arm
+    /// leaves this red while the client's and the frame's tests stay green:
+    /// the call then falls through to `scene_call`, which refuses it, and no
+    /// flag moves.
+    #[tokio::test]
+    async fn a_260_setregiondebug_packet_reaches_the_frame_through_the_dispatch_closure() {
+        use ferroan_protocol::msgs::{EstateOwnerMessage, estate_owner_message::ParamList};
+
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness = Harness::with_scene(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(Arc::clone(&frame)),
+            false,
+        )
+        .await;
+        let owner = harness.admit(false, false).await;
+        let socket = open(&harness, owner).await;
+        movement(&socket, owner, 2).await;
+        wait_arrival(&socket).await;
+
+        // The worker starts enabled, and the read is the one that changes
+        // nothing: `estate_debug` with the module absent reads the flag.
+        assert!(
+            frame
+                .estate_debug(false, false)
+                .unwrap()
+                .wait()
+                .await
+                .unwrap(),
+            "the worker starts stepping"
+        );
+        let (model, scripts) = frame.region_info_state().unwrap().wait().await.unwrap();
+        assert!(scripts, "a fresh model leaves scripts on");
+        assert!(!model.settings.disable_physics);
+
+        let mut message = EstateOwnerMessage::default();
+        message.method_data.method = b"setregiondebug".to_vec();
+        // "1" is true, "0" is false and "y" is true: the packet's table.
+        for parameter in ["1", "0", "y"] {
+            message.param_list.push(ParamList {
+                parameter: parameter.as_bytes().to_vec(),
+            });
+        }
+        message.agent_data.agent_id = owner.agent_id;
+        message.agent_data.session_id = owner.session_id;
+        send(&socket, &message, 3).await;
+
+        let (model, scripts) = landed(&frame).await;
+        assert!(model.settings.disable_scripts, "parameter 0 stored");
+        assert!(
+            !model.settings.disable_collisions,
+            "parameter 1 stored false"
+        );
+        assert!(model.settings.disable_physics, "parameter 2 stored");
+        assert!(!scripts, "Scene.ScriptsEnabled moved immediately");
+        let flags = model.region_flags();
+        assert_eq!(flags & (1 << 12), 0, "collisions stay enabled");
+        assert_eq!(flags & (1 << 13), 1 << 13, "scripts are disabled");
+        assert_eq!(flags & (1 << 14), 1 << 14, "physics is disabled");
+        assert!(
+            !frame
+                .estate_debug(false, false)
+                .unwrap()
+                .wait()
+                .await
+                .unwrap(),
+            "the commands module is present, so the worker stopped"
+        );
+
+        // A stranger's packet, with different words: the gate refuses it and
+        // every value above stands.
+        let stranger = harness.admit_other().await;
+        let other = open(&harness, stranger).await;
+        movement(&other, stranger, 2).await;
+        wait_arrival(&other).await;
+        message.agent_data.agent_id = stranger.agent_id;
+        message.agent_data.session_id = stranger.session_id;
+        message.param_list.clear();
+        for parameter in ["0", "1", "0"] {
+            message.param_list.push(ParamList {
+                parameter: parameter.as_bytes().to_vec(),
+            });
+        }
+        send(&other, &message, 4).await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let (model, scripts) = frame.region_info_state().unwrap().wait().await.unwrap();
+        assert!(model.settings.disable_scripts);
+        assert!(
+            !model.settings.disable_collisions,
+            "a refused agent stores nothing"
+        );
+        assert!(model.settings.disable_physics);
+        assert!(!scripts);
+        assert!(
+            !frame
+                .estate_debug(false, false)
+                .unwrap()
+                .wait()
+                .await
+                .unwrap(),
+            "a refused agent leaves the worker alone"
+        );
+        harness.finish().await.unwrap();
+    }
+
+    /// The frame's model and scripts value once the routed request has landed:
+    /// polled, because the closure answers on the circuit's own task and the
+    /// write runs on the frame thread.
+    async fn landed(frame: &Arc<TerrainFrame>) -> (ferroan_scene::RegionInfoModel, bool) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let state = frame.region_info_state().unwrap().wait().await.unwrap();
+            if state.0.settings.disable_physics {
+                return state;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the routed request never landed"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
     }
 
     /// The circuit's login callback keeps the frame, and therefore a backup

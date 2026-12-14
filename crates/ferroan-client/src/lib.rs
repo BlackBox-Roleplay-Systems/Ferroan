@@ -56,7 +56,7 @@ pub use entity_feed::{
     agent_alert_message, alert_message, avatar_animation, blue_box_message, coarse_update,
     kill_packets,
 };
-pub use estate_owner_message::SetRegionInfoMessage;
+pub use estate_owner_message::{RegionDebugMessage, SetRegionInfoMessage};
 pub use event_queue::EventQueueError;
 pub use handshake::{HandshakeConfig, StoredHandshake};
 pub use names::{

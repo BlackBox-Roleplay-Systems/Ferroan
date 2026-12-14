@@ -50,8 +50,12 @@
 // Ported to Rust for Ferroan from
 //   Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs
 //     (convertParamStringToBool 6491–6500, HandleEstateOwnerMessage
-//      11017–11042, the `setregioninfo` case at 11030–11039)
-//   Source/OpenSim.Framework/IClientAPI.cs (SetEstateFlagsRequest 347–349)
+//      11017–11042, the `setregioninfo` case at 11030–11039, the
+//      `setregiondebug` case at 11202–11214)
+//   Source/OpenSim.Region.CoreModules/World/Estate/EstateManagementModule.cs
+//     (HandleEstateDebugRegionRequest 1633–1656)
+//   Source/OpenSim.Framework/IClientAPI.cs (SetEstateFlagsRequest 347–349,
+//     EstateDebugRegionRequest 388–389)
 //   Source/OpenSim.Framework/Culture.cs (NumberFormatInfo 84–88)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 // and OpenMetaverse.Types/UtilsConversions.cs (BytesToString 1894–1902) at
@@ -67,14 +71,23 @@
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
-//! The `setregioninfo` method of the estate owner message (260), decoded and
-//! converted at the circuit. `HandleEstateOwnerMessage` (LLClientView.cs
-//! 11017–11042) reads the method name and, for `setregioninfo`, gates on
+//! The `setregioninfo` and `setregiondebug` methods of the estate owner
+//! message (260), decoded and converted at the circuit.
+//! `HandleEstateOwnerMessage` (LLClientView.cs 11017–11042 and
+//! 11202–11214) reads the method name and, for `setregioninfo`, gates on
 //! `CanIssueEstateCommand` and then converts the nine parameter blocks into
 //! the `SetEstateFlagsRequest` arguments (IClientAPI.cs 347–349). This
 //! module is the conversion; the gate runs on the region side, where the
 //! staff state lives, and a gate failure is silent — no alert, no write —
 //! exactly as `None` posts nothing.
+//!
+//! `setregiondebug` (Q741) is the same shape with three parameters: the
+//! `scripted`, `collisionEvents` and `physics` words of 11207–11209 become
+//! [`RegionDebugMessage`], which the region stores as the three
+//! `RegionSettings` disable flags and passes on to the frame
+//! (`EstateManagementModule.cs` 1633–1656). Both methods share
+//! [`convert_param_string_to_bool`], so the accepting and rejecting words
+//! the fixture's `param260` rows record are the same table for both.
 //!
 //! The pin raises the handler on the per-client packet job queue
 //! (LLClientView.cs 8641 registers 260 with `doAsync`). A parameter block
@@ -155,6 +168,53 @@ pub fn set_region_info(message: &msgs::EstateOwnerMessage) -> Option<SetRegionIn
         mature_level: to_int16_plain(parameter(6)).ok()?,
         restrict_push_object: convert_param_string_to_bool(parameter(7)),
         allow_parcel_changes: convert_param_string_to_bool(parameter(8)),
+    })
+}
+
+/// One `setregiondebug` message with the three flags of
+/// `HandleEstateDebugRegionRequest` (`EstateManagementModule.cs` 1633–1635)
+/// already converted, in the delegate's order. `LLClientView.cs` 11207–11209
+/// names them `scripted`, `collisionEvents` and `physics`; the handler stores
+/// the first two as `DisableScripts` and `DisableCollisions` and the third as
+/// `DisablePhysics`, so this carries them under the stored names.
+///
+/// The gate is not here: `LLClientView.cs` 11203 asks
+/// `CanIssueEstateCommand` before the conversions, on the region side where
+/// the staff state lives, and a gate failure is silent.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RegionDebugMessage {
+    /// Parameter 0, stored as `RegionSettings.DisableScripts` (205).
+    pub disable_scripts: bool,
+    /// Parameter 1, stored as `RegionSettings.DisableCollisions` (212).
+    pub disable_collisions: bool,
+    /// Parameter 2, stored as `RegionSettings.DisablePhysics` (219).
+    pub disable_physics: bool,
+}
+
+/// One `setregiondebug` message converted, or `None` when the pin writes
+/// nothing: another method name, or fewer than three parameter blocks, where
+/// `ParamList[2]` throws `IndexOutOfRangeException` and the pin's job queue
+/// logs it and continues (`JobEngine.cs` 218–252), exactly as the nine-block
+/// case above. Nothing is stored, because the three conversions are three
+/// statements before the one `Invoke` at 11211: a throw on any of them leaves
+/// the delegate unsent.
+///
+/// The conversions cannot throw — `convertParamStringToBool` answers false
+/// for every field it does not accept — so this is the only refusal the
+/// method has.
+pub fn set_region_debug(message: &msgs::EstateOwnerMessage) -> Option<RegionDebugMessage> {
+    if bytes_to_string(&message.method_data.method) != "setregiondebug" {
+        return None;
+    }
+    let params = message.param_list.as_slice();
+    if params.len() < 3 {
+        return None;
+    }
+    let parameter = |index: usize| params[index].parameter.as_slice();
+    Some(RegionDebugMessage {
+        disable_scripts: convert_param_string_to_bool(parameter(0)),
+        disable_collisions: convert_param_string_to_bool(parameter(1)),
+        disable_physics: convert_param_string_to_bool(parameter(2)),
     })
 }
 
@@ -493,8 +553,9 @@ fn to_int16_plain(field: &[u8]) -> Result<i16, ConversionError> {
 #[cfg(test)]
 mod tests {
     use super::{
-        ConversionError, Decimal, SetRegionInfoMessage, bytes_to_string,
-        convert_param_string_to_bool, decimal_en_us, set_region_info, to_int16_plain,
+        ConversionError, Decimal, RegionDebugMessage, SetRegionInfoMessage, bytes_to_string,
+        convert_param_string_to_bool, decimal_en_us, set_region_debug, set_region_info,
+        to_int16_plain,
     };
     use ferroan_protocol::msgs;
 
@@ -1146,5 +1207,106 @@ mod tests {
         let negative = decimal_en_us(b"-12.34").unwrap();
         assert_eq!(negative.to_int16().unwrap(), -12);
         assert_eq!(negative.to_f32(), -12.34);
+    }
+
+    /// The three words of `LLClientView.cs` 11207–11209 convert through the
+    /// same table as the nine, in the delegate's order: `scripted`,
+    /// `collisionEvents`, `physics`.
+    #[test]
+    fn set_region_debug_converts_the_three_words() {
+        let truthy = message(b"setregiondebug", &[b"1", b"y", b"TRUE"]);
+        assert_eq!(
+            set_region_debug(&truthy),
+            Some(RegionDebugMessage {
+                disable_scripts: true,
+                disable_collisions: true,
+                disable_physics: true,
+            })
+        );
+        let falsey = message(b"setregiondebug", &[b"0", b"no", b""]);
+        assert_eq!(
+            set_region_debug(&falsey),
+            Some(RegionDebugMessage {
+                disable_scripts: false,
+                disable_collisions: false,
+                disable_physics: false,
+            })
+        );
+    }
+
+    /// The accepting and rejecting words are `convertParamStringToBool`'s,
+    /// not `bool.TryParse`'s: `"yes "` and `"  y"` are refused here because
+    /// the comparison is exact, while `"T"`, `"True"` and `"1"` are accepted.
+    /// A trailing NUL drops with the rest of the field.
+    #[test]
+    fn set_region_debug_uses_the_param_table_not_bool_parse() {
+        let case = |word: &[u8]| {
+            set_region_debug(&message(b"setregiondebug", &[word, b"0", b"0"]))
+                .expect("the field converts")
+                .disable_scripts
+        };
+        let accepted: [&[u8]; 9] = [
+            b"1", b"y", b"Y", b"yes", b"YES", b"t", b"T", b"true", b"TRUE",
+        ];
+        for word in accepted {
+            assert!(case(word), "{:?}", String::from_utf8_lossy(word));
+        }
+        let refused: [&[u8]; 10] = [
+            b"0", b"", b"yes ", b"  y", b"true ", b" t", b"no", b"false", b"2", b"on",
+        ];
+        for word in refused {
+            assert!(!case(word), "{:?}", String::from_utf8_lossy(word));
+        }
+        // One trailing NUL drops, so `"true\0"` is `"true"`; two do not.
+        assert!(case(b"true\0"));
+        assert!(!case(b"true\0\0"));
+    }
+
+    /// What posts nothing: another method name, the name with a trailing NUL
+    /// or two, and fewer than three parameter blocks — the pin's
+    /// `IndexOutOfRangeException` at `ParamList[2]`, which the job queue logs
+    /// and continues past. More blocks than three post the first three, as
+    /// the pin reads them.
+    #[test]
+    fn set_region_debug_rejects() {
+        let three: &[&[u8]] = &[b"1", b"1", b"1"];
+        assert!(set_region_debug(&message(b"setregioninfo", three)).is_none());
+        assert!(set_region_debug(&message(b"getinfo", three)).is_none());
+        assert!(set_region_debug(&message(b"setregiondebug ", three)).is_none());
+        assert!(set_region_debug(&message(b"setregiondebug\0", three)).is_some());
+        assert!(set_region_debug(&message(b"setregiondebug\0\0", three)).is_none());
+        assert!(set_region_debug(&message(b"", three)).is_none());
+        assert!(set_region_debug(&message(b"setregiondebug", &three[..2])).is_none());
+        assert!(set_region_debug(&message(b"setregiondebug", &three[..1])).is_none());
+        assert!(set_region_debug(&message(b"setregiondebug", &[])).is_none());
+        assert!(set_region_debug(&message(b"setregiondebug", three)).is_some());
+        let four: &[&[u8]] = &[b"1", b"0", b"1", b"0"];
+        assert_eq!(
+            set_region_debug(&message(b"setregiondebug", four)),
+            Some(RegionDebugMessage {
+                disable_scripts: true,
+                disable_collisions: false,
+                disable_physics: true,
+            })
+        );
+    }
+
+    /// The three fields never throw, so a garbage field answers false rather
+    /// than refusing the request: an invalid UTF-8 sequence, an embedded NUL
+    /// and a megabyte of digits all convert, as `convertParamStringToBool`
+    /// has no parse that can fail.
+    #[test]
+    fn set_region_debug_holds_on_garbage() {
+        let huge = vec![b'9'; 1 << 20];
+        let fields: [&[u8]; 3] = [huge.as_slice(), b"\xff\xfe", b"a\0b"];
+        let message = message(b"setregiondebug", &fields);
+        assert_eq!(
+            set_region_debug(&message),
+            Some(RegionDebugMessage {
+                disable_scripts: false,
+                disable_collisions: false,
+                disable_physics: false,
+            })
+        );
     }
 }

@@ -1646,6 +1646,24 @@ enum Request {
         write: crate::region_info::RegionInfoWrite,
         reply: oneshot::Sender<crate::region_info::RegionInfoSettings>,
     },
+    /// The estate debug request's stored half (Q741): `HandleEstateDebugRegionRequest`
+    /// (`EstateManagementModule.cs` 1637-1639) assigns the three disable flags
+    /// and 1644 moves `Scene.ScriptsEnabled`, in that order. The reply carries
+    /// the four values after both ran. `Save()`, the trigger and the physics
+    /// key are the caller's: the row leaves the stored-row swap to the
+    /// settings writer and reaches the worker through
+    /// [`TerrainFrame::estate_debug`].
+    WriteRegionDebug {
+        disable_scripts: bool,
+        disable_collisions: bool,
+        disable_physics: bool,
+        reply: oneshot::Sender<crate::region_info::RegionDebugState>,
+    },
+    /// The installed model and the live `Scene.ScriptsEnabled` value, read
+    /// together (Q741). The pair is `(model, scripts_enabled)`.
+    RegionInfoState {
+        reply: oneshot::Sender<(crate::region_info::RegionInfoModel, bool)>,
+    },
     /// The resolved `[NPC]` section, installed before logins (Q627).
     NpcConfig {
         config: crate::npc::NpcModuleConfig,
@@ -2447,6 +2465,17 @@ struct Scene {
     /// (Q616a), which the `RegionInfo` packet reads. Installed before logins
     /// and replaced when a write lands.
     region_info: crate::region_info::RegionInfoModel,
+    /// `Scene.m_scripts_enabled` (`Scene.cs` 173), the live scripts-enabled
+    /// value (Q741). The constructor writes it from `!DisableScripts`
+    /// (`Scene.cs` 960), which is what installing the model does here, and
+    /// the estate debug request writes it again from its own parameter
+    /// (`EstateManagementModule.cs` 1644) before the commands module's
+    /// `scripting` key reaches the same setter (`SceneCommandsModule.cs`
+    /// 188-193). It is the value, not the suspension: Ferroan has no script
+    /// suspension yet, so nothing pauses or resumes when it moves, and the
+    /// pin's other reader — the commands module's `debug scene get` dump
+    /// (`SceneCommandsModule.cs` 135) — is not ported.
+    scripts_enabled: bool,
     /// The region's OSSL gate (Q418, D167), the one built from the region ini
     /// at the start and given to the script thread for its pure `os*` bodies.
     /// The frame's scene-call handler reads this same gate for the gated
@@ -3239,6 +3268,7 @@ impl TerrainFrame {
             external_hostname: String::new(),
             money: crate::money::MoneyModule::default(),
             region_info: crate::region_info::RegionInfoModel::default(),
+            scripts_enabled: true,
             ossl: Arc::clone(&ossl),
             npc: crate::npc::NpcModule::default(),
             npcs: HashMap::new(),
@@ -4023,6 +4053,57 @@ impl TerrainFrame {
     ) -> Result<Pending<crate::region_info::RegionInfoSettings>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::WriteRegionInfo { write, reply })?;
+        Ok(answer)
+    }
+
+    /// The estate debug request's stored half (Q741):
+    /// `HandleEstateDebugRegionRequest` (`EstateManagementModule.cs`
+    /// 1637-1639) assigns `DisablePhysics`, `DisableScripts` and
+    /// `DisableCollisions` on `Scene.RegionInfo.RegionSettings`, then 1644
+    /// assigns `Scene.ScriptsEnabled = !disableScripts`. This is that
+    /// assignment, in that order, on the frame's live model and its
+    /// `scripts_enabled` value.
+    ///
+    /// `Save()` (1640) and `TriggerRegionInfoChange()` (1641) are not here:
+    /// the row leaves the stored-row swap to the settings writer, and the
+    /// trigger's only subscriber is the covenant check, which a write that
+    /// never touches `Covenant` leaves inert. The physics key behind
+    /// `ISceneCommandsModule` (1646-1656) is
+    /// [`Self::estate_debug`], which the caller runs after this answers, as
+    /// the pin runs it after the assignment.
+    ///
+    /// The answer is the four values after both ran. The `RegionInfo` packet
+    /// is **not** re-sent: the row does not resend the handshake, and the
+    /// flags word a client would read on its next `RegionInfo` already takes
+    /// these three (`crate::region_info::RegionInfoModel::region_flags`).
+    pub fn write_region_debug(
+        &self,
+        disable_scripts: bool,
+        disable_collisions: bool,
+        disable_physics: bool,
+    ) -> Result<Pending<crate::region_info::RegionDebugState>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::WriteRegionDebug {
+            disable_scripts,
+            disable_collisions,
+            disable_physics,
+            reply,
+        })?;
+        Ok(answer)
+    }
+
+    /// `Scene.RegionInfo` with its `RegionSettings` and `EstateSettings`, and
+    /// `Scene.ScriptsEnabled` (`Scene.cs` 128-130), read together (Q741). The
+    /// pair is the model and the live scripts value. This is the read the
+    /// region's own log and the two crates' tests make: the estate debug
+    /// request's three flags have to be shown landing on the model the
+    /// `RegionInfo` packet's flags word reads, and that word is built on the
+    /// frame thread.
+    pub fn region_info_state(
+        &self,
+    ) -> Result<Pending<(crate::region_info::RegionInfoModel, bool)>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::RegionInfoState { reply })?;
         Ok(answer)
     }
 
@@ -6536,6 +6617,12 @@ fn answer(
             let _ = reply.send(());
         }
         Request::RegionInfoModel { model, reply } => {
+            // `Scene.cs` 960 writes `m_scripts_enabled` from the stored
+            // `DisableScripts` in the constructor, and installing the model is
+            // Ferroan's equivalent moment (Q741): the live value starts at the
+            // stored flag's negation, so a debug request that re-asserts it is
+            // the no-op the pin's setter guard makes it.
+            scene.scripts_enabled = !model.settings.disable_scripts;
             scene.region_info = model;
             let _ = reply.send(());
         }
@@ -6548,6 +6635,35 @@ fn answer(
             // `Save()` writes the whole object, keys an earlier throwing
             // write left in memory included.
             let _ = reply.send(scene.region_info.settings.clone());
+        }
+        Request::WriteRegionDebug {
+            disable_scripts,
+            disable_collisions,
+            disable_physics,
+            reply,
+        } => {
+            // `EstateManagementModule.cs` 1637-1639, in the source's order:
+            // physics first, then scripts, then collisions.
+            scene.region_info.settings.disable_physics = disable_physics;
+            scene.region_info.settings.disable_scripts = disable_scripts;
+            scene.region_info.settings.disable_collisions = disable_collisions;
+            // 1644, after the three assignments. The pin's setter keeps the
+            // value when it already matches and pauses or resumes every
+            // engine's scripts when it moves; Ferroan holds no suspension, so
+            // the move is the value alone.
+            scene.scripts_enabled = !disable_scripts;
+            // The answer reads the model back, not the request: a write that
+            // never landed answers with the flags the model still holds.
+            let settings = &scene.region_info.settings;
+            let _ = reply.send(crate::region_info::RegionDebugState {
+                disable_scripts: settings.disable_scripts,
+                disable_collisions: settings.disable_collisions,
+                disable_physics: settings.disable_physics,
+                scripts_enabled: scene.scripts_enabled,
+            });
+        }
+        Request::RegionInfoState { reply } => {
+            let _ = reply.send((scene.region_info.clone(), scene.scripts_enabled));
         }
         Request::NpcConfig { config, reply } => {
             scene.npc = crate::npc::NpcModule::new(config);
@@ -17962,6 +18078,7 @@ mod tests {
             external_hostname: String::new(),
             money: crate::money::MoneyModule::default(),
             region_info: crate::region_info::RegionInfoModel::default(),
+            scripts_enabled: true,
             ossl: bare_gate(),
             npc: crate::npc::NpcModule::default(),
             npcs: HashMap::new(),
@@ -33509,6 +33626,7 @@ mod tests {
             external_hostname: String::new(),
             money: crate::money::MoneyModule::default(),
             region_info: crate::region_info::RegionInfoModel::default(),
+            scripts_enabled: true,
             ossl: bare_gate(),
             npc: crate::npc::NpcModule::default(),
             npcs: HashMap::new(),
@@ -37305,6 +37423,199 @@ mod tests {
         );
         let resumed = wait_for_physics_steps(&frame, frozen.total_steps + 2);
         assert!(resumed.total_steps >= frozen.total_steps + 2);
+    }
+
+    /// The estate debug request's stored half (Q741):
+    /// `HandleEstateDebugRegionRequest` (`EstateManagementModule.cs`
+    /// 1637-1639) assigns the three disable flags and 1644 moves
+    /// `Scene.ScriptsEnabled`, in one call and in that order. The answer reads
+    /// the model back, so a write that never landed answers with the flags the
+    /// model still holds, and the bits the handshake would carry — 12
+    /// collisions, 13 scripts, 14 physics (`GetRegionFlags` 152-159) — move
+    /// with them.
+    ///
+    /// The install is `Scene.cs` 960: the live scripts value starts at the
+    /// stored flag's negation, so a request that re-asserts it is the no-op
+    /// the pin's setter guard makes it.
+    #[test]
+    fn the_estate_debug_request_stores_the_three_flags_and_moves_scripts_enabled() {
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let mut stored = crate::region_info::RegionInfoModel::default();
+        stored.settings.disable_scripts = true;
+        frame
+            .set_region_info_model(stored)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        let (model, scripts) = frame.region_info_state().unwrap().blocking_wait().unwrap();
+        assert!(model.settings.disable_scripts);
+        assert!(
+            !scripts,
+            "the install starts scripts off when the stored row says so"
+        );
+        assert_eq!(model.region_flags() & (1 << 13), 1 << 13);
+
+        // Disable scripts and physics, leave collisions alone.
+        let state = frame
+            .write_region_debug(true, false, true)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert_eq!(
+            state,
+            crate::region_info::RegionDebugState {
+                disable_scripts: true,
+                disable_collisions: false,
+                disable_physics: true,
+                scripts_enabled: false,
+            }
+        );
+        let (model, scripts) = frame.region_info_state().unwrap().blocking_wait().unwrap();
+        assert!(model.settings.disable_physics);
+        assert!(model.settings.disable_scripts);
+        assert!(
+            !model.settings.disable_collisions,
+            "a flag the request set false is stored false"
+        );
+        assert!(!scripts);
+        let flags = model.region_flags();
+        assert_eq!(flags & (1 << 12), 0, "collisions stay enabled");
+        assert_eq!(flags & (1 << 13), 1 << 13, "scripts are disabled");
+        assert_eq!(flags & (1 << 14), 1 << 14, "physics is disabled");
+
+        // Collisions off and the other two back on: all three land, and the
+        // scripts value moves with its own flag alone.
+        let state = frame
+            .write_region_debug(false, true, false)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert_eq!(
+            state,
+            crate::region_info::RegionDebugState {
+                disable_scripts: false,
+                disable_collisions: true,
+                disable_physics: false,
+                scripts_enabled: true,
+            }
+        );
+        let (model, scripts) = frame.region_info_state().unwrap().blocking_wait().unwrap();
+        assert!(scripts);
+        let flags = model.region_flags();
+        assert_eq!(flags & (1 << 12), 1 << 12, "collisions are disabled");
+        assert_eq!(flags & (1 << 13), 0, "scripts are enabled again");
+        assert_eq!(flags & (1 << 14), 0, "physics is enabled again");
+    }
+
+    /// The same six inputs the fixture's `debug` rows run
+    /// (`fixtures/region-write/cases.txt`, `debug all-off` through `debug
+    /// all-on`), each from a fresh model: every parameter lands on its own
+    /// stored flag and on no other, `Scene.ScriptsEnabled` follows its own
+    /// parameter alone, and the three bits of the flags word follow the three
+    /// stored flags. A request that stored one parameter under another name,
+    /// or moved the scripts value with the wrong flag, fails here.
+    #[test]
+    fn the_estate_debug_request_maps_each_parameter_to_its_own_flag() {
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let cases: [(&str, bool, bool, bool); 6] = [
+            ("all-off", false, false, false),
+            ("scripts-only", true, false, false),
+            ("collisions-only", false, true, false),
+            ("physics-only", false, false, true),
+            ("scripts-and-physics", true, false, true),
+            ("all-on", true, true, true),
+        ];
+        for (label, scripts, collisions, physics) in cases {
+            frame
+                .set_region_info_model(crate::region_info::RegionInfoModel::default())
+                .unwrap()
+                .blocking_wait()
+                .unwrap();
+            let state = frame
+                .write_region_debug(scripts, collisions, physics)
+                .unwrap()
+                .blocking_wait()
+                .unwrap();
+            assert_eq!(
+                state,
+                crate::region_info::RegionDebugState {
+                    disable_scripts: scripts,
+                    disable_collisions: collisions,
+                    disable_physics: physics,
+                    scripts_enabled: !scripts,
+                },
+                "{label}"
+            );
+            let (model, scripts_value) =
+                frame.region_info_state().unwrap().blocking_wait().unwrap();
+            assert_eq!(model.settings.disable_scripts, scripts, "{label}");
+            assert_eq!(model.settings.disable_collisions, collisions, "{label}");
+            assert_eq!(model.settings.disable_physics, physics, "{label}");
+            assert_eq!(scripts_value, !scripts, "{label}");
+            let flags = model.region_flags();
+            assert_eq!(flags & (1 << 12) != 0, collisions, "{label}");
+            assert_eq!(flags & (1 << 13) != 0, scripts, "{label}");
+            assert_eq!(flags & (1 << 14) != 0, physics, "{label}");
+        }
+    }
+
+    /// The whole request through the frame (Q741): the stored half lands, then
+    /// P3.58's `estate_debug` takes the commands module's physics key
+    /// (`EstateManagementModule.cs` 1646-1656). With the module the worker
+    /// stops on the stored flag the request just wrote and the scripts value
+    /// is off; without it the stored flags and the scripts value still land
+    /// and the worker keeps stepping.
+    #[test]
+    fn the_estate_debug_request_changes_the_worker_only_with_the_commands_module() {
+        for commands_present in [true, false] {
+            let frame = TerrainFrame::start_without_map().unwrap();
+            let started = wait_for_physics_steps(&frame, 4);
+            assert!(started.total_steps >= 4);
+            frame
+                .set_region_info_model(crate::region_info::RegionInfoModel::default())
+                .unwrap()
+                .blocking_wait()
+                .unwrap();
+            let state = frame
+                .write_region_debug(true, true, true)
+                .unwrap()
+                .blocking_wait()
+                .unwrap();
+            assert!(!state.scripts_enabled, "scripts are off either way");
+            assert!(state.disable_physics);
+            let after = frame
+                .estate_debug(commands_present, state.disable_physics)
+                .unwrap()
+                .blocking_wait()
+                .unwrap();
+            // The worker started enabled — it stepped four times above — so
+            // the module present answers the key's own value, `!disablePhysics`
+            // (`SceneCommandsModule.cs` 195-199), and the module absent
+            // answers the flag it left alone.
+            assert_eq!(
+                after,
+                if commands_present {
+                    !state.disable_physics
+                } else {
+                    true
+                },
+                "the worker's flag follows the request only with the module"
+            );
+            let held = frame.last_physics_pose().unwrap().blocking_wait().unwrap();
+            std::thread::sleep(Duration::from_millis(400));
+            let pose = frame.last_physics_pose().unwrap().blocking_wait().unwrap();
+            if commands_present {
+                assert_eq!(
+                    pose.total_steps, held.total_steps,
+                    "the module present: the worker stopped"
+                );
+            } else {
+                assert!(
+                    pose.total_steps > held.total_steps,
+                    "the module absent: the worker kept stepping"
+                );
+            }
+        }
     }
 
     /// The off interval holds a real ray, a real body and the old pose. The
