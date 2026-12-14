@@ -38,6 +38,12 @@ using OpenSim.Services.LLLoginService;
 /// cases, the credential-rule cases, the param count's effect on the three
 /// values <c>BaseHttpServer</c> appends, and the LLSD login form (input bytes,
 /// arguments, reply bytes, and the missing-key exception).
+///
+/// Q36e extends it with the reply's sections, and Q36f with the reply's two
+/// key sets: <c>ToHashtable</c> (492-610) and <c>ToOSDMap</c> (612-732) over
+/// one fixed input set per case, the buddy list's three outcomes, the welcome
+/// message's one pass, and the no-library case whose LLSD form is the catch's
+/// <c>InternalError</c> rather than the reply.
 /// </summary>
 static class Program
 {
@@ -375,6 +381,11 @@ static class Program
         // real LLLoginResponse through its twenty-nine-argument constructor
         // (238-316) over fixed inputs and records the reply it answers.
         Sections(outputs, revision);
+
+        // The reply's two key sets and both serializers (P1.13f, Q36f): the
+        // same constructor over one fixed input set per case, recorded through
+        // ToHashtable (492-610) and ToOSDMap (612-732).
+        Keys(outputs, revision);
     }
 
     #region Q36e reply sections
@@ -916,6 +927,459 @@ static class Program
         json.WriteString("y", value.Y.ToString("R", CultureInfo.InvariantCulture));
         json.WriteString("z", value.Z.ToString("R", CultureInfo.InvariantCulture));
         json.WriteEndObject();
+    }
+
+    #endregion
+
+    #region Q36f reply key sets
+
+    /// <summary>
+    /// One case's inputs for the two key-set recordings. The section-shaped
+    /// knobs live in a <see cref="SectionInput"/> so the Q36e helpers below can
+    /// read them; every case fixes <c>DstZone</c> to <c>"none"</c>, whose arm
+    /// (281-283) consults neither a zone nor the clock, so
+    /// <c>login-flags[0].daylight_savings</c> is the <c>N</c> the constructor
+    /// wrote and no member of these files reads the wall clock but
+    /// <c>seconds_since_epoch</c>.
+    /// </summary>
+    sealed class KeyInput
+    {
+        /// <summary>
+        /// The section-shaped knobs. <c>Library</c> is true by default here and
+        /// false in <see cref="SectionInput"/>, because a reply with no library
+        /// service answers the LLSD form's catch and would hide the key set
+        /// every other case records; <c>no-library</c> is the case that turns it
+        /// off. <c>DstZone</c> is <c>"none"</c> and
+        /// <c>FixDaylightSavings</c> false, so the arm (281-283) that consults
+        /// neither a zone nor the clock writes the member.
+        /// </summary>
+        public SectionInput Sections =
+            new() { DstZone = "none", FixDaylightSavings = false, Library = true };
+
+        // The inputs behind the ten conditionals. Nine are texts the pin
+        // writes only when they are not String.Empty (557-597): the seven
+        // URLs and the classified fee. OpenIdUrl is the one that writes two
+        // keys, openid_url and openid_token (580-584), and
+        // AgentAppearanceUrl is the one the service assigns after the
+        // constructor returns (LLLoginService.cs 684-685). The tenth
+        // conditional is buddy-list, which is the friends list and not a text.
+        public string SearchUrl = "";
+        public string MapTileUrl = "";
+        public string ProfileUrl = "";
+        public string OpenIdUrl = "";
+        public string DestinationsUrl = "";
+        public string AvatarsUrl = "";
+        public string Currency = "";
+        public string ClassifiedFee = "0";
+        public string AgentAppearanceUrl = "";
+
+        /// <summary>
+        /// The friends fetch (LLLoginService.cs 656-662). <see cref="NoFriendsService"/>
+        /// is the <c>m_FriendsService is not null</c> test's false arm, which
+        /// leaves <c>friendsList</c> at <c>Array.Empty&lt;OpenSim.Services.Interfaces.FriendInfo&gt;()</c>
+        /// whatever <see cref="Friends"/> holds, so a case can show the rule
+        /// and not only the list.
+        /// </summary>
+        public bool NoFriendsService;
+        public OpenSim.Services.Interfaces.FriendInfo[] Friends = Array.Empty<OpenSim.Services.Interfaces.FriendInfo>();
+
+        /// <summary>
+        /// The <c>BuddList</c> setter (1117-1120) to null. The constructor
+        /// always answers a list (259), so this is the only way to reach the
+        /// null the tests at 586 and 717 read.
+        /// </summary>
+        public bool NullBuddyList;
+
+        /// <summary>The welcome message's template (LLLoginService.cs 664-667).</summary>
+        public string WelcomeTemplate = "Welcome <USERNAME>!";
+        public string First = "Fixture";
+        public string Last = "Resident";
+
+        /// <summary>
+        /// A destination whose external endpoint is null, so
+        /// <c>FillOutRegionData</c> returns at 400 and <c>SimAddress</c> stays
+        /// null: a nil member at 517 and an empty String at 624.
+        /// </summary>
+        public bool NoEndpoint;
+
+        /// <summary>
+        /// The region coordinates. The negative case is what the
+        /// <c>(uint)</c> cast at 409-410 and the <c>(Int32)</c> at 551-552 and
+        /// <c>FromInteger</c> at 690-691 carry as bits.
+        /// </summary>
+        public int RegionLocX = 1000;
+        public int RegionLocY = 2000;
+    }
+
+    /// <summary>
+    /// The recorded cases. <c>bare</c> is the minimal key set with a library
+    /// and the full buddy list, so every conditional key is absent and the LLSD
+    /// form is the reply rather than the catch's answer; the nine single-key
+    /// cases each turn one conditional on beside it, so an implementation that
+    /// writes a key for the wrong field, or writes every conditional
+    /// unconditionally, differs from at least one file. <c>all-urls</c> is the
+    /// other end: every conditional at once, which is what tells "the first
+    /// conditional only" from "each one on its own test".
+    /// </summary>
+    static List<(string Name, KeyInput Input)> KeyCases() =>
+    [
+        ("bare", new KeyInput { Friends = BuddyFriends() }),
+        ("all-urls", new KeyInput
+        {
+            Friends = BuddyFriends(),
+            SearchUrl = "http://search.example/grid/",
+            MapTileUrl = "http://map.example/tiles/",
+            ProfileUrl = "http://profiles.example/",
+            OpenIdUrl = "http://openid.example/server",
+            DestinationsUrl = "http://guide.example/",
+            AvatarsUrl = "http://avatars.example/",
+            Currency = "USD",
+            AgentAppearanceUrl = "http://appearance.example/caps/",
+        }),
+        ("search", new KeyInput { Friends = BuddyFriends(), SearchUrl = "http://search.example/grid/" }),
+        ("agent-appearance", new KeyInput { Friends = BuddyFriends(), AgentAppearanceUrl = "http://appearance.example/caps/" }),
+        ("map-server", new KeyInput { Friends = BuddyFriends(), MapTileUrl = "http://map.example/tiles/" }),
+        ("profile-server", new KeyInput { Friends = BuddyFriends(), ProfileUrl = "http://profiles.example/" }),
+        ("destination-guide", new KeyInput { Friends = BuddyFriends(), DestinationsUrl = "http://guide.example/" }),
+        ("avatar-picker", new KeyInput { Friends = BuddyFriends(), AvatarsUrl = "http://avatars.example/" }),
+        ("openid", new KeyInput { Friends = BuddyFriends(), OpenIdUrl = "http://openid.example/server" }),
+        ("currency", new KeyInput { Friends = BuddyFriends(), Currency = "EUR" }),
+        // ClassifiedFee's default is "0" (487), so the absent half of this key
+        // is the empty text the service's config answer can be (136).
+        ("classified-fee-empty", new KeyInput { Friends = BuddyFriends(), ClassifiedFee = "" }),
+        ("buddies", new KeyInput { Friends = BuddyFriends() }),
+        // The fetch's false arm (656-662): a configured list the service never
+        // read, so the reply carries the empty one ConvertFriendListItem
+        // answers for none.
+        ("no-friends-service", new KeyInput { Friends = BuddyFriends(), NoFriendsService = true }),
+        ("no-buddy-list", new KeyInput { Friends = BuddyFriends(), NullBuddyList = true }),
+        // No library service: inventoryLibRoot stays null (141), so 675's walk
+        // throws and the LLSD form is InternalError while the XML-RPC form
+        // carries the reply with a nil inventory-lib-root (541).
+        ("no-library", new KeyInput { Friends = BuddyFriends(), Sections = new SectionInput { DstZone = "none", FixDaylightSavings = false, Library = false } }),
+        ("no-endpoint", new KeyInput { Friends = BuddyFriends(), NoEndpoint = true }),
+        ("negative-region", new KeyInput { Friends = BuddyFriends(), RegionLocX = -1, RegionLocY = int.MinValue }),
+        ("welcome-twice", new KeyInput { Friends = BuddyFriends(), WelcomeTemplate = "Hello <USERNAME> and <USERNAME>!" }),
+        // String.Replace is one pass and does not revisit what it wrote, so the
+        // name's own token survives.
+        ("welcome-token-in-name", new KeyInput { Friends = BuddyFriends(), First = "<USERNAME>" }),
+        ("welcome-none", new KeyInput { Friends = BuddyFriends(), WelcomeTemplate = "Welcome!" }),
+    ];
+
+    /// <summary>
+    /// The friends rows the buddy cases carry. Three of the seven reach the
+    /// reply: <c>TheirFlags == -1</c> is skipped at 782-783, the three junk
+    /// identifiers at 785-786 (the short one, the long one whose head is not a
+    /// uuid, and the thirty-two-character flat spelling the length test
+    /// refuses), and the two rows with the same identifier and the same flags
+    /// are both kept, because <c>AddNewBuddy</c>'s <c>Contains</c> test (1168)
+    /// compares references on a class that overrides neither <c>Equals</c> nor
+    /// <c>GetHashCode</c> (TB349).
+    /// </summary>
+    static OpenSim.Services.Interfaces.FriendInfo[] BuddyFriends() =>
+    [
+        // TheirFlags -1, so 782-783 skips it before the identifier test.
+        Friend("00000000-0000-4000-8000-000000000030", myFlags: 7, theirFlags: -1),
+        // A valid entry whose stored text carries the universal identifier's
+        // other halves: BuddyID is the parsed uuid's text (788), not this, and
+        // the two rights come from TheirFlags (789) and MyFlags (790).
+        Friend(
+            "00000000-0000-4000-8000-000000000031;http://grid.example/;Fixture;Resident;secret",
+            myFlags: 5,
+            theirFlags: 3),
+        // A junk identifier: fewer than 36 characters, refused at 785-786.
+        Friend("not-a-uuid", myFlags: 1, theirFlags: 1),
+        // A junk identifier that is long enough but whose head is not a uuid.
+        Friend("zzzzzzzz-zzzz-4zzz-8zzz-zzzzzzzzzzzz", myFlags: 1, theirFlags: 1),
+        // The duplicate: the same identifier and the same two flags again. The
+        // Contains test at 1168 compares references on a class that overrides
+        // neither Equals nor GetHashCode, so both reach the reply (TB349).
+        Friend("00000000-0000-4000-8000-000000000032", myFlags: 4, theirFlags: 2),
+        Friend("00000000-0000-4000-8000-000000000032", myFlags: 4, theirFlags: 2),
+        // Thirty-two characters, so the length test at 4335-4338 refuses it
+        // before any parse: a flat spelling is junk to this method.
+        Friend("00000000000040008000000000000033", myFlags: 1, theirFlags: 6),
+    ];
+
+    /// <summary>
+    /// One friends row. The two flags are named at every call site because the
+    /// method under test reads <c>TheirFlags</c> first (782) and stores it as
+    /// <c>BuddyRightsHave</c> (789) while <c>MyFlags</c> becomes
+    /// <c>BuddyRightsGiven</c> (790) — the two are easy to transpose and the
+    /// recording is what tells them apart.
+    /// </summary>
+    static OpenSim.Services.Interfaces.FriendInfo Friend(
+        string friend,
+        int myFlags,
+        int theirFlags) => new()
+    {
+        PrincipalID = AgentId,
+        Friend = friend,
+        MyFlags = myFlags,
+        TheirFlags = theirFlags,
+    };
+
+    static UserAccount KeyAccount(KeyInput input) => new()
+    {
+        FirstName = input.First,
+        LastName = input.Last,
+        PrincipalID = AgentId,
+    };
+
+    /// <summary>
+    /// The destination, as <see cref="Destination"/> builds it but with the
+    /// case's own coordinates and endpoint switch.
+    /// </summary>
+    static OpenSim.Services.Interfaces.GridRegion KeyDestination(KeyInput input)
+    {
+        var region = new OpenSim.Services.Interfaces.GridRegion
+        {
+            RegionLocX = input.RegionLocX,
+            RegionLocY = input.RegionLocY,
+            RegionSizeX = 512,
+            RegionSizeY = 256,
+            ExternalHostName = input.NoEndpoint ? null : "192.0.2.20",
+            InternalEndPoint = new IPEndPoint(IPAddress.Loopback, 9001),
+            HttpPort = 9000,
+        };
+        region.ServerURI = "http://192.0.2.20:9000/";
+        return region;
+    }
+
+    /// <summary>
+    /// LLLoginService.cs 664-667: <c>m_WelcomeMessage.Replace("&lt;USERNAME&gt;",
+    /// firstName + " " + lastName)</c>. The replacement is .NET's own
+    /// <c>String.Replace</c> and its argument is that line's expression, so what
+    /// the recording captures is the pin's behaviour and not a transcription
+    /// of it; only the two arguments are the row's.
+    /// </summary>
+    static string KeyWelcome(KeyInput input) =>
+        input.WelcomeTemplate.Replace("<USERNAME>", input.First + " " + input.Last);
+
+    /// <summary>
+    /// The pin's real <c>LLLoginResponse</c> built through its main constructor
+    /// (238-316) over one case's inputs, with the two things
+    /// <c>LLLoginService</c> does around it: the welcome replacement before the
+    /// call (664-667) and <c>AgentAppearanceServiceURL</c> after it (684-685).
+    /// </summary>
+    static LLLoginResponse KeyedReply(KeyInput input)
+    {
+        var sections = input.Sections;
+        var reply = new LLLoginResponse(
+            KeyAccount(input), Circuit(), Info(new Vector3(100, 200, 300), new Vector3(0.5f, -0.125f, 0)),
+            KeyDestination(input), Skeleton(sections),
+            input.NoFriendsService ? Array.Empty<OpenSim.Services.Interfaces.FriendInfo>() : input.Friends,
+            Library(sections),
+            "last", "start", Vector3.Zero, new Vector3(0.75f, -0.25f, 12.5f),
+            Gestures(sections.Gestures), KeyWelcome(input), Home(sections.Home), ClientIp(),
+            input.MapTileUrl, input.ProfileUrl, input.OpenIdUrl, input.SearchUrl,
+            input.Currency, sections.DstZone, input.DestinationsUrl, input.AvatarsUrl,
+            RealId, input.ClassifiedFee, 60,
+            null, null, true);
+        if (input.NullBuddyList)
+            reply.BuddList = null;
+        // 685: set after construction rather than threaded through the
+        // twenty-nine arguments, as the comment at 684 says.
+        reply.AgentAppearanceServiceURL = input.AgentAppearanceUrl;
+        return reply;
+    }
+
+    /// <summary>
+    /// The same OSD with every map's members in ordinal key order and every
+    /// array in its own order. The reply's inner hashes come from
+    /// <c>ArrayListToOSDArray</c> (734-747), which walks a real
+    /// <c>Hashtable</c> (740) and so enumerates in a per-process order; without
+    /// this fold the two forms would differ between runs and <c>verify</c>
+    /// would be a coin toss. The top level is folded too, so
+    /// <c>request-keys.json</c> carries the pin's own top-level order beside
+    /// every case: an <c>OSDMap</c> keeps insertion order, so that order is
+    /// deterministic and is the one Ferroan's port reproduces.
+    /// </summary>
+    static OSD OrderedOsd(OSD osd)
+    {
+        if (osd is OSDMap map)
+        {
+            var sorted = new OSDMap();
+            var keys = new List<string>(map.Keys);
+            keys.Sort(StringComparer.Ordinal);
+            foreach (var key in keys)
+                sorted[key] = OrderedOsd(map[key]);
+            return sorted;
+        }
+        if (osd is OSDArray array)
+        {
+            var copy = new OSDArray();
+            foreach (OSD item in array)
+                copy.Add(OrderedOsd(item));
+            return copy;
+        }
+        return osd;
+    }
+
+    /// <summary>
+    /// Both serializers for every case (P1.13f, Q36f): the reply's key sets
+    /// through <c>ToHashtable</c> (492-610) and <c>ToOSDMap</c> (612-732) over
+    /// one fixed input set each.
+    /// </summary>
+    static void Keys(SortedDictionary<string, byte[]> outputs, string revision)
+    {
+        var cases = KeyCases();
+        var recorded = new List<(string Name, KeyInput Input, List<string> TopKeys)>();
+        foreach (var (name, input) in cases)
+        {
+            var reply = KeyedReply(input);
+
+            var table = reply.ToHashtable();
+            table["seconds_since_epoch"] = FixedSecondsSinceEpoch;
+            outputs[$"reply-keys-{name}.xml"] =
+                Serialize(new XmlRpcResponse { Value = Ordered(table) });
+
+            var osd = reply.ToOSDMap();
+            // The pin's own top-level member order, read before the fold. An
+            // OSDMap keeps insertion order, so this is deterministic and is the
+            // order Ferroan's to_osd_map reproduces.
+            var topKeys = osd is OSDMap top ? new List<string>(top.Keys) : [];
+
+            // The wall clock again, at 631, and only when the reply survived
+            // the catch at 726-731: the InternalError map has no such member
+            // and writing one would invent it.
+            if (osd is OSDMap live && live.Keys.Contains("seconds_since_epoch"))
+                live["seconds_since_epoch"] = OSD.FromInteger(FixedSecondsSinceEpoch);
+            outputs[$"reply-keys-{name}.llsd"] =
+                OSDParser.SerializeLLSDXmlBytes(OrderedOsd(osd));
+
+            recorded.Add((name, input, topKeys));
+        }
+        outputs["request-keys.json"] =
+            Encoding.UTF8.GetBytes(KeysJson(revision, recorded) + "\n");
+    }
+
+    /// <summary>
+    /// Every case's inputs, the two members the recordings fix, and the pin's
+    /// own top-level LLSD member order.
+    /// </summary>
+    static string KeysJson(
+        string revision,
+        List<(string Name, KeyInput Input, List<string> TopKeys)> cases)
+    {
+        using var stream = new MemoryStream();
+        using (var json = new Utf8JsonWriter(stream, new JsonWriterOptions { Indented = true }))
+        {
+            json.WriteStartObject();
+            json.WriteString("revision", revision);
+            json.WriteString("note",
+                "The reply's two key sets and both serializers (P1.13f, Q36f). Each case builds " +
+                "the pin's real LLLoginResponse through its twenty-nine-argument constructor " +
+                "(LLLoginResponse.cs 238-316) over the fixed inputs recorded below, with the two " +
+                "things LLLoginService.cs does around it: the welcome message's " +
+                "\"<USERNAME>\" replacement (664-667), whose replacement text is .NET's own " +
+                "String.Replace, and AgentAppearanceServiceURL assigned after the constructor " +
+                "returns (684-685). Each case is recorded twice: reply-keys-<case>.xml is " +
+                "ToHashtable (492-610) as BaseHttpServer serializes it, and reply-keys-<case>.llsd " +
+                "is ToOSDMap (612-732) through OSDParser.SerializeLLSDXmlBytes. Every case fixes " +
+                "DSTZone to \"none\", whose arm (281-283) consults neither a zone nor the clock, " +
+                "so daylight_savings is the N the constructor wrote and the only member that " +
+                "reads the wall clock is seconds_since_epoch (525, 631), which both files fix as " +
+                "reply-success.xml and reply-sections-*.xml already fix it; the LLSD form's copy " +
+                "is written only when the member is there, because the no-library case answers " +
+                "the catch's InternalError map (726-731) and has none. " +
+                "WHAT THE MEMBER ORDER IS: both files fold every map's members into ordinal key " +
+                "order. The XML-RPC half would be folded anyway, because a Hashtable of strings " +
+                "enumerates in a per-process order and XmlRpcResponseSerializer writes members in " +
+                "ordinal key order. The LLSD half needs the fold for a second reason: the hashes " +
+                "inside its arrays come from ArrayListToOSDArray (734-747), which walks a real " +
+                "Hashtable at 740, so their member order is not fixed by the pin either. The top " +
+                "level of an OSDMap does keep insertion order, so osd_top_level_keys records the " +
+                "pin's own order for every case and that is the order Ferroan's to_osd_map " +
+                "reproduces; the folded files are what verify re-derives. " +
+                "WHAT EACH CASE PROVES: bare is the minimal key set with a library and the full " +
+                "buddy list and every conditional URL text empty, so the only conditional keys " +
+                "it carries are buddy-list and classified_fee, whose input is the default 0; " +
+                "the nine single-key cases turn one on or off beside it - seven a URL the pin " +
+                "writes only when the text is not empty, currency, and the empty classified_fee " +
+                "- so a key written for the wrong field differs; " +
+                "all-urls turns all ten on at once, which is what tells a first-conditional-only " +
+                "implementation from one that tests each. no-friends-service models 656-662's " +
+                "false arm by configuring a list the service never read, so the reply carries the " +
+                "empty one ConvertFriendListItem (777-794) answers for none and buddy-list is " +
+                "present and empty rather than absent; no-buddy-list nulls the BuddList setter " +
+                "(1117-1120), which no path the service runs reaches, and the key is then absent " +
+                "from both forms; no-library leaves inventoryLibRoot null (141), so 675's walk " +
+                "throws into the catch at 726-731 and the LLSD file is " +
+                "failed-internal-error.llsd's three members while the XML-RPC file carries the " +
+                "reply with a nil inventory-lib-root (541) - TB350. no-endpoint leaves SimAddress " +
+                "null (400), which is a nil member at 517 and an empty String at 624. " +
+                "negative-region drives the (uint) cast at 409-410 through both the (Int32) at " +
+                "551-552 and OSD.FromInteger at 690-691. The three welcome cases are the " +
+                "replacement's one pass: twice, absent, and a first name that is itself the token, " +
+                "which String.Replace leaves as written.");
+            json.WriteStartObject("fixed_members");
+            json.WriteNumber("seconds_since_epoch", FixedSecondsSinceEpoch);
+            json.WriteString("dst_zone", "none");
+            json.WriteString("daylight_savings", "not fixed: the \"none\" arm (281-283) reads no clock");
+            json.WriteEndObject();
+            json.WriteStartArray("cases");
+            foreach (var (name, input, topKeys) in cases)
+            {
+                json.WriteStartObject();
+                json.WriteString("case", name);
+                json.WriteString("xml", $"reply-keys-{name}.xml");
+                json.WriteString("llsd", $"reply-keys-{name}.llsd");
+                json.WriteString("search_url", input.SearchUrl);
+                json.WriteString("map_tile_url", input.MapTileUrl);
+                json.WriteString("profile_url", input.ProfileUrl);
+                json.WriteString("open_id_url", input.OpenIdUrl);
+                json.WriteString("destinations_url", input.DestinationsUrl);
+                json.WriteString("avatars_url", input.AvatarsUrl);
+                json.WriteString("currency", input.Currency);
+                json.WriteString("classified_fee", input.ClassifiedFee);
+                json.WriteString("agent_appearance_service_url", input.AgentAppearanceUrl);
+                json.WriteString("welcome_template", input.WelcomeTemplate);
+                json.WriteString("first", input.First);
+                json.WriteString("last", input.Last);
+                json.WriteString("message", KeyWelcome(input));
+                json.WriteBoolean("no_friends_service", input.NoFriendsService);
+                json.WriteBoolean("null_buddy_list", input.NullBuddyList);
+                json.WriteBoolean("library", input.Sections.Library);
+                json.WriteBoolean("gestures", input.Sections.Gestures);
+                json.WriteBoolean("no_endpoint", input.NoEndpoint);
+                json.WriteNumber("region_loc_x", input.RegionLocX);
+                json.WriteNumber("region_loc_y", input.RegionLocY);
+                // The list the fetch produced, before 656-662's rule, and the
+                // rule's own switch: friends_configured is what GetFriends would
+                // have answered and no_friends_service says whether it ran.
+                var friends = input.NoFriendsService ? Array.Empty<OpenSim.Services.Interfaces.FriendInfo>() : input.Friends;
+                json.WriteStartArray("friends_configured");
+                foreach (var friend in input.Friends)
+                {
+                    json.WriteStartObject();
+                    json.WriteString("friend", friend.Friend);
+                    json.WriteNumber("my_flags", friend.MyFlags);
+                    json.WriteNumber("their_flags", friend.TheirFlags);
+                    json.WriteEndObject();
+                }
+                json.WriteEndArray();
+                json.WriteStartArray("friends_fetched");
+                foreach (var friend in friends)
+                {
+                    json.WriteStartObject();
+                    json.WriteString("friend", friend.Friend);
+                    json.WriteNumber("my_flags", friend.MyFlags);
+                    json.WriteNumber("their_flags", friend.TheirFlags);
+                    json.WriteEndObject();
+                }
+                json.WriteEndArray();
+                // The pin's own top-level member order, read before the fold.
+                json.WriteStartArray("osd_top_level_keys");
+                foreach (var key in topKeys)
+                    json.WriteStringValue(key);
+                json.WriteEndArray();
+                json.WriteEndObject();
+            }
+            json.WriteEndArray();
+            json.WriteEndObject();
+        }
+        return Encoding.UTF8.GetString(stream.ToArray());
     }
 
     #endregion
