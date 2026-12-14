@@ -1873,13 +1873,14 @@ fn queued(posted: Result<(), ferroan_scene::TerrainError>) -> SceneAnswer {
 /// `client.group-updates`.
 const MAX_GOD_MARKS: usize = 8;
 
-/// The region-side half of a god mark's config gate: the configuration, the
-/// two service endpoints and the cap on what is in flight. One struct because
-/// the login-scene closure captures all of it and [`god_mark_post`] takes it as
-/// one argument; every field is read together and none apart, so the split
-/// eight parameters would want is not one.
+/// The region-side half of a god mark's config gate: the administrator rule,
+/// the configuration, the two service endpoints and the cap on what is in
+/// flight. One struct because the login-scene closure captures all of it and
+/// [`god_mark_post`] takes it as one argument; every field is read together and
+/// none apart, so the split eight parameters would want is not one.
 #[derive(Clone)]
 struct GodMarkServices {
+    staff: StaffGate,
     land: ferroan_scene::parcels::god::LandManagementConfig,
     account_uri: String,
     scope: Uuid,
@@ -1887,8 +1888,29 @@ struct GodMarkServices {
     marks: Arc<AtomicUsize>,
 }
 
+/// One resolution's slot in [`MAX_GOD_MARKS`], returned on every exit path.
+///
+/// Both lookups are bounded (`grid.rs` 397 and `groups.rs` 330 give each a 30 s
+/// ceiling) and neither unwraps on its own path, so a slot is not lost today;
+/// this is what makes the cap hold without auditing them tomorrow. A task that
+/// ends early — a panic in either call, or a cancellation added later — drops
+/// this and gives its slot back.
+struct MarkSlot(Arc<AtomicUsize>);
+
+impl Drop for MarkSlot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 /// `ParcelGodMarkAsContent` (Q706): resolve the configured owner's account and
 /// the configured group's record, then post the mark.
+///
+/// The pin's order is the god test (2398), then the parcel (2405-2415), then
+/// the two service calls (2417, 2422), so a mark the region's rule refuses
+/// spends neither a slot nor an outbound call. The frame reads the same rule
+/// and refuses the same mark at its own gate before the config gate, so posting
+/// straight through leaves what the viewer hears alone.
 ///
 /// 2417 and 2422 both short-circuit on `IsNotZero()`, so a region whose two
 /// configured ids are zero — every stock region, whose shipped `[LandManagement]`
@@ -1901,6 +1923,9 @@ fn god_mark_post(
     agent: Uuid,
     local_id: i32,
 ) -> SceneAnswer {
+    if !services.staff.is_administrator(agent) {
+        return queued(frame.parcel_god_mark(agent, local_id, services.land.clone(), false, false));
+    }
     if services.land.god_parcel_owner.is_nil() && services.land.god_parcel_group.is_nil() {
         return queued(frame.parcel_god_mark(agent, local_id, services.land.clone(), false, false));
     }
@@ -1924,15 +1949,17 @@ fn god_mark_post(
     let groups = services.groups.clone();
     let marks = Arc::clone(&services.marks);
     tokio::spawn(async move {
+        // A named binding, not `let _`: that drops the guard at the end of the
+        // statement and spends the slot on every mark.
+        let _slot = MarkSlot(Arc::clone(&marks));
         // A nil id answers false without a call, which is the `IsNotZero()`
         // half of 2417 and 2422; the frame applies that half again.
         let owner_exists =
             !owner.is_nil() && ferroan_region::grid::user_exists(&account_uri, scope, owner).await;
         let group_exists = !group.is_nil() && groups.group_exists(group).await;
-        marks.fetch_sub(1, Ordering::AcqRel);
         // The post is the circuit's own fire-and-forget one: a full inbound
         // queue drops the mark as it drops any other, and there is no answer
-        // left to carry.
+        // left to carry. `_slot` drops here, or during a panic's unwind.
         let _ = frame.parcel_god_mark(agent, local_id, land, owner_exists, group_exists);
     });
     SceneAnswer::Ready(Ok(SceneReply::Applied))
@@ -2395,9 +2422,11 @@ async fn dispatch_circuits(
         let estate_gate = staff.clone();
         let capacity = config.agent_capacity;
         // The god mark's two existence tests (Q706): the account service and
-        // the groups connector, neither of which the frame thread can reach,
+        // the groups connector, neither of which the frame thread can reach;
+        // the administrator rule that gates them, which is the frame's own;
         // and the cap on the resolutions in flight.
         let mark_services = GodMarkServices {
+            staff: staff.clone(),
             land: config.land_management.clone(),
             account_uri: config.user_account_server_uri.clone(),
             scope: config.scope_id,
@@ -3473,6 +3502,32 @@ mod tests {
              [GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n\
              [Map]\nGenerateMaptiles=false\n\
              [Estates]\nDefaultEstateOwnerUUID={owner}\n"
+        ))
+        .unwrap();
+        let regions = Config::parse(
+            "[Ferroan Test]\nRegionUUID=00000000-0000-0000-0000-000000000074\n\
+             Location=1000,1001\nInternalAddress=127.0.0.1\nInternalPort=9100\n\
+             ExternalHostName=127.0.0.1\n",
+        )
+        .unwrap();
+        StaffGate::from_config(&RegionConfig::from_configs(&server, &regions).unwrap())
+    }
+
+    /// A gate whose estate owner is a viewer god, for the god mark's own
+    /// tests: the shipped configuration enforces, so `region_owner_is_god`
+    /// (`PermissionsModule.cs` 622) makes that one agent an administrator and
+    /// nobody else one. `StaffGate::is_administrator` is the rule the frame's
+    /// own map installs from the same gate, so the region-side gate before a
+    /// resolution asks what the frame will ask again.
+    fn god_gate(agent: Uuid) -> StaffGate {
+        let server = Config::parse(&format!(
+            "[Network]\nbind_ip_address=127.0.0.1\nhttp_listener_port=9000\n\
+             [GridService]\nGridServerURI=http://127.0.0.1:8003\n\
+             [PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n\
+             [GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n\
+             [Map]\nGenerateMaptiles=false\n\
+             [Estates]\nDefaultEstateOwnerUUID={agent}\n\
+             [Permissions]\nregion_owner_is_god=true\n"
         ))
         .unwrap();
         let regions = Config::parse(
@@ -10394,6 +10449,9 @@ mod tests {
             ..Default::default()
         };
         let services = GodMarkServices {
+            // The gate admits this agent, so the mark reaches the cap check
+            // rather than being refused by the pin's first test.
+            staff: god_gate(Uuid::from_u128(1)),
             land,
             account_uri: "http://127.0.0.1:9".to_owned(),
             scope: Uuid::nil(),
@@ -10415,6 +10473,172 @@ mod tests {
             services.marks.load(Ordering::Acquire),
             MAX_GOD_MARKS,
             "the refusal gives its slot back, so it is not spent twice over"
+        );
+    }
+
+    /// Which of the two paths a god mark takes (Q706). `god_mark_post` is
+    /// synchronous and `#[tokio::test]` runs on the current thread, so a task
+    /// `tokio::spawn`ed from it cannot have run by the time the call returns:
+    /// the slot counter reads 1 only if the mark started a resolution. That
+    /// makes the fast-path predicate `god_parcel_owner.is_nil() &&
+    /// god_parcel_group.is_nil()` — the `IsNotZero()` halves of
+    /// `LandManagementModule.cs` 2417 and 2422 — readable without a stubbed
+    /// account service, and each of the four configurations answers for itself
+    /// rather than for the `&&` that joins them.
+    #[tokio::test]
+    async fn the_god_mark_takes_a_slot_only_when_an_id_is_configured() {
+        let owner = Uuid::from_u128(0xc0);
+        let group = Uuid::from_u128(0xd0);
+        let cases = [
+            ("neither id configured", Uuid::nil(), Uuid::nil(), 0usize),
+            ("owner only", owner, Uuid::nil(), 1),
+            ("group only", Uuid::nil(), group, 1),
+            ("both ids", owner, group, 1),
+        ];
+        for (label, god_parcel_owner, god_parcel_group, expected) in cases {
+            let groups = GroupsClient::from_config(
+                &ferroan_config::Config::parse("[Modules]\nSetup_GroupsModule=disabled\n").unwrap(),
+            )
+            .unwrap();
+            let services = GodMarkServices {
+                staff: god_gate(Uuid::from_u128(1)),
+                land: ferroan_scene::parcels::god::LandManagementConfig {
+                    god_parcel_owner,
+                    god_parcel_group,
+                    ..Default::default()
+                },
+                account_uri: "http://127.0.0.1:9".to_owned(),
+                scope: Uuid::nil(),
+                groups,
+                marks: Arc::new(AtomicUsize::new(0)),
+            };
+            let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+            let answer = god_mark_post(frame, &services, Uuid::from_u128(1), 1);
+            assert!(
+                matches!(answer, SceneAnswer::Ready(Ok(SceneReply::Applied))),
+                "{label}: a mark answers as applied whichever path it took"
+            );
+            assert_eq!(
+                services.marks.load(Ordering::Acquire),
+                expected,
+                "{label}: the slot count is what the pin's two IsNotZero tests at 2417 and 2422 allow"
+            );
+            // Let the spawned task run to the end, bounded at two seconds: the
+            // guard has to give the slot back on the completing path too, not
+            // only on the one where the task never starts. Both lookups answer
+            // at once here — port 9 on loopback refuses immediately, and a
+            // disabled groups module returns false without I/O — so the bound
+            // is a thousand times the work and still a bound: a resolution that
+            // never finishes fails the test rather than holding a slot.
+            for _ in 0..100 {
+                if services.marks.load(Ordering::Acquire) == 0 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            assert_eq!(
+                services.marks.load(Ordering::Acquire),
+                0,
+                "{label}: the resolution finished and released its slot"
+            );
+        }
+    }
+
+    /// A mark holds its slot for the length of its resolution (Q706). The cap
+    /// is only a cap while a resolution's slot stays taken, and
+    /// `the_god_mark_bound_refuses_past_the_cap_and_reports_it` presets the
+    /// counter to the cap, so it reads the refusal branch without reading the
+    /// accumulation behind it: a guard that gave the slot back the moment it
+    /// was made would keep that test green and leave every mark past the first
+    /// resolving at once. This one binds a listener and never accepts, so the
+    /// account call connects and then waits for a reply that never comes and
+    /// the slot is held across the wait. Dropping the listener ends the call
+    /// and the slot comes back.
+    #[tokio::test]
+    async fn a_god_mark_holds_its_slot_until_the_lookup_answers() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let uri = format!("http://{}", listener.local_addr().unwrap());
+        let groups = GroupsClient::from_config(
+            &ferroan_config::Config::parse("[Modules]\nSetup_GroupsModule=disabled\n").unwrap(),
+        )
+        .unwrap();
+        let services = GodMarkServices {
+            staff: god_gate(Uuid::from_u128(1)),
+            // One id configured, so the mark resolves instead of taking the
+            // fast path; the owner is the configured one and the group is not.
+            land: ferroan_scene::parcels::god::LandManagementConfig {
+                god_parcel_owner: Uuid::from_u128(0xc0),
+                ..Default::default()
+            },
+            account_uri: uri,
+            scope: Uuid::nil(),
+            groups,
+            marks: Arc::new(AtomicUsize::new(0)),
+        };
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        god_mark_post(Arc::clone(&frame), &services, Uuid::from_u128(1), 1);
+        // The count is one from the moment the call returns whichever guard is
+        // in place; what the wait tells apart is whether it is still one once
+        // the spawned task has started and reached its read. Two hundred
+        // milliseconds is long enough to start a task and connect to loopback,
+        // and short enough that a test host under load still finishes it.
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(
+            services.marks.load(Ordering::Acquire),
+            1,
+            "the slot is held while the account lookup is in flight"
+        );
+        drop(listener);
+        for _ in 0..100 {
+            if services.marks.load(Ordering::Acquire) == 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(
+            services.marks.load(Ordering::Acquire),
+            0,
+            "the lookup ended and gave its slot back"
+        );
+    }
+
+    /// A mark from anyone the administrator rule refuses takes no slot and
+    /// starts no resolution (Q706). The pin returns at `!sp.IsGod`
+    /// (`LandManagementModule.cs` 2398) before it reads either configured id at
+    /// 2417 or 2422, so an unprivileged agent on a circuit cannot spend the
+    /// eight `parcel.god-marks` slots or drive outbound account and group calls;
+    /// the post still goes to the frame, whose own gate — the same rule, read
+    /// from the same [`StaffGate`] — sends the alert.
+    #[tokio::test]
+    async fn a_refused_mark_starts_no_resolution() {
+        let groups = GroupsClient::from_config(
+            &ferroan_config::Config::parse("[Modules]\nSetup_GroupsModule=disabled\n").unwrap(),
+        )
+        .unwrap();
+        let services = GodMarkServices {
+            // The gate admits `0xc0`, and the mark is from `0xc1`.
+            staff: god_gate(Uuid::from_u128(0xc0)),
+            // Both ids configured, so an ungated mark would resolve.
+            land: ferroan_scene::parcels::god::LandManagementConfig {
+                god_parcel_owner: Uuid::from_u128(0xc0),
+                god_parcel_group: Uuid::from_u128(0xd0),
+                ..Default::default()
+            },
+            account_uri: "http://127.0.0.1:9".to_owned(),
+            scope: Uuid::nil(),
+            groups,
+            marks: Arc::new(AtomicUsize::new(0)),
+        };
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let answer = god_mark_post(frame, &services, Uuid::from_u128(0xc1), 1);
+        assert!(matches!(
+            answer,
+            SceneAnswer::Ready(Ok(SceneReply::Applied))
+        ));
+        assert_eq!(
+            services.marks.load(Ordering::Acquire),
+            0,
+            "a refused mark spends neither a slot nor an outbound call"
         );
     }
 
@@ -10457,6 +10681,16 @@ mod tests {
     /// resolution and the cap. A third post goes through [`scene_call`] with no
     /// configuration, which is the shipped region's answer and the fallback arm
     /// the login-scene closure bypasses.
+    ///
+    /// What no test in this crate drives is the closure's own routing: the
+    /// `if let SceneCall::ParcelGodMark` line in `dispatch_circuits` that sends
+    /// a mark to [`god_mark_post`] instead of falling through to that arm. Its
+    /// helpers are each tested directly, as the closure's other three arms are,
+    /// and dropping the line would send a configured region's mark down the
+    /// fallback and store the ini alert with the suite green. The closure is
+    /// built from values `dispatch_circuits` owns, so reaching it means starting
+    /// a region; the gap is recorded here rather than closed by a rig that
+    /// builds its own subject and so misses the production wiring.
     #[tokio::test]
     async fn a_region_post_reaches_the_frame_s_store() {
         let god = Uuid::from_u128(61);
