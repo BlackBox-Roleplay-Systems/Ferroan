@@ -779,3 +779,53 @@ state bare {
         "the bare state's touch completion is not the trace's last"
     );
 }
+
+/// A reset in the first drive: a script whose `state_entry` calls
+/// `llResetScript` makes the region start's initial drive report the reset,
+/// and the start's own branch then runs `apply_reset` for a session that was
+/// never scheduled — `host.forget` for the id nothing registered, the
+/// throttle count, and the re-enqueue (or the throttle's sleep) are what put
+/// it back for its fresh `state_entry`, as `ResetNow`'s scheduler half does
+/// wherever the reset ran (`PhloxExecutionScheduler.cs` 841-902,
+/// `LSLSystemAPI.ThrottleScriptResets` 867-890). No recording section reaches
+/// this branch — every recorded reset rides chat or touch — so this bound
+/// drives it: the script resets unconditionally in `state_entry`, and the
+/// six resets in the frozen second end where the storm's do, with the
+/// throttle's 5 s sleep the frozen clock never wakes. The entries count is
+/// what pins the branch: the start's reset is the first of the six the
+/// throttle counts, so the sleep lands after the sixth entry, while a start
+/// that stalled the session would say "entry" once and one that did not count
+/// the start's reset would sleep after the seventh.
+#[test]
+fn a_reset_in_the_first_drive_counts_and_requeues_like_resetnow() {
+    let source = "\
+default {
+    state_entry() {
+        llSay(0, \"entry\");
+        llResetScript();
+    }
+}
+";
+    let mut run = Run::start(source, 0x0245_0007);
+    let state = run.pump();
+    assert_eq!(
+        run.said_count("entry"),
+        6,
+        "the first drive's reset did not run five fresh state_entries before the throttle"
+    );
+    assert_eq!(
+        state.reset_sleeps, 1,
+        "the sixth reset in the frozen second did not sleep"
+    );
+    assert_eq!(
+        state.runstate,
+        RunState::Sleeping,
+        "the throttled script is awake"
+    );
+    assert_eq!(
+        state.wake.expect("the throttled script has no wake") - state.now,
+        5000,
+        "the throttle's sleep is not the pin's 5 s"
+    );
+    assert_eq!(run.warned, 1, "the throttled reset did not warn once");
+}
