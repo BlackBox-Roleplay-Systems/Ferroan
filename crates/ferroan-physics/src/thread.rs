@@ -1099,6 +1099,20 @@ impl Physics {
         self.with_scene(move |scene| Ok(scene.vehicle_status(local)))
     }
 
+    /// Test-only: the vehicle settings and the ground-gravity fudge this
+    /// worker's region scene carries, the two `JoltScene.Initialise` reads off
+    /// the region (`JoltScene.cs` 406). They come from the loaded `[Jolt]`
+    /// section through [`Engine::from_load`], and the scene is made lazily by
+    /// [`Self::with_scene`], the only production caller of
+    /// `RegionScene::with_vehicle_settings`. Making the scene is part of the
+    /// read, as every other scene call does it.
+    #[cfg(test)]
+    pub fn scene_vehicle_settings(
+        &self,
+    ) -> Result<(crate::vehicle_laws::VehicleSettings, f32), NativeError> {
+        self.with_scene(|scene| Ok(scene.vehicle_settings()))
+    }
+
     /// Add a wood box to the same native scene that the frame heartbeat advances.
     pub fn add_scene_box(
         &self,
@@ -3117,6 +3131,87 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The worker's region scene carries the loaded `[Jolt]` vehicle settings
+    /// and the ground-gravity fudge, the two `JoltScene.Initialise` reads off
+    /// the region (`JoltScene.cs` 406). [`Physics::with_scene`] is the only
+    /// production caller of `RegionScene::with_vehicle_settings`, and every
+    /// vehicle-channel test in `native.rs` builds its scene and calls that
+    /// method itself, so this is the only test that reaches the line a region
+    /// runs. `VehicleSettings::default()` is SecondLife with the documented
+    /// presets and a ground gravity of 1.0, which is what a scene made without
+    /// the loaded section answers; the shipped section here is InWorldz with the
+    /// legacy presets, and the other region's differs in the behaviour, the
+    /// effective presets, the fudge and one numeric key, so no default reaches
+    /// any of them by accident.
+    #[test]
+    fn the_loaded_jolt_section_reaches_the_scene_the_thread_makes() {
+        let shipped = Config::parse(concat!(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 45\n",
+        ))
+        .expect("ini");
+        let physics = Physics::start(&shipped, 1.0 / 11.0).expect("thread");
+        // The scene is made by the first call that needs it, and the settings
+        // are read as it is made.
+        assert!(
+            !physics.scene_exists().expect("the read"),
+            "a started worker holds no scene"
+        );
+        physics
+            .sync_scene_prims(Vec::new(), Vec::new())
+            .expect("the scene");
+        assert!(
+            physics.scene_exists().expect("the read"),
+            "the sync made one"
+        );
+        let (settings, ground) = physics.scene_vehicle_settings().expect("the read");
+        assert_eq!(
+            settings.behaviour,
+            jolt_config::VehicleBehaviour::InWorldz,
+            "the shipped `[Jolt] VehicleBehaviour`, not the Rust default's SecondLife"
+        );
+        assert_eq!(
+            settings.presets,
+            jolt_config::VehiclePresetSet::Legacy,
+            "the effective presets under it, not the default's Documented"
+        );
+        assert_eq!(
+            ground, 1.0,
+            "the shipped `[Jolt] VehicleGroundGravityFactor`"
+        );
+        // A region whose own section differs in every one of them.
+        let other = Config::parse(concat!(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 45\n",
+            "VehicleBehaviour = SecondLife\n",
+            "VehicleGroundGravityFactor = 0.5\n",
+            "VehicleRestSpeed = 0.75\n",
+        ))
+        .expect("ini");
+        let region = Physics::start(&other, 1.0 / 11.0).expect("thread");
+        region
+            .sync_scene_prims(Vec::new(), Vec::new())
+            .expect("the scene");
+        let (settings, ground) = region.scene_vehicle_settings().expect("the read");
+        assert_eq!(
+            settings.behaviour,
+            jolt_config::VehicleBehaviour::SecondLife,
+            "the region's own `[Jolt] VehicleBehaviour`"
+        );
+        assert_eq!(
+            settings.presets,
+            jolt_config::VehiclePresetSet::Documented,
+            "SecondLife with `[Jolt] VehiclePresets` unset is the documented set"
+        );
+        assert_eq!(
+            ground, 0.5,
+            "the region's own `[Jolt] VehicleGroundGravityFactor`"
+        );
+        assert!(
+            (settings.rest_speed - 0.75).abs() <= f32::EPSILON,
+            "a numeric vehicle key travels too: rest speed reads {}",
+            settings.rest_speed
+        );
     }
 
     #[test]

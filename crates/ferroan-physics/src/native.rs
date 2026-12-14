@@ -12840,6 +12840,18 @@ impl RegionScene {
         };
     }
 
+    /// Test-only: the vehicle settings and the ground-gravity fudge this
+    /// scene's controllers were built with, the two `JoltScene.Initialise`
+    /// reads off the region (`JoltScene.cs` 406). The settings reach a region
+    /// scene from the loaded `[Jolt]` section through
+    /// [`crate::thread::Physics::with_scene`], which is the only production
+    /// caller of [`Self::with_vehicle_settings`], and the engine's own copy is
+    /// private, so this is the only observable of whether the section arrived.
+    #[cfg(test)]
+    pub(crate) fn vehicle_settings(&self) -> (VehicleSettings, f32) {
+        (self.vehicle_settings.clone(), self.vehicle_ground_gravity)
+    }
+
     /// `JoltScene.VehicleClock`'s reading, in the host's ticks (1e7 to the
     /// second): what a controller's motor reset clock reads
     /// (`vehicle_step.rs`'s `VehicleController::check_reset_motors`,
@@ -37211,6 +37223,121 @@ mod tests {
             vec![true, true, true],
             "the host is there at every read"
         );
+    }
+
+    /// A prim that leaves takes its vehicle host with it (Q161). `remove_prim`
+    /// hands the body's providers back and destroys it (`JoltPhysicsBackend.cs`
+    /// 2239) and then drops the host — the controller, the motors on it and the
+    /// drive record — so [`RegionScene::vehicle_status`] answers `None` for the
+    /// local, a vehicle call on it is refused as it is for a prim the scene does
+    /// not hold (`JoltPrim.VehicleType`'s setter, 2303-2310), and a new prim
+    /// placed at the same local registers afresh from [`VehicleHost::new`]'s
+    /// field defaults. That last is the state the past "replacement box
+    /// inherited a 7.79 m/s controller and a departed child's hold" bug carried:
+    /// `set_prim_vehicle_type` reuses a host it finds by `local`, so a host that
+    /// outlived its prim serves the newcomer the departed controller, motors and
+    /// all. Drop the `retain` and the status read answers `Some`, the motor call
+    /// is served, and the newcomer's drive record is the departed boat's last.
+    #[test]
+    fn a_departed_vehicle_takes_its_host_and_a_newcomer_starts_fresh() {
+        let _hold = hold_jolt();
+        let text =
+            std::fs::read_to_string(fixture("jolt-record/boat.txt")).expect("the boat recording");
+        let run = parse_boat(&text);
+        let local = 1u32;
+        let motor = run.motor;
+        let vehicle_type = run.vehicle_type;
+        let heartbeat = run.heartbeat;
+        let steps = run.collision_steps;
+        let beat = 1.0 / f64::from(run.rate_hz);
+        let driven = run_scene_with(SceneSettings::SHIPPED, move |scene| {
+            let map = level_map(run.terrain_level);
+            // The world and the warm-up, as `boat_steps` makes them.
+            scene.set_vehicle_ticks(boat_ticks(-beat * 0.5));
+            scene.update(heartbeat, steps)?;
+            boat_configure(scene, &run, &map, local)?;
+            // The recording's motor drives it, so the host carries a controller
+            // with forces on it and a drive record that is not the one a
+            // newcomer starts from.
+            let mut speed = 0.0f32;
+            for index in 0..6u32 {
+                let now = f64::from(index) * beat;
+                scene.set_vehicle_ticks(boat_ticks(now - beat * 0.5));
+                assert!(
+                    scene.set_prim_vehicle_vector(
+                        local,
+                        crate::vehicle_params::P_LINEAR_MOTOR,
+                        motor
+                    ),
+                    "the motor is a vehicle call"
+                );
+                scene.set_vehicle_ticks(boat_ticks(now));
+                scene.activate_more();
+                scene.update(heartbeat, steps)?;
+                let status = scene.vehicle_status(local).expect("the box is a vehicle");
+                assert_eq!(
+                    status.drive.branch,
+                    VehicleBranch::Stepped,
+                    "heartbeat {index}: the drive runs"
+                );
+                speed = status.drive.speed;
+            }
+            assert!(speed > 0.0, "the motor drove the box before it left");
+            // The prim leaves: its body and its providers go with it, and so
+            // does its host.
+            assert_eq!(
+                scene.sync_prims(&[local], &[]),
+                0,
+                "the departure places nothing"
+            );
+            assert!(
+                scene.vehicle_status(local).is_none(),
+                "the host left with the prim"
+            );
+            assert!(
+                !scene.has_step_listener(),
+                "the last provider left, so the listener came off"
+            );
+            assert!(
+                !scene.set_prim_vehicle_vector(local, crate::vehicle_params::P_LINEAR_MOTOR, motor),
+                "the departed prim takes no motor"
+            );
+            assert!(
+                !scene.set_prim_vehicle_type(local, vehicle_type),
+                "the departed prim takes no vehicle type"
+            );
+            // The same local comes back as a new prim.
+            let prim = boat_prim(&run, local);
+            assert_eq!(
+                scene.sync_prims(&[], std::slice::from_ref(&prim)),
+                1,
+                "the box is placed again at the same local"
+            );
+            assert!(
+                scene.set_prim_vehicle_type(local, vehicle_type),
+                "the newcomer is registered as the recording's vehicle type"
+            );
+            let status = scene.vehicle_status(local).expect("the newcomer's host");
+            assert_eq!(
+                status.drive.branch,
+                VehicleBranch::Skip,
+                "no drive has run for the newcomer"
+            );
+            assert!(
+                !status.attached,
+                "its provider is with the host until the drive attaches it"
+            );
+            assert_eq!(
+                status.drive.speed, 0.0,
+                "the newcomer's controller carries no motor, the departed one's gone"
+            );
+            assert_eq!(
+                status.drive.position, [0.0; 3],
+                "nor has it moved: the drive record is the newcomer's own"
+            );
+            Ok(speed)
+        });
+        assert!(driven > 0.0, "the boat was driven before it left");
     }
 
     /// A recreated body hands its provider back to the prim and the drive
