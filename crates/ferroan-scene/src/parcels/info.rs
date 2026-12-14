@@ -1256,15 +1256,16 @@ mod tests {
         );
     }
 
-    /// Every recorded datagram, byte for byte: the production `reply_packet`
-    /// over the recorded inputs, framed the way the circuit frames it —
-    /// sequence 1, because the capture's fresh client sends its first packet
-    /// at 1 — equals the bytes the pin captured. The flags and the sequence
-    /// are part of the compare: a reply that dropped the zerocode flag,
-    /// reordered the fields, or echoed the land's own fake id instead of the
-    /// requested one fails here. The one recorded name wider than the field
-    /// compares field by field through `the_cut_sim_name_field`, which states
-    /// both forms rather than skipping the case.
+    /// Every recorded datagram against the bytes the pin captured: the
+    /// production `reply_packet` over the recorded inputs, framed the way the
+    /// circuit frames it — sequence 1, because the capture's fresh client
+    /// sends its first packet at 1 — equals them byte for byte for the 31
+    /// whose sim name fits the field, and the two recorded names wider than
+    /// the field compare field by field through `the_cut_sim_name_field`,
+    /// which states both forms rather than skipping the case. The flags and
+    /// the sequence are part of the compare: a reply that dropped the
+    /// zerocode flag, reordered the fields, or echoed the land's own fake id
+    /// instead of the requested one fails here.
     #[test]
     fn the_reply_encodes_to_the_pinned_datagram() {
         let fixture = fixture();
