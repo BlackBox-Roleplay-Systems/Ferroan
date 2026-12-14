@@ -4544,8 +4544,7 @@ async fn an_oversized_access_list_reply_does_not_close_the_circuit() {
     let replies: Vec<Vec<u8>> = sent
         .iter()
         .filter(|bytes| {
-            parse_packet(bytes)
-                .is_ok_and(|packet| packet.id == ferroan_protocol::MsgId::Low(216))
+            parse_packet(bytes).is_ok_and(|packet| packet.id == ferroan_protocol::MsgId::Low(216))
         })
         .cloned()
         .collect();
