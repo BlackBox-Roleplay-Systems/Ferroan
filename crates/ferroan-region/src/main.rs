@@ -367,6 +367,31 @@ async fn install_region_values(
     }
 }
 
+/// The region's HTTP app mounted the way `serve` mounts it: the remote-admin
+/// middleware in front when the bind policy is `Shared`, the request counters
+/// behind it, and the connect-info carry the middleware's address check reads.
+///
+/// `serve` and this file's `the_shared_mount_dispatches_the_root` both go
+/// through here, the test over a real socket, so the two cannot drift apart:
+/// a removed layer or a dropped carry fails the test and not only production
+/// (Q688's first-pass review). The middleware answers the root for every
+/// method but OPTIONS and passes everything else on, so the caps fallback
+/// keeps answering `/` for OPTIONS as it does when remote admin is off.
+fn shared_http_service(
+    app: axum::Router,
+    admin: Option<Arc<RemoteAdmin>>,
+    meters: Arc<RegionMeters>,
+) -> axum::extract::connect_info::IntoMakeServiceWithConnectInfo<axum::Router, SocketAddr> {
+    let mut app = app;
+    if let Some(admin) = admin {
+        app = app.layer(axum::middleware::from_fn_with_state(
+            admin,
+            RemoteAdmin::middleware,
+        ));
+    }
+    with_request_counts(app, meters).into_make_service_with_connect_info::<SocketAddr>()
+}
+
 async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     let log_guard = ferroan_log::install(&config.logs)?;
     if ferroan_region::config::prioritization_scheme_differs(
@@ -992,26 +1017,14 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     if let Some(console) = log_guard.console_router() {
         app = app.merge(console);
     }
-    if let Some(admin) = remote_admin_shared.clone() {
-        // The middleware answers the root for every method but OPTIONS and
-        // passes everything else on, so the caps fallback keeps answering `/`
-        // for OPTIONS as it does when remote admin is off.
-        app = app.layer(axum::middleware::from_fn_with_state(
-            admin,
-            RemoteAdmin::middleware,
-        ));
-    }
-    let app = with_request_counts(app, meters.clone());
+    let service = shared_http_service(app, remote_admin_shared.clone(), meters.clone());
     let (stop_http, stopped) = oneshot::channel();
     let mut http = tokio::spawn(async move {
-        axum::serve(
-            ferroan_http::accepted_nodelay(listener),
-            app.into_make_service_with_connect_info::<SocketAddr>(),
-        )
-        .with_graceful_shutdown(async {
-            let _ = stopped.await;
-        })
-        .await
+        axum::serve(ferroan_http::accepted_nodelay(listener), service)
+            .with_graceful_shutdown(async {
+                let _ = stopped.await;
+            })
+            .await
     });
     let (stop_metrics, mut metrics_task) = if let Some(listener) = metrics_listener {
         let metrics = metrics_router(meters.clone());
@@ -4000,6 +4013,95 @@ mod tests {
             Err(other) => panic!("startup stopped somewhere else: {other}"),
             Ok(()) => panic!("a remote connector with no section started the region"),
         }
+    }
+
+    /// The shared mount driven the way `serve` drives it (Q688's first-pass
+    /// review): the same `shared_http_service` `serve` calls, over a real
+    /// socket, with an XML-RPC body posted to `/`. The body is one the dispatch
+    /// answers 200 for if it ever sees one with an address — the wrong-password
+    /// `admin_broadcast` `fixtures/remote-admin/http.json` records — so the 200
+    /// below can only come from the middleware and the connect-info carry
+    /// together: a removed layer answers the fallback's 404, and a dropped
+    /// carry answers the refusal's 404. The non-root path shows the layer
+    /// passes the region on, with no dispatch CORS header on the fallback's
+    /// reply.
+    #[tokio::test]
+    async fn the_shared_mount_dispatches_the_root() {
+        let settings = ferroan_region::config::RemoteAdminSettings {
+            enabled: true,
+            port: 0,
+            bind_ip_address: String::new(),
+            access_password: "s3cret-pass".to_owned(),
+            access_ip_addresses: Vec::new(),
+            enabled_methods: "all".to_owned(),
+        };
+        let admin = Arc::new(RemoteAdmin::new(&settings).expect("a listener"));
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let address = socket.local_addr().expect("the address");
+        // A stand-in for the region's own routers: the fallback answers 404
+        // with no body for a path the region does not serve, as the caps
+        // fallback does.
+        let base = axum::Router::new().fallback(region_fallback);
+        let service = shared_http_service(base, Some(admin), Arc::new(RegionMeters::new()));
+        tokio::spawn(async move {
+            axum::serve(socket, service)
+                .await
+                .expect("the listener serves");
+        });
+        let client = reqwest::Client::new();
+        // An empty or unparsable body answers 404 from the dispatch too, so
+        // only a body that would answer 200 tells the mount from no mount.
+        let dispatchable = "<methodCall><methodName>admin_broadcast</methodName><params><param><value><struct>\
+                            <member><name>password</name><value><string>nope</string></value></member>\
+                            </struct></value></param></params></methodCall>";
+
+        let wrong = client
+            .post(format!("http://{address}/"))
+            .header(reqwest::header::CONTENT_TYPE, "text/xml")
+            .body(dispatchable.to_owned())
+            .send()
+            .await
+            .expect("the root answers");
+        assert_eq!(
+            wrong.status().as_u16(),
+            200,
+            "the mount carried the root to the dispatch: a removed layer or a \
+             dropped connect-info carry answers 404 here"
+        );
+        let reply = wrong.bytes().await.expect("the reply");
+        assert!(
+            String::from_utf8_lossy(&reply).contains("wrong password"),
+            "the root reached the auth: {}",
+            String::from_utf8_lossy(&reply)
+        );
+
+        let elsewhere = client
+            .post(format!("http://{address}/simstatus"))
+            .header(reqwest::header::CONTENT_TYPE, "text/xml")
+            .body(dispatchable.to_owned())
+            .send()
+            .await
+            .expect("another path answers");
+        assert_eq!(
+            elsewhere.status().as_u16(),
+            404,
+            "a path that is not the root is passed on to the region (HandleRequest 639)"
+        );
+        assert!(
+            elsewhere
+                .headers()
+                .get(reqwest::header::ACCESS_CONTROL_ALLOW_ORIGIN)
+                .is_none(),
+            "the dispatch's CORS header is not on a reply the middleware passed on"
+        );
+    }
+
+    /// The stand-in fallback the mount test serves: 404 with no body, as the
+    /// caps fallback answers for a path the region does not serve.
+    async fn region_fallback() -> (axum::http::StatusCode, String) {
+        (axum::http::StatusCode::NOT_FOUND, String::new())
     }
 
     /// The stored `AllowDamage` reaches the scene through the startup path the

@@ -4425,9 +4425,11 @@ mod tests {
     /// presents that state: the pin's construction trims every split part
     /// (102–115) and this reader trims too, so the case and this test pin the
     /// two halves together — the raw field refuses, and the reader never
-    /// produces one. The serve setup mirrors the integration harness and the
-    /// production wiring (`main.rs` 1007–1010); what it does not cover is
-    /// that wiring itself, which no test mounts.
+    /// produces one. The serve setup mirrors the integration harness; the
+    /// production wiring it mirrors is now mounted by a test of its own —
+    /// `shared_http_service` in `main.rs`, which `serve` calls and the binary's
+    /// `the_shared_mount_dispatches_the_root` drives over a real socket (Q688's
+    /// first-pass review).
     #[tokio::test]
     async fn a_spaced_entry_reaches_the_listener_trimmed() {
         let mut server = server();
