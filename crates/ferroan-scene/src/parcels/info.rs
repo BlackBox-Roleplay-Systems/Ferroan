@@ -865,6 +865,10 @@ mod tests {
     /// existing key overwrites, and the purge frees room first.
     #[test]
     fn the_cap_refuses_a_new_key_and_frees_room_first() {
+        // The bound docs/LIMITS.md documents, as a literal: every assertion
+        // below builds its inputs from the constant, so they hold at whatever
+        // value the constant takes and cannot kill a change to it.
+        assert_eq!(PARCEL_INFO_CACHE_CAP, 1_024);
         let mut cache = ParcelInfoCache::default();
         let t0 = Instant::now();
         for i in 0..PARCEL_INFO_CACHE_CAP {
@@ -884,6 +888,37 @@ mod tests {
         assert_eq!(cache.len(), 0);
         cache.insert(key(PARCEL_INFO_CACHE_CAP), Some(data(1)), later);
         assert_eq!(cache.len(), 1);
+    }
+
+    /// The 30 seconds, tied to the recording rather than to itself: every
+    /// fresh entry the fixture records expires 30000 ms past the cache's
+    /// clock, and the replay reads that number instead of producing it, so a
+    /// TTL moved here would pass every other test in the module. The two
+    /// past-due entries record the harness's sentinel and are apart.
+    #[test]
+    fn the_ttl_is_the_thirty_seconds_the_recording_records() {
+        let fixture = fixture();
+        let mut seen = 0;
+        for row in &fixture.cases {
+            for (index, step) in row.observed.steps.iter().enumerate() {
+                let Some(ms) = step.cache.as_ref().and_then(|cache| cache.expire_after_ms)
+                else {
+                    continue;
+                };
+                if ms <= 0 {
+                    continue;
+                }
+                assert_eq!(
+                    PARCEL_INFO_TTL,
+                    Duration::from_millis(ms as u64),
+                    "case {} step {index}",
+                    row.input.id
+                );
+                seen += 1;
+            }
+        }
+        // 31 recorded expiries across the 28 cases, the 2 sentinels apart.
+        assert!(seen >= 31, "only {seen} recorded expiries");
     }
 
     /// `set_dwell` writes the truncated value into the entry's snapshot, the

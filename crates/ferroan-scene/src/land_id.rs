@@ -117,7 +117,7 @@ pub fn bytes_to_u64_big(bytes: &[u8]) -> u64 {
 /// reading a real UUID as an encoded parcel.
 ///
 /// `ClientOnParcelInfoRequest` (`LandManagementModule.cs` 2308) reads a
-/// viewer's `ParcelInfoRequest` with it, and `GetLandObjectByfakeID` (947)
+/// viewer's `ParcelInfoRequest` with it, and `GetLandObjectByfakeID` (949-952)
 /// reads the same id again for the clipped fallback.
 pub fn parse_fake_parcel_id(id: Uuid) -> Option<(u64, u32, u32)> {
     let bytes = id.as_bytes();

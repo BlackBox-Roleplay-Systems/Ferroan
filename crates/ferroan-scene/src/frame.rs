@@ -10878,13 +10878,13 @@ impl Scene {
     /// catch takes only `IndexOutOfRangeException` — which the inbox drops:
     /// no reply, and the `Add` at 2339 never runs, so nothing is cached.
     fn apply_parcel_info_request(&mut self, agent: Uuid, parcel_id: Uuid, now: Instant) {
-        // 2297-2298: the zero id answers nothing and caches nothing.
+        // 2298-2299: the zero id answers nothing and caches nothing.
         if parcel_id.is_nil() {
             return;
         }
         // 2301: `TryGetValue(parcelID, 30000, out data)` — a present entry
         // refreshes and answers whatever its expiry state; a null entry
-        // answers nothing (the pin's LogDebug at 2370 is its only trace).
+        // answers nothing (the pin's LogDebug at 2372 is its only trace).
         if let Some(entry) = self.parcel_info.get(parcel_id, now) {
             if let Some(data) = entry.data {
                 self.send_parcel_info(agent, parcel_id, &data);
@@ -10893,12 +10893,12 @@ impl Scene {
         }
         // The miss path, the pin's `while (true)` with its two breaks.
         let Some((handle, x, y)) = crate::land_id::parse_fake_parcel_id(parcel_id) else {
-            // 2311-2313: a failed parse caches the null and answers nothing.
+            // 2308-2310: a failed parse caches the null and answers nothing.
             self.parcel_info.insert(parcel_id, None, now);
             return;
         };
         if handle != self.region_handle {
-            // 2331-2338: the foreign handle. The stock region's
+            // 2330-2336: the foreign handle. The stock region's
             // `LocalLandServicesConnector` answers null for a region it does
             // not host, so the pin caches the null and answers nothing; the
             // no-connector variant throws instead and caches nothing
@@ -10909,7 +10909,7 @@ impl Scene {
         let Some(map) = self.parcels.clone() else {
             return;
         };
-        // 2319: `GetLandObjectByfakeID`. Its exact-fake-id map step and its
+        // 2318: `GetLandObjectByfakeID`. Its exact-fake-id map step and its
         // clipped fallback converge on the same parcel for every id a
         // lookup can reach — a parcel's fake id packs its last marked cell,
         // which the parcel marks — so the clipped lookup alone resolves it
@@ -10918,7 +10918,7 @@ impl Scene {
         let Some(parcel) = map.at_metres_clipped(x as f32, y as f32) else {
             return;
         };
-        // 2321-2324: the snapshot, with the access level captured here — a
+        // 2322-2325: the snapshot, with the access level captured here — a
         // later maturity change does not refresh it; the entry keeps it.
         let data = crate::parcels::info::ParcelInfoData {
             land: crate::parcels::info::ParcelInfoLand::from_parcel(parcel),
@@ -10945,7 +10945,7 @@ impl Scene {
         parcel_id: Uuid,
         data: &crate::parcels::info::ParcelInfoData,
     ) {
-        // 2347-2361: the remote-handle branch resolves the cached foreign
+        // 2352-2356: the remote-handle branch resolves the cached foreign
         // handle through `GridService.GetRegionByHandle`. Ferroan has no grid
         // service (Q701c), and the stock connector's null for a foreign
         // handle means an entry with a foreign handle is never stored with a
@@ -10953,12 +10953,18 @@ impl Scene {
         if data.region_handle != self.region_handle {
             return;
         }
-        // 2350-2356: the local branch. The stock region's dwell module
+        // 2348-2350: the local branch. The stock region's dwell module
         // truncates `data.LandData.Dwell` in place on every send; the
         // entry's snapshot takes the truncated value, and the store takes it
         // too while the entry's map generation is still the frame's — an
         // edit replaces the map (`UpdateLandObject` 265), and the pin's
         // mutation then lands on the detached object the cache holds.
+        //
+        // The generation gate is defensive and no test reaches its false
+        // branch: the entry's snapshot already holds the truncated value by
+        // the time a cached send could see a replaced map, so the branch only
+        // runs on the miss, where the entry's map is the one just cloned.
+        // docs/found/Q701b.md records it.
         let dwell = crate::parcels::info::truncated_dwell(data.land.dwell);
         if dwell != data.land.dwell {
             self.parcel_info.set_dwell(parcel_id, dwell);
