@@ -972,6 +972,19 @@ mod tests {
     const CHAIN_1: Uuid = Uuid::from_u128(0x626_009a);
     const CHAIN_2: Uuid = Uuid::from_u128(0x626_009b);
     const CHAIN_3: Uuid = Uuid::from_u128(0x626_009c);
+    /// The rich walk row's own ids and masks: every one differs from every
+    /// other mapped field's value, so a mapping that swaps, drops or leaves
+    /// unmasked a field reads back wrong in the packet. Clear of the
+    /// production test's computed `0x626_0090`-`0x626_0096` and its rows at
+    /// `0x626_1000`.
+    const RICH_ASSET: Uuid = Uuid::from_u128(0x626_00a0);
+    const RICH_CREATOR: Uuid = Uuid::from_u128(0x626_00a1);
+    const RICH_FOLDER: Uuid = Uuid::from_u128(0x626_00a2);
+    const RICH_GROUP: Uuid = Uuid::from_u128(0x626_00a3);
+    const RICH_BASE: u32 = 0x0008_a000;
+    const RICH_EVERYONE: u32 = 0x0001_0000;
+    const RICH_GROUP_MASK: u32 = 0x0002_0000;
+    const RICH_NEXT: u32 = 0x0000_8000;
     /// `Mask.AllEffective`, the fixture's `FullPerm`.
     const FULL: u32 = 0x0009_e000;
     /// The fixture's `NoCopy`: `Mask.Move | Modify | Transfer | Export`, and so
@@ -1180,6 +1193,17 @@ mod tests {
     ) -> String {
         format!(
             "<AssetID>{ASSET}</AssetID><AssetType>{asset_type}</AssetType><BasePermissions>{FULL}</BasePermissions><CreationDate>1700000000</CreationDate><CreatorId>{CREATOR}</CreatorId><CreatorData></CreatorData><CurrentPermissions>{current}</CurrentPermissions><Description>a description</Description><EveryOnePermissions>0</EveryOnePermissions><Flags>0</Flags><Folder>{OBJECT_FOLDER}</Folder><GroupID>00000000-0000-0000-0000-000000000000</GroupID><GroupOwned>False</GroupOwned><GroupPermissions>0</GroupPermissions><ID>{id}</ID><InvType>{inv_type}</InvType><Name>{name}</Name><NextPermissions>{NEXT}</NextPermissions><Owner>{SENDER}</Owner><SalePrice>0</SalePrice><SaleType>0</SaleType>"
+        )
+    }
+
+    /// The walk test's rich row: every field `push_item` maps carries a value
+    /// no other field could be confused with, and `Flags` — `0x0021_00ff` —
+    /// sits outside the pin's `0x2000ff` wire mask (2821), so a swapped mask
+    /// pair, a dropped field or an unmasked write reads back wrong in the
+    /// packet the assertions below compare.
+    fn item_row_rich(id: Uuid) -> String {
+        format!(
+            "<AssetID>{RICH_ASSET}</AssetID><AssetType>6</AssetType><BasePermissions>{RICH_BASE}</BasePermissions><CreationDate>1600000000</CreationDate><CreatorId>{RICH_CREATOR}</CreatorId><CreatorData></CreatorData><CurrentPermissions>{FULL}</CurrentPermissions><Description>a rich description</Description><EveryOnePermissions>{RICH_EVERYONE}</EveryOnePermissions><Flags>2162943</Flags><Folder>{RICH_FOLDER}</Folder><GroupID>{RICH_GROUP}</GroupID><GroupOwned>True</GroupOwned><GroupPermissions>{RICH_GROUP_MASK}</GroupPermissions><ID>{id}</ID><InvType>8</InvType><Name>RichItem</Name><NextPermissions>{RICH_NEXT}</NextPermissions><Owner>{RECIPIENT}</Owner><SalePrice>137</SalePrice><SaleType>2</SaleType>"
         )
     }
 
@@ -1584,6 +1608,65 @@ mod tests {
             .lines()
             .find_map(|line| line.strip_prefix(&prefix)?.parse().ok())
             .unwrap_or(0)
+    }
+
+    /// One recorded case, read back out of the fixture the give drive's tests
+    /// compare against, as `the_next_permissions_constant_is_the_recording_s_default`
+    /// reads the fixture's enums.
+    fn recorded_case(name: &str) -> serde_json::Value {
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../../../fixtures/give/cases.json"))
+                .expect("the give fixture parses");
+        fixture["cases"]
+            .as_array()
+            .expect("the fixture carries a cases array")
+            .iter()
+            .find(|case| case["input"]["name"].as_str() == Some(name))
+            .cloned()
+            .unwrap_or_else(|| panic!("the fixture carries no case named {name}"))
+    }
+
+    /// The recording's own `calls` array for one case, narrowed to the service
+    /// methods the give drive makes and mapped to the mock's wire names. The
+    /// pin's viewer-side sends (`bulkUpdate`, `bulkUpdateFolder`,
+    /// `recipientMessage`) and the walk's reads behind them answer through the
+    /// frame, not the mock service, so everything from the first viewer-side
+    /// send onward is dropped. A name outside the map fails the test rather
+    /// than slipping past the comparison.
+    fn recorded_service_calls(case: &serde_json::Value) -> Vec<String> {
+        let name = case["input"]["name"]
+            .as_str()
+            .expect("the case names itself");
+        let calls = case["expected"]["calls"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{name}: the case carries no calls"));
+        let mut out = Vec::new();
+        for call in calls {
+            let call = call
+                .as_str()
+                .unwrap_or_else(|| panic!("{name}: a recorded call is not text"));
+            let method = match call {
+                "getFolder" => "METHOD=GETFOLDER",
+                "rootFolder" => "METHOD=GETROOTFOLDER",
+                "addFolder" => "METHOD=ADDFOLDER",
+                "getFolderContent" => "METHOD=GETFOLDERCONTENT",
+                "getItem" => "METHOD=GETITEM",
+                "addItem" => "METHOD=ADDITEM",
+                "deleteItems" => "METHOD=DELETEITEMS",
+                "bulkUpdate" | "bulkUpdateFolder" | "recipientMessage" => break,
+                other => {
+                    panic!("{name}: the recording carries a call the map does not know: {other}")
+                }
+            };
+            out.push(method.to_owned());
+        }
+        out
+    }
+
+    /// One id the recording carries as text.
+    fn recorded_id(json: &serde_json::Value) -> Uuid {
+        Uuid::parse_str(json.as_str().expect("the fixture carries an id as text"))
+            .unwrap_or_else(|_| panic!("the fixture's id does not parse: {json}"))
     }
 
     /// The two ceiling tests read the process-global refusal counters and must
@@ -2130,7 +2213,8 @@ mod tests {
     /// The walk's gate is the pin's single presence read (167): a recipient the
     /// frame can see gets the folder copy's walk — one transaction the walk
     /// drew (2696), the copies' blocks and items in the walk's order, and the
-    /// item's two type fields unmapped. The served tree also carries the cycle
+    /// served item's every mapped field, its masks apart and its flags through
+    /// the pin's wire mask. The served tree also carries the cycle
     /// the pin's recursion stack-overflows: the child names itself, the fetch's
     /// visited guard closes the second visit, and the walk's read-once provider
     /// answers the repeat visit empty, leaving the flush its block makes.
@@ -2162,8 +2246,8 @@ mod tests {
         // The copy's own collection: the walk reads it back over the id the
         // store drew, which the test cannot know beforehand, so the mock
         // registers this reply for every folder an `ADDFOLDER` carries in. The
-        // item's two type fields differ, so a mapping that swaps them reads
-        // the block's fields back swapped.
+        // item is the rich row, so each mapped field's value reads back where
+        // no other field's could.
         *lock(&give.adds_serve) = Some(content_reply(
             &[folder_row(
                 NESTED_FOLDER,
@@ -2173,7 +2257,7 @@ mod tests {
                 "Nested",
                 SENDER,
             )],
-            &[item_row_typed(ITEM_C, "ItemC", FULL, 6, 8)],
+            &[item_row_rich(ITEM_C)],
         ));
         let outcome = give_folder_service(
             &frame,
@@ -2217,15 +2301,50 @@ mod tests {
         );
         assert_eq!(first.folder_data[0].parent_id, given.folder.parent);
         assert_eq!(first.item_data.len(), 1, "the copy's collection, as served");
-        assert_eq!(first.item_data[0].item_id, ITEM_C);
+        let rich = &first.item_data[0];
+        assert_eq!(rich.item_id, ITEM_C);
+        assert_eq!(rich.asset_id, RICH_ASSET, "the asset id");
+        assert_eq!(rich.folder_id, RICH_FOLDER, "the folder the row names");
         assert_eq!(
-            first.item_data[0].type_, 6,
-            "the asset type, and not the inventory type"
+            rich.creator_id, RICH_CREATOR,
+            "the creator text through the pin's own parse"
         );
+        assert_eq!(rich.owner_id, RECIPIENT, "the row's owner");
+        assert_eq!(rich.group_id, RICH_GROUP, "the group id");
+        assert!(rich.group_owned, "the row's GroupOwned");
         assert_eq!(
-            first.item_data[0].inv_type, 8,
+            rich.base_mask, RICH_BASE,
+            "the base mask, and not another field's"
+        );
+        assert_eq!(rich.owner_mask, FULL, "the current permissions");
+        assert_eq!(rich.group_mask, RICH_GROUP_MASK, "the group mask");
+        assert_eq!(rich.everyone_mask, RICH_EVERYONE, "the everyone mask");
+        assert_eq!(
+            rich.next_owner_mask, RICH_NEXT,
+            "the next-owner mask, and not the current one"
+        );
+        assert_eq!(rich.type_, 6, "the asset type, and not the inventory type");
+        assert_eq!(
+            rich.inv_type, 8,
             "the inventory type, and not the asset type"
         );
+        assert_eq!(
+            rich.flags, 0x0020_00ff,
+            "the pin's 0x2000ff wire mask (2821) over the row's 0x0021_00ff"
+        );
+        assert_eq!(rich.sale_type, 2, "the sale type");
+        assert_eq!(rich.sale_price, 137, "the sale price");
+        assert_eq!(
+            rich.name,
+            "RichItem\0".as_bytes(),
+            "StringToBytes256's terminator (Util.cs 2880-2883)"
+        );
+        assert_eq!(
+            rich.description,
+            "a rich description\0".as_bytes(),
+            "and the description's"
+        );
+        assert_eq!(rich.creation_date, 1600000000, "the creation date");
         assert_eq!(
             child.folder_data[0].folder_id, NESTED_FOLDER,
             "the child's block, in the walk's order"
@@ -2791,6 +2910,147 @@ mod tests {
             alerts,
             ["Item doesn't have the Transfer permission."],
             "the alert the pin raised at 1578 before the throw travels out with the halt"
+        );
+    }
+
+    /// The recording's own call order for the plain tree: the rig's case names
+    /// the folder and both of its top items, and the drive's sequence over the
+    /// same tree — the fixture's own ids, the same two levels, the same three
+    /// items — equals the recording's `calls` narrowed to the service methods.
+    /// The order the tests above hand-write is thereby tied to the pin's
+    /// recording rather than to a transcription of it.
+    #[tokio::test]
+    async fn the_plain_folder_give_makes_the_calls_the_recording_carries() {
+        let case = recorded_case("folder-plain");
+        assert_eq!(
+            case["input"]["singleIdBucket"],
+            serde_json::Value::Bool(false),
+            "the case the tree below reproduces"
+        );
+        let given = recorded_id(&case["expected"]["folders"][0]["id"]);
+        let child = recorded_id(&case["expected"]["folders"][1]["id"]);
+        let item_a = recorded_id(&case["expected"]["folderItems"][0]["item_id"]);
+        let item_b = recorded_id(&case["expected"]["folderItems"][1]["item_id"]);
+        let item_c = recorded_id(&case["expected"]["folderItems"][2]["item_id"]);
+
+        let give = MockGive::new();
+        lock(&give.folders).insert(
+            given,
+            getfolder_reply(given, OBJECT_FOLDER, 6, 1, "Given Folder", SENDER),
+        );
+        lock(&give.folders).insert(
+            child,
+            getfolder_reply(child, given, 6, 1, "Child Folder", SENDER),
+        );
+        lock(&give.contents).insert(
+            given,
+            content_reply(
+                &[folder_row(child, given, 6, 1, "Child Folder", SENDER)],
+                &[
+                    item_row(item_a, "Given Folder Item A", FULL),
+                    item_row(item_b, "Given Folder Item B", FULL),
+                ],
+            ),
+        );
+        lock(&give.contents).insert(
+            child,
+            content_reply(&[], &[item_row(item_c, "Given Folder Item C", FULL)]),
+        );
+        for item in [item_a, item_b, item_c] {
+            lock(&give.items).insert(item, item_reply_for(item, "Item", FULL));
+        }
+        *lock(&give.root) = Some(folder_reply(ROOT_FOLDER));
+        let (_base, client) = mock_service(give.clone()).await;
+        let frame = bare_frame();
+        let outcome = give_folder_service(
+            &frame,
+            &folder_target(given, &[given, item_a, item_b]),
+            SENDER,
+            RECIPIENT,
+            &client,
+            true,
+            false,
+            MAX_GIVE_FOLDERS,
+            MAX_GIVE_ITEMS,
+        )
+        .await;
+        assert!(
+            matches!(outcome, FolderResult::Given(_)),
+            "the rig's tree is given whole: {outcome:?}"
+        );
+        assert_eq!(
+            give.methods(),
+            recorded_service_calls(&case),
+            "the drive's service sequence is the recording's own calls"
+        );
+    }
+
+    /// The recording's single-id bucket: the bucket names the folder alone, so
+    /// the top's two items are skipped (1567's `ids.Remove` filter reads them
+    /// and gives nothing) and the child's item still goes whole (1508-1514) —
+    /// the drive's sequence equals the recording's narrowed `calls`, which
+    /// carries no top `getItem` and no top `addItem`.
+    #[tokio::test]
+    async fn the_single_id_bucket_gives_only_what_the_recording_gives() {
+        let case = recorded_case("folder-single-id");
+        assert_eq!(
+            case["input"]["singleIdBucket"],
+            serde_json::Value::Bool(true),
+            "the case the tree below reproduces"
+        );
+        let given = recorded_id(&case["expected"]["folders"][0]["id"]);
+        let child = recorded_id(&case["expected"]["folders"][1]["id"]);
+        let item_a = Uuid::from_u128(0x626_00a4);
+        let item_b = Uuid::from_u128(0x626_00a5);
+        let item_c = recorded_id(&case["expected"]["folderItems"][0]["item_id"]);
+
+        let give = MockGive::new();
+        lock(&give.folders).insert(
+            given,
+            getfolder_reply(given, OBJECT_FOLDER, 6, 1, "Given Folder", SENDER),
+        );
+        lock(&give.folders).insert(
+            child,
+            getfolder_reply(child, given, 6, 1, "Child Folder", SENDER),
+        );
+        lock(&give.contents).insert(
+            given,
+            content_reply(
+                &[folder_row(child, given, 6, 1, "Child Folder", SENDER)],
+                &[
+                    item_row(item_a, "Given Folder Item A", FULL),
+                    item_row(item_b, "Given Folder Item B", FULL),
+                ],
+            ),
+        );
+        lock(&give.contents).insert(
+            child,
+            content_reply(&[], &[item_row(item_c, "Given Folder Item C", FULL)]),
+        );
+        lock(&give.items).insert(item_c, item_reply_for(item_c, "Item C", FULL));
+        *lock(&give.root) = Some(folder_reply(ROOT_FOLDER));
+        let (_base, client) = mock_service(give.clone()).await;
+        let frame = bare_frame();
+        let outcome = give_folder_service(
+            &frame,
+            &folder_target(given, &[given]),
+            SENDER,
+            RECIPIENT,
+            &client,
+            true,
+            false,
+            MAX_GIVE_FOLDERS,
+            MAX_GIVE_ITEMS,
+        )
+        .await;
+        assert!(
+            matches!(outcome, FolderResult::Given(_)),
+            "the child's branch is given: {outcome:?}"
+        );
+        assert_eq!(
+            give.methods(),
+            recorded_service_calls(&case),
+            "the single-id bucket gives the recording's nine service calls"
         );
     }
 }

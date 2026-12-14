@@ -2610,9 +2610,12 @@ mod replay {
             // item, and a folder refusal records `getFolder` — and for the
             // missing root, `rootFolder` — beside the alert, so the item path's
             // "the read comes first" and "a refusal records the alert alone" do
-            // not hold for them. `folder_case` and the give drive's own tests
-            // carry the folder call order; the store-before-hand-off guard below
-            // and the empty-modal-alert guard hold for both paths.
+            // not hold for them. The give drive's folder tests carry the folder
+            // call order — the plain tree and the single-id bucket against the
+            // recording's own `calls` array — and `folder_case` carries the
+            // copies, the walk's packets and the message; the
+            // store-before-hand-off guard below and the empty-modal-alert guard
+            // hold for both paths.
             if !input.give_folder {
                 if let Some(read) = calls.iter().position(|call| call == "getItem") {
                     assert_eq!(read, 0, "{name}: the read comes first");
