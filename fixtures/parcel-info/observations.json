@@ -4515,6 +4515,622 @@
     },
     {
       "input": {
+        "id": "name-wide",
+        "cells": "all",
+        "forSale": false,
+        "groupOwned": false,
+        "ownerId": null,
+        "dwell": null,
+        "salePrice": null,
+        "auctionId": null,
+        "name": "\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9",
+        "desc": "",
+        "userLocation": null,
+        "aabbMin": null,
+        "aabbMax": null,
+        "area": null,
+        "snapshotId": null,
+        "maturity": 0,
+        "regionName": "Fixture Region",
+        "worldLocX": 1024,
+        "worldLocY": 2048,
+        "dwellModule": true,
+        "landService": false,
+        "steps": [
+          {
+            "kind": "request",
+            "arg": "own"
+          }
+        ]
+      },
+      "observed": {
+        "id": "name-wide",
+        "regionHandle": "4398046513152",
+        "fakeId": "00080000-0004-0000-fc00-0000fc000000",
+        "localId": 1,
+        "steps": [
+          {
+            "action": "request",
+            "arg": "own",
+            "requested": "00080000-0004-0000-fc00-0000fc000000",
+            "parse": {
+              "ok": true,
+              "handle": "4398046513152",
+              "x": 252,
+              "y": 252
+            },
+            "datagram": "c00000000100ffff000137000640000180000507010001080003040002fc0003fc0009400001800006a13fc3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a90004010003010003809f440001c00f4500040f4669787475726520526567696f6e001d",
+            "threw": null,
+            "cache": {
+              "count": 1,
+              "hasId": true,
+              "expireAfterMs": 30000,
+              "payload": {
+                "regionHandle": 4398046513152,
+                "x": 252,
+                "y": 252,
+                "regionAccess": 13,
+                "land": {
+                  "localId": 1,
+                  "globalId": "00000000-0000-4000-8000-0000000000c1",
+                  "name": "\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9",
+                  "description": "",
+                  "ownerId": "00000000-0000-4000-8000-0000000000a1",
+                  "isGroupOwned": false,
+                  "flags": 671096907,
+                  "area": 65536,
+                  "dwell": 0,
+                  "salePrice": 0,
+                  "auctionId": 0,
+                  "snapshotId": "00000000-0000-0000-0000-000000000000",
+                  "fakeId": "00080000-0004-0000-fc00-0000fc000000",
+                  "userLocation": [
+                    0,
+                    0,
+                    0
+                  ],
+                  "aabbMin": [
+                    0,
+                    0,
+                    0
+                  ],
+                  "aabbMax": [
+                    256,
+                    256,
+                    0
+                  ]
+                }
+              }
+            },
+            "stored": {
+              "localId": 1,
+              "globalId": "00000000-0000-4000-8000-0000000000c1",
+              "name": "\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9",
+              "description": "",
+              "ownerId": "00000000-0000-4000-8000-0000000000a1",
+              "isGroupOwned": false,
+              "flags": 671096907,
+              "area": 65536,
+              "dwell": 0,
+              "salePrice": 0,
+              "auctionId": 0,
+              "snapshotId": "00000000-0000-0000-0000-000000000000",
+              "fakeId": "00080000-0004-0000-fc00-0000fc000000",
+              "userLocation": [
+                0,
+                0,
+                0
+              ],
+              "aabbMin": [
+                0,
+                0,
+                0
+              ],
+              "aabbMax": [
+                256,
+                256,
+                0
+              ]
+            }
+          }
+        ],
+        "stored": {
+          "localId": 1,
+          "globalId": "00000000-0000-4000-8000-0000000000c1",
+          "name": "\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9",
+          "description": "",
+          "ownerId": "00000000-0000-4000-8000-0000000000a1",
+          "isGroupOwned": false,
+          "flags": 671096907,
+          "area": 65536,
+          "dwell": 0,
+          "salePrice": 0,
+          "auctionId": 0,
+          "snapshotId": "00000000-0000-0000-0000-000000000000",
+          "fakeId": "00080000-0004-0000-fc00-0000fc000000",
+          "userLocation": [
+            0,
+            0,
+            0
+          ],
+          "aabbMin": [
+            0,
+            0,
+            0
+          ],
+          "aabbMax": [
+            256,
+            256,
+            0
+          ]
+        },
+        "serviceCalls": []
+      }
+    },
+    {
+      "input": {
+        "id": "name-straddle",
+        "cells": "all",
+        "forSale": false,
+        "groupOwned": false,
+        "ownerId": null,
+        "dwell": null,
+        "salePrice": null,
+        "auctionId": null,
+        "name": "\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D",
+        "desc": "",
+        "userLocation": null,
+        "aabbMin": null,
+        "aabbMax": null,
+        "area": null,
+        "snapshotId": null,
+        "maturity": 0,
+        "regionName": "Fixture Region",
+        "worldLocX": 1024,
+        "worldLocY": 2048,
+        "dwellModule": true,
+        "landService": false,
+        "steps": [
+          {
+            "kind": "request",
+            "arg": "own"
+          }
+        ]
+      },
+      "observed": {
+        "id": "name-straddle",
+        "regionHandle": "4398046513152",
+        "fakeId": "00080000-0004-0000-fc00-0000fc000000",
+        "localId": 1,
+        "steps": [
+          {
+            "action": "request",
+            "arg": "own",
+            "requested": "00080000-0004-0000-fc00-0000fc000000",
+            "parse": {
+              "ok": true,
+              "handle": "4398046513152",
+              "x": 252,
+              "y": 252
+            },
+            "datagram": "c00000000100ffff000137000640000180000507010001080003040002fc0003fc0009400001800006a13de4b8ade4b8ade4b8ade4b8ade4b8ade4b8ade4b8ade4b8ade4b8ade4b8ade4b8ade4b8ade4b8ade4b8ade4b8ade4b8ade4b8ade4b8ade4b8ade4b8ad0004010003010003809f440001c00f4500040f4669787475726520526567696f6e001d",
+            "threw": null,
+            "cache": {
+              "count": 1,
+              "hasId": true,
+              "expireAfterMs": 30000,
+              "payload": {
+                "regionHandle": 4398046513152,
+                "x": 252,
+                "y": 252,
+                "regionAccess": 13,
+                "land": {
+                  "localId": 1,
+                  "globalId": "00000000-0000-4000-8000-0000000000c1",
+                  "name": "\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D",
+                  "description": "",
+                  "ownerId": "00000000-0000-4000-8000-0000000000a1",
+                  "isGroupOwned": false,
+                  "flags": 671096907,
+                  "area": 65536,
+                  "dwell": 0,
+                  "salePrice": 0,
+                  "auctionId": 0,
+                  "snapshotId": "00000000-0000-0000-0000-000000000000",
+                  "fakeId": "00080000-0004-0000-fc00-0000fc000000",
+                  "userLocation": [
+                    0,
+                    0,
+                    0
+                  ],
+                  "aabbMin": [
+                    0,
+                    0,
+                    0
+                  ],
+                  "aabbMax": [
+                    256,
+                    256,
+                    0
+                  ]
+                }
+              }
+            },
+            "stored": {
+              "localId": 1,
+              "globalId": "00000000-0000-4000-8000-0000000000c1",
+              "name": "\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D",
+              "description": "",
+              "ownerId": "00000000-0000-4000-8000-0000000000a1",
+              "isGroupOwned": false,
+              "flags": 671096907,
+              "area": 65536,
+              "dwell": 0,
+              "salePrice": 0,
+              "auctionId": 0,
+              "snapshotId": "00000000-0000-0000-0000-000000000000",
+              "fakeId": "00080000-0004-0000-fc00-0000fc000000",
+              "userLocation": [
+                0,
+                0,
+                0
+              ],
+              "aabbMin": [
+                0,
+                0,
+                0
+              ],
+              "aabbMax": [
+                256,
+                256,
+                0
+              ]
+            }
+          }
+        ],
+        "stored": {
+          "localId": 1,
+          "globalId": "00000000-0000-4000-8000-0000000000c1",
+          "name": "\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D",
+          "description": "",
+          "ownerId": "00000000-0000-4000-8000-0000000000a1",
+          "isGroupOwned": false,
+          "flags": 671096907,
+          "area": 65536,
+          "dwell": 0,
+          "salePrice": 0,
+          "auctionId": 0,
+          "snapshotId": "00000000-0000-0000-0000-000000000000",
+          "fakeId": "00080000-0004-0000-fc00-0000fc000000",
+          "userLocation": [
+            0,
+            0,
+            0
+          ],
+          "aabbMin": [
+            0,
+            0,
+            0
+          ],
+          "aabbMax": [
+            256,
+            256,
+            0
+          ]
+        },
+        "serviceCalls": []
+      }
+    },
+    {
+      "input": {
+        "id": "desc-wide",
+        "cells": "all",
+        "forSale": false,
+        "groupOwned": false,
+        "ownerId": null,
+        "dwell": null,
+        "salePrice": null,
+        "auctionId": null,
+        "name": "First Name",
+        "desc": "\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9",
+        "userLocation": null,
+        "aabbMin": null,
+        "aabbMax": null,
+        "area": null,
+        "snapshotId": null,
+        "maturity": 0,
+        "regionName": "Fixture Region",
+        "worldLocX": 1024,
+        "worldLocY": 2048,
+        "dwellModule": true,
+        "landService": false,
+        "steps": [
+          {
+            "kind": "request",
+            "arg": "own"
+          }
+        ]
+      },
+      "observed": {
+        "id": "desc-wide",
+        "regionHandle": "4398046513152",
+        "fakeId": "00080000-0004-0000-fc00-0000fc000000",
+        "localId": 1,
+        "steps": [
+          {
+            "action": "request",
+            "arg": "own",
+            "requested": "00080000-0004-0000-fc00-0000fc000000",
+            "parse": {
+              "ok": true,
+              "handle": "4398046513152",
+              "x": 252,
+              "y": 252
+            },
+            "datagram": "c00000000100ffff000137000640000180000507010001080003040002fc0003fc0009400001800006a10b4669727374204e616d650001ffc3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a90003010003010003809f440001c00f4500040f4669787475726520526567696f6e001d",
+            "threw": null,
+            "cache": {
+              "count": 1,
+              "hasId": true,
+              "expireAfterMs": 30000,
+              "payload": {
+                "regionHandle": 4398046513152,
+                "x": 252,
+                "y": 252,
+                "regionAccess": 13,
+                "land": {
+                  "localId": 1,
+                  "globalId": "00000000-0000-4000-8000-0000000000c1",
+                  "name": "First Name",
+                  "description": "\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9",
+                  "ownerId": "00000000-0000-4000-8000-0000000000a1",
+                  "isGroupOwned": false,
+                  "flags": 671096907,
+                  "area": 65536,
+                  "dwell": 0,
+                  "salePrice": 0,
+                  "auctionId": 0,
+                  "snapshotId": "00000000-0000-0000-0000-000000000000",
+                  "fakeId": "00080000-0004-0000-fc00-0000fc000000",
+                  "userLocation": [
+                    0,
+                    0,
+                    0
+                  ],
+                  "aabbMin": [
+                    0,
+                    0,
+                    0
+                  ],
+                  "aabbMax": [
+                    256,
+                    256,
+                    0
+                  ]
+                }
+              }
+            },
+            "stored": {
+              "localId": 1,
+              "globalId": "00000000-0000-4000-8000-0000000000c1",
+              "name": "First Name",
+              "description": "\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9",
+              "ownerId": "00000000-0000-4000-8000-0000000000a1",
+              "isGroupOwned": false,
+              "flags": 671096907,
+              "area": 65536,
+              "dwell": 0,
+              "salePrice": 0,
+              "auctionId": 0,
+              "snapshotId": "00000000-0000-0000-0000-000000000000",
+              "fakeId": "00080000-0004-0000-fc00-0000fc000000",
+              "userLocation": [
+                0,
+                0,
+                0
+              ],
+              "aabbMin": [
+                0,
+                0,
+                0
+              ],
+              "aabbMax": [
+                256,
+                256,
+                0
+              ]
+            }
+          }
+        ],
+        "stored": {
+          "localId": 1,
+          "globalId": "00000000-0000-4000-8000-0000000000c1",
+          "name": "First Name",
+          "description": "\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9",
+          "ownerId": "00000000-0000-4000-8000-0000000000a1",
+          "isGroupOwned": false,
+          "flags": 671096907,
+          "area": 65536,
+          "dwell": 0,
+          "salePrice": 0,
+          "auctionId": 0,
+          "snapshotId": "00000000-0000-0000-0000-000000000000",
+          "fakeId": "00080000-0004-0000-fc00-0000fc000000",
+          "userLocation": [
+            0,
+            0,
+            0
+          ],
+          "aabbMin": [
+            0,
+            0,
+            0
+          ],
+          "aabbMax": [
+            256,
+            256,
+            0
+          ]
+        },
+        "serviceCalls": []
+      }
+    },
+    {
+      "input": {
+        "id": "desc-straddle",
+        "cells": "all",
+        "forSale": false,
+        "groupOwned": false,
+        "ownerId": null,
+        "dwell": null,
+        "salePrice": null,
+        "auctionId": null,
+        "name": "First Name",
+        "desc": "\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D",
+        "userLocation": null,
+        "aabbMin": null,
+        "aabbMax": null,
+        "area": null,
+        "snapshotId": null,
+        "maturity": 0,
+        "regionName": "Fixture Region",
+        "worldLocX": 1024,
+        "worldLocY": 2048,
+        "dwellModule": true,
+        "landService": false,
+        "steps": [
+          {
+            "kind": "request",
+            "arg": "own"
+          }
+        ]
+      },
+      "observed": {
+        "id": "desc-straddle",
+        "regionHandle": "4398046513152",
+        "fakeId": "00080000-0004-0000-fc00-0000fc000000",
+        "localId": 1,
+        "steps": [
+          {
+            "action": "request",
+            "arg": "own",
+            "requested": "00080000-0004-0000-fc00-0000fc000000",
+            "parse": {
+              "ok": true,
+              "handle": "4398046513152",
+              "x": 252,
+              "y": 252
+            },
+            "datagram": "c00000000100ffff000137000640000180000507010001080003040002fc0003fc0009400001800006a10b4669727374204e616d650001fde4b8ade4b8ade4b8ade4b8ade4b8ade4b8ade4b8ade4b8ade4b8ade4b8ade4b8ade4b8ade4b8ade4b8ade4b8ade4b8ade4b8ade4b8ade4b8ade4b8ade4b8ade4b8ade4b8ade4b8ade4b8ade4b8ade4b8ade4b8ade4b8ade4b8ade4b8ade4b8ade4b8ade4b8ade4b8ade4b8ade4b8ade4b8ade4b8ade4b8ade4b8ade4b8ade4b8ade4b8ade4b8ade4b8ade4b8ade4b8ade4b8ade4b8ade4b8ade4b8ade4b8ade4b8ade4b8ade4b8ade4b8ade4b8ade4b8ade4b8ade4b8ade4b8ade4b8ade4b8ade4b8ade4b8ade4b8ade4b8ade4b8ade4b8ade4b8ade4b8ade4b8ade4b8ade4b8ade4b8ade4b8ade4b8ade4b8ade4b8ade4b8ade4b8ade4b8ade4b8ad0003010003010003809f440001c00f4500040f4669787475726520526567696f6e001d",
+            "threw": null,
+            "cache": {
+              "count": 1,
+              "hasId": true,
+              "expireAfterMs": 30000,
+              "payload": {
+                "regionHandle": 4398046513152,
+                "x": 252,
+                "y": 252,
+                "regionAccess": 13,
+                "land": {
+                  "localId": 1,
+                  "globalId": "00000000-0000-4000-8000-0000000000c1",
+                  "name": "First Name",
+                  "description": "\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D",
+                  "ownerId": "00000000-0000-4000-8000-0000000000a1",
+                  "isGroupOwned": false,
+                  "flags": 671096907,
+                  "area": 65536,
+                  "dwell": 0,
+                  "salePrice": 0,
+                  "auctionId": 0,
+                  "snapshotId": "00000000-0000-0000-0000-000000000000",
+                  "fakeId": "00080000-0004-0000-fc00-0000fc000000",
+                  "userLocation": [
+                    0,
+                    0,
+                    0
+                  ],
+                  "aabbMin": [
+                    0,
+                    0,
+                    0
+                  ],
+                  "aabbMax": [
+                    256,
+                    256,
+                    0
+                  ]
+                }
+              }
+            },
+            "stored": {
+              "localId": 1,
+              "globalId": "00000000-0000-4000-8000-0000000000c1",
+              "name": "First Name",
+              "description": "\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D",
+              "ownerId": "00000000-0000-4000-8000-0000000000a1",
+              "isGroupOwned": false,
+              "flags": 671096907,
+              "area": 65536,
+              "dwell": 0,
+              "salePrice": 0,
+              "auctionId": 0,
+              "snapshotId": "00000000-0000-0000-0000-000000000000",
+              "fakeId": "00080000-0004-0000-fc00-0000fc000000",
+              "userLocation": [
+                0,
+                0,
+                0
+              ],
+              "aabbMin": [
+                0,
+                0,
+                0
+              ],
+              "aabbMax": [
+                256,
+                256,
+                0
+              ]
+            }
+          }
+        ],
+        "stored": {
+          "localId": 1,
+          "globalId": "00000000-0000-4000-8000-0000000000c1",
+          "name": "First Name",
+          "description": "\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D\u4E2D",
+          "ownerId": "00000000-0000-4000-8000-0000000000a1",
+          "isGroupOwned": false,
+          "flags": 671096907,
+          "area": 65536,
+          "dwell": 0,
+          "salePrice": 0,
+          "auctionId": 0,
+          "snapshotId": "00000000-0000-0000-0000-000000000000",
+          "fakeId": "00080000-0004-0000-fc00-0000fc000000",
+          "userLocation": [
+            0,
+            0,
+            0
+          ],
+          "aabbMin": [
+            0,
+            0,
+            0
+          ],
+          "aabbMax": [
+            256,
+            256,
+            0
+          ]
+        },
+        "serviceCalls": []
+      }
+    },
+    {
+      "input": {
         "id": "simname-long",
         "cells": "all",
         "forSale": false,
@@ -4560,6 +5176,160 @@
               "y": 252
             },
             "datagram": "c00000000100ffff000137000640000180000507010001080003040002fc0003fc0009400001800006a10b4669727374204e616d650004010003010003809f440001c00f4500042d525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252525252001d",
+            "threw": null,
+            "cache": {
+              "count": 1,
+              "hasId": true,
+              "expireAfterMs": 30000,
+              "payload": {
+                "regionHandle": 4398046513152,
+                "x": 252,
+                "y": 252,
+                "regionAccess": 13,
+                "land": {
+                  "localId": 1,
+                  "globalId": "00000000-0000-4000-8000-0000000000c1",
+                  "name": "First Name",
+                  "description": "",
+                  "ownerId": "00000000-0000-4000-8000-0000000000a1",
+                  "isGroupOwned": false,
+                  "flags": 671096907,
+                  "area": 65536,
+                  "dwell": 0,
+                  "salePrice": 0,
+                  "auctionId": 0,
+                  "snapshotId": "00000000-0000-0000-0000-000000000000",
+                  "fakeId": "00080000-0004-0000-fc00-0000fc000000",
+                  "userLocation": [
+                    0,
+                    0,
+                    0
+                  ],
+                  "aabbMin": [
+                    0,
+                    0,
+                    0
+                  ],
+                  "aabbMax": [
+                    256,
+                    256,
+                    0
+                  ]
+                }
+              }
+            },
+            "stored": {
+              "localId": 1,
+              "globalId": "00000000-0000-4000-8000-0000000000c1",
+              "name": "First Name",
+              "description": "",
+              "ownerId": "00000000-0000-4000-8000-0000000000a1",
+              "isGroupOwned": false,
+              "flags": 671096907,
+              "area": 65536,
+              "dwell": 0,
+              "salePrice": 0,
+              "auctionId": 0,
+              "snapshotId": "00000000-0000-0000-0000-000000000000",
+              "fakeId": "00080000-0004-0000-fc00-0000fc000000",
+              "userLocation": [
+                0,
+                0,
+                0
+              ],
+              "aabbMin": [
+                0,
+                0,
+                0
+              ],
+              "aabbMax": [
+                256,
+                256,
+                0
+              ]
+            }
+          }
+        ],
+        "stored": {
+          "localId": 1,
+          "globalId": "00000000-0000-4000-8000-0000000000c1",
+          "name": "First Name",
+          "description": "",
+          "ownerId": "00000000-0000-4000-8000-0000000000a1",
+          "isGroupOwned": false,
+          "flags": 671096907,
+          "area": 65536,
+          "dwell": 0,
+          "salePrice": 0,
+          "auctionId": 0,
+          "snapshotId": "00000000-0000-0000-0000-000000000000",
+          "fakeId": "00080000-0004-0000-fc00-0000fc000000",
+          "userLocation": [
+            0,
+            0,
+            0
+          ],
+          "aabbMin": [
+            0,
+            0,
+            0
+          ],
+          "aabbMax": [
+            256,
+            256,
+            0
+          ]
+        },
+        "serviceCalls": []
+      }
+    },
+    {
+      "input": {
+        "id": "simname-wide",
+        "cells": "all",
+        "forSale": false,
+        "groupOwned": false,
+        "ownerId": null,
+        "dwell": null,
+        "salePrice": null,
+        "auctionId": null,
+        "name": "First Name",
+        "desc": "",
+        "userLocation": null,
+        "aabbMin": null,
+        "aabbMax": null,
+        "area": null,
+        "snapshotId": null,
+        "maturity": 0,
+        "regionName": "\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9\u00E9",
+        "worldLocX": 1024,
+        "worldLocY": 2048,
+        "dwellModule": true,
+        "landService": false,
+        "steps": [
+          {
+            "kind": "request",
+            "arg": "own"
+          }
+        ]
+      },
+      "observed": {
+        "id": "simname-wide",
+        "regionHandle": "4398046513152",
+        "fakeId": "00080000-0004-0000-fc00-0000fc000000",
+        "localId": 1,
+        "steps": [
+          {
+            "action": "request",
+            "arg": "own",
+            "requested": "00080000-0004-0000-fc00-0000fc000000",
+            "parse": {
+              "ok": true,
+              "handle": "4398046513152",
+              "x": 252,
+              "y": 252
+            },
+            "datagram": "c00000000100ffff000137000640000180000507010001080003040002fc0003fc0009400001800006a10b4669727374204e616d650004010003010003809f440001c00f45000491c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9001d",
             "threw": null,
             "cache": {
               "count": 1,

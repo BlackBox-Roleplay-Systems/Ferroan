@@ -98,14 +98,13 @@
 //! each conversion as its own step so the difference is a test, not a comment.
 
 use std::collections::HashMap;
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ferroan_diag::{Action, Hit, Kind, PARCEL_INFO_TEXT, REGION_PARCEL_INFO_CACHE, hit};
 use ferroan_protocol::msgs;
 use uuid::Uuid;
 
-use super::{Parcel, ParcelMap};
+use super::Parcel;
 
 /// The reply cache's entry lifetime: the handler asks for 30000 ms at both
 /// the lookup (2301) and the insert (2339), and `ExpiringCacheOS` raises any
@@ -188,8 +187,8 @@ pub fn truncated_dwell(dwell: f32) -> f32 {
 /// that object rather than mutating it (`UpdateLandObject` 265:
 /// `land.LandData = newData`), so a cached entry goes stale exactly like this
 /// snapshot does. The one mutation the send path performs on it — the dwell
-/// truncation — is the entry's own write-back ([`ParcelInfoCache::set_dwell`])
-/// plus the store's, while the store still holds the same generation.
+/// truncation — is the entry's own write-back ([`ParcelInfoCache::set_dwell`]),
+/// and on a miss the store's as well, the two being one object there.
 #[derive(Debug, Clone)]
 pub struct ParcelInfoLand {
     /// `LandData.OwnerID`.
@@ -243,16 +242,14 @@ impl ParcelInfoLand {
 
 /// One cache entry's payload: `ExtendedLandData` (`LandManagementModule.cs`
 /// 53) — the land snapshot, the parsed id's handle and x/y, and the access
-/// level captured at the miss — plus the map generation the snapshot came
-/// from, which the dwell write-back compares against the frame's current map.
+/// level captured at the miss. Nothing here identifies the map generation the
+/// snapshot came from: the dwell write-back to the store runs on the miss,
+/// where the frame holds that generation, and a cached send writes nothing
+/// back, so an entry retains no parcel map of its own.
 #[derive(Clone)]
 pub struct ParcelInfoData {
     /// `ExtendedLandData.LandData`, the miss-time snapshot.
     pub land: ParcelInfoLand,
-    /// The stored parcel's local id, for the dwell write-back.
-    pub local_id: i32,
-    /// The parcel map the snapshot came from.
-    pub map: Arc<ParcelMap>,
     /// `ExtendedLandData.RegionHandle`, the parsed handle.
     pub region_handle: u64,
     /// `ExtendedLandData.X`, the parsed x in metres.
@@ -634,8 +631,10 @@ mod tests {
     }
 
     /// The name cut at 62 bytes and the description cut at 254, on character
-    /// boundaries, stopping at the first NUL and appending one — the probe's
-    /// recorded shapes.
+    /// boundaries, stopping at the first NUL and appending one. The ASCII
+    /// shapes are asserted here and the wide ones against the recording: each
+    /// wide case's stored text goes through [`reply_packet`] and the field is
+    /// compared with the one its own recorded datagram carries.
     #[test]
     fn the_name_and_desc_cuts_match_the_probe() {
         let mut land = land();
@@ -657,16 +656,18 @@ mod tests {
         land.name = String::new();
         let reply = reply_packet(&input(&land, 13));
         assert!(reply.data.name.is_empty());
-        // A character that would cross the boundary stays out whole: 31 two-byte
-        // characters fill the 62-byte room, the 32nd would need two more.
-        land.name = "é".repeat(200);
-        let reply = reply_packet(&input(&land, 13));
-        let mut expected = Vec::new();
-        for _ in 0..31 {
-            expected.extend_from_slice(&[0xc3, 0xa9]);
+        // The wide text takes its expectation from the recording: the case's
+        // own stored text in, the field the pin wrote out. `name-straddle` is
+        // the sharp one — 30 three-byte characters in a 62-byte room hold 20 of
+        // them and leave two bytes unused, which tells a cut on a character
+        // boundary (61 bytes here) from a byte cut landing inside one (63) and
+        // from a count of characters (91).
+        for id in ["name-wide", "name-straddle", "desc-wide", "desc-straddle"] {
+            let (recorded_land, recorded) = recorded_case(id);
+            let reply = reply_packet(&input(&recorded_land, 13));
+            assert_eq!(reply.data.name, recorded.data.name, "case {id}");
+            assert_eq!(reply.data.desc, recorded.data.desc, "case {id}");
         }
-        expected.push(0);
-        assert_eq!(reply.data.name, expected);
     }
 
     /// The sim name: the pin's one-argument conversion has no cap, and the
@@ -688,7 +689,12 @@ mod tests {
         assert_eq!(long.len(), SIM_NAME_MAX_WITH_NUL);
         assert!(long.iter().take(254).all(|b| *b == b'R'));
         assert_eq!(long[254], 0);
-        // A character that would cross the boundary stays out whole.
+        // A character that would cross the boundary stays out whole: 127
+        // two-byte characters fill the 254-byte room. The recorded
+        // `simname-wide` case carries the same text and the pin's 401 bytes of
+        // it go out under a length byte of 145 (TB354), so the two forms cannot
+        // be compared whole; what they share is this prefix, and the replay's
+        // `the_cut_sim_name_field` compares them field by field.
         let wide = sim_name_field(&"é".repeat(200));
         assert_eq!(wide.len(), SIM_NAME_MAX_WITH_NUL);
         let mut expected = Vec::new();
@@ -697,6 +703,12 @@ mod tests {
         }
         expected.push(0);
         assert_eq!(wide, expected);
+        let (_, recorded) = recorded_case("simname-wide");
+        assert_eq!(
+            wide[..recorded.data.sim_name.len()],
+            recorded.data.sim_name[..],
+            "the prefix the recording's own length byte reaches"
+        );
     }
 
     /// `GlobalX/Y`: the world metre plus the parsed x/y, with the HACK
@@ -782,11 +794,6 @@ mod tests {
     fn data(id: u8) -> ParcelInfoData {
         ParcelInfoData {
             land: land(),
-            local_id: 1,
-            map: Arc::new(crate::parcels::test_parcel_cover(
-                Uuid::from_bytes([1; 16]),
-                0,
-            )),
             region_handle: 0x0400_0000_0800,
             x: 300,
             y: 64,
@@ -935,8 +942,8 @@ mod tests {
                 seen += 1;
             }
         }
-        // 31 recorded expiries across the 28 cases, the 2 sentinels apart.
-        assert!(seen >= 31, "only {seen} recorded expiries");
+        // 36 recorded expiries across the 33 cases, the 2 sentinels apart.
+        assert!(seen >= 36, "only {seen} recorded expiries");
     }
 
     /// `set_dwell` writes the truncated value into the entry's snapshot, the
@@ -1147,6 +1154,35 @@ mod tests {
             .collect()
     }
 
+    /// A recorded case's stored land and the reply the pin sent for it. The
+    /// wide-text expectations below take the pin's own bytes from here instead
+    /// of restating the rule the port implements.
+    fn recorded_case(id: &str) -> (ParcelInfoLand, msgs::ParcelInfoReply) {
+        let fixture = fixture();
+        let row = fixture
+            .cases
+            .iter()
+            .find(|row| row.input.id == id)
+            .unwrap_or_else(|| panic!("the fixture has no case {id}"));
+        let stored = row
+            .observed
+            .steps
+            .iter()
+            .find_map(|step| step.stored.as_ref())
+            .unwrap_or_else(|| panic!("case {id} records no stored parcel"));
+        let datagram = row
+            .observed
+            .steps
+            .iter()
+            .find_map(|step| step.datagram.as_deref())
+            .unwrap_or_else(|| panic!("case {id} records no datagram"));
+        let reply: msgs::ParcelInfoReply = ferroan_protocol::parse_packet(&unhex(datagram))
+            .expect("the recorded datagram parses")
+            .decode()
+            .expect("the recorded datagram decodes");
+        (stored.land(), reply)
+    }
+
     /// Whether the recorded sim name is where the two sides part company: the
     /// pin's one-argument conversion has no cap and zero-fills past a U+0000,
     /// so a name wider than the field or carrying one encodes differently
@@ -1270,8 +1306,8 @@ mod tests {
                 }
             }
         }
-        // Every datagram the recording carries: 28 steps across the 28 cases.
-        assert!(compared >= 28, "only {compared} datagrams compared");
+        // Every datagram the recording carries: 33 steps across the 33 cases.
+        assert!(compared >= 33, "only {compared} datagrams compared");
     }
 
     /// The cache semantics the fixture records, case by case: which requests
@@ -1523,7 +1559,7 @@ mod tests {
                 checked += 1;
             }
         }
-        // Every recorded parse: one per request step, 34 across the 28 cases.
-        assert!(checked >= 34, "only {checked} parses checked");
+        // Every recorded parse: one per request step, 39 across the 33 cases.
+        assert!(checked >= 39, "only {checked} parses checked");
     }
 }

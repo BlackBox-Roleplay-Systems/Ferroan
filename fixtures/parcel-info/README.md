@@ -4,7 +4,7 @@
 `LandManagementModule.ClientOnParcelInfoRequest`
 (`Source/OpenSim.Region.CoreModules/World/Land/LandManagementModule.cs`
 2296-2373 at Tranquillity `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) caches and
-answers for 28 inputs, with the reply datagram each one put on the wire.
+answers for 33 inputs, with the reply datagram each one put on the wire.
 `tools/parcel-info-oracle` produces the file: a real `Scene` over a real
 `RegionInfo`, the module installed through `Initialise`, `AddRegion` and
 `RegionLoaded`, the parcel added through the public `AddLandObject` so the
@@ -93,13 +93,25 @@ service.
 - The text cuts are measured, not assumed: `name-cut` (100 characters) records
   what `Utils.StringToBytes(land.Name, 63)` leaves, `desc-cut` (300) the same
   at 255, and `name-nul` records a NUL character in the source ending the name
-  early with the terminator appended. `simname-long` is the one field the
-  one-argument call (3862) carries no cap for, and the capture answers what it
-  was written to ask: the pin sends all 301 bytes a 300-character region name
-  produces under a length byte of 45 — `301 & 0xFF`, the field's one-byte width
-  truncating while the data does not — so the datagram runs to 374 bytes and a
-  reader that trusts the length takes the rest of the region name for
-  `SnapshotID`, `Dwell`, `SalePrice` and `AuctionID`. TB298 records the same
+  early with the terminator appended.
+- The four wide cases say what the cap counts, because ASCII cannot tell a byte
+  from a character. `name-wide` and `desc-wide` carry 200 two-byte characters
+  (400 UTF-8 bytes) and `name-straddle` and `desc-straddle` carry three-byte
+  ones, 30 and 100 of them. The name's 62-byte room takes 31 two-byte
+  characters and 20 three-byte ones, leaving two bytes unused in the second: a
+  cut landing inside a character would fill all 62 and a count of characters
+  would send 90. The recorded datagrams carry those three shapes — 140 bytes for
+  `name-wide`, the same 63-byte field `name-cut` leaves, 138 for
+  `name-straddle`, whose field is 61 — and the description's 254-byte room does
+  the same at 127 and 84 characters (345 and 343 bytes).
+- `simname-long` is the one field the one-argument call (3862) carries no cap
+  for, and the capture answers what it was written to ask: the pin sends all
+  301 bytes a 300-character region name produces under a length byte of 45 —
+  `301 & 0xFF`, the field's one-byte width truncating while the data does not —
+  so the datagram runs to 374 bytes and a reader that trusts the length takes
+  the rest of the region name for `SnapshotID`, `Dwell`, `SalePrice` and
+  `AuctionID`. `simname-wide` repeats it with 200 two-byte characters: 401
+  bytes under a length byte of 145, a 474-byte datagram. TB298 records the same
   library behaviour at `RegionInfo.SimName`; Ferroan cuts this field to the
   width it holds and reports `parcel.info-text`, so the replay test compares
   the two forms field by field instead of pretending they agree.

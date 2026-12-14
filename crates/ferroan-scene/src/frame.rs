@@ -10914,19 +10914,37 @@ impl Scene {
         let Some(parcel) = map.at_metres_clipped(x as f32, y as f32) else {
             return;
         };
+        // 2348-2350 on the miss: the dwell module truncates in place, and the
+        // object it mutates is the one the store holds, so the store takes the
+        // truncated value here. A cached send mutates the object an edit
+        // detached the entry from (`UpdateLandObject` 265) and writes nothing
+        // back, which is why the send path carries no store write and the
+        // entry carries no map generation to compare against.
+        let stored = parcel.clone();
+        let dwell = crate::parcels::info::truncated_dwell(stored.dwell);
+        if dwell != stored.dwell {
+            let mut edited = stored.clone();
+            edited.dwell = dwell;
+            if let Some(next) = map.replaced(stored.local_id, edited) {
+                self.parcels = Some(Arc::new(next));
+            }
+        }
         // 2322-2325: the snapshot, with the access level captured here — a
-        // later maturity change does not refresh it; the entry keeps it.
+        // later maturity change does not refresh it; the entry keeps it. The
+        // snapshot carries the stored dwell and the send path truncates the
+        // entry's own copy, so the entry ends holding what the store took
+        // above. The pin reaches that state in the other order — the Add at
+        // 2339, then the mutation at 2350 — on one object, and nothing between
+        // the two reads the store.
         let data = crate::parcels::info::ParcelInfoData {
-            land: crate::parcels::info::ParcelInfoLand::from_parcel(parcel),
-            local_id: parcel.local_id,
-            map,
+            land: crate::parcels::info::ParcelInfoLand::from_parcel(&stored),
             region_handle: handle,
             x,
             y,
             region_access: self.region_info.sim_access(),
         };
         // 2339: the Add runs before the send path's dwell truncation, whose
-        // write-back to the entry (`set_dwell`) lands on the stored copy.
+        // write-back (`set_dwell`) lands on the stored copy.
         self.parcel_info.insert(parcel_id, Some(data.clone()), now);
         self.send_parcel_info(agent, parcel_id, &data);
     }
@@ -10950,30 +10968,15 @@ impl Scene {
             return;
         }
         // 2348-2350: the local branch. The stock region's dwell module
-        // truncates `data.LandData.Dwell` in place on every send; the
-        // entry's snapshot takes the truncated value, and the store takes it
-        // too while the entry's map generation is still the frame's — an
-        // edit replaces the map (`UpdateLandObject` 265), and the pin's
-        // mutation then lands on the detached object the cache holds.
-        //
-        // The generation gate is defensive and no test reaches its false
-        // branch: the entry's snapshot already holds the truncated value by
-        // the time a cached send could see a replaced map, so the branch only
-        // runs on the miss, where the entry's map is the one just cloned.
-        // docs/found/Q701b.md records it.
+        // truncates `data.LandData.Dwell` in place on every send, so the
+        // entry's snapshot takes the truncated value and every later cached
+        // send serves it. The store takes it too, but only on the miss, where
+        // the mutated object is the one the store holds; the miss path writes
+        // it back before the entry is built, so a cached send has no store to
+        // write to and the entry holds no map generation.
         let dwell = crate::parcels::info::truncated_dwell(data.land.dwell);
         if dwell != data.land.dwell {
             self.parcel_info.set_dwell(parcel_id, dwell);
-            if let Some(map) = self.parcels.clone()
-                && Arc::ptr_eq(&data.map, &map)
-                && let Some(parcel) = map.by_local_id(data.local_id)
-            {
-                let mut updated = parcel.clone();
-                updated.dwell = dwell;
-                if let Some(next) = map.replaced(data.local_id, updated) {
-                    self.parcels = Some(Arc::new(next));
-                }
-            }
         }
         // 2364-2369: the HACK RegionInfo — the live region name and the
         // handle's world metres, the miss-time access level.

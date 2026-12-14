@@ -221,17 +221,29 @@ static class Program
         // AABBMin) * 0.5 (3855-3860 at LLClientView.cs); the z sources are the
         // case's box, -10 and 20, so the centre is 5.
         new() { Id = "user-location-zero-box-centre", AabbMin = [8f, 8f, -10f], AabbMax = [120f, 120f, 20f] },
-        // The text fields: the name cuts at 62 characters plus the NUL
-        // (Utils.StringToBytes at 63), the description at 254 plus the NUL (at
-        // 255), and a NUL character in the source ends the name early with the
-        // terminator appended.
+        // The text fields, and what the cap counts. The three ASCII cases below
+        // record where the pinned conversion stops: the name at 63 bytes with
+        // the NUL (`Utils.StringToBytes` at 63), the description at 255 (at
+        // 255), and a NUL character in the source ending the name early with
+        // the terminator appended. The wide cases carry two-byte characters, so
+        // the recording settles whether the cap counts bytes or characters and
+        // whether a cut lands inside one: 200 U+00E9 are 400 UTF-8 bytes and a
+        // 62-byte room holds 31 of them whole, while 30 U+4E2D are 90 bytes and
+        // a 62-byte room holds 20 of them with two bytes left over.
         new() { Id = "name-cut", Name = new string('N', 100) },
         new() { Id = "desc-cut", Desc = new string('D', 300) },
         new() { Id = "name-nul", Name = "ab\0cd" },
-        // The one-argument sim name carries no cap of its own (3861): what the
+        new() { Id = "name-wide", Name = new string('é', 200) },
+        new() { Id = "name-straddle", Name = new string('中', 30) },
+        new() { Id = "desc-wide", Desc = new string('é', 200) },
+        new() { Id = "desc-straddle", Desc = new string('中', 100) },
+        // The one-argument sim name carries no cap of its own (3862): what the
         // packet serializer does with the 301 bytes a 300-character region name
-        // produces is recorded as it happens, datagram or throw alike.
+        // produces is recorded as it happens, datagram or throw alike. The wide
+        // region name is 401 bytes, so the length byte that truncates carries a
+        // different value and the data behind it is two-byte characters.
         new() { Id = "simname-long", RegionName = new string('R', 300) },
+        new() { Id = "simname-wide", RegionName = new string('é', 200) },
         // The auction id cast: (int)land.AuctionID (3866) turns uint
         // 4294967295 into -1.
         new() { Id = "auction-wrap", AuctionId = uint.MaxValue },
