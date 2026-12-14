@@ -34380,6 +34380,7 @@ mod tests {
         let agent_b = Uuid::from_u128(0x62);
         let agent_c = Uuid::from_u128(0x63);
         let agent_d = Uuid::from_u128(0x64);
+        let agent_e = Uuid::from_u128(0x66);
         // The fixed instant the wall-clock getters read (Q510's seam), the
         // fixture's reference second.
         const REF: i64 = 1_700_000_000;
@@ -34408,6 +34409,13 @@ mod tests {
                 agent: agent_c,
                 flags: 2,
                 expires: 0,
+            },
+            // Kept by the expiry rule but joined by no bucket: the pin's
+            // bucketing is equality, not a mask (1087-1094).
+            LandAccess {
+                agent: agent_e,
+                flags: 3,
+                expires: (REF + 60) as i32,
             },
         ];
         let next = parcels.replaced(local_id, seeded).unwrap();
@@ -34446,8 +34454,8 @@ mod tests {
         assert_eq!(
             blocks(access),
             vec![(agent_a, (REF + 3600) as i32, 1)],
-            "the expired and boundary rows are out, stored order kept, the \
-             block carries the bucket's flag"
+            "the expired and boundary rows are out and the flags-3 row joins \
+             no bucket, stored order kept, the block carries the bucket's flag"
         );
         let ban = match &packets[1] {
             AvatarPacket::AccessListReply(packet) => packet,
@@ -34763,13 +34771,18 @@ mod tests {
             );
         }
 
-        // A TaxFree estate keeps the stored list (692-693), owner asking.
+        // A TaxFree estate keeps the stored list (692-693), owner asking:
+        // the row stands with its stored expiry, not the packet's.
         parcels.set_estate(None, Vec::new(), true);
         update(&mut scene, owner, 1, t2, vec![(agent_a, 5)]);
         assert_eq!(
-            read(&scene).access.len(),
-            1,
-            "a TaxFree estate keeps the stored list"
+            read(&scene).access,
+            vec![LandAccess {
+                agent: agent_a,
+                flags: 1,
+                expires: 0
+            }],
+            "a TaxFree estate keeps the stored list, expiry included"
         );
         parcels.set_estate(None, Vec::new(), false);
 
