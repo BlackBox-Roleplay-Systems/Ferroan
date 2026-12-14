@@ -26,10 +26,6 @@ use crate::profiles::{
     UserProfileProperties,
 };
 
-/// docs/LIMITS.md records these for `profiles.rpc-bytes` and `profiles.rpc-depth`.
-const DOCUMENTED_MAX_RPC_BYTES: usize = 1024 * 1024;
-const DOCUMENTED_MAX_RPC_DEPTH: usize = 128;
-
 fn local() -> IpAddr {
     IpAddr::from(Ipv4Addr::LOCALHOST)
 }
@@ -1006,15 +1002,52 @@ fn a_default_model_answers_only_what_the_writer_keeps() {
     assert_eq!(notes, "{}", "a null note is an undef the writer drops");
 }
 
+/// The value `docs/LIMITS.md` states for one limit id, read from the document.
+///
+/// `cargo xtask check`'s limit gate pins that every id in the diagnostics catalog
+/// is listed and has a call site, and not the value a row states, so a row could
+/// drift from the constant it describes and nothing would say so. This layer's two
+/// rows state their bound as a bare count or as a binary megabyte, and those are
+/// the two forms read here.
+fn documented_value(id: &str) -> usize {
+    let table = include_str!("../../../../../docs/LIMITS.md");
+    let prefix = format!("| `{id}` |");
+    let row = table
+        .lines()
+        .find(|line| line.starts_with(prefix.as_str()))
+        .unwrap_or_else(|| panic!("docs/LIMITS.md carries a row for {id}"));
+    // The value column, indexed from the header row: id, value, where, and so on.
+    let value = row
+        .split('|')
+        .nth(2)
+        .expect("a limits row has a value column")
+        .trim();
+    match value.strip_suffix(" MiB") {
+        Some(mebibytes) => {
+            mebibytes
+                .trim()
+                .parse::<usize>()
+                .unwrap_or_else(|error| panic!("docs/LIMITS.md's {id} row states {value}: {error}"))
+                * 1024
+                * 1024
+        }
+        None => value
+            .parse()
+            .unwrap_or_else(|error| panic!("docs/LIMITS.md's {id} row states {value}: {error}")),
+    }
+}
+
 #[test]
 fn the_request_bounds_refuse_instead_of_reading() {
     assert_eq!(
-        MAX_RPC_BODY_BYTES, DOCUMENTED_MAX_RPC_BYTES,
-        "docs/LIMITS.md records {DOCUMENTED_MAX_RPC_BYTES} bytes for profiles.rpc-bytes"
+        MAX_RPC_BODY_BYTES,
+        documented_value("profiles.rpc-bytes"),
+        "docs/LIMITS.md's profiles.rpc-bytes row states the body bound this layer enforces"
     );
     assert_eq!(
-        MAX_RPC_DEPTH, DOCUMENTED_MAX_RPC_DEPTH,
-        "docs/LIMITS.md records {DOCUMENTED_MAX_RPC_DEPTH} for profiles.rpc-depth"
+        MAX_RPC_DEPTH,
+        documented_value("profiles.rpc-depth"),
+        "docs/LIMITS.md's profiles.rpc-depth row states the nesting bound this layer enforces"
     );
 
     let registry = JsonRpcRegistry::new();
