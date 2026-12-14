@@ -26,7 +26,7 @@
 // Ported to Rust for Ferroan from
 //   Source/OpenSim.Services.LLLoginService/LLLoginResponse.cs (ToHashtable 492-610,
 //     ToOSDMap 612-732, ArrayListToOSDArray 734-747, WrapOSDMap 749-754,
-//     AddToUIConfig 762-765, AddClassifiedCategory 767–774)
+//     AddToUIConfig 762-765, AddClassifiedCategory 767-774)
 //   Source/OpenSim.Framework/Util.cs (Md5Hash 1181-1193)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
@@ -48,7 +48,7 @@
 //! - `destination_guide_url` (573), `avatar_picker_url` (576) and `currency`
 //!   (591) are XML-RPC only; this form has no line for any of the three.
 //! - `login-flags`, `global-textures` and `ui-config` are bare arrays in the
-//!   XML-RPC reply because the pin's fields are `ArrayList`s (497–514), and
+//!   XML-RPC reply because the pin's fields are `ArrayList`s (498–514), and
 //!   [`wrap_osd_map`] puts each in a one-element array in the LLSD one (640,
 //!   651, 665) because an `OSDMap` is not an `ArrayList`.
 //! - The four identities are `ToString()` texts in the XML-RPC reply (520–523)
@@ -192,7 +192,7 @@ pub enum ReplyHash {
     LibraryOwner { agent_id: String },
     /// `SetDefaultValues`' initial outfit hash (477–478).
     InitialOutfit { folder_name: String, gender: String },
-    /// One buddy, from `BuddyInfo.ToHashTable` (1200–1206).
+    /// One buddy, from `BuddyInfo.ToHashTable` (1200–1207).
     Buddy {
         buddy_rights_have: i32,
         buddy_rights_given: i32,

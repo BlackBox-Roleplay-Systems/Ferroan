@@ -516,7 +516,7 @@ fn the_two_key_sets_differ_where_the_pin_differs() {
 
     // `http_port` (518) and `event_notifications` (531) are XML-RPC only, the
     // latter because 658 is commented out; `http_port` is 0 because no part of
-    // the constructor or of LLLoginService assigns `SimHttpPort` (909–911).
+    // the constructor or of LLLoginService assigns `SimHttpPort` (909–913).
     assert_eq!(xml.member("http_port"), Some(&XmlValue::Int(0)));
     assert!(!llsd.has("http_port"), "the LLSD form has no http_port");
     assert_eq!(
@@ -585,7 +585,7 @@ fn the_two_key_sets_differ_where_the_pin_differs() {
     }
 
     // The three wrapped members are bare arrays here and one-element arrays
-    // there (497–514 against 640, 651 and 665 through WrapOSDMap 749–754).
+    // there (498–514 against 640, 651 and 665 through WrapOSDMap 749–754).
     for key in ["login-flags", "global-textures", "ui-config"] {
         assert!(
             matches!(xml.member(key), Some(XmlValue::Array(_))),
@@ -811,7 +811,7 @@ fn convert_friend_list_item_is_the_pins_three_entries() {
         );
     }
 
-    // The hash's three members, in the order ToHashTable (1199-1202) adds them,
+    // The hash's three members, in the order ToHashTable (1200–1207) adds them,
     // and the two rights as integers rather than texts: the LLSD form's
     // `ArrayListToOSDArray` walks them through `OSDString.FromObject` (742).
     let hash = list.to_array().into_iter().next().expect("one entry");

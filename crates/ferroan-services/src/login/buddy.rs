@@ -47,7 +47,7 @@
 //! `crates/ferroan-services/tests/login_keys.rs`:
 //!
 //! - `AddNewBuddy` (1166–1172) tests `Buddies.Contains(buddy)`. `BuddyInfo`
-//!   (1183–1207) is a class that overrides neither `Equals` nor
+//!   (1184–1208) is a class that overrides neither `Equals` nor
 //!   `GetHashCode`, so `List<BuddyInfo>.Contains` compares references and
 //!   every entry `ConvertFriendListItem` builds is a fresh one. The dedupe
 //!   never fires: two friends rows with the same identifier and the same two
@@ -67,9 +67,9 @@ use crate::friends::FriendInfo;
 
 use super::keys::ReplyHash;
 
-/// `BuddyList.BuddyInfo` (1183–1207): the two rights flags and the identifier.
+/// `BuddyList.BuddyInfo` (1184–1208): the two rights flags and the identifier.
 ///
-/// The pin's field initialisers are `1` and `1` (1184–1185), and
+/// The pin's field initialisers are `1` and `1` (1186–1187), and
 /// `ConvertFriendListItem` overwrites both at 789–790 before the entry is
 /// added, so no entry the reply carries holds a default.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -85,7 +85,7 @@ pub struct BuddyInfo {
 }
 
 impl BuddyInfo {
-    /// `ToHashTable` (1197–1203): the three members in the order the pin adds
+    /// `ToHashTable` (1200–1207): the three members in the order the pin adds
     /// them. The two rights are `int`s and the identifier a `string`, which is
     /// what [`HashValue`] carries to both serializers.
     pub fn to_hash_table(&self) -> ReplyHash {
