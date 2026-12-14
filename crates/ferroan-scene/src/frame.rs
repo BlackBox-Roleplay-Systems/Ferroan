@@ -88,17 +88,20 @@ use ferroan_physics::{
 };
 use ferroan_protocol::msgs::ChatFromSimulator;
 use ferroan_scripting::scene_ids::{
-    SCENE_CHECK_ODE, SCENE_CLEAR_INERTIA, SCENE_CLOSE_REMOTE_DATA_CHANNEL, SCENE_GET_ANIMATION,
-    SCENE_GET_ANIMATION_LIST, SCENE_GET_ANIMATION_OVERRIDE, SCENE_GET_BOUNDING_BOX,
-    SCENE_GET_GEOMETRIC_CENTER, SCENE_GET_INERTIA_DATA, SCENE_GET_LINK_GLTF_OVERRIDES,
-    SCENE_GET_LINK_SIT_FLAGS, SCENE_GET_MATERIAL_OVERRIDE, SCENE_GET_OBJECT_ANIMATION_NAMES,
-    SCENE_GET_OBJECT_DETAILS, SCENE_GET_OBJECT_PERM_MASK, SCENE_GET_PHYSICS_ENGINE_NAME,
-    SCENE_GET_PHYSICS_ENGINE_TYPE, SCENE_GET_PST_WALLCLOCK, SCENE_GET_RENDER_MATERIAL,
-    SCENE_GET_SCALE, SCENE_GROUND, SCENE_GROUND_CONTOUR, SCENE_GROUND_NORMAL, SCENE_GROUND_SLOPE,
-    SCENE_IS_LINK_GLTF_MATERIAL, SCENE_LINK_PARTICLE_SYSTEM, SCENE_LOADED_CREATION_DATE,
-    SCENE_LOADED_CREATION_ID, SCENE_LOADED_CREATION_TIME, SCENE_OPEN_REMOTE_DATA_CHANNEL,
-    SCENE_PARTICLE_SYSTEM, SCENE_REMOTE_DATA_REPLY, SCENE_REMOTE_DATA_SET_REGION,
-    SCENE_RENDER_MATERIAL, SCENE_RESET_ANIMATION_OVERRIDE, SCENE_SEND_REMOTE_DATA,
+    SCENE_CHECK_ODE, SCENE_CLEAR_INERTIA, SCENE_CLOSE_REMOTE_DATA_CHANNEL,
+    SCENE_GET_AND_RESET_TIME, SCENE_GET_ANIMATION, SCENE_GET_ANIMATION_LIST,
+    SCENE_GET_ANIMATION_OVERRIDE, SCENE_GET_BOUNDING_BOX, SCENE_GET_DATE,
+    SCENE_GET_GEOMETRIC_CENTER, SCENE_GET_GMT_CLOCK, SCENE_GET_INERTIA_DATA,
+    SCENE_GET_LINK_GLTF_OVERRIDES, SCENE_GET_LINK_SIT_FLAGS, SCENE_GET_MATERIAL_OVERRIDE,
+    SCENE_GET_OBJECT_ANIMATION_NAMES, SCENE_GET_OBJECT_DETAILS, SCENE_GET_OBJECT_PERM_MASK,
+    SCENE_GET_PHYSICS_ENGINE_NAME, SCENE_GET_PHYSICS_ENGINE_TYPE, SCENE_GET_PST_WALLCLOCK,
+    SCENE_GET_RENDER_MATERIAL, SCENE_GET_SCALE, SCENE_GET_TIME, SCENE_GET_TIMESTAMP,
+    SCENE_GET_UNIX_TIME, SCENE_GET_WALLCLOCK, SCENE_GROUND, SCENE_GROUND_CONTOUR,
+    SCENE_GROUND_NORMAL, SCENE_GROUND_SLOPE, SCENE_IS_LINK_GLTF_MATERIAL,
+    SCENE_LINK_PARTICLE_SYSTEM, SCENE_LOADED_CREATION_DATE, SCENE_LOADED_CREATION_ID,
+    SCENE_LOADED_CREATION_TIME, SCENE_OPEN_REMOTE_DATA_CHANNEL, SCENE_PARTICLE_SYSTEM,
+    SCENE_REMOTE_DATA_REPLY, SCENE_REMOTE_DATA_SET_REGION, SCENE_RENDER_MATERIAL,
+    SCENE_RESET_ANIMATION_OVERRIDE, SCENE_RESET_TIME, SCENE_SEND_REMOTE_DATA,
     SCENE_SET_ANIMATION_OVERRIDE, SCENE_SET_CLICK_ACTION, SCENE_SET_INERTIA,
     SCENE_SET_INERTIA_AS_BOX, SCENE_SET_INERTIA_AS_CYLINDER, SCENE_SET_INERTIA_AS_SPHERE,
     SCENE_SET_KEYFRAMED_MOTION, SCENE_SET_LINK_GLTF_OVERRIDES, SCENE_SET_LINK_RENDER_MATERIAL,
@@ -110,7 +113,9 @@ use ferroan_scripting::scene_ids::{
 use ferroan_scripting::{
     CallContext, EngineLayout, EngineThrottles, ExecError, HostSay, ListValue, NoWorld, OsslGate,
     RegionClock, RegionSink, RemoteDataPost, RezError, RezRouting, SceneAnswer, SceneBridge,
-    SceneCall, SceneOwner, SceneValue, ScriptThread, ThreatLevel,
+    SceneCall, SceneOwner, SceneValue, ScriptThread, SharedRuntime, ThreatLevel, WallNow,
+    WallclockZone, ZoneLookup, date_text, gmt_seconds, lookup_zone, timestamp_text, unix_seconds,
+    wallclock_seconds,
 };
 use glam::Vec3;
 use tokio::sync::oneshot;
@@ -1747,6 +1752,15 @@ enum Request {
         agent: Uuid,
         reply: oneshot::Sender<Option<AgentAnimationState>>,
     },
+    /// The script thread's handle, for the Time row's replay test (Q510):
+    /// the frozen-clock seam (`set_region_clock`) and the posted listen
+    /// events (`post_listen`) run on the thread, and the test drives a
+    /// session as the pin's harness drives one. `None` while the worker has
+    /// no thread. Test-only.
+    #[cfg(test)]
+    ScriptThreadHandle {
+        reply: oneshot::Sender<Option<Arc<ScriptThread>>>,
+    },
     /// The stored flag state of one part, for the osVolumeDetect replay
     /// test (Q531). Test-only.
     #[cfg(test)]
@@ -2515,6 +2529,27 @@ struct Scene {
     crossings: HashMap<u32, (Uuid, Vec<u32>)>,
     /// The reporter's frame sums and the script thread they reach.
     script_clock: FrameScriptClock,
+    /// The script thread's run-time state (Q510): the shared clock
+    /// [`ScriptThread::set_region_clock`] freezes and the per-session
+    /// run-time marks the thread publishes, which the Time row's scene
+    /// calls are answered from — the thread is blocked inside the call, so
+    /// the frame computes the answer from what the thread published (D181).
+    /// `None` until the worker starts the thread, and `None` after a thread
+    /// that failed to start: its scene calls are refused as every scene
+    /// call of a thread without a bridge is.
+    script_runtime: Option<Arc<SharedRuntime>>,
+    /// The zone `llGetWallclock` reports in: `GetWallclockTimeZone` from
+    /// `[InWorldz.Phlox]`, else the same key from `[YEngine]`, resolved once
+    /// at open (`LSLSystemAPI.cs` 1895-1910 at Pin10). `None` is UTC — the
+    /// key absent, or an unknown id, which the pin answers with its warning
+    /// (`WallclockZone.cs` 38-40) logged here at open.
+    wallclock_zone: Option<WallclockZone>,
+    /// The wall-clock verification cell (Q510): a fixed instant, Unix
+    /// nanos, the four "now" getters read when a test injects one — the
+    /// pin's `WallclockUtcNow` seam (`LSLSystemAPI.cs` 1886) — and `None`
+    /// reads the host clock. Shared with [`TerrainFrame::wall_override`],
+    /// as `time_dilation` is shared with the region.
+    wall_override: Arc<Mutex<Option<i64>>>,
     /// `WindModule` for this region (`[Wind]` and `[Weather]`), built from the
     /// region ini at open and ticked with the frame. The frame thread owns it.
     wind: crate::wind::WindModule,
@@ -2723,6 +2758,13 @@ impl SceneBridge for FrameBridge {
     }
 }
 
+/// The scene-call refusal for a session with no run-time mark (Q510): the
+/// thread's admission and retirement rules make the shape unreachable —
+/// every session whose scene calls reach the frame holds a mark — so the
+/// frame refuses the internal mismatch rather than answer a guess from.
+/// The refusal stops the script with its text, as a scene refusal does.
+const NO_RUNTIME_MARK: &str = "the calling session holds no run-time mark";
+
 impl FrameBridge {
     /// One call on the frame's request channel, blocked for the answer. The
     /// frame answers every request on its own loop and never waits on the
@@ -2794,6 +2836,14 @@ pub struct TerrainFrame {
     buy_waiting: Arc<AtomicUsize>,
     /// Rez requests sent and not yet handed to the script thread.
     rez_waiting: Arc<AtomicUsize>,
+    /// The wall-clock verification cell (Q510) shared with the frame's
+    /// [`Scene::wall_override`]: a fixed instant the four "now" getters
+    /// read when a test injects one, the pin's `WallclockUtcNow` seam.
+    /// The frame itself never writes it, and the production code never
+    /// reads it from this side — the cell lives on the scene — so the
+    /// handle side exists for the tests alone.
+    #[cfg(test)]
+    wall_override: Arc<Mutex<Option<i64>>>,
     /// The reporter's shared sums, the same [`Arc`] the frame thread holds and
     /// the stats timer publishes into. The region's status layer reads the
     /// last published figures and the last frame's scene counts through it
@@ -2936,6 +2986,34 @@ impl TerrainFrame {
         // the engine's two anti-abuse switches beside the gate, in the same
         // throw-on-a-bad-boolean shape (Q348).
         let throttles = EngineThrottles::from_config(&frame_physics.config)?;
+        // `WallclockTimeZone` (`LSLSystemAPI.cs` 1895-1910 at Pin10):
+        // `GetWallclockTimeZone` from `[InWorldz.Phlox]`, else the same key
+        // from `[YEngine]`, else UTC — the pin reads it once per script API
+        // life and caches it, and Ferroan resolves it here, once per scene
+        // open. An unknown id is UTC with the pin's warning
+        // (`WallclockZone.cs` 38-40): the pin warns once per id for the
+        // life of the process, Ferroan once per open — the warning is
+        // server-log text either way, and docs/found/Q510.md records the
+        // difference.
+        let zone_id = frame_physics
+            .config
+            .get("InWorldz.Phlox", "GetWallclockTimeZone")
+            .or_else(|| frame_physics.config.get("YEngine", "GetWallclockTimeZone"))
+            .unwrap_or("")
+            .to_owned();
+        let wallclock_zone = match lookup_zone(&zone_id) {
+            ZoneLookup::Known(zone) => Some(zone),
+            ZoneLookup::Unknown => {
+                log::warn!(
+                    "ferroan-scene: GetWallclockTimeZone '{zone_id}' is not a known time zone; llGetWallclock uses UTC"
+                );
+                None
+            }
+            ZoneLookup::Empty => None,
+        };
+        // The wall-clock verification cell (Q510), shared with the frame's
+        // handle so a test injects the pin's `WallclockUtcNow` instant.
+        let wall_override = Arc::new(Mutex::new(None));
         let has_map = map.is_some();
         let (tx, rx) = mpsc::channel();
         let (inbound, inbound_rx) = mpsc::sync_channel(SCENE_INBOUND);
@@ -3047,6 +3125,9 @@ impl TerrainFrame {
             _cross_hold: None,
             crossings: HashMap::new(),
             script_clock: FrameScriptClock::idle(),
+            script_runtime: None,
+            wallclock_zone,
+            wall_override: Arc::clone(&wall_override),
             wind,
         };
         // Start the packet clock before the first AgentUpdate can be stamped.
@@ -3102,6 +3183,8 @@ impl TerrainFrame {
             take_waiting,
             buy_waiting,
             rez_waiting: Arc::new(AtomicUsize::new(0)),
+            #[cfg(test)]
+            wall_override,
             stats,
         })
     }
@@ -5274,6 +5357,35 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// The script thread's handle, for the Time row's replay (Q510): the
+    /// frozen-clock seam (`set_region_clock`) and the posted listen events
+    /// (`post_listen`) run on the thread, and the test drives a session as
+    /// the pin's harness drives one. `None` while the worker has no thread.
+    /// Tests only.
+    #[cfg(test)]
+    pub(crate) fn script_thread_handle(
+        &self,
+    ) -> Result<Pending<Option<Arc<ScriptThread>>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::ScriptThreadHandle { reply })?;
+        Ok(answer)
+    }
+
+    /// Injects the fixed instant — Unix nanos — the wall-clock verification
+    /// cell holds, the pin's `WallclockUtcNow` seam (`LSLSystemAPI.cs`
+    /// 1886), or lifts it with `None`, which reads the host clock. The
+    /// Mutex carries the hand-over: the frame thread reads the cell on
+    /// every "now" getter's answer. Tests only: the pin's wall getters have
+    /// no production seam, and the replay pins the instant
+    /// (docs/found/Q510.md).
+    #[cfg(test)]
+    pub(crate) fn set_wallclock_override(&self, nanos: Option<i64>) {
+        *self
+            .wall_override
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = nanos;
+    }
+
     /// One part's flag state, read the way the recording's flags lines carry
     /// it (Q531). Tests only: the osVolumeDetect replay drives the script
     /// through the real path and reads the part's flags back through the
@@ -6527,6 +6639,10 @@ fn answer(
                     overrides: avatar.overrides.sorted_pairs(),
                 });
             let _ = reply.send(state);
+        }
+        #[cfg(test)]
+        Request::ScriptThreadHandle { reply } => {
+            let _ = reply.send(scene.script_clock.thread.clone());
         }
         #[cfg(test)]
         Request::PartFlagRead { local_id, reply } => {
@@ -7849,6 +7965,12 @@ fn run(
                 );
             }
             let thread = Arc::new(thread);
+            // The run-time state the Time row's scene calls are answered
+            // from (Q510): the shared clock and the per-session marks,
+            // published by the thread at session admission and retired
+            // where the session ends. The frame computes the answers while
+            // the thread is blocked inside the call (D181).
+            scene.script_runtime = Some(thread.shared_runtime());
             // The reporter's own timer (`SimStatsReporter.cs` 185–189).
             match Reporter::start(
                 Arc::clone(&scene.script_clock.stats),
@@ -12173,6 +12295,14 @@ impl Scene {
             SCENE_GET_ANIMATION_OVERRIDE => self.scene_get_animation_override(call),
             SCENE_SET_ANIMATION_OVERRIDE => self.scene_set_animation_override(call),
             SCENE_RESET_ANIMATION_OVERRIDE => self.scene_reset_animation_override(call),
+            SCENE_GET_WALLCLOCK => self.scene_get_wallclock(call),
+            SCENE_GET_TIME => self.scene_get_time(call),
+            SCENE_RESET_TIME => self.scene_reset_time(call),
+            SCENE_GET_AND_RESET_TIME => self.scene_get_and_reset_time(call),
+            SCENE_GET_DATE => self.scene_get_date(call),
+            SCENE_GET_TIMESTAMP => self.scene_get_timestamp(call),
+            SCENE_GET_GMT_CLOCK => self.scene_get_gmt_clock(call),
+            SCENE_GET_UNIX_TIME => self.scene_get_unix_time(call),
             SCENE_GET_PHYSICS_ENGINE_TYPE => self.scene_get_physics_engine_type(call),
             SCENE_GET_PHYSICS_ENGINE_NAME => self.scene_get_physics_engine_name(),
             SCENE_CHECK_ODE => self.scene_check_ode(),
@@ -13794,6 +13924,135 @@ impl Scene {
         }
         avatar.overrides.set_override(&state, Uuid::nil());
         silent()
+    }
+
+    // ── The Q510 Time row bindings ────────────────────────────────────────
+    //
+    // The pin's bodies are `LSLSystemAPI.cs` 1883-1884 and 1912-1914 (the
+    // five wall getters) and 1928-1944 (the three script-time functions) at
+    // Pin10 7dbaf74dd6, the zone in `WallclockZone.cs` and the run-time
+    // arithmetic in `RuntimeState.cs` 284-302, 403 and 565-569. None of
+    // these handlers touch the stored scene: the wall getters read the
+    // frame's wall instant, and the script-time functions read and write
+    // the script thread's shared run-time state — the thread is blocked
+    // inside the call, so the answer is computed from the marks the thread
+    // published at admission (D181). The pin's four "now" getters have no
+    // seam: the recording holds the tool's asserted verdict lines for them
+    // and the replay injects the fixed instant through the verification
+    // cell (docs/found/Q510.md).
+
+    /// The wall-clock instant the getters read: the fixed instant the
+    /// verification cell injects — the pin's `WallclockUtcNow` seam
+    /// (`LSLSystemAPI.cs` 1886) — or the host clock. The pin reads
+    /// `DateTime.UtcNow` per call, and every getter here reads its own
+    /// instant the same way; under an injected instant all of them read the
+    /// one instant, which is what makes the replay's answers exact.
+    fn wall_now(&self) -> WallNow {
+        let injected = *self
+            .wall_override
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        match injected {
+            Some(nanos) => WallNow::from_unix_nanos(nanos),
+            None => WallNow::now(),
+        }
+    }
+
+    /// `llGetWallclock` (Q510):
+    /// `WallclockZone.SecondsSinceMidnight(WallclockUtcNow(), WallclockTimeZone)`
+    /// (`LSLSystemAPI.cs` 1912): the truncated whole seconds since midnight
+    /// in the zone resolved at open, UTC when the region configured none
+    /// (`WallclockZone.cs` 45-49).
+    fn scene_get_wallclock(&self, _call: &SceneCall) -> SceneAnswer {
+        SceneAnswer::Value(SceneValue::Float(wallclock_seconds(
+            self.wall_now(),
+            self.wallclock_zone.as_ref(),
+        )))
+    }
+
+    /// `llGetTime` (Q510): `m_thisScript?.ScriptState?.TotalRuntime ?? 0f`
+    /// (`LSLSystemAPI.cs` 1932), where `TotalRuntime` is `OtherRuntime +
+    /// ((Clock.GetLongTickCount() - StartTimeOnSimulator) / 1000.0f)`
+    /// (`RuntimeState.cs` 284-302). The shared run-time state holds the
+    /// session's mark and the clock reading — the frozen cell
+    /// `ScriptThread::set_region_clock` writes, else the thread's own
+    /// monotonic basis — and the mark carries the pin's float arithmetic,
+    /// computed here at the reading now.
+    fn scene_get_time(&self, call: &SceneCall) -> SceneAnswer {
+        match self
+            .script_runtime
+            .as_ref()
+            .and_then(|runtime| runtime.runtime_s(call.session))
+        {
+            Some(secs) => SceneAnswer::Value(SceneValue::Float(secs)),
+            None => SceneAnswer::Failed(NO_RUNTIME_MARK.into()),
+        }
+    }
+
+    /// `llResetTime` (Q510): `m_thisScript?.ScriptState?.ResetRuntime()`
+    /// (`LSLSystemAPI.cs` 1934-1937) — `OtherRuntime` to 0 and the start to
+    /// the clock's reading now (`RuntimeState.cs` 565-569), so the next
+    /// `llGetTime` measures from this call.
+    fn scene_reset_time(&self, call: &SceneCall) -> SceneAnswer {
+        let reset = self
+            .script_runtime
+            .as_ref()
+            .is_some_and(|runtime| runtime.reset(call.session));
+        if reset {
+            SceneAnswer::Value(SceneValue::Void)
+        } else {
+            SceneAnswer::Failed(NO_RUNTIME_MARK.into())
+        }
+    }
+
+    /// `llGetAndResetTime` (Q510): `llGetTime()` then `llResetTime()`,
+    /// returning the elapsed (`LSLSystemAPI.cs` 1939-1944). The shared
+    /// state takes the elapsed and the reset as one step at one reading:
+    /// under the frozen clock the pin's own two reads are the same
+    /// reading, and a live region gains no more than its clock's jitter.
+    fn scene_get_and_reset_time(&self, call: &SceneCall) -> SceneAnswer {
+        match self
+            .script_runtime
+            .as_ref()
+            .and_then(|runtime| runtime.get_and_reset_s(call.session))
+        {
+            Some(elapsed) => SceneAnswer::Value(SceneValue::Float(elapsed)),
+            None => SceneAnswer::Failed(NO_RUNTIME_MARK.into()),
+        }
+    }
+
+    /// `llGetDate` (Q510): `DateTime.UtcNow.ToString("yyyy-MM-dd")`
+    /// (`LSLSystemAPI.cs` 1883). No pin seam: the recording holds the
+    /// tool's asserted verdicts, and the replay injects the instant and
+    /// asserts this exact text (docs/found/Q510.md).
+    fn scene_get_date(&self, _call: &SceneCall) -> SceneAnswer {
+        SceneAnswer::Value(SceneValue::Text(date_text(self.wall_now()).into_bytes()))
+    }
+
+    /// `llGetTimestamp` (Q510):
+    /// `DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ss.ffffffZ")`
+    /// (`LSLSystemAPI.cs` 1884) — the literal `T` and `Z`, six fractional
+    /// digits truncated from the reading. As `llGetDate`: verdict-recording,
+    /// instant-injecting replay (docs/found/Q510.md).
+    fn scene_get_timestamp(&self, _call: &SceneCall) -> SceneAnswer {
+        SceneAnswer::Value(SceneValue::Text(
+            timestamp_text(self.wall_now()).into_bytes(),
+        ))
+    }
+
+    /// `llGetGMTclock` (Q510): `(float)DateTime.UtcNow.TimeOfDay.TotalSeconds`
+    /// (`LSLSystemAPI.cs` 1913) — not truncated, as `llGetWallclock` is:
+    /// the day's ticks over 10^7 as a double, then the float cast, the
+    /// fraction kept.
+    fn scene_get_gmt_clock(&self, _call: &SceneCall) -> SceneAnswer {
+        SceneAnswer::Value(SceneValue::Float(gmt_seconds(self.wall_now())))
+    }
+
+    /// `llGetUnixTime` (Q510): `(int)DateTimeOffset.UtcNow.ToUnixTimeSeconds()`
+    /// (`LSLSystemAPI.cs` 1914) — the C# int cast, wrapping past 2^31 the
+    /// way Ferroan's `as i32` does.
+    fn scene_get_unix_time(&self, _call: &SceneCall) -> SceneAnswer {
+        SceneAnswer::Value(SceneValue::Int(unix_seconds(self.wall_now())))
     }
 
     // ── The Q505 render-material and GLTF-override bindings ───────────────
@@ -16968,6 +17227,7 @@ mod tests {
     mod scale_replay;
     mod stored_arrival;
     mod text_replay;
+    mod time_replay;
     mod viewer_cache_fixture;
     use std::time::Duration;
 
@@ -17068,6 +17328,9 @@ mod tests {
             appearance: HashMap::new(),
             save_tx: None,
             script_clock: FrameScriptClock::idle(),
+            script_runtime: None,
+            wallclock_zone: None,
+            wall_override: Arc::new(Mutex::new(None)),
             backup: crate::persist::BackupPolicy {
                 use_backup: false,
                 periodic: false,
@@ -24789,6 +25052,229 @@ mod tests {
         );
     }
 
+    /// Q198b: the explicit-target seat against the captured sit exchange.
+    /// `fixtures/seeded-sit/rider-sit.cap` keeps the real wire bytes of the
+    /// seeded sit-target run (Pin10 BasicPhysics,
+    /// `fixtures/seeded-sit/README.md`): the rider's `AgentRequestSit` on the
+    /// seeded prim — which carries an `llSitTarget` offset and rotation —, the
+    /// `AvatarSitResponse` C# answered it with, and the rider's `AgentSit`.
+    /// This drives the capture's own request through the real frame path over
+    /// the prim the capture describes (the seeded sit target, rotation, camera
+    /// offsets and mouselook flag) and compares the response Ferroan composes
+    /// with the response C# wrote, field by field. The explicit-target branch
+    /// (3503-3507) answers with the prim's sit target, not the request's
+    /// offset, so the response's sit position is the seeded (0.75, -1.5, 2.25)
+    /// and not the requested (1.5, -2.25, 3.125) — the one difference that
+    /// tells the explicit branch apart from the engine branch the Q198a test
+    /// covers. `HandleAgentSit`'s legacy branch (3835-3866) then lifts the
+    /// seat off the target: the target's up axis (1, 0, 0) times the empirical
+    /// 0.05, plus `SIT_TARGET_ADJUSTMENT` (0, 0, 0.4), giving the
+    /// group-relative seat (0.70, -1.5, 2.65).
+    #[test]
+    fn an_explicit_seat_matches_the_captured_sit_exchange() {
+        use ferroan_protocol::msgs::{AgentRequestSit, AvatarSitResponse, ObjectUpdate};
+        use ferroan_protocol::{Msg, parse_packet};
+
+        let capture = ferroan_capture::read_capture(include_bytes!(
+            "../../../fixtures/seeded-sit/rider-sit.cap"
+        ))
+        .unwrap();
+        let request_record = capture
+            .iter()
+            .find(|r| {
+                r.kind == ferroan_capture::Kind::UdpIn
+                    && parse_packet(&r.bytes).is_ok_and(|p| p.id == AgentRequestSit::ID)
+            })
+            .expect("the capture keeps the rider's AgentRequestSit");
+        let response_record = capture
+            .iter()
+            .find(|r| {
+                r.kind == ferroan_capture::Kind::UdpOut
+                    && parse_packet(&r.bytes).is_ok_and(|p| p.id == AvatarSitResponse::ID)
+            })
+            .expect("the capture keeps C#'s AvatarSitResponse");
+        let request = parse_packet(&request_record.bytes)
+            .unwrap()
+            .decode::<AgentRequestSit>()
+            .unwrap();
+        let captured = parse_packet(&response_record.bytes)
+            .unwrap()
+            .decode::<AvatarSitResponse>()
+            .unwrap();
+        // The rider clicked the seeded prim, and `SendSitResponse` names
+        // `part.ParentGroup.UUID` (3557): the request's target and the
+        // response's seated object are the same uuid in the capture.
+        assert_eq!(request.target_object.target_id, captured.sit_object.id);
+
+        // The capture's own seated block carries the group-relative seat
+        // offset Ferroan's seat must match: the avatar `ObjectUpdate` block
+        // parented to a prim (47 is the avatar part code; the arrival and the
+        // stand-up blocks are parented to nothing), whose 76-byte avatar
+        // `ObjectData` keeps `OffsetPosition` at byte 16
+        // (`CreateAvatarUpdateBlock`, `LLClientView.cs` 7507).
+        let captured_seat = capture
+            .iter()
+            .filter(|r| r.kind == ferroan_capture::Kind::UdpOut)
+            .filter_map(|r| parse_packet(&r.bytes).ok())
+            .filter(|p| p.id == ObjectUpdate::ID)
+            .filter_map(|p| p.decode::<ObjectUpdate>().ok())
+            .find_map(|u| {
+                u.object_data
+                    .into_iter()
+                    .find(|b| b.p_code == 47 && b.parent_id != 0)
+            })
+            .map(|b| {
+                ferroan_protocol::Reader::new(&b.object_data[16..28])
+                    .vec3()
+                    .expect("the seated block's position")
+                    .to_array()
+            })
+            .expect("the capture keeps the seated block");
+
+        let root_uuid = request.target_object.target_id;
+        let mut part = crate::xml::blank_part();
+        part.uuid = root_uuid;
+        part.group_position = [142.0, 128.0, 40.0];
+        part.shape.pcode = 9;
+        part.shape.scale = [0.5, 0.5, 0.5];
+        // The seeded `llSitTarget` state: the offset and rotation set, the
+        // derived `IsSitTargetSet` true, no sit-active range, the seeded camera
+        // offsets and the mouselook flag (sit.sql).
+        part.sit_target_position = [0.75, -1.5, 2.25];
+        part.sit_target_rotation = [0.5, 0.5, 0.5, 0.5];
+        part.sit_target_active = true;
+        part.sit_active_range = 0.0;
+        part.camera_eye = [0.125, 0.25, -0.5];
+        part.camera_at = [-0.125, -0.25, 0.5];
+        part.force_mouselook = true;
+        let group = crate::ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        };
+        let mut scene = object_scene(
+            vec![group],
+            crate::culling::settings(false, false, 5000.0, 32.0),
+        );
+        let agent = Uuid::from_u128(0x7198_000d);
+        let feed = open_stored_viewer(&mut scene, agent);
+        let (reply, _stored) = pending();
+        assert!(answer(
+            Request::Arrive {
+                agent,
+                pose: pose_at([142.0, 128.0, 40.0]),
+                look_at: [1.0, 0.0, 0.0],
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        let root_local = scene.objects.root_of_uuid(root_uuid).unwrap();
+        // The arrival's packets are not this test's subject.
+        let _ = feed.take_avatar_packets(usize::MAX);
+
+        apply(
+            Inbound::SitRequest {
+                agent,
+                target: request.target_object.target_id,
+                offset: request.target_object.offset.to_array(),
+            },
+            &mut scene,
+        );
+        let packets = feed.take_avatar_packets(usize::MAX);
+        assert_eq!(packets.len(), 2, "the response and the seated block");
+
+        // The response C# wrote, field by field: the seeded prim as the seated
+        // object, autopilot, the seeded sit target kept (the explicit branch
+        // replaces the request's offset, 3503-3507), the seeded rotation
+        // composed with the identity root rotation (3555), and the part's
+        // camera offsets and mouselook flag (3530-3533).
+        let AvatarPacket::SitResponse(response) = &packets[0] else {
+            panic!("expected the sit response, got {:?}", packets[0]);
+        };
+        assert_eq!(response.sit_object.id, captured.sit_object.id);
+        let (mine, theirs) = (&response.sit_transform, &captured.sit_transform);
+        assert_eq!(mine.auto_pilot, theirs.auto_pilot);
+        assert_eq!(mine.force_mouselook, theirs.force_mouselook);
+        assert_eq!(mine.sit_position.to_array(), theirs.sit_position.to_array());
+        assert_eq!(mine.sit_rotation.to_array(), theirs.sit_rotation.to_array());
+        assert_eq!(
+            mine.camera_eye_offset.to_array(),
+            theirs.camera_eye_offset.to_array()
+        );
+        assert_eq!(
+            mine.camera_at_offset.to_array(),
+            theirs.camera_at_offset.to_array()
+        );
+        // The explicit branch kept the seeded target, not the request's
+        // distinct offset: the response's sit position is the seeded value.
+        assert_eq!(
+            mine.sit_position.to_array(),
+            [0.75, -1.5, 2.25],
+            "the response carries the seeded sit target, not the request offset"
+        );
+
+        // `HandleAgentSit`'s legacy seat (3835-3866): the seeded target minus
+        // its up axis (1, 0, 0) times 0.05, plus `SIT_TARGET_ADJUSTMENT`
+        // (0, 0, 0.4) — the group-relative block position and the seat offset
+        // alike. The lift and the adjustment are f32 arithmetic, so they are
+        // compared with a tolerance.
+        let AvatarPacket::Full(full) = &packets[1] else {
+            panic!("expected the seated block, got {:?}", packets[1]);
+        };
+        assert_eq!(full.parent, root_local);
+        // The capture's seated block is the primary tie; the figure derived by
+        // hand from the legacy branch (3835-3866) is the secondary check.
+        for (value, captured) in full.position.iter().zip(&captured_seat) {
+            assert!(
+                (value - captured).abs() < 1.0e-4,
+                "block position {value}, the capture's {captured}"
+            );
+        }
+        for (value, expected) in full.position.iter().zip([0.70, -1.5, 2.65]) {
+            assert!(
+                (value - expected).abs() < 1.0e-4,
+                "block position {value}, expected {expected}"
+            );
+        }
+        let avatar = scene.presences.get(&agent).unwrap();
+        let Some(seat) = &avatar.seat else {
+            panic!("the avatar is seated");
+        };
+        assert_eq!(seat.part, root_uuid);
+        assert_eq!(seat.root_local, root_local);
+        for (value, captured) in seat.offset.iter().zip(&captured_seat) {
+            assert!(
+                (value - captured).abs() < 1.0e-4,
+                "seat offset {value}, the capture's {captured}"
+            );
+        }
+        for (value, expected) in seat.offset.iter().zip([0.70, -1.5, 2.65]) {
+            assert!(
+                (value - expected).abs() < 1.0e-4,
+                "seat offset {value}, expected {expected}"
+            );
+        }
+        for (value, expected) in avatar.pose.position.iter().zip([142.70, 126.5, 42.65]) {
+            assert!(
+                (value - expected).abs() < 1.0e-3,
+                "world position {value}, expected {expected}"
+            );
+        }
+
+        // The rider's `AgentSit` confirms a seat that already ran: `IsSitting`
+        // (3800) holds, so nothing more goes out.
+        apply(Inbound::AgentSit { agent }, &mut scene);
+        assert!(
+            feed.take_avatar_packets(usize::MAX).is_empty(),
+            "the confirmation after the seat sends nothing"
+        );
+    }
+
     /// Q198a: the engine seat on a rotated root tracks the position the
     /// pin's seated getter derives. The pin's `HandleAgentSit` engine branch
     /// keeps the group-relative offset (`m_pos -= part.GroupPosition`,
@@ -26285,9 +26771,9 @@ mod tests {
     /// Q700 first-pass review: the managed `NPCs` stat publishes the scene's
     /// NPC count, and the only production source of that figure is
     /// `live_stats`' `self.npcs.len()` (`crates/ferroan-scene/src/frame.rs`
-    /// 8371), which `note_script_frame` writes into the reporter's shared sums
-    /// every frame (7907, `set_live` at `sim_stats.rs` 261) and
-    /// `TerrainFrame::stats_snapshot` reads out (3626–3628). Nothing else
+    /// 8493), which `note_script_frame` writes into the reporter's shared sums
+    /// every frame (8029, `set_live` at `sim_stats.rs` 261) and
+    /// `TerrainFrame::stats_snapshot` reads out (3709–3711). Nothing else
     /// exercises the leg: the region's recording tests build a `StatsSnapshot`
     /// by hand (`crates/ferroan-region/src/status.rs` 1219) and
     /// `the_published_array_is_the_packet_the_viewer_receives` sets `npcs: 4`
@@ -32390,6 +32876,9 @@ mod tests {
             appearance: HashMap::new(),
             save_tx: None,
             script_clock: FrameScriptClock::idle(),
+            script_runtime: None,
+            wallclock_zone: None,
+            wall_override: Arc::new(Mutex::new(None)),
             backup: crate::persist::BackupPolicy {
                 use_backup: false,
                 periodic: false,
