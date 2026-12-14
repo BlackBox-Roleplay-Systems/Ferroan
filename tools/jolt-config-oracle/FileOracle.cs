@@ -156,6 +156,13 @@ static class FileOracle
         manifest.Append("compile OpenSim.Region.PhysicsModules.Jolt/CollisionFrameTracker.cs\n");
         manifest.Append("compile OpenSim.Region.Framework/Scenes/SceneObjectPart.cs\n");
         manifest.Append("compile OpenSim.Region.Framework/Scenes/CollisionSounds.cs\n");
+        // Q152 (P3.18c): the contact shapes the backend reports for an avatar,
+        // the ContactPoint and AddCollider rules they land in, and the presence
+        // whose PhysicsCollisionUpdate turns a delivered set into the collision
+        // plane.
+        manifest.Append("compile OpenSim.Region.PhysicsModules.Jolt.Backend/JoltPhysicsBackend.cs\n");
+        manifest.Append("compile OpenSim.Region.PhysicsModules.SharedBase/PhysicsActor.cs\n");
+        manifest.Append("compile OpenSim.Region.Framework/Scenes/ScenePresence.cs\n");
         manifest.Append("compile OpenSim.Region.PhysicsModules.Meshing/Meshmerizer/Meshmerizer.cs\n");
         manifest.Append("compile OpenSim.Region.PhysicsModules.Meshing/Meshmerizer/Mesh.cs\n");
         manifest.Append("compile OpenSim.Region.PhysicsModules.Meshing/Meshmerizer/PrimMesher.cs\n");
