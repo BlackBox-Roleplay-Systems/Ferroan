@@ -353,6 +353,15 @@ pub struct RegionConfig {
     /// `[InterestManagement] RootReprioritizationDistance`, already clamped
     /// to at least 32 m. Absent is 32. The shipped file sets 10.0.
     pub root_reprioritization_distance: f32,
+    /// `[Sounds] MaxDistance`, the cut-off `SoundModule` uses for a triggered
+    /// sound. Absent leaves 100, which is both the code default
+    /// (`SoundModule.cs` 64–80: the no-section branch sets 100.0f at 71 and
+    /// the section branch defaults the key to 100.0f at 78) and the shipped
+    /// value (`RegionServerDefaults.ini` 2957–2962). A radius of 0 on a part
+    /// becomes this and is written back onto the part
+    /// (`SoundModule.cs` 192–196). The section's `Module` key is not read
+    /// here: whether a disabled module registers is P5.73a.
+    pub sound_max_distance: f32,
     /// `[InterestManagement] ObjectsCullingByDistance`. Absent is false.
     /// Applied when true; the viewer object cache no longer turns it off
     /// (Q387), because a returning group is queued `CancelKill | UpdateProbe`
@@ -770,6 +779,7 @@ impl RegionConfig {
                 32.0,
             )?
             .max(32.0),
+            sound_max_distance: sounds_max_distance(server)?,
             objects_culling_by_distance: boolean_or(
                 server,
                 "InterestManagement",
@@ -1753,6 +1763,55 @@ fn interest_f32(
             .ok()
             .filter(|value| value.is_finite())
             .ok_or_else(|| value("InterestManagement", key, "expected a finite number")),
+    }
+}
+
+/// `[Sounds] MaxDistance`, read the way `SoundModule.Initialise`
+/// (`SoundModule.cs` 64–80) reads it: an absent section is 100.0f and so is an
+/// absent key inside it, and `RegionServerDefaults.ini` 2957–2962 ships that
+/// same 100.0. `ferroan_scene`'s own fallback for a scene with no region
+/// installed is the same number.
+///
+/// The pin reads the key through Nini's `GetFloat`, which is not Rust's float
+/// parser, so this reader matches the answer measured on the pin shape for
+/// shape (`docs/found/Q610.md` F8; the shapes are recorded in the fixture).
+/// A key that is not a number stops startup
+/// as the other float keys do, and so does the bare `inf` family — `inf`,
+/// `+inf`, `-inf` in any case — which the pin throws on but Rust's parser
+/// answers as an infinity. The non-finite tokens the pin answers, `Infinity`,
+/// `-Infinity`, `NaN` and an overflowing literal such as `1E+40`, are answered
+/// here as the non-finite floats they spell, because the pin runs with them
+/// and the frame's arithmetic is NaN- and infinity-safe the way
+/// `SoundModule`'s is.
+///
+/// The converse is measured and not matched: the comma-grouped spellings the
+/// pin answers — `1,000` reads 1000 there — are refused here and stop startup.
+/// D243 in `docs/DECISIONS.md` records the measurement and routes the fix.
+///
+/// The section's `Module` key is not read here. Whether a module whose name
+/// does not match registers at all is P5.73a; the fixture
+/// `fixtures/sound/geometry.json` records the pin's answer for both, and its
+/// fifteen value shapes are the table above, recorded by the oracle and
+/// replayed by `sounds_max_distance_matches_the_measured_nini_answers`.
+fn sounds_max_distance(server: &Config) -> Result<f32, RegionConfigError> {
+    match server.get("Sounds", "MaxDistance") {
+        None => Ok(100.0),
+        Some(text) => {
+            let text = text.trim();
+            // Rust parses the bare "inf" spellings the pin's Nini GetFloat
+            // throws on (docs/found/Q610.md F8), so they are refused here as
+            // the pin refuses them; everything else the parse answers, the pin
+            // answers, non-finite included.
+            let bare_inf = ["inf", "+inf", "-inf"]
+                .iter()
+                .any(|token| text.eq_ignore_ascii_case(token));
+            if bare_inf {
+                return Err(value("Sounds", "MaxDistance", "expected a number"));
+            }
+            text.parse::<f32>()
+                .ok()
+                .ok_or_else(|| value("Sounds", "MaxDistance", "expected a number"))
+        }
     }
 }
 
@@ -3034,6 +3093,111 @@ mod tests {
         server.set("InterestManagement", "ObjectsCullingByDistance", "false");
         server.set("InterestManagement", "ReprioritizationInterval", "nope");
         assert!(RegionConfig::from_configs(&server, &regions()).is_err());
+    }
+
+    /// `[Sounds] MaxDistance`, read the way `SoundModule.Initialise`
+    /// (`SoundModule.cs` 64–80) reads it: an absent section and an absent key
+    /// inside it are both the code default 100.0f, a key is read as a `float`,
+    /// and a value that is not a finite number stops startup. The section's
+    /// `Module` key changes nothing here — whether a module whose name does not
+    /// match registers at all is P5.73a, and
+    /// `fixtures/sound/geometry.json` records the pin's answer for both.
+    #[test]
+    fn sounds_max_distance_defaults_to_a_hundred_and_reads_no_module_gate() {
+        let read = |server: &Config| RegionConfig::from_configs(server, &regions());
+        assert_eq!(read(&server()).unwrap().sound_max_distance, 100.0);
+
+        let mut keyed = server();
+        keyed.set("Sounds", "MaxDistance", "42.5");
+        assert_eq!(read(&keyed).unwrap().sound_max_distance, 42.5);
+        keyed.set("Sounds", "MaxDistance", " 100.0 ");
+        assert_eq!(read(&keyed).unwrap().sound_max_distance, 100.0);
+
+        // A section with no key is the code default, and a `Module` naming this
+        // assembly or another changes neither the default nor the read: the gate
+        // is not this reader's.
+        let mut named = server();
+        named.set(
+            "Sounds",
+            "Module",
+            "OpenSim.Region.CoreModules.dll:SoundModule",
+        );
+        assert_eq!(read(&named).unwrap().sound_max_distance, 100.0);
+        named.set("Sounds", "MaxDistance", "25");
+        named.set(
+            "Sounds",
+            "Module",
+            "OpenSim.Region.CoreModules.dll:OtherModule",
+        );
+        assert_eq!(read(&named).unwrap().sound_max_distance, 25.0);
+
+        for junk in ["", "  ", "nope", "1.0.0"] {
+            let mut bad = server();
+            bad.set("Sounds", "MaxDistance", junk);
+            assert!(
+                matches!(
+                    read(&bad),
+                    Err(RegionConfigError::Value { key, .. }) if key == "MaxDistance"
+                ),
+                "{junk:?} must be refused as a MaxDistance value"
+            );
+        }
+    }
+
+    /// The measured table behind `sounds_max_distance`, replayed from the
+    /// fixture (`docs/found/Q610.md` F8): every `max_distance` entry that
+    /// carries a `value` was run through the pin's own
+    /// `SoundModule.Initialise` by `tools/sound-oracle`, and the reader must
+    /// answer exactly what the pin answered — the non-finite float it gave,
+    /// down to the bits, or the refusal for a shape the pin threw on. The one
+    /// difference in kind: the pin answers NaN as the negative quiet NaN
+    /// `ffc00000` and Rust's parser as the positive `7fc00000`, and the sign
+    /// is not observable in the distance arithmetic, where every comparison
+    /// is false against either, so a NaN answer is asserted by kind and not
+    /// by bits.
+    #[test]
+    fn sounds_max_distance_matches_the_measured_nini_answers() {
+        let document: serde_json::Value =
+            serde_json::from_str(include_str!("../../../fixtures/sound/geometry.json"))
+                .expect("sound geometry fixture");
+        let sounds = &document["max_distance"];
+        let mut seen = 0;
+        for (name, case) in sounds.as_object().expect("the recorded shapes") {
+            let Some(value) = case.get("value").and_then(|entry| entry.as_str()) else {
+                continue;
+            };
+            seen += 1;
+            let mut server = server();
+            server.set("Sounds", "MaxDistance", value);
+            let read = RegionConfig::from_configs(&server, &regions())
+                .map(|region| region.sound_max_distance);
+            if case["threw"].as_bool().expect("the threw flag") {
+                let refused = match &read {
+                    Err(RegionConfigError::Value { key, .. }) => *key == "MaxDistance",
+                    _ => false,
+                };
+                assert!(
+                    refused,
+                    "{name}: the pin threw on {value:?}, so the reader must refuse it"
+                );
+                continue;
+            }
+            let distance = read.unwrap_or_else(|error| panic!("{name}: {error}"));
+            let bits = u32::from_str_radix(
+                case["max_distance_bits"]
+                    .as_str()
+                    .expect("the recorded bits"),
+                16,
+            )
+            .expect("hex bits");
+            let nan = bits & 0x7f80_0000 == 0x7f80_0000 && bits & 0x007f_ffff != 0;
+            if nan {
+                assert!(distance.is_nan(), "{name}: the pin answered NaN");
+            } else {
+                assert_eq!(distance.to_bits(), bits, "{name}: the pin's answer");
+            }
+        }
+        assert_eq!(seen, 15, "every recorded value shape was replayed");
     }
 
     #[test]
