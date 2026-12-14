@@ -339,7 +339,10 @@ impl ParcelMap {
             .find(|parcel| parcel.local_id == local_id)
     }
 
-    fn empty(size: [u32; 2]) -> Result<Self, ParcelError> {
+    /// The only constructor: an empty map over `size` metres, with no parcel
+    /// and the estate's default ban list. Crate-visible because a frame test
+    /// outside this module builds one to install an administrator rule.
+    pub(crate) fn empty(size: [u32; 2]) -> Result<Self, ParcelError> {
         for side in size {
             crate::height::check_edge(i32::try_from(side).unwrap_or(i32::MAX))?;
         }
