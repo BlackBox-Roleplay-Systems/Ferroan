@@ -2453,9 +2453,15 @@ struct Scene {
     /// side. The frame owns it because the four listen calls are scene calls
     /// (D39) and the registration is scene state; the caps and the chat
     /// ranges come from the region's config the way `PhloxEngine.Initialise`
-    /// reads them (`PhloxEngine.cs` 279–290). Nothing delivers chat to a
-    /// listen yet — that is P4.F3.1 (Q364), which owns the say path — so
-    /// today the manager holds registrations and answers controls and removals.
+    /// reads them (`PhloxEngine.cs` 279–290). This is the only registration
+    /// store a prim's listens reach today: the channel-0 object say path
+    /// delivers through a `ListenRouter` (`ferroan-client`'s
+    /// `deliver_script_say`), which carries a manager of its own and which the
+    /// region start builds fresh on every start
+    /// (`ferroan-region`'s `region_scripts`), so nothing reads these
+    /// registrations yet. Unifying the two is P4.F3.1 (Q364), which owns the
+    /// say path; until then the manager holds registrations and answers
+    /// controls and removals.
     listens: ListenManager,
     /// Rezzed prims whose one follow-up is not yet offered. The instant is
     /// the earliest frame that may send it, so the rez's own tick does not

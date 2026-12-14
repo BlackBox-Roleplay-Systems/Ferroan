@@ -554,9 +554,13 @@ fn deliver_start_says(
             }
         }
     };
-    // A fresh region start holds no listens (the `llListen` builtin is a
-    // later row), so this router delivers to nobody and the viewers'
-    // delivery is unaffected.
+    // A fresh region start registers no listen in this router, so it delivers to
+    // nobody and the viewers' delivery is unaffected. The `llListen` and
+    // `osListenRegex` calls (P4.F3.3, Q366) register in the region frame's own
+    // `ListenManager` and not in this one: they are scene calls (D39) and the
+    // frame owns the script's state, while this router is built and dropped
+    // inside a single start. Unifying the two is P4.F3.1 (Q364), which owns the
+    // say path a delivery reads.
     let mut router = ListenRouter::new(ListenLimits::default());
     let mut built = 0;
     for say in says {
