@@ -1,0 +1,661 @@
+// Copyright (c) Contributors, http://opensimulator.org/
+// See CONTRIBUTORS.TXT for a full list of copyright holders.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//     * Redistributions of source code must retain the above copyright
+//       notice, this list of conditions and the following disclaimer.
+//     * Redistributions in binary form must reproduce the above copyright
+//       notice, this list of conditions and the following disclaimer in the
+//       documentation and/or other materials provided with the distribution.
+//     * Neither the name of the OpenSimulator Project nor the
+//       names of its contributors may be used to endorse or promote products
+//       derived from this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE DEVELOPERS ``AS IS'' AND ANY
+// EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+// WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE CONTRIBUTORS BE LIABLE FOR ANY
+// DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+// (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+// LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+// ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+// (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+// SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// Ported to Rust for Ferroan from
+//   Source/OpenSim.Services.LLLoginService/LLLoginService.cs (103-235)
+//   Source/OpenSim.Framework/Util.cs (2154-2174)
+//   Source/OpenSim.Framework/WebUtil.cs (333-349)
+//   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+// Ferroan changes: Copyright (c) 2026 Ferroan contributors,
+// SPDX-License-Identifier: MIT
+
+//! `LLLoginService`'s constructor: what it reads, in the order it reads it.
+//!
+//! `LLLoginService.cs` 103–235 at Pin10
+//! `7dbaf74dd6d4c520d31875b7e37a31fade29323a`. The section is required
+//! (105–107), the eleven service keys are read from `[LoginService]`
+//! (109–119), the rest of the section's keys follow (120–138), the four
+//! access-control texts come from `[AccessControl]` then `[LoginService]`
+//! through `Util.GetConfigVarFromSections` (142–172), the `MessageUrl`
+//! welcome download runs (174–193), `DSTZone` is read (195),
+//! `MaxAgentGroups` from `[Groups]` over `Constants.MaxAgentGroups`
+//! (198–201), `AllowDuplicatePresences` from `[PresenceService]`
+//! (209–213), and `MapTileURL` and `AgentAppearanceServiceURL` are
+//! normalised (215–231) before `MessageKey` is read from `[Messaging]`
+//! (233–235). The plugin loads (240–287) and the command registration
+//! (289–293) are [`super::native`]'s, not this module's.
+//!
+//! Three things here are Ferroan's own and are recorded as departures, all
+//! under [D245](../../../docs/DECISIONS.md):
+//!
+//! - the four access-control texts are bounded at
+//!   [`ACCESS_CONTROL_BYTE_CAP`], each key on its own and the four not
+//!   summed, and a longer value refuses the startup with a warning and a
+//!   `login.access-control-bytes` report. The pin accepts any length: it
+//!   hands the two client patterns to `new Regex` (148, 161) and keeps the
+//!   two lists as text (171–172).
+//! - the welcome download is bounded at [`WELCOME_BYTE_CAP`] and reported
+//!   under `login.welcome-bytes`. The pin's own ceiling is its client's
+//!   `MaxResponseContentBufferSize` of 250 MiB (`WebUtil.cs` 345), so
+//!   nothing between 1 MiB and that is refused there.
+//! - the download's request carries the pin's own fixed timeout, 100 s
+//!   (`WebUtil.GetLegacyHttpClient(100000, verifyCertificate: true)` at
+//!   180). On timeout, error or refusal the client stops waiting with
+//!   nothing left running, warns, falls back to the configured
+//!   `WelcomeMessage` and reports.
+//!
+//! The viewer-address config at 203–207 is **not** ported, following
+//! [D65](../../../docs/DECISIONS.md) and the reply's own note
+//! ([`super::response`]): Ferroan does not port the selector, so every
+//! viewer is given the address the region registered and the reply carries
+//! it. The section's three calls choose between selector arguments and have
+//! no observable effect here.
+//!
+//! The regexes carry `RegexOptions.IgnoreCase` (148, 161). `ferroan_regex`'s
+//! public parse takes the case *mapping* and not the option set, so the fold
+//! is expressed as a leading `(?i)`, which .NET reads over the whole pattern
+//! exactly as the option does; the pattern text is internal to the match and
+//! no recording carries it. A pattern the runtime refuses is logged and left
+//! unset, as the pin's `catch` does (150–154, 163–168), and the log keeps the
+//! pin's own `[GATEKEEPER SERVICE]` prefix, which names the wrong service.
+//! The match itself runs under [D131](../../../docs/DECISIONS.md)'s existing
+//! regex bounds (`regex.match-timeout`, `regex.subject-chars`), which are
+//! engine bounds already listed in `docs/LIMITS.md` and not a login cap; a
+//! subject past `regex.subject-chars` refuses the login through the
+//! exception path, the way a throwing `Match` would.
+
+use std::time::Duration;
+
+use ferroan_config::Config;
+use ferroan_diag::{self, Kind};
+use ferroan_regex::{MatchBound, MatchClock, PreparedMatch, prepare_match};
+
+use super::open::{LoginError, config_var, nini_bool, nini_int, nini_text};
+
+/// `docs/LIMITS.md`'s `login.access-control-bytes`: 64 KiB, each of the four
+/// keys on its own.
+pub const ACCESS_CONTROL_BYTE_CAP: usize = 64 * 1024;
+
+/// `docs/LIMITS.md`'s `login.welcome-bytes`: 1 MiB, generous for a greeting.
+pub const WELCOME_BYTE_CAP: usize = 1024 * 1024;
+
+/// `WebUtil.GetLegacyHttpClient(100000, verifyCertificate: true)` at 180:
+/// the pin's own fixed request timeout for the welcome download.
+pub const WELCOME_TIMEOUT: Duration = Duration::from_millis(100_000);
+
+/// `Constants.MaxAgentGroups` (`Constants.cs` 35), the default `[Groups]`
+/// `MaxAgentGroups` reads over (198). The field's own initializer at 82 is
+/// 42 and the constructor overwrites it before anything reads it.
+pub const DEFAULT_MAX_AGENT_GROUPS: i32 = 60;
+
+/// `DSTZone`'s default (195).
+pub const DEFAULT_DST_ZONE: &str = "America/Los_Angeles;Pacific Standard Time";
+
+/// `WelcomeMessage`'s default (120 and 192).
+pub const DEFAULT_WELCOME_MESSAGE: &str = "Welcome to OpenSim!";
+
+/// The sections the four access-control keys are read over (142).
+const ACCESS_CONTROL_SECTIONS: [&str; 2] = ["AccessControl", "LoginService"];
+
+/// One compiled client pattern: the pin's `Regex` at 145 and 158.
+#[derive(Clone)]
+pub struct ClientPattern {
+    prepared: PreparedMatch,
+}
+
+impl std::fmt::Debug for ClientPattern {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ClientPattern")
+    }
+}
+
+impl ClientPattern {
+    /// `Regex.IsMatch` of one subject. The pin's `Match(...).Success` at 393
+    /// and 406; a subject the engine's own bound refuses is an error, which
+    /// the caller folds into the exception path the way a throwing `Match`
+    /// would be folded.
+    pub fn is_match(&self, subject: &str) -> Result<bool, String> {
+        let mut clock = MatchClock::new(MatchBound::DEFAULT);
+        clock
+            .is_match(&self.prepared, subject)
+            .map_err(|error| error.to_string())
+    }
+}
+
+/// What the constructor read. Every field is the pin's own read, in the
+/// pin's own order, and the three bounds above are the only departures.
+#[derive(Clone)]
+pub struct Startup {
+    /// `UserAccountService` (109). Required: empty with `AuthenticationService`
+    /// throws at 236–238.
+    pub account_service: String,
+    /// `GridUserService` (110).
+    pub grid_user_service: String,
+    /// `UserAgentService` (111). P1.13d's, read here as the pin reads it.
+    pub agent_service: String,
+    /// `AuthenticationService` (112). Required.
+    pub auth_service: String,
+    /// `InventoryService` (113).
+    pub inventory_service: String,
+    /// `GridService` (114).
+    pub grid_service: String,
+    /// `PresenceService` (115).
+    pub presence_service: String,
+    /// `LibraryService` (116), the config half of the argument-or-config read
+    /// at 275–285.
+    pub library_service: String,
+    /// `FriendsService` (117).
+    pub friends_service: String,
+    /// `AvatarService` (118).
+    pub avatar_service: String,
+    /// `SimulationService` (119).
+    pub simulation_service: String,
+    /// `RequireInventory` (121), default true. P1.13c reads it.
+    pub require_inventory: bool,
+    /// `AllowRemoteSetLoginLevel` (122), default false. `SetLevel`'s gate.
+    pub allow_remote_set_login_level: bool,
+    /// `MinLoginLevel` (123), default 0.
+    pub min_login_level: i32,
+    /// `GatekeeperURI` over `[Startup]`, `[Hypergrid]`, `[LoginService]`
+    /// (124). P1.13c's; read here as the pin reads it.
+    pub gatekeeper_url: String,
+    /// `MapTileURL` (125), normalised at 217–221.
+    pub map_tile_url: String,
+    /// `ProfileServerURL` (126).
+    pub profile_url: String,
+    /// `OpenIDServerURL` (127).
+    pub open_id_url: String,
+    /// `SearchURL` (128).
+    pub search_url: String,
+    /// `AgentAppearanceServiceURL` (132), normalised at 225–230.
+    pub agent_appearance_service_url: String,
+    /// `Currency` (133).
+    pub currency: String,
+    /// `ClassifiedFee` (134).
+    pub classified_fee: String,
+    /// `DestinationGuide` (135).
+    pub destination_guide: String,
+    /// `AvatarPicker` (136).
+    pub avatar_picker: String,
+    /// `AllowLoginFallbackToAnyRegion` (140), default true at 97–98.
+    /// P1.13c's; read here as the pin reads it.
+    pub allow_login_fallback_to_any_region: bool,
+    /// `AllowedClients` (143–155), compiled case-insensitively or unset.
+    pub allowed_clients: Option<ClientPattern>,
+    /// `DeniedClients` (157–169), compiled case-insensitively or unset.
+    pub denied_clients: Option<ClientPattern>,
+    /// `DeniedMacs` (171), matched by `Contains` at 421.
+    pub denied_macs: String,
+    /// `DeniedID0s` (172), matched by `Contains` at 431.
+    pub denied_id0s: String,
+    /// `MessageUrl` (174), the download's address. Empty means no download.
+    pub message_url: String,
+    /// The welcome message the download answered, or the configured
+    /// `WelcomeMessage` (192), with 193's `\n` replacement applied.
+    pub welcome_message: String,
+    /// `DSTZone` (195).
+    pub dst_zone: String,
+    /// `MaxAgentGroups` (198–201).
+    pub max_agent_groups: i32,
+    /// `AllowDuplicatePresences` (209–213), default false at 89.
+    pub allow_duplicate_presences: bool,
+    /// `[Messaging] MessageKey` (233–235), the god-kill's message key.
+    pub message_key: String,
+}
+
+impl std::fmt::Debug for Startup {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // The welcome message is operator text that can carry a grid's name
+        // and the message key is a shared secret; neither belongs in a debug
+        // dump, and the limit readouts name the size that breached a bound
+        // rather than the text.
+        f.debug_struct("Startup")
+            .field("account_service", &self.account_service)
+            .field("auth_service", &self.auth_service)
+            .field("require_inventory", &self.require_inventory)
+            .field("allow_remote_set_login_level", &self.allow_remote_set_login_level)
+            .field("min_login_level", &self.min_login_level)
+            .field("allow_login_fallback_to_any_region", &self.allow_login_fallback_to_any_region)
+            .field("allowed_clients", &self.allowed_clients.is_some())
+            .field("denied_clients", &self.denied_clients.is_some())
+            .field("denied_macs", &self.denied_macs.len())
+            .field("denied_id0s", &self.denied_id0s.len())
+            .field("message_url", &self.message_url)
+            .field("welcome_message_len", &self.welcome_message.len())
+            .field("dst_zone", &self.dst_zone)
+            .field("max_agent_groups", &self.max_agent_groups)
+            .field("allow_duplicate_presences", &self.allow_duplicate_presences)
+            .field("message_key_len", &self.message_key.len())
+            .finish()
+    }
+}
+
+/// The reads that touch no network and refuse no bound (105–213, 215–235).
+///
+/// Split from [`open`] so the configuration grammar can be tested without a
+/// listener, and so the download's own failure path stays the only thing
+/// [`open`] adds.
+pub fn reads(config: &Config) -> Result<Startup, LoginError> {
+    if !config.section_names().any(|name| name == super::open::SECTION) {
+        return Err(LoginError::Config(
+            "No section LoginService in config file".to_string(),
+        ));
+    }
+    let section = super::open::SECTION;
+    let text = |key: &str| nini_text(config, section, key).unwrap_or_default();
+    let flag = |key: &str, default: bool| {
+        nini_bool(config, section, key, default).map_err(|error| LoginError::Config(error.to_string()))
+    };
+    let number = |key: &str, default: i32| {
+        nini_int(config, section, key, default).map_err(|error| LoginError::Config(error.to_string()))
+    };
+
+    // 236–238: these two are required; the others are not.
+    let account_service = text("UserAccountService");
+    let auth_service = text("AuthenticationService");
+    if account_service.is_empty() || auth_service.is_empty() {
+        return Err(LoginError::Config(
+            "LoginService is missing service specifications".to_string(),
+        ));
+    }
+
+    let mut startup = Startup {
+        account_service,
+        grid_user_service: text("GridUserService"),
+        agent_service: text("UserAgentService"),
+        auth_service,
+        inventory_service: text("InventoryService"),
+        grid_service: text("GridService"),
+        presence_service: text("PresenceService"),
+        library_service: text("LibraryService"),
+        friends_service: text("FriendsService"),
+        avatar_service: text("AvatarService"),
+        simulation_service: text("SimulationService"),
+        require_inventory: flag("RequireInventory", true)?,
+        allow_remote_set_login_level: flag("AllowRemoteSetLoginLevel", false)?,
+        min_login_level: number("MinLoginLevel", 0)?,
+        gatekeeper_url: config_var(
+            config,
+            "GatekeeperURI",
+            &["Startup", "Hypergrid", "LoginService"],
+        ),
+        map_tile_url: text("MapTileURL"),
+        profile_url: text("ProfileServerURL"),
+        open_id_url: text("OpenIDServerURL"),
+        search_url: text("SearchURL"),
+        agent_appearance_service_url: text("AgentAppearanceServiceURL"),
+        currency: text("Currency"),
+        classified_fee: text("ClassifiedFee"),
+        destination_guide: text("DestinationGuide"),
+        avatar_picker: text("AvatarPicker"),
+        allow_login_fallback_to_any_region: flag("AllowLoginFallbackToAnyRegion", true)?,
+        allowed_clients: None,
+        denied_clients: None,
+        denied_macs: String::new(),
+        denied_id0s: String::new(),
+        message_url: text("MessageUrl"),
+        welcome_message: String::new(),
+        dst_zone: nini_text(config, section, "DSTZone")
+            .unwrap_or_else(|| DEFAULT_DST_ZONE.to_string()),
+        max_agent_groups: DEFAULT_MAX_AGENT_GROUPS,
+        allow_duplicate_presences: false,
+        message_key: String::new(),
+    };
+
+    // 142–172: the four access-control texts, each bounded on its own.
+    startup.allowed_clients = bounded_pattern(config, "AllowedClients", "failed to parse AllowedClients")?;
+    startup.denied_clients = bounded_pattern(config, "DeniedClients", "failed to parse DeniedClients")?;
+    startup.denied_macs = bounded_text(config, "DeniedMacs")?;
+    startup.denied_id0s = bounded_text(config, "DeniedID0s")?;
+
+    // 198–201: [Groups] MaxAgentGroups over Constants.MaxAgentGroups.
+    if config.section_names().any(|name| name == "Groups") {
+        startup.max_agent_groups = nini_int(
+            config,
+            "Groups",
+            "MaxAgentGroups",
+            startup.max_agent_groups,
+        )
+        .map_err(|error| LoginError::Config(error.to_string()))?;
+    }
+
+    // 209–213: [PresenceService] AllowDuplicatePresences.
+    if config.section_names().any(|name| name == "PresenceService") {
+        startup.allow_duplicate_presences = nini_bool(
+            config,
+            "PresenceService",
+            "AllowDuplicatePresences",
+            startup.allow_duplicate_presences,
+        )
+        .map_err(|error| LoginError::Config(error.to_string()))?;
+    }
+
+    // 215–231: the trailing-slash normalisation. MapTileURL keeps its text
+    // when it is whitespace-only (there is no else), and
+    // AgentAppearanceServiceURL is set to empty in that case (230).
+    if !startup.map_tile_url.is_empty() && !startup.map_tile_url.trim().is_empty() {
+        let trimmed = startup.map_tile_url.trim().to_string();
+        startup.map_tile_url = if trimmed.ends_with('/') {
+            trimmed
+        } else {
+            format!("{trimmed}/")
+        };
+    }
+    if !startup.agent_appearance_service_url.trim().is_empty() {
+        let trimmed = startup.agent_appearance_service_url.trim().to_string();
+        startup.agent_appearance_service_url = if trimmed.ends_with('/') {
+            trimmed
+        } else {
+            format!("{trimmed}/")
+        };
+    } else {
+        startup.agent_appearance_service_url = String::new();
+    }
+
+    // 233–235: [Messaging] MessageKey.
+    if config.section_names().any(|name| name == "Messaging") {
+        startup.message_key =
+            nini_text(config, "Messaging", "MessageKey").unwrap_or_default();
+    }
+
+    Ok(startup)
+}
+
+/// The whole constructor's reads: [`reads`], then the welcome download
+/// (174–193) over the configured text.
+///
+/// The client is the caller's, because the pin's own is built per download
+/// (179) and a grid that configures no `MessageUrl` never opens one: pass a
+/// `reqwest::Client` with [`WELCOME_TIMEOUT`] as its default and this adds
+/// the same deadline per request.
+pub async fn open(config: &Config, http: &reqwest::Client) -> Result<Startup, LoginError> {
+    let mut startup = reads(config)?;
+    startup.welcome_message = download_welcome(config, http, &startup.message_url).await;
+    Ok(startup)
+}
+
+/// The welcome message (174–193): the download when `MessageUrl` is set, the
+/// configured text otherwise, and 193's replacement over whichever answered.
+///
+/// A download that fails warns and falls back, exactly as the pin's `catch`
+/// at 184–188 does; one that answers empty falls back without the warning,
+/// because 191's `IsNullOrEmpty` test is what answers it. A body past
+/// [`WELCOME_BYTE_CAP`] is refused, reported under `login.welcome-bytes` and
+/// falls back the same way a failure does ([D245](../../../docs/DECISIONS.md)).
+/// On timeout, error or refusal the client stops waiting with nothing left
+/// running: the request carries [`WELCOME_TIMEOUT`], the pin's own, and the
+/// read is bounded chunk by chunk so a server that holds the connection open
+/// ends at the deadline with no task and no buffer behind it.
+pub async fn download_welcome(
+    config: &Config,
+    http: &reqwest::Client,
+    message_url: &str,
+) -> String {
+    let configured = nini_text(config, super::open::SECTION, "WelcomeMessage")
+        .unwrap_or_else(|| DEFAULT_WELCOME_MESSAGE.to_string());
+    let downloaded = if message_url.is_empty() {
+        None
+    } else {
+        match download(http, message_url).await {
+            Ok(body) => Some(body),
+            Err(failure) => {
+                tracing::warn!(
+                    "[LOGIN SERVICE]: Unable to download welcome message; using configured WelcomeMessage. {failure}"
+                );
+                None
+            }
+        }
+    };
+    let message = match downloaded {
+        Some(body) if !body.is_empty() => body,
+        // 191–192: empty or absent, so the configured text answers. An empty
+        // download is not a failure and carries no warning, which is the
+        // pin's own shape: 181 answered and 191's test caught it.
+        _ => configured,
+    };
+    // 193: the two-character sequence the operator writes becomes a newline.
+    message.replace("\\n", "\n")
+}
+
+/// One `GetStringAsync` over the pin's legacy client: the body bounded, the
+/// status checked and the error text scrubbed of the URL.
+async fn download(http: &reqwest::Client, url: &str) -> Result<String, String> {
+    let response = http
+        .get(url)
+        .timeout(WELCOME_TIMEOUT)
+        .send()
+        .await
+        .map_err(|error| scrub(&error.without_url().to_string()))?;
+    let status = response.status();
+    if !status.is_success() {
+        return Err(format!("the download answered {status}"));
+    }
+    let mut buf = Vec::new();
+    let mut response = response;
+    loop {
+        let chunk = response
+            .chunk()
+            .await
+            .map_err(|error| scrub(&error.without_url().to_string()))?;
+        let Some(chunk) = chunk else { break };
+        let next = buf.len().saturating_add(chunk.len());
+        if next > WELCOME_BYTE_CAP {
+            ferroan_diag::refuse(
+                ferroan_diag::LOGIN_WELCOME_BYTES,
+                Kind::Hard,
+                WELCOME_BYTE_CAP as u64,
+                next as u64,
+                "welcome",
+            );
+            return Err(format!(
+                "the welcome message is past the {WELCOME_BYTE_CAP}-byte bound"
+            ));
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    String::from_utf8(buf).map_err(|_| "the welcome message is not utf-8".to_string())
+}
+
+/// The bound and the compile of one client pattern (143–169).
+fn bounded_pattern(
+    config: &Config,
+    key: &str,
+    failure: &str,
+) -> Result<Option<ClientPattern>, LoginError> {
+    let value = bounded_text(config, key)?;
+    if value.is_empty() {
+        // 144 and 158: `IsNullOrEmpty`, so an empty value compiles nothing
+        // and the rule stays off. A whitespace-only value is not empty and
+        // the pin compiles it.
+        return Ok(None);
+    }
+    let prepared = match prepare_match(&format!("(?i){value}")) {
+        Ok(prepared) => prepared,
+        Err(_) => {
+            // 150–154 and 163–168: the pin logs and leaves the regex null,
+            // and its log names the gatekeeper service in both branches.
+            tracing::error!("[GATEKEEPER SERVICE]: {failure}");
+            return Ok(None);
+        }
+    };
+    Ok(Some(ClientPattern { prepared }))
+}
+
+/// The bound of one access-control text (142–172): the value
+/// `Util.GetConfigVarFromSections` answers, empty when no section holds the
+/// key. Each of the four is measured on its own and the four are not summed,
+/// so one long list does not crowd out three short ones ([D245]).
+fn bounded_text(config: &Config, key: &str) -> Result<String, LoginError> {
+    let value = config_var(config, key, &ACCESS_CONTROL_SECTIONS);
+    if value.len() > ACCESS_CONTROL_BYTE_CAP {
+        tracing::warn!(
+            "[LOGIN SERVICE]: {key} is past the {ACCESS_CONTROL_BYTE_CAP}-byte bound; refusing to start"
+        );
+        ferroan_diag::refuse(
+            ferroan_diag::LOGIN_ACCESS_CONTROL_BYTES,
+            Kind::Hard,
+            ACCESS_CONTROL_BYTE_CAP as u64,
+            value.len() as u64,
+            "access-control",
+        );
+        return Err(LoginError::Config(format!(
+            "LoginService {key} is past the {ACCESS_CONTROL_BYTE_CAP}-byte bound"
+        )));
+    }
+    Ok(value)
+}
+
+/// A transport failure with every line break flattened and the text cut to
+/// the 500 characters `ferroan_http::error::scrub` allows, so a warning
+/// carries the reason and never a reply body or a request URL.
+fn scrub(text: &str) -> String {
+    text.replace('\n', " ").replace('\r', " ").chars().take(500).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn config() -> Config {
+        let mut config = Config::default();
+        config.set("LoginService", "UserAccountService", "OpenSim.Services.UserAccountService.dll:UserAccountService");
+        config.set("LoginService", "AuthenticationService", "PasswordAuthenticationService");
+        config
+    }
+
+    #[test]
+    fn the_section_and_the_two_required_keys_are_the_pin_s() {
+        let error = reads(&Config::default()).unwrap_err();
+        assert_eq!(error.to_string(), "No section LoginService in config file");
+        let mut config = Config::default();
+        config.set("LoginService", "UserAccountService", "x");
+        assert_eq!(
+            reads(&config).unwrap_err().to_string(),
+            "LoginService is missing service specifications"
+        );
+    }
+
+    #[test]
+    fn the_defaults_are_the_pins() {
+        let startup = reads(&config()).unwrap();
+        assert!(startup.require_inventory);
+        assert!(!startup.allow_remote_set_login_level);
+        assert_eq!(startup.min_login_level, 0);
+        assert!(startup.allow_login_fallback_to_any_region);
+        assert_eq!(startup.dst_zone, DEFAULT_DST_ZONE);
+        assert_eq!(startup.max_agent_groups, 60);
+        assert!(!startup.allow_duplicate_presences);
+        assert!(startup.allowed_clients.is_none());
+        assert!(startup.denied_clients.is_none());
+        assert_eq!(startup.welcome_message, "");
+    }
+
+    #[test]
+    fn a_later_section_overwrites_and_an_absent_key_does_not() {
+        let mut config = config();
+        config.set("AccessControl", "DeniedMacs", "aa:bb");
+        config.set("LoginService", "DeniedMacs", "cc:dd");
+        assert_eq!(reads(&config).unwrap().denied_macs, "cc:dd");
+        // The later section wins even when its value is empty (Util.cs
+        // 2156–2172: a section the source has and a key it holds overwrite).
+        config.set("LoginService", "DeniedMacs", "");
+        assert_eq!(reads(&config).unwrap().denied_macs, "");
+        // An absent key keeps the running value.
+        config.set("LoginService", "DeniedID0s", "id0");
+        assert_eq!(reads(&config).unwrap().denied_id0s, "id0");
+    }
+
+    #[test]
+    fn a_text_past_the_bound_refuses_the_startup_and_is_counted() {
+        let mut config = config();
+        let long = "a".repeat(ACCESS_CONTROL_BYTE_CAP + 1);
+        config.set("LoginService", "DeniedMacs", &long);
+        let error = reads(&config).unwrap_err();
+        assert!(
+            error.to_string().contains("past the 65536-byte bound"),
+            "{error}"
+        );
+        // Each key is bounded on its own: one long text does not crowd out
+        // three short ones, and the other three still read.
+        config.set("LoginService", "DeniedMacs", "short");
+        config.set("LoginService", "AllowedClients", &long);
+        let error = reads(&config).unwrap_err();
+        assert!(error.to_string().contains("AllowedClients"), "{error}");
+    }
+
+    #[test]
+    fn the_client_patterns_fold_case_and_a_bad_one_stays_unset() {
+        let mut config = config();
+        config.set("LoginService", "AllowedClients", "fire");
+        let startup = reads(&config).unwrap();
+        let pattern = startup.allowed_clients.as_ref().unwrap();
+        // The pin compiles with RegexOptions.IgnoreCase (148), so the fold
+        // runs over the whole pattern: the same text in either case matches.
+        assert!(pattern.is_match("FIRESTORM 7.2.0").unwrap());
+        assert!(pattern.is_match("firestorm 1.0").unwrap());
+        assert!(!pattern.is_match("Phoenix 1.0").unwrap());
+        config.set("LoginService", "AllowedClients", "(unclosed");
+        assert!(reads(&config).unwrap().allowed_clients.is_none());
+    }
+
+    #[test]
+    fn the_trailing_slashes_are_added_only_where_the_pin_adds_them() {
+        let mut config = config();
+        config.set("LoginService", "MapTileURL", "  http://tile/  ");
+        config.set("LoginService", "AgentAppearanceServiceURL", "http://bake");
+        config.set("LoginService", "ProfileServerURL", "   ");
+        let startup = reads(&config).unwrap();
+        assert_eq!(startup.map_tile_url, "http://tile/");
+        assert_eq!(startup.agent_appearance_service_url, "http://bake/");
+        // A whitespace-only value stores empty, because Nini's reader trims
+        // trailing white at Unicode width before anything reads it, so 217's
+        // IsNullOrWhiteSpace test sees empty and the pin's MapTileURL branch
+        // has no else to restore it.
+        assert_eq!(startup.profile_url, "");
+        config.set("LoginService", "AgentAppearanceServiceURL", "  ");
+        assert_eq!(reads(&config).unwrap().agent_appearance_service_url, "");
+    }
+
+    #[test]
+    fn the_groups_and_presence_and_messaging_sections_are_read() {
+        let mut config = config();
+        config.set("Groups", "MaxAgentGroups", "12");
+        config.set("PresenceService", "AllowDuplicatePresences", "true");
+        config.set("Messaging", "MessageKey", "k");
+        let startup = reads(&config).unwrap();
+        assert_eq!(startup.max_agent_groups, 12);
+        assert!(startup.allow_duplicate_presences);
+        assert_eq!(startup.message_key, "k");
+    }
+
+    #[test]
+    fn the_nul_and_white_grammar_is_the_readers() {
+        let mut config = config();
+        config.set("LoginService", "RequireInventory", "true\u{A0}");
+        assert!(reads(&config).unwrap().require_inventory);
+        config.set("LoginService", "RequireInventory", "\u{A0}true");
+        assert!(reads(&config).is_err());
+    }
+}

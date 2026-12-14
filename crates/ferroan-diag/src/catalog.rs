@@ -713,3 +713,22 @@ pub const PROFILES_RPC_BYTES: &str = "profiles.rpc-bytes";
 
 /// Nesting depth one JSON-RPC profiles request body may reach.
 pub const PROFILES_RPC_DEPTH: &str = "profiles.rpc-depth";
+
+/// Bytes one `[LoginService] MessageUrl` welcome download keeps
+/// (`LLLoginService.cs` 174–193 at Pin10). A body past it is refused and the
+/// configured `WelcomeMessage` answers in its place, the same way a failed
+/// download does. [D245](../../../docs/DECISIONS.md).
+pub const LOGIN_WELCOME_BYTES: &str = "login.welcome-bytes";
+
+/// Bytes one of the four access-control texts may hold — `AllowedClients`,
+/// `DeniedClients`, `DeniedMacs` and `DeniedID0s` (`LLLoginService.cs`
+/// 142–172). Each key is bounded on its own and the four are not summed; a
+/// longer value is refused at startup with a warning and this report.
+/// [D245](../../../docs/DECISIONS.md).
+pub const LOGIN_ACCESS_CONTROL_BYTES: &str = "login.access-control-bytes";
+
+/// Bytes one region's `grid_instant_message` god-kill reply may hold
+/// (`InstantMessageServiceConnector.cs` 48–75 at Pin10). The reply decides
+/// nothing — the pin ignores the send result at `LLLoginService.cs` 1270 — so
+/// a refusal stops the wait and the login proceeds. [D245](../../../docs/DECISIONS.md).
+pub const LOGIN_GOD_KILL_REPLY_BYTES: &str = "login.god-kill-reply-bytes";

@@ -69,6 +69,7 @@ pub mod keys;
 pub mod open;
 pub mod response;
 pub mod service;
+pub mod startup;
 
 pub use buddy::{BuddyInfo, BuddyList, convert_friend_list_item};
 pub use failed::FailedLoginResponse;
@@ -78,3 +79,4 @@ pub use keys::{HashValue, ReplyHash, array_list_to_osd_array, to_hashtable, to_o
 pub use open::{CONNECTOR, DosOptions, LoginError, LoginSetup, PIN_MODULE, SECTION};
 pub use response::{Reply, ReplyInputs, ReplySections, build, friends_list, welcome_message};
 pub use service::{LoginFuture, LoginReply, LoginRequest, LoginService};
+pub use startup::{ClientPattern, Startup};

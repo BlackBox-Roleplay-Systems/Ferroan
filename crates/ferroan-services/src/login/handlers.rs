@@ -94,7 +94,7 @@ use ferroan_http::{Int32Error, XmlValue, parse_int32};
 use ferroan_llsd::Llsd;
 use uuid::Uuid;
 
-use super::service::{LoginFuture, LoginReply, LoginRequest, LoginService};
+use super::service::{LoginReply, LoginRequest, LoginService};
 
 /// `UUID.ZeroString` — the text a `web_login_key` must differ from
 /// (LLLoginHandlers.cs 92).
@@ -613,6 +613,7 @@ fn int32_message(text: &str, error: Int32Error) -> String {
 mod tests {
     use super::*;
     use crate::login::failed::FailedLoginResponse;
+    use crate::login::service::LoginFuture;
 
     struct Recorder;
 
