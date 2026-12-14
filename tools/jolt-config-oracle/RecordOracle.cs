@@ -23,8 +23,11 @@
 // spin, a hover-only Second Life interval, and a move held until the box rests.
 // It also writes angular-target.txt: one air box under the rotation look-at,
 // the Second Life 90 degree spring, a cancel, a sub-minimum strength that acts
-// nothing, the kept request started, the InWorldz Halcyon law, and a script
-// spin switched off with the target in the same boundary (AngularTargetOracle.cs).
+// nothing, the kept request started, the InWorldz Halcyon law, the same law at
+// a strength and damping outside ClampRotLookAt's bounds, the spring's timescale
+// at a clamped damping above the strength and at an unclamped strength, and a
+// script spin switched off with the target in the same boundary
+// (AngularTargetOracle.cs).
 // It also writes toggle.txt: a live physical recreate, a phantom pass, and
 // volume detect winning over phantom.
 // It also writes resize.txt: an uncut resize, a sphere reshape, and the size hold.
