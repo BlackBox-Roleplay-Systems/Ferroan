@@ -303,5 +303,107 @@
         "127.0.0.1"
       ]
     }
+  ],
+  "double_probes": [
+    {
+      "text": "7.5",
+      "boxed": "Double = [7.5]"
+    },
+    {
+      "text": "0.5",
+      "boxed": "Double = [0.5]"
+    },
+    {
+      "text": "1.5",
+      "boxed": "Double = [1.5]"
+    },
+    {
+      "text": "1.000",
+      "boxed": "Double = [1]"
+    },
+    {
+      "text": ".5",
+      "boxed": "Double = [0.5]"
+    },
+    {
+      "text": "5.",
+      "boxed": "Double = [5]"
+    },
+    {
+      "text": "1.e2",
+      "boxed": "Double = [100]"
+    },
+    {
+      "text": "1.5e2",
+      "boxed": "Double = [150]"
+    },
+    {
+      "text": "-.5",
+      "boxed": "Double = [-0.5]"
+    },
+    {
+      "text": "\u002B7.5",
+      "boxed": "Double = [7.5]"
+    },
+    {
+      "text": "1,000.5",
+      "boxed": "Double = [1000.5]"
+    },
+    {
+      "text": "1,000",
+      "boxed": "Double = [1000]"
+    },
+    {
+      "text": "1,000,",
+      "boxed": "Double = [1000]"
+    },
+    {
+      "text": "1,,000",
+      "boxed": "Double = [1000]"
+    },
+    {
+      "text": "12,34,567",
+      "boxed": "Double = [1234567]"
+    },
+    {
+      "text": "1,000e2",
+      "boxed": "Double = [100000]"
+    },
+    {
+      "text": "1e999",
+      "boxed": "Double = [Infinity]"
+    },
+    {
+      "text": "-1e999",
+      "boxed": "Double = [-Infinity]"
+    },
+    {
+      "text": ",100",
+      "throw": "FormatException"
+    },
+    {
+      "text": "-,100",
+      "throw": "FormatException"
+    },
+    {
+      "text": "\u002B,100",
+      "throw": "FormatException"
+    },
+    {
+      "text": "1.000,5",
+      "throw": "FormatException"
+    },
+    {
+      "text": ".5,",
+      "throw": "FormatException"
+    },
+    {
+      "text": "1 ,000",
+      "throw": "FormatException"
+    },
+    {
+      "text": "1, 000",
+      "throw": "FormatException"
+    }
   ]
 }

@@ -1040,9 +1040,10 @@ fn sample(text: &str) -> String {
 /// member's own and stays where it sits: `7.5`, `0.5`, `1.5`, `1.000`, `.5`,
 /// `5.`, `1.e2`, `1.5e2`, `-.5`, `+7.5` and `1,000.5` convert to the values
 /// the dll boxes — 7.5, 0.5, 1.5, 1, 0.5, 5, 100, 150, -0.5, 7.5 and 1000.5
-/// — which the unit test pins, because a Double password member's cast fault
-/// names the type and never the value, so no recording can show it. The
-/// integer members take no comma at all and their parses refuse one.
+/// — which `ini.json`'s `double_probes` record from the deserializer itself
+/// and the unit test compares against, because a Double password member's
+/// cast fault names the type and never the value, so the reply cannot show
+/// it. The integer members take no comma at all and their parses refuse one.
 fn double_number(trimmed: &str) -> Result<f64, ()> {
     let (integer, rest) = match trimmed.split_once('.') {
         Some((head, tail)) => (head, Some(tail)),
@@ -1183,41 +1184,55 @@ fn write_value(out: &mut String, value: &Value) {
 mod tests {
     use super::{double_number, sample};
 
-    /// The double member's conversion is pinned by value, not by fault: a
-    /// Double password member's cast fault names the type and never the
-    /// value, so no recorded case can show a wrongly converted number. Every
-    /// text here is one the dll boxes or refuses, measured by running it.
+    /// Every `<double>` text the oracle probes, compared against the value the
+    /// pinned deserializer boxes for it: `ini.json`'s `double_probes` carry
+    /// the capture, and the conversion is compared to that capture rather than
+    /// to literals written beside the code. A Double password member's cast
+    /// fault names the type and never the value, so the reply is not where the
+    /// number can show, and the deserializer's own boxing is.
     #[test]
     fn the_double_member_converts_to_the_value_the_dll_boxes() {
-        for (text, value) in [
-            ("7.5", 7.5),
-            ("0.5", 0.5),
-            ("1.5", 1.5),
-            ("1.000", 1.0),
-            (".5", 0.5),
-            ("5.", 5.0),
-            ("1.e2", 100.0),
-            ("1.5e2", 150.0),
-            ("-.5", -0.5),
-            ("+7.5", 7.5),
-            ("1,000.5", 1000.5),
-            ("1,000", 1000.0),
-            ("1,000,", 1000.0),
-            ("1,,000", 1000.0),
-            ("12,34,567", 1234567.0),
-            ("1,000e2", 100000.0),
-        ] {
-            assert_eq!(double_number(text), Ok(value), "the text {text:?}");
+        let fixtures: serde_json::Value =
+            serde_json::from_str(include_str!("../../../fixtures/remote-admin/ini.json"))
+                .expect("the ini fixture");
+        let probes = fixtures["double_probes"]
+            .as_array()
+            .expect("the double probes");
+        // An empty or short section would satisfy every assert below while
+        // comparing nothing, so the count is asserted first.
+        assert_eq!(probes.len(), 25, "the fixture carries 25 double probes");
+        for probe in probes {
+            let text = probe["text"].as_str().expect("a probe text");
+            if let Some(throw) = probe.get("throw").and_then(serde_json::Value::as_str) {
+                assert!(
+                    double_number(text).is_err(),
+                    "the pin refuses {text:?} with {throw} and the conversion must refuse it too"
+                );
+                continue;
+            }
+            let boxed = probe["boxed"].as_str().expect("a boxed value");
+            let inner = boxed
+                .strip_prefix("Double = [")
+                .and_then(|rest| rest.strip_suffix(']'))
+                .unwrap_or_else(|| {
+                    panic!("the probe records {boxed:?}, which is not a boxed Double")
+                });
+            let expected = match inner {
+                "Infinity" => f64::INFINITY,
+                "-Infinity" => f64::NEG_INFINITY,
+                "NaN" => f64::NAN,
+                other => other
+                    .parse::<f64>()
+                    .unwrap_or_else(|_| panic!("the recorded value {other:?} is not a number")),
+            };
+            let converted =
+                double_number(text).unwrap_or_else(|()| panic!("{text:?} must convert"));
+            if expected.is_nan() {
+                assert!(converted.is_nan(), "{text:?} must convert to NaN");
+            } else {
+                assert_eq!(converted, expected, "the text {text:?}");
+            }
         }
-        for text in [
-            ",100", "-,100", "+,100", "1.000,5", ".5,", "1 ,000", "1, 000",
-        ] {
-            assert!(
-                double_number(text).is_err(),
-                "the text {text:?} must refuse"
-            );
-        }
-        assert_eq!(double_number("1e999"), Ok(f64::INFINITY));
     }
 
     /// A parse error quotes a fixed prefix of the caller's text, cut on a

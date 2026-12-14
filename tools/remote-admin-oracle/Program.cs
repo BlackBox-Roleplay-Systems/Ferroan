@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 using System.Collections;
+using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
 using System.Reflection;
@@ -1075,6 +1076,24 @@ static class Program
                  })
             addressLists.Add(AddressListProbe(text));
         node["address_list_probes"] = addressLists;
+
+        // The values the pinned deserializer boxes for <double> member texts:
+        // the comma rule's faces, the fraction spellings and the saturations,
+        // recorded in the invariant culture so the capture does not depend on
+        // the machine that runs it. A password member's reply is the cast
+        // fault, which names the type and never the value, so the
+        // deserializer's own boxing is the only place the converted number
+        // can show.
+        var doubles = new JsonArray();
+        foreach (var text in new[]
+                 {
+                     "7.5", "0.5", "1.5", "1.000", ".5", "5.", "1.e2", "1.5e2",
+                     "-.5", "+7.5", "1,000.5", "1,000", "1,000,", "1,,000",
+                     "12,34,567", "1,000e2", "1e999", "-1e999",
+                     ",100", "-,100", "+,100", "1.000,5", ".5,", "1 ,000", "1, 000",
+                 })
+            doubles.Add(DoubleProbe(text));
+        node["double_probes"] = doubles;
         return node;
     }
 
@@ -1156,6 +1175,35 @@ static class Program
         }
         node["split"] = split;
         node["entries"] = entries;
+        return node;
+    }
+
+    /// <summary>
+    /// One <c>&lt;double&gt;</c> member text through the pinned
+    /// <c>XmlRpcRequestDeserializer</c>: the value it boxes, in the invariant
+    /// culture, or the exception it throws. The deserializer's own boxing is
+    /// recorded because the reply a password member earns is the cast fault,
+    /// which names the type and never the value.
+    /// </summary>
+    static JsonNode DoubleProbe(string text)
+    {
+        var node = new JsonObject { ["text"] = text };
+        try
+        {
+            var body = "<methodCall><methodName>m</methodName><params><param><value><struct>"
+                + "<member><name>password</name><value><double>" + text + "</double></value></member>"
+                + "</struct></value></param></params></methodCall>";
+            var request = Parse(Encoding.UTF8.GetBytes(body));
+            var table = (Hashtable)request.Params[0]!;
+            var value = table["password"];
+            node["boxed"] = value is null
+                ? "<null>"
+                : $"{value.GetType().Name} = [{Convert.ToString(value, CultureInfo.InvariantCulture)}]";
+        }
+        catch (Exception error)
+        {
+            node["throw"] = error.GetType().Name;
+        }
         return node;
     }
 
