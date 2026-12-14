@@ -16,6 +16,7 @@ pub mod config;
 pub mod currency;
 pub mod email;
 pub mod experience;
+pub mod experience_caps;
 pub mod fetch_caps;
 pub mod give_drive;
 pub mod grid;

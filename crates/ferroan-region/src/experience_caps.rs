@@ -1,0 +1,887 @@
+// Copyright (c) Contributors, http://opensimulator.org/
+// See CONTRIBUTORS.TXT for a full list of copyright holders.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//     * Redistributions of source code must retain the above copyright
+//       notice, this list of conditions and the following disclaimer.
+//     * Redistributions in binary form must reproduce the above copyright
+//       notice, this list of conditions and the following disclaimer in the
+//       documentation and/or other materials provided with the distribution.
+//     * Neither the name of the OpenSimulator Project nor the
+//       names of its contributors may be used to endorse or promote products
+//       derived from this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE DEVELOPERS ``AS IS'' AND ANY
+// EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+// WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE CONTRIBUTORS BE LIABLE FOR ANY
+// DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+// (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+// LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+// ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+// (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+// SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// Source/OpenSim.Region.ClientStack.LindenCaps/ExperienceModule.cs at
+// 7dbaf74dd6d4c520d31875b7e37a31fade29323a has no licence header.
+// LICENSE.txt at that revision says OpenSimulator-originated code is BSD
+// (Copyright (c) Contributors, http://opensimulator.org/, the notice above)
+// and new Tranquillity files are MPL-2.0:
+//
+// Copyright (c) 2025 Utopia Skye LLC
+//
+// This Source Code Form is subject to the terms of the Mozilla Public
+// License, v. 2.0. If a copy of the MPL was not distributed with this
+// file, You can obtain one at https://mozilla.org/MPL/2.0/.
+//
+// The file's history in Tranquillity starts in 2023, so which of the two
+// applies is not certain. This port keeps both. Both allow the port to
+// form part of Ferroan's MIT-licensed work.
+//
+// Ported to Rust for Ferroan from
+//   Source/OpenSim.Region.ClientStack.LindenCaps/ExperienceModule.cs
+//     (`Initialise` 45–64, the `[Experience] Enabled` gate at 47–61,
+//      `AddRegion`/`RemoveRegion`/`RegionLoaded` 68–111, `OnNewClient`
+//      113–116, `RegisterCaps` 131–165, `GetAllowedExperiences` 406–421,
+//      `GetBlockedExperiences` 423–438, `GetAgentExperiences` 440–443,
+//      `GetExperienceInfo` 445–459, `FindExperiencesByName` 504–507,
+//      `GetGroupExperiences` 509–512, `GetAdminExperiences` 524–550,
+//      `GetConributorExperiences` 552–578, `IsExperienceAdmin` 580–604,
+//      `IsExperienceContributor` 606–630, the three `GetEstate*Experiences`
+//      632–645, `FindExperienceByNameGetHandler` 771–861,
+//      `ExperienceQueryGetHandler` 871–907, `GroupExperiencesGetHandler`
+//      909–948, `IsExperienceContributorGetHandler` 1135–1171,
+//      `IsExperienceAdminGetHandler` 1173–1207,
+//      `RegionExperiencesGetHandler` 1209–1284,
+//      `GetExperienceInfoGetHandler` 1286–1349,
+//      `GetCreatorExperiencesGetHandler` 1351–1396,
+//      `GetAdminExperiencesGetHandler` 1398–1443 and
+//      `GetExperiencesGetHandler` 1448–1510)
+//   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+// The write half of `RegisterCaps` is not this row: `AgentExperiences` POST,
+// `UpdateExperience`, `GetMetadata` and `ExperiencePreferences` PUT/DELETE
+// are P5.51c (Q669), and `ExperiencePreferences` GET with the permission
+// cache is P5.52 (Q644). The key-value calls are P5.53 (Q642). The estate
+// lists `RegionExperiences` reads are stored by P5.16d (Q720) and read back
+// by P5.54 (Q722); until then this answers the empty estate.
+// Ferroan changes: Copyright (c) 2026 Ferroan contributors,
+// SPDX-License-Identifier: MIT
+
+//! The experience read capabilities: the ten GET handlers
+//! `ExperienceModule.RegisterCaps` 131–165 registers when the module is on,
+//! each answered from the region's experience connector
+//! ([`ExperienceClient`](crate::experience::ExperienceClient), Q641) and the
+//! groups client, shaped to the LLSD the pinned handlers write.
+//!
+//! The gate is `ExperienceModule.Initialise` 47–61: the `[Experience]`
+//! section must exist and its `Enabled` key read as the string `true`
+//! (`GetString("Enabled", "false") == "true"`, 51 — a case-sensitive compare,
+//! so `True` and `1` leave the module off, as
+//! [the plan](../../../docs/plans/PHASE5-REGION-FEATURES.md) section 2 records).
+//! With it off no cap is granted; with it on the ten read names are
+//! [`grant`](self::grant)ed and answered here.
+//!
+//! The pin registers these caps from `RegionLoaded` 93–111, which returns
+//! before subscribing `OnRegisterCaps` when no `IExperienceService` is
+//! registered, so at the pin a region with `[Experience] Enabled = true` but
+//! no connector registers nothing. Ferroan grants on `Enabled` alone — the
+//! row's gate — and a handler whose connector is off answers
+//! [`CapAnswer::miss`], the 404 a request to an unregistered cap path takes;
+//! [docs/found/Q643.md](../../../docs/found/Q643.md) records the seed's extra
+//! names in that misconfiguration.
+//!
+//! Two reads the pin takes from the scene are not available to this row and
+//! are answered with the empty value the pin answers for them: the agent's
+//! permission cache (`OnNewClient` 113–116 fills it at connect; P5.52, Q644,
+//! owns the cache, so `GetExperiences` reads the service per request and
+//! records the staleness difference), and the estate's experience lists
+//! (`RegionInfo.EstateSettings`; P5.16d, Q720, stores them and P5.54, Q722,
+//! reads them, so `RegionExperiences` answers the empty estate). The group
+//! powers `GetAdminExperiences`, `GetCreatorExperiences` and the two
+//! `IsExperience*` reads take from `presence.ControllingClient`
+//! come from [`GroupsClient::memberships`], the same groups-service rows the
+//! pin's module caches at connect.
+//!
+//! Every reply is the pinned handler's bytes, built by the same `string.Format`
+//! pieces and compared against `fixtures/experience/caps.json`, recorded by
+//! `cargo xtask experience caps-generate` from the pinned handlers over the
+//! pinned service.
+
+use std::sync::Arc;
+
+use axum::http::StatusCode;
+use ferroan_client::{CapAnswer, CapExchange, CapGrantSet, CapService, CapTarget};
+use ferroan_config::Config;
+use ferroan_diag::{self, Kind, EXPERIENCE_LLSD, HTTP_FIELDS, HTTP_QUERY_BYTES};
+use ferroan_services::experience::ExperienceInfo;
+use uuid::Uuid;
+
+use crate::experience::{ExperienceClient, ExperienceClientError, omv_parse_id, omv_try_parse_id};
+use crate::groups::GroupsClient;
+use crate::lsl_http::html_encode;
+
+/// `[Experience]`, the section `ExperienceModule.Initialise` reads (47).
+const SECTION: &str = "Experience";
+/// The key `Initialise` reads inside it (51).
+const ENABLED_KEY: &str = "Enabled";
+
+/// The ten read capability names `RegisterCaps` 131–165 registers, in the
+/// order it registers them. The write names — `AgentExperiences` (GET and POST
+/// on one URL, 141–145), `UpdateExperience` (150), `GetMetadata` (151) and
+/// `ExperiencePreferences` (161–165) — belong to Q669 and Q644.
+pub const GET_EXPERIENCES: &str = "GetExperiences";
+pub const GET_ADMIN_EXPERIENCES: &str = "GetAdminExperiences";
+pub const GET_CREATOR_EXPERIENCES: &str = "GetCreatorExperiences";
+pub const GET_EXPERIENCE_INFO: &str = "GetExperienceInfo";
+pub const IS_EXPERIENCE_ADMIN: &str = "IsExperienceAdmin";
+pub const IS_EXPERIENCE_CONTRIBUTOR: &str = "IsExperienceContributor";
+pub const REGION_EXPERIENCES: &str = "RegionExperiences";
+pub const GROUP_EXPERIENCES: &str = "GroupExperiences";
+pub const FIND_EXPERIENCE_BY_NAME: &str = "FindExperienceByName";
+pub const EXPERIENCE_QUERY: &str = "ExperienceQuery";
+
+/// The read names, in registration order.
+const READ_CAPS: &[&str] = &[
+    GET_EXPERIENCES,
+    GET_ADMIN_EXPERIENCES,
+    GET_CREATOR_EXPERIENCES,
+    GET_EXPERIENCE_INFO,
+    IS_EXPERIENCE_ADMIN,
+    IS_EXPERIENCE_CONTRIBUTOR,
+    REGION_EXPERIENCES,
+    GROUP_EXPERIENCES,
+    FIND_EXPERIENCE_BY_NAME,
+    EXPERIENCE_QUERY,
+];
+
+/// `OpenMetaverse.GroupPowers.ExperienceAdmin`, bit 49: the power a group must
+/// carry for its experiences to join `GetAdminExperiences` and for
+/// `IsExperienceAdmin` to answer true. Measured out of the pin's
+/// `UtopiaSkye.OpenMetaverse` 1.2.9 assembly (`.scratch/enumprobe`, the same
+/// dump [docs/found/Q33d.md](../../../docs/found/Q33d.md) records): 52 names,
+/// `None` at 0 and 51 powers of two running 1 through 51, this one at
+/// 562949953421312.
+const EXPERIENCE_ADMIN: u64 = 1 << 49;
+/// `OpenMetaverse.GroupPowers.ExperienceCreator`, bit 50 (1125899906842624),
+/// the same dump's name for `GetCreatorExperiences` and
+/// `IsExperienceContributor`.
+const EXPERIENCE_CREATOR: u64 = 1 << 50;
+
+/// One reply. The pin's handlers cap nothing they write — `FindExperienceByName`
+/// pages over every match the service returns and `GetExperienceInfo` writes one
+/// map per requested id — so the body is bounded here as the inventory fetch
+/// (`inventory.fetch-llsd`) and the media get (`region.object-media-llsd`) bound
+/// theirs, and refused past it under this id. The service reply the body is
+/// built from is already inside the connector's 1 MiB
+/// (`http.response-bytes`); the markup each experience adds is what this covers.
+const MAX_LLSD: usize = 2 * 1024 * 1024;
+/// The raw query string, as `ferroan_http` bounds a service query. The pin's
+/// `HttpUtility.ParseQueryString` caps nothing, so a longer query is refused
+/// here and reported under `http.query-bytes`.
+const MAX_QUERY_BYTES: usize = 1024 * 1024;
+/// The query terms, as `ferroan_http` caps a service form's fields.
+const MAX_QUERY_FIELDS: usize = 4096;
+/// The content type the pin's HTTP layer writes when a handler sets none. The
+/// read handlers return their bytes from `ProcessRequest` and touch neither
+/// `StatusCode` nor `ContentType`, so the reply carries the layer's default —
+/// `OSHttpServer/HttpResponse.cs` `DefaultContentType`, the value
+/// `crates/ferroan-region/src/object_media.rs` reads from the same assembly and
+/// `fixtures/experience/caps.json` records per row.
+const CONTENT_TYPE: &str = "text/html;charset=UTF-8";
+
+/// `ExperienceModule.Initialise` 47–61: on when the `[Experience]` section
+/// exists and its `Enabled` key is the string `true`. Nini trims a value's
+/// whitespace edges at load, so `" true "` reads on; the compare is
+/// case-sensitive, so `True`, `TRUE` and `1` read off, as
+/// `config.GetString("Enabled", "false") == "true"` answers them off at the pin.
+/// A section without the key, and no section at all, read off.
+pub fn enabled(config: &Config) -> bool {
+    config.get(SECTION, ENABLED_KEY) == Some("true")
+}
+
+/// Grant the ten read names `RegisterCaps` 131–165 registers when the module is
+/// on. Each becomes a random path per agent, as `RegisterHandler` builds
+/// `"/caps/{UUID.Random()}"` does. `Initialise` reads `Enabled` with `GetString`
+/// and a string compare, which throws nothing, so this returns no error the
+/// way the media grant's Nini `GetBoolean` throw does.
+pub fn grant(grants: &mut CapGrantSet, config: &Config) {
+    if !enabled(config) {
+        return;
+    }
+    for name in READ_CAPS {
+        grants.grant(*name, CapTarget::Local);
+    }
+}
+
+/// The read capabilities for one region. The connector and the groups client
+/// are the two sources the handlers read; both are the config's, cloned in.
+#[derive(Clone)]
+pub struct ExperienceCaps {
+    experience: ExperienceClient,
+    groups: GroupsClient,
+}
+
+impl ExperienceCaps {
+    pub fn new(experience: ExperienceClient, groups: GroupsClient) -> Self {
+        Self {
+            experience,
+            groups,
+        }
+    }
+
+    /// The capability handler for the region's caps chain.
+    pub fn service(self: &Arc<Self>) -> CapService {
+        let this = Arc::clone(self);
+        Arc::new(move |exchange| {
+            let this = Arc::clone(&this);
+            Box::pin(async move { this.handle(exchange).await })
+        })
+    }
+
+    /// One read cap's answer. The ten names are GET handlers at the pin
+    /// (`base("GET", path)`), so another method reaches no handler and takes
+    /// the 404; an unknown name is not granted and misses the same way.
+    async fn handle(&self, exchange: CapExchange) -> CapAnswer {
+        if exchange.method != "GET" {
+            return CapAnswer::miss();
+        }
+        match exchange.name.as_str() {
+            GET_EXPERIENCES => self.get_experiences(&exchange).await,
+            GET_ADMIN_EXPERIENCES => self.admin_experiences(&exchange).await,
+            GET_CREATOR_EXPERIENCES => self.creator_experiences(&exchange).await,
+            GET_EXPERIENCE_INFO => self.experience_info(&exchange).await,
+            IS_EXPERIENCE_ADMIN => self.is_experience_admin(&exchange).await,
+            IS_EXPERIENCE_CONTRIBUTOR => self.is_experience_contributor(&exchange).await,
+            REGION_EXPERIENCES => self.region_experiences(),
+            GROUP_EXPERIENCES => self.group_experiences(&exchange).await,
+            FIND_EXPERIENCE_BY_NAME => self.find_by_name(&exchange).await,
+            EXPERIENCE_QUERY => self.experience_query(&exchange),
+            _ => CapAnswer::miss(),
+        }
+    }
+
+    /// `GetExperiencesGetHandler` 1467–1509: the agent's blocked and allowed
+    /// experiences. The pin reads its connect-time permission cache
+    /// (`GetAllowedExperiences` 406–421 and `GetBlockedExperiences` 423–438
+    /// over `m_ExperiencePermissions`, filled by `OnNewClient` 113–116 from
+    /// `FetchExperiencePermissions`); the cache is P5.52's, so this reads the
+    /// service per request and keeps the pin's split — the `true` rows in reply
+    /// order under `experiences`, the `false` rows in reply order under
+    /// `blocked`, each an array or `<undef />`.
+    async fn get_experiences(&self, exchange: &CapExchange) -> CapAnswer {
+        let permissions = match self.experience.fetch_experience_permissions(exchange.agent_id).await
+        {
+            Ok(permissions) => permissions,
+            Err(error) => return service_error(&error),
+        };
+        let allowed: Vec<Uuid> = permissions
+            .iter()
+            .filter(|(_, allow)| *allow)
+            .map(|(id, _)| *id)
+            .collect();
+        let blocked: Vec<Uuid> = permissions
+            .iter()
+            .filter(|(_, allow)| !*allow)
+            .map(|(id, _)| *id)
+            .collect();
+        let mut body = String::from("<llsd><map><key>blocked</key>");
+        body.push_str(&uuid_array_or_undef(&blocked));
+        body.push_str("<key>experiences</key>");
+        body.push_str(&uuid_array_or_undef(&allowed));
+        body.push_str("</map></llsd>");
+        llsd_reply(GET_EXPERIENCES, body)
+    }
+
+    /// `GetAdminExperiencesGetHandler` 1417–1442 over
+    /// `GetAdminExperiences` 524–550: the experiences the agent owns, joined
+    /// with those of every group whose powers carry `ExperienceAdmin`.
+    async fn admin_experiences(&self, exchange: &CapExchange) -> CapAnswer {
+        match self
+            .owned_plus_group_powers(exchange.agent_id, EXPERIENCE_ADMIN)
+            .await
+        {
+            Ok(ids) => {
+                let mut body = String::from("<llsd><map><key>experience_ids</key>");
+                body.push_str(&uuid_array_or_undef(&ids));
+                body.push_str("</map></llsd>");
+                llsd_reply(GET_ADMIN_EXPERIENCES, body)
+            }
+            Err(error) => service_error(&error),
+        }
+    }
+
+    /// `GetCreatorExperiencesGetHandler` 1370–1395 over
+    /// `GetConributorExperiences` 552–578: the same join on
+    /// `ExperienceCreator`.
+    async fn creator_experiences(&self, exchange: &CapExchange) -> CapAnswer {
+        match self
+            .owned_plus_group_powers(exchange.agent_id, EXPERIENCE_CREATOR)
+            .await
+        {
+            Ok(ids) => {
+                let mut body = String::from("<llsd><map><key>experience_ids</key>");
+                body.push_str(&uuid_array_or_undef(&ids));
+                body.push_str("</map></llsd>");
+                llsd_reply(GET_CREATOR_EXPERIENCES, body)
+            }
+            Err(error) => service_error(&error),
+        }
+    }
+
+    /// `GetAgentExperiences` (440–443) joined with `GetExperiencesForGroups`
+    /// (288–315) over the groups whose powers carry `bit`, as
+    /// `GetAdminExperiences` 524–550 and `GetConributorExperiences` 552–578 do.
+    /// The pin gates the group read on a scene presence; a caps requester is a
+    /// seated agent, so the gate is always open here and the powers come from
+    /// the groups service the pin's `m_groupPowers` is filled from. The union
+    /// is `List.Union`'s: distinct, the owned ids in their order first, then
+    /// each group experience not already present in the groups' order.
+    async fn owned_plus_group_powers(
+        &self,
+        agent: Uuid,
+        bit: u64,
+    ) -> Result<Vec<Uuid>, ExperienceClientError> {
+        let owned = self.experience.get_agent_experiences(agent).await?;
+        let powers = self
+            .groups
+            .memberships(agent)
+            .await
+            .unwrap_or_default();
+        let groups: Vec<Uuid> = powers
+            .iter()
+            .filter(|(_, value)| *value & bit != 0)
+            .map(|(group, _)| *group)
+            .collect();
+        if groups.is_empty() {
+            return Ok(owned);
+        }
+        let fetched = self.experience.get_experiences_for_groups(&groups).await?;
+        Ok(union(&owned, &fetched))
+    }
+
+    /// `GetExperienceInfoGetHandler` 1304–1348: one map per requested
+    /// `public_id`, in the request's order, a missing id contributing nothing.
+    /// Each id goes through the static `UUID.Parse` (1316), which throws on a
+    /// malformed value — the pin answers the throw and writes nothing, so one
+    /// bad id refuses the whole reply here. The pin resolves each id through
+    /// `GetExperienceInfo(id, fetch: false)` 445–459, one service read apiece
+    /// behind a 60 second cache; Ferroan has no cache and reads every requested
+    /// id in one `GetExperienceInfos`, which answers the same infos for the
+    /// same service data.
+    async fn experience_info(&self, exchange: &CapExchange) -> CapAnswer {
+        let query = match parse_query(&exchange.query) {
+            Ok(query) => query,
+            Err(answer) => return answer,
+        };
+        let raw_ids: Vec<&str> = query.get_values("public_id");
+        let mut ids = Vec::with_capacity(raw_ids.len());
+        for raw in &raw_ids {
+            // `UUID.Parse` throws where `omv_parse_id` answers `None`.
+            match omv_parse_id(raw) {
+                Some(id) => ids.push(id),
+                None => return server_error(),
+            }
+        }
+        let infos = match self.experience.get_experience_infos(&ids).await {
+            Ok(infos) => infos,
+            Err(error) => return service_error(&error),
+        };
+        // `GetExperienceInfo(id, false)` answers the one info the service
+        // returns for that id, or null; a map is written per non-null.
+        let mut body = String::from("<?xml version=\"1.0\" ?><llsd><map><key>experience_keys</key><array>");
+        for id in &ids {
+            if let Some(info) = infos.iter().find(|info| &info.public_id == id) {
+                body.push_str(&experience_map(info));
+            }
+        }
+        body.push_str("</array></map></llsd>");
+        llsd_reply(GET_EXPERIENCE_INFO, body)
+    }
+
+    /// `IsExperienceAdminGetHandler` 1190–1206 over `IsExperienceAdmin`
+    /// 580–604: true for the owner, or for an agent holding
+    /// `ExperienceAdmin` on the experience's group; false for an unresolved
+    /// experience, the zero agent, or neither.
+    async fn is_experience_admin(&self, exchange: &CapExchange) -> CapAnswer {
+        let status = self.is_experience_of(exchange, EXPERIENCE_ADMIN).await;
+        status_answer(IS_EXPERIENCE_ADMIN, status)
+    }
+
+    /// `IsExperienceContributorGetHandler` 1154–1170 over
+    /// `IsExperienceContributor` 606–630: the same on `ExperienceCreator`.
+    async fn is_experience_contributor(&self, exchange: &CapExchange) -> CapAnswer {
+        let status = self.is_experience_of(exchange, EXPERIENCE_CREATOR).await;
+        status_answer(IS_EXPERIENCE_CONTRIBUTOR, status)
+    }
+
+    /// `IsExperienceAdmin` 580–604 and `IsExperienceContributor` 606–630, which
+    /// differ only in the power bit. The handler reads `experience_id` through
+    /// `UUID.TryParse` (1161, 1197) and answers false when the key is absent or
+    /// the value does not parse; the module then resolves the experience with
+    /// `GetExperienceInfo(id, fetch: true)` (582, 608), an unresolved experience
+    /// or the zero agent answering false, the owner answering true, and a
+    /// non-zero group answering true only when the agent holds `bit` on it.
+    async fn is_experience_of(&self, exchange: &CapExchange, bit: u64) -> bool {
+        let agent = exchange.agent_id;
+        let query = match parse_query(&exchange.query) {
+            Ok(query) => query,
+            Err(_) => return false,
+        };
+        let Some(raw) = query.get("experience_id") else {
+            return false;
+        };
+        let Some(experience_id) = omv_try_parse_id(&raw) else {
+            return false;
+        };
+        let infos = match self
+            .experience
+            .get_experience_infos(&[experience_id])
+            .await
+        {
+            Ok(infos) => infos,
+            // A read failure here is the pin's service throw reaching the
+            // handler; `IsExperience*` does not catch, so the request fails.
+            Err(_) => return false,
+        };
+        // `GetExperienceInfo(id, true)` answers the one info or null (452–458).
+        let Some(info) = (infos.len() == 1).then(|| infos[0].clone()) else {
+            return false;
+        };
+        if agent == Uuid::nil() {
+            return false;
+        }
+        if info.owner_id == agent {
+            return true;
+        }
+        if info.group_id == Uuid::nil() {
+            return false;
+        }
+        let powers = self.groups.memberships(agent).await.unwrap_or_default();
+        powers
+            .get(&info.group_id)
+            .is_some_and(|value| value & bit != 0)
+    }
+
+    /// `RegionExperiencesGetHandler` 1228–1283: the estate's allowed, blocked
+    /// and key lists, the empty default uuid, and `disabled` as `<undef />`.
+    /// The three lists come from `RegionInfo.EstateSettings`
+    /// (`GetEstateAllowedExperiences` 632–635, `GetEstateKeyExperiences`
+    /// 637–640, `GetEstateBlockedExperiences` 642–645); P5.16d (Q720) stores
+    /// them and P5.54 (Q722) reads them into the cap, so until then the estate
+    /// is empty and every list is `<undef />`, the shape the pin writes for an
+    /// estate that stores none.
+    fn region_experiences(&self) -> CapAnswer {
+        let mut body = String::from("<llsd><map><key>allowed</key>");
+        body.push_str(&uuid_array_or_undef(&[]));
+        body.push_str("<key>blocked</key>");
+        body.push_str(&uuid_array_or_undef(&[]));
+        body.push_str("<key>default</key><uuid /><key>disabled</key><undef /><key>trusted</key>");
+        body.push_str(&uuid_array_or_undef(&[]));
+        body.push_str("</map></llsd>");
+        llsd_reply(REGION_EXPERIENCES, body)
+    }
+
+    /// `GroupExperiencesGetHandler` 928–947: the experiences a group holds.
+    /// The handler reads the group id from `httpRequest.Query[""]` (932–934),
+    /// and `OSHttpRequest.BuildQueryHashtable` puts every empty or null key in
+    /// `QueryFlags`, never in `Query` — so `Query.ContainsKey("")` is false for
+    /// every query string `HttpUtility.ParseQueryString` can produce
+    /// (`?=guid` and `?guid` both land in `QueryFlags`), and the pin answers the
+    /// empty array for any request. Ferroan reproduces that: the array is
+    /// always empty and `GetGroupExperiences` is never reached.
+    /// [docs/found/Q643.md](../../../docs/found/Q643.md) records the reading and
+    /// [docs/TRANQUILLITY_BUGS.md](../../../docs/TRANQUILLITY_BUGS.md) the defect.
+    async fn group_experiences(&self, _exchange: &CapExchange) -> CapAnswer {
+        let body = String::from("<llsd><map><key>experience_ids</key><array></array></map></llsd>");
+        llsd_reply(GROUP_EXPERIENCES, body)
+    }
+
+    /// `FindExperienceByNameGetHandler` 790–854: the experiences whose name
+    /// matches, paged. `page` is 1-based and clamped to 1, `page_size` defaults
+    /// to 30 and is 30 when it does not parse or is not positive, and the data
+    /// layer returns every match (no SQL `LIMIT`), so the handler pages over the
+    /// full set. `next_page_url` and `previous_page_url` are emitted on the
+    /// presence of the key alone and carry real re-query URLs.
+    async fn find_by_name(&self, exchange: &CapExchange) -> CapAnswer {
+        let query = match parse_query(&exchange.query) {
+            Ok(query) => query,
+            Err(answer) => return answer,
+        };
+        let search = query.get("query").unwrap_or_default();
+        // `int.TryParse` 802–803: a value that does not parse leaves the out
+        // parameter at 0, and `page_size` falls back to 30 when it does not
+        // parse or is not positive. The arithmetic below is the pin's unchecked
+        // `int` arithmetic; a crafted page or page_size wraps it, so the wraps
+        // are explicit and the loop is clamped to the result range rather than
+        // indexing where the pin would throw.
+        let page = query
+            .get("page")
+            .and_then(|text| dotnet_i32(&text))
+            .unwrap_or(0);
+        let page = if page < 1 { 1 } else { page };
+        let parsed_size = query
+            .get("page_size")
+            .and_then(|text| dotnet_i32(&text));
+        let page_size = match parsed_size {
+            Some(size) if size > 0 => size,
+            _ => 30,
+        };
+        let results = match self.experience.find_experiences_by_name(&search).await {
+            Ok(results) => results,
+            Err(error) => return service_error(&error),
+        };
+        let total = results.len() as i64;
+        let page_i = page as i64;
+        let size_i = page_size as i64;
+        // The pin's `int` arithmetic is unchecked, so a crafted `page` or
+        // `page_size` wraps `start`/`end` and its `results[i]` then indexes
+        // out of range and throws. These are i64, so the product cannot wrap;
+        // the window is clamped into the result instead of panicking, which is
+        // the recorded divergence for that input.
+        let start = (page_i - 1).saturating_mul(size_i);
+        let end = start.saturating_add(size_i).min(total);
+        let has_next = total > page_i.saturating_mul(size_i);
+        let from = start.clamp(0, total);
+        let to = end.clamp(from, total);
+        let mut body = String::from("<?xml version=\"1.0\" ?><llsd><map><key>experience_keys</key><array>");
+        for info in &results[from as usize..to as usize] {
+            body.push_str(&experience_map(info));
+        }
+        body.push_str("</array>");
+        if has_next {
+            body.push_str(&page_url_key(
+                &exchange.path,
+                &search,
+                "next_page_url",
+                page_i + 1,
+                size_i,
+            ));
+        }
+        if page_i > 1 {
+            body.push_str(&page_url_key(
+                &exchange.path,
+                &search,
+                "previous_page_url",
+                page_i - 1,
+                size_i,
+            ));
+        }
+        body.push_str("</map></llsd>");
+        llsd_reply(FIND_EXPERIENCE_BY_NAME, body)
+    }
+
+    /// `ExperienceQueryGetHandler` 888–906: the documented no-op. SL calls this
+    /// to learn which queried experiences may still inject a per-agent
+    /// ENVIRONMENT on the agent's parcel; Tranquillity's per-agent EEP is
+    /// stubbed, so no injection exists to police and every queried experience
+    /// is answered `true`, so the viewer clears nothing. Each `experiences`
+    /// value is split on `,`, trimmed with `String.Trim`, and read with
+    /// `UUID.TryParse` (899); a value that does not parse contributes no key.
+    fn experience_query(&self, exchange: &CapExchange) -> CapAnswer {
+        let query = match parse_query(&exchange.query) {
+            Ok(query) => query,
+            Err(answer) => return answer,
+        };
+        let mut body = String::from("<?xml version=\"1.0\" ?><llsd><map><key>experiences</key><map>");
+        if let Some(csv) = query.get("experiences") {
+            for part in csv.split(',') {
+                // `part.Trim()` then `UUID.TryParse`, which trims U+0020 only.
+                if let Some(id) = omv_try_parse_id(part.trim()) {
+                    body.push_str("<key>");
+                    body.push_str(&id.to_string());
+                    body.push_str("</key><boolean>true</boolean>");
+                }
+            }
+        }
+        body.push_str("</map></map></llsd>");
+        llsd_reply(EXPERIENCE_QUERY, body)
+    }
+}
+
+/// `List.Union`: distinct elements, the first sequence's order, then each
+/// element of the second not already present in the second's order. The pin's
+/// `experiences.Union(fetched_groups)` (549, 577) over a `List<UUID>` and a
+/// `UUID[]`; a duplicate inside the owned list keeps its first place and drops
+/// later copies, as the probe of `Enumerable.Union` records.
+fn union(first: &[Uuid], second: &[Uuid]) -> Vec<Uuid> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::with_capacity(first.len() + second.len());
+    for id in first.iter().chain(second.iter()) {
+        if seen.insert(*id) {
+            out.push(*id);
+        }
+    }
+    out
+}
+
+/// `<array>` of one `<uuid>` per id, or `<undef />` when empty — the shape
+/// `GetExperiencesGetHandler` 1476–1504, `GetAdminExperiencesGetHandler`
+/// 1425–1437, `GetCreatorExperiencesGetHandler` 1378–1390 and
+/// `RegionExperiencesGetHandler` 1237–1278 write for a list.
+fn uuid_array_or_undef(ids: &[Uuid]) -> String {
+    if ids.is_empty() {
+        return "<undef />".to_owned();
+    }
+    let mut out = String::from("<array>");
+    for id in ids {
+        out.push_str("<uuid>");
+        out.push_str(&id.to_string());
+        out.push_str("</uuid>");
+    }
+    out.push_str("</array>");
+    out
+}
+
+/// One experience's map, the piece `GetExperienceInfoGetHandler` 1329–1341 and
+/// `FindExperienceByNameGetHandler` 823–835 format identically: `quota` is the
+/// hardcoded 128 and `expiration` the hardcoded 600, `description`, `name` and
+/// `slurl` go in raw (the pin escapes none of them, so a `<` in a name breaks
+/// the document exactly as it does at the pin), and `extended_metadata` is the
+/// logo-and-marketplace document `HttpUtility.HtmlEncode` wraps. An empty
+/// marketplace writes `<string />` (1327).
+fn experience_map(info: &ExperienceInfo) -> String {
+    let marketplace = if info.marketplace.is_empty() {
+        "<string />".to_owned()
+    } else {
+        format!("<string>{}</string>", info.marketplace)
+    };
+    let extended_meta = format!(
+        "<llsd><map><key>logo</key><uuid>{logo}</uuid><key>marketplace</key>{marketplace}</map></llsd>",
+        logo = info.logo,
+    );
+    format!(
+        "<map><key>public_id</key><uuid>{public_id}</uuid>\
+         <key>description</key><string>{description}</string>\
+         <key>name</key><string>{name}</string>\
+         <key>quota</key><integer>128</integer>\
+         <key>slurl</key><string>{slurl}</string>\
+         <key>maturity</key><integer>{maturity}</integer>\
+         <key>expiration</key><integer>600</integer>\
+         <key>extended_metadata</key><string>{extended}</string>\
+         <key>group_id</key><uuid>{group_id}</uuid>\
+         <key>properties</key><integer>{properties}</integer>\
+         <key>agent_id</key><uuid>{owner_id}</uuid></map>",
+        public_id = info.public_id,
+        description = info.description,
+        name = info.name,
+        slurl = info.slurl,
+        maturity = info.maturity,
+        extended = html_encode(&extended_meta),
+        group_id = info.group_id,
+        properties = info.properties,
+        owner_id = info.owner_id,
+    )
+}
+
+/// `PageUrl` 856–860 and the `HtmlEncode` that wraps it (846, 849): the
+/// re-query URL the page buttons carry, on the presence of the key alone. The
+/// caller names the key (`next_page_url` for `page + 1`, `previous_page_url`
+/// for `page - 1`) and the page the URL carries.
+fn page_url_key(path: &str, search: &str, key: &str, page: i64, page_size: i64) -> String {
+    let url = format!(
+        "{path}?page={page}&page_size={page_size}&query={}",
+        escape_data_string(search),
+    );
+    format!("<key>{key}</key><string>{}</string>", html_encode(&url))
+}
+
+/// `Uri.EscapeDataString`: the unreserved set `A-Z a-z 0-9 - _ . ~` passes
+/// through and every other UTF-8 byte becomes `%XX` in uppercase hex. The same
+/// rule `crates/ferroan-scripting`'s `llEscapeURL` ports; it is not reachable
+/// from this crate (the `functions` module is private), so the cap carries its
+/// own copy.
+fn escape_data_string(text: &str) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut out = String::with_capacity(text.len());
+    for &byte in text.as_bytes() {
+        let keep = byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~');
+        if keep {
+            out.push(byte as char);
+        } else {
+            out.push('%');
+            out.push(HEX[(byte >> 4) as usize] as char);
+            out.push(HEX[(byte & 0x0f) as usize] as char);
+        }
+    }
+    out
+}
+
+/// `int.TryParse` on a query value (802–803): leading and trailing whitespace
+/// and an optional sign, decimal digits only, and `None` where the pin's `out`
+/// parameter stays 0 and the caller's fallback takes over. The probe records
+/// `" 3 "` parsing to 3, `"3.0"`, `"2abc"` and `""` not parsing.
+fn dotnet_i32(text: &str) -> Option<i32> {
+    let trimmed = text.trim();
+    let (sign, digits) = match trimmed.strip_prefix('-') {
+        Some(rest) => (-1, rest),
+        None => (1, trimmed.strip_prefix('+').unwrap_or(trimmed)),
+    };
+    if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    // A value past `i32` does not parse at the pin either (`int.TryParse`
+    // refuses an overflow), and the digits are counted, not accumulated, so a
+    // long run of zeros cannot overflow here.
+    let mut value: i64 = 0;
+    for &byte in digits.as_bytes() {
+        value = value * 10 + i64::from(byte - b'0');
+        if value > i64::from(i32::MAX) + 1 {
+            return None;
+        }
+    }
+    i32::try_from(sign * value).ok()
+}
+
+/// `<?xml version="1.0" ?><llsd><map><key>status</key><boolean>…</boolean></map></llsd>`,
+/// the two `IsExperience*` handlers' whole answer (1167, 1203).
+fn status_answer(name: &str, status: bool) -> CapAnswer {
+    let body = format!(
+        "<?xml version=\"1.0\" ?><llsd><map><key>status</key><boolean>{}</boolean></map></llsd>",
+        if status { "true" } else { "false" }
+    );
+    llsd_reply(name, body)
+}
+
+/// The answer one read cap gives: the body under the reply bound, else the
+/// refusal. The bound is checked on the serialised reply, as the media get's
+/// backstop is.
+fn llsd_reply(name: &str, body: String) -> CapAnswer {
+    let bytes = body.into_bytes();
+    if bytes.len() > MAX_LLSD {
+        ferroan_diag::refuse(
+            EXPERIENCE_LLSD,
+            Kind::Hard,
+            MAX_LLSD as u64,
+            bytes.len() as u64,
+            name,
+        );
+        return bad_request();
+    }
+    CapAnswer {
+        handled: true,
+        status: StatusCode::OK,
+        content_type: CONTENT_TYPE.to_owned(),
+        body: bytes,
+        content_range: None,
+    }
+}
+
+/// A connector the region never opened. The pin registers no cap without an
+/// `IExperienceService` (`RegionLoaded` 98–103 returns), so a request to one of
+/// these names reaches no handler and answers the 404; Ferroan granted the name
+/// on `Enabled` alone, so the handler answers that same 404.
+fn service_error(error: &ExperienceClientError) -> CapAnswer {
+    match error {
+        ExperienceClientError::Disabled => CapAnswer::miss(),
+        _ => server_error(),
+    }
+}
+
+/// A read the pin's service threw on, reaching the handler uncaught. The pin's
+/// HTTP layer answers a handler throw with its 500; Ferroan answers the same and
+/// writes no body, as the pin's error page is not a caps reply.
+fn server_error() -> CapAnswer {
+    CapAnswer {
+        handled: true,
+        status: StatusCode::INTERNAL_SERVER_ERROR,
+        content_type: CONTENT_TYPE.to_owned(),
+        body: Vec::new(),
+        content_range: None,
+    }
+}
+
+/// A request the reply bound or the query bound refuses. The pin caps neither,
+/// so this is Ferroan's refusal; the body is empty and the status 400, as the
+/// media and inventory bounds answer their own refusals.
+fn bad_request() -> CapAnswer {
+    CapAnswer {
+        handled: true,
+        status: StatusCode::BAD_REQUEST,
+        content_type: CONTENT_TYPE.to_owned(),
+        body: Vec::new(),
+        content_range: None,
+    }
+}
+
+/// `HttpUtility.ParseQueryString` over one cap's query, as
+/// `OSHttpServer/HttpRequest.cs` 158 parses `m_uri.Query` and
+/// `OSHttpRequest.BuildQueryHashtable` 278–293 turns it into `Query`. Terms
+/// split on `&`; each splits on its first `=`, a term with none becoming a null
+/// key (recorded here as the empty key) carrying the whole term as its value;
+/// both halves are `HttpUtility.UrlDecode`d, `+` a space and `%HH` a UTF-8 byte.
+/// Repeated keys keep every value in order, `get` answering the comma-joined
+/// values as `NameValueCollection.Get` does and `get_values` the array
+/// `GetValues` does. The empty key is kept for the parser's own completeness;
+/// the hashtable reads below never see it, as `BuildQueryHashtable` sends every
+/// empty or null key to `QueryFlags`.
+struct Query(Vec<(String, String)>);
+
+impl Query {
+    /// `NameValueCollection.Get(name)`: the values for `name` joined by `,`,
+    /// or `None` when the key is absent.
+    fn get(&self, name: &str) -> Option<String> {
+        let mut values = self.0.iter().filter(|(key, _)| key == name);
+        let first = values.next()?;
+        let mut joined = first.1.clone();
+        for (_, value) in values {
+            joined.push(',');
+            joined.push_str(value);
+        }
+        Some(joined)
+    }
+
+    /// `NameValueCollection.GetValues(name)`: every value for `name`, in order.
+    fn get_values(&self, name: &str) -> Vec<&str> {
+        self.0
+            .iter()
+            .filter(|(key, _)| key == name)
+            .map(|(_, value)| value.as_str())
+            .collect()
+    }
+}
+
+/// Parse one cap's query string, bounded as `ferroan_http` bounds a service
+/// query. An `Err` is the refusal the bound answers.
+fn parse_query(query: &str) -> Result<Query, CapAnswer> {
+    if query.len() > MAX_QUERY_BYTES {
+        ferroan_diag::refuse(
+            HTTP_QUERY_BYTES,
+            Kind::Hard,
+            MAX_QUERY_BYTES as u64,
+            query.len() as u64,
+            "experience caps query",
+        );
+        return Err(bad_request());
+    }
+    let mut pairs = Vec::new();
+    if !query.is_empty() {
+        for term in query.split('&') {
+            if term.is_empty() {
+                continue;
+            }
+            if pairs.len() >= MAX_QUERY_FIELDS {
+                ferroan_diag::refuse(
+                    HTTP_FIELDS,
+                    Kind::Hard,
+                    MAX_QUERY_FIELDS as u64,
+                    (pairs.len() + 1) as u64,
+                    "experience caps query",
+                );
+                return Err(bad_request());
+            }
+            let (raw_key, raw_value) = match term.split_once('=') {
+                Some((key, value)) => (key, value),
+                // A term with no `=` is a null key carrying the term; the empty
+                // key stands in for it, and `BuildQueryHashtable` sends it to
+                // `QueryFlags` either way.
+                None => ("", term),
+            };
+            pairs.push((
+                ferroan_http::url_decode(raw_key),
+                ferroan_http::url_decode(raw_value),
+            ));
+        }
+    }
+    Ok(Query(pairs))
+}

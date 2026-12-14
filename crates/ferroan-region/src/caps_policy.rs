@@ -69,6 +69,13 @@ pub fn cap_grants(config: &Config) -> Result<CapGrantSet, RegionConfigError> {
     // `[ClientStack.LindenCaps]`, so the grant is made before the section check
     // below returns (`MoapModule.cs` 88 and 101-118).
     crate::object_media::grant(&mut grants, config)?;
+    // ExperienceModule registers the ten read caps from RegionLoaded's
+    // OnRegisterCaps when `[Experience] Enabled` reads as the string `true`,
+    // on the region's own event and independent of the `[ClientStack.LindenCaps]`
+    // section below. Its `Initialise` reads `Enabled` with `GetString` and a
+    // string compare, which throws nothing, so the grant returns no error the
+    // way the media grant's Nini `GetBoolean` throw does.
+    crate::experience_caps::grant(&mut grants, config);
     if !config.section_names().any(|name| name == SECTION) {
         return Ok(grants);
     }
