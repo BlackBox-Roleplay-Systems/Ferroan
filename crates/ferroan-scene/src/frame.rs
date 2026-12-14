@@ -89,21 +89,23 @@ use ferroan_physics::{
 use ferroan_protocol::msgs::ChatFromSimulator;
 use ferroan_scripting::scene_ids::{
     SCENE_CHECK_ODE, SCENE_CLEAR_INERTIA, SCENE_CLOSE_REMOTE_DATA_CHANNEL, SCENE_GET_ANIMATION,
-    SCENE_GET_ANIMATION_LIST, SCENE_GET_ANIMATION_OVERRIDE, SCENE_GET_INERTIA_DATA,
-    SCENE_GET_LINK_GLTF_OVERRIDES, SCENE_GET_LINK_SIT_FLAGS, SCENE_GET_MATERIAL_OVERRIDE,
-    SCENE_GET_OBJECT_ANIMATION_NAMES, SCENE_GET_PHYSICS_ENGINE_NAME, SCENE_GET_PHYSICS_ENGINE_TYPE,
-    SCENE_GET_PST_WALLCLOCK, SCENE_GET_RENDER_MATERIAL, SCENE_GET_SCALE, SCENE_GROUND,
-    SCENE_GROUND_CONTOUR, SCENE_GROUND_NORMAL, SCENE_GROUND_SLOPE, SCENE_IS_LINK_GLTF_MATERIAL,
-    SCENE_LINK_PARTICLE_SYSTEM, SCENE_LOADED_CREATION_DATE, SCENE_LOADED_CREATION_ID,
-    SCENE_LOADED_CREATION_TIME, SCENE_OPEN_REMOTE_DATA_CHANNEL, SCENE_PARTICLE_SYSTEM,
-    SCENE_REMOTE_DATA_REPLY, SCENE_REMOTE_DATA_SET_REGION, SCENE_RENDER_MATERIAL,
-    SCENE_RESET_ANIMATION_OVERRIDE, SCENE_SEND_REMOTE_DATA, SCENE_SET_ANIMATION_OVERRIDE,
-    SCENE_SET_CLICK_ACTION, SCENE_SET_INERTIA, SCENE_SET_INERTIA_AS_BOX,
-    SCENE_SET_INERTIA_AS_CYLINDER, SCENE_SET_INERTIA_AS_SPHERE, SCENE_SET_KEYFRAMED_MOTION,
-    SCENE_SET_LINK_GLTF_OVERRIDES, SCENE_SET_LINK_RENDER_MATERIAL, SCENE_SET_LINK_SIT_FLAGS,
-    SCENE_SET_RENDER_MATERIAL, SCENE_SET_SCALE, SCENE_SET_SIT_TEXT, SCENE_SET_TEXT,
-    SCENE_SET_TOUCH_TEXT, SCENE_START_ANIMATION, SCENE_START_OBJECT_ANIMATION,
-    SCENE_STOP_ANIMATION, SCENE_STOP_OBJECT_ANIMATION, SCENE_VOLUME_DETECT, SCENE_WATER,
+    SCENE_GET_ANIMATION_LIST, SCENE_GET_ANIMATION_OVERRIDE, SCENE_GET_BOUNDING_BOX,
+    SCENE_GET_GEOMETRIC_CENTER, SCENE_GET_INERTIA_DATA, SCENE_GET_LINK_GLTF_OVERRIDES,
+    SCENE_GET_LINK_SIT_FLAGS, SCENE_GET_MATERIAL_OVERRIDE, SCENE_GET_OBJECT_ANIMATION_NAMES,
+    SCENE_GET_OBJECT_DETAILS, SCENE_GET_OBJECT_PERM_MASK, SCENE_GET_PHYSICS_ENGINE_NAME,
+    SCENE_GET_PHYSICS_ENGINE_TYPE, SCENE_GET_PST_WALLCLOCK, SCENE_GET_RENDER_MATERIAL,
+    SCENE_GET_SCALE, SCENE_GROUND, SCENE_GROUND_CONTOUR, SCENE_GROUND_NORMAL, SCENE_GROUND_SLOPE,
+    SCENE_IS_LINK_GLTF_MATERIAL, SCENE_LINK_PARTICLE_SYSTEM, SCENE_LOADED_CREATION_DATE,
+    SCENE_LOADED_CREATION_ID, SCENE_LOADED_CREATION_TIME, SCENE_OPEN_REMOTE_DATA_CHANNEL,
+    SCENE_PARTICLE_SYSTEM, SCENE_REMOTE_DATA_REPLY, SCENE_REMOTE_DATA_SET_REGION,
+    SCENE_RENDER_MATERIAL, SCENE_RESET_ANIMATION_OVERRIDE, SCENE_SEND_REMOTE_DATA,
+    SCENE_SET_ANIMATION_OVERRIDE, SCENE_SET_CLICK_ACTION, SCENE_SET_INERTIA,
+    SCENE_SET_INERTIA_AS_BOX, SCENE_SET_INERTIA_AS_CYLINDER, SCENE_SET_INERTIA_AS_SPHERE,
+    SCENE_SET_KEYFRAMED_MOTION, SCENE_SET_LINK_GLTF_OVERRIDES, SCENE_SET_LINK_RENDER_MATERIAL,
+    SCENE_SET_LINK_SIT_FLAGS, SCENE_SET_OBJECT_PERM_MASK, SCENE_SET_RENDER_MATERIAL,
+    SCENE_SET_SCALE, SCENE_SET_SIT_TEXT, SCENE_SET_TEXT, SCENE_SET_TOUCH_TEXT,
+    SCENE_START_ANIMATION, SCENE_START_OBJECT_ANIMATION, SCENE_STOP_ANIMATION,
+    SCENE_STOP_OBJECT_ANIMATION, SCENE_VOLUME_DETECT, SCENE_WATER,
 };
 use ferroan_scripting::{
     CallContext, EngineLayout, EngineThrottles, ExecError, HostSay, ListValue, NoWorld, OsslGate,
@@ -1307,6 +1309,13 @@ enum Request {
         fly_slow: bool,
         reply: oneshot::Sender<()>,
     },
+    /// `[InWorldz.Phlox] AllowGodFunctions`, else `[YEngine]
+    /// AllowGodFunctions` (D222, Q496), checked by the region's config.
+    /// `llSetObjectPermMask` reads it before the administrator rule.
+    AllowGodFunctions {
+        allow: bool,
+        reply: oneshot::Sender<()>,
+    },
     /// `Scene.LegacySitOffsets` (`Scene.cs` 236, `[Startup] LegacySitOffsets`,
     /// checked by the region's config): the seated pose lifts the seat by the
     /// fixed 0.05 with it, or by the avatar's height times 0.02638 without.
@@ -2327,6 +2336,12 @@ struct Scene {
     objects: Arc<StoredScene>,
     /// `Scene.m_useFlySlow`, `[Startup] enableflyslow`.
     fly_slow: bool,
+    /// `PhloxEngine.AllowGodFunctions` (`PhloxEngine.cs` 164-165, read at
+    /// 294-298 from `[InWorldz.Phlox]` then `[YEngine]`), the god-function
+    /// switch `llSetObjectPermMask` gates on (D222). False until the region
+    /// installs it, as the engine's own default is false and the shipped ini
+    /// carries neither key uncommented.
+    allow_god_functions: bool,
     /// `ScenePresence.LegacySitOffsets` (182), read from the scene at 1205: the
     /// legacy sit pose lifts the seat by a fixed 0.05, the other by the avatar's
     /// height. The pin reads `[Startup] LegacySitOffsets` into its scene field
@@ -2965,6 +2980,7 @@ impl TerrainFrame {
             parcel_seq: HashMap::new(),
             objects: Arc::clone(&objects),
             fly_slow: false,
+            allow_god_functions: false,
             legacy_sit_offsets: true,
             sit_claims: HashMap::new(),
             use_trash_on_delete: true,
@@ -3229,6 +3245,18 @@ impl TerrainFrame {
     pub fn set_fly_slow(&self, fly_slow: bool) -> Result<Pending<()>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::FlySlow { fly_slow, reply })?;
+        Ok(answer)
+    }
+
+    /// `PhloxEngine.AllowGodFunctions` (`PhloxEngine.cs` 164-165, read at
+    /// 294-298), as `RegionConfig` checked it: `[InWorldz.Phlox]` then
+    /// `[YEngine]`, false when neither carries the key. `llSetObjectPermMask`
+    /// refuses every caller while it is false, which is the pin's stock
+    /// region (D222). The region calls this once at startup, before logins;
+    /// it is false until then, as the engine's own default is.
+    pub fn set_allow_god_functions(&self, allow: bool) -> Result<Pending<()>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::AllowGodFunctions { allow, reply })?;
         Ok(answer)
     }
 
@@ -6194,6 +6222,10 @@ fn answer(
             for avatar in scene.presences.values_mut() {
                 avatar.body.set_fly_slow(fly_slow);
             }
+            let _ = reply.send(());
+        }
+        Request::AllowGodFunctions { allow, reply } => {
+            scene.allow_god_functions = allow;
             let _ = reply.send(());
         }
         Request::LegacySitOffsets {
@@ -12124,6 +12156,11 @@ impl Scene {
             SCENE_SET_INERTIA_AS_SPHERE => self.scene_set_inertia_as_sphere(call),
             SCENE_SET_INERTIA_AS_CYLINDER => self.scene_set_inertia_as_cylinder(call),
             SCENE_CLEAR_INERTIA => self.scene_clear_inertia(call),
+            SCENE_GET_GEOMETRIC_CENTER => self.scene_get_geometric_center(call),
+            SCENE_GET_BOUNDING_BOX => self.scene_get_bounding_box(call),
+            SCENE_GET_OBJECT_PERM_MASK => self.scene_get_object_perm_mask(call),
+            SCENE_SET_OBJECT_PERM_MASK => self.scene_set_object_perm_mask(call),
+            SCENE_GET_OBJECT_DETAILS => self.scene_get_object_details(call),
             // The three creation stamps are gated and `osGetPSTWallclock` is
             // not: each stamp's body opens with `OsslCheck(TlLow, ...)`
             // (`LSLSystemAPI.cs` 11938, 11945 and 11952 at Pin10) and the wall
@@ -14247,6 +14284,626 @@ impl Scene {
         nothing
     }
 
+    // ── The Q496 object-details, permission-mask and bounds bindings ────────
+    //
+    // The pin's bodies are `LSLSystemAPI.cs` 2150-2154
+    // (`llGetGeometricCenter`), 11418-11489 (`llGetObjectDetails`, the object
+    // path), 11492-11542 (`AvatarDetails`), 11543-11586 (`llGetBoundingBox`)
+    // and 11618-11651 (the two permission masks) at Pin10 7dbaf74dd6, with
+    // the group's own box and centre at `SceneObjectGroup.cs` 2461-2526 and
+    // 6481-6502, the mask indices at `SlConst.cs` 150-154 and the detail codes
+    // at `LSL_Constants.cs` 674-702 with the seven later ones and the Halcyon pair
+    // at `LSLSystemAPI.cs` 11377-11380.
+    //
+    // The four script-accounting codes the row's split moved to Q772 — 9
+    // (`OBJECT_RUNNING_SCRIPT_COUNT`), 11 (`OBJECT_SCRIPT_MEMORY`), 12
+    // (`OBJECT_SCRIPT_TIME`) and 10001 (`IW_OBJECT_SCRIPT_MEMORY_USED`), all
+    // read through `ScriptTotal` (11389-11416) — are not implemented: they
+    // need per-item engine accounting Ferroan does not have, and
+    // `docs/found/Q496.md` names them, the answer Ferroan gives until Q772
+    // lands, and the recording's exclusion of them. Code 10
+    // (`OBJECT_TOTAL_SCRIPT_COUNT`) *is* implemented: the pin reads
+    // `grp.ScriptCount()` (6629-6637), the count of the group's LSL
+    // task-inventory items, which Ferroan stores and the split's exclusion
+    // list does not name.
+    //
+    // A gone part answers the null host as every scene read and write does
+    // (Q432c), and a key that is neither a presence nor a part answers the
+    // empty list, the pin's `part == null` at 11435.
+
+    /// The `llGetObjectPermMask` and `llSetObjectPermMask` switch indices
+    /// (`SlConst.cs` 150-154), in the order the bodies read the five masks.
+    /// Any other index answers or writes nothing (`LSLSystemAPI.cs` 11629,
+    /// 11648).
+    const PERM_MASK_BASE: i32 = 0;
+    const PERM_MASK_OWNER: i32 = 1;
+    const PERM_MASK_GROUP: i32 = 2;
+    const PERM_MASK_EVERYONE: i32 = 3;
+    const PERM_MASK_NEXT: i32 = 4;
+
+    /// The `llGetObjectDetails` codes Ferroan answers, with the two the body
+    /// names beyond `SlConst.cs`: `OBJECT_UNKNOWN_DETAIL` is the default arm's
+    /// answer (11484) and the `OBJECT_PATHFINDING_TYPE` pair is
+    /// `OPT_OTHER`/`OPT_LEGACY_LINKSET` (11377-11380).
+    const DETAIL_UNKNOWN: i32 = -1;
+    const DETAIL_NAME: i32 = 1;
+    const DETAIL_DESC: i32 = 2;
+    const DETAIL_POS: i32 = 3;
+    const DETAIL_ROT: i32 = 4;
+    const DETAIL_VELOCITY: i32 = 5;
+    const DETAIL_OWNER: i32 = 6;
+    const DETAIL_GROUP: i32 = 7;
+    const DETAIL_CREATOR: i32 = 8;
+    const DETAIL_TOTAL_SCRIPT_COUNT: i32 = 10;
+    const DETAIL_PRIM_EQUIVALENCE: i32 = 13;
+    const DETAIL_SERVER_COST: i32 = 14;
+    const DETAIL_STREAMING_COST: i32 = 15;
+    const DETAIL_PHYSICS_COST: i32 = 16;
+    const DETAIL_CHARACTER_TIME: i32 = 17;
+    const DETAIL_ROOT: i32 = 18;
+    const DETAIL_ATTACHED_POINT: i32 = 19;
+    const DETAIL_PATHFINDING_TYPE: i32 = 20;
+    const DETAIL_PHYSICS: i32 = 21;
+    const DETAIL_PHANTOM: i32 = 22;
+    const DETAIL_TEMP_ON_REZ: i32 = 23;
+    const DETAIL_RENDER_WEIGHT: i32 = 24;
+    const DETAIL_HOVER_HEIGHT: i32 = 25;
+    const DETAIL_BODY_SHAPE_TYPE: i32 = 26;
+    const DETAIL_LAST_OWNER_ID: i32 = 27;
+    const DETAIL_CLICK_ACTION: i32 = 28;
+    /// `OPT_OTHER` and `OPT_LEGACY_LINKSET` (`LSLSystemAPI.cs` 11377-11380).
+    const DETAIL_OPT_OTHER: i32 = -1;
+    const DETAIL_OPT_LEGACY_LINKSET: i32 = 0;
+    /// `OPT_AVATAR` (11380), what an avatar's `OBJECT_PATHFINDING_TYPE` is.
+    const DETAIL_OPT_AVATAR: i32 = 1;
+    /// `AvatarAppearance.VPElement.SHAPE_MALE` (`AvatarAppearance.cs` 1230),
+    /// the visual-parameter slot an avatar's `OBJECT_BODY_SHAPE_TYPE` reads.
+    /// The replay asserts this against the slot the oracle recorded
+    /// (`avatar-shape-male-slot` in objectdetails.txt), so the copy cannot
+    /// drift from the enum at the pin.
+    const VP_SHAPE_MALE: usize = 31;
+    /// `sp.Appearance?.AvatarHeight ?? 1.8f` (`LSLSystemAPI.cs` 11564): the
+    /// height a standing avatar's box is built from when it has no appearance.
+    const AVATAR_HEIGHT_FALLBACK: f32 = 1.8;
+    /// `part.StreamingCost` (`SceneObjectPart.cs` 1907-1914), a constant 1.
+    /// Ferroan stores no streaming cost and the pin's own value is the literal.
+    const STREAMING_COST: f32 = 1.0;
+    /// `PCodeEnum` (`PrimitiveBaseShape.cs` 58-66): the three vegetation
+    /// pcodes `OBJECT_PATHFINDING_TYPE` reads as `OPT_OTHER` beside the group's
+    /// attachment flag (11472-11478). `PCode.Primitive` is 9, the value
+    /// `stored_scene` already compares against.
+    const PCODE_GRASS: u8 = 95;
+    const PCODE_TREE: u8 = 255;
+    const PCODE_NEW_TREE: u8 = 111;
+
+    /// `SceneObjectPart.GetWorldPosition`: the root is its own group position
+    /// and a child is the root's position plus its offset turned by the root's
+    /// rotation — the rule `link.rs` 986-1004 and `inventory_rez.rs`
+    /// 496-510 already run, and the one the pin's `OBJECT_POS` reads
+    /// (`LSLSystemAPI.cs` 11445).
+    fn world_position(root: &ObjectPart, part: &ObjectPart) -> [f32; 3] {
+        if part.local_id == root.local_id {
+            return root.group_position;
+        }
+        let turned = crate::motion::rotate_by_quat(part.offset, root.rotation);
+        [
+            root.group_position[0] + turned[0],
+            root.group_position[1] + turned[1],
+            root.group_position[2] + turned[2],
+        ]
+    }
+
+    /// `SceneObjectPart.GetWorldRotation`: the root is its own rotation and a
+    /// child is the root's composed with its own, the composition order
+    /// `inventory_rez.rs` 508 runs (`LSLSystemAPI.cs` 11446).
+    fn world_rotation(root: &ObjectPart, part: &ObjectPart) -> [f32; 4] {
+        if part.local_id == root.local_id {
+            return root.rotation;
+        }
+        crate::obb::quat_mul(root.rotation, part.rotation)
+    }
+
+    /// `Convert.ToInt32(string)` as the pin's `try`/`catch` runs it: ASCII
+    /// whitespace at either end, an optional leading sign and digits, and
+    /// nothing else — no separator, no decimal point, no exponent, no radix
+    /// prefix. Anything else throws and the parameter is skipped; so does a
+    /// value past the 32-bit range (`OverflowException`).
+    fn parse_detail_int(text: &str) -> Option<i32> {
+        // `Convert.ToInt32(string)`'s whitespace set, measured against the
+        // toolchain's .NET 10.0.114: U+0009 through U+000D and U+0020. Rust's
+        // `is_ascii_whitespace` drops U+000B, which the pin takes, and both
+        // refuse U+0085, U+00A0 and the Unicode spaces (`docs/found/Q496.md`).
+        let text = text.trim_matches(|c: char| matches!(c, '\t'..='\r' | ' '));
+        let (sign, digits) = match text.strip_prefix('-') {
+            Some(rest) => (-1i64, rest),
+            None => (1i64, text.strip_prefix('+').unwrap_or(text)),
+        };
+        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let mut value: i64 = 0;
+        for byte in digits.bytes() {
+            value = value * 10 + i64::from(byte - b'0');
+            if value > i64::from(i32::MAX) + 1 {
+                return None;
+            }
+        }
+        let value = sign * value;
+        i32::try_from(value).ok()
+    }
+
+    /// The look of one presence: an NPC's seat, else its viewer's. `None` for
+    /// a presence with neither — a view child seated before any attach — which
+    /// logs the empty name [`Self::presence_name`] does and answers the pin's
+    /// null appearance.
+    fn presence_look(&self, agent: Uuid) -> Option<&AvatarLook> {
+        let avatar = self.presences.get(&agent)?;
+        if let Some(seat) = &avatar.npc {
+            return Some(seat.look.as_ref());
+        }
+        self.viewers
+            .get(&agent)
+            .map(|viewer| viewer.link.look.as_ref())
+    }
+
+    /// `SceneObjectGroup.ScriptCount` over one group's parts
+    /// (`SceneObjectGroup.cs` 6629-6637 → `SceneObjectPartInventory.ScriptCount`
+    /// 1862-1870 → `m_scripts`, built at 294-306 from the items whose `InvType`
+    /// is `InventoryType.LSL`): the count of the LSL task-inventory items, which
+    /// is `OBJECT_TOTAL_SCRIPT_COUNT`. Ferroan's own script route filters the
+    /// same items by [`crate::region_start::INV_TYPE_LSL`].
+    fn lsl_script_count(parts: &[ObjectPart]) -> i32 {
+        parts.iter().fold(0i32, |total, part| {
+            total
+                + part
+                    .items
+                    .iter()
+                    .filter(|item| item.inv_type == crate::region_start::INV_TYPE_LSL)
+                    .count() as i32
+        })
+    }
+
+    /// `Convert.ToInt32(param)` as the pin's `try`/`catch` runs it
+    /// (`LSLSystemAPI.cs` 11440): an element that converts becomes the index
+    /// and one that does not is skipped without an answer, so the answer list
+    /// is not always as long as the parameters. A float rounds the way .NET's
+    /// `Convert.ToInt32` does — to nearest, ties to even — and an out-of-range
+    /// or non-finite one overflows and is skipped; a text parses as an integer
+    /// with ASCII whitespace and a leading sign allowed and refuses anything
+    /// else; a null is zero; and a vector, a rotation and a nested list throw
+    /// and are skipped.
+    fn detail_param(param: &ListValue) -> Option<i32> {
+        match param {
+            ListValue::Int(value) => Some(*value),
+            ListValue::Float(value) => {
+                // f64 carries the f32 exactly, so the range test is the one
+                // .NET's makes; NaN and both infinities fall out of it.
+                let rounded = f64::from(*value).round_ties_even();
+                if !(-2147483648.0..=2147483647.0).contains(&rounded) {
+                    return None;
+                }
+                Some(rounded as i32)
+            }
+            ListValue::Null => Some(0),
+            ListValue::Text(text) | ListValue::Key(text) => {
+                let text = std::str::from_utf8(text).ok()?;
+                Self::parse_detail_int(text)
+            }
+            ListValue::Vector(_) | ListValue::Rotation(_) | ListValue::List(_) => None,
+        }
+    }
+
+    /// `llGetGeometricCenter` (Q496): a null host answers <0, 0, 0>
+    /// (`LSLSystemAPI.cs` 2150-2154), else the host part's own
+    /// `GetGeometricCenter`, which answers <0, 0, 0> for a deleted group and
+    /// otherwise the group's (`SceneObjectPart.cs` 2703-2710,
+    /// `SceneObjectGroup.cs` 6481-6502) — the average of every non-root
+    /// part's offset with the root still in the divisor, and <0, 0, 0> below
+    /// two parts, root-relative and unrotated. Ferroan has no deleted group:
+    /// its gone and hidden parts answer the null host.
+    fn scene_get_geometric_center(&self, call: &SceneCall) -> SceneAnswer {
+        let gone = SceneAnswer::Value(SceneValue::Vector([0.0; 3]));
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return gone;
+        };
+        let Some(root_id) = self.objects.root_local(local_id) else {
+            return gone;
+        };
+        let Some(parts) = self.live_group_parts(root_id) else {
+            return gone;
+        };
+        SceneAnswer::Value(SceneValue::Vector(crate::stored_scene::geometric_center(
+            &parts,
+        )))
+    }
+
+    /// `llGetBoundingBox` (Q496): `LSLSystemAPI.cs` 11543-11586. An
+    /// unparseable or zero key answers ` [<0,0,0>, <0,0,0>]`; a presence
+    /// answers the standing avatar's fixed box from its appearance height
+    /// ([`Self::presence_look`]'s `AvatarLook.height`, the pin's
+    /// `AvatarAppearance.AvatarHeight`), or 1.8 with no appearance; and an
+    /// object answers its group's root-relative box
+    /// (`SceneObjectGroup.GetBoundingBox`, 2461-2526, ported as
+    /// [`crate::stored_scene::group_bounding_box`]).
+    ///
+    /// The pin's seated branch — a seated avatar's box is what it sits on,
+    /// 11556-11560 — has no Ferroan counterpart: nothing sits on an object
+    /// yet (`motion.rs` 506-509), and `docs/found/Q496.md` records it. A
+    /// standing avatar is the only case, which is the row's narrowed scope.
+    fn scene_get_bounding_box(&self, call: &SceneCall) -> SceneAnswer {
+        let empty = || {
+            SceneAnswer::Value(SceneValue::List(vec![
+                ListValue::Vector([0.0; 3]),
+                ListValue::Vector([0.0; 3]),
+            ]))
+        };
+        let Some(key) = call.args.texts.first() else {
+            return SceneAnswer::Failed("llGetBoundingBox arrived without its key".into());
+        };
+        // `UUID.TryParse` (11547), the parser Ferroan ports as `omv_uuid`:
+        // dashed or compact hex with ASCII space padding, and nil — the
+        // unparseable and the zero key alike — for anything else.
+        let Ok(text) = std::str::from_utf8(key) else {
+            return empty();
+        };
+        let id = crate::omv_uuid(text);
+        if id.is_nil() {
+            return empty();
+        }
+        if self.presences.contains_key(&id) {
+            let height = self
+                .presence_look(id)
+                .map(|look| look.height)
+                .unwrap_or(Self::AVATAR_HEIGHT_FALLBACK);
+            let half = height / 2.0;
+            return SceneAnswer::Value(SceneValue::List(vec![
+                ListValue::Vector([-0.225, -0.3, -half]),
+                ListValue::Vector([0.225, 0.3, half + 0.05]),
+            ]));
+        }
+        let Some(local_id) = self.objects.local_id_of_uuid(id) else {
+            return empty();
+        };
+        let Some(root_id) = self.objects.root_local(local_id) else {
+            return empty();
+        };
+        let Some(parts) = self.live_group_parts(root_id) else {
+            return empty();
+        };
+        let Some(root) = parts.first() else {
+            return empty();
+        };
+        let (low, high) = crate::stored_scene::group_bounding_box(root, &parts);
+        SceneAnswer::Value(SceneValue::List(vec![
+            ListValue::Vector(low),
+            ListValue::Vector(high),
+        ]))
+    }
+
+    /// `llGetObjectPermMask` (Q496): `LSLSystemAPI.cs` 11618-11631. The null
+    /// host answers 0, index 0..4 answers the **calling part's** own mask and
+    /// any other index answers 0. These are the part's five fields, not the
+    /// aggregate the wire packet folds for the root
+    /// (`object_properties.rs` 294-298), so a child part answers the child's.
+    /// `(int)` on a `uint` reinterprets, as Rust's `as` does.
+    fn scene_get_object_perm_mask(&self, call: &SceneCall) -> SceneAnswer {
+        let gone = SceneAnswer::Value(SceneValue::Int(0));
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return gone;
+        };
+        let Some(&mask) = call.args.ints.first() else {
+            return SceneAnswer::Failed("llGetObjectPermMask arrived without its mask".into());
+        };
+        let Some(part) = self.objects.script_part(local_id) else {
+            return gone;
+        };
+        SceneAnswer::Value(SceneValue::Int(match mask {
+            Self::PERM_MASK_BASE => part.base_mask as i32,
+            Self::PERM_MASK_OWNER => part.owner_mask as i32,
+            Self::PERM_MASK_GROUP => part.group_mask as i32,
+            Self::PERM_MASK_EVERYONE => part.everyone_mask as i32,
+            Self::PERM_MASK_NEXT => part.next_owner_mask as i32,
+            _ => 0,
+        }))
+    }
+
+    /// `llSetObjectPermMask` (Q496): `LSLSystemAPI.cs` 11633-11651, a god
+    /// function gated in the pin's order (D222) — the null host, then
+    /// `AllowGodFunctions`, then `IsAdministrator(m_host.OwnerID)`, the
+    /// **object's** owner and not the calling agent — and only then the
+    /// switch, which writes the part's mask verbatim and ends with
+    /// `InvalidateDeepEffectivePerms`.
+    /// [`StoredScene::set_object_perm_mask`] carries the write and its
+    /// counterpart, and nothing is offered to a viewer because the pin
+    /// schedules no update on this path.
+    fn scene_set_object_perm_mask(&self, call: &SceneCall) -> SceneAnswer {
+        let nothing = SceneAnswer::Value(SceneValue::Void);
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return nothing;
+        };
+        let Some(&mask) = call.args.ints.first() else {
+            return SceneAnswer::Failed("llSetObjectPermMask arrived without its mask".into());
+        };
+        let Some(&value) = call.args.ints.get(1) else {
+            return SceneAnswer::Failed("llSetObjectPermMask arrived without its value".into());
+        };
+        // The gate, in the pin's order: the config key first, then the
+        // administrator rule. Both refuse silently and the call answers as it
+        // answers everywhere, so a region that leaves the key off — the
+        // shipped default, `PhloxEngine.cs` 164 — refuses every caller.
+        if !self.allow_god_functions {
+            return nothing;
+        }
+        let Some(part) = self.objects.script_part(local_id) else {
+            return nothing;
+        };
+        if !self.is_administrator(part.owner_id) {
+            return nothing;
+        }
+        let Ok(field) = u8::try_from(mask) else {
+            return nothing;
+        };
+        if field > Self::PERM_MASK_NEXT as u8 {
+            // The pin's `default: return` (11648): an index outside 0..=4
+            // writes nothing and invalidates nothing.
+            return nothing;
+        }
+        // `(uint)value` reinterprets the integer, as Rust's `as` does.
+        self.objects
+            .set_object_perm_mask(local_id, field, value as u32);
+        SceneAnswer::Value(SceneValue::Void)
+    }
+
+    /// `llGetObjectDetails` (Q496): `LSLSystemAPI.cs` 11418-11489, with the
+    /// avatar's own at 11492-11542. An unparseable or zero key answers the
+    /// empty list, a presence answers the avatar's details, a part answers its
+    /// group's, and a key that is neither answers the empty list (11435).
+    /// Every parameter that converts to an `Int32` answers one value in order
+    /// and one that does not is skipped without an answer (11440).
+    fn scene_get_object_details(&self, call: &SceneCall) -> SceneAnswer {
+        let empty = SceneAnswer::Value(SceneValue::List(Vec::new()));
+        let Some(key) = call.args.texts.first() else {
+            return SceneAnswer::Failed("llGetObjectDetails arrived without its key".into());
+        };
+        let Some(params) = call.args.lists.first() else {
+            return SceneAnswer::Failed("llGetObjectDetails arrived without its parameters".into());
+        };
+        let Ok(text) = std::str::from_utf8(key) else {
+            return empty;
+        };
+        let id = crate::omv_uuid(text);
+        if id.is_nil() {
+            return empty;
+        }
+        let wanted: Vec<i32> = params.iter().filter_map(Self::detail_param).collect();
+        if let Some(avatar) = self.presences.get(&id) {
+            let name = self.presence_name(id, avatar);
+            return SceneAnswer::Value(SceneValue::List(
+                self.avatar_object_details(id, &name, avatar, &wanted),
+            ));
+        }
+        let Some(local_id) = self.objects.local_id_of_uuid(id) else {
+            return empty;
+        };
+        let Some(root_id) = self.objects.root_local(local_id) else {
+            return empty;
+        };
+        let Some(parts) = self.live_group_parts(root_id) else {
+            return empty;
+        };
+        let Some(root) = parts.first() else {
+            return empty;
+        };
+        let Some(part) = parts.iter().find(|part| part.local_id == local_id) else {
+            return empty;
+        };
+        let mut out: Vec<ListValue> = Vec::with_capacity(wanted.len());
+        for &param in &wanted {
+            out.push(self.object_detail(root, part, &parts, param));
+        }
+        SceneAnswer::Value(SceneValue::List(out))
+    }
+
+    /// One object-path answer (`LSLSystemAPI.cs` 11438-11487). `part` is the
+    /// addressed part, `root` its group's root and `parts` the group's live
+    /// parts, root first; `OBJECT_ROOT` answers the root's own uuid.
+    fn object_detail(
+        &self,
+        root: &ObjectPart,
+        part: &ObjectPart,
+        parts: &[ObjectPart],
+        param: i32,
+    ) -> ListValue {
+        // The pin's UUID answers are `UUID.ToString()`s — C# text, dashed and
+        // lower case (`LSLSystemAPI.cs` 11450-11452, 11462, 11482 and the
+        // avatar's 11504-11506, 11520, 11537) — and not keys. A key element
+        // crosses as the engine holds a key, whose text is the 16 binary bytes
+        // a compressed key carries, so `llList2String` on one answers control
+        // bytes where the pin answers `00000000-…`; the recording's
+        // `details_owner` is the first case that tells the two apart.
+        let text = |value: Uuid| ListValue::Text(value.to_string().into_bytes());
+        match param {
+            Self::DETAIL_NAME => ListValue::Text(part.name.as_bytes().to_vec()),
+            Self::DETAIL_DESC => ListValue::Text(part.description.as_bytes().to_vec()),
+            Self::DETAIL_POS => ListValue::Vector(Self::world_position(root, part)),
+            Self::DETAIL_ROT => ListValue::Rotation(Self::world_rotation(root, part)),
+            // `part.Velocity`, and the pin's is a live read: with a physical
+            // `PhysicsActor` its getter overwrites `m_velocity` from
+            // `actor.Velocity` before returning it (`SceneObjectPart.cs`
+            // 1045-1071, the case at 11447). Ferroan has no physics handle on
+            // this path — the field is the stored row's `VelocityX`,
+            // `VelocityY` and `VelocityZ`, and nothing writes it after the
+            // load — so the code answers what was stored and never what moved.
+            // `docs/found/Q496.md` records the divergence and why this row's
+            // recording, `<0, 0, 0>` on both paths, cannot show it.
+            Self::DETAIL_VELOCITY => ListValue::Vector(part.velocity),
+            // The deeded-group spelling, read off the group: the pin's
+            // `OBJECT_OWNER` is `(grp.GroupID != UUID.Zero && grp.OwnerID ==
+            // grp.GroupID) ? UUID.Zero : grp.OwnerID` (11448-11450), and the
+            // group's properties are the root part's own fields
+            // (`SceneObjectGroup.cs` 2062 and 688), so a child diverged from
+            // its root answers the root's owner and the root's deededness —
+            // the state the stored rows can carry, no fixture reaches and the
+            // test beside the replay pins. `OBJECT_GROUP` (11451) reads
+            // `grp.GroupID` the same way; `owner_on_wire`'s part-read is the
+            // packet path's own spelling, not this path's.
+            Self::DETAIL_OWNER => {
+                if !root.group_id.is_nil() && root.owner_id == root.group_id {
+                    text(Uuid::nil())
+                } else {
+                    text(root.owner_id)
+                }
+            }
+            Self::DETAIL_GROUP => text(root.group_id),
+            // `part.CreatorID`, the `CreatorIdentification` head.
+            Self::DETAIL_CREATOR => text(crate::object_properties::creator_uuid(&part.creator_id)),
+            Self::DETAIL_TOTAL_SCRIPT_COUNT => ListValue::Int(Self::lsl_script_count(parts)),
+            // The prim count is what NGC's parcels count, so it is this core's
+            // land impact: the group's part count (11457).
+            Self::DETAIL_PRIM_EQUIVALENCE => ListValue::Int(parts.len() as i32),
+            // The pin's own literal arms on this path: `ret.Add(0f)` for the
+            // server cost (11461) and the character time (11471) — no field
+            // stands behind either code here, so the constant is the port and
+            // not a shortcut. docs/found/Q496.md records the pair.
+            Self::DETAIL_SERVER_COST => ListValue::Float(0.0),
+            Self::DETAIL_STREAMING_COST => ListValue::Float(Self::STREAMING_COST),
+            Self::DETAIL_PHYSICS_COST => ListValue::Float(part.physics_cost(None).unwrap_or(0.0)),
+            Self::DETAIL_CHARACTER_TIME => ListValue::Float(0.0),
+            Self::DETAIL_ROOT => {
+                // The group's root part: the pin reads `grp.RootPart.UUID`
+                // (11462). A standing avatar's root is itself, and its own
+                // path answers that.
+                text(root.uuid)
+            }
+            Self::DETAIL_ATTACHED_POINT => {
+                ListValue::Int(self.objects.attachment_point(root.local_id) as i32)
+            }
+            Self::DETAIL_PATHFINDING_TYPE => {
+                let pcode = part.shape.pcode;
+                let other = self.objects.is_attachment(root.local_id)
+                    || pcode == Self::PCODE_GRASS
+                    || pcode == Self::PCODE_TREE
+                    || pcode == Self::PCODE_NEW_TREE;
+                ListValue::Int(if other {
+                    Self::DETAIL_OPT_OTHER
+                } else {
+                    Self::DETAIL_OPT_LEGACY_LINKSET
+                })
+            }
+            Self::DETAIL_PHYSICS => ListValue::Int(
+                self.objects
+                    .root_uses_physics(root.local_id)
+                    .is_some_and(|uses| uses) as i32,
+            ),
+            Self::DETAIL_PHANTOM => ListValue::Int(
+                self.objects
+                    .root_is_phantom(root.local_id)
+                    .is_some_and(|phantom| phantom) as i32,
+            ),
+            Self::DETAIL_TEMP_ON_REZ => ListValue::Int(
+                self.objects
+                    .root_is_temporary(root.local_id)
+                    .is_some_and(|temporary| temporary) as i32,
+            ),
+            // The pin's literal arms on this path: `ret.Add(0)` for the
+            // render weight (11479), `ret.Add(0f)` for the hover height
+            // (11480) and `ret.Add(-1f)` for the body shape (11481). The
+            // avatar's own path differs on two of them — it answers -1 for
+            // the render weight (11528) and reads the SHAPE_MALE slot for
+            // the body shape (11530-11536), which the recording's avatar
+            // section answers 1.0 from — so the recording carries both
+            // spellings and a handler that collapsed the paths would not
+            // match it. docs/found/Q496.md records the pair.
+            Self::DETAIL_RENDER_WEIGHT => ListValue::Int(0),
+            Self::DETAIL_HOVER_HEIGHT => ListValue::Float(0.0),
+            Self::DETAIL_BODY_SHAPE_TYPE => ListValue::Float(-1.0),
+            // `grp.LastOwnerID`, the root part's own (11482,
+            // `SceneObjectGroup.cs` 2048), not the addressed part's.
+            Self::DETAIL_LAST_OWNER_ID => text(root.last_owner_id),
+            Self::DETAIL_CLICK_ACTION => ListValue::Int(part.click_action as i32),
+            // The four codes Q772 owns fall here, as does every code the pin
+            // does not know: the default arm answers `OBJECT_UNKNOWN_DETAIL`
+            // (11484). docs/found/Q496.md records that Ferroan gives the four
+            // no answer of their own until Q772 lands.
+            _ => ListValue::Int(Self::DETAIL_UNKNOWN),
+        }
+    }
+
+    /// The avatar path (`AvatarDetails`, `LSLSystemAPI.cs` 11492-11542). A
+    /// standing avatar — Ferroan has no seated one — whose root is itself,
+    /// whose group, creator and last owner are the zero key, and whose seven
+    /// later flags carry the values Halcyon and YEngine give an avatar. Its
+    /// script totals are its attachments', and the four accounting codes among
+    /// them belong to Q772.
+    fn avatar_object_details(
+        &self,
+        agent: Uuid,
+        name: &str,
+        avatar: &Avatar,
+        wanted: &[i32],
+    ) -> Vec<ListValue> {
+        // The pin's UUID answers are `UUID.ToString()`s — C# text, dashed and
+        // lower case (`LSLSystemAPI.cs` 11450-11452, 11462, 11482 and the
+        // avatar's 11504-11506, 11520, 11537) — and not keys. A key element
+        // crosses as the engine holds a key, whose text is the 16 binary bytes
+        // a compressed key carries, so `llList2String` on one answers control
+        // bytes where the pin answers `00000000-…`; the recording's
+        // `details_owner` is the first case that tells the two apart.
+        let text = |value: Uuid| ListValue::Text(value.to_string().into_bytes());
+        let visual = self.presence_look(agent).map(|look| {
+            let params = &look.visual_params;
+            params
+                .get(Self::VP_SHAPE_MALE)
+                .is_some_and(|slot| *slot != 0)
+        });
+        let attachments: Vec<ObjectPart> = self
+            .attachments_of(agent)
+            .iter()
+            .filter_map(|attachment| {
+                let root = attachment.root_local_id;
+                self.live_group_parts(root)
+            })
+            .flatten()
+            .collect();
+        wanted
+            .iter()
+            .map(|&param| match param {
+                Self::DETAIL_NAME => ListValue::Text(name.as_bytes().to_vec()),
+                Self::DETAIL_DESC => ListValue::Text(Vec::new()),
+                Self::DETAIL_POS => ListValue::Vector(avatar.pose.position),
+                Self::DETAIL_ROT => ListValue::Rotation(avatar.pose.rotation),
+                Self::DETAIL_VELOCITY => ListValue::Vector(avatar.pose.velocity),
+                Self::DETAIL_OWNER => text(agent),
+                Self::DETAIL_GROUP | Self::DETAIL_CREATOR | Self::DETAIL_LAST_OWNER_ID => {
+                    text(Uuid::nil())
+                }
+                Self::DETAIL_TOTAL_SCRIPT_COUNT => {
+                    ListValue::Int(Self::lsl_script_count(&attachments))
+                }
+                Self::DETAIL_PRIM_EQUIVALENCE => ListValue::Int(1),
+                Self::DETAIL_SERVER_COST
+                | Self::DETAIL_STREAMING_COST
+                | Self::DETAIL_PHYSICS_COST
+                | Self::DETAIL_CHARACTER_TIME
+                | Self::DETAIL_HOVER_HEIGHT => ListValue::Float(0.0),
+                // A standing avatar's root is itself; the pin's seated branch
+                // reads the sat-on object's root and has no counterpart.
+                Self::DETAIL_ROOT => text(agent),
+                Self::DETAIL_ATTACHED_POINT
+                | Self::DETAIL_PHYSICS
+                | Self::DETAIL_PHANTOM
+                | Self::DETAIL_TEMP_ON_REZ
+                | Self::DETAIL_CLICK_ACTION => ListValue::Int(0),
+                Self::DETAIL_PATHFINDING_TYPE => ListValue::Int(Self::DETAIL_OPT_AVATAR),
+                Self::DETAIL_RENDER_WEIGHT => ListValue::Int(-1),
+                Self::DETAIL_BODY_SHAPE_TYPE => {
+                    ListValue::Float(if visual == Some(true) { 1.0 } else { 0.0 })
+                }
+                _ => ListValue::Int(Self::DETAIL_UNKNOWN),
+            })
+            .collect()
+    }
+
     // ── The Q531 engine-identity and volume-detect bindings ───────────────
     //
     // The pin's bodies are `LSLSystemAPI.cs` 11829-11843, 12317-12321 and
@@ -16270,6 +16927,7 @@ mod tests {
     mod inertia_replay;
     mod keyframed_replay;
     mod object_animation_replay;
+    mod object_details_replay;
     mod ossl_info_replay;
     mod probes;
     mod scale_replay;
@@ -16346,6 +17004,7 @@ mod tests {
             parcel_seq: HashMap::new(),
             objects,
             fly_slow: false,
+            allow_god_functions: false,
             legacy_sit_offsets: true,
             sit_claims: HashMap::new(),
             use_trash_on_delete: true,
@@ -31570,6 +32229,7 @@ mod tests {
             parcel_seq: HashMap::new(),
             objects: Arc::default(),
             fly_slow: false,
+            allow_god_functions: false,
             legacy_sit_offsets: true,
             sit_claims: HashMap::new(),
             use_trash_on_delete: true,
