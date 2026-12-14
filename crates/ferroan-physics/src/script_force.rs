@@ -467,25 +467,60 @@ mod tests {
     /// the C# `sqs` table ran. The unit-axis ones are also the OpenMetaverse
     /// form (their normalisation divides by an exact 1.0); `diag` and `tiny`
     /// are not, and the OM tables below carry those two as literals.
+    ///
+    /// The five System.Numerics-form quaternions are held as their recorded
+    /// f32 bits, not recomputed with `sn_axis_angle`. That operator calls the
+    /// platform `sin`/`cos`, whose last bit can differ off linux-x64 (D150),
+    /// while every operator these tables exercise — `sn_concatenate`,
+    /// `sn_conjugate`, `om_rotate`, `om_inverse` — is exactly-rounded
+    /// IEEE-754 arithmetic that gives the same bits on every host. Held as
+    /// literals the tables verify everywhere; `axis_angle_matches_the_recorded_bits`,
+    /// gated to linux-x64 like the recording replay, is what checks
+    /// `sn_axis_angle` produces these very bits from the runtime.
     fn identity() -> [f32; 4] {
         [0.0, 0.0, 0.0, 1.0]
     }
     fn spin_y_3() -> [f32; 4] {
-        sn_axis_angle([0.0, 1.0, 0.0], 3.0)
+        [
+            f32::from_bits(0x00000000),
+            f32::from_bits(0x3F7F5BD5),
+            f32::from_bits(0x00000000),
+            f32::from_bits(0x3D90DEAA),
+        ]
     }
     fn small_y() -> [f32; 4] {
-        sn_axis_angle([0.0, 1.0, 0.0], 0.023484848)
+        [
+            f32::from_bits(0x00000000),
+            f32::from_bits(0x3C40622A),
+            f32::from_bits(0x00000000),
+            f32::from_bits(0x3F7FFB7B),
+        ]
     }
     fn diag_sn() -> [f32; 4] {
-        sn_axis_angle([1.0, 1.0, 1.0], 1.2345)
+        [
+            f32::from_bits(0x3F142BE6),
+            f32::from_bits(0x3F142BE6),
+            f32::from_bits(0x3F142BE6),
+            f32::from_bits(0x3F50C2DA),
+        ]
     }
-    /// The negated-Z probe quaternion. The recorded probe angle was 2.7182818,
-    /// which is `E`'s value to the bit, so the constant is the angle.
+    /// The negated-Z probe quaternion: the recorded bits of
+    /// `aa((0, 0, -1), E)`, the probe angle 2.7182818 being `E` to the bit.
     fn neg_z() -> [f32; 4] {
-        sn_axis_angle([0.0, 0.0, -1.0], std::f32::consts::E)
+        [
+            f32::from_bits(0x00000000),
+            f32::from_bits(0x00000000),
+            f32::from_bits(0xBF7A4988),
+            f32::from_bits(0x3E571EDF),
+        ]
     }
     fn tiny_sn() -> [f32; 4] {
-        sn_axis_angle([0.3, -0.5, 0.1], 1e-8)
+        [
+            f32::from_bits(0x30CE288F),
+            f32::from_bits(0xB12BCC77),
+            f32::from_bits(0x3009705F),
+            f32::from_bits(0x3F800000),
+        ]
     }
 
     /// `diag` in OpenMetaverse form: `CreateFromAxisAngle` normalises the
@@ -844,7 +879,12 @@ mod tests {
     /// The five `CreateFromAxisAngle` results, System.Numerics form (no
     /// normalisation — every probe axis here is unit, where the two
     /// libraries' forms coincide, and the provider's own axis is
-    /// `spin / |spin|`).
+    /// `spin / |spin|`). Gated to linux-x64 like the recording replay: this
+    /// is the one place `sn_axis_angle`'s own output is compared against the
+    /// runtime, and its `sin`/`cos` are the platform libm, so those bits are
+    /// only guaranteed where the recording was taken. The arithmetic tables
+    /// above hold the results as literals and verify on every host.
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     #[test]
     fn axis_angle_matches_the_recorded_bits() {
         let table = [
@@ -876,10 +916,11 @@ mod tests {
                 "{axis:?} {angle}"
             );
         }
-        // The tiny probe quaternion, cross-checked against the recorded
-        // identity*tiny row: the unnormalised axis form.
+        // The tiny probe quaternion's own axis-angle output, computed here
+        // rather than read from the `tiny_sn()` literal the tables stand on,
+        // so this cross-check is against the runtime and not against itself.
         assert_eq!(
-            tiny_sn().map(bits),
+            sn_axis_angle([0.3, -0.5, 0.1], 1e-8).map(bits),
             [0x30CE288F, 0xB12BCC77, 0x3009705F, 0x3F800000]
         );
     }
@@ -1019,7 +1060,12 @@ mod tests {
     /// The provider's mid-step chain end to end, over the recorded inputs:
     /// the body rotation `aa((0,1,0), 0.27272727)`, the spin `(0, 3, 0)`,
     /// the slice length 1/66 and the force `(25, 0, 0)`, with the identity
-    /// axis correction. Every line is the runtime's.
+    /// axis correction. Every line is the runtime's. Gated to linux-x64 like
+    /// the recording replay: `mid_step_rotation` composes the half-turn with
+    /// `sn_axis_angle`, whose `sin`/`cos` are the platform libm, so the
+    /// chain's bits are only guaranteed where the recording was taken. The
+    /// set-time chain below is the arithmetic half and verifies on every host.
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     #[test]
     fn midstep_chain_matches_the_recorded_bits() {
         let body_rotation = sn_axis_angle([0.0, 1.0, 0.0], 0.27272727);
@@ -1058,13 +1104,20 @@ mod tests {
     /// The set-time chain end to end: the prim's orientation `aa((0,1,0),
     /// π/4)` (unit axis, so the OpenMetaverse and System.Numerics forms
     /// coincide) and the force `(25, 0, 0)` — the recorded in-body vector.
-    /// The recorded probe angle was 0.7853982, which is π/4 to the bit, so
-    /// the constant is the angle. The `−w` sign of the inverse is in the z
-    /// word: a port that dropped it lands on `C18D6BDF`, the probe caught
-    /// exactly that.
+    /// The recorded probe angle was 0.7853982, which is π/4 to the bit, and
+    /// the orientation is held as its recorded bits, so `force_in_body` — pure
+    /// IEEE-754 arithmetic over `om_inverse` and `om_rotate` — verifies on
+    /// every host rather than only where the libm that built the orientation
+    /// agrees. The `−w` sign of the inverse is in the z word: a port that
+    /// dropped it lands on `C18D6BDF`, the probe caught exactly that.
     #[test]
     fn settime_chain_matches_the_recorded_bits() {
-        let orientation = sn_axis_angle([0.0, 1.0, 0.0], std::f32::consts::FRAC_PI_4);
+        let orientation = [
+            f32::from_bits(0x00000000),
+            f32::from_bits(0x3EC3EF16),
+            f32::from_bits(0x00000000),
+            f32::from_bits(0x3F6C835E),
+        ];
         let in_body = force_in_body(fx(), orientation);
         assert_eq!(
             in_body.map(bits),
@@ -1075,6 +1128,10 @@ mod tests {
 
     /// `f32::sin`/`cos` against `MathF.Sin`/`MathF.Cos`: the 200-value
     /// sweep digest both runtimes printed, and the four recorded pairs.
+    /// Gated to linux-x64: this compares the platform transcendental itself,
+    /// the one thing the literal tables above cannot check, so its bits are
+    /// only guaranteed where the recording was taken.
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     #[test]
     fn sin_cos_match_the_recorded_digest() {
         let mut digest: u32 = 0;
