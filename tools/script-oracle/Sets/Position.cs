@@ -175,9 +175,9 @@ internal static partial class Program
             Line(sb, "section root");
             Line(sb, "engine " + h.Engine.Name);
             Line(sb, "script " + scriptHash);
-            Line(sb, "root-rot before " + Q(rootBefore));
+            Line(sb, "root-rot before " + RotQuad(rootBefore));
             WritePositionSaid(sb, run.Said);
-            Line(sb, "root-rot after " + Q(part.RotationOffset));
+            Line(sb, "root-rot after " + RotQuad(part.RotationOffset));
             Line(sb, "queue " + run.Queue);
         }
 
@@ -196,9 +196,9 @@ internal static partial class Program
             Line(sb, "section physical");
             Line(sb, "engine " + h.Engine.Name);
             Line(sb, "script " + scriptHash);
-            Line(sb, "root-rot before " + Q(physBefore));
+            Line(sb, "root-rot before " + RotQuad(physBefore));
             WritePositionSaid(sb, run.Said);
-            Line(sb, "root-rot after " + Q(part.RotationOffset));
+            Line(sb, "root-rot after " + RotQuad(part.RotationOffset));
             Line(sb, "queue " + run.Queue);
         }
 
@@ -225,11 +225,11 @@ internal static partial class Program
             Line(sb, "section linkset");
             Line(sb, "engine " + h.Engine.Name);
             Line(sb, "script " + scriptHash);
-            Line(sb, "root-rot before " + Q(rootBefore));
-            Line(sb, "child-rot before " + Q(childBefore));
+            Line(sb, "root-rot before " + RotQuad(rootBefore));
+            Line(sb, "child-rot before " + RotQuad(childBefore));
             WritePositionSaid(sb, run.Said);
-            Line(sb, "root-rot after " + Q(root.RootPart.RotationOffset));
-            Line(sb, "child-rot after " + Q(child.RotationOffset));
+            Line(sb, "root-rot after " + RotQuad(root.RootPart.RotationOffset));
+            Line(sb, "child-rot after " + RotQuad(child.RotationOffset));
             Line(sb, "queue " + run.Queue);
         }
 
@@ -308,5 +308,5 @@ internal static partial class Program
     /// <summary>A rotation as four "R"-format components, the direct-read
     /// channel scale.txt's scale lines use: .NET's round-trip text, which Rust's
     /// correctly-rounded f32 parser reads back to the exact float.</summary>
-    private static string Q(Quaternion q) => F(q.X) + " " + F(q.Y) + " " + F(q.Z) + " " + F(q.W);
+    private static string RotQuad(Quaternion q) => F(q.X) + " " + F(q.Y) + " " + F(q.Z) + " " + F(q.W);
 }
