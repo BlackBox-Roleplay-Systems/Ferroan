@@ -314,20 +314,20 @@ pub(crate) fn collect(
         }
         let mut item_id = Uuid::nil();
         let mut link_num = 0i32;
-        if hit.id != 0 {
-            if let Some(part) = part_of(hit.id) {
-                // Skip if part of the same linkset (17683-17685), the group's
-                // identity being its root's local id.
-                if part.root_local == host.root_local {
-                    continue;
-                }
-                item_id = if options.data_flags & RC_GET_ROOT_KEY != 0 {
-                    part.root_uuid
-                } else {
-                    part.uuid
-                };
-                link_num = part.link_num;
+        if hit.id != 0
+            && let Some(part) = part_of(hit.id)
+        {
+            // Skip if part of the same linkset (17683-17685), the group's
+            // identity being its root's local id.
+            if part.root_local == host.root_local {
+                continue;
             }
+            item_id = if options.data_flags & RC_GET_ROOT_KEY != 0 {
+                part.root_uuid
+            } else {
+                part.uuid
+            };
+            link_num = part.link_num;
         }
         out.push(ListValue::Text(item_id.to_string().into_bytes()));
         if options.data_flags & RC_GET_LINK_NUM != 0 {

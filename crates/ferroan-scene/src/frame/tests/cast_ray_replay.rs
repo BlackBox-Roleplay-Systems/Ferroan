@@ -53,7 +53,7 @@
 //! is dereferenced, as the pin's is.
 
 use super::*;
-use ferroan_scripting::{ListValue, RegionNote, SceneArgs};
+use ferroan_scripting::{ListValue, RegionNote, SceneArgs, SessionId};
 
 /// The pin the recording is of (REFERENCES.md, `OpenSim-Tranquillity`).
 const CAST_RAY_PIN: &str = "7dbaf74dd6d4c520d31875b7e37a31fade29323a";
@@ -566,6 +566,7 @@ fn scene_call_answer(frame: &TerrainFrame, call: SceneCall) -> SceneAnswer {
 fn cast_call(owner: SceneOwner, options: Vec<ListValue>) -> SceneCall {
     SceneCall {
         func: SCENE_CAST_RAY,
+        session: SessionId::Item(Uuid::nil()),
         owner,
         item: None,
         args: SceneArgs {
@@ -702,6 +703,7 @@ fn the_answers_before_the_host_need_no_live_part() {
     // The short ray: 0.0005 m squared is under the pin's 1e-6 bound.
     let short = SceneCall {
         func: SCENE_CAST_RAY,
+        session: SessionId::Item(Uuid::nil()),
         owner: SceneOwner::Part(host),
         item: None,
         args: SceneArgs {
