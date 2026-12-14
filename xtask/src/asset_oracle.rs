@@ -855,12 +855,14 @@ pub fn groups_cross_postgres() -> ExitCode {
 }
 
 /// Record or check the Pin10 `POST /groups` replies the pinned
-/// `GroupsServiceRobustConnector` answers over SQLite (Q33d), and the three
-/// `GETMEMBERSHIP` bodies `fixtures/group-memberships` holds, which the same
-/// handler answers over that directory's `seed.sql` after the pin's own
-/// `os_groups_Store` migration has run. The oracle makes its own temporary copy
-/// of the two committed database fixtures and seeds the first through
-/// `IGroupsData` and `IGridUserData`, as the estate and Experience oracle does.
+/// `GroupsServiceRobustConnector` answers over SQLite (Q33d), the change
+/// notices the pinned `GroupsChangeNotice` classes exchange over the same
+/// loopback server (Q33f), and the three `GETMEMBERSHIP` bodies
+/// `fixtures/group-memberships` holds, which the same handler answers over
+/// that directory's `seed.sql` after the pin's own `os_groups_Store`
+/// migration has run. The oracle makes its own temporary copy of the two
+/// committed database fixtures and seeds the first through `IGroupsData` and
+/// `IGridUserData`, as the estate and Experience oracle does.
 pub fn groups_service(writing: bool) -> ExitCode {
     let fixtures = crate::repo_root().join("fixtures");
     service_paths(
@@ -870,6 +872,11 @@ pub fn groups_service(writing: bool) -> ExitCode {
             (
                 "service",
                 fixtures.join("groups").join("service.json"),
+                None,
+            ),
+            (
+                "notices",
+                fixtures.join("groups").join("change-notices.json"),
                 None,
             ),
             ("memberships", fixtures.join("group-memberships"), None),

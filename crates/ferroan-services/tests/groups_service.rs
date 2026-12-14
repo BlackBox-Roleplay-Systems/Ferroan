@@ -11,10 +11,22 @@
 //! and `IGridUserData`. Q33a's cross-read is what makes those two agree, so
 //! the comparison below is between the connector's replies and not between two
 //! hand-fed numbers.
+//!
+//! `fixtures/groups/change-notices.json` (written by the same oracle run, from
+//! the pinned `GroupsChangeNotice` classes over the same two databases) holds
+//! the change-notice observations Q33f replays: the `POST /groups` steps whose
+//! replies carry the tell branch and the key gate, the `POST /groups-changed`
+//! steps the region's receiver answers, the notifier's posts through the seams
+//! its constructor exposes, and one capture of the real post on the wire.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::collections::BTreeMap;
+use std::io::{Read as _, Write as _};
+use std::net::TcpListener;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, header};
@@ -22,8 +34,10 @@ use ferroan_config::Config;
 use ferroan_db::{Backend, Pool};
 use ferroan_services::griduser::{GridUser, GridUserStore};
 use ferroan_services::groups::{
-    BanData, GroupData, GroupsHttp, GroupsStore, MembershipData, NoticeData, PrincipalData,
-    RoleData, RoleMembershipData,
+    BanData, ChangeNotifier, GATHER, GroupData, GroupsCache, GroupsChangeNotifier,
+    GroupsChangedHandler, GroupsHttp, GroupsService, GroupsStore, KEY_HEADER, MembershipData,
+    NoticeData, PATH, Poster, PrincipalData, RoleData, RoleMembershipData, ServerLister, agents_of,
+    groups_of, register_cache,
 };
 use serde_json::Value;
 use sqlx::Row;
@@ -32,6 +46,8 @@ use uuid::Uuid;
 
 const FIXTURE: &str = include_str!("../../../fixtures/groups/service.json");
 const SEED: &str = include_str!("../../../fixtures/groups/seed.json");
+/// The change-notice observations of the same oracle run (Q33f).
+const NOTICES: &str = include_str!("../../../fixtures/groups/change-notices.json");
 
 /// The three caps `docs/LIMITS.md` names for the Groups service, as literals
 /// rather than as the constants `ferroan_services::groups` exports.
@@ -2283,4 +2299,613 @@ fn seconds_in_window(
 ) -> bool {
     seconds >= start.timestamp() - STAMP_MARGIN_SECONDS
         && seconds <= end.timestamp() + STAMP_MARGIN_SECONDS
+}
+
+// ---------------------------------------------------------------------------
+// The change notices (Q33f, P1.10f): `fixtures/groups/change-notices.json`,
+// written by `tools/groups-oracle/ChangeNoticeCases.cs` from the pinned
+// `GroupsChangeNotice` classes, `GroupsServiceRobustConnector`'s tell branch
+// and key gate, and the pin's own test seams.
+// ---------------------------------------------------------------------------
+
+/// The change-notices fixture, parsed, with its pin and backend checked the
+/// way `replay` checks them.
+fn notices() -> Value {
+    let fixture: Value = serde_json::from_str(NOTICES).expect("change-notices fixture");
+    assert_eq!(
+        fixture["pin"],
+        ferroan_http::REFERENCE_TRANQUILLITY_REVISION,
+        "the fixture was not recorded at the pin in docs/REFERENCES.md"
+    );
+    assert_eq!(fixture["backend"], "sqlite");
+    fixture
+}
+
+/// The fixture's steps of one kind, in the order the oracle ran them.
+fn steps_of_kind<'a>(fixture: &'a Value, kind: &str) -> Vec<&'a Value> {
+    fixture["steps"]
+        .as_array()
+        .expect("steps")
+        .iter()
+        .filter(|step| step["kind"].as_str() == Some(kind))
+        .collect()
+}
+
+/// Bytes as the fixture stores them: lower-case hex.
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// The recorder the oracle's groups handler tells, in the port's place: the
+/// groups and avatars each step's tell branch named, drained per step.
+#[derive(Default)]
+struct ToldRecorder {
+    told: Mutex<Vec<(Uuid, Option<String>)>>,
+}
+
+impl ToldRecorder {
+    fn take(&self) -> Vec<(Uuid, Option<String>)> {
+        std::mem::take(&mut *self.told.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+}
+
+impl ChangeNotifier for ToldRecorder {
+    fn changed(&self, group_id: Uuid, agent_id: Option<&str>) {
+        self.told
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push((group_id, agent_id.map(str::to_string)));
+    }
+}
+
+/// The region's cache as the receiver sees it: what each forget call named,
+/// in order. The oracle's steps read through a `RemoteConnectorCacheWrapper`
+/// whose fetch counter is the evidence about the pin's caching — Q770 ports
+/// that wrapper — while the handler's own contract is the forget calls, and
+/// those are what this records.
+#[derive(Default)]
+struct CountingCache {
+    told: Mutex<Vec<(&'static str, String)>>,
+}
+
+impl CountingCache {
+    fn take(&self) -> Vec<(&'static str, String)> {
+        std::mem::take(&mut *self.told.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+}
+
+impl GroupsCache for CountingCache {
+    fn forget_group(&self, group: Uuid) {
+        self.told
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(("group", group.to_string()));
+    }
+
+    fn forget_agent(&self, agent: &str) {
+        self.told
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(("agent", agent.to_string()));
+    }
+}
+
+/// The fixture's 19 `POST /groups` steps replayed against the Rust connector
+/// with the recorder in the notifier's place: every reply's status, content
+/// type and bytes, and the group and avatar each step's tell branch named.
+///
+/// The service is built the way `groups/open.rs` builds it — the two pools,
+/// the two stores and the service over them — because the notifier the key
+/// selects is the one piece the production factory builds from a grid service
+/// the test has no regions behind, and the oracle's handler carries a
+/// recorder instead. The gate steps run through the same `with_key` gate the
+/// production path wires.
+#[tokio::test]
+async fn change_notices_groups_steps_match_pin10() {
+    let sealed = sealed("ferroan-groups-change-notices");
+    seed(&sealed.groups_db, &sealed.user_db).await;
+    let pool = Pool::open(
+        Backend::Sqlite,
+        &connection(&sealed.groups_db),
+        &["os_groups_Store"],
+    )
+    .await
+    .expect("groups pool");
+    let store = GroupsStore::new(pool, "os_groups").expect("groups store");
+    let user_pool = Pool::open(
+        Backend::Sqlite,
+        &connection(&sealed.user_db),
+        &["GridUserStore"],
+    )
+    .await
+    .expect("grid user pool");
+    let griduser = GridUserStore::new(user_pool, "GridUser").expect("grid user store");
+    let recorder = Arc::new(ToldRecorder::default());
+    let fixture = notices();
+    let http = GroupsHttp::with_key(
+        GroupsService::new(store, griduser),
+        fixture["key"].as_str().expect("the key").to_string(),
+        Some(Arc::clone(&recorder) as Arc<dyn ChangeNotifier>),
+        None,
+    );
+    let router = http.clone().into_router();
+    let state = RunState {
+        start: chrono::Utc::now(),
+        randoms: Vec::new(),
+        groups_created: 0,
+    };
+    let mut replayed = 0;
+    for step in steps_of_kind(&fixture, "groups") {
+        let label = step["label"].as_str().expect("a label");
+        let mut builder = Request::builder()
+            .method(step["method"].as_str().expect("a method"))
+            .uri(step["target"].as_str().expect("a target"));
+        if let Some(key) = step["key"].as_str() {
+            builder = builder.header(KEY_HEADER, key);
+        }
+        let response = router
+            .clone()
+            .oneshot(
+                builder
+                    .body(Body::from(
+                        step["body"].as_str().expect("a body").to_owned(),
+                    ))
+                    .expect("a request"),
+            )
+            .await
+            .expect("a response");
+        assert_eq!(
+            response.status().as_u16() as u64,
+            step["status"].as_u64().expect("a status"),
+            "{label}"
+        );
+        assert_eq!(
+            response.headers()[header::CONTENT_TYPE],
+            step["contentType"].as_str().expect("a content type"),
+            "{label}"
+        );
+        let bytes = to_bytes(response.into_body(), 1 << 20)
+            .await
+            .expect("a body");
+        let mut text = String::from_utf8(bytes.to_vec()).expect("a utf-8 reply");
+        // No step of this fixture creates a group, so nothing needs
+        // discovery, and the seed's stamps sit years outside any window: the
+        // normalization is the replay's own no-op on these replies.
+        normalize_reply(&mut text, &state, chrono::Utc::now());
+        assert_eq!(
+            hex(text.as_bytes()),
+            step["reply"].as_str().expect("a reply"),
+            "{label}"
+        );
+        let told = recorder.take();
+        let recorded = step["notified"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{label}: no notified array"));
+        assert_eq!(
+            told.len(),
+            recorded.len(),
+            "{label}: told {told:?}, the fixture records {recorded:?}"
+        );
+        for ((group, agent), entry) in told.iter().zip(recorded) {
+            assert_eq!(
+                &group.to_string(),
+                entry["group"].as_str().expect("a group"),
+                "{label}"
+            );
+            match entry["agent"].as_str() {
+                Some(agent_text) => assert_eq!(agent.as_deref(), Some(agent_text), "{label}"),
+                None => assert_eq!(agent.as_deref(), None, "{label}"),
+            }
+        }
+        replayed += 1;
+    }
+    // The fixture holds 19 groups steps at this tip; a regeneration that
+    // drops one goes red here, and one that grows the file cannot lower it.
+    assert!(replayed >= 19, "only {replayed} groups steps replayed");
+    http.close().await;
+    sealed.dir.assert_removed();
+}
+
+/// The fixture's 8 `POST /groups-changed` steps replayed against the ported
+/// receiver with a cache registered: every reply's status, content type and
+/// bytes, and the forget calls the handler made, compared with the pin's own
+/// parse of the body — the non-circular expectation, recorded by the oracle
+/// from `GroupsChangeNotice.Groups`/`Agents` and not from the handler's
+/// answer.
+///
+/// The steps' fetch counters are the oracle's evidence about the pin's cache
+/// wrapper, which Q770 ports; the rule they answer is checked here so a
+/// corrupted fixture goes red on the Rust side too.
+#[tokio::test]
+async fn change_notices_receiver_steps_match_pin10() {
+    let fixture = notices();
+    let handler = GroupsChangedHandler::new(fixture["key"].as_str().expect("the key"));
+    let mut replayed = 0;
+    for step in steps_of_kind(&fixture, "changed") {
+        let label = step["label"].as_str().expect("a label");
+        let cache = Arc::new(CountingCache::default());
+        register_cache(cache.clone());
+        let reply = handler.handle(step["key"].as_str(), step["body"].as_str().expect("a body"));
+        assert_eq!(
+            reply.status as u64,
+            step["status"].as_u64().expect("a status"),
+            "{label}"
+        );
+        assert_eq!(
+            reply.content_type,
+            step["contentType"].as_str().expect("a content type"),
+            "{label}"
+        );
+        assert_eq!(
+            hex(&reply.body),
+            step["reply"].as_str().expect("a reply"),
+            "{label}"
+        );
+        let expect_groups: Vec<&str> = step["expect"]["groups"]
+            .as_array()
+            .expect("an expect groups array")
+            .iter()
+            .map(|group| group.as_str().expect("a group"))
+            .collect();
+        let expect_agents: Vec<&str> = step["expect"]["agents"]
+            .as_array()
+            .expect("an expect agents array")
+            .iter()
+            .map(|agent| agent.as_str().expect("an agent"))
+            .collect();
+        let mut want: Vec<(&'static str, String)> = Vec::new();
+        want.extend(
+            expect_groups
+                .iter()
+                .map(|group| ("group", (*group).to_string())),
+        );
+        want.extend(
+            expect_agents
+                .iter()
+                .map(|agent| ("agent", (*agent).to_string())),
+        );
+        assert_eq!(cache.take(), want, "{label}: what the cache forgot");
+        // The oracle's fetch rule: the wrapper re-read exactly when the
+        // notice it took named what it had cached, and a refusal reads
+        // nothing.
+        let subject = step["subject"]["value"].as_str().expect("a subject");
+        let named = expect_groups.contains(&subject) || expect_agents.contains(&subject);
+        let took = step["status"].as_u64() == Some(200);
+        let delta = step["fetches_after"].as_i64().expect("fetches_after")
+            - step["fetches_before"].as_i64().expect("fetches_before");
+        assert_eq!(
+            delta,
+            i64::from(took && named),
+            "{label}: the fetch counter"
+        );
+        replayed += 1;
+    }
+    assert!(replayed >= 8, "only {replayed} changed steps replayed");
+}
+
+/// The fixture's 7 notifier steps replayed through the port's notifier via
+/// the same seams the oracle drives: the server list, the post and the gather
+/// window (`GroupsChangeNotice.cs` 207-215, "replaced in tests").
+///
+/// The bodies are compared as sets of groups and avatars, because the pin's
+/// pending dictionaries are unordered and the port keeps insertion order —
+/// a difference only in an order the pin does not guarantee (its own tests
+/// sort both sides, `GroupsChangeNoticeTests.cs` 170). Where a recorded body
+/// carries at most one group and one avatar the order is pinned by the
+/// values themselves, and the bytes are compared exactly.
+#[tokio::test]
+async fn change_notices_notifier_steps_match_pin10() {
+    let fixture = notices();
+    let key = fixture["key"].as_str().expect("the key");
+    assert_eq!(
+        fixture["gather_ms_default"].as_u64(),
+        Some(u64::try_from(GATHER.as_millis()).expect("the gather window")),
+        "the pin's default gather window"
+    );
+    let mut replayed = 0;
+    for step in steps_of_kind(&fixture, "notifier") {
+        let label = step["label"].as_str().expect("a label");
+        let servers: Vec<String> = step["servers"]
+            .as_array()
+            .expect("a servers array")
+            .iter()
+            .map(|server| server.as_str().expect("a server").to_string())
+            .collect();
+        let fail_prefix = step["fail_prefix"].as_str().map(str::to_string);
+        let listing_fails = step["listing_fails"].as_bool().unwrap_or(false);
+        let posts = Arc::new(Mutex::new(Vec::<(String, String, String)>::new()));
+        let refusals = Arc::new(Mutex::new(Vec::<String>::new()));
+        let lister: ServerLister = {
+            let servers = servers.clone();
+            Arc::new(move || {
+                let servers = servers.clone();
+                Box::pin(std::future::ready(if listing_fails {
+                    Err("the grid is down".to_string())
+                } else {
+                    Ok(servers)
+                }))
+            })
+        };
+        let poster: Poster = {
+            let posts = Arc::clone(&posts);
+            let refusals = Arc::clone(&refusals);
+            let fail_prefix = fail_prefix.clone();
+            Arc::new(move |url: String, body: String, key: String| {
+                let outcome = match &fail_prefix {
+                    Some(prefix) if url.starts_with(prefix.as_str()) => {
+                        refusals.lock().unwrap_or_else(|e| e.into_inner()).push(url);
+                        Err("the seam threw".to_string())
+                    }
+                    _ => {
+                        posts
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .push((url, body, key));
+                        Ok(true)
+                    }
+                };
+                Box::pin(std::future::ready(outcome))
+            })
+        };
+        let notifier = GroupsChangeNotifier::new(
+            lister,
+            key,
+            Some(poster),
+            Some(Duration::from_millis(
+                step["gather_ms"].as_u64().expect("gather_ms"),
+            )),
+        );
+        if step["dispose"].as_bool().unwrap_or(false) {
+            notifier.dispose();
+        }
+        for change in step["changes"].as_array().expect("a changes array") {
+            let group =
+                Uuid::parse_str(change["group"].as_str().expect("a group")).expect("a group");
+            notifier.changed(group, change["agent"].as_str());
+        }
+        // The oracle's settle: wait the recorded budget for the posts it
+        // recorded, then the quiet window in which no further post may
+        // arrive. A step that records no posts gets the whole budget, as the
+        // oracle sleeps before its zero.
+        let want_posts = step["posts"].as_array().expect("a posts array").len();
+        let wait = Duration::from_millis(step["wait_ms"].as_u64().expect("wait_ms"));
+        let quiet = Duration::from_millis(step["quiet_ms"].as_u64().expect("quiet_ms"));
+        if want_posts == 0 {
+            tokio::time::sleep(wait + quiet).await;
+        } else {
+            let deadline = Instant::now() + wait;
+            while Instant::now() < deadline
+                && posts.lock().unwrap_or_else(|e| e.into_inner()).len() < want_posts
+            {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            tokio::time::sleep(quiet).await;
+        }
+        let got = posts.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let refused = refusals.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        // The servers the seam refused: the listing's, trimmed, with the path
+        // appended, for every one the fail prefix names.
+        let mut want_refused: Vec<String> = servers
+            .iter()
+            .filter(|server| {
+                fail_prefix
+                    .as_ref()
+                    .is_some_and(|prefix| server.starts_with(prefix.as_str()))
+            })
+            .map(|server| format!("{}{PATH}", server.trim_end_matches('/')))
+            .collect();
+        want_refused.sort();
+        let mut got_refused = refused;
+        got_refused.sort();
+        assert_eq!(
+            got_refused, want_refused,
+            "{label}: the servers the seam refused"
+        );
+        // The urls that went out: the recorded posts, or the step's reached
+        // list where the seam throws on a prefix and records the rest.
+        let recorded: Vec<(String, String, String)> = step["posts"]
+            .as_array()
+            .expect("a posts array")
+            .iter()
+            .map(|post| {
+                (
+                    post["url"].as_str().expect("a url").to_string(),
+                    post["body"].as_str().expect("a body").to_string(),
+                    post["key"].as_str().expect("a key").to_string(),
+                )
+            })
+            .collect();
+        let mut want_urls: Vec<String> = match step["reached"].as_array() {
+            Some(reached) => reached
+                .iter()
+                .map(|url| url.as_str().expect("a url").to_string())
+                .collect(),
+            None => recorded.iter().map(|post| post.0.clone()).collect(),
+        };
+        want_urls.sort();
+        let mut got_urls: Vec<String> = got.iter().map(|post| post.0.clone()).collect();
+        got_urls.sort();
+        assert_eq!(got_urls, want_urls, "{label}: the posts that went out");
+        for (url, body, sent_key) in &got {
+            let Some((_, want_body, want_key)) = recorded.iter().find(|post| &post.0 == url) else {
+                // A reached-only step records no body or key.
+                continue;
+            };
+            assert_eq!(sent_key, want_key, "{label}: the key");
+            let mut got_groups = groups_of(body);
+            let mut want_groups = groups_of(want_body);
+            got_groups.sort();
+            want_groups.sort();
+            assert_eq!(got_groups, want_groups, "{label}: the body's groups");
+            let mut got_agents = agents_of(body);
+            let mut want_agents = agents_of(want_body);
+            got_agents.sort();
+            want_agents.sort();
+            assert_eq!(got_agents, want_agents, "{label}: the body's agents");
+            if want_groups.len() <= 1 && want_agents.len() <= 1 {
+                assert_eq!(body, want_body, "{label}: the body's bytes");
+            }
+        }
+        replayed += 1;
+    }
+    assert!(replayed >= 7, "only {replayed} notifier steps replayed");
+}
+
+/// The fixture's one wire capture replayed: the port's notifier with its
+/// production post against a raw loopback stub, compared with the request the
+/// pin's `Post` (`WebUtil.MakeRequest`) put on the wire — the request line and
+/// the body bytes exactly, and every header the fixture recorded present with
+/// its recorded value (the `Host` stand-in excepted, the stub's port being
+/// ephemeral on both sides). Headers the port adds beyond the pin's set are
+/// not part of that contract and are not compared.
+///
+/// The stub runs on its own thread, so this test carries a multi-thread
+/// runtime: the gather task needs a worker while the test thread waits for
+/// the capture.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn change_notices_wire_matches_pin10() {
+    let fixture = notices();
+    let key = fixture["key"].as_str().expect("the key");
+    let steps = steps_of_kind(&fixture, "wire");
+    assert_eq!(steps.len(), 1, "the fixture holds one wire step");
+    let step = steps[0];
+    let label = step["label"].as_str().expect("a label");
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind the stub");
+    let addr = listener.local_addr().expect("the stub's address");
+    let url = format!("http://{addr}/");
+    let (sender, receiver) = mpsc::channel();
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().expect("the stub's connection");
+        let mut head = Vec::new();
+        let mut byte = [0u8; 1];
+        while stream.read(&mut byte).expect("a read") == 1 {
+            head.push(byte[0]);
+            if head.ends_with(b"\r\n\r\n") {
+                break;
+            }
+        }
+        let head = String::from_utf8(head).expect("an ascii head");
+        let mut lines = head.split("\r\n");
+        let line = lines.next().expect("a request line").to_string();
+        let mut headers = Vec::new();
+        let mut length = 0usize;
+        let mut expect = false;
+        for line in lines {
+            let Some((name, value)) = line.split_once(':') else {
+                continue;
+            };
+            let name = name.trim();
+            let value = value.trim();
+            if name.eq_ignore_ascii_case("content-length") {
+                length = value.parse().expect("a content length");
+            }
+            if name.eq_ignore_ascii_case("expect") {
+                expect = true;
+            }
+            headers.push((name.to_string(), value.to_string()));
+        }
+        if expect {
+            stream
+                .write_all(b"HTTP/1.1 100 Continue\r\n\r\n")
+                .expect("the continue");
+        }
+        let mut body = vec![0u8; length];
+        stream.read_exact(&mut body).expect("the body");
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nOK")
+            .expect("the reply");
+        stream.flush().expect("the flush");
+        drop(stream);
+        sender.send((line, headers, body)).expect("the capture");
+    });
+
+    // The production post, wrapped so the test sees what it answered: the
+    // stub's `OK` is what makes the pin's `Post` true, and the fixture
+    // records that reply.
+    let outcomes = Arc::new(Mutex::new(Vec::new()));
+    let production = GroupsChangeNotifier::production_poster();
+    let poster: Poster = {
+        let outcomes = Arc::clone(&outcomes);
+        Arc::new(move |url: String, body: String, key: String| {
+            let production = production.clone();
+            let outcomes = Arc::clone(&outcomes);
+            Box::pin(async move {
+                let outcome = production(url, body, key).await;
+                outcomes
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push(outcome.clone());
+                outcome
+            })
+        })
+    };
+    let lister: ServerLister = {
+        let url = url.clone();
+        Arc::new(move || {
+            let url = url.clone();
+            Box::pin(std::future::ready(Ok(vec![url])))
+        })
+    };
+    let notifier = GroupsChangeNotifier::new(lister, key, Some(poster), None);
+    let change = &step["changes"][0];
+    notifier.changed(
+        Uuid::parse_str(change["group"].as_str().expect("a group")).expect("a group"),
+        change["agent"].as_str(),
+    );
+    let (line, headers, body) = receiver
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the stub saw the notice");
+    assert_eq!(
+        line,
+        step["request_line"].as_str().expect("a request line"),
+        "{label}"
+    );
+    assert_eq!(
+        hex(&body),
+        step["body"].as_str().expect("a body"),
+        "{label}: the bytes"
+    );
+    for recorded in step["headers"].as_array().expect("headers") {
+        let name = recorded[0].as_str().expect("a header name");
+        let value = recorded[1].as_str().expect("a header value");
+        let actual = headers
+            .iter()
+            .find(|(actual_name, _)| actual_name.eq_ignore_ascii_case(name))
+            .unwrap_or_else(|| panic!("{label}: no {name} header"));
+        if name.eq_ignore_ascii_case("host") {
+            assert!(
+                actual.1.starts_with("127.0.0.1:"),
+                "{label}: the Host is {}",
+                actual.1
+            );
+            continue;
+        }
+        assert_eq!(actual.1, value, "{label}: the {name} header");
+    }
+    assert_eq!(
+        step["reply_status"].as_u64(),
+        Some(200),
+        "{label}: the reply the fixture records"
+    );
+    assert_eq!(
+        step["reply_body"].as_str(),
+        Some("OK"),
+        "{label}: the reply the fixture records"
+    );
+    // The wrapper pushes the outcome after the stub's reply lands, which is
+    // after the capture the stub sent; wait the outcome out, bounded.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline
+        && outcomes.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
+    {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let outcomes = outcomes.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    assert_eq!(
+        outcomes,
+        vec![Ok(true)],
+        "{label}: the production post answered the stub's OK"
+    );
+    notifier.dispose();
 }
