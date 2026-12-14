@@ -1454,11 +1454,12 @@ fn drive_held(
     let head_timer = matches!(held.posted.front(), Some(PostRef::Timer));
     // The drive runs under the session's scene-call context (Q432c): a
     // scene call the drive's script makes is answered by the bridge the
-    // region frame installed, for the part the session belongs to. The
-    // item is the held session's own key (Q443): the pin's remote-data
-    // bodies post events to `m_itemID`, and the bridge carries it so a
-    // handler can name the script that called. A restored session has no
-    // owner yet and runs without one.
+    // region frame installed, for the part the session belongs to and the
+    // item its script is held under — the map key the session was started
+    // by (Q476), and the pin's `m_itemID` the remote-data bodies post
+    // events to, which the bridge carries so a handler can name the script
+    // that called (Q443). A restored session has no owner yet and runs
+    // without one.
     let continued = {
         let _context = drive_context(bridge, held.owner, SessionId::Item(item), Some(item));
         executor::region_continue(&mut held.session, clock, held.facts, held.posted.front())
@@ -3547,9 +3548,11 @@ fn script_main(
                             // context (Q432c): a `state_entry` that makes a scene
                             // call is answered by the bridge for the part the
                             // item belongs to, and the session keeps the owner
-                            // for its later drives. The item is the start's own
-                            // key, which the pin's remote-data bodies name as the
-                            // event target (Q443).
+                            // for its later drives. The item rides the context
+                            // too (Q476, Q443): the call carries the pin's
+                            // `m_itemID` — the key the script's own permissions
+                            // hang off, and the target the pin's remote-data
+                            // bodies name for the event.
                             let owner = SceneOwner::Part(routing.object);
                             // The run-time mark goes in before the first
                             // drive, as the pin's fresh `RuntimeState` is
@@ -4034,11 +4037,12 @@ fn script_main(
                 // The rezzed script's `state_entry` runs under the scene-call
                 // context of its part (Q432c): `RezRouting.object` is the
                 // part's local id, the `LocalId` the pin's `TriggerRezScript`
-                // posts (`SceneObjectPartInventory.cs` 557-558). The rez
-                // command carries the script's local id (`u64`), not its item
-                // UUID, so the context names no item (Q443): a remote-data
-                // call from a rez-path script refuses the ways the pin's
-                // bodies need an item id for.
+                // posts (`SceneObjectPartInventory.cs` 557-558). The drive
+                // carries no script item (Q476, Q443): `Command::Rez`
+                // carries the script's local id (`u64`), not its item UUID,
+                // so a scene call that reads the item finds none — the pin's
+                // null item, whose branches answer silent, and a remote-data
+                // call refuses the ways the pin's bodies need an item id for.
                 // The run-time mark goes in before the run, as the pin's
                 // rezzed script gets a fresh `RuntimeState` before its
                 // `state_entry` (`RuntimeState.cs` 403); the run is the
@@ -5789,7 +5793,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
             )
             .unwrap();
         // The handler says a counter and not the answer, so the says stay
-        // inside the drive's 65,536 message-byte outbox (`script.start-says`)
+        // inside the drive's 131,072 message-byte outbox (`script.start-says`)
         // while still naming every event that dispatched, in order.
         let source = b"integer gSeen;\
             default {\
@@ -5866,7 +5870,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
     /// `MAX_EXPERIENCE_VALUE_BYTES` 4,095 maximum (`Source/Phlox.ScriptEngine/LSLSystemAPI.cs`
     /// 20571, 20596), so 4,097 bytes beside the 16-byte query key and 263,232
     /// for the whole queue. The handler says a counter and not the answer,
-    /// because the drive's outbox stops at 65,536 message bytes
+    /// because the drive's outbox stops at 131,072 message bytes
     /// (`script.start-says`) and 64 says of a 4,100-byte answer would truncate
     /// it and lose the very events this counts.
     ///
@@ -7659,14 +7663,14 @@ print(ll.UnescapeURL(\"%FF%41\"))
         thread.stop().unwrap();
     }
 
-    /// One drive's say outbox stops at the 64-say cap: the 65th say of the
+    /// One drive's say outbox stops at the 128-say cap: the 129th say of the
     /// drive is dropped, `says_truncated` tells the caller the outbox is
     /// not the whole set, and the run itself is not refused.
     #[test]
     fn the_start_record_stops_at_the_say_cap() {
         let mut thread = ScriptThread::start().unwrap();
         let source = b"default {\
-            state_entry() { integer i; for (i = 0; i < 65; i++) { llSay(0, \"x\"); } }\
+            state_entry() { integer i; for (i = 0; i < 129; i++) { llSay(0, \"x\"); } }\
         }";
         let start = thread
             .region_start(
@@ -7680,9 +7684,9 @@ print(ll.UnescapeURL(\"%FF%41\"))
             )
             .unwrap();
         assert!(start.says_truncated);
-        // The literal pins the 64 docs/LIMITS.md states for
+        // The literal pins the 128 docs/LIMITS.md states for
         // `script.start-says`, not whatever the constant says.
-        assert_eq!(start.says.len(), 64);
+        assert_eq!(start.says.len(), 128);
         assert!(start.ran_state_entry);
         assert!(start.finished);
         thread.stop().unwrap();

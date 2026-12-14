@@ -34,6 +34,8 @@ use std::ptr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use uuid::Uuid;
+
 use crate::ossl_gate::{GateFacts, NoWorld, OsslGate, ThreatLevel};
 
 use crate::scene::{
@@ -175,11 +177,19 @@ pub fn admit_asset_len(len: usize) -> Result<(), ExecError> {
 /// next drive starts with it empty. The outbox stops at either cap and
 /// reports itself truncated; the script's events still ran. The pin caps one
 /// chat message at 1,024 bytes (`LSLSystemAPI.cs` `CapChatBytes`), so the
-/// byte cap holds 64 full messages. `FERROAN_EXECUTOR_START_SAYS` and
+/// byte cap is 128 full messages at that cap, and both bounds are Ferroan's
+/// own. The pin's per-script memory budget is the same number
+/// (`MemoryInfo.MAX_MEMORY` 0x20000, `Source/InWorldz.Phlox/VM/MemoryInfo.cs`
+/// 26) without being where this one comes from: that budget is the script's
+/// heap, and this outbox is the shim's own packed buffer. The say count
+/// doubled from 64 at Q476: the pin's own recorded animation script says 95
+/// times inside one region-start drive, which the pin delivers whole and the
+/// 64-say outbox would have cut, and the bound is Ferroan's own - the pin
+/// caps no say count at a region start. `FERROAN_EXECUTOR_START_SAYS` and
 /// `FERROAN_EXECUTOR_START_SAY_BYTES` in `ferroan_executor.h` are the same
 /// numbers.
-pub const START_SAYS: usize = 64;
-pub const START_SAY_BYTES: usize = 65_536;
+pub const START_SAYS: usize = 128;
+pub const START_SAY_BYTES: usize = 131_072;
 
 /// Slices one drive of a held region-start session runs, each a 2.5 ms
 /// engine window, before the rest of the start goes back to the run queue.
@@ -4750,7 +4760,7 @@ pub unsafe extern "C" fn ferroan_scene_call(
     // start on a part — an eval, a quanta session, a restored script until
     // P4.27c wires its routing — runs without one, and its scene calls are
     // refused here with the text below rather than answered from nowhere.
-    let answer = crate::scene::with_scene_context(|owner, session, bridge| {
+    let answer = crate::scene::with_scene_context(|owner, session, item, bridge| {
         // The dispatch, generated from the same marker scan as the ids
         // (Q432c): one arm per scene binding id, in id order. An arm checks
         // the block's counts against the marker's `args`, decodes it, hands
@@ -4783,6 +4793,7 @@ fn scene_arm(
     args: &FerroanSceneArgs,
     owner: SceneOwner,
     session: SessionId,
+    item: Option<Uuid>,
     bridge: &Arc<dyn SceneBridge>,
     func: c_int,
     counts: (c_int, c_int, c_int, c_int, c_int, c_int),
@@ -4814,11 +4825,11 @@ fn scene_arm(
         func,
         owner,
         session,
-        // The calling script's item UUID rides the thread's drive context
-        // (Q443): the arm runs inside the context the drive installed, so
-        // the read is the context's own, and the generated arm's shape is
-        // the one Q432c shipped.
-        item: crate::scene::current_scene_item(),
+        // The item the drive's context carries (the pin's `m_itemID`), read
+        // once by the context entry and passed down; Q443's remote-data
+        // bodies key their channels by it, and the animation handlers read
+        // `None` as the pin's null item.
+        item,
         args: decoded,
     }) {
         SceneAnswer::Value(value) if value.expect() == expect => Ok(value),
@@ -10270,16 +10281,16 @@ seen = 1
 
     /// The truncation readout names the cap that stopped the outbox and
     /// reports the observed quantity in that cap's unit: the say count for
-    /// the 64-say bound, the message bytes for the 65,536-byte bound. A
+    /// the 128-say bound, the message bytes for the 131,072-byte bound. A
     /// byte-only overflow on the first message reports the bytes, not the
     /// say count.
     #[test]
     fn the_truncation_readout_reports_the_unit_that_reached_its_limit() {
-        // The says cap: 65 says observed against the 64-say bound.
-        assert_eq!(truncation_report(1, 0, 65), Some((64, 65)));
+        // The says cap: 129 says observed against the 128-say bound.
+        assert_eq!(truncation_report(1, 0, 129), Some((128, 129)));
         // The bytes cap on the first message: the message bytes observed
-        // against the 65,536-byte bound, not the say count.
-        assert_eq!(truncation_report(0, 1, 70_000), Some((65_536, 70_000)));
+        // against the 131,072-byte bound, not the say count.
+        assert_eq!(truncation_report(0, 1, 140_000), Some((131_072, 140_000)));
         // No cap flag: nothing to report.
         assert_eq!(truncation_report(0, 0, 0), None);
     }
