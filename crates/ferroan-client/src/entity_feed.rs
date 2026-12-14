@@ -176,7 +176,7 @@ pub enum AvatarPacket {
     /// `SendLandAccessListData` (Q651): one `ParcelAccessListReply` of the
     /// access or the ban bucket, built by the frame for the requesting viewer.
     /// C# writes it reliable on the task category (`OutPacket`,
-    /// `LLClientView.cs` 6919) and zero-codes it (`Header.Zerocoded`, 6918;
+    /// `LLClientView.cs` 6917) and zero-codes it (`Header.Zerocoded`, 6916;
     /// the packet class defaults the reliable flag), as the template marks 216.
     AccessListReply(ParcelAccessListReply),
 }

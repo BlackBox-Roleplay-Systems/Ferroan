@@ -240,7 +240,7 @@ pub enum AvatarPacket {
     /// parcel access and ban lists, built by the frame for the requesting
     /// viewer (`LandObject.SendAccessList` 1075-1113,
     /// `LLClientView.SendLandAccessListData` 6895-6920). C# writes it on the
-    /// task category, reliable and zero-coded (`OutPacket`, 6919); the packet
+    /// task category, reliable and zero-coded (`OutPacket`, 6917); the packet
     /// class defaults the reliable flag and the template marks 216 zerocoded,
     /// which is what the circuit's default encoding gives.
     AccessListReply(Box<ferroan_protocol::msgs::ParcelAccessListReply>),
