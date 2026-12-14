@@ -1041,11 +1041,15 @@ fn part_pose_of(part: &ObjectPart, root: &ObjectPart, attachment: bool) -> PartP
     let is_root = part.local_id == root.local_id;
     // `AbsolutePosition` (1367): a root stands at its group position, a member
     // at the root's group position plus its offset turned by the root's
-    // rotation, as `speaker` and `world_position` (link.rs 989) compute it.
+    // rotation. The turn is `OffsetPosition * RootPart.RotationOffset`
+    // (`Vector3.cs` 1557-1583, the matrix form `obb::rotate_vec` transcribes
+    // bit for bit), not the `v + 2w(q×v) + 2(q×(q×v))` rewrite `rotate_offset`
+    // makes: the two are equal in exact arithmetic and round differently in
+    // float, and `rotate_vec` is the one the pin's operator produces.
     let world_position = if is_root {
         root.group_position
     } else {
-        let turned = rotate_offset(root.rotation, part.offset);
+        let turned = crate::obb::rotate_vec(part.offset, root.rotation);
         [
             root.group_position[0] + turned[0],
             root.group_position[1] + turned[1],
