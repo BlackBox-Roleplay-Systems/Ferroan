@@ -6504,6 +6504,366 @@ pub unsafe extern "C" fn ferroan_json_list_free(list: *mut FerroanJsonList) {
     }
 }
 
+// ── The list sort boundary (P4.F2.4, Q357) ──────────────────────────────────
+//
+// `llListSort`, `llSortListStrided` and `llListSortStrided` are Rust in
+// `crate::functions::list_sort` and the shim's declarations and trampolines are the
+// D123 boundary that marshals the Lua values, the same split the JSON functions
+// of P4.F2.6 and P4.F2.7 use. The bodies follow Phlox's LSLSystemAPI.cs at the
+// OpenSim-Tranquillity pin in REFERENCES.md
+// (7dbaf74dd6d4c520d31875b7e37a31fade29323a): llListSort at 16159-16188,
+// llSortListStrided at 16323-16362 and the llListSortStrided forward at
+// 21554-21555. The C# sources are not copied.
+//
+// A list crosses as the flat block below, read the way the engine's own list
+// functions read one (lll.cpp): `lua_objlen` is the public form of the
+// `luaH_getn` that `GetListLength` uses, and `lua_rawgeti` moves array elements
+// without touching the rest of the table. `luaSL_lsl_type` names the element
+// kind: an integer is read with `lua_tointegerx`, a string with `lua_tolstring`,
+// a float with `lua_tonumberx` narrowed to f32, a vector with `luaL_checkvector`
+// and a rotation with `luaSL_checkquaternion`.
+//
+// A kind the pin's lists cannot hold — a null, a nested list, an error element —
+// is `FERROAN_LIST_OTHER`, and the shim raises a Lua error for it rather than
+// handing the call a value the port cannot compare. Phlox would compare the
+// element's own `ToString()`: both comparators read `a[0]?.ToString() ??
+// string.Empty` (LSLSystemAPI.cs 16175-16176) and `va?.ToString() ?? ""`
+// (16355), so a null answers the empty string and anything else answers its own
+// type's override. That is not `GetLSLStringItem` (LSLList.cs 437-464), the cast
+// reader the `llList2*` family uses; the two part company on a float, which the
+// cast writes at six fractional digits and `ToString` writes shortest-round-trip.
+// No LSL script can build such an element, so the recording carries none and the
+// divergence is recorded in docs/found/Q357.md rather than reproduced.
+//
+// The bound is the port's own: `script.sort-items` is charged inside the Rust
+// call before the chunk index vector or the result is allocated, and the shim
+// hands over exactly the elements it read, so the length it names describes the
+// block it names.
+
+/// The element kinds a list carries across the boundary, matching
+/// `FERROAN_LIST_*` in executor.cpp. The shim's `FERROAN_LIST_OTHER` (5) is the
+/// kind a list element the pin cannot hold carries, and the shim refuses the
+/// call before it sends one, so no entry below reads it.
+const LIST_INT: c_int = 0;
+const LIST_FLOAT: c_int = 1;
+const LIST_STR: c_int = 2;
+const LIST_VECTOR: c_int = 3;
+const LIST_ROTATION: c_int = 4;
+
+/// The statuses the sort entries return, matching `FERROAN_LIST_SORT_*` in
+/// executor.cpp.
+const LIST_SORT_OK: c_int = 0;
+const LIST_SORT_THROW: c_int = 1;
+const LIST_SORT_INTERNAL: c_int = 2;
+
+/// One element of an LSL list, mirroring `FerroanListElement` in executor.cpp.
+/// `int_value` carries a [`LIST_INT`] element, `float_value` a [`LIST_FLOAT`]
+/// one, `components` a [`LIST_VECTOR`] element (its first three) or a
+/// [`LIST_ROTATION`] element (all four), and a [`LIST_STR`] element's `str_ptr`
+/// and `str_len` name the bytes the shim read off the Lua stack; they are valid
+/// for the call.
+#[repr(C)]
+pub struct FerroanListElement {
+    pub tag: c_int,
+    pub int_value: c_int,
+    pub float_value: f32,
+    pub components: [f32; 4],
+    pub str_ptr: *const u8,
+    pub str_len: usize,
+}
+
+/// The list block a sort entry returns, mirroring `FerroanListBlock` in
+/// executor.cpp. The shim reads the elements, pushes them and frees the whole
+/// block with [`ferroan_list_block_free`].
+#[repr(C)]
+pub struct FerroanListBlock {
+    pub elements: *const FerroanListElement,
+    pub element_count: usize,
+    pub element_cap: usize,
+    pub strings: *const u8,
+    pub strings_len: usize,
+    pub strings_cap: usize,
+}
+
+/// One element as [`crate::functions::LslValue`], or `None` for a kind the
+/// pin's lists cannot hold.
+fn list_value_of(element: &FerroanListElement) -> Option<crate::functions::LslValue> {
+    use crate::functions::LslValue;
+    match element.tag {
+        LIST_INT => Some(LslValue::Int(element.int_value)),
+        LIST_FLOAT => Some(LslValue::Float(element.float_value)),
+        LIST_STR => Some(LslValue::Str(list_text(element))),
+        LIST_VECTOR => Some(LslValue::Vector([
+            element.components[0],
+            element.components[1],
+            element.components[2],
+        ])),
+        LIST_ROTATION => Some(LslValue::Rotation(element.components)),
+        // Tag 5, `FERROAN_LIST_OTHER` in executor.cpp: a kind the pin's lists
+        // cannot hold — a null, a nested list, an error element. The shim
+        // refuses the call before it hands one over, and this is the backstop
+        // for a caller that did not. It has no Rust constant because nothing on
+        // this side ever writes one.
+        _ => None,
+    }
+}
+
+/// The bytes of a [`LIST_STR`] element as text. A string the script built from
+/// raw UTF-16 arrives as the invalid UTF-8 those code units encode to, and
+/// `String::from_utf8_lossy` decodes it back the way the runtime's transcode
+/// does, which is what [`crate::json::transcode`] does for the JSON boundary.
+fn list_text(element: &FerroanListElement) -> String {
+    if element.str_ptr.is_null() || element.str_len == 0 {
+        return String::new();
+    }
+    // SAFETY: the shim's contract names `str_len` bytes at `str_ptr`, valid for
+    // the call, and a null pointer never carries a length.
+    let bytes = unsafe { std::slice::from_raw_parts(element.str_ptr, element.str_len) };
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
+/// Read the block the shim handed over into the values the port sorts.
+///
+/// Returns `None` when an element carries a kind the pin's lists cannot hold,
+/// so the caller can name it in the refusal instead of comparing it.
+fn list_values_of(
+    src: *const FerroanListElement,
+    src_len: usize,
+) -> Option<Vec<crate::functions::LslValue>> {
+    if src.is_null() {
+        return Some(Vec::new());
+    }
+    // SAFETY: the caller guarantees the pointer names `src_len` elements the
+    // shim built for this call, valid for the call, and a null pointer is only
+    // allowed with a zero length.
+    let elements: &[FerroanListElement] = unsafe { std::slice::from_raw_parts(src, src_len) };
+    let mut values = Vec::with_capacity(elements.len());
+    for element in elements {
+        values.push(list_value_of(element)?);
+    }
+    Some(values)
+}
+
+/// Write the sorted values back as the heap block the shim frees with
+/// [`ferroan_list_block_free`]: the strings one concatenation, then the elements
+/// pointing into it, exactly as [`ferroan_json_2_list`] writes its list.
+fn write_list_block(
+    values: Vec<crate::functions::LslValue>,
+    out: *mut *mut FerroanListBlock,
+) -> c_int {
+    use crate::functions::LslValue;
+    let mut strings: Vec<u8> = Vec::new();
+    let mut spans: Vec<(usize, usize)> = Vec::with_capacity(values.len());
+    for value in &values {
+        match value {
+            LslValue::Str(text) => {
+                spans.push((strings.len(), text.len()));
+                strings.extend_from_slice(text.as_bytes());
+            }
+            _ => spans.push((0, 0)),
+        }
+    }
+    let base = strings.as_ptr();
+    let mut block: Vec<FerroanListElement> = Vec::with_capacity(values.len());
+    for (value, (offset, len)) in values.iter().zip(spans) {
+        block.push(match value {
+            LslValue::Int(int) => FerroanListElement {
+                tag: LIST_INT,
+                int_value: *int,
+                float_value: 0.0,
+                components: [0.0; 4],
+                str_ptr: ptr::null(),
+                str_len: 0,
+            },
+            LslValue::Float(float) => FerroanListElement {
+                tag: LIST_FLOAT,
+                int_value: 0,
+                float_value: *float,
+                components: [0.0; 4],
+                str_ptr: ptr::null(),
+                str_len: 0,
+            },
+            LslValue::Str(_) => FerroanListElement {
+                tag: LIST_STR,
+                int_value: 0,
+                float_value: 0.0,
+                components: [0.0; 4],
+                // The pointer names `offset` bytes of the strings block below,
+                // which outlives the element block's life. The shim reads the
+                // bytes before it frees the block, and an empty element never
+                // dereferences the pointer.
+                str_ptr: base.wrapping_add(offset),
+                str_len: len,
+            },
+            LslValue::Vector(vector) => FerroanListElement {
+                tag: LIST_VECTOR,
+                int_value: 0,
+                float_value: 0.0,
+                components: [vector[0], vector[1], vector[2], 0.0],
+                str_ptr: ptr::null(),
+                str_len: 0,
+            },
+            LslValue::Rotation(quaternion) => FerroanListElement {
+                tag: LIST_ROTATION,
+                int_value: 0,
+                float_value: 0.0,
+                components: *quaternion,
+                str_ptr: ptr::null(),
+                str_len: 0,
+            },
+        });
+    }
+    let strings = std::mem::ManuallyDrop::new(strings);
+    let block = std::mem::ManuallyDrop::new(block);
+    let list = FerroanListBlock {
+        elements: block.as_ptr(),
+        element_count: block.len(),
+        element_cap: block.capacity(),
+        strings: strings.as_ptr(),
+        strings_len: strings.len(),
+        strings_cap: strings.capacity(),
+    };
+    // SAFETY: the caller receives the one block and frees it with
+    // `ferroan_list_block_free` using the counts and capacities this writes.
+    unsafe { *out = Box::into_raw(Box::new(list)) };
+    LIST_SORT_OK
+}
+
+/// Whether a list's entry count is inside the port's bound, reporting the
+/// refusal through `script.sort-items` when it is not.
+///
+/// The shim charges the length a Lua table reports before it resizes the block
+/// it builds, so an over-budget list never reaches [`ferroan_list_sort`] and the
+/// crossing is reported once, here. The same count the port charges inside the
+/// two sorts is the backstop for a Rust caller that did not come through the
+/// shim.
+///
+/// The answer is a `c_int` and not a `bool`, which is what
+/// [`ferroan_json_entries_ok`] does for the same reason and what every other
+/// entry in this boundary does: the shim declares the symbol `int32_t` and tests
+/// it with `!`, and a Rust `bool` returned across `extern "C"` carries no
+/// guarantee about the upper bits of EAX. Measured on this host's rustc with an
+/// opaque call in the body, the `bool` form emits `setae %al` and nothing that
+/// zeroes EAX first, so the upper three bytes are whatever the call left, while
+/// the `c_int` form emits `xorl %eax, %eax` before the same `setae`. Read as
+/// `int32_t`, a `bool` answer is therefore non-zero either way and `!` is false
+/// either way: the gate would never refuse and the shim would resize past the
+/// bound. The port's own `charge_items` still refuses the call, so the outcome
+/// would be a refusal after the allocation rather than before it.
+#[unsafe(no_mangle)]
+pub extern "C" fn ferroan_list_items_ok(entries: u64) -> c_int {
+    i32::from(crate::functions::sort_items_ok(entries))
+}
+
+/// `llListSort` (`LSLSystemAPI.cs` 16159-16188) through the boundary.
+///
+/// # Safety
+///
+/// `src` names `src_len` [`FerroanListElement`] blocks the shim built for this
+/// call from the Lua table, each filled per the struct's contract, and a
+/// `LIST_STR` block's bytes are valid for the call. A null pointer is only
+/// allowed with a zero length. `out` is writable and `err` names `err_cap`
+/// writable bytes. The block written to `out` is kept until the shim frees it
+/// exactly once with [`ferroan_list_block_free`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ferroan_list_sort(
+    src: *const FerroanListElement,
+    src_len: usize,
+    stride: c_int,
+    ascending: c_int,
+    out: *mut *mut FerroanListBlock,
+    err: *mut c_char,
+    err_cap: usize,
+) -> c_int {
+    if out.is_null() {
+        write_json_err(err, err_cap, "sort call without a result slot");
+        return LIST_SORT_INTERNAL;
+    }
+    let Some(values) = list_values_of(src, src_len) else {
+        write_json_err(
+            err,
+            err_cap,
+            "llListSort: the list holds an element the pin's lists cannot carry",
+        );
+        return LIST_SORT_THROW;
+    };
+    match crate::functions::ll_list_sort(&values, stride, ascending) {
+        Ok(sorted) => write_list_block(sorted, out),
+        Err(error) => {
+            write_json_err(err, err_cap, &error.to_string());
+            LIST_SORT_THROW
+        }
+    }
+}
+
+/// `llSortListStrided` (`LSLSystemAPI.cs` 16323-16362) through the boundary.
+///
+/// # Safety
+///
+/// As [`ferroan_list_sort`], with `stride_index` the fourth argument of the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ferroan_list_sort_strided(
+    src: *const FerroanListElement,
+    src_len: usize,
+    stride: c_int,
+    stride_index: c_int,
+    ascending: c_int,
+    out: *mut *mut FerroanListBlock,
+    err: *mut c_char,
+    err_cap: usize,
+) -> c_int {
+    if out.is_null() {
+        write_json_err(err, err_cap, "sort call without a result slot");
+        return LIST_SORT_INTERNAL;
+    }
+    let Some(values) = list_values_of(src, src_len) else {
+        write_json_err(
+            err,
+            err_cap,
+            "llSortListStrided: the list holds an element the pin's lists cannot carry",
+        );
+        return LIST_SORT_THROW;
+    };
+    match crate::functions::ll_sort_list_strided(&values, stride, stride_index, ascending) {
+        Ok(sorted) => write_list_block(sorted, out),
+        Err(error) => {
+            write_json_err(err, err_cap, &error.to_string());
+            LIST_SORT_THROW
+        }
+    }
+}
+
+/// Frees the block a sort entry wrote.
+///
+/// # Safety
+///
+/// `block` is exactly the pointer the last sort entry wrote, and it is freed at
+/// most once. A null pointer does nothing.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ferroan_list_block_free(block: *mut FerroanListBlock) {
+    if block.is_null() {
+        return;
+    }
+    // SAFETY: the caller guarantees the pointer, the counts and the capacities
+    // came from one sort entry's return, that the shim finished reading the
+    // elements, and that no other call frees the block. The element and string
+    // vectors are the ones this module pushed; their pointers are plain data
+    // with no drop glue.
+    unsafe {
+        let block = *Box::from_raw(block);
+        drop(Vec::from_raw_parts(
+            block.elements as *mut FerroanListElement,
+            block.element_count,
+            block.element_cap,
+        ));
+        drop(Vec::from_raw_parts(
+            block.strings as *mut u8,
+            block.strings_len,
+            block.strings_cap,
+        ));
+    }
+}
+
 /// Write a string result as the heap block the shim frees with
 /// [`ferroan_json_free_string`] after its push copied the bytes.
 fn write_json_out(
@@ -8120,6 +8480,58 @@ mod tests {
 
     use super::*;
     use crate::ScriptThread;
+
+    /// A kind the pin's lists cannot hold — the shim's `FERROAN_LIST_OTHER`, 5 —
+    /// is refused rather than compared. The shim will not hand one over, so the
+    /// block is built here: this is the backstop for a caller that did, and the
+    /// divergence it stands for is docs/found/Q357.md's.
+    #[test]
+    fn an_element_the_pin_cannot_hold_is_refused() {
+        let text = b"nested";
+        let elements = [
+            FerroanListElement {
+                tag: LIST_INT,
+                int_value: 7,
+                float_value: 0.0,
+                components: [0.0; 4],
+                str_ptr: std::ptr::null(),
+                str_len: 0,
+            },
+            FerroanListElement {
+                tag: 5,
+                int_value: 0,
+                float_value: 0.0,
+                components: [0.0; 4],
+                str_ptr: text.as_ptr(),
+                str_len: text.len(),
+            },
+        ];
+        assert!(list_values_of(elements.as_ptr(), 1).is_some());
+        assert!(
+            list_values_of(elements.as_ptr(), 2).is_none(),
+            "a tag the pin's lists cannot hold stops the call"
+        );
+        assert_eq!(list_values_of(std::ptr::null(), 0), Some(Vec::new()));
+    }
+
+    /// The C entry the shim charges a list against answers 0 or 1 as an
+    /// `int32_t`, which is what `executor.cpp` declares and what its `!` tests.
+    /// These two assertions do not compile against a Rust `bool`, and that is
+    /// the point of them: the upper bits of EAX are unspecified for a `bool`
+    /// across `extern "C"`, so read as `int32_t` the answer is non-zero either
+    /// way, `!` is false either way, and the gate would never refuse — the shim
+    /// would resize past `script.sort-items` and the port's own `charge_items`
+    /// would catch the call after the allocation instead of before it.
+    #[test]
+    fn the_shims_entry_answers_zero_or_one() {
+        // The annotation is half the pin: `bool` does not coerce to `c_int`, so
+        // this does not compile if the entry goes back to one, and neither do
+        // the two comparisons below it.
+        let kept: c_int = ferroan_list_items_ok(1);
+        let refused: c_int = ferroan_list_items_ok(u64::MAX);
+        assert_eq!(kept, 1, "a source inside the bound is kept");
+        assert_eq!(refused, 0, "a source past the bound is refused");
+    }
 
     /// The routing a region-start test hands the script thread: no stored
     /// choice, on a region with the shipped ini's layout (Phlox the default,
