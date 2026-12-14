@@ -643,7 +643,7 @@ fn the_listen_calls_answer_through_the_frame() {
     // The shapes the generated arm's count check cannot produce: a call
     // without its arguments, and one without the item its script is stored
     // in. The part is a different case and a different answer, and
-    // `a_missing_part_is_a_kept_minus_one_where_llListen_stops` reads it.
+    // `a_missing_part_is_a_kept_minus_one_where_ll_listen_stops` reads it.
     assert!(matches!(
         listen_handles_scene_call(
             &frame,
@@ -1065,7 +1065,7 @@ fn the_pattern_shouts_reach_the_debug_channel_through_a_real_run() {
 /// name would shout answers the plain -1. A handler that ran the pattern check
 /// first answers `Valued` and fails here.
 #[test]
-fn a_missing_part_is_a_kept_minus_one_where_llListen_stops() {
+fn a_missing_part_is_a_kept_minus_one_where_ll_listen_stops() {
     let frame = listen_handles_frame(LISTEN_HANDLES_INI, REGEX_PART);
     let name_bit = ferroan_scripting::OS_LISTEN_REGEX_NAME;
     let regex = |part: u128, channel: i32, pattern: &str| {
