@@ -480,16 +480,17 @@ fn robust_ini(
     // not construct, so the remote section carries the URI alone.
     let inventory_class = "OpenSim.Services.Connectors.dll:XInventoryServicesConnector";
     let local_inventory = "OpenSim.Services.InventoryService.dll:XInventoryService";
-    let (inventory_connector, inventory_section, inventory_module) =
-        if let Some(uri) = services.inventory {
-            service_uri(uri)?;
-            (
-                String::new(),
-                format!("[InventoryService]\n    InventoryServerURI = \"{uri}\"\n\n"),
-                inventory_class,
-            )
-        } else {
-            (
+    let (inventory_connector, inventory_section, inventory_module) = if let Some(uri) =
+        services.inventory
+    {
+        service_uri(uri)?;
+        (
+            String::new(),
+            format!("[InventoryService]\n    InventoryServerURI = \"{uri}\"\n\n"),
+            inventory_class,
+        )
+    } else {
+        (
                 format!(
                     "    InventoryInConnector = \"{private_port}/OpenSim.Server.Handlers.dll:XInventoryInConnector\"\n"
                 ),
@@ -499,7 +500,7 @@ fn robust_ini(
                     .to_string(),
                 local_inventory,
             )
-        };
+    };
     // LoginService.UserAccountService and the ServiceList connector are the
     // harness Robust loads of UserAccountService. The connector reads
     // UserAccountServerURI from [UserAccountService]. The account service's
