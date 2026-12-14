@@ -43,10 +43,10 @@
 //    setter and ApplyScriptGravity 1433-1447 and 1802-1808, PrimOrientationOf
 //    210-214, Grabbed 1833-1843, Selected 1874-1881, the VehicleType setter
 //    2303-2332, the four vehicle parameter setters 2335-2361, TryGetVehicleBounds
-//    2550-2573, EnsureVehicle 2522-2539, StepVehicle 2576-2661,
-//    StepVehicleInEngine 2663-2686, EnsureVehicleStepProvider 2689-2716,
-//    DetachVehicleStepProvider 2718-2725, HeldBeforeSleep 2731 and WakeVehicle
-//    2740-2745)
+//    2550-2573, EnsureVehicle 2522-2539, StepVehicle 2575-2661,
+//    StepVehicleInEngine 2663-2679, EnsureVehicleStepProvider 2689-2716,
+//    DetachVehicleStepProvider 2718-2726, HeldBeforeSleep 2731 and WakeVehicle
+//    2740-2744)
 //   Source/OpenSim.Region.PhysicsModules.Jolt/JoltScene.cs
 //   (Simulate and SimulateSubsteps, contact gather 3135-3154,
 //    distinct pairs 3295-3309, DrainPendingActivation 2752-2760,
@@ -12233,8 +12233,8 @@ unsafe fn run_step_providers(hub: *mut StepHub, context: *const JPH_PhysicsStepL
 // ---------------------------------------------------------------------
 
 /// One vehicle the region hosts: the scene's `_vehicles` entry
-/// (`JoltScene.cs` 2506-2519, Pin9) beside the vehicle fields `JoltPrim`
-/// keeps for it (2576-2745). The controller and its step force provider are
+/// (`JoltScene.cs` 2506-2519, Pin9) beside the drive and the state `JoltPrim`
+/// keeps for it (2575-2744). The controller and its step force provider are
 /// the prim's own objects; the host is the per-Update state the drive carries
 /// between steps.
 struct VehicleHost {
@@ -12271,9 +12271,10 @@ struct VehicleHost {
     /// the step that ran last. The ground check behind it (`BodyHadContact`,
     /// `JoltPhysicsBackend.cs` 2975-2984) is not this row's and reads false
     /// until the contact-step stamp is ported; docs/found/Q161.md records it.
-    /// The boat channel never touches (water 20 m over terrain 10 m, and the
-    /// recording reads `touching=0` at all 330 of its samples), so the row's
-    /// evidence is unaffected.
+    /// The boat channel never touches (water 20 m over terrain 10 m), and the
+    /// boat test reads the recording's own `touching` off the fixture rather than
+    /// from here (`assert_boat_never_touched`), so the row's evidence is
+    /// unaffected.
     is_colliding: bool,
     /// `JoltPrim._grabbed` (1831): a mouse drag of the object, which under
     /// InWorldz runs the drag's target in place of the controller (2586).
@@ -12310,7 +12311,7 @@ impl VehicleHost {
     }
 }
 
-/// Which of `JoltPrim.StepVehicle`'s branches ran (2576-2661), in
+/// Which of `JoltPrim.StepVehicle`'s branches ran (2575-2661), in
 /// [`VehicleStatus`]'s drive record.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VehicleBranch {
@@ -12328,7 +12329,7 @@ pub enum VehicleBranch {
 }
 
 /// What one vehicle's last drive did: `JoltPrim.StepVehicle`'s record of the
-/// Update that ran (2576-2661).
+/// Update that ran (2575-2661).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct VehicleDrive {
     /// Which branch ran.
@@ -12933,7 +12934,7 @@ impl RegionScene {
 
     /// Whether a prim is kept still, for a build-tool selection or a hold for
     /// riders (`JoltPrim.Selected`, 1874-1881): a vehicle kept still does not
-    /// step (2578).
+    /// step (2581).
     pub(crate) fn set_vehicle_selected(&mut self, local: u32, selected: bool) {
         if let Some(host) = self.vehicles.iter_mut().find(|host| host.local == local) {
             host.selected = selected;
@@ -13010,7 +13011,7 @@ impl RegionScene {
     }
 
     /// `JoltPrim.VehicleFloatParam` (2335-2340): a script's float vehicle
-    /// setting. The body wakes, so the controller steps with it (2740-2745).
+    /// setting. The body wakes, so the controller steps with it (2740-2744).
     /// False for a local that is not a vehicle.
     pub(crate) fn set_prim_vehicle_float(&mut self, local: u32, code: i32, value: f32) -> bool {
         self.with_vehicle(local, |controller, view| {
@@ -13054,7 +13055,7 @@ impl RegionScene {
 
     /// One script-level vehicle call, as `JoltPrim`'s four setters run them
     /// (2335-2361): the controller and the body view it reads. The body wakes
-    /// afterwards (2740-2745), so a set reaches a sleeping controller's body.
+    /// afterwards (2740-2744), so a set reaches a sleeping controller's body.
     /// `None` for a local that is not a vehicle.
     ///
     /// The vehicle list comes out of the scene for the duration: the call
@@ -13297,7 +13298,7 @@ impl RegionScene {
         self.vehicles = hosts;
     }
 
-    /// `JoltPrim.StepVehicle` (`JoltPrim.cs` 2576-2661) for one vehicle:
+    /// `JoltPrim.StepVehicle` (`JoltPrim.cs` 2575-2661) for one vehicle:
     /// disarm, the guards, the grab, the frame snapshot, and the three
     /// branches — rest, hold, or step in the engine.
     ///
@@ -13310,12 +13311,12 @@ impl RegionScene {
         // attach makes the listener and the hub, so the copy is read again after
         // it below.
         let mut hub = self.step_hub;
-        // 2577: armed for one Update at a time, and only by the branch below
+        // 2580: armed for one Update at a time, and only by the branch below
         // that steps the vehicle.
         if let Some(attachment) = hosts[index].attachment {
             with_vehicle_provider(hub, attachment, |provider| provider.disarm());
         }
-        // 2578-2579: no live body, or kept still, and nothing runs.
+        // 2581-2582: no live body, or kept still, and nothing runs.
         let Some(body) = self.prim_body_id(local) else {
             mark_vehicle_skipped(hosts, index);
             return;
@@ -13351,7 +13352,7 @@ impl RegionScene {
             // pointer to go stale between the attach and the arm below.
             hub = self.step_hub;
         }
-        // 2613: `BeginFrame`. A part with no live body answers false and the
+        // 2614: `BeginFrame`. A part with no live body answers false and the
         // step is skipped.
         let Some((mut view, facts)) =
             NativeVehicleBody::begin_frame(self, local, body, hosts[index].is_colliding)
@@ -13624,7 +13625,7 @@ fn drive_of(branch: VehicleBranch, idle: bool, view: &NativeVehicleBody<'_>) -> 
 
 /// The readout of a drive that ran nothing. Every guard in
 /// [`RegionScene::step_vehicle`] returns before the frame snapshot
-/// (`JoltPrim.cs` 2578-2579, 2586 and 2613), so the branch is [`VehicleBranch::Skip`]
+/// (`JoltPrim.cs` 2581-2582, 2586 and 2614), so the branch is [`VehicleBranch::Skip`]
 /// and the idle flag is cleared — the controller did not read it — while the
 /// speed and the position keep the last reading's, because the body was left
 /// alone and nothing here read it again.
@@ -36480,8 +36481,10 @@ mod tests {
             angular: state.angular,
             rotation: state.rotation,
             // The ground check is not this row's: the host's `is_colliding`
-            // keeps its last reading, and the recording reads `touching=0` at
-            // every one of its samples, which the comparison asserts.
+            // keeps its last reading, and this is it. Nothing compares it —
+            // `assert_boat_never_touched` reads the recording's own `touching`
+            // off the fixture, which is what makes the stand-in a proved premise
+            // rather than a constant the comparison cannot fail.
             touching: false,
             awake: active,
         })
@@ -36601,7 +36604,6 @@ mod tests {
         distance_after_release: f32,
         end: [f32; 3],
         active_at_end: bool,
-        touched: usize,
     }
 
     fn boat_trace(run: &BoatRun, beat: f64, samples: &[BoatSample]) -> BoatTrace {
@@ -36638,7 +36640,6 @@ mod tests {
             distance_after_release: horizontal(last.position, samples[split].position),
             end: last.position,
             active_at_end: last.awake,
-            touched: samples.iter().filter(|sample| sample.touching).count(),
         }
     }
 
@@ -36676,22 +36677,40 @@ mod tests {
                 "sample {index}: the boat tilted to {:?}",
                 sample.rotation
             );
+        }
+    }
+
+    /// The recording's boat never touches anything. The harness read the host's
+    /// `IsColliding` (`JoltPrim.cs` 2621) at every one of its samples and it was
+    /// false at each; the replay does not read the flag, because the ground
+    /// check behind it (`BodyHadContact`, `JoltPhysicsBackend.cs` 2975-2984) is
+    /// not this row's and the host's `is_colliding` keeps its last reading. This
+    /// reads the fixture's own word, so `boat_sample`'s stand-in is proved rather
+    /// than assumed: were the recording to carry a contact at any sample, the
+    /// row's premise would fail here instead of passing silently.
+    fn assert_boat_never_touched(run: &BoatRun) {
+        assert!(
+            !run.samples.is_empty(),
+            "the recording carries no samples to read a contact flag from"
+        );
+        for (index, sample) in run.samples.iter().enumerate() {
             assert!(
                 !sample.touching,
-                "sample {index}: the boat touched something"
+                "sample {index}: the recording's boat touched something"
             );
         }
     }
 
     /// One sample's recorded fields as their bits, the shape the linux-x64 bit
     /// compare takes; `assert_poses` compares the drop recordings the same way.
-    fn boat_bits(sample: &BoatSample) -> ([u32; 3], [u32; 3], [u32; 3], [u32; 4], bool) {
+    /// The contact flag is not among them: the replay does not read it, and
+    /// `assert_boat_never_touched` reads it off the recording instead.
+    fn boat_bits(sample: &BoatSample) -> ([u32; 3], [u32; 3], [u32; 3], [u32; 4]) {
         (
             sample.position.map(f32::to_bits),
             sample.velocity.map(f32::to_bits),
             sample.angular.map(f32::to_bits),
             sample.rotation.map(f32::to_bits),
-            sample.touching,
         )
     }
 
@@ -36817,16 +36836,16 @@ mod tests {
                 .position(|count| *count != steps)
                 .map(|index| (index, ran[index]))
         );
+        // The recording's own contact flag, read off the fixture. The replay's
+        // is a stand-in — the ground check behind it is not this row's — and
+        // this is what proves the stand-in rather than assuming it.
+        assert_boat_never_touched(&run);
         assert_boat_is_planar(&run, &samples);
 
         // The envelope, against the pin's own summary figures.
         let beat = 1.0 / f64::from(run.rate_hz);
         let trace = boat_trace(&run, beat, &samples);
         assert_eq!(trace.steady_samples, 11, "the steady window's length");
-        assert_eq!(
-            trace.touched, 0,
-            "the recording's boat never touched anything"
-        );
         assert_eq!(
             trace.active_at_end, run.active_at_end,
             "the boat's state at the end of the run"
@@ -36913,18 +36932,18 @@ mod tests {
         // D150 pins the bit compare to linux-x64, as `assert_poses` does. The
         // replay is the pin's own loop over the pin's own scenario, with the
         // pin's own clock, water and terrain, so on the platform the recording
-        // was taken on every field of every sample is the recording's; on
-        // another platform the envelope above is what the row sets.
+        // was taken on every field of every sample the replay reads the
+        // recording's own bits; on another platform the envelope above is what
+        // the row sets.
         if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+            // The contact flag is not among these: `boat_sample` does not read
+            // it, and `assert_boat_never_touched` above reads the recording's
+            // own, which is the half of it that can be wrong.
             for (index, (got, want)) in samples.iter().zip(&run.samples).enumerate() {
                 assert_eq!(
                     boat_bits(got),
                     boat_bits(want),
                     "sample {index}: the pose is the recording's, bit for bit"
-                );
-                assert_eq!(
-                    got.touching, want.touching,
-                    "sample {index}: the contact flag is the recording's"
                 );
             }
             // The pin's own figures, by the pin's own definitions
@@ -36971,7 +36990,7 @@ mod tests {
     /// engine calls it once per collision step of an awake body, and the last
     /// one disarms it. A step the host did not arm for does nothing, so the
     /// count is the collision steps and not the heartbeats
-    /// (`VehicleStepProvider.cs` 75-99, `JoltPrim.cs` 2663-2686).
+    /// (`VehicleStepProvider.cs` 69-109, `JoltPrim.cs` 2663-2679).
     #[test]
     fn the_provider_runs_once_per_collision_step_and_disarms_on_the_last() {
         let _hold = hold_jolt();
@@ -37251,6 +37270,71 @@ mod tests {
                             status.drive.branch,
                             VehicleBranch::Skip,
                             "the grab skips it"
+                        );
+                    }
+                }
+                (status.steps_run, status.drive.branch)
+            },
+        );
+        let expected = [
+            (6u64, VehicleBranch::Stepped),
+            (0, VehicleBranch::Skip),
+            (0, VehicleBranch::Skip),
+            (6, VehicleBranch::Stepped),
+        ];
+        assert_eq!(watched, expected, "every heartbeat's own answer");
+    }
+
+    /// A kept-still prim does not drive its vehicle (`JoltPrim.Selected`
+    /// 1874-1881 and the guard at 2581): a build-tool selection or a hold for
+    /// riders keeps the prim still, so the drive records [`VehicleBranch::Skip`]
+    /// and the provider is not armed. Clear it, the controller carries on from
+    /// where it was. The pin's guard is the two together — `_selected` at 2581
+    /// and `GrabOverridesVehicle` at 2586 — and this is the other half of it:
+    /// drop the `selected` guard and this test fails on the first
+    /// suppressed heartbeat, while the grab test above still passes.
+    #[test]
+    fn a_selection_suppresses_the_vehicle_controller() {
+        let _hold = hold_jolt();
+        let text =
+            std::fs::read_to_string(fixture("jolt-record/boat.txt")).expect("the boat recording");
+        let run = parse_boat(&text);
+        let local = 1u32;
+        let (_, watched) = boat_steps(
+            run,
+            local,
+            4,
+            SceneSettings::SHIPPED,
+            |_| {},
+            move |scene, index, heartbeat| {
+                if index == 3 {
+                    // Clear it: it carries on from where it was.
+                    scene.set_vehicle_selected(local, false);
+                    scene.update(heartbeat, 6).expect("the step");
+                    let again = scene.vehicle_status(local).expect("the drive");
+                    assert_eq!(again.steps_run, 6, "and the controller runs again");
+                    assert_eq!(again.drive.branch, VehicleBranch::Stepped, "it steps again");
+                    assert!(again.drive.speed > 0.0, "and the motor still drives it");
+                    return (again.steps_run, again.drive.branch);
+                }
+                // The read drains the count, so each heartbeat answers its own.
+                let status = scene.vehicle_status(local).expect("the drive");
+                match index {
+                    0 => {
+                        assert_eq!(status.steps_run, 6, "it steps when free");
+                        assert_eq!(status.drive.branch, VehicleBranch::Stepped);
+                        scene.set_vehicle_selected(local, true);
+                    }
+                    _ => {
+                        // `boat_steps` stepped this heartbeat before the probe, so
+                        // the drive that answered is the one after the selection
+                        // was set at the heartbeat before.
+                        assert_eq!(status.steps_run, 0, "the controller did not run");
+                        assert!(!status.armed, "it is not armed");
+                        assert_eq!(
+                            status.drive.branch,
+                            VehicleBranch::Skip,
+                            "the selection skips it"
                         );
                     }
                 }

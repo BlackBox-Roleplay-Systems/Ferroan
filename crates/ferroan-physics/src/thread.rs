@@ -1006,7 +1006,7 @@ impl Physics {
     /// `JoltPrim.VehicleFloatParam` (2335-2340): a script's float vehicle
     /// setting. A non-finite value is ignored and the stored one stays, as the
     /// C# ignores it (`VehicleController.process_float_param`). The body wakes,
-    /// so a sleeping controller steps with it (2740-2745).
+    /// so a sleeping controller steps with it (2740-2744).
     pub fn scene_vehicle_float(
         &self,
         local: u32,
@@ -1063,7 +1063,7 @@ impl Physics {
 
     /// Whether a prim is kept still, for a build-tool selection or a hold for
     /// riders (`JoltPrim.Selected`, 1874-1881). A vehicle kept still does not
-    /// step at all (2578).
+    /// step at all (2581).
     pub fn scene_vehicle_selected(&self, local: u32, selected: bool) -> Result<(), NativeError> {
         self.with_scene(move |scene| {
             scene.set_vehicle_selected(local, selected);
