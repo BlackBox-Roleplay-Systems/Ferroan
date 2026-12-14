@@ -11371,16 +11371,30 @@ impl Scene {
         // live `LandData` and never gates the reply; Ferroan's refusal stands
         // in for a cache that would retain the text, and the reply still goes
         // out off a snapshot whose two text fields are cut to the reply's own
-        // field widths before it is built — a refused request's copies do not
-        // scale with the text the bound refuses — through the unchanged send
-        // path, whose land clone is of that cut snapshot. The wire result and
-        // the single truncation readout are what the full text produces.
+        // field widths before it is built, through the unchanged send path,
+        // whose land clone is of that cut snapshot. Neither the cache side nor
+        // the reply side therefore copies anything that scales with the
+        // refused text; the dwell write-back below is the one copy that does,
+        // and [LIMITS.md]'s `region.parcel-info-text-bytes` row carries the
+        // measurement. The wire result and the single truncation readout are
+        // what the full text produces.
         let charge = crate::parcels::info::parcel_text_charge(parcel);
         if let Some(refusal) = self.parcel_info.refusal(&parcel_id, charge) {
             refusal.report();
             // 2348-2350 on the miss, off the parcel itself: the dwell module
             // truncates in place and the store takes the truncated value;
-            // the edited clone is made only when the truncation differs.
+            // the edited clone is made only when the truncation differs. This
+            // is the refusal path's one copy that scales with the refused
+            // text, and the bound cannot remove it: the pin truncates the
+            // live `LandData` in place because its store and its cache hold
+            // one object by reference, while Ferroan's store is copy-on-write
+            // (`ParcelMap::replaced` clones the parcel vector) and `Parcel`
+            // holds its text by value, so writing one field back costs a
+            // clone of the stored parcel and of that vector — two copies of
+            // the text, measured at 127 MiB for a 64 MiB description against
+            // 0 MiB at the same description under the integral dwell where
+            // this branch never runs (docs/found/Q701b.md). The region's own
+            // text bound bounds what it can copy; this bound does not.
             let dwell = crate::parcels::info::truncated_dwell(parcel.dwell);
             if dwell != parcel.dwell {
                 let mut edited = parcel.clone();
@@ -35086,6 +35100,85 @@ mod tests {
         scene.apply_parcel_info_request(agent, requested, t0 + Duration::from_secs(41));
         let replies = parcel_info_replies(&feed);
         assert_eq!(replies[0].data.dwell, 12.0);
+    }
+
+    /// Q701b: the frame tick's stand-in for `ExpiringCacheOS`'s 10 s purge
+    /// timer (`ExpiringCacheOS.cs` 65-68, 101-144) reaches the cache. Every
+    /// other cache test drives `ParcelInfoCache::purge` directly with its own
+    /// clock, so deleting the `tick` line left all of them green while the
+    /// cache never reclaimed a slot — after 1,024 requested ids, or 1 MiB of
+    /// retained text, every later insert is refused under
+    /// `region.parcel-info-cache` / `region.parcel-info-text-bytes` for the
+    /// life of the region. This runs `tick`, the function the frame thread
+    /// calls, against an entry seeded past both its 30 s expiry and its 10 s
+    /// deadline — the apply arm reads the host clock, so the deadline is put
+    /// in the past rather than waited out — and then answers a second request
+    /// through the real door. The entry is gone, so the miss re-caches and
+    /// reads the stored parcel: a stale hit would serve the name from before
+    /// the edit instead.
+    #[test]
+    fn the_frame_tick_purges_the_cache_past_its_deadline() {
+        let owner = Uuid::from_u128(7011);
+        let agent = Uuid::from_u128(7012);
+        let mut scene = info_scene(owner, 0, |parcel| {
+            parcel.name = "First".into();
+        });
+        let (feed, _open) = open_viewer(&mut scene, agent, true);
+        let _ = feed.take_avatar_packets(usize::MAX);
+        let requested = info_request(&scene, 100, 100);
+
+        // The seed: 40 s back, so its expiry (30 s) and its purge deadline
+        // (10 s) are both already past. The handler's own miss caches it.
+        let seeded = Instant::now() - Duration::from_secs(40);
+        scene.apply_parcel_info_request(agent, requested, seeded);
+        assert_eq!(
+            parcel_info_replies(&feed).len(),
+            1,
+            "the seeded request answers"
+        );
+        assert_eq!(
+            scene.parcel_info.len(),
+            1,
+            "the seeded request caches one entry"
+        );
+
+        // The edit an unclaimed entry hides: the stored parcel is replaced the
+        // way an edit replaces the pin's `LandData` object (265).
+        let map = scene.parcels.as_ref().expect("the parcel map");
+        let current = map.by_local_id(1).expect("the cover parcel").clone();
+        let mut updated = current;
+        updated.name = "Second".into();
+        let next = map.replaced(1, updated).expect("the parcel");
+        scene.parcels = Some(Arc::new(next));
+
+        // One frame tick, driven the way the frame thread drives it.
+        let _ = tick(&mut scene, None, 0);
+        assert!(
+            scene.parcel_info.is_empty(),
+            "the tick's purge reclaimed the expired entry"
+        );
+
+        // The next request through the real door misses, re-caches and reads
+        // the stored parcel, so the edit is visible again.
+        apply(
+            Inbound::ParcelInfoRequest {
+                agent,
+                parcel_id: requested,
+            },
+            &mut scene,
+        );
+        let replies = parcel_info_replies(&feed);
+        assert_eq!(replies.len(), 1, "the re-cached request answers");
+        assert_eq!(
+            replies[0].data.name,
+            b"Second\0".to_vec(),
+            "the fresh lookup, not the purged entry's snapshot"
+        );
+        assert_eq!(
+            scene.parcel_info.len(),
+            1,
+            "the request cached again after the purge"
+        );
     }
 
     /// The cap's production half: `region.parcel-info-cache` refuses a new
