@@ -9017,8 +9017,12 @@ struct RegionSession {
     // 509-535), so the drive places them again the moment main finishes,
     // before any handler reads — the arm in drive_region_start. One-shot:
     // the flag clears at the placement. The session owns the copy: a held
-    // session outlives the open call that parsed the blob, and a later
-    // drive (a stopped script unpaused) takes the same arm.
+    // session outlives the open call that parsed the blob, and every later
+    // drive takes the same arm — `region_continue` shares
+    // `drive_region_start` — where it is a no-op once the flag has
+    // cleared. A stopped session is never driven at all (the parcel-paused
+    // session stays paused for its lifetime), so its load-time placement
+    // is never clobbered.
     std::vector<ParsedGlobal> document_globals;
     bool document_globals_pending = false;
 };

@@ -649,13 +649,13 @@ fn build_dom(text: &str) -> Result<Node, DocumentError> {
                 // script thread.
                 let mut seen: HashSet<&str> = HashSet::with_capacity(attributes.len());
                 for attribute in &attributes {
-                    if attribute.name.namespace.is_none() {
-                        if !seen.insert(attribute.name.local_name.as_str()) {
-                            return Err(DocumentError::Form(format!(
-                                "<{}> repeats the {} attribute",
-                                name.local_name, attribute.name.local_name
-                            )));
-                        }
+                    if attribute.name.namespace.is_none()
+                        && !seen.insert(attribute.name.local_name.as_str())
+                    {
+                        return Err(DocumentError::Form(format!(
+                            "<{}> repeats the {} attribute",
+                            name.local_name, attribute.name.local_name
+                        )));
                     }
                 }
                 stack.push(Partial {

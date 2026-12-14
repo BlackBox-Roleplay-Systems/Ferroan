@@ -31,7 +31,7 @@ use std::time::Duration;
 
 use ferroan_scripting::{
     CHANGED_REGION_START, DOCUMENT_BYTES, DocumentError, EngineLayout, EntryRefusal, Global,
-    HostSay, Outcome, OutcomeKind, RegionNote, RegionSink, ScriptThread, StartRouting,
+    HostSay, Outcome, OutcomeKind, RegionEvent, RegionNote, RegionSink, ScriptThread, StartRouting,
     assign_global_slots, plan_document, state_names, tokenize,
 };
 use uuid::Uuid;
@@ -425,6 +425,54 @@ fn the_restore_end_to_end_says_the_recording_lines() {
     // The session stays held, as the pin's registered interpreter does.
     let held = thread.region_state(item).expect("the read").expect("held");
     assert!(held.finished && !held.paused);
+}
+
+/// A later drive of the held restore session reads the document's values,
+/// not the staged main's defaults: the one-shot re-placement fired at the
+/// open drive and cleared, and the continue path — `region_continue`
+/// shares `drive_region_start`'s arm — leaves the placed globals standing.
+/// The posted `changed` runs state two's handler a second time, and the
+/// seven says are the recording's lines again; a session whose globals had
+/// been reset by a resumed staged main would say the typed defaults
+/// ("two gi 0" and friends) instead.
+#[test]
+fn a_later_drive_of_the_restore_session_reads_the_placed_globals() {
+    let item = Uuid::parse_str(&section_fact("restore", "item")).expect("the recording's item");
+    let asset = Uuid::parse_str(&section_fact("restore", "asset")).expect("the recording's asset");
+    let thread = ScriptThread::start().expect("the script thread starts");
+    let (sink, notes) = channel_sink();
+    let start = thread
+        .region_start_document(
+            item,
+            asset,
+            SCRIPT.as_bytes(),
+            DOCUMENT.as_bytes(),
+            CHANGED_REGION_START,
+            true,
+            sink,
+            routing(),
+            None,
+            None,
+        )
+        .expect("the restore starts");
+    assert_eq!(start.current_state, 1, "the recording's `state two`");
+    let want: Vec<String> = recorded_says("restore")
+        .iter()
+        .map(|line| expected_say(line))
+        .collect();
+    let first: Vec<String> = start_says(&notes).iter().map(say_text).collect();
+    assert_eq!(first, want, "the restore says the recording's lines");
+    // The later drive: a posted `changed` — the event the pin's scene
+    // raises for the same handler — through the session's held continue
+    // path, which the open drive's main already ran and cleared.
+    thread
+        .region_post(item, RegionEvent::Changed(0))
+        .expect("the post is admitted");
+    let second: Vec<String> = start_says(&notes).iter().map(say_text).collect();
+    assert_eq!(
+        second, want,
+        "the later drive reads the placed globals, not the defaults"
+    );
 }
 
 /// The stopped section end to end: the import still moves the script and
