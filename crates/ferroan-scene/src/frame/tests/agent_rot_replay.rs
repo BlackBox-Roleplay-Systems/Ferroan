@@ -1317,7 +1317,11 @@ fn a_granter_without_a_viewer_takes_the_write_and_sends_nothing() {
 /// anyway — the pin's send is not gated on the setter's answer
 /// (`ScenePresence.cs` 4234-4245). The last write is the relative one: the
 /// stored rotation on the left, the argument on the right, as the pin's
-/// `sp.Rotation * rot` multiplies, the product tied bit for bit.
+/// `sp.Rotation * rot` multiplies. The product recomputed here pins that
+/// this write took the compose path and fanned out; the multiply's own
+/// arithmetic is tied by the trigger section's replay, whose recorded says
+/// carry the pin's relative products (r2's order, r4's short circuit, r11's
+/// overflow refusal).
 #[test]
 fn every_write_that_reaches_the_granter_fans_out_to_every_open_viewer() {
     let recording = agent_rot_recording();
@@ -1400,7 +1404,9 @@ fn every_write_that_reaches_the_granter_fans_out_to_every_open_viewer() {
     );
     drain("refused");
 
-    // The relative write: the stored rotation times the argument.
+    // The relative write: the stored rotation times the argument. The
+    // recomputation pins the compose path and the fan-out at this site;
+    // the arithmetic's tie is the trigger section's recorded says.
     let second = [0.5_f32, 0.5, 0.5, 0.5];
     let product = quat_mul(turned, second);
     assert_eq!(
