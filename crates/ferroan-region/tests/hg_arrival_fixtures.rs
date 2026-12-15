@@ -329,7 +329,7 @@ fn reply_of(entry: &Value) -> String {
     let text = entry["reply"]
         .as_str()
         .unwrap_or_else(|| panic!("{label} has no reply"));
-    assert!(text.len() % 2 == 0, "{label}: odd hex length");
+    assert!(text.len().is_multiple_of(2), "{label}: odd hex length");
     let bytes: Vec<u8> = text
         .as_bytes()
         .chunks(2)
