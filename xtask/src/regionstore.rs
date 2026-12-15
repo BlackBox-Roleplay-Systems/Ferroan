@@ -1177,6 +1177,7 @@ pub fn reopen() -> ExitCode {
             if !output.status.success() {
                 eprintln!("{LABEL}: the reopen proofs exited with {}", output.status);
                 eprint!("{stdout}");
+                eprint!("{}", String::from_utf8_lossy(&output.stderr));
                 return ExitCode::FAILURE;
             }
             let proof_ran = stdout
@@ -1194,6 +1195,7 @@ pub fn reopen() -> ExitCode {
                     "{LABEL}: the reopen proofs did not run — their output lacks a test's own line, a run sentinel or the two-pass count:"
                 );
                 eprint!("{stdout}");
+                eprint!("{}", String::from_utf8_lossy(&output.stderr));
                 ExitCode::FAILURE
             }
         }
