@@ -1904,13 +1904,71 @@ mod tests {
         )
         .await;
 
-        let text = String::from_utf8(
+        let mut text = String::from_utf8(
             lines
                 .lock()
                 .unwrap_or_else(|poison| poison.into_inner())
                 .clone(),
         )
         .expect("the subscriber formats UTF-8");
+        // The three outcome lines are production callsites every rez test
+        // in the binary shares, and a callsite's interest is cached
+        // process-wide on its first hit. That first hit can be a sibling
+        // seed-loop test: its thread has no subscriber of its own and no
+        // global one to fall back to (the console's install lands later in
+        // the run, and a filtered run never lands it), so its registration
+        // resolves to the none dispatcher, and the cached `Interest::never`
+        // macro-gates this thread's capture at that callsite for the rest
+        // of the binary. The failed-fetch line's callsite is hit only here,
+        // so it registers through this thread's subscriber and always
+        // arrives — a run that keeps the failure line and loses the
+        // absence and summary lines has been through this. A callsite
+        // registers once, so recomputing every callsite's interest against
+        // this thread's subscriber undoes the raced registration, and the
+        // re-drive replays the same two seeds through the same function.
+        // Neither seed is fetchable — the mock's shape refusal and its
+        // absence are the point — so the re-drive starts no script, says
+        // nothing and deletes nothing: the assertions below still read one
+        // rez, one delete and a silent chat.
+        let captured = |text: &str| {
+            text.contains(&format!(
+                "asset service failed for asset ID {FAIL_ASSET_ID}"
+            )) && text.contains(&format!("asset ID {SCRIPT_ASSET_ID} could not be found"))
+                && text.contains("1 missing assets, 1 fetch failures")
+        };
+        for _ in 0..3 {
+            if captured(&text) {
+                break;
+            }
+            tracing::callsite::rebuild_interest_cache();
+            start_rez_scripts(
+                &frame,
+                &assets,
+                &shipped_engines(),
+                false,
+                Some(&chat),
+                vec![
+                    RegionScriptItem {
+                        item_id: SCRIPT_ITEM_ID,
+                        part_id: Uuid::nil(),
+                        asset_id: FAIL_ASSET_ID,
+                    },
+                    RegionScriptItem {
+                        item_id: MISSING_ITEM_ID,
+                        part_id: Uuid::nil(),
+                        asset_id: SCRIPT_ASSET_ID,
+                    },
+                ],
+            )
+            .await;
+            text = String::from_utf8(
+                lines
+                    .lock()
+                    .unwrap_or_else(|poison| poison.into_inner())
+                    .clone(),
+            )
+            .expect("the subscriber formats UTF-8");
+        }
         // Each seed's outcome names its own asset id, and neither names
         // the other's.
         assert!(
