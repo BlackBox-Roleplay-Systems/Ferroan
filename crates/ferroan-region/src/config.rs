@@ -330,6 +330,13 @@ pub struct RegionConfig {
     /// or `true`/`false` stops startup, as the pin's `GetInt`/`GetBoolean`
     /// throwing out of `Initialise` does.
     pub npc: ferroan_scene::npc::NpcModuleConfig,
+    /// The `[Map]`/`[Startup]` `WorldMapModule` key (Q740): whether the pin's
+    /// world map module registers `IWorldMapModule` on the scene, which the
+    /// `refreshmapvisibility` estate command's first check reads
+    /// (`LLClientView.cs` 11293). The default is the shipped region — the key
+    /// commented out at `RegionServerDefaults.ini` 503, so it resolves to its
+    /// `"WorldMap"` default and the module registers.
+    pub world_map_module: ferroan_scene::map_refresh::WorldMapModule,
     /// Region store for prims. `[SimulationDataStore]` replaces
     /// `[DatabaseService]` when its key is present. SQLite, MySQL and
     /// PostgreSQL providers are kept. A null provider leaves this empty.
@@ -757,6 +764,7 @@ impl RegionConfig {
             grid_economy_url,
             agent_capacity: agent_capacity(regions, name)?,
             npc: npc_config(server)?,
+            world_map_module: world_map_module(server),
             object_store: object_store(server),
             udp_capture: server
                 .get("ClientStack.LindenUDP", "CaptureFile")
@@ -1256,6 +1264,31 @@ fn npc_config(server: &Config) -> Result<ferroan_scene::npc::NpcModuleConfig, Re
         config.max_npcs_per_scene = npc_int(server)?;
     }
     Ok(config)
+}
+
+/// The `[Map]`/`[Startup]` `WorldMapModule` key (Q740): whether the pin's
+/// world map module registers `IWorldMapModule` on the scene.
+///
+/// `Util.GetConfigVarFromSections` visits `Map`, then `Startup`; the latter
+/// overwrites any value found before it, an explicitly empty value included
+/// (`Util.cs` 2154–2173). `WorldMapModule.Initialise` enables the module when
+/// the resolved key is `"WorldMap"` — the key's own default, so an absent key
+/// registers the module (`WorldMapModule.cs` 140–153) — and
+/// `HGWorldMapModule.Initialise` enables the hypergrid subclass when it is
+/// `"HGWorldMap"` (`HGWorldMapModule.cs` 55–64). Both register the interface
+/// through `AddRegion` (`WorldMapModule.cs` 156–181, the inherited
+/// `HGWorldMapModule.cs` 83–88), which is what the `refreshmapvisibility`
+/// case's `RequestModuleInterface<IWorldMapModule>()` finds
+/// (`LLClientView.cs` 11293); any other value — `""` included — registers
+/// neither, and the case answers its missing-module alert. The comparison is
+/// the pin's string `==`: exact, case-sensitive, and the quoted forms the
+/// ini parser strips arrive unquoted, as Nini delivers them.
+fn world_map_module(server: &Config) -> ferroan_scene::map_refresh::WorldMapModule {
+    let key = server
+        .get("Startup", "WorldMapModule")
+        .or_else(|| server.get("Map", "WorldMapModule"))
+        .unwrap_or("WorldMap");
+    ferroan_scene::map_refresh::WorldMapModule::new(key == "WorldMap" || key == "HGWorldMap")
 }
 
 /// Nini `GetInt` over `[NPC] MaxNumberNPCsPerScene`: absent keeps the field
@@ -3198,6 +3231,53 @@ mod tests {
             }
         }
         assert_eq!(seen, 15, "every recorded value shape was replayed");
+    }
+
+    /// The `[Map]`/`[Startup]` `WorldMapModule` key (Q740): the registration
+    /// the `refreshmapvisibility` case's `RequestModuleInterface<IWorldMapModule>()`
+    /// finds. The shipped region leaves the key commented out
+    /// (`RegionServerDefaults.ini` 503), so the resolved default `"WorldMap"`
+    /// registers the module; `WorldMapModule.Initialise` enables on that exact
+    /// word (WorldMapModule.cs 142-144) and `HGWorldMapModule.Initialise` on
+    /// `"HGWorldMap"` (HGWorldMapModule.cs 55-64), and both register the
+    /// interface through `AddRegion`. Any other value registers neither.
+    #[test]
+    fn the_world_map_module_key_registers_the_module_it_names() {
+        let read = |server: &Config| RegionConfig::from_configs(server, &regions());
+        // The shipped default: the key absent registers the module.
+        assert!(read(&server()).unwrap().world_map_module.enabled());
+
+        for (value, enabled) in [
+            ("WorldMap", true),
+            ("HGWorldMap", true),
+            ("", false),
+            ("None", false),
+            // The comparison is the pin's string `==`: exact and
+            // case-sensitive.
+            ("worldmap", false),
+            ("WorldMapModule", false),
+            ("MapImageModule", false),
+        ] {
+            let mut keyed = server();
+            keyed.set("Map", "WorldMapModule", value);
+            assert_eq!(
+                read(&keyed).unwrap().world_map_module.enabled(),
+                enabled,
+                "[Map] WorldMapModule = {value:?}"
+            );
+        }
+
+        // `Util.GetConfigVarFromSections` visits Map, then Startup; the
+        // latter overwrites any value found before it, an explicitly empty
+        // value included (Util.cs 2154-2173).
+        let mut both = server();
+        both.set("Map", "WorldMapModule", "WorldMap");
+        both.set("Startup", "WorldMapModule", "HGWorldMap");
+        assert!(read(&both).unwrap().world_map_module.enabled());
+        let mut emptied = server();
+        emptied.set("Map", "WorldMapModule", "WorldMap");
+        emptied.set("Startup", "WorldMapModule", "");
+        assert!(!read(&emptied).unwrap().world_map_module.enabled());
     }
 
     #[test]

@@ -1750,6 +1750,16 @@ async fn load_terrain(config: &RegionConfig) -> Result<Option<Arc<TerrainFrame>>
         .wait()
         .await
         .map_err(|error| RunError::Terrain(error.to_string()))?;
+    // The `[Map]`/`[Startup]` `WorldMapModule` key (Q740): the same install
+    // point, as the pin's `WorldMapModule.Initialise` and `AddRegion` run
+    // before the first client, and the `refreshmapvisibility` case's
+    // `RequestModuleInterface<IWorldMapModule>()` reads their registration.
+    frame
+        .set_world_map_module(config.world_map_module.clone())
+        .map_err(|error| RunError::Terrain(error.to_string()))?
+        .wait()
+        .await
+        .map_err(|error| RunError::Terrain(error.to_string()))?;
     frame
         .set_interest(
             config.objects_culling_by_distance,
@@ -2067,6 +2077,22 @@ fn set_region_info_write(
     SceneAnswer::Ready(Ok(SceneReply::Applied))
 }
 
+/// The (260) `refreshmapvisibility` command (Q740): the estate gate and the
+/// post (`LLClientView.cs` 11290-11316). A gate failure is the pin's silent
+/// return (11291): no alert, no regeneration, and the connection lives,
+/// exactly as a post the region refuses. The frame runs the case's own
+/// checks — the world map module (11293), the shared cooldown static (11299,
+/// 11305-11306), the regeneration (11313) and the alert — and answers with
+/// the alert to this client; a full inbound queue drops the command as the
+/// pin's packet queue drops a job when it is full (`JobEngine.cs` 206-214)
+/// and reports the bound.
+fn map_visibility_refresh(frame: &TerrainFrame, staff: StaffGate, agent: Uuid) -> SceneAnswer {
+    if !staff.can_issue_estate_command(agent) {
+        return SceneAnswer::Ready(Ok(SceneReply::Applied));
+    }
+    queued(frame.refresh_map_visibility(agent))
+}
+
 /// `GroupsModule.SendDataUpdate`: the 387 `AgentDataUpdate` for one agent.
 /// With the module off — the shipped config — no group is answered and no 387
 /// goes out. The membership and the account name are looked up per request, as
@@ -2316,6 +2342,13 @@ fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> SceneAnswer
             // is no queue to hand the write to.
             SceneAnswer::Ready(Err(SceneRefused))
         }
+        SceneCall::RefreshMapVisibility => {
+            // The login-scene closure routes this call behind the estate gate
+            // before it reaches the frame; the arm keeps the match exhaustive
+            // and refuses if it is reached directly, where the gate has not
+            // run.
+            SceneAnswer::Ready(Err(SceneRefused))
+        }
         // `HandleSoundTrigger` (`LLClientView.cs` 9516–9525) invokes
         // `OnSoundTrigger` with the circuit's agent id as the owner, the
         // object and the parent, so all three are this agent. The packet's own
@@ -2493,6 +2526,9 @@ async fn dispatch_circuits(
                     agent,
                     write,
                 );
+            }
+            if let SceneCall::RefreshMapVisibility = call {
+                return map_visibility_refresh(&frame, estate_gate.clone(), agent);
             }
             scene_call(&frame, agent, call)
         }));
@@ -3739,6 +3775,272 @@ mod tests {
             "a refused agent queues nothing"
         );
         harness.finish().await.unwrap();
+    }
+
+    /// The next `AlertMessage` datagram on a socket, its body decoded. The
+    /// loop reads and drops every other packet: an arrival's land packets
+    /// and the throttle's retransmits share the socket with the alert.
+    async fn recv_alert_text(socket: &tokio::net::UdpSocket) -> String {
+        use ferroan_protocol::msgs::AlertMessage;
+        tokio::time::timeout(Duration::from_secs(10), async {
+            let mut bytes = [0; 4096];
+            loop {
+                let len = socket.recv(&mut bytes).await.unwrap();
+                let packet = parse_packet(&bytes[..len]).unwrap();
+                if packet.id == AlertMessage::ID {
+                    let alert = packet.decode::<AlertMessage>().unwrap();
+                    return ferroan_protocol::field_str(&alert.alert_data.message);
+                }
+            }
+        })
+        .await
+        .expect("the case answers with an alert")
+    }
+
+    /// Q740: the (260) `refreshmapvisibility` packet's whole path — the
+    /// circuit posts the parameterless call, the dispatch closure's estate
+    /// gate admits the owner, the frame runs the case's checks and the
+    /// regeneration, and the client's first alert is `Terrain map generated`
+    /// (LLClientView.cs 11314). The command's own second, inside the
+    /// two-minute wait the success stored (11315), answers the wait text
+    /// (11308) — the pin's static shared by every client in the process
+    /// (11015-11016), and Ferroan's one frame runs every circuit's commands
+    /// in turn.
+    #[tokio::test]
+    async fn a_260_refreshmapvisibility_packet_alerts_generated_then_the_wait() {
+        use ferroan_protocol::msgs::EstateOwnerMessage;
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness = Harness::with_scene(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(Arc::clone(&frame)),
+            false,
+        )
+        .await;
+        let owner = harness.admit(false, false).await;
+        let socket = open(&harness, owner).await;
+        movement(&socket, owner, 2).await;
+        wait_arrival(&socket).await;
+
+        let mut message = EstateOwnerMessage::default();
+        message.method_data.method = b"refreshmapvisibility".to_vec();
+        // The case reads no parameter block: none travel with the packet.
+        message.agent_data.agent_id = owner.agent_id;
+        message.agent_data.session_id = owner.session_id;
+        send(&socket, &message, 3).await;
+        assert_eq!(recv_alert_text(&socket).await, "Terrain map generated");
+
+        send(&socket, &message, 4).await;
+        assert_eq!(
+            recv_alert_text(&socket).await,
+            "Please wait at least 2 minutes between map generation commands"
+        );
+        harness.finish().await.unwrap();
+    }
+
+    /// Q740: the gate is the case's first statement (LLClientView.cs
+    /// 11291), and its failure is the pin's silent return: a stranger's
+    /// command posts nothing, alerts nothing, and the module and cooldown
+    /// behind it never run. The window is the same path the admitted command
+    /// above took, so a stray alert would arrive well inside it.
+    #[tokio::test]
+    async fn a_strangers_refreshmapvisibility_packet_alerts_nothing() {
+        use ferroan_protocol::msgs::EstateOwnerMessage;
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness = Harness::with_scene(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(Arc::clone(&frame)),
+            false,
+        )
+        .await;
+        let stranger = harness.admit_other().await;
+        let socket = open(&harness, stranger).await;
+        movement(&socket, stranger, 2).await;
+        wait_arrival(&socket).await;
+
+        let mut message = EstateOwnerMessage::default();
+        message.method_data.method = b"refreshmapvisibility".to_vec();
+        message.agent_data.agent_id = stranger.agent_id;
+        message.agent_data.session_id = stranger.session_id;
+        send(&socket, &message, 3).await;
+        let mut alerts = Vec::new();
+        let _ = tokio::time::timeout(Duration::from_secs(3), async {
+            let mut bytes = [0; 4096];
+            loop {
+                let len = socket.recv(&mut bytes).await.unwrap();
+                let packet = parse_packet(&bytes[..len]).unwrap();
+                if packet.id == ferroan_protocol::msgs::AlertMessage::ID {
+                    alerts.push(packet.id);
+                    break;
+                }
+            }
+        })
+        .await;
+        assert!(
+            alerts.is_empty(),
+            "the gate's silent return answered with {alerts:?}"
+        );
+        harness.finish().await.unwrap();
+    }
+
+    /// Q740: the case's second check is the world map module's registration
+    /// (LLClientView.cs 11293-11298). A region whose `[Map]`/`[Startup]`
+    /// key names no module — the config parser resolves it, and the test
+    /// swaps the frame's copy the way the load would have — answers the
+    /// missing-generator alert with the pin's misspelling (11296), whatever
+    /// the cooldown holds, and regenerates nothing.
+    #[tokio::test]
+    async fn a_region_without_the_world_map_module_alerts_the_misspelling() {
+        use ferroan_protocol::msgs::EstateOwnerMessage;
+        use ferroan_scene::map_refresh::WorldMapModule;
+
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness = Harness::with_scene(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(Arc::clone(&frame)),
+            false,
+        )
+        .await;
+        frame
+            .set_world_map_module(WorldMapModule::new(false))
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        let owner = harness.admit(false, false).await;
+        let socket = open(&harness, owner).await;
+        movement(&socket, owner, 2).await;
+        wait_arrival(&socket).await;
+
+        let mut message = EstateOwnerMessage::default();
+        message.method_data.method = b"refreshmapvisibility".to_vec();
+        message.agent_data.agent_id = owner.agent_id;
+        message.agent_data.session_id = owner.session_id;
+        send(&socket, &message, 3).await;
+        assert_eq!(
+            recv_alert_text(&socket).await,
+            "Terrain map generator not avaiable"
+        );
+        // The misspelling is the text: a second command inside the wait the
+        // first did not start still answers the missing module, 11293 before
+        // 11305.
+        send(&socket, &message, 4).await;
+        assert_eq!(
+            recv_alert_text(&socket).await,
+            "Terrain map generator not avaiable"
+        );
+        harness.finish().await.unwrap();
+    }
+
+    /// Q740: the fixture's gate rows and alert bytes, measured against the
+    /// region's own gate and the client's alert builder. The gate rows: the
+    /// stranger and the nil uuid the fixture ran are the two agents the
+    /// estate gate refuses — the pin's silent return (LLClientView.cs
+    /// 11291, PermissionsModule.cs 1548-1560 with its nil check at
+    /// 674-679) — and the owner and the manager it admitted are the two
+    /// `IsEstateManager` accepts. The alert bytes: every recorded text is
+    /// one of the four alert constants with the pin's `StringToBytes256`
+    /// terminator, the client's `alert_message` builder reproduces those
+    /// bytes exactly, the protocol's field read round-trips them, and the
+    /// header the pin wrote is the `AlertMessage` template's own — 134,
+    /// reliable, unencoded, with the empty `AlertInfo` the pin's
+    /// `SendAlertMessage` (3186-3193) leaves.
+    #[test]
+    fn the_fixture_gate_rows_and_alert_bytes_match_the_region() {
+        use ferroan_scene::map_refresh::{COOLDOWN, GENERATED, IN_PROGRESS, NOT_AVAILABLE};
+
+        let recording = include_str!("../../../fixtures/map-refresh/cases.txt");
+        let owner = Uuid::from_u128(0x2a);
+        let manager = Uuid::from_u128(0x2b);
+        let stranger = Uuid::from_u128(0x2c);
+        let mut gate = estate_gate(owner);
+        gate.set_managers(vec![manager]);
+
+        let mut alerts = 0;
+        for line in recording.lines().filter(|line| line.starts_with("case ")) {
+            let name = line.split_whitespace().nth(1).unwrap_or_default();
+            let agent = fixture_field(line, "agent=").unwrap_or_default();
+            let admitted = match agent.as_str() {
+                "owner" | "manager" => true,
+                "stranger" | "nil" => false,
+                other => panic!("{name}: unknown agent {other}"),
+            };
+            let agent_uuid = match agent.as_str() {
+                "owner" => owner,
+                "manager" => manager,
+                "nil" => Uuid::nil(),
+                _ => stranger,
+            };
+            assert_eq!(
+                gate.can_issue_estate_command(agent_uuid),
+                admitted,
+                "{name}: the gate's verdict for {agent}"
+            );
+            if !admitted {
+                // The refusal is the pin's silent return: no datagram.
+                assert!(line.contains("datagrams=0"), "{name}: the silent refusal");
+            }
+            let Some(text_hex) = fixture_field(line, "text=") else {
+                continue;
+            };
+            alerts += 1;
+            let wire = fixture_unhex(&text_hex);
+            // The terminator NUL the pin's `StringToBytes256` appends.
+            assert_eq!(wire.last(), Some(&0), "{name}: the text's terminator");
+            let text =
+                std::str::from_utf8(&wire[..wire.len() - 1]).expect("{name}: the text's UTF-8");
+            assert!(
+                [NOT_AVAILABLE, IN_PROGRESS, COOLDOWN, GENERATED].contains(&text),
+                "{name}: {text:?} is not one of the four alerts"
+            );
+            // The client's builder reproduces the recorded bytes exactly.
+            assert_eq!(
+                ferroan_client::alert_message(text).alert_data.message,
+                wire,
+                "{name}: the builder's message field"
+            );
+            // The protocol's field read round-trips the same bytes.
+            assert_eq!(
+                ferroan_protocol::field_str(&wire),
+                text,
+                "{name}: the field read"
+            );
+            // The header the pin wrote: the `AlertMessage` template's own.
+            for header in ["id=134", "reliable=true", "zerocoded=false", "info=0"] {
+                assert!(line.contains(header), "{name}: the header's {header}");
+            }
+        }
+        assert_eq!(alerts, 13, "the fixture's alert rows");
+    }
+
+    /// One `key=value` field of a fixture row. The value stops at the next
+    /// space.
+    fn fixture_field(line: &str, key: &str) -> Option<String> {
+        line.split_whitespace()
+            .find_map(|word| word.strip_prefix(key))
+            .map(|value| value.to_owned())
+    }
+
+    /// Uppercase hex, the fixture's spelling, back to bytes.
+    fn fixture_unhex(hex: &str) -> Vec<u8> {
+        assert!(hex.len() % 2 == 0, "{hex} is not byte-aligned");
+        (0..hex.len() / 2)
+            .map(|index| {
+                u8::from_str_radix(&hex[2 * index..2 * index + 2], 16)
+                    .unwrap_or_else(|error| panic!("{hex}: {error}"))
+            })
+            .collect()
     }
 
     /// The circuit's login callback keeps the frame, and therefore a backup
