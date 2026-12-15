@@ -120,20 +120,21 @@ use std::time::{Duration, Instant};
 
 use ferroan_diag::{
     Action, Hit, Kind, SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME, SCRIPT_CHUNK_BYTES,
-    SCRIPT_COMMAND_QUEUE, SCRIPT_DATASERVER_POST, SCRIPT_MIN_DELAY_EVENTS,
-    SCRIPT_OBJECT_POST_DETECT, SCRIPT_PERMS_SESSIONS, SCRIPT_POSTED_EVENTS, SCRIPT_REGION_HELD,
-    SCRIPT_REGION_PUMP_DRIVES, SCRIPT_REGION_PUMP_PASSES, SCRIPT_REGION_START_SLICES,
-    SCRIPT_REMOTE_DATA_POST, SCRIPT_REZZED, SCRIPT_RUN_QUEUE, SCRIPT_SLEEP_HEAP,
-    SCRIPT_SNAPSHOT_BYTES, SCRIPT_THREAD_MAILBOX, drop_bound, hit, refuse,
+    SCRIPT_COMMAND_QUEUE, SCRIPT_DATASERVER_POST, SCRIPT_HTTP_RESPONSE_POST,
+    SCRIPT_MIN_DELAY_EVENTS, SCRIPT_OBJECT_POST_DETECT, SCRIPT_PERMS_SESSIONS,
+    SCRIPT_POSTED_EVENTS, SCRIPT_REGION_HELD, SCRIPT_REGION_PUMP_DRIVES, SCRIPT_REGION_PUMP_PASSES,
+    SCRIPT_REGION_START_SLICES, SCRIPT_REMOTE_DATA_POST, SCRIPT_REZZED, SCRIPT_RUN_QUEUE,
+    SCRIPT_SLEEP_HEAP, SCRIPT_SNAPSHOT_BYTES, SCRIPT_THREAD_MAILBOX, drop_bound, hit, refuse,
 };
 use uuid::Uuid;
 
 use crate::detect::DetectVars;
 use crate::events::{
-    DataserverPost, EVENT_QUEUE_DEPTH, EventQueue, ListenPost, ObjectEvent, ObjectPost,
-    POST_DATA_BYTES, POST_DATASERVER_BYTES, POST_DETECT_KEY_BYTES, POST_DETECT_NAME_BYTES,
-    POST_DETECT_RECORDS, POST_KEY_BYTES, POST_MESSAGE_BYTES, POST_NAME_BYTES, PostRef, Posted,
-    PostedEvent, PostedQueue, RemoteDataPost, SessionPost,
+    DataserverPost, EVENT_QUEUE_DEPTH, EventQueue, HttpResponsePost, ListenPost, ObjectEvent,
+    ObjectPost, POST_DATA_BYTES, POST_DATASERVER_BYTES, POST_DETECT_KEY_BYTES,
+    POST_DETECT_NAME_BYTES, POST_DETECT_RECORDS, POST_HTTP_BODY_BYTES, POST_KEY_BYTES,
+    POST_MESSAGE_BYTES, POST_NAME_BYTES, PostRef, Posted, PostedEvent, PostedQueue, RemoteDataPost,
+    SessionPost,
 };
 use crate::executor::{
     self, CHUNK_BYTES, ExecError, Executor, HeadOutcome, HostSay, HostScriptRun, MemoryFault,
@@ -757,6 +758,17 @@ enum Command {
     PostRemoteData {
         item: Uuid,
         post: RemoteDataPost,
+    },
+    /// Post one `http_response` event to the held region-start session
+    /// `item` (Q372's pump seam): the frame's HTTP pump posts every completed
+    /// request to the prim it belongs to, once per script of it, through
+    /// here. Like `PostRemoteData` this carries no reply and is never blocked
+    /// on, and an item the thread does not hold is dropped, as the pin's
+    /// `PostObjectEvent` answers false and its pump moves on
+    /// (`HttpRequest.cs` 102-110, the pin's own `PostScriptEvent` drop).
+    PostHttpResponse {
+        item: Uuid,
+        post: HttpResponsePost,
     },
     /// Post one touch or collision object event to the held region-start
     /// session `item` (Q272's stimulus seam): the command runs the pin's
@@ -2125,6 +2137,22 @@ fn drive_held(
     // events to, which the bridge carries so a handler can name the script
     // that called (Q443). A restored session has no owner yet and runs
     // without one.
+    // The queue-depth publication the frame's `llHTTPRequest` handler reads
+    // for its pressure sleep (Q372): what the drive was handed less the head
+    // the drive delivers — the pin's queue has taken the delivered event out
+    // when its handler runs (`ProcessEventQueue` pops before dispatch), and a
+    // post with no handler never queues at all (`PhloxExecutionScheduler.cs`
+    // 1810-1813). The lane and URL events Ferroan keeps beside the posted
+    // queue are in the pin's one queue, so a handler that posts one of those
+    // and then requests reads a depth the pin would count higher; the
+    // recording's pressure cases drive none between the post and the call,
+    // and `docs/found/Q372.md` records the divergence.
+    runtime.note_queue_depth(
+        SessionId::Item(item),
+        held.posted
+            .len()
+            .saturating_sub(usize::from(held.posted.front().is_some())),
+    );
     let drive_started = Instant::now();
     let continued = {
         let _context = drive_context(bridge, held.owner, SessionId::Item(item), Some(item));
@@ -4201,6 +4229,59 @@ impl ScriptThread {
         self.submit(Command::PostRemoteData { item, post })
     }
 
+    /// Post one `http_response` event to the held region-start session `item`
+    /// (Q372's pump seam): the frame's HTTP pump posts every completed
+    /// request the module's completed queue holds, to every script of the
+    /// prim the request belongs to, through here.
+    ///
+    /// Like [`ScriptThread::post_remote_data`] this never waits: the frame
+    /// posts while the script thread may sit inside a scene call, and a wait
+    /// for admission would deadlock the call in flight. An item the thread
+    /// does not hold is dropped on the command loop, as the pin's
+    /// `PostObjectEvent` answers false and the pump ignores it
+    /// (`HttpRequest.cs` 102-110).
+    ///
+    /// The caps are Ferroan's own bounds on outside input, not the pin's: the
+    /// request id at most [`POST_KEY_BYTES`] bytes — every path that posts
+    /// one carries the module's `UUID.Random()` text, 36 characters — and the
+    /// body at most [`POST_HTTP_BODY_BYTES`], the module's own default
+    /// `HTTP_BODY_MAXLENGTH` cap reused, refused before the command queues and
+    /// reported under `script.http-response-post-bytes`. The readout's
+    /// observed value is the byte length that would have been copied.
+    pub fn post_http_response(
+        &self,
+        item: Uuid,
+        post: HttpResponsePost,
+    ) -> Result<(), ScheduleError> {
+        let id_len = u64::try_from(post.request_id.len()).unwrap_or(u64::MAX);
+        if id_len > count(POST_KEY_BYTES) {
+            refuse(
+                SCRIPT_HTTP_RESPONSE_POST,
+                Kind::Hard,
+                count(POST_KEY_BYTES),
+                id_len,
+                "http-response-post",
+            );
+            return Err(ScheduleError::Engine(
+                "http_response request id exceeds the cap".to_owned(),
+            ));
+        }
+        let body_len = u64::try_from(post.body.len()).unwrap_or(u64::MAX);
+        if body_len > count(POST_HTTP_BODY_BYTES) {
+            refuse(
+                SCRIPT_HTTP_RESPONSE_POST,
+                Kind::Hard,
+                count(POST_HTTP_BODY_BYTES),
+                body_len,
+                "http-response-post",
+            );
+            return Err(ScheduleError::Engine(
+                "http_response body exceeds the cap".to_owned(),
+            ));
+        }
+        self.submit(Command::PostHttpResponse { item, post })
+    }
+
     /// Post one touch or collision object event to the held region-start
     /// session `item` (Q272's stimulus seam): the region's grab path posts
     /// the three touch kinds — a grab update as `touch` with
@@ -5533,6 +5614,21 @@ fn script_main(
                 // `m_WorkArrived`).
                 if let Some(held) = started.get_mut(&item) {
                     let queued = held.posted.push(SessionPost::RemoteData(post));
+                    if queued {
+                        let _ = region_host.enqueue(held.held_id);
+                    }
+                }
+            }
+            Command::PostHttpResponse { item, post } => {
+                // The pin's pump posts through `PostObjectEvent`
+                // (`HttpRequest.cs` 102-104), which answers false when the
+                // item is not registered and the pump moves on: a script
+                // removed between the module's drain and the post loses the
+                // event with no readout, and this does the same. A queued
+                // event makes the session runnable for its next drive, as
+                // the remote-data post does.
+                if let Some(held) = started.get_mut(&item) {
+                    let queued = held.posted.push(SessionPost::HttpResponse(post));
                     if queued {
                         let _ = region_host.enqueue(held.held_id);
                     }
@@ -8493,6 +8589,150 @@ print(ll.UnescapeURL(\"%FF%41\"))
             )
             .unwrap();
         assert!(thread.region_state(item(247)).unwrap().is_some());
+        thread.stop().unwrap();
+    }
+
+    /// The http-response post caps refuse before the queue (Q372): the
+    /// request id at the key cap and the body at the body cap — the bounds
+    /// the limits table records (`script.http-response-post-bytes`), reported
+    /// on the `http-response-post` route. The engine boundary refuses the same
+    /// caps on the drive's read.
+    #[test]
+    fn an_oversize_http_response_post_is_refused_before_it_is_queued() {
+        let mut thread = ScriptThread::start().unwrap();
+        let long_id = vec![b'a'; POST_KEY_BYTES + 1];
+        let error = thread
+            .post_http_response(
+                item(248),
+                HttpResponsePost {
+                    request_id: long_id,
+                    status: 200,
+                    body: b"body".to_vec(),
+                },
+            )
+            .unwrap_err();
+        assert!(
+            matches!(&error, ScheduleError::Engine(text)
+                if text.contains("request id exceeds the cap")),
+            "the over-long id was not refused by the id cap: {error}"
+        );
+        let long_body = vec![b'b'; POST_HTTP_BODY_BYTES + 1];
+        let error = thread
+            .post_http_response(
+                item(248),
+                HttpResponsePost {
+                    request_id: b"11111111-1111-1111-1111-111111111372".to_vec(),
+                    status: 200,
+                    body: long_body,
+                },
+            )
+            .unwrap_err();
+        assert!(
+            matches!(&error, ScheduleError::Engine(text)
+                if text.contains("body exceeds the cap")),
+            "the over-long body was not refused by the body cap: {error}"
+        );
+        thread.stop().unwrap();
+    }
+
+    /// A posted `http_response` event reaches the held session's handler with
+    /// its arguments (Q372): the pin's pump posts every completed request to
+    /// the prim's scripts with the request id's text, the status, the empty
+    /// metadata list and the body (`HttpRequest.cs` 94-100 at Pin10, the
+    /// declaration at builtins.txt 1645: key, integer, list, string), and the
+    /// delivery runs the handler the state declares with those four arguments.
+    /// The event makes the session runnable, as the remote-data post does, and
+    /// the queue empties on the outcome.
+    #[test]
+    fn a_posted_http_response_event_reaches_its_handler() {
+        let mut thread = ScriptThread::start().unwrap();
+        let source = b"default {\
+            state_entry() { llSay(0, \"entered\"); }\
+            http_response(key request_id, integer status, list metadata, string body) {\
+                llSay(0, (string)request_id + \"|\" + (string)status + \"|\" + (string)llGetListLength(metadata) + \"|\" + body);\
+            }\
+        }";
+        let (sink, notes) = channel_sink();
+        let start = thread
+            .region_start(
+                item(249),
+                asset(249),
+                source,
+                executor::CHANGED_REGION_START,
+                true,
+                sink,
+                test_routing(),
+                None,
+            )
+            .unwrap();
+        assert!(start.finished);
+        assert_eq!(collect_says(&notes, 1), vec![say(0, b"entered")]);
+        thread
+            .post_http_response(
+                item(249),
+                HttpResponsePost {
+                    request_id: b"11111111-1111-1111-1111-111111111372".to_vec(),
+                    status: 200,
+                    body: b"body-1".to_vec(),
+                },
+            )
+            .unwrap();
+        // The handler says its four arguments: the key read back as its text,
+        // the status, the metadata list's length — the empty list the pin's
+        // own post builds (HttpRequest.cs 98) — and the body. The start's say
+        // already left the channel, so this collects the handler's alone.
+        assert_eq!(
+            collect_says(&notes, 1),
+            vec![say(0, b"11111111-1111-1111-1111-111111111372|200|0|body-1")],
+            "the posted event did not reach its handler with its arguments"
+        );
+        assert_quiet(&notes);
+        let state = thread
+            .session_state(item(249))
+            .unwrap()
+            .expect("the session is held");
+        assert!(
+            state.queue.is_empty(),
+            "the delivered event stayed in the posted queue"
+        );
+        assert_eq!(state.runstate, RunState::Waiting);
+        thread.stop().unwrap();
+    }
+
+    /// An http-response post to an item the thread does not hold is dropped,
+    /// not refused: the pin's pump posts through `PostObjectEvent`, which
+    /// answers false when the item is not registered and the pump moves on
+    /// (`HttpRequest.cs` 102-110 at Pin10), so a script removed between the
+    /// module's drain and the post loses the event with no readout (Q372).
+    #[test]
+    fn an_http_response_post_to_a_gone_item_is_dropped() {
+        let mut thread = ScriptThread::start().unwrap();
+        thread
+            .post_http_response(
+                item(250),
+                HttpResponsePost {
+                    request_id: b"11111111-1111-1111-1111-111111111372".to_vec(),
+                    status: 200,
+                    body: Vec::new(),
+                },
+            )
+            .unwrap();
+        // The drop is silent: no session was made, and the thread still
+        // serves the next command.
+        assert!(thread.region_state(item(250)).unwrap().is_none());
+        thread
+            .region_start(
+                item(250),
+                asset(250),
+                REGION_START_ENTRY_ONLY,
+                executor::CHANGED_REGION_START,
+                true,
+                none(),
+                test_routing(),
+                None,
+            )
+            .unwrap();
+        assert!(thread.region_state(item(250)).unwrap().is_some());
         thread.stop().unwrap();
     }
 

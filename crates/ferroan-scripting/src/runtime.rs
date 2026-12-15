@@ -221,6 +221,15 @@ impl SharedClock {
 pub struct SharedRuntime {
     clock: SharedClock,
     marks: Mutex<HashMap<SessionId, RuntimeMark>>,
+    /// The held sessions' posted-event depths (Q372), published by the
+    /// script thread at each drive's start and read by the frame's
+    /// `llHTTPRequest` handler inside the call the drive is running — the
+    /// pin's `GetEventQueueFreeSpacePercentage` reads the scheduler's queue
+    /// at the call (`PhloxEngine.cs` 235-243), and the frame cannot ask the
+    /// blocked script thread for the figure, so the thread publishes it
+    /// ahead of the call. The lifecycle is the marks' own: a fresh start
+    /// replaces, a retire forgets, a stop clears.
+    depths: Mutex<HashMap<SessionId, usize>>,
 }
 
 impl SharedRuntime {
@@ -228,6 +237,7 @@ impl SharedRuntime {
         Arc::new(Self {
             clock: SharedClock::new(epoch),
             marks: Mutex::new(HashMap::new()),
+            depths: Mutex::new(HashMap::new()),
         })
     }
 
@@ -269,6 +279,8 @@ impl SharedRuntime {
     pub fn forget(&self, id: SessionId) {
         let mut marks = self.lock_marks();
         marks.remove(&id);
+        let mut depths = self.lock_depths();
+        depths.remove(&id);
     }
 
     /// Drop every mark. The thread runs it twice: on `Command::Stop`, and
@@ -280,6 +292,8 @@ impl SharedRuntime {
     pub fn clear(&self) {
         let mut marks = self.lock_marks();
         marks.clear();
+        let mut depths = self.lock_depths();
+        depths.clear();
     }
 
     /// The session's run time in seconds at the clock's reading now, or
@@ -361,6 +375,32 @@ impl SharedRuntime {
         }
     }
 
+    /// Publish the session's posted-event depth at its drive's start
+    /// (Q372): the count the pin's `GetEventQueueFreeSpacePercentage`
+    /// divides by `MAX_EVENT_QUEUE_SIZE` when the script's own `llHTTPRequest`
+    /// asks how full the queue is (`PhloxEngine.cs` 235-243, read through
+    /// `HttpQueuePressureSleep`, `LSLSystemAPI.cs` 15225-15236). The thread
+    /// publishes what the drive was handed less the head the drive delivers —
+    /// the pin's queue has already taken the delivered event out when its
+    /// handler runs (`ProcessEventQueue` pops before dispatch, and a post
+    /// with no handler never queues at all, `PhloxExecutionScheduler.cs`
+    /// 1810-1813) — so the figure a scene call inside the drive reads is the
+    /// queue's own less that one. An id with no published depth reads
+    /// `None`: the pin answers 1.0 for a script the engine does not run, and
+    /// the frame's pressure sleep takes the same reading.
+    pub fn note_queue_depth(&self, id: SessionId, depth: usize) {
+        let mut depths = self.lock_depths();
+        depths.insert(id, depth);
+    }
+
+    /// The session's last published posted-event depth, or `None` when the
+    /// thread published none — the script the region does not hold, the
+    /// reading the pin answers 1.0 for (`PhloxEngine.cs` 237-238).
+    pub fn queue_depth(&self, id: SessionId) -> Option<usize> {
+        let depths = self.lock_depths();
+        depths.get(&id).copied()
+    }
+
     /// The engine-side reading behind codes 9, 12 and 10001 for one
     /// group's LSL items (Q772): [`ScriptTotals`] documents the three
     /// figures and the pin's arithmetic behind each.
@@ -404,6 +444,12 @@ impl SharedRuntime {
 
     fn lock_marks(&self) -> std::sync::MutexGuard<'_, HashMap<SessionId, RuntimeMark>> {
         self.marks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn lock_depths(&self) -> std::sync::MutexGuard<'_, HashMap<SessionId, usize>> {
+        self.depths
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
@@ -523,6 +569,31 @@ mod tests {
         assert_eq!(runtime.runtime_s(b), Some(1.0));
         runtime.clear();
         assert_eq!(runtime.runtime_s(b), None);
+    }
+
+    /// The posted-event depths follow the sessions the way the marks do
+    /// (Q372): an id with no published depth reads `None` — the pin's 1.0
+    /// for a script the engine does not run (`PhloxEngine.cs` 237-238) — a
+    /// drive's publication replaces the previous one, and a retire or a stop
+    /// drops it, so a frame reading a retired session's depth answers the
+    /// not-run reading rather than a stale queue.
+    #[test]
+    fn the_queue_depths_follow_the_sessions() {
+        let runtime = frozen_runtime(1_000_000);
+        let a = SessionId::Item(Uuid::from_u128(372_001));
+        let b = SessionId::Item(Uuid::from_u128(372_002));
+        assert_eq!(runtime.queue_depth(a), None);
+        runtime.note_queue_depth(a, 63);
+        runtime.note_queue_depth(b, 0);
+        assert_eq!(runtime.queue_depth(a), Some(63));
+        assert_eq!(runtime.queue_depth(b), Some(0));
+        runtime.note_queue_depth(a, 12);
+        assert_eq!(runtime.queue_depth(a), Some(12));
+        runtime.forget(a);
+        assert_eq!(runtime.queue_depth(a), None);
+        assert_eq!(runtime.queue_depth(b), Some(0));
+        runtime.clear();
+        assert_eq!(runtime.queue_depth(b), None);
     }
 
     /// The Q772 engine arithmetic against the pin's own formulas, which the

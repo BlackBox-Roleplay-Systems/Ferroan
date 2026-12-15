@@ -554,11 +554,53 @@ pub struct DataserverPost {
 /// copy.
 pub const POST_DATASERVER_BYTES: usize = 1024 * 1024;
 
+/// The values one posted `http_response` event carries beside the script
+/// item it belongs to (Q372, P4.F3.8): the request id, the status and the
+/// body, as the pin's HTTP pump posts them to every script of the prim a
+/// completed request belongs to (`HttpRequest.cs` 76-110 at Pin10
+/// `7dbaf74dd6`, the post's four arguments at 94-100). The fourth argument
+/// the pin builds is the metadata list, and the pin's own comment says
+/// `HTTP_BODY_TRUNCATED` is not implemented, so the list is always empty
+/// (`new object[0]`, 98) — the delivery pushes the empty table and the
+/// payload carries no slot for it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HttpResponsePost {
+    /// The request id's text: the module's `UUID.Random()` id the script's
+    /// `llHTTPRequest` was answered with (`HttpRequestModule.cs` 352). At
+    /// most [`POST_KEY_BYTES`] bytes, the cap the remote-data ids ride under.
+    pub request_id: Vec<u8>,
+    /// The response's status code (`req.Status`, `HttpRequest.cs` 97), the
+    /// module's own reading — the transport's failure answering 499 with an
+    /// empty body is the module's (`script_http.rs`'s `finish`), as the
+    /// pin's is.
+    pub status: i32,
+    /// The response's body, at most [`POST_HTTP_BODY_BYTES`] bytes: the
+    /// module's `read_body` text, cut at the request's own
+    /// `HTTP_BODY_MAXLENGTH` already.
+    pub body: Vec<u8>,
+}
+
+/// The cap on a posted `http_response` event's body bytes. Ferroan's own
+/// bound, not the pin's: the pump posts the body whole (`HttpRequest.cs`
+/// 94-100), and the body's own bound is the module's — `read_body` cuts the
+/// response at the request's `HTTP_BODY_MAXLENGTH`, whose value the module
+/// floors at 64 and caps at `HttpBodyMaxLenMAX`, default 16,384
+/// (`HttpRequestModule.cs` 72, 386-393), the same number
+/// [`REQUEST_BYTE_DEFAULT`](ferroan_region) defaults the body length to.
+/// 16,384 is that number reused, the shape [`POST_DATA_BYTES`] takes from
+/// the XML-RPC module's member cap: every body the module's defaults produce
+/// rides through, and a region that configures `HttpBodyMaxLenMAX` above it
+/// meets the refusal here instead — a divergence
+/// `docs/found/Q372.md` records with the transport row that owns the
+/// configured value named in it.
+pub const POST_HTTP_BODY_BYTES: usize = 16_384;
+
 /// One event posted to a held session's queue: a fired timer's `TIMER`, a
 /// listen event with its four arguments, a `remote_data` event with the
 /// module's five (Q443), a touch or collision event with its detect records
-/// (Q272), or a `dataserver` event with the query key and the answer's text
-/// (Q375).
+/// (Q272), a `dataserver` event with the query key and the answer's text
+/// (Q375), or an `http_response` event with the request id, status and body
+/// (Q372).
 #[derive(Clone, Debug, PartialEq)]
 pub enum SessionPost {
     /// The `timer` a fired timer wake posts (`PhloxExecutionScheduler.cs`
@@ -580,6 +622,12 @@ pub enum SessionPost {
     /// marked, as the pin's `PostDataserverToPrim` posts them
     /// (`PhloxEngine.cs` 2137-2163).
     Dataserver(DataserverPost),
+    /// An `http_response` event, with the values its `http_response()`
+    /// handler reads (Q372): the module's pump posts every completed request
+    /// to the prim it belongs to, the request id, the status and the body,
+    /// and the metadata list the pin always leaves empty
+    /// (`HttpRequest.cs` 76-110 at Pin10).
+    HttpResponse(HttpResponsePost),
 }
 
 impl SessionPost {
@@ -591,7 +639,9 @@ impl SessionPost {
     fn posted(&self) -> Posted {
         match self {
             Self::Timer => Posted::Timer,
-            Self::Listen(_) | Self::RemoteData(_) | Self::Object(_) => Posted::Ordinary,
+            Self::Listen(_) | Self::RemoteData(_) | Self::Object(_) | Self::HttpResponse(_) => {
+                Posted::Ordinary
+            }
             Self::Dataserver(post) => {
                 if post.other_script {
                     Posted::OtherAnswer
@@ -615,6 +665,9 @@ enum PostPayload {
     Object(ObjectPost),
     /// A `dataserver` event's two values (Q375).
     Dataserver(DataserverPost),
+    /// An `http_response` event's three values (Q372); the metadata list is
+    /// the empty table the push writes, and the payload carries no slot.
+    Http(HttpResponsePost),
 }
 
 /// The front of a [`PostedQueue`], by reference: what one drive is handed to
@@ -631,6 +684,8 @@ pub enum PostRef<'a> {
     Object(&'a ObjectPost),
     /// A `dataserver` event, with its two values (Q375).
     Dataserver(&'a DataserverPost),
+    /// An `http_response` event, with its three values (Q372).
+    HttpResponse(&'a HttpResponsePost),
 }
 
 /// One held session's posted-event queue: the kinds ride [`EventQueue`], the
@@ -640,8 +695,9 @@ pub enum PostRef<'a> {
 /// parallel deque kept in lockstep, so every operation moves both or neither:
 /// a `Timer` kind's slot holds no payload, a `Listen` kind's holds the
 /// listen's arguments, a `RemoteData` kind's holds the event's values, an
-/// `Object` kind's holds the event's detect records (Q272) and a
-/// `Dataserver` kind's holds the query key and the answer's text (Q375).
+/// `Object` kind's holds the event's detect records (Q272), a
+/// `Dataserver` kind's holds the query key and the answer's text (Q375) and
+/// an `HttpResponse` kind's holds the request id, status and body (Q372).
 ///
 /// This is the queue a fired timer's `TIMER` waits in while its script sleeps
 /// and a listen event waits in while its script is busy (P4.6), the queue a
@@ -682,6 +738,7 @@ impl PostedQueue {
             Some(Some(PostPayload::Remote(remote))) => Some(PostRef::RemoteData(remote)),
             Some(Some(PostPayload::Object(object))) => Some(PostRef::Object(object)),
             Some(Some(PostPayload::Dataserver(ds))) => Some(PostRef::Dataserver(ds)),
+            Some(Some(PostPayload::Http(http))) => Some(PostRef::HttpResponse(http)),
             None => None,
         }
     }
@@ -698,6 +755,7 @@ impl PostedQueue {
             SessionPost::RemoteData(remote) => Some(PostPayload::Remote(remote)),
             SessionPost::Object(object) => Some(PostPayload::Object(object)),
             SessionPost::Dataserver(ds) => Some(PostPayload::Dataserver(ds)),
+            SessionPost::HttpResponse(http) => Some(PostPayload::Http(http)),
         };
         self.payloads.push_back(payload);
         true
@@ -713,6 +771,7 @@ impl PostedQueue {
             Some(PostPayload::Remote(remote)) => Some(SessionPost::RemoteData(remote)),
             Some(PostPayload::Object(object)) => Some(SessionPost::Object(object)),
             Some(PostPayload::Dataserver(ds)) => Some(SessionPost::Dataserver(ds)),
+            Some(PostPayload::Http(http)) => Some(SessionPost::HttpResponse(http)),
         }
     }
 
@@ -753,6 +812,7 @@ impl PostedQueue {
             Some(PostPayload::Remote(_)) => "REMOTE_DATA",
             Some(PostPayload::Object(object)) => object.event.name(),
             Some(PostPayload::Dataserver(_)) => "DATASERVER",
+            Some(PostPayload::Http(_)) => "HTTP_RESPONSE",
         })
     }
 }

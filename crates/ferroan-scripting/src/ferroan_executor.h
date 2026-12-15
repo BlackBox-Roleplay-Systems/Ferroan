@@ -114,6 +114,14 @@ extern "C" {
  * reports it under script.dataserver-post-bytes. */
 #define FERROAN_EXECUTOR_POST_DATASERVER_BYTES 1048576
 
+/* The most bytes a posted http_response event's body may carry (Q372): the
+ * module's own default HTTP_BODY_MAXLENGTH cap (16384, HttpRequestModule.cs
+ * 72 at Pin10), which is also what the module's read_body cuts the response
+ * at. Keep this equal to POST_HTTP_BODY_BYTES in src/events.rs; the Rust
+ * side refuses a longer post before the call and reports it under
+ * script.http-response-post-bytes. */
+#define FERROAN_EXECUTOR_POST_HTTP_BODY_BYTES 16384
+
 /* The posted event kinds a drive is handed (the head of the session's
  * posted queue, P4.6; the remote_data kind, Q443; the dataserver kind,
  * Q375; the object-event kind, Q272). */
@@ -133,6 +141,14 @@ extern "C" {
  * query key in head_ds_key and the answer's text in head_ds_data. Code 5 —
  * Q272's object-event kind took 4 first, so this row's moved off it. */
 #define FERROAN_HEAD_DATASERVER 5
+/* The http_response event (Q372): a completed request's delivery to the
+ * prim's scripts, the request id's text in head_hr_key, the status in
+ * head_hr_status and the body in head_hr_body. The fourth argument the
+ * pin's post builds is the metadata list, and the pin's own comment says
+ * HTTP_BODY_TRUNCATED is not implemented, so the list is always empty
+ * (HttpRequest.cs 94-100 at Pin10) — the push writes the empty table and
+ * the head carries no slot for it. */
+#define FERROAN_HEAD_HTTP_RESPONSE 6
 
 /* The posted event's outcome a drive reports: 0 it stays queued, 1 it was
  * delivered to its handler, 2 the current state has no handler for it and it
@@ -174,6 +190,7 @@ extern "C" {
 #define FERROAN_RAN_LAND_COLLISION 14
 #define FERROAN_RAN_LAND_COLLISION_END 15
 #define FERROAN_RAN_DATASERVER 16
+#define FERROAN_RAN_HTTP_RESPONSE 17
 
 /* Bytes one saved thread payload may carry, saved out and restored in. Keep
  * these equal to STATE_BYTES in src/executor.rs. The pin caps the state an
@@ -347,7 +364,8 @@ FerroanRegion *ferroan_executor_region_open(const uint8_t *source, size_t len, i
  * the pending state bits and the posted changed, and delivers the posted head
  * event when the session reaches its delivery point. The head is the front of
  * the session's posted queue: head_kind is FERROAN_HEAD_NONE, _TIMER,
- * _LISTEN, _REMOTE_DATA, _DATASERVER or _OBJECT_EVENT; a listen head carries
+ * _LISTEN, _REMOTE_DATA, _DATASERVER, _HTTP_RESPONSE or _OBJECT_EVENT; a
+ * listen head carries
  * its four arguments (head_channel, the name bytes, the 16-byte key, the
  * message bytes), each pointer valid for the call and its length at most
  * FERROAN_EXECUTOR_POST_NAME_BYTES / FERROAN_EXECUTOR_POST_MESSAGE_BYTES. A
@@ -358,7 +376,14 @@ FerroanRegion *ferroan_executor_region_open(const uint8_t *source, size_t len, i
  * FERROAN_EXECUTOR_POST_DATA_BYTES for the sdata. A dataserver head (Q375)
  * carries the query key's 16 bytes (head_ds_key) and the answer's text
  * (head_ds_data), the pointer valid for the call and its length at most
- * FERROAN_EXECUTOR_POST_DATASERVER_BYTES. An object-event head carries the
+ * FERROAN_EXECUTOR_POST_DATASERVER_BYTES. An http_response
+ * head (Q372) carries the request id's text in head_hr_key, the status in
+ * head_hr_status and the body in head_hr_body, each pointer valid for the
+ * call and its lengths at most FERROAN_EXECUTOR_POST_KEY_BYTES and
+ * FERROAN_EXECUTOR_POST_HTTP_BODY_BYTES; the metadata list the pin's post
+ * builds is always empty (HttpRequest.cs 94-100 at Pin10), so the head
+ * carries no slot for it and the push writes the empty table. An
+ * object-event head carries the
  * engine's event index in head_event (3 to 11), the integer argument the
  * handler reads in head_count and the vector argument in head_pos_x/y/z
  * (Q272); the detect records stay on the Rust side, where the session's
@@ -389,6 +414,11 @@ int ferroan_executor_region_continue(FerroanRegion *region, float sim_fps, float
                                      const uint8_t *head_ds_key,
                                      const uint8_t *head_ds_data,
                                      size_t head_ds_data_len,
+                                     const uint8_t *head_hr_key,
+                                     size_t head_hr_key_len,
+                                     int32_t head_hr_status,
+                                     const uint8_t *head_hr_body,
+                                     size_t head_hr_body_len,
                                      uint8_t *says, size_t says_cap, size_t *says_len,
                                      int *truncated, int *trunc_says, int *trunc_bytes,
                                      size_t *trunc_observed, int *queued_state_entry,
