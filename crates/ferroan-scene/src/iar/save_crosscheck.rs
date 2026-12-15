@@ -35,8 +35,10 @@
 //! Two environment variables drive the test and `cargo xtask iar-save crosscheck`
 //! sets both in turn, so an ordinary `cargo test` run does the writer half only.
 //! `FERROAN_IAR_SAVE_ARCHIVES` names the directory to write into; with it unset
-//! the writer runs into a temporary directory and stops, which still exercises
-//! the half every mutation of it has to break. `FERROAN_IAR_SAVE_LOADED` names the
+//! the writer runs into a temporary directory of its own process — keyed on the
+//! process id and removed on drop, so two concurrent test runs on one host cannot
+//! clear each other's archives — and stops, which still exercises the half every
+//! mutation of it has to break. `FERROAN_IAR_SAVE_LOADED` names the
 //! record the oracle wrote and turns the run into the compare half.
 
 use std::io::Write as _;
@@ -55,23 +57,70 @@ const ARCHIVES: &str = "FERROAN_IAR_SAVE_ARCHIVES";
 /// The compare half's: the record the pinned loader wrote.
 const LOADED: &str = "FERROAN_IAR_SAVE_LOADED";
 
+/// The directory the writer half writes its archives into, and whether this test
+/// owns it.
+///
+/// `cargo xtask iar-save crosscheck` names the directory with [`ARCHIVES`] and
+/// runs the compare half against it afterwards, so that one outlives the test and
+/// is never removed here. The fallback exists only for an ordinary `cargo test`
+/// or `cargo xtask check` run, where nothing reads it, and it is keyed on the
+/// process id: under one fixed name in the shared temp directory, two concurrent
+/// `ferroan-scene` test runs on one host — the normal state of this repository's
+/// build machines, several lanes building at once — clear and recreate each
+/// other's directory between the `remove_dir_all` and the writes, and one of them
+/// then fails for a reason unrelated to the code. `save.rs`'s test module already
+/// keys its `Scratch` directory on the process id and removes it on drop; this is
+/// the same rule for the one directory this test falls back to, armed only when
+/// the test owns it, so a panic leaves nothing behind either.
+struct WriterDir {
+    path: PathBuf,
+    owned: bool,
+}
+
+impl WriterDir {
+    fn open() -> Self {
+        // The task's directory when it set one and must keep it, and a
+        // per-process temporary directory when it did not.
+        let (path, owned) = match std::env::var_os(ARCHIVES) {
+            Some(dir) => (PathBuf::from(dir), false),
+            None => (
+                std::env::temp_dir().join(format!(
+                    "ferroan-iar-save-crosscheck-{}",
+                    std::process::id()
+                )),
+                true,
+            ),
+        };
+        // Cleared either way, as before: the writer half writes the whole set
+        // from scratch, so an archive left by an earlier fixture would otherwise
+        // sit beside the ones this run wrote in the task's directory.
+        if path.exists() {
+            std::fs::remove_dir_all(&path)
+                .unwrap_or_else(|error| panic!("cannot clear {}: {error}", path.display()));
+        }
+        std::fs::create_dir_all(&path)
+            .unwrap_or_else(|error| panic!("cannot create {}: {error}", path.display()));
+        WriterDir { path, owned }
+    }
+}
+
+impl Drop for WriterDir {
+    fn drop(&mut self) {
+        if self.owned {
+            let _ = std::fs::remove_dir_all(&self.path);
+        }
+    }
+}
+
 #[test]
 fn the_pin_loads_the_archive_ferroan_wrote() {
     let Some(loaded) = std::env::var_os(LOADED) else {
         // The writer half. `cargo xtask iar-save crosscheck` sets both variables
         // in that order; an ordinary test run stops here, into a temporary
-        // directory, which still exercises the half every mutation of it has to
-        // break.
-        let dir = std::env::var_os(ARCHIVES)
-            .map(PathBuf::from)
-            .unwrap_or_else(|| std::env::temp_dir().join("ferroan-iar-save-crosscheck-writer"));
-        if dir.exists() {
-            std::fs::remove_dir_all(&dir)
-                .unwrap_or_else(|error| panic!("cannot clear {}: {error}", dir.display()));
-        }
-        std::fs::create_dir_all(&dir)
-            .unwrap_or_else(|error| panic!("cannot create {}: {error}", dir.display()));
-        write_archives(&dir);
+        // directory of this process, which still exercises the half every
+        // mutation of it has to break.
+        let dir = WriterDir::open();
+        write_archives(&dir.path);
         return;
     };
     // The compare half: the archives and the manifest are already on disk from
