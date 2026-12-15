@@ -196,7 +196,9 @@ internal static partial class Program
         new("la-eps-edge", "00000000-0000-0000-0000-000046700005", Quaternion.Identity, false, false,
             new[] { "llLookAt(<12.5, 40.02, 23.0>, 1.0, 0.1);" }),
         // 2^60 out on x: the normalize divide at the far edge, exact in binary
-        // at every step (1e40 is finite as a float, 2^60 over 2^60 is 1).
+        // at every step — the squared length 2^120 (near 1.3e36) is finite in a
+        // float, and 2^60 over 2^60 is 1. Farther the square overflows: the
+        // probe's 1e20 case (square 1e40, infinite in a float) answers identity.
         new("la-far", "00000000-0000-0000-0000-000046700006", Quaternion.Identity, false, false,
             new[] { "llLookAt(<1152921504606846976.0, 40.0, 23.0>, 1.0, 0.1);" }),
         // The direct llRotLookAt write on a non-physical root: the root's own
