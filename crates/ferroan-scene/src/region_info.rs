@@ -308,6 +308,10 @@ impl RegionInfoSettings {
 pub struct EstateInfo {
     /// `EstateID` (45), default 0.
     pub estate_id: u32,
+    /// `EstateName` (52), default "My Estate" — the fresh settings' name,
+    /// which `llGetEnv`'s `estate_name` answers (LSLSystemAPI.cs 16926,
+    /// Q460). A stored row replaces it with the row's name.
+    pub estate_name: String,
     /// `ParentEstateID` (80), default 1.
     pub parent_estate_id: u32,
     /// `PricePerMeter` (94), default 1.
@@ -336,6 +340,7 @@ impl Default for EstateInfo {
     fn default() -> Self {
         Self {
             estate_id: 0,
+            estate_name: "My Estate".to_owned(),
             parent_estate_id: 1,
             price_per_meter: 1,
             redirect_grid_x: 0,
@@ -356,6 +361,7 @@ impl EstateInfo {
     fn from_stored(estate: &StoredEstate) -> Self {
         Self {
             estate_id: estate.estate_id,
+            estate_name: estate.name.clone(),
             parent_estate_id: estate.parent_estate_id,
             price_per_meter: estate.price_per_meter,
             redirect_grid_x: estate.redirect_grid_x,
@@ -516,14 +522,10 @@ impl RegionInfoModel {
     /// `Util.ConvertMaturityToAccessLevel((uint)RegionSettings.Maturity)`
     /// (`Util.cs` 2669-2687): 0 is 13, 1 is 21, 2 is 42 and every other value
     /// is 0. A negative maturity casts to a huge `uint` in C# and so lands on
-    /// the same 0.
+    /// the same 0. The single port lives in [`crate::parcels::info`], which
+    /// the `ParcelInfoReply` chain reads as well (Q701b).
     pub fn sim_access(&self) -> u8 {
-        match u32::try_from(self.settings.maturity) {
-            Ok(0) => 13,
-            Ok(1) => 21,
-            Ok(2) => 42,
-            Ok(_) | Err(_) => 0,
-        }
+        crate::parcels::info::maturity_to_access(self.settings.maturity)
     }
 
     /// `LLClientView.SendRegionInfoToEstateMenu` (6635-6677) fed by
