@@ -1,0 +1,5 @@
+# TB251
+
+| # | Found | C# file (revision) | What goes wrong | Who depends on it | Ferroan does | Upstream |
+| --- | --- | --- | --- | --- | --- | --- |
+| TB251 | 6 Dec 2026, Q396 | Nini 0.9.2.16 `ConfigSourceBase.Expand` / `IniConfigSource.ExpandKeyValues` (`nini-core`), called when Tranquillity loads INI | `Expand` replaces `${...}` in a loop with no size cap and no iteration cap. The self-check is only `search == key`. On key `key`, the value `${section|key}ey=${section|key}` looks up that same key and each replacement reinserts both tokens, so the string grows until allocation fails. Seen on .NET 10.0.14: `ExpandKeyValues` of that 45-byte value ends the process with `System.OutOfMemoryException` when the address space is capped at 3.5 GB. The same call turns `${other}` and `${section|key}` into the looked-up text (`hello`). The fuzzer died allocating 4,563,402,740 bytes. | No viewer depends on the process dying. Shipped INI values are short. | Refuse a substitution whose next string would pass 16 MiB (`config.expand-bytes`, D160) before allocating it. The 4096-step cap remains for a substitution that stays small and never closes. | Not filed. |
