@@ -50,6 +50,13 @@ pub enum TerrainError {
     /// start, as the backup interval does not (`region.backup-frames`, Q382).
     #[error("terrain tick configuration: {0}")]
     TerrainConfig(String),
+    /// The region ini's notecard knobs could not be read: `NotecardThrottle`,
+    /// `NotecardPause` or `NotecardCache` is neither `true` nor `false`, or
+    /// `NotecardLineReadCharsMax` is not a signed 32-bit integer. The pin's
+    /// Nini reads throw the same way (`PhloxEngine.cs` 304-323, the lazy cap
+    /// at `LSLSystemAPI.cs` 466-485), and the region does not start (Q375).
+    #[error("notecard configuration: {0}")]
+    Notecard(#[from] crate::notecard::NotecardConfigError),
 }
 
 #[derive(Debug, Error)]

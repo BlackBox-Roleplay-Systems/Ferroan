@@ -32,6 +32,7 @@ pub mod land_properties;
 pub use ferroan_services::library;
 pub mod lsl_http;
 pub mod names;
+pub mod notecard_drive;
 pub mod object_cross;
 pub mod object_media;
 pub mod objects;
