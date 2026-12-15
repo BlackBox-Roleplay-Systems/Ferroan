@@ -244,6 +244,23 @@ fn compare(loaded: &Path, manifest: &Path) {
             want["load_count"].as_u64(),
             "{context}: the load count differs"
         );
+        // The event's two exception fields are recorded on both sides and compared
+        // here as whole values, the way the logs and the tree are: the fixture from
+        // the pin loading its own archive, the oracle's `LoadedNode` from the pin
+        // loading the archive Ferroan wrote. Without them "the loaded event" in this
+        // module's documentation, in `xtask/src/iar_save_crosscheck.rs` and in
+        // docs/TESTING.md would claim four fields and deliver two, and an archive
+        // that loads into a *different* failure than the pin's own would still
+        // pass. A whole-value compare rather than an `as_str()` one so a field that
+        // arrives as something other than a string or a null fails here too.
+        assert_eq!(
+            event["exception"], want["exception"],
+            "{context}: the loaded event's exception differs"
+        );
+        assert_eq!(
+            event["exception_type"], want["exception_type"],
+            "{context}: the loaded event's exception type differs"
+        );
         compare_rows(
             expected["logs"]
                 .as_array()
