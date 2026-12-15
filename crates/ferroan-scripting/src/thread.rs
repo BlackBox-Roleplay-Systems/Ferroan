@@ -2040,6 +2040,16 @@ fn clear_session_queues(held: &mut RegionHeld) -> Vec<(RanEvent, bool)> {
                 ObjectEvent::LandCollision => RanEvent::LandCollision,
                 ObjectEvent::LandCollisionEnd => RanEvent::LandCollisionEnd,
             },
+            // The dataserver kind is Q375's and arrived after this match was
+            // written. The pin posts a dataserver answer through the same
+            // `PostObjectEvent` path as every other kind (Dataserver.cs 255),
+            // into the one `EventQueue` `RuntimeState.QueueEvent` keeps, whose
+            // own queue-full log counts DATASERVER and TOUCH_START together
+            // (PhloxExecutionScheduler.cs 1981). `Reset` signals each queued
+            // `PostedEvent` and clears it whatever its kind (RuntimeState.cs
+            // 410-423), so an answer still queued at a reset leaves with the
+            // clear and reports `FERROAN_RAN_DATASERVER` (16).
+            SessionPost::Dataserver(_) => RanEvent::Dataserver,
         };
         dropped.push((event, false));
     }
