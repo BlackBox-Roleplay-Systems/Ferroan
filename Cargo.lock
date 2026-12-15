@@ -740,6 +740,8 @@ dependencies = [
  "ferroan-http",
  "ferroan-log",
  "ferroan-services",
+ "flate2",
+ "serde_json",
  "tokio",
  "tracing",
 ]
