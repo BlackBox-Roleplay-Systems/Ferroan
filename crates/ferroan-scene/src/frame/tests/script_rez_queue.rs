@@ -402,16 +402,32 @@ fn the_dispatch_arms_carry_a_call_and_the_workers_asset() {
     );
 }
 
-/// The pin looks the item up in the calling part's own inventory and removes it
-/// from the same part; Ferroan's stored removal takes a root local id, so a
-/// script living in a linkset child holds an item the write cannot reach. The
-/// answer must then say it consumed nothing rather than report a removal that
-/// did not happen, while the object still rezzes — 3364–3368 takes the item out
-/// *before* placing, and a refusal here would refuse a rez the pin allows.
+/// The pin reads and writes the calling part's own inventory twice:
+/// `FindInventoryItem` searches `m_host.TaskInventory` (`LSLSystemAPI.cs`
+/// 19520–19527) and `Scene.RezObject` 3364–3368 takes the no-copy row out of
+/// `sourcePart.Inventory` before placing. The stored removal takes the calling
+/// part's local id, so the row leaves the child that holds it, the answer
+/// reports the consumption, and the row's next call answers the lookup's miss
+/// — the pin's close on rezzing the same no-copy item twice.
 #[test]
-fn a_no_copy_item_a_child_holds_is_rezzed_without_being_reported_consumed() {
+fn a_no_copy_item_a_child_holds_is_rezzed_and_taken_from_the_child() {
     let (scene, mut queue) = child_scene();
     scene.objects.set_bypass_permissions(false);
+    let child = scene
+        .objects
+        .local_id_of_uuid(Uuid::from_u128(HOST))
+        .expect("the child is in the scene");
+    let root = scene
+        .objects
+        .root_local(child)
+        .expect("the linkset has a root");
+    assert_ne!(root, child, "the fixture must be a linkset, not one prim");
+    let serial_before = scene
+        .objects
+        .parts_of(child)
+        .map(|(part, _)| part.inventory_serial)
+        .expect("the child is in the scene");
+    let crc_before = wire_crc_of(&scene, child);
     let job = {
         let (tx, _rx) = oneshot_pair();
         scene.script_rez_call(request("box", AT), tx);
@@ -423,27 +439,28 @@ fn a_no_copy_item_a_child_holds_is_rezzed_without_being_reported_consumed() {
     let placed = scene.script_rez_place(job, pin_asset());
     assert!(placed.rezzed(), "the object must still place");
     assert_eq!(placed.roots.len(), 1);
-    assert!(!placed.consumed, "the root holds no such row to take");
-    assert_eq!(placed.consumed_id, None);
+    assert!(placed.consumed, "3364–3368 took the row out of the child");
+    assert_eq!(placed.consumed_id, Some(Uuid::from_u128(ITEM)));
 
-    // The miss is the removal's reach and not the item's absence: the child
-    // still holds it and the root never did.
-    let child = scene
+    // The row left the part that held it and stepped that part's two counters:
+    // the inventory serial once per removal (1490) and the block's wire CRC by
+    // the removal's `ScheduleFullUpdate` (1494). The root, which never held
+    // the row, is untouched.
+    let child_after = scene
         .objects
-        .local_id_of_uuid(Uuid::from_u128(HOST))
+        .parts_of(child)
+        .map(|(part, _)| (part.items.len(), part.inventory_serial))
         .expect("the child is in the scene");
-    let root = scene
-        .objects
-        .root_local(child)
-        .expect("the linkset has a root");
-    assert_ne!(root, child, "the fixture must be a linkset, not one prim");
+    assert_eq!(child_after.0, 0, "the child no longer holds the item");
     assert_eq!(
-        scene
-            .objects
-            .parts_of(child)
-            .map(|(part, _)| part.items.len()),
-        Some(1),
-        "the child still holds the item"
+        child_after.1,
+        Some(serial_before.unwrap_or(0).wrapping_add(1)),
+        "the removal stepped the child's serial"
+    );
+    assert_eq!(
+        wire_crc_of(&scene, child),
+        crc_before.wrapping_add(1),
+        "the child's revised block carries the full-update step"
     );
     assert_eq!(
         scene
@@ -453,6 +470,40 @@ fn a_no_copy_item_a_child_holds_is_rezzed_without_being_reported_consumed() {
         Some(0),
         "the root never held it"
     );
+
+    // The pin's close on the unlimited rez: the row is gone from the calling
+    // part's inventory, so the next call answers the lookup's miss — the
+    // not-found text and the sleep of `RezChecked` 6472–6477 — and nothing
+    // reaches the queue.
+    let (tx, mut rx) = oneshot_pair();
+    scene.script_rez_call(request("box", AT), tx);
+    let answer = rx
+        .try_recv()
+        .expect("the refusal answers without the queue");
+    assert_eq!(answer.refusal, Some(Refusal::ItemNotFound));
+    assert_eq!(
+        answer.error.as_deref(),
+        Some("Unable to create requested object. Inventory item 'box' not found.")
+    );
+    assert_eq!(answer.sleep_ms, 100);
+    assert!(
+        queue.try_recv().is_err(),
+        "the second call must not reach the worker"
+    );
+}
+
+/// The wire CRC of one part's pending full update, read through the same view
+/// the stored removal writes.
+fn wire_crc_of(scene: &Scene, local_id: u32) -> u32 {
+    scene
+        .objects
+        .view(local_id)
+        .expect("the part is in the scene")
+        .update
+        .as_ref()
+        .as_ref()
+        .expect("the block builds")
+        .wire_crc()
 }
 
 /// 6493 quotes `m_host.ParentGroup.Name`, and `SceneObjectGroup.Name` is

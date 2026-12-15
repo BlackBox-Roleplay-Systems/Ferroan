@@ -13198,23 +13198,24 @@ impl Scene {
             return refused(script_rez::Refusal::RezFailed);
         };
         // `Scene.RezObject` 3364–3368 took a no-copy item out of the prim's
-        // inventory before placing anything. The pin removes from
-        // `sourcePart.Inventory`, the calling part's own, and its lookup at
-        // 19522 reads the same inventory, so the guard above and the pin agree
-        // on which part holds the row. Ferroan's stored removal does not:
-        // `remove_task_items` takes a root local id and revises the root's
-        // block (`stored_scene.rs` 4865–4896), so a script living in a linkset
-        // child holds an item this write cannot reach. The answer therefore
-        // reports the consumption only when the row actually left, and the miss
-        // is logged rather than answered as a removal that did not happen.
-        // docs/found/Q450d.md names the case as a divergence.
+        // inventory before placing anything: `RemoveInventoryItem` on
+        // `sourcePart.Inventory`, the calling part's own inventory — the same
+        // part the pin's lookup reads (`FindInventoryItem`,
+        // `LSLSystemAPI.cs` 19520–19527) and the same part the guard above
+        // checked. The stored removal takes that part's local id and revises
+        // that part's block, so a no-copy item a linkset child holds leaves
+        // the child and the answer reports the consumption. The row's next
+        // call then finds nothing in the part's inventory and answers the
+        // lookup's miss, which is the pin's close on rezzing the same no-copy
+        // item twice. The miss below cannot fire on the frame thread — the
+        // guard read this same inventory moments ago — and stays so the
+        // answer never reports a removal that did not happen.
         let mut consumed = placed.consumed;
         let mut consumed_id = placed.consumed_id;
         if let Some(id) = consumed_id {
-            let root = self.objects.root_local(local_id).unwrap_or(local_id);
             let removed = self
                 .objects
-                .remove_task_items(root, std::slice::from_ref(&id));
+                .remove_task_items(local_id, std::slice::from_ref(&id));
             if removed == 0 {
                 log::warn!(
                     "ferroan-scene: the no-copy item {} was not in the source prim's inventory; nothing was consumed",
