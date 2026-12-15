@@ -185,6 +185,18 @@ fn hinted_advance(advance: f32, size: f32, units_per_em: f32) -> f64 {
 /// width is the max over the lines of the summed per-glyph hinted advances —
 /// the module doc carries what the recording pins about each of those three
 /// rules.
+///
+/// The text is the script string `osGetDrawStringSize` carries (`OSSL_Api.cs`
+/// 1474–1486) once the wiring row Q524 (P4.G16.3) binds the function; this row
+/// binds no OSSL function and no script string reaches it yet. What this
+/// function allocates from that string is the line list and nothing more —
+/// borrowed slices in the common case, and the normalised copy [`text_lines`]
+/// documents when the text carries `\r\n`, which is the pin's own
+/// normalisation (`VectorRenderModule.cs` 181–184, where `TextLines` copies
+/// the text into a `string[]` at every call) — so the byte bound on the
+/// argument is the caller's, and Q524 owns it, named in the
+/// `modules.dynamic-texture-cache-entries` row of docs/LIMITS.md the same way
+/// the draw-list bound is delegated there.
 pub fn string_size(font: &TextFont, text: &str, size: f32) -> (f64, f64) {
     let lines = text_lines(text);
     let line_count = lines.len() as f32;
