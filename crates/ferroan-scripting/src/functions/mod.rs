@@ -833,7 +833,7 @@ fn display(value: &LslValue) -> String {
 /// the components of a vector and rotation specifier, because the pin keys
 /// those members with `spec.ToString()` under the same culture
 /// (`LSLSystemAPI.cs` 18066–18069, 18108, 18120).
-pub(crate) fn single_text(value: f32, en_us: bool) -> String {
+pub fn single_text(value: f32, en_us: bool) -> String {
     if value.is_nan() {
         return "NaN".to_string();
     }

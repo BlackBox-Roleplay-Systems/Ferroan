@@ -66,3 +66,7 @@ cargo xtask vector-render verify
 `crates/ferroan-modules/src/draw/recordings.rs` replays the file: `every_recorded_parameter_string_walks_what_the_pin_walked`, `every_recorded_bitmap_is_the_one_the_pin_drew`, `the_integer_reads_match_the_pins_parse_int_param`, `the_colour_reads_match_the_pins_parse_color` and `named_colours_are_the_pins_dictionary`.
 
 The colour-name table in `named_colours.rs` is written from this file's `named_colors` section and checked against it by the test, so a stale table fails `cargo test` rather than passing quietly.
+
+## The codestream fixture (Q603)
+
+`codestream/pin-256.j2k` is not part of `draw.json`. It is the JPEG 2000 codestream the pin's own encoder writes for a fixed detailed bitmap at the pin's default 256 size, produced by [tools/vector-codestream-oracle](../../tools/vector-codestream-oracle/README.md) — CoreJ2K.Skia 2.4.2.112 reproducing `BuildEncoderConfig` (`VectorRenderModule.cs` 87–94) and calling the `J2kImage.ToBytes` `Draw` calls at 469 — and it is the pin's side of the encoding metric Q603 (P5.61a) lands: `crates/ferroan-modules/src/draw/codestream.rs` decodes it and the Ferroan codestream for the same input with one decoder and compares them at a mean absolute error of at most 3 per channel. [docs/found/Q603.md](../../docs/found/Q603.md) carries the measurement, and the finding that CoreJ2K's layer count is a function of the image size — one layer at 64, three at 128 and 256, four at 512 — which is why the comparison is cut at 256.
