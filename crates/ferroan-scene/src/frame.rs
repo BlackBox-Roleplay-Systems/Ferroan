@@ -1680,6 +1680,15 @@ pub(crate) enum Request {
         config: crate::npc::NpcModuleConfig,
         reply: oneshot::Sender<()>,
     },
+    /// The resolved `[Map]`/`[Startup]` `WorldMapModule` key, installed before
+    /// logins (Q740). The pin's `WorldMapModule.Initialise` and `AddRegion`
+    /// (WorldMapModule.cs 138-181) run before the first client, and the
+    /// `refreshmapvisibility` case's `RequestModuleInterface<IWorldMapModule>()`
+    /// (LLClientView.cs 11293) reads the registration they make.
+    WorldMapModule {
+        module: crate::map_refresh::WorldMapModule,
+        reply: oneshot::Sender<()>,
+    },
     /// `Scene.AddNewAgent(npcAvatar, PresenceType.Npc)`: seat an NPC root
     /// presence with no viewer circuit (Q627). P5.41's `CreateNPC` drives it.
     /// The answer is `None` when the NPC module is off, which is the
@@ -2281,6 +2290,16 @@ enum Inbound {
     /// `ISoundModule.TriggerSoundLimited` (`SoundModule.cs` 427–454). The
     /// script rows that call it are P4.G10.2 (Q488) and P4.G20.2 (Q539).
     SoundTriggerLimited(crate::sound::TriggerSoundLimited),
+    /// The (260) `refreshmapvisibility` estate command (Q740):
+    /// `HandleEstateOwnerMessage`'s case at LLClientView.cs 11290-11316,
+    /// past the estate gate the region's dispatch closure runs. The frame
+    /// runs the case's own checks — the world map module, the shared
+    /// cooldown static — the regeneration and the alert to `agent`. One
+    /// inbound slot, no answer: the case replies to nothing but the alert,
+    /// so a refused post is lost.
+    RefreshMapVisibility {
+        agent: Uuid,
+    },
 }
 
 /// `m_reprioritizationBusy` and the last position, draw and tick
@@ -2531,6 +2550,29 @@ struct Scene {
     /// resolved `[Economy]` section before logins. The default is the shipped
     /// region: the module registered with the Nini-default prices.
     money: crate::money::MoneyModule,
+    /// The world map module's registration on this scene
+    /// (`WorldMapModule.AddRegion`, WorldMapModule.cs 156-181), which the
+    /// `refreshmapvisibility` case's `RequestModuleInterface<IWorldMapModule>()`
+    /// stands in for (Q740). Installed from the resolved `[Map]`/`[Startup]`
+    /// `WorldMapModule` key before logins; the default is the shipped region:
+    /// the key commented out at `RegionServerDefaults.ini` 503, so it resolves
+    /// to its `"WorldMap"` default and the module registers.
+    world_map: crate::map_refresh::WorldMapModule,
+    /// The pin's `m_lastMapRegenTime` static (LLClientView.cs 11015): the
+    /// two-minute map regeneration cooldown every client's
+    /// `refreshmapvisibility` shares (Q740). The region is one process with
+    /// one frame, so this is that shared instance — the pin's static is
+    /// shared by every client and region in the process (11016), and every
+    /// circuit's command reaches this copy in turn on the frame thread.
+    map_regen: crate::map_refresh::MapRegenCooldown,
+    /// How many regenerations the `refreshmapvisibility` case has run
+    /// (Q740): the readout of the seam [`Self::regenerate_maptile`] is. The
+    /// pin's regeneration draws and stores the tile (Scene.cs 6427-6431,
+    /// WorldMapModule.cs 1526 onward); the tile bytes are part 2, P5.58
+    /// (Q674), and this count stands in for them until that row fills the
+    /// seam. It grows by one per completed regeneration, at most once per
+    /// cooldown per process, and nothing refuses on it.
+    maptile_regenerations: u64,
     /// `Scene.RegionInfo` with its `RegionSettings` and `EstateSettings`
     /// (Q616a), which the `RegionInfo` packet reads. Installed before logins
     /// and replaced when a write lands.
@@ -3493,6 +3535,9 @@ impl TerrainFrame {
             stats_region_flags: 0,
             external_hostname: String::new(),
             money: crate::money::MoneyModule::default(),
+            world_map: crate::map_refresh::WorldMapModule::default(),
+            map_regen: crate::map_refresh::MapRegenCooldown::default(),
+            maptile_regenerations: 0,
             region_info: crate::region_info::RegionInfoModel::default(),
             sim_env,
             sim_geo: crate::simulator_data::SimulatorGeo::default(),
@@ -4968,6 +5013,30 @@ impl TerrainFrame {
         self.push(Inbound::SoundTriggerLimited(limited))
     }
 
+    /// The (260) `refreshmapvisibility` estate command (Q740). One inbound
+    /// slot, no answer: the case answers only with its alert to `agent`, so
+    /// a refused post is lost. The estate gate ran at the region's dispatch
+    /// closure before this post; the frame runs the case's own checks.
+    pub fn refresh_map_visibility(&self, agent: Uuid) -> Result<(), TerrainError> {
+        self.push(Inbound::RefreshMapVisibility { agent })
+    }
+
+    /// Install the region's world map module registration from the resolved
+    /// `[Map]`/`[Startup]` `WorldMapModule` key (Q740). The region calls this
+    /// once at startup, before logins, as the pin's `WorldMapModule.Initialise`
+    /// and `AddRegion` run before the first client. The default until then is
+    /// the shipped region: the key commented out at `RegionServerDefaults.ini`
+    /// 503, so it resolves to its `"WorldMap"` default and the module
+    /// registers.
+    pub fn set_world_map_module(
+        &self,
+        module: crate::map_refresh::WorldMapModule,
+    ) -> Result<Pending<()>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::WorldMapModule { module, reply })?;
+        Ok(answer)
+    }
+
     /// `ObjectLink`. One inbound slot, no answer. A refused post is lost.
     pub fn object_link(
         &self,
@@ -6390,6 +6459,7 @@ fn apply(post: Inbound, scene: &mut Scene) {
         }
         Inbound::SoundTrigger(sound) => scene.trigger_sound(&sound),
         Inbound::SoundTriggerLimited(limited) => scene.trigger_sound_limited(&limited),
+        Inbound::RefreshMapVisibility { agent } => scene.refresh_map_visibility(agent),
         Inbound::ObjectLink {
             agent,
             parent,
@@ -6986,6 +7056,10 @@ fn answer(
         }
         Request::NpcConfig { config, reply } => {
             scene.npc = crate::npc::NpcModule::new(config);
+            let _ = reply.send(());
+        }
+        Request::WorldMapModule { module, reply } => {
+            scene.world_map = module;
             let _ = reply.send(());
         }
         Request::AddNpc { agent, pose, reply } => {
@@ -9538,6 +9612,75 @@ impl Scene {
                 }),
             );
         }
+    }
+
+    /// `HandleEstateOwnerMessage`'s `refreshmapvisibility` case
+    /// (LLClientView.cs 11290-11316, Q740), past the estate gate the region's
+    /// dispatch closure runs. The case's own checks run here in the pin's
+    /// order — the world map module (11293), the shared cooldown static's
+    /// sentinel (11299) and the two-minute wait (11305-11306) — and the
+    /// winner is an alert to `agent` and, on the wait having passed, the
+    /// regeneration (11313), the success alert (11314) and the stored
+    /// timestamp (11315).
+    ///
+    /// The pin runs the case on the client's packet job queue, where a
+    /// regeneration that throws leaves the sentinel up for every later
+    /// command; Ferroan's regeneration is synchronous on the frame thread and
+    /// cannot fail until P5.58 (Q674) fills [`Self::regenerate_maptile`], so
+    /// the sentinel's window is the frame step itself and the in-progress
+    /// alert is the seam's failure path, driven directly as the oracle drives
+    /// the pin's static.
+    fn refresh_map_visibility(&mut self, agent: Uuid) {
+        match self.map_regen.begin(self.world_map.enabled()) {
+            crate::map_refresh::RefreshVerdict::NotAvailable => {
+                self.send(
+                    &agent,
+                    AvatarPacket::Alert(crate::map_refresh::NOT_AVAILABLE.to_owned()),
+                );
+            }
+            crate::map_refresh::RefreshVerdict::InProgress => {
+                self.send(
+                    &agent,
+                    AvatarPacket::Alert(crate::map_refresh::IN_PROGRESS.to_owned()),
+                );
+            }
+            crate::map_refresh::RefreshVerdict::Cooldown => {
+                self.send(
+                    &agent,
+                    AvatarPacket::Alert(crate::map_refresh::COOLDOWN.to_owned()),
+                );
+            }
+            crate::map_refresh::RefreshVerdict::Regenerate { now } => {
+                // 11312 set the sentinel; 11313 runs the regeneration, 11314
+                // alerts and 11315 stores the command's own `now`. A
+                // regeneration that throws must skip the alert and the store,
+                // leaving the sentinel up — the shape P5.58's body takes when
+                // it can fail.
+                self.regenerate_maptile();
+                self.send(
+                    &agent,
+                    AvatarPacket::Alert(crate::map_refresh::GENERATED.to_owned()),
+                );
+                self.map_regen.complete(now);
+            }
+        }
+    }
+
+    /// The regeneration the `refreshmapvisibility` case asks for (11313):
+    /// the pin's `Scene.RegenerateMaptileAndReregister` (Scene.cs
+    /// 6481-6499) draws and stores the tile through the world map module
+    /// (`RegenerateMaptile`, 6427-6431, into `WorldMapModule.GenerateMaptile`,
+    /// WorldMapModule.cs 1526 onward), compacts the heap, re-registers the
+    /// region so the grid learns the new tile's id, and restarts the
+    /// generation timer. The tile bytes are part 2, P5.58 (Q674), and this
+    /// seam is where that row lands them; until then the regeneration runs
+    /// and counts, which is the readout [`Self::maptile_regenerations`] is.
+    fn regenerate_maptile(&mut self) {
+        self.maptile_regenerations += 1;
+        tracing::info!(
+            maptile_regenerations = self.maptile_regenerations,
+            "map tile regeneration requested by the estate command"
+        );
     }
 
     fn is_root(&self, agent: &Uuid) -> bool {
@@ -19779,6 +19922,9 @@ mod tests {
             stats_region_flags: 0,
             external_hostname: String::new(),
             money: crate::money::MoneyModule::default(),
+            world_map: crate::map_refresh::WorldMapModule::default(),
+            map_regen: crate::map_refresh::MapRegenCooldown::default(),
+            maptile_regenerations: 0,
             region_info: crate::region_info::RegionInfoModel::default(),
             sim_env: test_sim_env(),
             sim_geo: crate::simulator_data::SimulatorGeo::default(),
@@ -35353,6 +35499,9 @@ mod tests {
             stats_region_flags: 0,
             external_hostname: String::new(),
             money: crate::money::MoneyModule::default(),
+            world_map: crate::map_refresh::WorldMapModule::default(),
+            map_regen: crate::map_refresh::MapRegenCooldown::default(),
+            maptile_regenerations: 0,
             region_info: crate::region_info::RegionInfoModel::default(),
             sim_env: test_sim_env(),
             sim_geo: crate::simulator_data::SimulatorGeo::default(),
@@ -45579,6 +45728,91 @@ mod tests {
 
     fn estate(owner: Uuid) -> crate::parcels::ParcelMap {
         crate::parcels::ParcelMap::test_cover(owner, 1 | 2 | 8 | (1 << 13) | (1 << 27) | (1 << 29))
+    }
+
+    /// Q740: the `refreshmapvisibility` case's success path through the
+    /// frame. The first command of the process regenerates (the pin's
+    /// `Double.MinValue` start, LLClientView.cs 11015), alerts
+    /// `Terrain map generated` (11314) and counts the regeneration; a
+    /// second command — a second client's, on the one shared cooldown —
+    /// inside the two-minute wait alerts the wait text (11308) and
+    /// regenerates nothing.
+    #[test]
+    fn the_refresh_command_regenerates_once_and_holds_the_wait() {
+        let mut scene = object_scene(vec![], crate::culling::settings(false, false, 5000.0, 32.0));
+        let first = Uuid::from_u128(0x740_0001);
+        let second = Uuid::from_u128(0x740_0002);
+        let first_feed = open_stored_viewer(&mut scene, first);
+        let second_feed = open_stored_viewer(&mut scene, second);
+        let _ = first_feed.take_avatar_packets(usize::MAX);
+        let _ = second_feed.take_avatar_packets(usize::MAX);
+
+        apply(Inbound::RefreshMapVisibility { agent: first }, &mut scene);
+        assert_eq!(
+            alert_texts(&first_feed),
+            vec![crate::map_refresh::GENERATED.to_owned()]
+        );
+        assert_eq!(scene.maptile_regenerations, 1);
+
+        // The shared cooldown: the second client's command inside the wait
+        // answers the wait text, and the regeneration count stands.
+        apply(Inbound::RefreshMapVisibility { agent: second }, &mut scene);
+        assert_eq!(
+            alert_texts(&second_feed),
+            vec![crate::map_refresh::COOLDOWN.to_owned()]
+        );
+        assert_eq!(scene.maptile_regenerations, 1);
+        // And the first client is inside its own wait too.
+        apply(Inbound::RefreshMapVisibility { agent: first }, &mut scene);
+        assert_eq!(
+            alert_texts(&first_feed),
+            vec![crate::map_refresh::COOLDOWN.to_owned()]
+        );
+    }
+
+    /// Q740: the case's first check is the world map module's registration
+    /// (LLClientView.cs 11293-11298). A region whose `[Map]`/`[Startup]`
+    /// key names no module answers the missing-generator alert — the
+    /// misspelling included (11296) — whatever the cooldown holds, and
+    /// regenerates nothing.
+    #[test]
+    fn the_missing_module_alerts_before_the_cooldown() {
+        let mut scene = object_scene(vec![], crate::culling::settings(false, false, 5000.0, 32.0));
+        let agent = Uuid::from_u128(0x740_0003);
+        let feed = open_stored_viewer(&mut scene, agent);
+        let _ = feed.take_avatar_packets(usize::MAX);
+        scene.world_map = crate::map_refresh::WorldMapModule::new(false);
+        // The sentinel up and the wait passed both still answer the missing
+        // module: 11293 runs before 11299 and 11305.
+        scene.map_regen.set_last_for_test(f64::MAX);
+
+        apply(Inbound::RefreshMapVisibility { agent }, &mut scene);
+        assert_eq!(
+            alert_texts(&feed),
+            vec![crate::map_refresh::NOT_AVAILABLE.to_owned()]
+        );
+        assert_eq!(scene.maptile_regenerations, 0);
+    }
+
+    /// Q740: the sentinel's alert. A regeneration in progress — or an
+    /// earlier one that threw and left the sentinel up, the pin's
+    /// `RegenerateMaptileAndReregister` exception path (Scene.cs
+    /// 6493-6495) — answers `Terrain map generation still in progress`
+    /// (LLClientView.cs 11299-11303) and runs nothing.
+    #[test]
+    fn the_sentinel_answers_in_progress() {
+        let mut scene = object_scene(vec![], crate::culling::settings(false, false, 5000.0, 32.0));
+        let agent = Uuid::from_u128(0x740_0004);
+        let feed = open_stored_viewer(&mut scene, agent);
+        let _ = feed.take_avatar_packets(usize::MAX);
+        scene.map_regen.set_last_for_test(f64::MAX);
+
+        apply(Inbound::RefreshMapVisibility { agent }, &mut scene);
+        assert_eq!(
+            alert_texts(&feed),
+            vec![crate::map_refresh::IN_PROGRESS.to_owned()]
+        );
+        assert_eq!(scene.maptile_regenerations, 0);
     }
 
     /// A real ray onto another prim uses the hit point. An intersection flag
