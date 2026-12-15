@@ -44043,4 +44043,166 @@ mod tests {
             "the refused re-place recreated the body"
         );
     }
+
+    /// Q195 self-review (finding 2, its coverage half): `wake_what_rests_on`
+    /// is `WakeWhatRestsOn` (`JoltPrim.cs` 1129–1136) with `WakePrimsAround`
+    /// (`JoltScene.cs` 3440–3464): the physical prims whose bodies overlap the
+    /// deck's box grown by the wake margin, at the old pose and the new, are
+    /// activated at their roots — `WakeAfterSupportMoved` (1139) into
+    /// `WakeBody`'s `MayWake` (1370–1376). The predicate reads
+    /// `held.weld.is_some() && !held.pending`, which is the pin's
+    /// `_isPhysical && !_activationPending`: every dynamic part takes a weld
+    /// record at placement and a static or kinematic part holds `None`, so a
+    /// physical prim standing alone on the deck is woken — the finding's
+    /// defect half read the weld record as a linkset-only thing, and the
+    /// selected clause has no counterpart because this scene holds no
+    /// selection. Its coverage half stands: the shuttle's rider is a character,
+    /// not a prim, and no test of the item rested a body on the deck, so the
+    /// branch was unobserved. This puts a lone physical box to sleep on the
+    /// deck and asserts it is woken at each wake site — the hint on
+    /// (`Act::MakeKinematic`, twice), the hint off with no pose waiting
+    /// (`end_hint`) and the jump landing (`step_supports`) — an object left
+    /// asleep on a platform moved away would hang in the air until something
+    /// else woke it, the comment's whole reason. The waits are bounded and
+    /// fail loudly, as the resize test's witness box does.
+    #[test]
+    fn keyframed_support_wakes_the_physical_prim_sleeping_on_it() {
+        let _hold = hold_jolt();
+        let (physics, deck, at, _deck) = keyframed_seam_scene("");
+        let dt = (1.0 / HEARTBEAT_HZ) as f32;
+        const BOX: u32 = 1001;
+        let deck_body = || {
+            physics
+                .scene_prim_body_state(deck)
+                .expect("body read")
+                .expect("the deck is placed")
+        };
+        let box_active = || {
+            physics
+                .scene_prim_body_state(BOX)
+                .expect("body read")
+                .expect("the box is placed")
+                .active
+        };
+        // Heartbeat until the box sleeps, bounded so the wait fails loudly
+        // rather than testing nothing if the box never settles.
+        fn settle(physics: &crate::Physics, local: u32, dt: f32, label: &str) {
+            for _ in 0..300 {
+                physics.heartbeat(f64::from(dt)).expect("heartbeat");
+                let state = physics
+                    .scene_prim_body_state(local)
+                    .expect("body read")
+                    .expect("the part is placed");
+                if !state.active {
+                    return;
+                }
+            }
+            panic!("the witness box never slept {label}");
+        }
+        // The witness: a half-metre dynamic box, its bottom exactly on the
+        // deck's top as the resize recording places its parts — inside the
+        // deck's wake box (9.9 × 9.9 × 0.3 grown by the 0.05 margin) the
+        // moment it sleeps.
+        let witness = ScenePrim {
+            local: BOX,
+            shape: ScenePrimShape::Analytic(crate::AnalyticShape::Box {
+                half: [0.25, 0.25, 0.25],
+            }),
+            position: [at[0], at[1], at[2] + 0.15 + 0.25],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            sensor: false,
+            phantom: false,
+            physical: true,
+            convex: false,
+            shape_none: false,
+            dynamics: Some(crate::PrimDynamics {
+                density: 1000.0,
+                gravity_modifier: 1.0,
+                buoyancy: 0.0,
+            }),
+            link_root: BOX,
+            friction: 0.6,
+            restitution: 0.5,
+        };
+        assert_eq!(
+            physics
+                .sync_scene_prims(Vec::new(), vec![witness])
+                .expect("sync"),
+            1,
+            "the witness box was not placed"
+        );
+        settle(&physics, BOX, dt, "on the deck");
+
+        // The hint on: `Act::MakeKinematic` recreates the deck body and wakes
+        // what rests on it at the object's pose. The read is the seam's own
+        // reply, before any heartbeat.
+        assert!(
+            physics.scene_prim_keyframed(deck, true).expect("hint on"),
+            "the hint on was refused"
+        );
+        let moving = deck_body();
+        assert_eq!(moving.motion, 1, "the hint did not make the deck kinematic");
+        assert!(
+            box_active(),
+            "the hint's recreation did not wake the sleeping box"
+        );
+        settle(&physics, BOX, dt, "again after the hint on");
+
+        // The hint off with no pose waiting: `Act::EndNow` parks the body and
+        // `end_hint` wakes at the object's pose, where the box still sleeps.
+        assert!(
+            physics.scene_prim_keyframed(deck, false).expect("hint off"),
+            "the hint off was refused"
+        );
+        assert!(
+            box_active(),
+            "the hint off did not wake the sleeping box"
+        );
+        let parked = deck_body();
+        assert_eq!(parked.motion, 0, "the hint off did not park the body");
+        settle(&physics, BOX, dt, "after the hint off");
+
+        // The hint on again, then the jump landing: the pose 50 m out is past
+        // this heartbeat's limit (`max(4.0, 40.0 * (1/11 + 0.1))` ≈ 7.6 m), so
+        // `step_supports` puts the body at the pose with no velocity and wakes
+        // at the old pose, where the box sleeps. The deck reads at the pose
+        // with its handle unstepped, so the wake cannot be vacuous.
+        assert!(
+            physics.scene_prim_keyframed(deck, true).expect("hint on again"),
+            "the second hint on was refused"
+        );
+        assert!(
+            box_active(),
+            "the second hint on did not wake the sleeping box"
+        );
+        settle(&physics, BOX, dt, "after the second hint on");
+        let handle = deck_body().handle;
+        let target = [at[0] + 50.0, at[1], at[2]];
+        assert!(
+            physics
+                .scene_prim_keyframed_pose(deck, target)
+                .expect("pose set"),
+            "the pose was refused on a moving support"
+        );
+        physics.heartbeat(f64::from(dt)).expect("heartbeat");
+        let landed = deck_body();
+        assert_eq!(
+            landed.motion, 1,
+            "the jump's landing made the deck non-kinematic"
+        );
+        assert_eq!(
+            landed.handle, handle,
+            "the jump's landing recreated the deck body"
+        );
+        for axis in 0..3 {
+            assert!(
+                (landed.position[axis] - target[axis]).abs() < 1e-3,
+                "the jump did not land the deck at the pose: {landed:?}"
+            );
+        }
+        assert!(
+            box_active(),
+            "the jump landing did not wake the sleeping box"
+        );
+    }
 }
