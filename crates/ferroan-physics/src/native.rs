@@ -43889,4 +43889,46 @@ mod tests {
             "the body did not move towards the pose: {followed:?}"
         );
     }
+
+    /// `[Jolt] KeyframedMotionCarriesRiders = false` reaches the hint's
+    /// refusal: the parsed setting (`jolt_config.rs`'s
+    /// `KeyframedMotionCarriesRiders`, compared against the pinned
+    /// `JoltConfig.FromConfig` in both polarities by the config oracle) is
+    /// passed into the scene at creation (`thread.rs`'s
+    /// `with_keyframed_motion_carries_riders`), and the hint arm of
+    /// `KinematicWanted` (`JoltPrim.Kinematic.cs` 137–139) refuses the hint
+    /// while the setting is off — the seam answers `false` as it answers
+    /// every refusal the pin makes silently, the body stays the static one it
+    /// is, and a pose set has no support to record. Dropping the pass-through
+    /// at the Engine's creation turns this red.
+    #[test]
+    fn keyframed_hint_is_refused_while_the_setting_is_off() {
+        let _hold = hold_jolt();
+        let (physics, deck, at) = keyframed_seam_scene("KeyframedMotionCarriesRiders = false\n");
+        let body = || {
+            physics
+                .scene_prim_body_state(deck)
+                .expect("body read")
+                .expect("the deck is placed")
+        };
+        let placed = body();
+        assert_eq!(placed.motion, 0, "the placed deck is not a static body");
+
+        assert!(
+            !physics.scene_prim_keyframed(deck, true).expect("hint on"),
+            "the hint was taken while KeyframedMotionCarriesRiders is off"
+        );
+        let refused = body();
+        assert_eq!(refused.motion, 0, "the refused hint moved the body");
+        assert_eq!(
+            refused.handle, placed.handle,
+            "the refused hint recreated the body"
+        );
+        assert!(
+            !physics
+                .scene_prim_keyframed_pose(deck, [at[0] + 1.0, at[1], at[2]])
+                .expect("pose set"),
+            "a pose was recorded on a part the refused hint left static"
+        );
+    }
 }
