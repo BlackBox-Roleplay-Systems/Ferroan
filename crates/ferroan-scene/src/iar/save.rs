@@ -26,7 +26,8 @@
 // Ported to Rust for Ferroan from
 //   Source/OpenSim.Region.CoreModules/Avatar/Inventory/Archiver/InventoryArchiveWriteRequest.cs
 //     (Execute 350-497, SaveInvItem 168-264, SaveInvFolder 274-316,
-//      CreateArchiveFolderName 533-565, CreateArchiveItemName 547-580,
+//      CreateArchiveFolderName 533-536 and 558-565,
+//      CreateArchiveItemName 547-550 and 573-580,
 //      CreateControlFile 587-623, SaveUsers 502-522 and its commented call
 //      463-464, the save-stream constructor 105-117)
 //   Source/OpenSim.Region.CoreModules/Avatar/Inventory/Archiver/InventoryArchiverModule.cs
