@@ -117,7 +117,15 @@ use crate::npc::{NpcAppearance, NpcCreate};
 /// create's own (`crate::npc::CREATE_ROUTE`).
 pub(crate) const CREATE_ROUTE: &str = "bot.create";
 
-/// Bytes one outfit name may carry at the bot create door (Q631,
+/// The route the two `os*SaveAppearance` doors report the same bound's refusals
+/// under (Q515). They charge it before [`OutfitStore::store_outfit`] would,
+/// because the store charges the same bound under [`CREATE_ROUTE`] and the
+/// report a region carries is the first one it sees; the two names tell the
+/// doors apart in the readout.
+pub(crate) const SAVE_ROUTE: &str = "bot.save-appearance";
+
+/// Bytes one outfit name may carry at the bot create door and at the two
+/// `os*SaveAppearance` doors (Q631 and Q515,
 /// `region.bot-outfit-name-bytes`). The pin reads no cap: the name is folded
 /// and hashed into the outfit key (326) and kept as a map key by the writes
 /// P5.47c ports. 255 is the class the pin writes the strings beside it in —
@@ -663,11 +671,14 @@ impl OutfitStore {
     /// name. Both maps are written together, as the pin's two `lock` blocks are
     /// (1612–1622, 1639–1647).
     ///
-    /// This row ports no caller: the writes are P5.47c's, and until then the
-    /// create's outfit branch is reachable only from a test. The answer is
-    /// whether the entry was stored, the shape the pin's `out reason` gives;
-    /// the bound is the same one the create door charges and reports under the
-    /// same route.
+    /// Q631 ported no caller: the writes were P5.47c's, and until Q515 the
+    /// create's outfit branch was reachable only from a test. Q515's
+    /// `save_outfit` is the first production caller, reached through the pin's
+    /// `SaveOutfitToDatabase` (1594-1625) by the four `os*SaveAppearance` forms,
+    /// and it charges the bound itself under [`SAVE_ROUTE`] before this runs so
+    /// the report names the door that hit it. The answer is whether the entry was
+    /// stored, the shape the pin's `out reason` gives; the bound is the same one
+    /// the create door charges and reports under [`CREATE_ROUTE`].
     pub fn store_outfit(
         &mut self,
         owner: Uuid,
