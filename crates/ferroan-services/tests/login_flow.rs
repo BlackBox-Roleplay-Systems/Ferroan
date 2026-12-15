@@ -467,6 +467,17 @@ async fn the_startup_reads_match_the_recording() {
                 opened.welcome_message,
                 "{id}: the configured or default welcome message differs, so the default or the 193 replacement is wrong"
             );
+            // The same text from the half that opens no connection: the pin's
+            // constructor left this field filled whether or not a download ran
+            // (120, 191–193), so `reads` owes the recording's answer too and
+            // not an empty one.
+            let read = startup::reads(&config)
+                .unwrap_or_else(|error| panic!("{id}: the recorded config refuses: {error}"));
+            assert_eq!(
+                read.welcome_message,
+                text_of(&case, "welcome_text"),
+                "{id}: the half that opens no connection did not answer the welcome message the pin stored"
+            );
         }
         checked += 1;
     }

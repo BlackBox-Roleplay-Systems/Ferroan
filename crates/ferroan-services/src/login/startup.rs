@@ -213,7 +213,9 @@ pub struct Startup {
     /// `MessageUrl` (174), the download's address. Empty means no download.
     pub message_url: String,
     /// The welcome message the download answered, or the configured
-    /// `WelcomeMessage` (192), with 193's `\n` replacement applied.
+    /// `WelcomeMessage` (192), with 193's `\n` replacement applied. Neither
+    /// half leaves it empty: [`reads`] answers the configured text and
+    /// [`open`] whichever the download answered.
     pub welcome_message: String,
     /// `DSTZone` (195).
     pub dst_zone: String,
@@ -262,9 +264,14 @@ impl std::fmt::Debug for Startup {
 ///
 /// Split from [`open`] so the configuration grammar can be tested without a
 /// listener, and so the download's own failure path stays the only thing
-/// [`open`] adds. The required-key check is last in both, because the pin
-/// runs it last too (236–238, after every other read and after the download
-/// at 174–193), so a config carrying another faulty read reports that one.
+/// [`open`] adds. The welcome message is one of the answers it gives: the
+/// configured text with 193's replacement over it, which is what the pin's
+/// constructor leaves in the field when no `MessageUrl` is set (120, 191–193),
+/// and [`open`] replaces it with whichever the download answered.
+///
+/// The required-key check is last in both, because the pin runs it last too
+/// (236–238, after every other read and after the download at 174–193), so a
+/// config carrying another faulty read reports that one.
 pub fn reads(config: &Config) -> Result<Startup, LoginError> {
     let startup = read_all(config)?;
     require_services(&startup)?;
@@ -283,9 +290,17 @@ fn require_services(startup: &Startup) -> Result<(), LoginError> {
 
 /// Every read the constructor makes, in its order, and no refusal of its own
 /// beyond the reads' own. The download is not among them: [`open`] puts it
-/// between the two halves, where the pin does.
+/// between the two halves, where the pin does. The welcome message this path
+/// answers is therefore the configured text and not an empty one, because the
+/// pin's constructor leaves the configured text or its own default in the field
+/// whether or not a download ran (120, 191–193); [`open`] replaces it with
+/// whichever the download answered.
 fn read_all(config: &Config) -> Result<Startup, LoginError> {
     let mut startup = read_before_download(config)?;
+    // 193 over the configured text, and before `DSTZone` at 195 as it is there.
+    // The download's own half applies the same replacement over whichever
+    // answered it, so neither path can leave the two-character sequence in.
+    startup.welcome_message = startup.welcome_message.replace("\\n", "\n");
     read_after_download(&mut startup, config)?;
     Ok(startup)
 }
@@ -351,7 +366,13 @@ fn read_before_download(config: &Config) -> Result<Startup, LoginError> {
         denied_macs: String::new(),
         denied_id0s: String::new(),
         message_url: text("MessageUrl"),
-        welcome_message: String::new(),
+        // 120, and the same read 191–192 makes again when the download answered
+        // nothing: the configured text, or the pin's default when the section
+        // holds no key. 193's replacement is not applied here, because the pin
+        // applies it at the end of the download block and [`open`] reaches it
+        // through [`download_welcome`]; [`read_all`] applies it on the path
+        // that has no download.
+        welcome_message: configured_welcome(config),
         // 195, which is after the download: read in the second half so the code
         // is in the pin's order. It cannot fail, so no refusal observes the
         // difference and only the order does.
@@ -462,6 +483,19 @@ pub async fn open(config: &Config, http: &reqwest::Client) -> Result<Startup, Lo
     Ok(startup)
 }
 
+/// The configured half of the welcome message (120, and 191–192 again when the
+/// download answered nothing): `[LoginService] WelcomeMessage`, or
+/// [`DEFAULT_WELCOME_MESSAGE`] when the section holds no such key. A key the
+/// section holds with an empty value answers empty and not the default, because
+/// 120 is Nini's `GetString` and its second argument is only for an absent key.
+///
+/// 193's replacement is not applied here: [`download_welcome`] applies it over
+/// whichever answered, and [`read_all`] over the configured text alone.
+fn configured_welcome(config: &Config) -> String {
+    nini_text(config, super::open::SECTION, "WelcomeMessage")
+        .unwrap_or_else(|| DEFAULT_WELCOME_MESSAGE.to_string())
+}
+
 /// The welcome message (174–193): the download when `MessageUrl` is set, the
 /// configured text otherwise, and 193's replacement over whichever answered.
 ///
@@ -485,8 +519,7 @@ pub async fn download_welcome(
     http: &reqwest::Client,
     message_url: &str,
 ) -> String {
-    let configured = nini_text(config, super::open::SECTION, "WelcomeMessage")
-        .unwrap_or_else(|| DEFAULT_WELCOME_MESSAGE.to_string());
+    let configured = configured_welcome(config);
     let downloaded = if message_url.is_empty() {
         None
     } else {
@@ -650,7 +683,36 @@ mod tests {
         assert!(!startup.allow_duplicate_presences);
         assert!(startup.allowed_clients.is_none());
         assert!(startup.denied_clients.is_none());
-        assert_eq!(startup.welcome_message, "");
+        // 120 and 191–193: the section holds no `WelcomeMessage`, so the pin's
+        // own default answers, and 193's replacement runs over it. The constant
+        // is tied to the pin by `the_startup_reads_match_the_recording`, which
+        // compares this half's answer with the `welcome_text` the recording
+        // carries for every config that sets no `MessageUrl`.
+        assert_eq!(startup.welcome_message, DEFAULT_WELCOME_MESSAGE);
+    }
+
+    /// The configured text and 193's replacement over it, on the half that opens
+    /// no connection. The pin's constructor left the configured text or its own
+    /// default in `m_WelcomeMessage` whether or not a download ran (120,
+    /// 191–193), so an empty field here would be an answer the pin never gives
+    /// and a caller of [`reads`] would serve it on every login.
+    #[test]
+    fn the_welcome_message_is_the_configured_text_with_193_over_it() {
+        // The default, when the section holds no key at all.
+        assert_eq!(
+            reads(&config()).unwrap().welcome_message,
+            DEFAULT_WELCOME_MESSAGE
+        );
+        // The two-character sequence the operator writes, which 193 turns into
+        // a newline.
+        let mut configured = config();
+        configured.set("LoginService", "WelcomeMessage", "a\\nb");
+        assert_eq!(reads(&configured).unwrap().welcome_message, "a\nb");
+        // A key the section holds with an empty value answers empty and not the
+        // default: 120 is Nini's `GetString`, whose second argument is only for
+        // an absent key, and 191's test then re-reads the same empty text.
+        configured.set("LoginService", "WelcomeMessage", "");
+        assert_eq!(reads(&configured).unwrap().welcome_message, "");
     }
 
     #[test]
