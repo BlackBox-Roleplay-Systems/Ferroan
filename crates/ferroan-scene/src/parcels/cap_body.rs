@@ -444,7 +444,12 @@ fn parse_uuid(text: &str) -> Option<Uuid> {
 /// checks throw `FormatException`; this answers `None` for those. The index
 /// arithmetic follows the pin's, `++num2` included: the second component's
 /// bound is `num2 > len - 1`, so a string with no second comma fails even
-/// when the first two components fit.
+/// when the first two components fit. The trailing comma is the pin's other
+/// throw: the y component's comma at the string's end leaves `num` at `len`
+/// and the third scan steps `num2` to `len + 1`, where the pin's `Slice`
+/// bounds-violates with `ArgumentOutOfRangeException`; the handler's bare
+/// catch answers that 400 like every refusal, so this answers `None` there
+/// too.
 fn parse_vector3(text: &str) -> Option<(f32, f32, f32)> {
     let chars: Vec<char> = text.chars().collect();
     let len = chars.len();
@@ -504,6 +509,15 @@ fn parse_vector3(text: &str) -> Option<(f32, f32, f32)> {
         if chars[num2] == ' ' || chars[num2] == '>' {
             break;
         }
+    }
+    // The pin's third `Slice(num, num2 - num)` bounds-violates — it throws
+    // ArgumentOutOfRangeException, not the FormatException the other
+    // refusals throw — when the y component's comma is the string's last
+    // character: `num` stands at `len` and the scan steps `num2` to
+    // `len + 1`. The handler's bare catch (2117) answers that throw the
+    // same 400, so the port refuses here instead of slicing out of range.
+    if num2 > len {
+        return None;
     }
     let z = parse_float(&chars[num..num2])?;
     Some((x, y, z))
@@ -845,6 +859,26 @@ mod tests {
         ]))
         .expect_err("the look-at throws");
         assert_eq!(err.field, "user_look_at");
+    }
+
+    /// The trailing comma is the pin's other throw shape: `"1,22,"` leaves
+    /// `num` at the string's end after the y component and the third scan
+    /// steps `num2` one past it, where the pin's `sp.Slice(num, num2 - num)`
+    /// bounds-violates with `ArgumentOutOfRangeException` — not the
+    /// `FormatException` the other refusals throw — and the handler's bare
+    /// catch answers every escaping throw the same 400. The port answers
+    /// `None` there and never slices out of range; one character longer, the
+    /// scan stops at the end and the empty component's parse refuses instead.
+    /// The `<` wrapper reaches the same guard, and the wrapper's third scan
+    /// does not stop at a comma, so `"<1,2,3,"` refuses the component.
+    #[test]
+    fn a_trailing_comma_vector_is_refused_not_panicked() {
+        assert_eq!(parse_vector3("1,22,"), None);
+        assert_eq!(parse_vector3("12,34,"), None);
+        assert_eq!(parse_vector3("1,22, "), None);
+        assert_eq!(parse_vector3("<1,22,"), None, "the wrapper reaches the guard");
+        assert_eq!(parse_vector3("<1,2,3,"), None, "the wrapper's third scan keeps the comma");
+        assert_eq!(parse_vector3("1,22,3"), Some((1.0, 22.0, 3.0)));
     }
 
     /// The whole body through the XML a viewer posts: every key with its pin

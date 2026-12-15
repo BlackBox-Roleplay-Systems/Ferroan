@@ -565,6 +565,28 @@ mod tests {
         assert_eq!(answer.status, StatusCode::BAD_REQUEST);
     }
 
+    /// The trailing-comma vector body: the decompiled `Vector3.Parse`'s third
+    /// `Slice` bounds-violates there — `ArgumentOutOfRangeException` rather
+    /// than the `FormatException` the other refusals throw — and the first
+    /// catch is bare (2117), so every escaping throw answers the same 400,
+    /// before any lookup or store. The port refuses the shape instead of
+    /// panicking on the slice.
+    #[tokio::test]
+    async fn a_trailing_comma_vector_body_is_the_bad_request() {
+        let (frame, _sent) = frame(true).await;
+        let caps = ParcelPropertiesCaps::new(Some(frame));
+        let answer = caps
+            .handle(exchange(
+                "POST",
+                body(&[
+                    ("local_id", int(COVER)),
+                    ("user_location", text("1,22,")),
+                ]),
+            ))
+            .await;
+        assert_eq!(answer.status, StatusCode::BAD_REQUEST);
+    }
+
     /// The land-list miss (2125-2136): a local id the map does not hold is
     /// the 404 with the pin's warning, and the miss reads the live map —
     /// after the parse, so a body over an unknown parcel still answers 400
