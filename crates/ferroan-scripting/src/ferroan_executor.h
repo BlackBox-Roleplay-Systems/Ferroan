@@ -271,8 +271,9 @@ typedef struct FerroanUrlBridge {
 } FerroanUrlBridge;
 
 /*
- * One fresh region start of one LSL script. Compiles the source, builds the
- * image and instantiates the script, and keeps them in the returned handle:
+ * One fresh start of one LSL script — a region start or a rez (Q450b).
+ * Compiles the source, builds the image and instantiates the script, and
+ * keeps them in the returned handle:
  * the queued events are the state_entry every fresh start posts plus changed
  * when the start brings an arrival change (a non-zero `change`) and the
  * default state handles it. `start_parameter` and `post_on_rez` are the
@@ -284,8 +285,13 @@ typedef struct FerroanUrlBridge {
  * posts the `on_rez` with it after `state_entry` and before the changed
  * (542-549), whether or not the state handles it: the pin posts unconditionally
  * and the delivery drops a post no handler takes, and a state change takes
- * the pending post with it. A region start passes `post_on_rez` 0 and a
- * zero `change`, and runs no `on_rez` and no changed. run != 0 also drives
+ * the pending post with it. The two doors: a region start passes
+ * `post_on_rez` 0, `change` = `CHANGED_REGION_START` (0x400) and a zero
+ * `start_parameter` — it runs the `state_entry` and the arrival changed
+ * when the default state handles it, and no `on_rez`; a rez passes
+ * `post_on_rez` 1, a zero `change` (the `NewRez` arrival change defaults
+ * to 0) and the rez's start parameter — the agent door's is 0
+ * (`InventoryAccessModule.cs` 1114). run != 0 also drives
  * the start sequence as far as it goes: the staged main, then the pending
  * state bits (a state change runs the departing state's state_exit when the
  * engine pended it and commits with the engine's nextState()), then the
