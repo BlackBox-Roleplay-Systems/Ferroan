@@ -1,0 +1,5 @@
+# TB312
+
+| # | Found | C# file (revision) | What goes wrong | Who depends on it | Ferroan does | Upstream |
+| --- | --- | --- | --- | --- | --- | --- |
+| TB312 | 9 Dec 2026, Q34a | Pin10 `7dbaf74dd6`, `Source/OpenSim.Data.SQLite/SQLiteUserProfilesData.cs` `DeleteClassifiedRecord` (218–242), 223 against 230 | The statement's `WHERE` spells the placeholder `:ClasifiedId` at 223, one letter short, and the only parameter added is `:ClassifiedId` at 230. The driver throws "Insufficient parameters supplied to the command", the catch at 235–240 logs and answers false with `result` untouched, and the classified ad is never deleted. `fixtures/profiles/service.json` records `classified_delete` answering `data error removing record` with the row still listed. | A viewer that deletes a classified ad and reloads the list sees the ad again. | Answer false and run no statement, because the statement the pin builds is not one Ferroan can execute. The observable answer — false, `result` untouched, the row still there — is what the cross-read compares. | Not filed. |

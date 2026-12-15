@@ -761,7 +761,7 @@ fn the_buddy_list_has_the_three_outcomes() {
 /// flags skipped at 782–783, the three junk identifiers refused at 785–786, the
 /// universal identifier reduced to its uuid at 788, and the duplicate kept,
 /// because `AddNewBuddy`'s `Contains` test (1168) compares references on a class
-/// that overrides neither `Equals` nor `GetHashCode` (TB349).
+/// that overrides neither `Equals` nor `GetHashCode` (TB384).
 #[test]
 fn convert_friend_list_item_is_the_pins_three_entries() {
     let friends = vec![
