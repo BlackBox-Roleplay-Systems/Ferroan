@@ -52,7 +52,8 @@
 //     (convertParamStringToBool 6491–6500, HandleEstateOwnerMessage
 //      11017–11042, the `setregioninfo` case at 11030–11039, the
 //      `texturedetail` case at 11056–11073, the `textureheights` case at
-//      11074–11091 and the `refreshmapvisibility` case at 11290–11316)
+//      11074–11091, the `estatechangecovenantid` case at 11137–11146 and the
+//      `refreshmapvisibility` case at 11290–11316)
 //   Source/OpenSim.Framework/IClientAPI.cs (SetEstateFlagsRequest 347–349)
 //   Source/OpenSim.Framework/Culture.cs (NumberFormatInfo 84–88)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
@@ -71,7 +72,7 @@
 
 //! The estate owner message (260) methods this crate decodes, converted at the circuit:
 //! `setregioninfo` (Q616), the two terrain methods `texturedetail` and `textureheights`
-//! (Q621), and `refreshmapvisibility` (Q740).
+//! (Q621), `estatechangecovenantid` (Q724), and `refreshmapvisibility` (Q740).
 //! `HandleEstateOwnerMessage` (LLClientView.cs 11017–11341) reads the
 //! method name and, for `setregioninfo`, gates on `CanIssueEstateCommand`
 //! and then converts the nine parameter blocks into the `SetEstateFlagsRequest`
@@ -253,6 +254,36 @@ pub fn terrain_heights(message: &msgs::EstateOwnerMessage) -> Option<Vec<Terrain
             break;
         };
         converted.push(TerrainHeightsMessage { corner, low, high });
+    }
+    Some(converted)
+}
+
+/// The `estatechangecovenantid` ids of one (260) message, converted in the
+/// pin's order, or `None` when the method name is another one.
+///
+/// The pin walks every parameter block and fires one event per block
+/// (11140-11144), so one packet can carry several writes, and each event
+/// stores its id. A conversion that throws escapes the `foreach`, so the
+/// blocks after it are not converted and the packet job logs and continues
+/// (`JobEngine.cs` 246-250) — the answer is therefore the converted
+/// **prefix**, exactly as [`terrain_textures`]' is. Each block's whole
+/// parameter is the id text: `new UUID(Utils.BytesToString(block.Parameter))`
+/// (11142), with no `Split` between the two, so the leading-space skip and
+/// the read-the-head rule are [`parse_uuid_ctor`]'s, measured by the
+/// `terrain260 uuid` rows of fixtures/region-write.
+pub fn estate_covenant_change(message: &msgs::EstateOwnerMessage) -> Option<Vec<Uuid>> {
+    if bytes_to_string(&message.method_data.method) != "estatechangecovenantid" {
+        return None;
+    }
+    let mut converted = Vec::new();
+    for block in message.param_list.as_slice() {
+        // 11142: the OpenMetaverse constructor reads its head and ignores
+        // everything past it; a malformed id throws and escapes the walk, so
+        // the blocks behind it are not converted.
+        let Some(id) = parse_uuid_ctor(&bytes_to_string(&block.parameter)) else {
+            break;
+        };
+        converted.push(id);
     }
     Some(converted)
 }
@@ -795,8 +826,9 @@ mod tests {
     use super::{
         ConversionError, Decimal, SetRegionInfoMessage, TerrainHeightsMessage,
         TerrainTextureMessage, bytes_to_string, convert_param_string_to_bool, decimal_en_us,
-        int16_from_text, parse_uuid_ctor, refresh_map_visibility, set_region_info, single_en_us,
-        split_fields, terrain_heights, terrain_textures, to_int16_plain,
+        estate_covenant_change, int16_from_text, parse_uuid_ctor, refresh_map_visibility,
+        set_region_info, single_en_us, split_fields, terrain_heights, terrain_textures,
+        to_int16_plain,
     };
     use ferroan_protocol::msgs;
     use uuid::Uuid;
@@ -1871,5 +1903,77 @@ mod tests {
             terrain_heights(&message(b"textureheights", &[])),
             Some(Vec::new())
         );
+    }
+
+    /// The `estatechangecovenantid` walk (`LLClientView.cs` 11137-11146), with
+    /// the whole parameter as the id text: `new UUID(Utils.BytesToString(block
+    /// .Parameter))` at 11142, no `Split` between the two. The walk fires one
+    /// event per block and stops at the first throw, so the answer is the
+    /// converted prefix, as the two terrain walks' is. The rows mirror the
+    /// fixture's `covenant260 uuid` group, which runs the same composed
+    /// conversion on the pin.
+    #[test]
+    fn estate_covenant_walks_convert_the_prefix_and_stop_at_the_throw() {
+        let hyphenated = b"b8d3965a-ad78-bf43-699b-bff8eca6c975".to_vec();
+        let plain = b"b8d3965aad78bf43699bbff8eca6c975".to_vec();
+        // The constructor skips leading spaces only (UUID.cs 105-111) and
+        // reads its head, ignoring the tail (the `terrain260 uuid` rows).
+        let spaced = b"  b8d3965a-ad78-bf43-699b-bff8eca6c975".to_vec();
+        let tailed = b"b8d3965a-ad78-bf43-699b-bff8eca6c975tail".to_vec();
+        let terminated = b"b8d3965a-ad78-bf43-699b-bff8eca6c975\0".to_vec();
+        // A malformed head: a non-hex digit inside the first 36, a hyphen in
+        // the wrong slot, and 31 characters — each throws FormatException and
+        // ends the walk.
+        let bad_hex = b"b8d3965z-ad78-bf43-699b-bff8eca6c975".to_vec();
+        let bad_hyphen = b"b8d3965a-ad78bf43-bf43-699b-bff8eca6c97".to_vec();
+        let short = b"b8d3965aad78bf43699bbff8eca6c97".to_vec();
+        let embedded_nul = b"b8d3965a\0ad78-bf43-699b-bff8eca6c975".to_vec();
+
+        let params: Vec<&[u8]> = vec![&hyphenated, &plain, &spaced, &tailed, &terminated];
+        assert_eq!(
+            estate_covenant_change(&message(b"estatechangecovenantid", &params)),
+            Some(vec![texture_id(), texture_id(), texture_id(), texture_id(), texture_id()]),
+            "every shape the constructor accepts converts, in the packet's order"
+        );
+
+        let params: Vec<&[u8]> = vec![&hyphenated, &bad_hex, &plain];
+        assert_eq!(
+            estate_covenant_change(&message(b"estatechangecovenantid", &params)),
+            Some(vec![texture_id()]),
+            "a non-hex digit ends the walk before the blocks behind it"
+        );
+
+        let params: Vec<&[u8]> = vec![&hyphenated, &bad_hyphen, &plain];
+        assert_eq!(
+            estate_covenant_change(&message(b"estatechangecovenantid", &params)),
+            Some(vec![texture_id()]),
+            "a hyphen in the wrong slot ends the walk"
+        );
+
+        let params: Vec<&[u8]> = vec![&short, &hyphenated];
+        assert_eq!(
+            estate_covenant_change(&message(b"estatechangecovenantid", &params)),
+            Some(Vec::new()),
+            "31 characters end the walk before the first push"
+        );
+
+        let params: Vec<&[u8]> = vec![&embedded_nul, &hyphenated];
+        assert_eq!(
+            estate_covenant_change(&message(b"estatechangecovenantid", &params)),
+            Some(Vec::new()),
+            "an embedded NUL is not a hex digit and ends the walk"
+        );
+
+        // A packet with no blocks at all converts to nothing, which the
+        // circuit's `!is_empty()` guard does not post.
+        assert_eq!(
+            estate_covenant_change(&message(b"estatechangecovenantid", &[])),
+            Some(Vec::new())
+        );
+        // Another method name converts nothing, and this method answers for no
+        // other name.
+        assert!(estate_covenant_change(&message(b"setregioninfo", &[&hyphenated])).is_none());
+        assert!(estate_covenant_change(&message(b"texturedetail", &[&hyphenated])).is_none());
+        assert!(estate_covenant_change(&message(b"ESTATECHANGECOVENTID", &[&hyphenated])).is_none());
     }
 }

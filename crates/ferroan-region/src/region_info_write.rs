@@ -117,9 +117,15 @@
 //! `LLClientView.cs` 11059 and 11077 fires one event per parameter block, so
 //! one packet is several writes, each with its own save and handshake, and
 //! [`TERRAIN_BLOCKS_PER_PACKET`] bounds how many one packet may carry onto
-//! this worker. [`RegionWriteJob`] is what the queue carries; the module keeps
-//! its name because the worker, the bound and the row are the region-info
-//! write's.
+//! this worker. The (260) `estatechangecovenantid` method joins the same queue
+//! and worker (Q724): [`HandleChangeEstateCovenantRequest` 787-796] assigns
+//! the same object's `Covenant` and `CovenantChangedDateTime` and runs `Save()`
+//! and `TriggerRegionInfoChange()` — no handshake — so a covenant write on a
+//! second worker would read-modify-write the one row against the other two
+//! paths. [`COVENANT_BLOCKS_PER_PACKET`] bounds how many ids one packet may
+//! carry onto it. [`RegionWriteJob`] is what the queue carries; the module
+//! keeps its name because the worker, the bound and the row are the
+//! region-info write's.
 //!
 //! # Divergences
 //!
@@ -148,11 +154,14 @@ use ferroan_client::{
     CapAnswer, CapExchange, CapService, SetRegionInfoMessage, TerrainHeightsMessage,
     TerrainTextureMessage,
 };
-use ferroan_diag::{Action, Hit, Kind, REGION_INFO_WRITES, REGION_TERRAIN_BLOCKS, hit, refuse};
+use ferroan_diag::{
+    Action, Hit, Kind, REGION_COVENANT_BLOCKS, REGION_INFO_WRITES, REGION_TERRAIN_BLOCKS, hit,
+    refuse,
+};
 use ferroan_llsd::{Llsd, Map, from_binary, from_notation, from_xml};
 use ferroan_scene::{
-    RegionInfoWrite, SettingsSource, TerrainApplied, TerrainFrame, TerrainSettings, TerrainWrite,
-    open_region_settings, store_region_settings_on,
+    RegionInfoSettings, RegionInfoWrite, SettingsSource, TerrainApplied, TerrainFrame,
+    TerrainSettings, TerrainWrite, open_region_settings, store_region_settings_on,
 };
 use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
@@ -229,6 +238,57 @@ pub fn cut_terrain_writes(writes: Vec<TerrainWrite>) -> Vec<TerrainWrite> {
     writes.into_iter().take(TERRAIN_BLOCKS_PER_PACKET).collect()
 }
 
+/// Converted ids one (260) `estatechangecovenantid` packet may put on the
+/// queue, with the `region.covenant-blocks` readout (`docs/LIMITS.md`, D257).
+///
+/// [`WRITE_QUEUE`] bounds the *jobs* on this worker and one packet is one
+/// job, so it says nothing about how much work one job carries. The pin's
+/// `foreach` fires one event per parameter block (`LLClientView.cs`
+/// 11140-11144) and each handler stores the row (`EstateManagementModule.cs`
+/// 793-795), so one packet is N writes and N saves here too, and the pin's
+/// only bound on N is the wire: `udp.datagram` (4096 bytes) leaves about 100
+/// converting hyphenated-id blocks ([docs/found/Q724.md]'s block-count
+/// bullet). Each of Ferroan's ids costs this worker one settings-row
+/// read-modify-write, where the pin's `Save()` writes from memory, so the
+/// unbounded packet queues ahead of the region-info and terrain writes behind
+/// it.
+///
+/// A viewer's covenant dialog sends one block; this bound is sixty-four times
+/// that and below the wire's worst case of about a hundred, so it never
+/// reaches a packet a viewer sends, and a packet past it costs the worker the
+/// bound's sixty-four writes and saves whatever the wire carried — the cut's
+/// readout reporting the wire's own count. It is Ferroan's own, as
+/// [`WRITE_QUEUE`] and [`TERRAIN_BLOCKS_PER_PACKET`] are: the pin has no
+/// bound here.
+pub const COVENANT_BLOCKS_PER_PACKET: usize = 64;
+
+/// Cut one packet's converted ids to [`COVENANT_BLOCKS_PER_PACKET`], keeping
+/// the packet's order, and report the cut under `region.covenant-blocks`.
+///
+/// The cut runs before the job is queued, so the worker never sees a packet
+/// past the bound and every id a job carries is one it writes and saves. A
+/// packet the bound does not reach is returned untouched and reports nothing.
+/// The readout's observed value is the count the packet carried rather than
+/// the bound, and the action is [`Action::Truncate`]: the packet's prefix
+/// survives and its tail is cut, the pin's own prefix semantics at the throw
+/// (`docs/found/Q621.md`'s one-packet-is-several-writes bullet) applied to a
+/// packet the bound refuses to carry whole.
+pub fn cut_covenant_ids(ids: Vec<Uuid>) -> Vec<Uuid> {
+    if ids.len() <= COVENANT_BLOCKS_PER_PACKET {
+        return ids;
+    }
+    hit(&Hit {
+        id: REGION_COVENANT_BLOCKS,
+        kind: Kind::Hard,
+        configured: COVENANT_BLOCKS_PER_PACKET as u64,
+        observed: u64::try_from(ids.len()).unwrap_or(u64::MAX),
+        action: Action::Truncate,
+        route: "covenant",
+        agent_id: None,
+    });
+    ids.into_iter().take(COVENANT_BLOCKS_PER_PACKET).collect()
+}
+
 /// One queued write.
 pub struct RegionInfoWriteJob {
     /// The fields to move, already clamped and bucketed.
@@ -242,14 +302,33 @@ pub struct RegionInfoWriteJob {
 }
 
 /// One job on the region's write queue (Q621): the region-info write Q616
-/// added, or one (260) terrain packet. Both paths mutate the same
+/// added, one (260) terrain packet, or one (260) `estatechangecovenantid`
+/// packet (Q724). All three paths mutate the same
 /// `Scene.RegionInfo.RegionSettings` object and persist it, so one worker
-/// serves both and the two cannot interleave a read-modify-write.
+/// serves all three and they cannot interleave a read-modify-write.
 pub enum RegionWriteJob {
     /// `setregioninfo` (260) or `DispatchRegionInfo`.
     Info(RegionInfoWriteJob),
     /// One `texturedetail` or `textureheights` packet (260).
     Terrain(TerrainWriteJob),
+    /// One `estatechangecovenantid` packet (260, Q724).
+    Covenant(CovenantWriteJob),
+}
+
+/// One (260) `estatechangecovenantid` packet (Q724): the converted covenant
+/// ids, in the packet's order, and the one Unix-seconds stamp the pin's
+/// `foreach` would have read. The pin fires one event per block and each
+/// handler stamps `Util.UnixTimeSinceEpoch()` itself (`LLClientView.cs`
+/// 11140-11144, `EstateManagementModule.cs` 794), so the walk's stamps all
+/// fall inside the one instant the packet was processed; Ferroan takes that
+/// instant once, when the region's gate handler runs, and every block of the
+/// packet carries it (docs/found/Q724.md).
+pub struct CovenantWriteJob {
+    /// The ids the packet's walk converted, cut to
+    /// [`COVENANT_BLOCKS_PER_PACKET`] before the job was queued.
+    pub ids: Vec<Uuid>,
+    /// The stamp, Unix seconds, for every block of this packet.
+    pub at: i32,
 }
 
 /// One (260) terrain packet: the writes of its parameter blocks, in the
@@ -324,6 +403,13 @@ async fn run_job(
                 tracing::warn!("ferroan-region: the terrain write failed: {error}");
             }
         }
+        RegionWriteJob::Covenant(job) => {
+            // The (260) covenant path has no answer either, for the same
+            // reason (Q724).
+            if let Err(error) = write_covenant_job(frame, &job, store, region).await {
+                tracing::warn!("ferroan-region: the covenant write failed: {error}");
+            }
+        }
     }
 }
 
@@ -394,6 +480,68 @@ async fn save_terrain_row(
     row.terrain_pbr = terrain.pbr;
     row.terrain_start_heights = terrain.start_heights;
     row.terrain_height_ranges = terrain.height_ranges;
+    store_region_settings_on(&store.connection, store.kind, &row)
+        .await
+        .map_err(|error| format!("the settings store write failed: {error}"))
+}
+
+/// One (260) `estatechangecovenantid` packet end to end (Q724): every id in
+/// the packet's order, each with the pin's tail — the model move and
+/// `Save()` (`EstateManagementModule.cs` 793-795). The pin's third step,
+/// `TriggerRegionInfoChange()`, fires `OnRegionInfoChange`, whose only
+/// subscriber is `EstateModule.OnRegionInfoChange`'s covenant check
+/// (`EstateModule.cs` 164-185), and that check's only effect is the estate
+/// connector's post to the estate's other regions — P5.17c, which Ferroan
+/// does not have yet. The trigger is therefore inert here, and unlike the
+/// region-info and terrain tails nothing is fanned out: viewers in the region
+/// are not pushed, the row's own words. A failing id stops the walk, as the
+/// pin's escaping exception does: the ids behind it are not written.
+async fn write_covenant_job(
+    frame: &TerrainFrame,
+    job: &CovenantWriteJob,
+    store: Option<&ObjectStore>,
+    region: Uuid,
+) -> Result<(), String> {
+    for id in job.ids.iter().copied() {
+        let settings = frame
+            .write_covenant(id, job.at)
+            .map_err(|error| error.to_string())?
+            .wait()
+            .await
+            .map_err(|error| error.to_string())?;
+        save_covenant_row(store, region, &settings).await?;
+    }
+    Ok(())
+}
+
+/// `RegionSettings.Save()` (795) for the covenant write: the row takes the
+/// model's twelve fields, the same read-modify-write as the region-info save
+/// in [`write_job`], on the same worker, and with the same two refusals — no
+/// store configured is the pin's `OnSave?.Invoke` with no subscriber, and a
+/// store with no row for this region has nothing to modify, so the save is
+/// skipped and logged (the pin's settings object is never missing).
+async fn save_covenant_row(
+    store: Option<&ObjectStore>,
+    region: Uuid,
+    settings: &RegionInfoSettings,
+) -> Result<(), String> {
+    let Some(store) = store else {
+        return Ok(());
+    };
+    let row = match open_region_settings(&store.connection, region, store.kind).await {
+        Ok(SettingsSource::Row(Some(row))) => Some(*row),
+        Ok(SettingsSource::Row(None)) => {
+            tracing::warn!(
+                "ferroan-region: the covenant write skipped its save, the store has no row for {region}"
+            );
+            None
+        }
+        Err(error) => return Err(format!("the settings store read failed: {error}")),
+    };
+    let Some(mut row) = row else {
+        return Ok(());
+    };
+    settings.apply_row(&mut row);
     store_region_settings_on(&store.connection, store.kind, &row)
         .await
         .map_err(|error| format!("the settings store write failed: {error}"))
@@ -2750,6 +2898,196 @@ mod tests {
             before,
             "a packet at the bound reports nothing"
         );
+    }
+
+    /// A (260) `estatechangecovenantid` packet end to end through the worker
+    /// (Q724): the ids land on the frame's live model, `Save()` (795) puts
+    /// them on the stored row — the packet's last id wins, carrying the one
+    /// stamp the region took when the pin's `foreach` would have run — and no
+    /// packet goes out to any open viewer. The pin's tail is `Save()` and
+    /// `TriggerRegionInfoChange()` (795-796) and no handshake: the row's own
+    /// words are "Viewers already in the region are not pushed", and the
+    /// trigger's only subscriber is `EstateModule`'s covenant check
+    /// (`EstateModule.cs` 164-185), whose only effect is the connector post
+    /// to the estate's other regions — P5.17c, which Ferroan does not have
+    /// yet. The (203) reply after the write reads the same model, so it
+    /// carries the stored id and stamp back: the write and the read wired
+    /// through the real path, the two halves the row closes on.
+    #[tokio::test]
+    async fn a_covenant_packet_stores_the_last_id_and_pushes_nobody() {
+        let (dir, connection) = scratch_store("covenant-row");
+        let store = ObjectStore {
+            connection: connection.clone(),
+            kind: ObjectStoreKind::Sqlite,
+        };
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let viewer = Uuid::from_u128(131);
+        let feed = open_viewer(&frame, viewer).await;
+
+        // The row as the region loaded it, installed as the live model — the
+        // estate the fresh defaults give: "My Estate", no owner.
+        let SettingsSource::Row(Some(row)) =
+            open_region_settings(&connection, stored_region(), ObjectStoreKind::Sqlite)
+                .await
+                .unwrap()
+        else {
+            panic!("the fixture store carries a row");
+        };
+        let before = *row;
+        frame
+            .set_region_info_model(ferroan_scene::RegionInfoModel::new(
+                "Write Fixture",
+                "Basic",
+                CAPACITY,
+                15_000,
+                Some(&before),
+                None,
+            ))
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        assert_ne!(before.covenant, Uuid::from_u128(0x72401));
+
+        let (jobs, inbox) = mpsc::channel(WRITE_QUEUE);
+        let _worker = spawn_write_worker(Arc::clone(&frame), inbox, Some(store), stored_region());
+
+        // A two-id packet: the pin's `foreach` fires one event per block, so
+        // the worker writes and saves each, and the last id is what remains.
+        let first = Uuid::from_u128(0x72401);
+        let last = Uuid::from_u128(0x72402);
+        jobs.try_send(RegionWriteJob::Covenant(CovenantWriteJob {
+            ids: vec![first, last],
+            at: 1_700_000_123,
+        }))
+        .unwrap();
+
+        let row = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                if let SettingsSource::Row(Some(row)) =
+                    open_region_settings(&connection, stored_region(), ObjectStoreKind::Sqlite)
+                        .await
+                        .unwrap()
+                    && row.covenant == last
+                {
+                    break *row;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the worker stored the covenant");
+        assert_eq!(row.covenant, last, "the packet's last id won the row");
+        assert_eq!(
+            row.covenant_datetime, 1_700_000_123,
+            "the save carried the stamp the region took when the pin's walk \
+             would have run, not the seed's"
+        );
+
+        // Nobody was pushed: the write's tail has no fan-out, and the feed of
+        // an open viewer holds nothing after the job is done.
+        assert!(
+            feed.take_avatar_packets(usize::MAX).is_empty(),
+            "viewers already in the region are not pushed"
+        );
+
+        // The (203) reply reads the same model the write moved: the stored
+        // id, the stamp, and the estate's fresh defaults.
+        frame.estate_covenant_request(viewer).unwrap();
+        let reply = wait_for(|| {
+            feed.take_avatar_packets(usize::MAX)
+                .into_iter()
+                .find_map(|packet| match packet {
+                    AvatarPacket::EstateCovenantReply(reply) => Some(*reply),
+                    _ => None,
+                })
+        })
+        .await;
+        assert_eq!(reply.data.covenant_id, last, "the reply answers the stored covenant");
+        assert_eq!(
+            reply.data.covenant_timestamp, 1_700_000_123,
+            "the reply's timestamp is the stored stamp"
+        );
+        assert_eq!(
+            reply.data.estate_owner_id,
+            Uuid::nil(),
+            "the estate's fresh owner, as the model holds it"
+        );
+        assert_eq!(
+            reply.data.estate_name,
+            b"My Estate\0",
+            "the estate's fresh name through the one-byte-length cut"
+        );
+        drop(dir);
+    }
+
+    /// A covenant packet past [`COVENANT_BLOCKS_PER_PACKET`] is cut to the
+    /// bound before it is queued and the cut reports (Q724, D257). The pin's
+    /// `foreach` (11140-11144) fires one event per parameter block and each
+    /// handler stores the row (`EstateManagementModule.cs` 793-795), with no
+    /// bound on the count beyond the wire, so one 4096-byte datagram can carry
+    /// about 100 converting hyphenated-id blocks and each would cost this
+    /// worker a settings read-modify-write while the region-info and terrain
+    /// writes queued behind it wait. The kept ids are the packet's own prefix
+    /// in its own order.
+    #[test]
+    fn a_covenant_packet_past_the_bound_is_cut_and_reports() {
+        let _serial = lock_covenant_blocks_serial();
+        let packet: Vec<Uuid> = (1..=100).map(|index| Uuid::from_u128(index)).collect();
+        let expected: Vec<Uuid> = (1..=COVENANT_BLOCKS_PER_PACKET as u128)
+            .map(Uuid::from_u128)
+            .collect();
+        let before = limit_hits(ferroan_diag::REGION_COVENANT_BLOCKS, "truncate");
+        let kept = cut_covenant_ids(packet);
+        assert_eq!(
+            kept.len(),
+            COVENANT_BLOCKS_PER_PACKET,
+            "the cut leaves the bound's worth of ids, not the packet's"
+        );
+        assert_eq!(
+            kept, expected,
+            "the kept ids are the packet's own prefix in its own order"
+        );
+        assert!(
+            limit_hits(ferroan_diag::REGION_COVENANT_BLOCKS, "truncate") > before,
+            "the cut reports through region.covenant-blocks"
+        );
+    }
+
+    /// A covenant packet the bound does not reach is kept whole and reports
+    /// nothing, so the bound is a capacity and not a charge every packet
+    /// pays. The case is the bound's own size, and a viewer's covenant dialog
+    /// sends one block, well inside it.
+    #[test]
+    fn a_covenant_packet_within_the_bound_is_kept_whole_and_silent() {
+        let _serial = lock_covenant_blocks_serial();
+        let packet: Vec<Uuid> = (1..=COVENANT_BLOCKS_PER_PACKET as u128)
+            .map(Uuid::from_u128)
+            .collect();
+        let expected = packet.clone();
+        let before = limit_hits(ferroan_diag::REGION_COVENANT_BLOCKS, "truncate");
+        let kept = cut_covenant_ids(packet);
+        assert_eq!(kept, expected, "a packet at the bound is kept whole");
+        assert_eq!(
+            limit_hits(ferroan_diag::REGION_COVENANT_BLOCKS, "truncate"),
+            before,
+            "a packet at the bound reports nothing"
+        );
+    }
+
+    /// The tests above are the only ones in this crate that move the
+    /// `region.covenant-blocks` counter, and libtest runs their bodies in
+    /// parallel against one process-global diagnostics state, so they share
+    /// this mutex, as the terrain bound's does: a cut from one landing
+    /// between another's `before` snapshot and its re-read would satisfy the
+    /// counter delta even when that read never reported. Each holds the guard
+    /// for its whole body.
+    static COVENANT_BLOCKS_SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn lock_covenant_blocks_serial() -> std::sync::MutexGuard<'static, ()> {
+        COVENANT_BLOCKS_SERIAL
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
     }
 
     /// The pin's `Save()` (565, 628) persists the whole in-memory

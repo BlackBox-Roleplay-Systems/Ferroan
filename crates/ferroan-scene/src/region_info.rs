@@ -54,14 +54,18 @@
 // Ported from
 //   Source/OpenSim.Region.CoreModules/World/Estate/EstateManagementModule.cs
 //     (GetRegionFlags 134-191, HandleRegionInfoRequest 1894-1920,
-//      SendRegionInfoPacketToAll 2202-2209)
+//      SendRegionInfoPacketToAll 2202-2209, HandleChangeEstateCovenantRequest
+//      787-796, HandleEstateCovenantRequest 1922-1924)
 //   Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs
-//     (SendRegionInfoToEstateMenu 6635-6677)
+//     (SendRegionInfoToEstateMenu 6635-6677, SendEstateCovenantInformation
+//      6679-6689)
 //   Source/OpenSim.Framework/RegionInfo.cs (AgentCapacity 698, AccessLevel
 //     295-298, RegionType 300-303, RegionName 351)
-//   Source/OpenSim.Framework/RegionSettings.cs, EstateSettings.cs,
-//     RegionInfoForEstateMenuArgs.cs, Util.cs (ConvertMaturityToAccessLevel
-//     2669-2687, StringToBytes256 2880-2883)
+//   Source/OpenSim.Framework/RegionSettings.cs (Covenant 409-414,
+//     CovenantChangedDateTime 417-422), EstateSettings.cs (EstateOwner
+//     228-233), RegionInfoForEstateMenuArgs.cs, Util.cs
+//     (ConvertMaturityToAccessLevel 2669-2687, StringToBytes256 2880-2883,
+//     UnixTimeSinceEpoch 1143-1147)
 //   at OpenSim-NGC/OpenSim-Tranquillity
 //    7dbaf74dd6d4c520d31875b7e37a31fade29323a
 //   OpenMetaverse/Simulator.cs (RegionFlags), OpenMetaverse.Types/
@@ -72,8 +76,10 @@
 // SPDX-License-Identifier: MIT
 
 //! The region's live estate and region-settings state, the flags word
-//! `EstateManagementModule.GetRegionFlags` returns, and the `RegionInfo` (142)
-//! packet `SendRegionInfoToEstateMenu` writes.
+//! `EstateManagementModule.GetRegionFlags` returns, the `RegionInfo` (142)
+//! packet `SendRegionInfoToEstateMenu` writes, and the `EstateCovenantReply`
+//! (204) `SendEstateCovenantInformation` writes for the (203) request
+//! (Q724).
 //!
 //! `HandleRegionInfoRequest` (`EstateManagementModule.cs` 1894-1920) assembles
 //! one `RegionInfoForEstateMenuArgs` from `Scene.RegionInfo`, its
@@ -95,7 +101,7 @@
 //! and does not apply here.
 
 use ferroan_diag::{Action, Hit, Kind, REGION_INFO_TEXT, hit};
-use ferroan_protocol::msgs::{self, region_info};
+use ferroan_protocol::msgs::{self, estate_covenant_reply, region_info};
 use uuid::Uuid;
 
 use crate::estate_store::StoredEstate;
@@ -177,6 +183,15 @@ pub struct RegionInfoSettings {
     /// `Maturity` (198), default 0. `Scene.RegionInfo.AccessLevel` derives
     /// from it.
     pub maturity: i32,
+    /// `Covenant` (`RegionSettings.cs` 409-414), default `UUID.Zero`: the
+    /// estate's covenant asset id, which the (260) `estatechangecovenantid`
+    /// write (Q724) stores and the (203) request answers with.
+    pub covenant: Uuid,
+    /// `CovenantChangedDateTime` (417-422), default 0: Unix seconds
+    /// (`Util.UnixTimeSinceEpoch()`, `Util.cs` 1143-1147), stamped by the
+    /// covenant write and sent as the reply's `CovenantTimestamp` through the
+    /// pin's `(uint)` cast (6685).
+    pub covenant_datetime: i32,
     /// `WaterHeight` (343), default 20.
     pub water_height: f64,
     /// `TerrainRaiseLimit` (350), default 100.
@@ -214,6 +229,8 @@ impl Default for RegionInfoSettings {
             agent_limit: 40,
             object_bonus: 1.0,
             maturity: 0,
+            covenant: Uuid::nil(),
+            covenant_datetime: 0,
             water_height: 20.0,
             terrain_raise_limit: 100.0,
             terrain_lower_limit: -100.0,
@@ -244,6 +261,8 @@ impl RegionInfoSettings {
             agent_limit: settings.agent_limit,
             object_bonus: settings.object_bonus,
             maturity: settings.maturity,
+            covenant: settings.covenant,
+            covenant_datetime: settings.covenant_datetime,
             water_height: settings.water_height,
             terrain_raise_limit: settings.terrain_raise_limit,
             terrain_lower_limit: settings.terrain_lower_limit,
@@ -277,12 +296,12 @@ impl RegionInfoSettings {
         ferroan_scripting::dotnet_long_time(i64::from(self.loaded_creation_datetime))
     }
 
-    /// The ten fields the two viewer write paths carry, onto the stored row:
+    /// The twelve fields the viewer write paths carry, onto the stored row:
     /// the pin's `RegionSettings.Save()` (`EstateManagementModule.cs` 565,
-    /// 628) persists the whole in-memory object, so the row takes the model's
-    /// values — including the keys an earlier throwing write assigned before
-    /// its exception escaped and this write never named — and not the job's
-    /// own. The model starts from the row at startup
+    /// 628 and 795) persists the whole in-memory object, so the row takes the
+    /// model's values — including the keys an earlier throwing write assigned
+    /// before its exception escaped and this write never named — and not the
+    /// job's own. The model starts from the row at startup
     /// ([`Self::from_stored`]), so a field no write touched carries the row's
     /// value back unchanged. The other row columns are not this module's and
     /// the write paths never move them.
@@ -297,6 +316,8 @@ impl RegionInfoSettings {
         row.agent_limit = self.agent_limit;
         row.object_bonus = self.object_bonus;
         row.maturity = self.maturity;
+        row.covenant = self.covenant;
+        row.covenant_datetime = self.covenant_datetime;
     }
 }
 
@@ -312,6 +333,10 @@ pub struct EstateInfo {
     /// which `llGetEnv`'s `estate_name` answers (LSLSystemAPI.cs 16926,
     /// Q460). A stored row replaces it with the row's name.
     pub estate_name: String,
+    /// `EstateOwner` (228-233), default `UUID.Zero`: the estate owner's id,
+    /// which the `EstateCovenantReply` (204) carries as `EstateOwnerID`
+    /// (6686, Q724). A stored row replaces it with the row's owner.
+    pub estate_owner: Uuid,
     /// `ParentEstateID` (80), default 1.
     pub parent_estate_id: u32,
     /// `PricePerMeter` (94), default 1.
@@ -341,6 +366,7 @@ impl Default for EstateInfo {
         Self {
             estate_id: 0,
             estate_name: "My Estate".to_owned(),
+            estate_owner: Uuid::nil(),
             parent_estate_id: 1,
             price_per_meter: 1,
             redirect_grid_x: 0,
@@ -362,6 +388,7 @@ impl EstateInfo {
         Self {
             estate_id: estate.estate_id,
             estate_name: estate.name.clone(),
+            estate_owner: estate.owner,
             parent_estate_id: estate.parent_estate_id,
             price_per_meter: estate.price_per_meter,
             redirect_grid_x: estate.redirect_grid_x,
@@ -579,6 +606,27 @@ impl RegionInfoModel {
             omitted_trailing_blocks: 0,
         }
     }
+
+    /// `LLClientView.SendEstateCovenantInformation` (6679-6689), the reply
+    /// `HandleEstateCovenantRequest` (EstateManagementModule.cs 1922-1924)
+    /// sends to any client that asks with the (203) `EstateCovenantRequest`
+    /// (Q724). The four fields are the model's, in the packet's own order:
+    /// the stored covenant id (6684), its change time through the pin's
+    /// `(uint)` cast of the `int` field (6685, so a negative stamp sends its
+    /// two's-complement word), the estate owner (6686) and the estate name
+    /// through `Utils.StringToBytes` (6687), which [`text_field`] cuts to the
+    /// one-byte length the template gives the field (TB298's rule, at this
+    /// packet's call site).
+    pub fn estate_covenant_reply(&self) -> msgs::EstateCovenantReply {
+        msgs::EstateCovenantReply {
+            data: estate_covenant_reply::Data {
+                covenant_id: self.settings.covenant,
+                covenant_timestamp: self.settings.covenant_datetime as u32,
+                estate_name: text_field(&self.estate.estate_name),
+                estate_owner_id: self.estate.estate_owner,
+            },
+        }
+    }
 }
 
 /// One viewer write to the region's `RegionSettings` (Q616): the fields the
@@ -692,6 +740,10 @@ impl RegionInfoWrite {
 /// at the same 255 here and reports the cut through `region.info-text`, so a
 /// long region name leaves a readout instead of a packet whose length byte
 /// cannot hold it.
+/// `EstateCovenantReply.EstateName` (Q724) reaches it through the same
+/// one-argument overload at `LLClientView.cs` 6687, for the same reason: the
+/// field's one length byte cannot hold the uncapped text, and the estate name
+/// is the third call site of TB298's shape (TB354 recorded the second).
 ///
 /// This module is stricter than the pin in **two** places, and TB298 records
 /// both. The second is the U+0000 stop below. The one-argument overload counts
@@ -1269,12 +1321,14 @@ mod tests {
         // binary's tests in parallel, so the count below is only this test's
         // while the lock held at the top of the test is. The assertion is an
         // equality and not a `>` for the same reason: `region.info-text` has
-        // one raiser in the crate, `text_field`, reached only from `packet`,
-        // and no other test here builds a field past the cap or carrying a
-        // NUL, so exactly one stop is due. A second raiser added anywhere else
-        // in the binary then fails this loudly instead of letting someone
-        // else's count satisfy a `>`. Deleting `stopped_at_nul` from the report
-        // turns it red, and so does reporting the stop twice.
+        // one raiser in the crate, `text_field`, reached from `packet` and
+        // from the covenant reply (Q724), and no other test here builds a
+        // field past the cap or carrying a NUL without holding the same lock
+        // and counting its own delta, so exactly one stop is due. A second
+        // raiser added anywhere else in the binary then fails this loudly
+        // instead of letting someone else's count satisfy a `>`. Deleting
+        // `stopped_at_nul` from the report turns it red, and so does reporting
+        // the stop twice.
         let before = crate::parcels::limit_hits(REGION_INFO_TEXT, "truncate");
         model.sim_name = "ab\0cd".to_owned();
         let packet = model.packet(Uuid::nil(), Uuid::nil());
@@ -1411,6 +1465,126 @@ mod tests {
         let packet = model.packet(Uuid::nil(), Uuid::nil());
         assert_eq!(packet.region_info2.product_name, b"");
         assert_eq!(packet.region_info.sim_name, b"Bare\0");
+        assert_eq!(model.settings.covenant, Uuid::nil(), "RegionSettings.cs 409-414");
+        assert_eq!(model.settings.covenant_datetime, 0, "RegionSettings.cs 417-422");
+        assert_eq!(model.estate.estate_owner, Uuid::nil(), "EstateSettings.cs 228-233");
+    }
+
+    /// Q724's three stored fields: the covenant id and its change time on the
+    /// settings row, the owner on the estate row, each read into the model by
+    /// `from_stored`, carried onto a fresh row by `apply_row`, and answered by
+    /// [`RegionInfoModel::estate_covenant_reply`] the way
+    /// `SendEstateCovenantInformation` (`LLClientView.cs` 6679-6689) builds
+    /// the (204): the stored covenant, the stored time through the pin's
+    /// `(uint)` cast, the estate's name through the same `text_field` cut the
+    /// region name takes, and the stored owner. The figures are the oracle's
+    /// `covenantreply default` row's (`fixtures/region-write/cases.txt`):
+    /// covenant `...d2`, stamp 1234567, owner `...2a`, name "My Estate".
+    #[test]
+    fn the_covenant_fields_round_trip_the_stored_row() {
+        let settings = RegionSettings {
+            covenant: Uuid::from_u128(0xd2),
+            covenant_datetime: 1_234_567,
+            ..settings_fixture()
+        };
+        let estate = StoredEstate {
+            name: "My Estate".to_owned(),
+            owner: Uuid::from_u128(0x2a),
+            ..estate_fixture()
+        };
+        let model = RegionInfoModel::new(
+            "Stored",
+            "Full",
+            250,
+            30_000,
+            Some(&settings),
+            Some(&estate),
+        );
+        assert_eq!(model.settings.covenant, Uuid::from_u128(0xd2));
+        assert_eq!(model.settings.covenant_datetime, 1_234_567);
+        assert_eq!(model.estate.estate_owner, Uuid::from_u128(0x2a));
+
+        let reply = model.estate_covenant_reply();
+        assert_eq!(reply.data.covenant_id, Uuid::from_u128(0xd2));
+        assert_eq!(reply.data.covenant_timestamp, 1_234_567);
+        assert_eq!(reply.data.estate_name, b"My Estate\0");
+        assert_eq!(reply.data.estate_owner_id, Uuid::from_u128(0x2a));
+
+        // The write worker stores the post-write model back onto the row, so
+        // the three fields must ride `apply_row` like the other ten.
+        let mut row = settings_fixture();
+        model.settings.apply_row(&mut row);
+        assert_eq!(row.covenant, Uuid::from_u128(0xd2));
+        assert_eq!(row.covenant_datetime, 1_234_567);
+    }
+
+    /// The reply builder off a fresh model, and the pin's `(uint)` cast on a
+    /// negative time: `SendEstateCovenantInformation` casts
+    /// `CovenantChangedDateTime` to `uint` at `LLClientView.cs` 6685, and the
+    /// oracle's `covenantreply negative_stamp` row records `-1` going out as
+    /// `ffffffff`. The fresh model answers the empty covenant and the epoch
+    /// the C# defaults hold (`RegionSettings.cs` 409-422) with the estate's
+    /// fresh name and owner.
+    #[test]
+    fn the_reply_off_a_fresh_model_carries_the_csharp_defaults() {
+        let reply = plain().estate_covenant_reply();
+        assert_eq!(reply.data.covenant_id, Uuid::nil());
+        assert_eq!(reply.data.covenant_timestamp, 0);
+        assert_eq!(reply.data.estate_name, b"My Estate\0");
+        assert_eq!(reply.data.estate_owner_id, Uuid::nil());
+
+        let mut model = plain();
+        model.settings.covenant_datetime = -1;
+        assert_eq!(
+            model.estate_covenant_reply().data.covenant_timestamp,
+            u32::MAX,
+            "(uint)(-1) wraps the way the oracle recorded"
+        );
+    }
+
+    /// The estate name rides the same cut as the region name — TB298's shape
+    /// at its third call site, TB391: the pin's uncapped `Utils.StringToBytes`
+    /// is recorded as it runs in the fixture's `name_255`, `name_300` and
+    /// `nul_name` rows, and Ferroan's (204) never produces a datagram whose
+    /// length byte disagrees with its own data. The length cut and the
+    /// U+0000 stop each report `region.info-text` once, under the same lock
+    /// the packet fields' test holds, because the counter is process-global.
+    #[test]
+    fn the_estate_name_carries_the_text_cut() {
+        let _limits = crate::parcels::limits_lock();
+        let mut model = plain();
+        model.estate.estate_name = "n".repeat(300);
+        let before = crate::parcels::limit_hits(REGION_INFO_TEXT, "truncate");
+        let reply = model.estate_covenant_reply();
+        assert_eq!(
+            reply.data.estate_name.len(),
+            TEXT_MAX_WITH_NUL,
+            "254 text bytes and the NUL"
+        );
+        assert_eq!(reply.data.estate_name[254], 0);
+        assert!(
+            reply.data.estate_name[..254].iter().all(|byte| *byte == b'n'),
+            "the cut keeps the text's own prefix"
+        );
+        assert_eq!(
+            crate::parcels::limit_hits(REGION_INFO_TEXT, "truncate"),
+            before + 1,
+            "the length cut reports region.info-text exactly once"
+        );
+
+        let cut = crate::parcels::limit_hits(REGION_INFO_TEXT, "truncate");
+        model.estate.estate_name = "ab\0cd".to_owned();
+        let reply = model.estate_covenant_reply();
+        assert_eq!(
+            reply.data.estate_name,
+            vec![b'a', b'b', 0],
+            "the U+0000 stop ends the text before it is encoded"
+        );
+        assert_eq!(
+            crate::parcels::limit_hits(REGION_INFO_TEXT, "truncate"),
+            cut + 1,
+            "the NUL stop reports region.info-text exactly once"
+        );
     }
 
     /// The stamp and id the pin's `stamps` section installs, the same two

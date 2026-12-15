@@ -1687,6 +1687,21 @@ pub(crate) enum Request {
         write: crate::region_info::RegionInfoWrite,
         reply: oneshot::Sender<crate::region_info::RegionInfoSettings>,
     },
+    /// One covenant write to the live model (Q724):
+    /// `HandleChangeEstateCovenantRequest` (`EstateManagementModule.cs`
+    /// 787-796) assigns `RegionSettings.Covenant` and
+    /// `CovenantChangedDateTime` before `Save()` and `TriggerRegionInfoChange`
+    /// — and no fan-out, so viewers in the region are not pushed. The frame
+    /// holds the model, so the write lands here; the region's worker persists
+    /// the stored row after it answers. `at` is the Unix seconds the pin's
+    /// `Util.UnixTimeSinceEpoch()` (Util.cs 1143-1147) would have stamped,
+    /// taken once when the pin's `foreach` ran. The reply carries the
+    /// post-write model, as `WriteRegionInfo`'s does.
+    WriteCovenant {
+        covenant: Uuid,
+        at: i32,
+        reply: oneshot::Sender<crate::region_info::RegionInfoSettings>,
+    },
     /// The terrain half of `Scene.RegionInfo.RegionSettings` (Q621), installed
     /// from the loaded row before logins.
     SetTerrainSettings {
@@ -2392,6 +2407,17 @@ enum Inbound {
     /// inbound slot, no answer: the case replies to nothing but the alert,
     /// so a refused post is lost.
     RefreshMapVisibility {
+        agent: Uuid,
+    },
+    /// The (203) `EstateCovenantRequest` (Q724):
+    /// `HandleEstateCovenantRequest` (EstateManagementModule.cs 1922-1924)
+    /// answers it with `SendEstateCovenantInformation`
+    /// (LLClientView.cs 6679-6689), reading the live model and sending the
+    /// reply to the requesting client only. No gate: the pin's case reads no
+    /// permission and the packet's own `NeedValidateIDs` check ran at the
+    /// circuit. One inbound slot, no answer: the reply rides the agent's
+    /// feed, so a refused post is lost.
+    EstateCovenantRequest {
         agent: Uuid,
     },
 }
@@ -4597,6 +4623,28 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// One covenant write to the live model (Q724). The C#
+    /// `HandleChangeEstateCovenantRequest` (`EstateManagementModule.cs`
+    /// 787-796) assigns `Covenant` and `CovenantChangedDateTime` in place
+    /// before `Save()` and `TriggerRegionInfoChange()` — and no fan-out, so
+    /// this is the in-place mutation only, and the caller runs the store after
+    /// it answers. The answer is the post-write model settings, which
+    /// [`crate::region_info::RegionInfoSettings::apply_row`] carries onto the
+    /// stored row, as `write_region_info`'s is.
+    pub fn write_covenant(
+        &self,
+        covenant: Uuid,
+        at: i32,
+    ) -> Result<Pending<crate::region_info::RegionInfoSettings>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::WriteCovenant {
+            covenant,
+            at,
+            reply,
+        })?;
+        Ok(answer)
+    }
+
     /// Install the terrain half of `Scene.RegionInfo.RegionSettings` (Q621)
     /// from the loaded row, before logins and before any terrain write.
     pub fn set_terrain_settings(
@@ -5268,6 +5316,15 @@ impl TerrainFrame {
     /// closure before this post; the frame runs the case's own checks.
     pub fn refresh_map_visibility(&self, agent: Uuid) -> Result<(), TerrainError> {
         self.push(Inbound::RefreshMapVisibility { agent })
+    }
+
+    /// The (203) `EstateCovenantRequest` (Q724). One inbound slot, no answer:
+    /// the case answers only with its `EstateCovenantReply` on `agent`'s feed,
+    /// so a refused post is lost. No estate gate ran before this post — the
+    /// pin's `HandleEstateCovenantRequest` reads no permission and any client
+    /// may request the reply.
+    pub fn estate_covenant_request(&self, agent: Uuid) -> Result<(), TerrainError> {
+        self.push(Inbound::EstateCovenantRequest { agent })
     }
 
     /// Install the region's world map module registration from the resolved
@@ -6819,6 +6876,7 @@ fn apply(post: Inbound, scene: &mut Scene) {
         Inbound::SoundTrigger(sound) => scene.trigger_sound(&sound),
         Inbound::SoundTriggerLimited(limited) => scene.trigger_sound_limited(&limited),
         Inbound::RefreshMapVisibility { agent } => scene.refresh_map_visibility(agent),
+        Inbound::EstateCovenantRequest { agent } => scene.estate_covenant_request(agent),
         Inbound::ObjectLink {
             agent,
             parent,
@@ -7415,6 +7473,19 @@ fn answer(
             // The post-write model, which the worker persists: the pin's
             // `Save()` writes the whole object, keys an earlier throwing
             // write left in memory included.
+            let _ = reply.send(scene.region_info.settings.clone());
+        }
+        Request::WriteCovenant {
+            covenant,
+            at,
+            reply,
+        } => {
+            // `HandleChangeEstateCovenantRequest` (EstateManagementModule.cs
+            // 793-794): the two assignments, in the source's order.
+            scene.region_info.settings.covenant = covenant;
+            scene.region_info.settings.covenant_datetime = at;
+            // The post-write model, which the worker persists, as
+            // `WriteRegionInfo`'s is.
             let _ = reply.send(scene.region_info.settings.clone());
         }
         Request::SetTerrainSettings { settings, reply } => {
@@ -10096,6 +10167,18 @@ impl Scene {
                 self.map_regen.complete(now);
             }
         }
+    }
+
+    /// `HandleEstateCovenantRequest` (EstateManagementModule.cs 1922-1924) →
+    /// `LLClientView.SendEstateCovenantInformation` (6679-6689), the (203)
+    /// request's answer (Q724). The reply reads the live model's covenant, its
+    /// change time and the estate's owner and name, and goes to the requesting
+    /// client only: no gate, no push to the other viewers. A client the frame
+    /// does not hold a viewer for — one that has not arrived — gets nothing,
+    /// as every feed answer does.
+    fn estate_covenant_request(&mut self, agent: Uuid) {
+        let reply = self.region_info.estate_covenant_reply();
+        self.send(&agent, AvatarPacket::EstateCovenantReply(Box::new(reply)));
     }
 
     /// The regeneration the `refreshmapvisibility` case asks for (11313):
@@ -39106,8 +39189,10 @@ mod tests {
                 | AvatarPacket::BlueBox(_)
                 | AvatarPacket::Descendents(_)
                 // The resent region handshake (Q621) falls on a viewer's own
-                // terrain write, and carries no agent id to report.
-                | AvatarPacket::RegionHandshake(_) => None,
+                // terrain write, and carries no agent id to report. The
+                // covenant reply (Q724) falls on a viewer's own (203) request.
+                | AvatarPacket::RegionHandshake(_)
+                | AvatarPacket::EstateCovenantReply(_) => None,
             })
             .collect()
     }
@@ -39330,6 +39415,103 @@ mod tests {
         assert_ne!(flags & (1 << 1), 0, "AllowLandmark");
         assert_ne!(flags & (1 << 2), 0, "AllowSetHome");
         assert_ne!(flags & (1 << 28), 0, "AllowVoice");
+    }
+
+    /// Q724's covenant write and the (203) request through the real frame:
+    /// `write_covenant` moves the installed model in place and fans out to
+    /// nobody — the pin's `HandleChangeEstateCovenantRequest`
+    /// (`EstateManagementModule.cs` 787-796) assigns, saves and triggers, and
+    /// never sends — and the request path answers from the model the write
+    /// left, with the estate fields the write does not carry. The seed and the
+    /// assertions read the fixture's `covenantreply default` row
+    /// (`fixtures/region-write/cases.txt`): covenant `...d2`, stamp 1234567,
+    /// owner `...2a`, name "My Estate"; the write replaces the first two with
+    /// values no seed holds, so a reply built from anything but the post-write
+    /// model fails here.
+    #[test]
+    fn a_covenant_write_moves_the_model_and_the_request_answers_it() {
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let agent = Uuid::from_u128(724);
+        let (_, feed, _) = attach(&frame, agent);
+        let mut model = crate::region_info::RegionInfoModel::default();
+        model.settings.covenant = Uuid::from_u128(0xd2);
+        model.settings.covenant_datetime = 1_234_567;
+        model.estate.estate_owner = Uuid::from_u128(0x2a);
+        frame
+            .set_region_info_model(model)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        let covenant_replies = |feed: &std::sync::Arc<ViewerFeed>| {
+            feed.take_avatar_packets(usize::MAX)
+                .into_iter()
+                .filter_map(|packet| match packet {
+                    AvatarPacket::EstateCovenantReply(reply) => Some(*reply),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        // The seeded model, before any write: the request answers the seed.
+        frame.estate_covenant_request(agent).unwrap();
+        let seeded = wait_for_covenant_replies(&feed);
+        assert_eq!(seeded.len(), 1, "one reply per request");
+        assert_eq!(seeded[0].data.covenant_id, Uuid::from_u128(0xd2));
+        assert_eq!(seeded[0].data.covenant_timestamp, 1_234_567);
+        assert_eq!(seeded[0].data.estate_owner_id, Uuid::from_u128(0x2a));
+        assert_eq!(seeded[0].data.estate_name, b"My Estate\0");
+
+        // The write itself: the answer carries both fields, and the viewer's
+        // feed stays empty of replies — viewers already in the region are not
+        // pushed.
+        let settings = frame
+            .write_covenant(Uuid::from_u128(0xd3), 1_700_000_123)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert_eq!(settings.covenant, Uuid::from_u128(0xd3));
+        assert_eq!(settings.covenant_datetime, 1_700_000_123);
+        assert!(
+            covenant_replies(&feed).is_empty(),
+            "the covenant write pushes nobody"
+        );
+
+        // And the next request reads the written model, estate fields still
+        // the seed's.
+        frame.estate_covenant_request(agent).unwrap();
+        let written = wait_for_covenant_replies(&feed);
+        assert_eq!(written.len(), 1);
+        assert_eq!(written[0].data.covenant_id, Uuid::from_u128(0xd3));
+        assert_eq!(written[0].data.covenant_timestamp, 1_700_000_123);
+        assert_eq!(written[0].data.estate_owner_id, Uuid::from_u128(0x2a));
+        assert_eq!(written[0].data.estate_name, b"My Estate\0");
+    }
+
+    /// Poll `feed` until it holds a covenant reply, then return every reply it
+    /// held. The request is an inbound post with no answer of its own, so the
+    /// test waits on the feed the way [`frames_at_first_terse`] waits on a
+    /// terse update.
+    fn wait_for_covenant_replies(
+        feed: &std::sync::Arc<ViewerFeed>,
+    ) -> Vec<ferroan_protocol::msgs::EstateCovenantReply> {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            let found: Vec<_> = feed
+                .take_avatar_packets(usize::MAX)
+                .into_iter()
+                .filter_map(|packet| match packet {
+                    AvatarPacket::EstateCovenantReply(reply) => Some(*reply),
+                    _ => None,
+                })
+                .collect();
+            if !found.is_empty() {
+                return found;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "no covenant reply arrived"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     /// The `RegionHandshake` packets one feed holds, in queue order (Q621).

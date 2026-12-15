@@ -151,6 +151,14 @@ pub enum AvatarPacket {
     /// leaves `AgentData.SessionID` nil; this side stamps the circuit's own
     /// session, which is what `SessionId` is.
     RegionInfo(Box<ferroan_protocol::msgs::RegionInfo>),
+    /// `SendEstateCovenantInformation` (Q724): the `EstateCovenantReply` (204)
+    /// the (203) request answers, already built by the frame from the live
+    /// model. C# writes it with `OutPacket` on the `Task` category
+    /// (`LLClientView.cs` 6688), so it is reliable and, as the template marks
+    /// 204 `Unencoded` and the packet class leaves `Zerocoded` off, plain.
+    /// Unlike `RegionInfo` it carries no `AgentData`, so there is no session
+    /// for the circuit to stamp.
+    EstateCovenantReply(Box<ferroan_protocol::msgs::EstateCovenantReply>),
     /// `SendRegionHandshake` (Q621): the region handshake the estate terrain
     /// write resends to every open client, built by the region's installed
     /// builder for this viewer and carrying that viewer's post-write terrain.
