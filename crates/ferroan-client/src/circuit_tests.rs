@@ -3198,7 +3198,10 @@ async fn the_home_door_bounds_its_concurrent_reads() {
     // The seventeenth is past the cap: dropped with a readout, no packet,
     // and no read spawned for it.
     send_home_command(&mut state, &io, &expect).await;
-    assert!(message_ids(&io).is_empty(), "the dropped command sends no packet");
+    assert!(
+        message_ids(&io).is_empty(),
+        "the dropped command sends no packet"
+    );
     // Every spawned read arrives and waits on the gate...
     for _ in 0..1000 {
         if calls.load(Ordering::Acquire) >= MAX_HOME_READS {
