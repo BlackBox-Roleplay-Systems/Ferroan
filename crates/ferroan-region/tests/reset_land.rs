@@ -304,6 +304,33 @@ async fn the_recorded_reset_cases_write_what_the_pin_writes() {
 /// (docs/found/Q696.md records the path).
 #[tokio::test]
 async fn a_region_without_a_frame_answers_the_reply_and_writes_nothing() {
+    // A throwaway subscriber for this whole test, and not decoration. A
+    // tracing callsite caches its `Interest` process-wide on first
+    // registration, and the registering thread's default decides it: a thread
+    // holding no default registers against `Dispatch::none()`, whose
+    // subscriber answers `Interest::never()` (tracing-core 0.1.36,
+    // `DefaultCallsite::register` through `rebuild_callsite_interest` and the
+    // JustOne rebuilder's `get_default`), and from then on every execution of
+    // that callsite on every thread skips the event — even one holding a live
+    // subscriber. Only a new `Dispatch` (any `set_default`) rebuilds the
+    // cache; dropping a guard does not.
+    //
+    // This test and `the_recorded_reset_cases_write_what_the_pin_writes` run
+    // on separate threads of this binary and drive the same compiled
+    // `reset_land` body, so both share its two log callsites (one static per
+    // macro expansion). When this thread won one of those registrations first
+    // without a subscriber of its own, the other test's capture came back a
+    // line short — the overflow leg's red at loadavg 76 on 2026-12-15, which
+    // docs/found/Q696.md records with a deterministic repro. The subscriber
+    // here keeps every execution of these callsites under a live default, so
+    // no registration can cache never for the whole binary.
+    let sink = Arc::new(Mutex::new(Vec::<u8>::new()));
+    let _sink_guard = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(CapturedLines(Arc::clone(&sink)))
+            .finish(),
+    );
     let recorded = fixture();
     let world = &recorded["world"];
     let cases = recorded["cases"].as_array().expect("the cases");
