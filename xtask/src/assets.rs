@@ -1085,7 +1085,10 @@ mod tests {
                 .contains("LocalServiceModule = \"OpenSim.Services.GridService.dll:GridService\"")
         );
         assert!(grid_only.contains("StorageProvider = \"OpenSim.Data.Null.dll\""));
-        assert!(grid_only.ends_with(&format!("{}\n", crate::grid::GRID_HOME_FLAG_LINE)));
+        // The full emitted line, newline-anchored so the indent counts: the
+        // emitter's format string carries the section's four spaces and the
+        // constant none, and a doubled indent must not slide past `ends_with`.
+        assert!(grid_only.ends_with("\n    Region_Ferroan_Test = \"DefaultRegion\"\n"));
         assert!(!grid_only.contains("ConnectionString"));
         assert!(!grid_only.contains("[Monitoring]"));
 

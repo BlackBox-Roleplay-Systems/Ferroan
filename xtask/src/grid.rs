@@ -375,7 +375,10 @@ impl<'a> ServiceUris<'a> {
 /// `start_grid_services` writes the same line under the Rust process's
 /// `[GridService]` section, so whichever grid service the regions register
 /// with flags the home region the same way. A change here must land in both.
-pub(crate) const GRID_HOME_FLAG_LINE: &str = "    Region_Ferroan_Test = \"DefaultRegion\"";
+/// The constant carries no indent: each emitter's format string supplies the
+/// section's four spaces, so the emitted line stays the four-space ini line
+/// the C# Robust section has always carried.
+pub(crate) const GRID_HOME_FLAG_LINE: &str = "Region_Ferroan_Test = \"DefaultRegion\"";
 
 fn robust_ini(
     bind: Ipv4Addr,
@@ -4667,7 +4670,9 @@ mod tests {
         assert!(ini.contains("bind_ip_address = \"127.0.0.4\""));
         assert!(ini.contains("LLLoginServiceInConnector = \"8002/"));
         assert!(ini.contains("GridServiceConnector = \"8003/"));
-        assert!(ini.contains("Region_Ferroan_Test = \"DefaultRegion\""));
+        // The full emitted line, indent included: the constant carries none,
+        // so a stray space in either emitter reddens here.
+        assert!(ini.contains("\n    Region_Ferroan_Test = \"DefaultRegion\"\n"));
         assert!(ini.contains(
             "Data Source=ferroan-robust.db;Version=3;Journal Mode=Wal;BusyTimeout=15000;"
         ));
@@ -5076,7 +5081,7 @@ mod tests {
         assert!(
             local.contains("LocalServiceModule = \"OpenSim.Services.GridService.dll:GridService\"")
         );
-        assert!(local.contains("Region_Ferroan_Test = \"DefaultRegion\""));
+        assert!(local.contains("\n    Region_Ferroan_Test = \"DefaultRegion\"\n"));
         assert_eq!(
             local
                 .matches("OpenSim.Services.GridService.dll:GridService")
