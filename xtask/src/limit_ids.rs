@@ -39,7 +39,9 @@ pub(crate) fn check(root: &Path) -> bool {
                 } else {
                     problems.push(format!(
                         "docs/limits holds the stale file {}",
-                        path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()
+                        path.file_name()
+                            .map(|n| n.to_string_lossy().to_string())
+                            .unwrap_or_default()
                     ));
                 }
             }
@@ -78,7 +80,9 @@ pub(crate) fn check(root: &Path) -> bool {
     }
     for id in &listed {
         if !consts.iter().any(|(_, const_id)| const_id == id) {
-            problems.push(format!("docs/limits/{id}.md is stale: `{id}` is not in catalog.rs"));
+            problems.push(format!(
+                "docs/limits/{id}.md is stale: `{id}` is not in catalog.rs"
+            ));
         }
     }
     let mut sources = Vec::new();
@@ -196,7 +200,8 @@ mod tests {
 
     #[test]
     fn parses_the_ids_of_one_entry_file() {
-        let text = "# `http.post-body`\n\n| id | value |\n| --- | --- |\n| `http.post-body` | 1 MiB |\n";
+        let text =
+            "# `http.post-body`\n\n| id | value |\n| --- | --- |\n| `http.post-body` | 1 MiB |\n";
         assert_eq!(parse_table(text), vec!["http.post-body".to_owned()]);
     }
 

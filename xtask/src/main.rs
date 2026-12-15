@@ -11,6 +11,10 @@
 //! (D162). With `--docs-only` it stops after the Markdown, limit-id,
 //! login-gate, personal-path and licence-header checks.
 //!
+//! `docs <list>` prints the combined view of one of the one-file-per-entry
+//! folders (D-Q790) for reading: `limits`, `notices`, `decisions`, `bugs`
+//! and `testing`. Nothing is written: no generated index is committed.
+//!
 //! `oracle` builds and runs the C# reference oracle: `build`, `generate` and
 //! `verify`. The Linux live workflow runs `verify` against pinned references.
 //!
@@ -244,6 +248,7 @@ mod console_client;
 mod console_forms;
 mod diag_fetch;
 mod docker;
+mod docs;
 mod dotnet_ci;
 mod estate;
 mod experience_live;
@@ -310,6 +315,7 @@ const SKIP_DIRS: &[&str] = &[".git", "target", ".scratch"];
 fn usage() -> String {
     const HEAD: &str = "\
 usage: cargo xtask check [--docs-only]
+       cargo xtask docs <list>   (limits|notices|decisions|bugs|testing — combined views of the one-file-per-entry folders, D-Q790)
        cargo xtask oracle build
        cargo xtask oracle generate [fixture-dir]
        cargo xtask oracle verify [fixture-dir]
@@ -519,6 +525,8 @@ fn main() -> ExitCode {
     }
     match refs.as_slice() {
         ["check"] => check(false),
+        ["docs"] => docs::run(None),
+        ["docs", list] => docs::run(Some(list)),
         ["pin3", "generate"] => pin3_oracle::run(true),
         ["pin3", "verify"] => pin3_oracle::run(false),
         ["script-oracle", "generate"] => {
