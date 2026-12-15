@@ -725,6 +725,23 @@ impl XferModule {
         self.files.get(file_name).map(|file| file.refs)
     }
 
+    /// Every registered file in name order, with its references and data
+    /// length, for the fixture's state dump to compare. `NewFiles` (42) is
+    /// the pin's dictionary the oracle reads through; the `BTreeMap`
+    /// iteration is already in name order, which is the order the fixture
+    /// records it in.
+    #[must_use]
+    pub fn files_readout(&self) -> Vec<FileReadout> {
+        self.files
+            .iter()
+            .map(|(name, file)| FileReadout {
+                name: name.clone(),
+                refs: file.refs,
+                data_len: file.data.len(),
+            })
+            .collect()
+    }
+
     /// Whether a transfer is live for this id.
     #[must_use]
     pub fn is_transferring(&self, xfer_id: u64) -> bool {
@@ -740,6 +757,65 @@ impl XferModule {
             .get(&xfer_id)
             .map(|transfer| transfer.file_name.as_str())
     }
+
+    /// The walk state a live transfer carries, or `None` when no transfer
+    /// holds this id. The oracle fixture compares every one of these per
+    /// step: the resend burst is the span `last_sent_packet - last_ack_packet`
+    /// (452-453), the retry count decides the drop (470-472), and a port that
+    /// moved one of them without the other would send the same packets on the
+    /// walk but differ here. The wall-clock deadline (`lastACKTimeMS`, 325)
+    /// and the arrival ping are not in the readout: the fixture drives the
+    /// clock itself.
+    #[must_use]
+    pub fn transfer_readout(&self, xfer_id: u64) -> Option<TransferReadout> {
+        self.transfers.get(&xfer_id).map(|transfer| TransferReadout {
+            file_name: transfer.file_name.clone(),
+            is_deleted: transfer.is_deleted,
+            last_packet: transfer.last_packet,
+            last_bytes: transfer.last_bytes,
+            last_sent_packet: transfer.last_sent_packet,
+            last_ack_packet: transfer.last_ack_packet,
+            burst_size: transfer.burst_size,
+            retries: transfer.retries,
+        })
+    }
+}
+
+/// One live transfer's walk state, as [`XferModule::transfer_readout`] reads
+/// it. The fields are the pin's own (320-331), under the names the fixture
+/// records them by.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TransferReadout {
+    /// `FileName` (320).
+    pub file_name: String,
+    /// `isDeleted` (322): always false while the table holds the transfer,
+    /// because every path that sets it removes the transfer with it (352-359,
+    /// 296-297, 245-246, 302-312).
+    pub is_deleted: bool,
+    /// `LastPacket` (326).
+    pub last_packet: i64,
+    /// `lastBytes` (327).
+    pub last_bytes: i64,
+    /// `lastSentPacket` (328).
+    pub last_sent_packet: i64,
+    /// `lastAckPacket` (329).
+    pub last_ack_packet: i64,
+    /// `burstSize` (330).
+    pub burst_size: i64,
+    /// `retries` (331).
+    pub retries: i64,
+}
+
+/// One registered file as [`XferModule::files_readout`] reads it: the
+/// `FileData` fields (60-63) the fixture's state dump records.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileReadout {
+    /// The `NewFiles` key (42), the name the viewer requests.
+    pub name: String,
+    /// `refsCount` (62).
+    pub refs: u32,
+    /// `Data.Length`: the registered buffer's length in bytes.
+    pub data_len: usize,
 }
 
 impl Transfer {
