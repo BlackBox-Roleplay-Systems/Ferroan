@@ -91,3 +91,5 @@ tools/parcel-divide-oracle/probe/bin/
 tools/parcel-divide-oracle/probe/obj/
 tools/vector-codestream-oracle/bin/
 tools/vector-codestream-oracle/obj/
+tools/grid-port-oracle/bin/
+tools/grid-port-oracle/obj/
