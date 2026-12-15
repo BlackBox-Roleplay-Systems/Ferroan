@@ -1355,3 +1355,115 @@ fn a_reset_drops_the_posted_listen_queued_behind_the_sleep() {
         state.queue
     );
 }
+
+/// The script for the reset's timer half: `default` arms nothing, so a reset's
+/// fresh `state_entry` leaves the timer alone and the read-back sees what the
+/// reset did rather than what the new state armed. A drive word arms one.
+///
+/// The drive rides `post_listen`, the same injection the recording's harness
+/// runs, and the script registers no listen of its own, so `SessionState`'s
+/// `listens` reads 0 throughout and nothing below is about a listen. The
+/// reset's listen release is another test's subject in this file, and a script
+/// that armed one here would put that reading back before the read-back rather
+/// than leaving it clear.
+const TIMER_SCRIPT: &str = r#"
+default {
+    state_entry() {
+        llSay(0, "entry idle");
+    }
+    listen(integer channel, string name, key id, string message) {
+        if (message == "arm") {
+            llSetTimerEvent(0.25);
+            llSay(0, "armed");
+        } else if (message == "d:reset") {
+            llResetScript();
+        }
+    }
+    timer() {
+        llSay(0, "tick");
+    }
+}
+"#;
+
+/// FIX — the reset clears an armed timer, and the clearing is observable in all
+/// four of the session's timer readings. The pin's `Reset` (`RuntimeState.cs`
+/// 410-438) puts `NextWakeup` back to 0 (425), `TimerLastScheduledOn` to 0
+/// (427) and `TimerInterval` to 0 (428) and clears `ActiveListens` (437), and
+/// `ResetNow` (`PhloxExecutionScheduler.cs` 841-849) calls
+/// `UnregisterFromNotifications` (3247-3271), which removes the item's timer
+/// handle and deletes its sleep-heap entry (3258-3262). Ferroan's
+/// `apply_reset` (`crates/ferroan-scripting/src/thread.rs` 2118-2165) does the
+/// two halves separately: `host.forget` takes the session off the heap at 2125
+/// and `held.timer = TimerState::default()` clears the state at 2126, and
+/// `SessionState` reads the state back at 5877-5892 — `interval_ms` from
+/// `held.timer.interval_ms` (5880), `handles` from `held.timer.armed` (5881),
+/// `armed_at` (5882) and `wake` from the heap (5883).
+///
+/// The second half is the one no other test in this file reaches. The
+/// recording's four scripts arm a timer only in the `timer` section, which
+/// changes state and never resets, and the bound scripts arm listens and not
+/// timers, so `held.timer` is always default by the time any of them resets and
+/// deleting line 2126 leaves every one of them green. This test arms on a drive
+/// word and resets from there, so the three state readings — interval, handle
+/// count and the arm's clock reading — all have to come back empty.
+#[test]
+fn a_reset_clears_an_armed_timer() {
+    let mut run = Run::start(TIMER_SCRIPT, 0x0245_000b);
+
+    // A fresh script arms nothing: the pin's fresh `RuntimeState` holds
+    // `TimerInterval = 0` and no timer handle.
+    let fresh = run.pump();
+    assert_eq!(fresh.interval_ms, 0, "a fresh script armed a timer");
+    assert_eq!(fresh.handles, 0, "a fresh script holds a timer handle");
+    assert!(
+        fresh.armed_at.is_none(),
+        "a fresh script carries an arm's clock reading"
+    );
+
+    // A drive word arms one at 250 ms, and the arm is observable in all four.
+    run.drive("arm");
+    let armed = run.pump();
+    assert_eq!(
+        armed.interval_ms, 250,
+        "the armed timer's interval is not the 0.25 s the script asked for"
+    );
+    assert_eq!(armed.handles, 1, "the armed timer holds no handle");
+    assert!(
+        armed.armed_at.is_some(),
+        "the armed timer carries no clock reading"
+    );
+    assert!(
+        armed.wake.is_some(),
+        "the armed timer put no wake on the sleep heap"
+    );
+    assert!(
+        run.said.iter().any(|said| said == "armed"),
+        "the arm never ran, so nothing below is about a timer: {:?}",
+        run.said
+    );
+
+    // The reset clears all four. The interval, the handle and the arm's reading
+    // are the state half at thread.rs 2126 and are what a stale `held.timer`
+    // would leave behind; the wake is the heap half at 2125.
+    run.drive("d:reset");
+    let after = run.pump();
+    assert_eq!(
+        after.interval_ms, 0,
+        "the reset left the timer interval at {} ms",
+        after.interval_ms
+    );
+    assert_eq!(
+        after.handles, 0,
+        "the reset left the timer handle registered"
+    );
+    assert!(
+        after.armed_at.is_none(),
+        "the reset left the arm's clock reading at {:?}",
+        after.armed_at
+    );
+    assert!(
+        after.wake.is_none(),
+        "the reset left a wake on the sleep heap at {:?}",
+        after.wake
+    );
+}
