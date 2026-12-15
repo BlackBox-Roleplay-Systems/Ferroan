@@ -1983,13 +1983,17 @@ fn object_post(
 fn clear_session_queues(held: &mut RegionHeld) -> Vec<(RanEvent, bool)> {
     let mut dropped = Vec::new();
     while let Some((kind, _)) = held.delay.held.pop() {
-        // The window carries the two posted stimulus kinds; a code outside
-        // them never waits there, and `HeldQueue::events` reads any other as
-        // a touch, so this does the same.
+        // The window carries the two posted stimulus codes, `RAN_TOUCH_START`
+        // (7) and `RAN_CHANGED` (3); a code outside them never waits there,
+        // and `HeldQueue::events` reads any other as a touch start, so this
+        // does the same. Q272 gave the posted TOUCH object event a ran event
+        // of its own, so the held stimulus is `TouchStart` — the variant the
+        // minimum event delay's post entry delivers the window's head as —
+        // and not `Touch`, which is code 8 and never waits in this window.
         let event = if kind == RAN_CHANGED {
             RanEvent::Changed
         } else {
-            RanEvent::Touch
+            RanEvent::TouchStart
         };
         dropped.push((event, false));
     }
