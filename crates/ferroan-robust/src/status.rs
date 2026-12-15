@@ -475,9 +475,38 @@ fn grid_info(config: &Config) -> Vec<(String, String)> {
             pairs.push((key.to_owned(), value.to_owned()));
         }
     }
-    // Later sections override, matching Util.GetConfigVarFromSections.
+    // Later sections override, matching Util.GetConfigVarFromSections. Home
+    // rides first and the aliases after it, the order the pin's assembly
+    // writes them in (GridInfoHandlers.cs 143-176), so the fallback below
+    // lands `home` where the pin's dictionary would insert it.
+    for section in ["Startup", "Hypergrid"] {
+        if let Some(value) = config
+            .get(section, "HomeURI")
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+        {
+            upsert(&mut pairs, "home", value);
+        }
+    }
+    // The pin's last home source (GridInfoHandlers.cs 145-152): when no home
+    // survives the two passes above, the pin reads [LoginService]
+    // SRV_HomeURI — the one read with no alias — before writing `home`, and
+    // its `IsNullOrEmpty` gate writes an empty one as no home at all.
+    // Ferroan trims the value as the reads above trim; the pin's `GetString`
+    // hands it raw.
+    let home_filled = pairs
+        .iter()
+        .any(|(name, value)| name == "home" && !value.is_empty());
+    if !home_filled {
+        if let Some(value) = config
+            .get("LoginService", "SRV_HomeURI")
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+        {
+            upsert(&mut pairs, "home", value);
+        }
+    }
     for (key, ini_key) in [
-        ("home", "HomeURI"),
         ("homealias", "HomeURIAlias"),
         ("gatekeeper", "GatekeeperURI"),
         ("gatekeeperalias", "GatekeeperURIAlias"),
@@ -960,6 +989,92 @@ mod tests {
         assert_eq!(
             grid_document_json(&info),
             include_str!("../../../fixtures/status/grid-json.json")
+        );
+    }
+
+    /// The pin's last home source (GridInfoHandlers.cs 145-152): with no home
+    /// in `[GridInfoService]`, `[Startup]` or `[Hypergrid]`, the pin reads
+    /// `[LoginService] SRV_HomeURI` before writing `home`, and the captured
+    /// grid ini carries no `[LoginService]` section, so the replay never
+    /// exercised the read until this test (docs/found/Q29e.md). The expected
+    /// value is the config the test itself writes; the rule it answers under
+    /// is the pin's — fallback only when no home survived, written only when
+    /// non-empty, and written before the aliases.
+    #[test]
+    fn home_falls_back_to_the_login_service_section() {
+        // The fallback: no other home source at all.
+        let config = Config::parse(
+            "[GridInfoService]\n\
+             gridname = test\n\
+             [LoginService]\n\
+             SRV_HomeURI = http://example.com/\n",
+        )
+        .expect("ini");
+        let info = grid_info(&config);
+        assert_eq!(
+            info.iter()
+                .find(|(name, _)| name == "home")
+                .map(|(_, value)| value.as_str()),
+            Some("http://example.com/"),
+            "the login service's home URI did not become the grid info's home"
+        );
+        // The pin's write order: home before the aliases (the dictionary
+        // insertion order the REST and JSON documents enumerate). The
+        // [GridInfoService] section keeps the config inside the shape the
+        // pin assembles identically — its absence takes the pin's login
+        // default branch, outside this fix's scope.
+        let config = Config::parse(
+            "[GridInfoService]\n\
+             gridname = test\n\
+             [LoginService]\n\
+             SRV_HomeURI = http://example.com/\n\
+             [Hypergrid]\n\
+             GatekeeperURI = http://gate.example.com/\n",
+        )
+        .expect("ini");
+        let info = grid_info(&config);
+        let order: Vec<&str> = info.iter().map(|(name, _)| name.as_str()).collect();
+        let home_at = order.iter().position(|name| *name == "home");
+        let gate_at = order.iter().position(|name| *name == "gatekeeper");
+        assert!(
+            home_at.zip(gate_at).is_some_and(|(h, g)| h < g),
+            "home did not ride before the gatekeeper: {order:?}"
+        );
+        // An existing home stands: the fallback reads only an empty one.
+        let config = Config::parse(
+            "[GridInfoService]\n\
+             home = http://grid.example.com/\n\
+             [LoginService]\n\
+             SRV_HomeURI = http://example.com/\n",
+        )
+        .expect("ini");
+        let info = grid_info(&config);
+        assert_eq!(
+            info.iter()
+                .find(|(name, _)| name == "home")
+                .map(|(_, value)| value.as_str()),
+            Some("http://grid.example.com/"),
+            "the login service overwrote a home the grid info already had"
+        );
+        // An empty fallback writes nothing, as the pin's IsNullOrEmpty gate
+        // does; neither does an absent key.
+        let config = Config::parse(
+            "[GridInfoService]\n\
+             gridname = test\n\
+             [LoginService]\n\
+             SRV_HomeURI =\n",
+        )
+        .expect("ini");
+        let info = grid_info(&config);
+        assert!(
+            !info.iter().any(|(name, _)| name == "home"),
+            "an empty SRV_HomeURI wrote a home pair"
+        );
+        let config = Config::parse("[GridInfoService]\ngridname = test\n").expect("ini");
+        let info = grid_info(&config);
+        assert!(
+            !info.iter().any(|(name, _)| name == "home"),
+            "a config with no home source wrote a home pair"
         );
     }
 
