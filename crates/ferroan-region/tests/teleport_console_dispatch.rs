@@ -12,6 +12,8 @@
 //! because `ferroan_log::install` initialises the process-wide subscriber
 //! once, and the lib-test binary already carries that caller.
 
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 use std::sync::Arc;
 
 use ferroan_region::teleport_console::{TELEPORT_HELP, register_teleport_commands};
