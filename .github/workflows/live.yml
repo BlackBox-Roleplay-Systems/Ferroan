@@ -100,6 +100,7 @@ jobs:
           cargo xtask oar-parcels verify
           cargo xtask parcel-props verify
           cargo xtask return verify
+          cargo xtask parcel-info verify
           cargo xtask land-buy verify
           cargo xtask oar-assets verify
           cargo xtask oar-settings verify
