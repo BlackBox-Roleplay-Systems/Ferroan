@@ -1535,6 +1535,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_enabled_config_without_a_file_refuses_without_creating_one() {
+        // The pin's `Initialize` always has a `DatabaseFile` string to read
+        // (136), so this branch is Ferroan's own guard: an enabled
+        // configuration that carries no file name refuses before any path is
+        // built, and the folder stays empty.
+        let dir = ferroan_testkit::TempDir::new("ferroan-bot-persistence-no-file");
+        let config = BotPersistenceConfig {
+            enabled: true,
+            ..BotPersistenceConfig::disabled()
+        };
+        let error = BotPersistenceStore::initialize(&config, dir.path(), region())
+            .await
+            .expect_err("an enabled store with no file name must refuse");
+        assert!(matches!(error, BotPersistenceError::NoDatabaseFile));
+        let written: Vec<_> = std::fs::read_dir(dir.path())
+            .expect("the scratch folder")
+            .collect();
+        assert!(written.is_empty(), "the refusal wrote {written:?}");
+        dir.assert_removed();
+    }
+
+    #[tokio::test]
     async fn an_enabled_config_builds_the_regions_file_with_the_pins_schema() {
         let dir = ferroan_testkit::TempDir::new("ferroan-bot-persistence-open");
         let store = BotPersistenceStore::initialize(&enabled(), dir.path(), region())
