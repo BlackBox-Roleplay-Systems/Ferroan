@@ -806,7 +806,7 @@ mod tests {
         // the first packet's 47 + 64 + 18 spend 129 of 128, while the
         // flat-47 charge would leave 63 and admit the block.
         let mut tight = TaskBatch::new(7, 128, 4, 1.0);
-        tight.push_terse_with_texture(&vec![9; 44], &vec![5; 64]);
+        tight.push_terse_with_texture(&[9; 44], &[5; 64]);
         assert!(!tight.has_room(), "the exact charge spent the budget");
     }
 
