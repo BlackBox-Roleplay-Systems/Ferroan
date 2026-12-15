@@ -386,7 +386,7 @@ fn make_notecard_frame(ini: &str) -> TerrainFrame {
 /// key the pin's run named.
 fn start_make_notecard(frame: &TerrainFrame, asset: &str, source: &str) -> MakeNotecardRun {
     let mut inbox = frame
-        .notecard_inbox()
+        .notecard_asset_inbox()
         .expect("the frame holds the notecard asset queue");
     let before = unix_secs();
     let item = RegionScriptItem {
@@ -1290,11 +1290,11 @@ fn the_cut_section_stores_the_capped_text() {
 fn the_asset_queue_is_handed_out_once() {
     let frame = make_notecard_frame(MAKE_NOTECARD_SHIPPED_INI);
     assert!(
-        frame.notecard_inbox().is_some(),
+        frame.notecard_asset_inbox().is_some(),
         "the frame holds no notecard asset queue"
     );
     assert!(
-        frame.notecard_inbox().is_none(),
+        frame.notecard_asset_inbox().is_none(),
         "the notecard asset queue was handed out twice"
     );
 }
@@ -1312,7 +1312,7 @@ fn the_asset_queue_is_handed_out_once() {
 fn a_notecard_write_schedules_no_full_update() {
     let frame = make_notecard_frame(MAKE_NOTECARD_HIGH_INI);
     let mut inbox = frame
-        .notecard_inbox()
+        .notecard_asset_inbox()
         .expect("the frame holds the notecard asset queue");
     let local = frame
         .objects
@@ -1421,7 +1421,7 @@ fn a_full_notecard_queue_refuses_the_hand_off_and_the_item_still_lands() {
     let _limits = crate::parcels::limits_lock();
     let frame = make_notecard_frame(MAKE_NOTECARD_HIGH_INI);
     let mut inbox = frame
-        .notecard_inbox()
+        .notecard_asset_inbox()
         .expect("the frame holds the notecard asset queue");
     let before = crate::parcels::limit_hits("region.notecard-assets", "refuse");
     for _ in 0..NOTECARD_ASSET_JOBS {
@@ -1481,7 +1481,7 @@ fn a_closed_notecard_queue_drops_the_job_and_the_item_still_lands() {
     let _limits = crate::parcels::limits_lock();
     let frame = make_notecard_frame(MAKE_NOTECARD_HIGH_INI);
     let inbox = frame
-        .notecard_inbox()
+        .notecard_asset_inbox()
         .expect("the frame holds the notecard asset queue");
     drop(inbox);
     let before = crate::parcels::limit_hits("region.notecard-assets", "refuse");
@@ -1554,7 +1554,7 @@ fn make_notecard_named_frame(ini: &str) -> TerrainFrame {
 fn an_empty_name_lands_no_item_while_the_asset_job_still_queues() {
     let frame = make_notecard_named_frame(MAKE_NOTECARD_HIGH_INI);
     let mut inbox = frame
-        .notecard_inbox()
+        .notecard_asset_inbox()
         .expect("the frame holds the notecard asset queue");
     assert_eq!(
         drive_make_notecard_call(&frame, b"", b"hello"),
@@ -1636,7 +1636,7 @@ fn a_part_at_the_item_cap_refuses_the_notecard_and_reports_the_bound() {
     let _limits = crate::parcels::limits_lock();
     let frame = make_notecard_full_frame(MAKE_NOTECARD_HIGH_INI);
     let mut inbox = frame
-        .notecard_inbox()
+        .notecard_asset_inbox()
         .expect("the frame holds the notecard asset queue");
     let before = crate::parcels::limit_hits("object.task-items", "refuse");
     assert_eq!(
@@ -1687,7 +1687,7 @@ fn a_part_at_the_item_cap_refuses_the_notecard_and_reports_the_bound() {
 fn a_nested_surrogate_list_form_reaches_the_asset_the_pin_spells() {
     let frame = make_notecard_frame(MAKE_NOTECARD_HIGH_INI);
     let mut inbox = frame
-        .notecard_inbox()
+        .notecard_asset_inbox()
         .expect("the frame holds the notecard asset queue");
     let (tx, rx) = mpsc::channel();
     frame

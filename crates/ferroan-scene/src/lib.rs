@@ -99,6 +99,7 @@ mod culling;
 pub mod descendents;
 pub mod entity_queue;
 mod environment;
+mod environment_module;
 mod error;
 mod estate;
 mod estate_store;
@@ -195,6 +196,9 @@ pub use environment::{
     load_region_environment, open_region_environment, remove_region_environment, store_on_region,
     store_region_environment,
 };
+pub use environment_module::{
+    DEFAULT_DAY_ASSET, DEFAULT_SKY_ASSET, DEFAULT_WATER_ASSET, EnvironmentModule,
+};
 pub use error::{ObjectError, TerrainError};
 pub use estate::{
     EstateAccess, EstateError, MAX_ESTATE_MANAGERS, estate_region_flags, open_estate,
@@ -286,9 +290,9 @@ pub use take::{
 pub use viewer_environment::ViewerEnvironment;
 pub use walk::AVATAR_SIZE_Z;
 pub use water::WaterData;
-pub use xml::blank_part;
 pub use xml::{
     CreatorNames, ObjectXmlOptions, from_coalesced_xml, from_coalesced_xml_data, from_original_xml,
     from_xml2, to_coalesced_xml, to_original_xml, to_original_xml_in_region, to_xml2,
     to_xml2_in_region, to_xml2_in_region_with, to_xml2_with,
 };
+pub use xml::{blank_item, blank_part};
