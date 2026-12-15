@@ -387,7 +387,7 @@ impl RanEvent {
             13 => Some(Self::LandCollisionStart),
             14 => Some(Self::LandCollision),
             15 => Some(Self::LandCollisionEnd),
-            16 => Some(Self::LinkMessage),
+            17 => Some(Self::LinkMessage),
             _ => None,
         }
     }
@@ -2031,7 +2031,7 @@ fn region_continue_inner(
             head_lm_key = core::ptr::null();
         }
         Some(crate::events::PostRef::LinkMessage(link)) => {
-            head_kind = 5;
+            head_kind = 6;
             head_channel = 0;
             head_name = core::ptr::null();
             head_name_len = 0;

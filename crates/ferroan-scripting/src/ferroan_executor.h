@@ -134,8 +134,12 @@ extern "C" {
  * (`event touch_start( integer num_detected )` and the rest). */
 #define FERROAN_HEAD_OBJECT_EVENT 4
 /* The link message (Q243) takes the kind after the object events': the two
- * rows were cut apart and each claimed 4, and main's is the published one. */
-#define FERROAN_HEAD_LINK_MESSAGE 5
+ * rows were cut apart and each claimed 4, and main's is the published one.
+ * It moved again over 5, which origin/main's Q375 publishes for the
+ * dataserver kind; main's is the published one there too, so this row takes
+ * the next free kind, 6, and the merge that follows brings the dataserver
+ * in beside it. */
+#define FERROAN_HEAD_LINK_MESSAGE 6
 
 /* The posted event's outcome a drive reports: 0 it stays queued, 1 it was
  * delivered to its handler, 2 the current state has no handler for it and it
@@ -151,7 +155,7 @@ extern "C" {
  * and the nine object events Q272 delivers: 7 TOUCH_START, 8 TOUCH,
  * 9 TOUCH_END, 10 COLLISION_START, 11 COLLISION, 12 COLLISION_END,
  * 13 LAND_COLLISION_START, 14 LAND_COLLISION, 15 LAND_COLLISION_END, and
- * the link message Q243 delivers: 16 LINK_MESSAGE. The minimum event delay's
+ * the link message Q243 delivers: 17 LINK_MESSAGE. The minimum event delay's
  * post entry (P4.10) takes the TOUCH_START and CHANGED codes as its two
  * posted stimulus kinds, and the drive report's handler starts name their
  * events with the same codes, so the Rust side never reads the engine's own
@@ -160,10 +164,12 @@ extern "C" {
  * `7dbaf74dd6`); a changed event carries its mask. Keep these equal to
  * RAN_TOUCH_START / RAN_CHANGED and the ran codes in src/executor.rs. The
  * link message is Q243's and takes the code after the touch family's: the
- * two rows were cut apart and each claimed the next free code, twice — over
- * 7, which main's published TOUCH_START kept and moved this row to 8, and
- * over 8, which main's published TOUCH and its eight siblings took and move
- * it to 16 here. */
+ * rows were cut apart and each claimed the next free code, thrice — over 7,
+ * which main's published TOUCH_START kept and moved this row to 8, over 8,
+ * which main's published TOUCH and its eight siblings took and moved this
+ * row to 16, and over 16, which origin/main's Q375 publishes for its
+ * dataserver event; main's is the published one each time, so this row moves
+ * to 17 here and the merge that follows brings the dataserver in beside it. */
 #define FERROAN_RAN_STATE_ENTRY 1
 #define FERROAN_RAN_STATE_EXIT 2
 #define FERROAN_RAN_CHANGED 3
@@ -179,9 +185,11 @@ extern "C" {
 #define FERROAN_RAN_LAND_COLLISION_START 13
 #define FERROAN_RAN_LAND_COLLISION 14
 #define FERROAN_RAN_LAND_COLLISION_END 15
-/* The link message takes the code after the nine object events': the two rows
- * were cut apart and each claimed 8, and main's is the published one. */
-#define FERROAN_RAN_LINK_MESSAGE 16
+/* The link message takes the code after the nine object events': the rows
+ * were cut apart and each claimed the next free code, and main's is the
+ * published one each time — 8 by Q272's touch family, then 16 by origin/main's
+ * Q375 dataserver — so this row holds 17. */
+#define FERROAN_RAN_LINK_MESSAGE 17
 
 /* Bytes one saved thread payload may carry, saved out and restored in. Keep
  * these equal to STATE_BYTES in src/executor.rs. The pin caps the state an
