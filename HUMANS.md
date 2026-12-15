@@ -36,7 +36,7 @@ Put temporary logs in `.scratch/`, which Git ignores.
 ## Two ways work gets done
 
 - **The project's own coder agent** works through [WORK_QUEUE.md](WORK_QUEUE.md), one item at a time, on the main line of the plan. The maintainers start and run it.
-- **Everyone else** works on GitHub issues labelled [`agent-ready`](https://github.com/KanikaBreed/Ferroan/issues?q=is%3Aissue+is%3Aopen+label%3Aagent-ready). Each one has a complete brief: the C# files to follow, where the code goes, what proves it, and what is out of scope. The same tasks are also on the queue, and the coder does not wait for contributors: when it reaches one whose issue is not `claimed`, it claims the issue itself and says so there. Claim an issue before the coder reaches it and the coder skips it, so the two never take the same work.
+- **Everyone else** works on GitHub issues labelled [`agent-ready`](https://github.com/BlackBox-Roleplay-Systems/Ferroan/issues?q=is%3Aissue+is%3Aopen+label%3Aagent-ready). Each one has a complete brief: the C# files to follow, where the code goes, what proves it, and what is out of scope. The same tasks are also on the queue, and the coder does not wait for contributors: when it reaches one whose issue is not `claimed`, it claims the issue itself and says so there. Claim an issue before the coder reaches it and the coder skips it, so the two never take the same work.
 
 ## Picking a task
 
@@ -46,9 +46,9 @@ Put temporary logs in `.scratch/`, which Git ignores.
 4. If you have to stop, say so on the issue and push what you have. Nobody should have to guess where a task stands.
 5. If the brief is wrong, too big, or blocked by something else, say so on the issue before changing the scope.
 
-Questions about setup, the plan or the code go in [Discussions](https://github.com/KanikaBreed/Ferroan/discussions) (Q&A). Ideas that don't fit an existing task go in its Ideas category.
+Questions about setup, the plan or the code go in [Discussions](https://github.com/BlackBox-Roleplay-Systems/Ferroan/discussions) (Q&A). Ideas that don't fit an existing task go in its Ideas category.
 
-Want to take on something with no issue yet? Ask in [Discussions](https://github.com/KanikaBreed/Ferroan/discussions) first. The manager writes the brief, so the work fits the plan and doesn't collide with the queue.
+Want to take on something with no issue yet? Ask in [Discussions](https://github.com/BlackBox-Roleplay-Systems/Ferroan/discussions) first. The manager writes the brief, so the work fits the plan and doesn't collide with the queue.
 
 ## Contributing with your agent
 
@@ -56,7 +56,7 @@ Want to take on something with no issue yet? Ask in [Discussions](https://github
 2. Give your agent this prompt, with the issue number filled in:
 
    ```text
-   You are contributing to Ferroan (https://github.com/KanikaBreed/Ferroan) on issue #<N>, which I have claimed.
+   You are contributing to Ferroan (https://github.com/BlackBox-Roleplay-Systems/Ferroan) on issue #<N>, which I have claimed.
    Read AGENTS.md and the files it lists, then the issue. Work only on that issue, in a git worktree on a branch
    named after it. You are not the project's queue coder: do not take WORK_QUEUE.md items, and do not edit
    TASKS.md or WORK_QUEUE.md. Port from the C# at the revision pinned in docs/REFERENCES.md (FERROAN_REF points at

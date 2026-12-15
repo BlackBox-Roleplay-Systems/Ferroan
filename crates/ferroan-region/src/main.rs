@@ -277,6 +277,19 @@ async fn install_region_values(
             tracing::warn!("ferroan-region: region location was not installed: {error}");
         }
     }
+    // `RegionInfo.RegionHandle` (Q701b): the word the handshake advertises
+    // and the `ParcelInfoRequest` handler compares the parsed parcel id
+    // against, deriving the reply's `GlobalX/Y` from its world metres.
+    match frame.set_region_handle(config.handle()) {
+        Ok(pending) => {
+            if let Err(error) = pending.wait().await {
+                tracing::warn!("ferroan-region: the region handle was not installed: {error}");
+            }
+        }
+        Err(error) => {
+            tracing::warn!("ferroan-region: the region handle was not installed: {error}");
+        }
+    }
     // `RegionInfo.ExternalHostName` (`RegionInfo.cs` 197–206, 374–379), the
     // host name `llGetSimulatorHostname` answers (`LSLSystemAPI.cs` 1882;
     // Q459). The config key is already bounded where it is read
@@ -731,6 +744,7 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     let mut buy_drive = None;
     let mut appearance_save = None;
     let mut terrain_save = None;
+    let mut notecard_store = None;
     let mut cross_drive = None;
     let mut rez_drive = None;
     let mut give_drive = None;
@@ -874,6 +888,35 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
             }
             (None, _) => {
                 tracing::warn!("ferroan-region: the terrain save queue was already taken");
+            }
+        }
+        // The notecard asset store worker (Q537). The frame queues one asset
+        // per admitted `osMakeNotecard`; a region without an asset service URI
+        // stores none. The receiver is taken either way: with no worker it is
+        // dropped, which closes the queue, so the frame takes the silent
+        // closed path instead of filling the channel and reporting a
+        // full-queue refusal for a store nothing would perform.
+        match frame.notecard_asset_inbox() {
+            Some(inbox) if !config.asset_server_uri.is_empty() => {
+                let http = reqwest::Client::builder()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .timeout(Duration::from_secs(30))
+                    .build()
+                    .ok();
+                match http.and_then(|http| AssetClient::new(&config.asset_server_uri, http)) {
+                    Some(assets) => {
+                        notecard_store = Some(ferroan_region::notecard_store::spawn(inbox, assets));
+                    }
+                    None => tracing::warn!(
+                        "ferroan-region: notecard assets will not be stored; the asset service request client could not be built"
+                    ),
+                }
+            }
+            Some(_inbox) => {
+                // No asset service: dropping the receiver closes the queue.
+            }
+            None => {
+                tracing::warn!("ferroan-region: the notecard asset queue was already taken");
             }
         }
         // The object crossing worker (Q77). A missing worker leaves the
@@ -1277,6 +1320,14 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
             task.abort();
             let _ = task.await;
         }
+        // The notecard asset store worker too: a store in flight is abandoned
+        // the same way, and the queued assets' items stay landed pointing at
+        // assets the service never took — the pin's own ignored store
+        // failure's outcome.
+        if let Some(task) = notecard_store.as_mut() {
+            task.abort();
+            let _ = task.await;
+        }
         if let Some(task) = cross_drive.as_mut() {
             task.abort();
             let _ = task.await;
@@ -1408,6 +1459,13 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         let _ = task.await;
     }
     if let Some(task) = terrain_save.as_mut() {
+        task.abort();
+        let _ = task.await;
+    }
+    // The notecard asset store worker goes with it, and the queued assets'
+    // items stay landed pointing at assets the service never took — the
+    // pin's ignored store failure's own outcome.
+    if let Some(task) = notecard_store.as_mut() {
         task.abort();
         let _ = task.await;
     }
@@ -2449,6 +2507,9 @@ fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> SceneAnswer
         }
         SceneCall::ParcelSetOtherCleanTime { local_id, seconds } => {
             queued(frame.parcel_clean_time(agent, local_id, seconds))
+        }
+        SceneCall::ParcelInfoRequest(parcel_id) => {
+            queued(frame.parcel_info_request(agent, parcel_id))
         }
         SceneCall::ParcelReturnObjects {
             local_id,
@@ -3511,6 +3572,12 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                         sequence_id,
                         data: data.to_vec(),
                     });
+                }
+                // The frame already built the reply from the cache snapshot
+                // and the live region inputs (Q701b); the circuit encodes it
+                // reliable and zero-coded as packet 55 is.
+                ferroan_scene::AvatarPacket::ParcelInfoReply(packet) => {
+                    out.push(ferroan_client::AvatarPacket::ParcelInfoReply(packet));
                 }
                 ferroan_scene::AvatarPacket::TriggeredSound(sound) => {
                     out.push(ferroan_client::AvatarPacket::TriggeredSound(
@@ -5064,6 +5131,60 @@ mod tests {
         assert!(
             !frame.allow_damage(None).unwrap().wait().await.unwrap(),
             "the install writes the stored row's flag, not a literal"
+        );
+    }
+
+    /// The handle the region installs at startup is the word its config
+    /// packs, read back through the frame's own request (Q701b). The whole
+    /// `ParcelInfoRequest` answer hangs on the handler comparing the parsed
+    /// id's handle against what the scene holds (`LandManagementModule.cs`
+    /// 2316): a region whose install dropped the `set_region_handle` call, or
+    /// passed it anything but `config.handle()`, answers every request as
+    /// foreign — caching the stock connector's null and replying nothing
+    /// (2330-2336) — while the frame test of the install path drives the
+    /// setter directly and every other parcel-info test writes the scene's
+    /// field itself. Measured before this test: with the call deleted, the
+    /// crate's 788 tests over 14 result sections stayed green at rc 0. This
+    /// drives `serve`'s own install helper and reads the word back through
+    /// the frame's request. The literal between the two reads is what keeps
+    /// the comparison from passing vacuously: the config must pack the
+    /// non-zero word `Location = 1000,1001` names, so the post-install read
+    /// proves the wiring carried it rather than a second reading of zero.
+    #[tokio::test]
+    async fn the_startup_installs_the_config_handle_on_the_frame() {
+        let server = ferroan_config::Config::parse(
+            "[Network]\nhttp_listener_port=9100\nbind_ip_address=127.0.0.2\n\
+             [GridService]\nGridServerURI=http://127.0.0.1:8003\n\
+             [PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n\
+             [GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n\
+             [Map]\nGenerateMaptiles=false\n\
+             [DatabaseService]\n\
+             ConnectionString=Data Source=127.0.0.1;Database=ferroan;User ID=ferroan;Password=unused\n",
+        )
+        .unwrap();
+        let regions = ferroan_config::Config::parse(
+            "[Ferroan Test]\nRegionUUID=44444444-4444-4444-4444-444444444444\n\
+             Location=1000,1001\nInternalAddress=127.0.0.1\nInternalPort=9100\n\
+             ExternalHostName=127.0.0.1\n",
+        )
+        .unwrap();
+        let config = RegionConfig::from_configs(&server, &regions).unwrap();
+        assert_eq!(
+            config.handle(),
+            (256_000u64 << 32) | 256_256,
+            "Location 1000,1001 packs to the world metres 256000 and 256256"
+        );
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        assert_eq!(
+            frame.region_handle().unwrap().wait().await.unwrap(),
+            0,
+            "a fresh frame reports 0, as the setter's document says"
+        );
+        install_region_values(&frame, &config, None, None).await;
+        assert_eq!(
+            frame.region_handle().unwrap().wait().await.unwrap(),
+            config.handle(),
+            "the install passes the config's handle to the frame"
         );
     }
 
