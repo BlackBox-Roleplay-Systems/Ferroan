@@ -1111,7 +1111,7 @@ async fn the_admission_matches_the_recording() {
                 "{id}: the god-kill went somewhere else"
             );
             // The recording fixes the body's timestamp, which is the wall
-            // clock the pin's connector wrote (LLLoginService.cs 1264); its
+            // clock the pin's connector wrote (LLLoginService.cs 1259); its
             // own normalisation substitutes it once. Ferroan's is substituted
             // the same way, so the comparison is over everything else.
             let mut mine = members_of(body);

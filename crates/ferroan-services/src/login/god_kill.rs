@@ -42,11 +42,11 @@
 //! `InstantMessageServiceConnector.SendInstantMessage` (48–75) builds the
 //! struct `ConvertGridInstantMessageToXMLRPC` (84–113) writes, adds
 //! `region_handle = 0` (51), posts a `grid_instant_message` request to the
-//! region's `ServerURI` verbatim (54) on `WebUtil.GetNewGlobalHttpClient(10000)`
-//! (56), casts the reply's value to a `Hashtable` (58) and answers whether
+//! region's `ServerURI` verbatim (57) on `WebUtil.GetNewGlobalHttpClient(10000)`
+//! (56), casts the reply's value to a `Hashtable` (59) and answers whether
 //! `success` is the string `"TRUE"` (60–66). A reply with no `success` key is
-//! logged at debug and answers false (63–65); a throwing send is logged at
-//! error and answers false (70–74).
+//! logged at debug and answers false (67–68); a throwing send is logged at
+//! error and answers false (71–76).
 //!
 //! `LLLoginService.SendAgentGodKillToRegion` (1242–1276) builds the message
 //! and **discards that bool** (1270), then logs the agent out and answers
@@ -79,7 +79,7 @@
 //! The member order the request writes is ordinal. The pin's is a live
 //! `Hashtable`'s enumeration order, which .NET randomizes per process, so no
 //! recording can fix it and the wire tests fold it; `region_id` is assigned
-//! twice in the pin's initializer (94 and 101) and appears once here, as it
+//! twice in the pin's initializer (101 and 104) and appears once here, as it
 //! does there.
 //!
 //! [`crates/ferroan-region/src/instant_message.rs`] holds the same field
@@ -128,7 +128,7 @@ pub const GOD_KILL_MESSAGE: &str = "New login detected";
 /// `fromAgentName = "GRID"` (`LLLoginService.cs` 1260).
 pub const GOD_KILL_FROM_NAME: &str = "GRID";
 
-/// The method the request names (`InstantMessageServiceConnector.cs` 54).
+/// The method the request names (`InstantMessageServiceConnector.cs` 53).
 pub const METHOD: &str = "grid_instant_message";
 
 /// What the send answered. Every variant leaves the login where the pin's
@@ -137,7 +137,7 @@ pub const METHOD: &str = "grid_instant_message";
 pub enum Outcome {
     /// The region answered `success` as the string `"TRUE"` (60–64).
     Delivered,
-    /// The region answered, and `success` was anything else (64).
+    /// The region answered, and `success` was anything else (63).
     Refused,
     /// The region answered a struct with no `success` key (63–65).
     NoAnswer,
