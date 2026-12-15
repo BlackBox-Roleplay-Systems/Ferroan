@@ -444,11 +444,15 @@ impl HttpRequestDoor for ScriptHttpRequestDoor {
     /// `ReleaseScriptResources` forgets first, then `WhileHeld` stops the
     /// core (826, 831-836) — and the door runs them in the same order; a
     /// response applying between the halves finds its entry gone and answers
-    /// [`Apply::Ignored`], as the pin's `Removed` guard does (766).
+    /// [`Apply::Ignored`], as the pin's `Complete` does when the forgotten map
+    /// takes it (`HttpRequest.cs` 210-224, that arm at 215) and as the module's
+    /// own `Removed` guards do (`HttpRequestModule.cs` 608, 643, 648 and the
+    /// `finally`'s 696).
     ///
     /// Ferroan has no `llResetScript` yet (`docs/found/Q372.md`), so nothing
-    /// calls this in production; the replay tests drive it the way the pin's
-    /// reset does.
+    /// calls this in production; the door's own tests drive it the way the pin's
+    /// reset does, and the replay's sections all answer a script that is still
+    /// held.
     fn forget(&self, local: u32, item: Uuid) {
         {
             let mut track = lock(&self.track);
