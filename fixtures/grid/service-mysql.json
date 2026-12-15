@@ -3749,6 +3749,44 @@
         "(e.g. simulator crashed rather than shutting down cleanly).\n",
         "Grid size: 1.703936 km squared."
       ]
+    },
+    {
+      "label": "set region flags a number with an undefined bit",
+      "kind": "console",
+      "cmd": [
+        "set",
+        "region",
+        "flags",
+        "ListDefault",
+        "66560"
+      ],
+      "outputs": [
+        "Set region ListDefault to 66676"
+      ]
+    },
+    {
+      "label": "show region name after the undefined bit",
+      "kind": "console",
+      "cmd": [
+        "show",
+        "region",
+        "name",
+        "ListDefault"
+      ],
+      "outputs": [
+        "Region Name : ListDefault\nRegion ID   : dddddddd-dddd-4000-8000-000000000020\nLocation    : 4,4\nSize        : 256x256\nURI         : http://10.1.0.1:9000/\nOwner ID    : 00000000-0000-4000-8000-0000000000ff\nFlags       : 66676\n"
+      ]
+    },
+    {
+      "label": "show regions after the undefined bit",
+      "kind": "console",
+      "cmd": [
+        "show",
+        "regions"
+      ],
+      "outputs": [
+        "Name                  ID                                    Position     Size         Flags                                                       \nFerroan               dddddddd-dddd-4000-8000-000000000001  128,32       256x256      DefaultRegion, FallbackRegion, RegionOnline                 \nFerroan East          dddddddd-dddd-4000-8000-000000000002  33,32        256x256      DefaultRegion, RegionOnline                                 \nNo Versions           dddddddd-dddd-4000-8000-000000000004  80,32        256x256      DefaultRegion, RegionOnline                                 \nWide Versions         dddddddd-dddd-4000-8000-000000000005  80,33        256x256      DefaultRegion, RegionOnline                                 \nPlain Zone            dddddddd-dddd-4000-8000-000000000008  48,48        256x256      DefaultRegion, RegionOnline                                 \nReserved Zone         dddddddd-dddd-4000-8000-00000000000b  17,18        256x256      Reservation                                                 \nAuth Hold             dddddddd-dddd-4000-8000-00000000000c  17,19        256x256      Reservation                                                 \nAuthenticate          dddddddd-dddd-4000-8000-00000000000d  17,20        256x256      Authenticate                                                \nPersistent Keep       dddddddd-dddd-4000-8000-00000000000e  17,21        256x256      Persistent                                                  \nProbe                 dddddddd-dddd-4000-8000-000000000013  64,64        256x256      DefaultRegion, RegionOnline                                 \nNo Move               dddddddd-dddd-4000-8000-000000000015  144,32       256x256      NoMove                                                      \nLocked Out            dddddddd-dddd-4000-8000-000000000016  144,33       256x256      LockedOut                                                   \nNo Endpoint           dddddddd-dddd-4000-8000-000000000017  160,48       256x256      RegionOnline                                                \nId Spec               dddddddd-dddd-4000-8000-00000000001f  112,48       256x256      DefaultRegion, FallbackRegion, RegionOnline                 \nListDefault           dddddddd-dddd-4000-8000-000000000020  4,4          256x256      66676                                                       \nListDefaultOff        dddddddd-dddd-4000-8000-000000000021  5,4          256x256      DefaultRegion                                               \nListHgDefault         dddddddd-dddd-4000-8000-000000000022  6,4          256x256      RegionOnline, DefaultHGRegion                               \nListHgOff             dddddddd-dddd-4000-8000-000000000023  7,4          256x256      DefaultHGRegion                                             \nListFallbackNear      dddddddd-dddd-4000-8000-000000000024  8,4          256x256      FallbackRegion, RegionOnline                                \nListFallbackFar       dddddddd-dddd-4000-8000-000000000025  32,4         256x256      FallbackRegion, RegionOnline                                \nListFallbackOff       dddddddd-dddd-4000-8000-000000000026  9,4          256x256      FallbackRegion                                              \nListFallbackLink      dddddddd-dddd-4000-8000-000000000027  10,4         256x256      FallbackRegion, Hyperlink                                   \nListHyperlink         dddddddd-dddd-4000-8000-000000000028  11,4         256x256      RegionOnline, Hyperlink                                     \nUriless               dddddddd-dddd-4000-8000-00000000002c  14,4         256x256      RegionOnline                                                \nNo Size Y             dddddddd-dddd-4000-8000-000000000031  160,32       256x0        DefaultRegion, RegionOnline                                 \nEmpty Token           dddddddd-dddd-4000-8000-000000000032  160,33       256x256      DefaultRegion, RegionOnline                                 \nScoped Take           dddddddd-dddd-4000-8000-000000000042  17,21        256x256      DefaultRegion, RegionOnline                                 \nTail Id               dddddddd-dddd-4000-8000-000000000096  112,34       256x256      DefaultRegion, RegionOnline                                 \nTail Owner            dddddddd-dddd-4000-8000-000000000097  112,35       256x256      DefaultRegion, RegionOnline                                 \n"
+      ]
     }
   ]
 }

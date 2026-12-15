@@ -942,12 +942,15 @@ mod tests {
     }
 
     /// The flags text is the enum's `ToString()`: the set bits' names in
-    /// declaration order, the leftover bits behind them, and `0` alone
-    /// (`region_flags_to_string` in `wire.rs`). The recording's set-flags
-    /// cases measure the named-bits arm only — every recorded render is
-    /// fully named, no capture carries an undefined bit — and the leftover
-    /// arm is pinned by the hand-derived assertions below alone (2048 and
-    /// 2049), as `wire.rs`'s own text records.
+    /// declaration order when every bit is defined, the whole number with
+    /// no names when any bit is undefined, and `0` alone (`region_flags_to_string`
+    /// in `wire.rs`). The recording's set-flags cases measure the named-bits
+    /// arm only — every recorded render is fully named — and the
+    /// undefined-bit arm is carried by the console steps that set a bare
+    /// number with an undefined bit (the pin's `HandleSetFlags` writes those
+    /// lines into `fixtures/grid/service.json`), beside the assertions below,
+    /// which are the pin's own enum compiled unmodified and run on .NET 10 —
+    /// the probe `docs/found/Q29e.md` records.
     #[test]
     fn the_flags_text_is_the_enums_to_string() {
         assert_eq!(region_flags_to_string(0), "0");
@@ -966,7 +969,13 @@ mod tests {
             region_flags_to_string(1028),
             "RegionOnline, DefaultHGRegion"
         );
+        // The undefined-bit arm drops every name: the whole number, and the
+        // first-pass review's FIX corrected the port's "names, then the
+        // leftover number" spelling here (2048 was always right; 2049 was
+        // not).
         assert_eq!(region_flags_to_string(2048), "2048");
-        assert_eq!(region_flags_to_string(2049), "DefaultRegion, 2048");
+        assert_eq!(region_flags_to_string(2049), "2049");
+        assert_eq!(region_flags_to_string(66560), "66560");
+        assert_eq!(region_flags_to_string(1073741827), "1073741827");
     }
 }

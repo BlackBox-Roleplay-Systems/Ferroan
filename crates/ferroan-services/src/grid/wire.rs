@@ -758,15 +758,20 @@ const FLAG_NAMES: [(&str, i32); 11] = [
 
 /// `[Flags]` enum `ToString()` over `RegionFlags`, as the console writes it
 /// (`GridService.cs` 1040, 1068 and 1136): the names of the set bits in
-/// declaration order, joined with `", "`, and the leftover bits behind them as
-/// a number when the value carries a bit no member defines; `0` alone writes
-/// `"0"`. The recording in `fixtures/grid/service.json` measures the
-/// named-bits arm only: every value the recorded `set region flags` steps
-/// render is fully named ("DefaultRegion, RegionOnline, NoMove" and its
-/// successors), so no capture carries an undefined bit. The leftover arm is
-/// pinned by `the_flags_string_spells_the_pins_member_names` alone,
-/// hand-derived from .NET's `[Flags]` `ToString()` behaviour — the number of
-/// the leftover bits behind the names — which no recorded step measures.
+/// declaration order joined with `", "` when every bit of the value is
+/// defined, and the whole number with no member names at all when any bit
+/// is undefined — .NET 10's behaviour, verified by compiling the pin's own
+/// `RegionFlags.cs` unmodified and running it (66560 renders "66560", 2049
+/// "2049", 1073741827 itself and the negatives themselves, while the fully
+/// named 513 and 1028 keep theirs); `0` alone writes `"0"`. The recording in
+/// `fixtures/grid/service.json` measures the named-bits arm only: every
+/// value the recorded `set region flags` steps render is fully named
+/// ("DefaultRegion, RegionOnline, NoMove" and its successors). The
+/// undefined-bit arm is carried by the console steps that set a bare number
+/// with an undefined bit (66560, whose 65536 bit no member defines): the
+/// pin's own `HandleSetFlags` writes those rendered lines, the replay
+/// compares them byte for byte, and
+/// `the_flags_string_spells_the_pins_member_names` pins the arm's spellings.
 pub fn region_flags_to_string(flags: i32) -> String {
     if flags == 0 {
         return "0".to_owned();
@@ -779,10 +784,14 @@ pub fn region_flags_to_string(flags: i32) -> String {
             rest &= !bit;
         }
     }
-    match (names.is_empty(), rest) {
-        (true, _) => flags.to_string(),
-        (false, 0) => names.join(", "),
-        (false, _) => format!("{}, {rest}", names.join(", ")),
+    if rest == 0 {
+        names.join(", ")
+    } else {
+        // Any undefined bit and .NET's `[Flags]` `ToString()` drops every
+        // member name: the whole number comes out (the probe above). The
+        // port's first spelling here — the names with the leftover number
+        // behind them — is neither .NET's nor the pin's.
+        flags.to_string()
     }
 }
 
@@ -1375,9 +1384,12 @@ mod tests {
     fn the_flags_string_spells_the_pins_member_names() {
         // The console writes `[Flags]` `ToString()` over the pin's
         // `RegionFlags` (RegionFlags.cs 40–51): the member names in
-        // declaration order joined with ", ", the leftover bits behind
-        // them as a number, and `0` alone as "0". The spelling is the
-        // pin's own — `DefaultHGRegion` with its two capitals — and a
+        // declaration order joined with ", " when every bit is defined,
+        // the whole number with no names when any bit is undefined, and
+        // `0` alone as "0". The expected values are the pin's own enum
+        // compiled unmodified and run on .NET 10 — the probe `docs/found/
+        // Q29e.md` records — not a decoding of the input. The spelling is
+        // the pin's own — `DefaultHGRegion` with its two capitals — and a
         // regression keeps the bit while changing only the string, so
         // the test asserts the whole of each answer.
         assert_eq!(region_flags_to_string(0), "0");
@@ -1386,6 +1398,14 @@ mod tests {
             "RegionOnline, DefaultHGRegion"
         );
         assert_eq!(region_flags_to_string(513), "DefaultRegion, Hyperlink");
-        assert_eq!(region_flags_to_string(66560), "DefaultHGRegion, 65536");
+        // The undefined-bit arm: the whole number, no member names —
+        // the first-pass review's FIX, the port's old "names, then the
+        // leftover number" spelling measured against the probe here.
+        assert_eq!(region_flags_to_string(66560), "66560");
+        assert_eq!(region_flags_to_string(2049), "2049");
+        assert_eq!(region_flags_to_string(2048), "2048");
+        assert_eq!(region_flags_to_string(65536), "65536");
+        assert_eq!(region_flags_to_string(1073741827), "1073741827");
+        assert_eq!(region_flags_to_string(-1), "-1");
     }
 }

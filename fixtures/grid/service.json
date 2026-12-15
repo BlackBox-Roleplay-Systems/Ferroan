@@ -3717,6 +3717,43 @@
       ],
       "outputs": [],
       "threw": "KeyNotFoundException"
+    },
+    {
+      "label": "set region flags a number with an undefined bit",
+      "kind": "console",
+      "cmd": [
+        "set",
+        "region",
+        "flags",
+        "ListDefault",
+        "66560"
+      ],
+      "outputs": [
+        "Set region ListDefault to 66676"
+      ]
+    },
+    {
+      "label": "show region name after the undefined bit",
+      "kind": "console",
+      "cmd": [
+        "show",
+        "region",
+        "name",
+        "ListDefault"
+      ],
+      "outputs": [
+        "Region Name : ListDefault\nRegion ID   : dddddddd-dddd-4000-8000-000000000020\nLocation    : 4,4\nSize        : 256x256\nURI         : http://10.1.0.1:9000/\nOwner ID    : 00000000-0000-4000-8000-0000000000ff\nFlags       : 66676\n"
+      ]
+    },
+    {
+      "label": "show regions after the undefined bit",
+      "kind": "console",
+      "cmd": [
+        "show",
+        "regions"
+      ],
+      "outputs": [],
+      "threw": "KeyNotFoundException"
     }
   ]
 }

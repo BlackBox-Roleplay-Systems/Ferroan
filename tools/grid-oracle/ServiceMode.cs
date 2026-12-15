@@ -1190,6 +1190,17 @@ static class ServiceMode
         post("read back a console-deregistered region", "METHOD=get_region_by_uuid&REGIONID=" + Id(41));
         console("show regions after the mutations", new[] { "show", "regions" });
         console("show grid size after the mutations", new[] { "show", "grid", "size" });
+        // The undefined-bit arm of the [Flags] rendering — the first-pass
+        // review's FIX: .NET's Enum.ToString() drops every member name when
+        // the value carries a bit no member defines, so the rendered line
+        // carries the whole number on all three console paths — the
+        // `Set region ... to ...` format (GridService.cs 1136), the display
+        // list's Flags row (1040) and the summary table (1068). The bare
+        // number ORs onto the row's accumulated value (ParseFlags
+        // 1074–1112), and 66560's 65536 bit is one no member defines.
+        console("set region flags a number with an undefined bit", new[] { "set", "region", "flags", "ListDefault", "66560" });
+        console("show region name after the undefined bit", new[] { "show", "region", "name", "ListDefault" });
+        console("show regions after the undefined bit", new[] { "show", "regions" });
     }
 
     /// The grid info surface's steps: the three REST routes on both methods

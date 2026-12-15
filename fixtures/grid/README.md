@@ -56,7 +56,16 @@ Both files also carry the region lists, the flags and the extra features as
 the `Output` lines the pin wrote and, where the pin's handler threw, the
 exception's type name beside the lines written before the throw, because the
 pin's dispatcher carries no catch around a handler
-([found record](../../docs/found/Q29e.md)).
+([found record](../../docs/found/Q29e.md)). The console walk ends with three
+steps the named-bits steps cannot carry: the bare number 66560 — whose 65536
+bit no `RegionFlags` member defines — is OR-ed onto the row's accumulated
+value by `ParseFlags`, and the recording's row answers 66676, rendered on
+every console path: the `Set region ... to ...` format and the display list's
+Flags row on both runs, and the summary table's Flags column on the MySQL
+run, where the Null run's `show regions` throws (D242) — the summary even
+sets the whole number beside a named row in the same view. The pin's
+`[Flags]` `ToString()` drops every member name for a value any undefined bit
+touches, and the replay compares all three lines byte for byte.
 Both files also carry the six registrations themselves as `consoleCommands`,
 in registration order: the words, the module, the shared flag and the three
 help strings the pin's `AddCommand` calls carry (`GridService.cs` 92–135). The
