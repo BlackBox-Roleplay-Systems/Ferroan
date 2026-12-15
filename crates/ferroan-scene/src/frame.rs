@@ -15575,11 +15575,18 @@ impl Scene {
             return SceneAnswer::Failed("llTargetOmega arrived without its gain".into());
         };
         let omega = crate::look_at::target_omega([*x, *y, *z], *spinrate, *gain);
-        let current = self
+        // The describe above resolved the addressed part through the same
+        // runtime map and by_local_id index this read resolves, so within the
+        // frame loop the two cannot disagree; should they ever, the pin's
+        // gone-part answer is the void — not a gate read against a zero the
+        // part does not hold.
+        let Some(current) = self
             .objects
             .script_part(local_id)
             .map(|part| part.angular_velocity)
-            .unwrap_or([0.0, 0.0, 0.0]);
+        else {
+            return gone;
+        };
         if (current[0] != omega[0] || current[1] != omega[1] || current[2] != omega[2])
             && self.objects.script_angular_velocity(local_id, omega)
         {
