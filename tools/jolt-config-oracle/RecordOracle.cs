@@ -21,6 +21,13 @@
 // It also writes targets.txt: one physical box, stepped through a move, a
 // cancel, hover and repel at two heights, a grab, a grab that starts with
 // spin, a hover-only Second Life interval, and a move held until the box rests.
+// It also writes angular-target.txt: one air box under the rotation look-at,
+// the Second Life 90 degree spring, a cancel, a sub-minimum strength that acts
+// nothing, the kept request started, the InWorldz Halcyon law, the same law at
+// a strength and damping outside ClampRotLookAt's bounds, the spring's timescale
+// at a clamped damping above the strength and at an unclamped strength, and a
+// script spin switched off with the target in the same boundary
+// (AngularTargetOracle.cs).
 // It also writes toggle.txt: a live physical recreate, a phantom pass, and
 // volume detect winning over phantom.
 // It also writes resize.txt: an uncut resize, a sphere reshape, and the size hold.
@@ -100,6 +107,12 @@
 // It also writes push-box.txt: the harness push-box scenario on the backend
 // itself - an impulse push, the same push as a force, a rotation-locked box
 // and a watched step-listener attach, wake and detach (ForcesOracle.cs).
+// It also writes push-scale.txt (Q126): the prim-level force paths at Pin9 -
+// four settled wood boxes take one push each at t = 5 s on the rate-0 and
+// the rate-45 harness scenes (the scaled linear push, the ordinary linear
+// force, the angular push and the ordinary angular impulse), and a free-fall
+// box takes an ordinary angular request past LimitTorque's cut (
+// PushScaleOracle.cs).
 // It also writes boat.txt (Q161, P3.20b): the harness boat scenario at physics
 // rate 0 with the shipped [Jolt] section - the vehicle envelope's C# side, the
 // integrated channel and the pin's own summary figures (BoatOracle.cs).
@@ -237,6 +250,7 @@ static partial class RecordOracle
         manifest.Append("scene-rays").Append('\n');
         manifest.Append("scene-settings").Append('\n');
         manifest.Append("targets").Append('\n');
+        manifest.Append("angular-target").Append('\n');
         manifest.Append("hover-ground").Append('\n');
         manifest.Append("hover-ground-east").Append('\n');
         manifest.Append("toggle").Append('\n');
@@ -293,6 +307,10 @@ static partial class RecordOracle
         manifest.Append("fast-body").Append('\n');
         manifest.Append("shape-type").Append('\n');
         manifest.Append("push-box").Append('\n');
+        manifest.Append("push-scale").Append('\n');
+        // Q109b (P3.13a2): the marker after the bind — the open table's query
+        // marker and the full table's refusal, the backend driven directly.
+        manifest.Append("avatar-marker").Append('\n');
         manifest.Append("boat").Append('\n');
         File.WriteAllText(Path.Combine(directory, "manifest.txt"), manifest.ToString());
         string caseDir = Path.Combine(directory, ScenarioName);
@@ -326,6 +344,9 @@ static partial class RecordOracle
         string targets = TargetTrajectoryText();
         RejectMachinePaths(targets, reference);
         File.WriteAllText(Path.Combine(directory, "targets.txt"), targets);
+        string angularTarget = AngularTargetText();
+        RejectMachinePaths(angularTarget, reference);
+        File.WriteAllText(Path.Combine(directory, "angular-target.txt"), angularTarget);
         string hoverGround = HoverGroundText(false);
         RejectMachinePaths(hoverGround, reference);
         File.WriteAllText(Path.Combine(directory, "hover-ground.txt"), hoverGround);
@@ -493,6 +514,12 @@ static partial class RecordOracle
         string pushBox = PushBoxText();
         RejectMachinePaths(pushBox, reference);
         File.WriteAllText(Path.Combine(directory, "push-box.txt"), pushBox);
+        string pushScale = PushScaleText();
+        RejectMachinePaths(pushScale, reference);
+        File.WriteAllText(Path.Combine(directory, "push-scale.txt"), pushScale);
+        string avatarMarker = AvatarMarkerText();
+        RejectMachinePaths(avatarMarker, reference);
+        File.WriteAllText(Path.Combine(directory, "avatar-marker.txt"), avatarMarker);
         // Q161 (P3.20b): the boat channel, the vehicle envelope's C# side.
         string boat = BoatText();
         RejectMachinePaths(boat, reference);

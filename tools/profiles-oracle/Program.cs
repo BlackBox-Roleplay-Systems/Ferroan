@@ -58,21 +58,22 @@ if (args.Length == 1 && args[0] == "dump")
     if (dumpAdo.Length == 0)
     {
         Console.Error.WriteLine(
-            "dump requires FERROAN_PROFILES_ADO; set FERROAN_PROFILES_BACKEND to sqlite or mysql");
+            "dump requires FERROAN_PROFILES_ADO; set FERROAN_PROFILES_BACKEND to sqlite, mysql or postgres");
         return 2;
     }
 
     try
     {
-        // The SQLite dump reads one database file the run owns and takes no
-        // body; the MySQL dump runs on the shared server and scopes itself to
-        // the ids the run owns, so its body carries them.
+        // The SQLite dump reads one database file the run owns and takes no body;
+        // the MySQL and PostgreSQL dumps run on the shared servers and scope
+        // themselves to the ids the run owns, so their bodies carry them.
         JsonNode dumped = dumpBackend switch
         {
             "sqlite" => StoreProbe.Dump(dumpAdo),
             "mysql" => StoreProbe.DumpMysql(dumpAdo, StoreProbe.ReadOwnedIds(ReadProbeBody())),
+            "postgres" => StoreProbe.DumpPostgres(dumpAdo, StoreProbe.ReadOwnedIds(ReadProbeBody())),
             _ => throw new InvalidOperationException(
-                "dump reads the sqlite or mysql tables; set FERROAN_PROFILES_BACKEND to sqlite or mysql"),
+                "dump reads the sqlite, mysql or postgres tables; set FERROAN_PROFILES_BACKEND to sqlite, mysql or postgres"),
         };
         Write(dumped);
     }
