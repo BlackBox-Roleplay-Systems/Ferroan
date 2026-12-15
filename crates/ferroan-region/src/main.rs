@@ -3956,7 +3956,9 @@ mod tests {
     /// key names no module — the config parser resolves it, and the test
     /// swaps the frame's copy the way the load would have — answers the
     /// missing-generator alert with the pin's misspelling (11296), whatever
-    /// the cooldown holds, and regenerates nothing.
+    /// the cooldown holds, and regenerates nothing. The production install
+    /// of that swap — the key reaching the frame through `load_terrain` —
+    /// has its own test below, which fails when the install is removed.
     #[tokio::test]
     async fn a_region_without_the_world_map_module_alerts_the_misspelling() {
         use ferroan_protocol::msgs::EstateOwnerMessage;
@@ -4000,6 +4002,80 @@ mod tests {
         // first did not start still answers the missing module, 11293 before
         // 11305 — the same row's answer, header included.
         send(&socket, &message, 4).await;
+        let (text, reliable, zerocoded, info, id) = recv_alert(&socket).await;
+        assert_eq!(text, "Terrain map generator not avaiable");
+        assert_alert_header(
+            include_str!("../../../fixtures/map-refresh/cases.txt"),
+            "module-absent",
+            (reliable, zerocoded, info, id),
+        );
+        harness.finish().await.unwrap();
+    }
+
+    /// Q740 review (check 4): the misspelling test above writes the frame's
+    /// flag directly, so dropping the `set_world_map_module` install from
+    /// `load_terrain` would leave every test green while a region configured
+    /// without the module still answered it as present — the frame's default
+    /// registers the module, as the shipped configuration's default key does.
+    /// This drives the production load path instead: a bare config whose
+    /// `[Map]` key names no module, the frame `load_terrain` builds from it,
+    /// and the same (260) packet the end-to-end walks. The answer is the
+    /// misspelling with the fixture's own header, so the config-to-frame
+    /// wiring goes red when the install is removed and the frame's default
+    /// answers `Terrain map generated`.
+    #[tokio::test]
+    async fn load_terrain_installs_the_world_map_module_the_key_names() {
+        use ferroan_protocol::msgs::EstateOwnerMessage;
+
+        let server = Config::parse(
+            "[Network]\nbind_ip_address=127.0.0.1\nhttp_listener_port=9000\n\
+             [GridService]\nGridServerURI=http://127.0.0.1:8003\n\
+             [PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n\
+             [GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n\
+             [Map]\nGenerateMaptiles=false\nWorldMapModule=None\n",
+        )
+        .unwrap();
+        let regions = Config::parse(
+            "[Ferroan Test]\nRegionUUID=00000000-0000-0000-0000-000000000074\n\
+             Location=1000,1001\nInternalAddress=127.0.0.1\nInternalPort=9100\n\
+             ExternalHostName=127.0.0.1\n",
+        )
+        .unwrap();
+        let config = RegionConfig::from_configs(&server, &regions).unwrap();
+        assert!(
+            !config.world_map_module.enabled(),
+            "the ini reached the config"
+        );
+
+        let frame = load_terrain(&config)
+            .await
+            .unwrap()
+            .expect("load_terrain builds a frame");
+        assert!(
+            !frame.has_map(),
+            "the bare config builds the map-less frame"
+        );
+
+        let mut harness = Harness::with_scene(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(frame),
+            false,
+        )
+        .await;
+        let owner = harness.admit(false, false).await;
+        let socket = open(&harness, owner).await;
+        movement(&socket, owner, 2).await;
+        wait_arrival(&socket).await;
+
+        let mut message = EstateOwnerMessage::default();
+        message.method_data.method = b"refreshmapvisibility".to_vec();
+        message.agent_data.agent_id = owner.agent_id;
+        message.agent_data.session_id = owner.session_id;
+        send(&socket, &message, 3).await;
         let (text, reliable, zerocoded, info, id) = recv_alert(&socket).await;
         assert_eq!(text, "Terrain map generator not avaiable");
         assert_alert_header(
