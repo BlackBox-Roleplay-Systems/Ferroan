@@ -42617,13 +42617,20 @@ mod tests {
 
     /// An unknown local id stores and sends nothing for all three handlers,
     /// as `m_landList.TryGetValue`'s false branch does (1755-1756, 1779-1780,
-    /// 1889-1890).
+    /// 1889-1890). The actor is an administrator — the rule all three gates
+    /// admit (1149, 1181-1183) — so the gate's refusal cannot stand in for the
+    /// lookup's: the only thing that answers nothing here is the unknown id.
     #[tokio::test]
     async fn the_ownership_handlers_ignore_an_unknown_parcel_id() {
         let parcels = loaded_region_parcels().await;
         let mut scene = scene_with(&parcels);
         let sent = record_parcels_by_agent(&mut scene);
         let agent = Uuid::from_u128(63);
+        scene
+            .parcels
+            .as_ref()
+            .unwrap()
+            .set_administrator(Arc::new(move |who| who == agent));
         let _ = open_viewer(&mut scene, agent, true);
         arrive_in(&mut scene, agent, [6.0, 2.0, 30.0]);
         let count = scene.parcels.as_ref().unwrap().parcels().len();
