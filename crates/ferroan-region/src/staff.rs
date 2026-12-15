@@ -648,9 +648,11 @@ mod tests {
         };
         // The fixture seeds through `set_managers` and not by writing the list
         // itself, so the nil filter that method applies to a store-loaded estate
-        // is exercised by every gate this helper builds — roughly a hundred of
-        // them below — and not only by the tests that call it directly. The
-        // initializer starts empty rather than carrying the answer, so a
+        // is exercised by every gate this helper builds — the thirty-eight call
+        // sites below, counted rather than estimated, and thirty-nine gates at
+        // run time because one of them sits in a two-iteration loop — and not
+        // only by the tests that call it directly. The initializer starts empty
+        // rather than carrying the answer, so a
         // `set_managers` that kept nothing would fail this assert instead of
         // matching it. The cap is the half a two-id list cannot reach;
         // `set_managers_drops_nil_ids_and_stops_at_the_cap` drives that.

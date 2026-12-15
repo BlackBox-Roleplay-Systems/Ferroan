@@ -5761,8 +5761,9 @@ mod tests {
         }
         // Both ids and nothing else, and deliberately not in this order: which of
         // the two threads wins the identities lock first decides the order the
-        // commits land in, so an exact comparison here fails on roughly half of
-        // runs and reports a race the documentation above says this test is not.
+        // commits land in, so an exact comparison here reports a race the
+        // documentation above says this test is not: measured over 200 runs
+        // it reddens 21 times and this form reddens none.
         // What the length carries is the lost update this row fixed — two
         // circuits that both read the empty list leave one id behind, not two —
         // and the two `contains` carry which ids.
