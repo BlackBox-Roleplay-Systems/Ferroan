@@ -43498,8 +43498,10 @@ mod tests {
     /// own seconds (`JoltScene.cs` 3119's rate-0 path) and the jump limit is
     /// `max(4.0, 40.0 * (1/11 + 0.1))` ≈ 7.6 m with the pin's
     /// `KinematicSetSlack` (`JoltPrim.Kinematic.cs` 52–59) and the bare 4.0 m
-    /// without it. `jolt_keys` are extra `[Jolt]` lines for the config.
-    fn keyframed_seam_scene(jolt_keys: &str) -> (crate::Physics, u32, [f32; 3]) {
+    /// without it. `jolt_keys` are extra `[Jolt]` lines for the config. The
+    /// reply carries the deck's descriptor back so a test can re-place it,
+    /// the way the frame does.
+    fn keyframed_seam_scene(jolt_keys: &str) -> (crate::Physics, u32, [f32; 3], ScenePrim) {
         let dt = (1.0 / HEARTBEAT_HZ) as f32;
         let config = ferroan_config::Config::parse(&format!(
             "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n{jolt_keys}"
@@ -43532,7 +43534,7 @@ mod tests {
                 .expect("sync"),
             1
         );
-        (physics, DECK, at)
+        (physics, DECK, at, deck)
     }
 
     /// Q195 first-pass review (check 4): `Act::EndNow` — the hint off with no
@@ -43547,7 +43549,7 @@ mod tests {
     #[test]
     fn keyframed_hint_off_without_a_pose_parks_the_body_now() {
         let _hold = hold_jolt();
-        let (physics, deck, at) = keyframed_seam_scene("");
+        let (physics, deck, at, _deck) = keyframed_seam_scene("");
         let dt = (1.0 / HEARTBEAT_HZ) as f32;
         let body = || {
             physics
@@ -43662,7 +43664,7 @@ mod tests {
     #[test]
     fn keyframed_hint_back_on_before_the_beat_keeps_the_move() {
         let _hold = hold_jolt();
-        let (physics, deck, at) = keyframed_seam_scene("");
+        let (physics, deck, at, _deck) = keyframed_seam_scene("");
         let dt = (1.0 / HEARTBEAT_HZ) as f32;
         let body = || {
             physics
@@ -43780,7 +43782,7 @@ mod tests {
     #[test]
     fn keyframed_pose_past_the_jump_limit_lands_the_body_stopped() {
         let _hold = hold_jolt();
-        let (physics, deck, at) = keyframed_seam_scene("");
+        let (physics, deck, at, _deck) = keyframed_seam_scene("");
         let dt = (1.0 / HEARTBEAT_HZ) as f32;
         let body = || {
             physics
@@ -43849,7 +43851,7 @@ mod tests {
     #[test]
     fn keyframed_pose_inside_the_slack_limit_is_followed_not_landed() {
         let _hold = hold_jolt();
-        let (physics, deck, at) = keyframed_seam_scene("");
+        let (physics, deck, at, _deck) = keyframed_seam_scene("");
         let dt = (1.0 / HEARTBEAT_HZ) as f32;
         let body = || {
             physics
@@ -43907,7 +43909,8 @@ mod tests {
     #[test]
     fn keyframed_hint_is_refused_while_the_setting_is_off() {
         let _hold = hold_jolt();
-        let (physics, deck, at) = keyframed_seam_scene("KeyframedMotionCarriesRiders = false\n");
+        let (physics, deck, at, _deck) =
+            keyframed_seam_scene("KeyframedMotionCarriesRiders = false\n");
         let body = || {
             physics
                 .scene_prim_body_state(deck)
@@ -43932,6 +43935,112 @@ mod tests {
                 .scene_prim_keyframed_pose(deck, [at[0] + 1.0, at[1], at[2]])
                 .expect("pose set"),
             "a pose was recorded on a part the refused hint left static"
+        );
+    }
+
+    /// Q195 self-review (finding 1): the frame's re-place of a part that is a
+    /// moving support is the pin's Position set on a kinematic body
+    /// (`JoltPrim.cs` 1059 → `NoteKinematicPose`): the sync path routes it to
+    /// `note_prim_pose`, which records the pose in the object cache and
+    /// the waiting target, leaves the body to the next heartbeat's covered
+    /// time, and the batch counts the part only when the arm takes it. Both
+    /// replay tests place their decks before the hint is on, so
+    /// `held.support` is `None` there and the branch was unobserved, though the
+    /// README and the found doc both claim it. This turns the hint on and
+    /// re-places the deck with a moved pose: the body is not re-placed at once
+    /// (kinematic, at the old place, the handle unstepped), the next heartbeat
+    /// carries the recorded pose out as a motion, and a second re-place with
+    /// the pose the target holds counts 0 — the arm's own refusal
+    /// (`JoltPrim.cs` 1055's early return), which the count reports. A re-place
+    /// that fell through to the normal path (the branch gone) removes and
+    /// re-places the body as a static one at the new pose at once: red in the
+    /// motion, the handle and the position reads; one that always counts is
+    /// red in the last. The worker's own cache took the pose too
+    /// (`note_prim_pose`'s write, the pin's `_position = value` at 1057), but
+    /// no seam answers it for a kinematic part — the readout answers the body
+    /// there, as `prim_state`'s kinematic arm documents — so the heartbeat's
+    /// carry-out is what shows the recorded pose.
+    #[test]
+    fn keyframed_support_takes_the_frames_re_place_as_a_pose_set() {
+        let _hold = hold_jolt();
+        let (physics, deck, at, deck_prim) = keyframed_seam_scene("");
+        let dt = (1.0 / HEARTBEAT_HZ) as f32;
+        let body = || {
+            physics
+                .scene_prim_body_state(deck)
+                .expect("body read")
+                .expect("the deck is placed")
+        };
+        let pose = [at[0] + 0.15, at[1], at[2]];
+
+        assert!(
+            physics.scene_prim_keyframed(deck, true).expect("hint on"),
+            "the hint on was refused"
+        );
+        let moving = body();
+        assert_eq!(moving.motion, 1, "the hint did not make the body kinematic");
+        let handle = moving.handle;
+
+        // The frame's re-place with a moved pose: recorded and counted, the
+        // body left where it is.
+        let mut re_placed = deck_prim;
+        re_placed.position = pose;
+        assert_eq!(
+            physics
+                .sync_scene_prims(Vec::new(), vec![re_placed])
+                .expect("re-place"),
+            1,
+            "the supported part's re-place was not counted"
+        );
+        let untouched = body();
+        assert_eq!(
+            untouched.motion, 1,
+            "the frame's re-place made the body non-kinematic"
+        );
+        assert_eq!(
+            untouched.handle, handle,
+            "the frame's re-place recreated the body"
+        );
+        for axis in 0..3 {
+            assert!(
+                (untouched.position[axis] - at[axis]).abs() < 1e-3,
+                "the frame's re-place moved the body at once: {untouched:?}"
+            );
+        }
+        // The next heartbeat carries the pose out: the body moves towards it
+        // and stays kinematic, the handle unstepped.
+        physics.heartbeat(f64::from(dt)).expect("heartbeat");
+        let carried = body();
+        assert_eq!(
+            carried.motion, 1,
+            "the carried pose's heartbeat made the body non-kinematic"
+        );
+        assert_eq!(
+            carried.handle, handle,
+            "the carried pose's heartbeat recreated the body"
+        );
+        assert!(
+            carried.position[0] > at[0] + 0.05,
+            "the waiting pose was not carried out: {carried:?}"
+        );
+
+        // The arm's refusal, counted: a re-place with the pose the cache
+        // already holds is not taken (`note_prim_pose`'s early return, the
+        // pin's setter's own), and the batch counts nothing for it.
+        let mut same = deck_prim;
+        same.position = pose;
+        assert_eq!(
+            physics
+                .sync_scene_prims(Vec::new(), vec![same])
+                .expect("re-place again"),
+            0,
+            "the cached pose was counted as placed"
+        );
+        let still = body();
+        assert_eq!(still.motion, 1, "the refused re-place moved the body");
+        assert_eq!(
+            still.handle, handle,
+            "the refused re-place recreated the body"
         );
     }
 }
