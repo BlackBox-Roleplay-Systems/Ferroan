@@ -3274,9 +3274,7 @@ async fn the_home_door_bounds_its_concurrent_reads() {
 /// count every seat-lifetime drop as a queue-cap hit.
 #[tokio::test]
 async fn the_home_door_pushback_tells_full_from_ended_seat() {
-    let _hold = crate::server_teleport::TELEPORT_METRICS
-        .lock()
-        .unwrap_or_else(|poison| poison.into_inner());
+    let _hold = crate::server_teleport::TELEPORT_METRICS.lock().await;
     let region = crate::teleport::TeleportRegion::flat([128.0, 128.0, 25.0]);
     let (mut state, expect, io) = seated_teleport(region);
     let hub = ServerTeleportHub::new();

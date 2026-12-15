@@ -249,9 +249,14 @@ impl Drop for SeatGuard {
 /// `client.server-teleport-queue`'s counter: the metrics string is
 /// process-wide, and a parallel test's drop would land inside another's
 /// window. `a_full_queue_drops_and_reports` and
-/// `the_home_door_pushback_tells_full_from_ended_seat` hold it.
+/// `the_home_door_pushback_tells_full_from_ended_seat` hold it. The lock
+/// is an async mutex because the door test holds its guard across awaits;
+/// tokio's constructor is not const, so it sits behind a `LazyLock` — the
+/// shape the region's own metric serialisers in `groups.rs` and
+/// `iar_drive.rs` use.
 #[cfg(test)]
-pub(crate) static TELEPORT_METRICS: Mutex<()> = Mutex::new(());
+pub(crate) static TELEPORT_METRICS: std::sync::LazyLock<tokio::sync::Mutex<()>> =
+    std::sync::LazyLock::new(|| tokio::sync::Mutex::new(()));
 
 #[cfg(test)]
 mod tests {
@@ -282,9 +287,7 @@ mod tests {
 
     #[test]
     fn a_full_queue_drops_and_reports() {
-        let _hold = TELEPORT_METRICS
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner());
+        let _hold = TELEPORT_METRICS.blocking_lock();
         let hub = ServerTeleportHub::new();
         let agent = Uuid::from_u128(9);
         let seat = hub.seat(agent);
