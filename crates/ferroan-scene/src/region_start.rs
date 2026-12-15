@@ -356,9 +356,9 @@ impl RegionScriptOutcome {
 /// `facts` are the OSSL gate's host and item facts for the session
 /// ([`gate_facts_from`], Q347), which the script thread holds for every
 /// drive.
-/// Nine arguments: the gate facts are the eighth, the completion callback
-/// the ninth, and every one of them names a different part of the frame's
-/// view of one item's start.
+/// Ten arguments: the arrival is the fourth, the gate facts the ninth and
+/// the completion callback the tenth, and every one of them names a
+/// different part of the frame's view of one item's start.
 ///
 /// The URL module is `None` until the region opens one with the
 /// session (P4.F3.9, Q373): the frame's starts answer the pin's no-module
