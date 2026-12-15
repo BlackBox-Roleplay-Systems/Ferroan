@@ -513,6 +513,54 @@ mod tests {
         }
     }
 
+    /// `quad_from_rows`'s three branch tests at their ties — the probe's
+    /// `matrix-tie-*` family, each frame the library's own answer. The three
+    /// are proper rotations (orthonormal signed-basis rows, determinant one),
+    /// so `llLookAt` can build each, and each carries the one equality its
+    /// branch test turns on: a trace of exactly zero (`Quaternion.cs` 905's
+    /// `num >= 0f`), `m11 == m22` above `m33` (915's two `>=`), and
+    /// `m22 == m33` past the strict `>` at 925. No other case the probe runs
+    /// reaches a tie, so without these three the tests are proved only where
+    /// the comparisons never touch an equality — and a port that wrote any of
+    /// them differently answers the neighbours below instead: `(0.5, 0.5,
+    /// 0.5, -0.5)` on a strict trace, `(-0.7071, 0.7071, 0, 0)` on a strict
+    /// `m11 > m22` and `(0, 0.7071, -0.7071, 0)` on a `>=` at the third test.
+    #[test]
+    fn quad_from_rows_takes_the_pins_branch_tests_at_ties() {
+        // The rows the pin builds the matrix from (forward, left, up) and the
+        // library's answer bits, x y z w.
+        let cases: &[([f32; 3], [f32; 3], [f32; 3], [u32; 4])] = &[
+            (
+                [0.0, 0.0, 1.0],
+                [1.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [0xBF00_0000, 0xBF00_0000, 0xBF00_0000, 0x3F00_0000],
+            ),
+            (
+                [0.0, -1.0, 0.0],
+                [-1.0, 0.0, 0.0],
+                [0.0, 0.0, -1.0],
+                [0x3F35_04F3, 0xBF35_04F3, 0x0000_0000, 0x0000_0000],
+            ),
+            (
+                [-1.0, 0.0, 0.0],
+                [0.0, 0.0, -1.0],
+                [0.0, -1.0, 0.0],
+                [0x0000_0000, 0xBF35_04F3, 0x3F35_04F3, 0x0000_0000],
+            ),
+        ];
+        for (fwd, left, up, want) in cases {
+            let got = quad_from_rows(*fwd, *left, *up);
+            for (g, w) in got.iter().zip(*want) {
+                assert_eq!(
+                    g.to_bits(),
+                    w,
+                    "quad_from_rows({fwd:?}, {left:?}, {up:?}) bits differ"
+                );
+            }
+        }
+    }
+
     /// `normalize_vec3` against the probe's library bits — `tools/lookat-oracle`'s
     /// `nvec` family: one random vector and the guard's edges. The random
     /// vector is the one that separates the divide from the reciprocal

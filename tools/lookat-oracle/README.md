@@ -34,10 +34,17 @@ What it runs, and where each piece comes from:
   stands in for the group's `GroupRotation`
   (`SceneObjectGroup.cs` 634-637) and `from` for its `AbsolutePosition`
   (931-934).
-- **The case list — 42 cases, the list the unit tests carry.** Four
+- **The case list — 45 cases, the list the unit tests carry.** Four
   axis-angle builds (the tests' `current` constants: a quarter turn about z,
   0.3 radians about x, 0.5 about y, and the quarter turn about x the kept-left
-  fallback's cases turn on); twenty-five levelling-chain cases (the east,
+  fallback's cases turn on); three matrix branch-test ties (the frames whose
+  trace is exactly zero, whose `m11` equals `m22` above `m33`, and whose `m22`
+  equals `m33` — each a proper rotation with orthonormal signed-basis rows, so
+  `llLookAt` can build it, and each the one equality that
+  `Quaternion.CreateFromRotationMatrix`'s three branch tests turn on at
+  `Quaternion.cs` 905, 915 and 925; no other case in the list reaches a tie,
+  so the library's answer at each is committed rather than assumed);
+  twenty-five levelling-chain cases (the east,
   west, north, south, up and down levellings, the three tilted targets, the
   four `current` rotations' cases, the zero-distance refusal pair, the far
   and extreme targets, and the two kept-left fallback cases — the quarter
@@ -51,7 +58,7 @@ What it runs, and where each piece comes from:
   the two guards' edges).
 
 The expected-value table in `Program.cs` is the committed constants: the run
-of 2026-12-15 on .NET 10.0.15, X64 answered all 42 `ok` (`.scratch/` does not
+of 2026-12-15 on .NET 10.0.15, X64 answered all 45 `ok` (`.scratch/` does not
 carry it; the header line names the runtime and the architecture of the run
 the table was taken on). The bits are the SSE4.1 x86-64 host's — a host that
 takes the library's scalar path instead answers different last bits, and the

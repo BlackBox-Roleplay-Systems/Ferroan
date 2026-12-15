@@ -59,8 +59,8 @@ static class LookAtOracle
             RuntimeInformation.FrameworkDescription,
             RuntimeInformation.ProcessArchitecture));
 
-        int fails = RunBuilds() + RunChain() + RunNormalizeVec3() + RunNormalizeQuat();
-        int total = 4 + ChainCases.Length + VecCases.Length + QuatCases.Length;
+        int fails = RunBuilds() + RunMatrix() + RunChain() + RunNormalizeVec3() + RunNormalizeQuat();
+        int total = 4 + MatrixCases.Length + ChainCases.Length + VecCases.Length + QuatCases.Length;
         Console.WriteLine(string.Format(
             CultureInfo.InvariantCulture,
             "lookat-oracle: {0} cases, {1} ok, {2} FAIL",
@@ -116,6 +116,67 @@ static class LookAtOracle
             got,
             ok ? "ok" : "FAIL (table " + expected + ")"));
         return ok ? 0 : 1;
+    }
+
+    // ── The matrix's branch tests at their ties ─────────────────────────────
+
+    /// One `Quaternion.CreateFromRotationMatrix` case: the three rows the
+    /// pin's `llLookAt` body builds the matrix from (`LSLSystemAPI.cs`
+    /// 11292-11296 — forward, left and up, the fourth row and column the
+    /// identity's) and the library's answer, unnormalized as the library
+    /// returns it. The three frames are the branch tests' own ties, each a
+    /// proper rotation (orthonormal rows, determinant one) so `llLookAt` can
+    /// build it: a trace of exactly zero takes the first branch only under
+    /// `>=` (905), `m11 == m22` above `m33` takes the second only under `>=`
+    /// (915), and `m22 == m33` falls to the fourth only past the strict `>`
+    /// the library has at the third test (925). Each tie moves the answer, so
+    /// a port that wrote any of the three tests differently fails its own
+    /// case, and no other case in this table reaches a tie: the cyclic
+    /// permutation's first branch answers `(-0.5, -0.5, -0.5, 0.5)` where a
+    /// strict trace test falls to the fourth and answers `(0.5, 0.5, 0.5,
+    /// -0.5)`; the second's `0.5 * s` sits on x where a strict `m11 > m22`
+    /// takes the third branch and answers `(-0.7071, 0.7071, 0, 0)`; the
+    /// third's y is `-0.7071` where a `>=` at the third test takes that
+    /// branch and answers `(0, 0.7071, -0.7071, 0)`. `look_at.rs`'s
+    /// `quad_from_rows_takes_the_pins_branch_tests_at_ties` carries the same
+    /// three frames and the same bits.
+    sealed record MatrixCase(string Name, Vector3 Fwd, Vector3 Left, Vector3 Up, string Expected);
+
+    static readonly MatrixCase[] MatrixCases =
+    {
+        new("matrix-tie-trace-zero", new Vector3(0f, 0f, 1f), new Vector3(1f, 0f, 0f), new Vector3(0f, 1f, 0f), "BF000000 BF000000 BF000000 3F000000"),
+        new("matrix-tie-m11-m22", new Vector3(0f, -1f, 0f), new Vector3(-1f, 0f, 0f), new Vector3(0f, 0f, -1f), "3F3504F3 BF3504F3 00000000 00000000"),
+        new("matrix-tie-m22-m33", new Vector3(-1f, 0f, 0f), new Vector3(0f, 0f, -1f), new Vector3(0f, -1f, 0f), "00000000 BF3504F3 3F3504F3 00000000"),
+    };
+
+    static int RunMatrix()
+    {
+        int fails = 0;
+        foreach (MatrixCase c in MatrixCases)
+        {
+            string got = Quat(
+                Quaternion.CreateFromRotationMatrix(
+                    new Matrix4(
+                        c.Fwd.X, c.Fwd.Y, c.Fwd.Z, 0f,
+                        c.Left.X, c.Left.Y, c.Left.Z, 0f,
+                        c.Up.X, c.Up.Y, c.Up.Z, 0f,
+                        0f, 0f, 0f, 1f)));
+            bool ok = got == c.Expected;
+            Console.WriteLine(string.Format(
+                CultureInfo.InvariantCulture,
+                "{0,-22} rows=<{1}|{2}|{3}>  {4}  {5}",
+                c.Name,
+                Vec(c.Fwd),
+                Vec(c.Left),
+                Vec(c.Up),
+                got,
+                ok ? "ok" : "FAIL (table " + c.Expected + ")"));
+            if (!ok)
+            {
+                fails++;
+            }
+        }
+        return fails;
     }
 
     // ── The levelling chain ─────────────────────────────────────────────────
