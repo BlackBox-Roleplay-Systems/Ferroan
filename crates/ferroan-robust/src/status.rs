@@ -497,14 +497,13 @@ fn grid_info(config: &Config) -> Vec<(String, String)> {
     let home_filled = pairs
         .iter()
         .any(|(name, value)| name == "home" && !value.is_empty());
-    if !home_filled {
-        if let Some(value) = config
+    if !home_filled
+        && let Some(value) = config
             .get("LoginService", "SRV_HomeURI")
             .map(str::trim)
             .filter(|text| !text.is_empty())
-        {
-            upsert(&mut pairs, "home", value);
-        }
+    {
+        upsert(&mut pairs, "home", value);
     }
     for (key, ini_key) in [
         ("homealias", "HomeURIAlias"),
