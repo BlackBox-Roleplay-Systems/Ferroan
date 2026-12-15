@@ -42,16 +42,20 @@
 //! `fixtures/remote-admin/`, written by `tools/remote-admin-oracle` from the
 //! pinned C#: `auth.json` runs the plugin's own `InvokeXmlRpcMethod`,
 //! `http.json` runs the pinned `BaseHttpServer` and posts to it, `methods.json`
-//! is the two-way cross-read of the name table and `ini.json` is the pin's own
-//! Nini answering for the shipped file.
+//! is the two-way cross-read of the name table, `ini.json` is the pin's own
+//! Nini answering for the shipped file, and `reset-land.json` runs the pin's
+//! own `XmlRpcResetLand` body over its three-parcel world, recording the reply,
+//! the log lines, every kept `LandData` field and the two parsers' probe
+//! spellings (P5.76b, Q696).
 //!
 //! # What this module is not
 //!
-//! It carries no method body. Every name in [`METHOD_NAMES`] belongs to a later
-//! row: P5.75 creates a region, P5.75b alerts, broadcasts, dialogs and reports
-//! the version, P5.76 lists agents and teleports, P5.76a manages users, P5.76b
-//! resets land, P5.77 loads and saves an OAR, P5.77b reads the access list and
-//! runs a console command, and P5.77a does the XML and the heightmap. A
+//! It carries one method body: `admin_reset_land` (P5.76b, Q696), which
+//! [`RemoteAdmin::reset_land`] ports. Every other name in [`METHOD_NAMES`]
+//! belongs to a later row: P5.75 creates a region, P5.75b alerts, broadcasts,
+//! dialogs and reports the version, P5.76 lists agents and teleports, P5.76a
+//! manages users, P5.77 loads and saves an OAR, P5.77b reads the access list
+//! and runs a console command, and P5.77a does the XML and the heightmap. A
 //! registered name whose body has not landed answers what the pin answers when
 //! a method throws — `InvokeXmlRpcMethod`'s catch at 232–239, so `success`
 //! false and a message. The message is Ferroan's own and is recorded in
@@ -99,7 +103,10 @@ use std::io::Read;
 use std::pin::Pin;
 
 use ferroan_diag::{self, Kind, REMOTE_ADMIN_REQUEST_BODY};
+use ferroan_http::xmlrpc::XmlValue;
 use ferroan_llsd::xml::{self, Element};
+use ferroan_scene::TerrainFrame;
+use uuid::Uuid;
 
 use crate::config::RemoteAdminSettings;
 
@@ -252,6 +259,13 @@ pub struct RemoteAdmin {
     allowed: HashSet<String>,
     /// The names `AddXmlRPCHandler` registered (185, 192).
     registered: HashSet<String>,
+    /// `m_application` (57), as far as the ported bodies read it: the region's
+    /// frame, which `XmlRpcResetLand`'s `ForEachScene` loop (2291) walks. `None`
+    /// is a region without a frame, whose loop iterates no parcels and changes
+    /// nothing — the pin's scene without a land channel. The region installs it
+    /// where the frame exists (`main.rs`'s `serve`, as `ParcelIdCaps` holds
+    /// the same handle); no other body reads it yet.
+    scene: Option<Arc<TerrainFrame>>,
 }
 
 impl RemoteAdmin {
@@ -265,11 +279,19 @@ impl RemoteAdmin {
     /// `NullReferenceException` (197), so the pin fails to start. Ferroan
     /// returns the error and the caller stops startup rather than serve a
     /// whitelist it did not apply.
-    pub fn new(settings: &RemoteAdminSettings) -> Result<Self, UnknownMethod> {
+    ///
+    /// `scene` is the region's frame for the bodies that write the scene
+    /// (P5.76b's reset today); `None` leaves those bodies with no parcels to
+    /// write, as the pin's `ForEachScene` leaves a server with no scene.
+    pub fn new(
+        settings: &RemoteAdminSettings,
+        scene: Option<Arc<TerrainFrame>>,
+    ) -> Result<Self, UnknownMethod> {
         Ok(Self {
             password: settings.access_password.clone(),
             allowed: settings.access_ip_addresses.iter().cloned().collect(),
             registered: register(&settings.enabled_methods)?,
+            scene,
         })
     }
 
@@ -437,18 +459,120 @@ impl RemoteAdmin {
             data.push(("success".to_owned(), Value::Boolean(false)));
             data.push(("error".to_owned(), Value::String(message)));
         } else {
-            // The body of a method this row does not own. What the pin answers
-            // when a method throws is what answers here.
-            let message = format!("method {name} is not implemented in this build");
-            tracing::error!(
-                target: "ferroan::remote-admin",
-                "Method {name} failed.  Exception {message}"
-            );
-            data.push(("success".to_owned(), Value::Boolean(false)));
-            data.push(("error".to_owned(), Value::String(message)));
+            match name {
+                // `XmlRpcResetLand` (2265-2309), P5.76b.
+                "admin_reset_land" => self.reset_land(request, &mut data),
+                // The body of a method this row does not own. What the pin
+                // answers when a method throws is what answers here.
+                _ => {
+                    let message = format!("method {name} is not implemented in this build");
+                    tracing::error!(
+                        target: "ferroan::remote-admin",
+                        "Method {name} failed.  Exception {message}"
+                    );
+                    data.push(("success".to_owned(), Value::Boolean(false)));
+                    data.push(("error".to_owned(), Value::String(message)));
+                }
+            }
         }
         data.sort_by(|left, right| left.0.cmp(&right.0));
         response(&data)
+    }
+
+    /// `XmlRpcResetLand` (2265-2309, Pin10 `7dbaf74dd6`), P5.76b: the request's
+    /// `group`, `music` and `flags` members written onto every parcel of the
+    /// region, then `success` true (2306).
+    ///
+    /// Each member is read the way the pin reads it — `Contains` and not null,
+    /// then the text `.ToString()` prints (2274-2284): `group` through
+    /// `UUID.TryParse` and `flags` through `UInt32.TryParse`, either of which
+    /// answering false leaves the field at its initial value and the parcel
+    /// untouched (the pin records the failure in its log line and carries on —
+    /// it is not an error reply), and `music` as the text however it came. An
+    /// empty `<string></string>` member is no write on either side: the
+    /// deserializer boxes it as the null the guard skips (`Value::parse`
+    /// records the mechanism, and `reset-land.json`'s empty-member cases
+    /// record the skip). The writes reach the scene through
+    /// [`TerrainFrame::reset_land`], the frame thread's door for this request;
+    /// the pin's `ForEachScene` loop (2291-2305) runs them synchronously on its
+    /// own thread, and the ordering that leaves is recorded in
+    /// [docs/found/Q696.md](../../../docs/found/Q696.md).
+    fn reset_land(&self, request: &MethodCall, data: &mut Vec<(String, Value)>) {
+        // The checks cast `Params[0]` to a struct before the body (224), so a
+        // request that reaches here holds one; anything else would have been
+        // answered by the cast's failure and never read.
+        let members: &[(String, Value)] = match request.params.first() {
+            Some(Value::Struct(members)) => members,
+            _ => &[],
+        };
+        // 2274-2275: `set_group = UUID.TryParse(requestData["group"].ToString(), out groupID)`.
+        let mut set_group = false;
+        let mut group_id = Uuid::nil();
+        if let Some(member) = member_value(members, "group")
+            && let Some(parsed) = crate::xmlrpc::try_parse_uuid(&member.display_text())
+        {
+            set_group = true;
+            group_id = parsed;
+        }
+        // 2276-2281: any member that is present and not null sets the music,
+        // its text however the deserializer boxed it.
+        let mut set_music = false;
+        let mut music_url = String::new();
+        if let Some(member) = member_value(members, "music") {
+            music_url = member.display_text();
+            set_music = true;
+        }
+        // 2283-2284: `set_flags = UInt32.TryParse(requestData["flags"].ToString(), out flags)`.
+        let mut set_flags = false;
+        let mut flags = 0u32;
+        if let Some(member) = member_value(members, "flags")
+            && let Some(parsed) = ferroan_services::parse_u32(&member.display_text())
+        {
+            set_flags = true;
+            flags = parsed;
+        }
+        // 2286-2289: the request line, the parsed values the pin prints.
+        tracing::info!(
+            target: "ferroan::remote-admin",
+            "{}",
+            reset_land_request_log(
+                set_group.then_some(group_id),
+                set_music.then_some(music_url.as_str()),
+                set_flags.then_some(flags),
+            )
+        );
+        // 2291-2305: the scene loop. One region here is one scene: the frame
+        // thread writes every parcel and answers with the map it then holds.
+        // The body drops that answer — the pin's loop has finished by the time
+        // the reply is written, and Ferroan's frame thread answers a moment
+        // later (docs/found/Q696.md).
+        let reset = ferroan_scene::parcels::ResetLand {
+            group: set_group.then_some(group_id),
+            music: set_music.then_some(music_url),
+            flags: set_flags.then_some(flags),
+        };
+        if let Some(frame) = &self.scene
+            && let Err(error) = frame.reset_land(reset)
+        {
+            // The frame is gone. The pin has no such failure — its method runs
+            // beside the scene it writes — so the reply is the shape the pin's
+            // catch writes for a method that threw (232-239), carrying
+            // Ferroan's own message; docs/found/Q696.md records it.
+            tracing::error!(
+                target: "ferroan::remote-admin",
+                "Method admin_reset_land failed.  Exception {error}"
+            );
+            data.push(("success".to_owned(), Value::Boolean(false)));
+            data.push(("error".to_owned(), Value::String(error.to_string())));
+            return;
+        }
+        // 2306: `responseData["success"] = true`.
+        data.push(("success".to_owned(), Value::Boolean(true)));
+        // 2307: the completion line.
+        tracing::info!(
+            target: "ferroan::remote-admin",
+            "Reset Land Request complete"
+        );
     }
 
     /// The two checks and the body call, in the pin's order.
@@ -486,17 +610,16 @@ impl RemoteAdmin {
                 data.push(("accepted".to_owned(), Value::Boolean(false)));
                 return Err("missing string parameter password".to_owned());
             }
-            Some((_, Value::String(text))) if text.is_empty() => {
-                data.push(("accepted".to_owned(), Value::Boolean(false)));
-                return Err("parameter password is empty".to_owned());
-            }
-            // 2435 then 2440: a `<nil/>` member leaves the key present with a null
-            // value, so `Contains` is true and `(string)null` does not throw at
-            // 228 either. The throw is `String.IsNullOrEmpty(null)` at 2440, which
-            // gives the same message as an empty string and the same `accepted`
-            // member. `auth.json` records it under "the password member is nil",
-            // and it is not the cast fault the next arm answers: only a value that
-            // is neither null nor a string boxes as something `(string)` refuses.
+            // 2435 then 2440: the key present with a null value — a `<nil/>`
+            // member, or an empty `<string></string>` or bare `<value></value>`,
+            // which the deserializer boxes as the null like the nil does (the
+            // parse arms record why) — so `Contains` is true and `(string)null`
+            // does not throw at 228 either. The throw is `String.IsNullOrEmpty(null)`
+            // at 2440, which gives the same message and the same `accepted` member
+            // for both faces. `auth.json` records them under "the password member
+            // is nil" and "the password is empty", and neither is the cast fault
+            // the next arm answers: only a value that is neither null nor a string
+            // boxes as something `(string)` refuses.
             Some((_, Value::Nil)) => {
                 data.push(("accepted".to_owned(), Value::Boolean(false)));
                 return Err("parameter password is empty".to_owned());
@@ -562,6 +685,36 @@ impl RemoteAdmin {
         }
         root_with(&admin, request).await
     }
+}
+
+/// The member's value when the request struct holds it and it is not null: the
+/// pin's `Contains(name) && requestData[name] != null` guard (2274, 2276, 2283)
+/// in one place. The null is the deserializer's — a `<nil/>` boxes as null, and
+/// so does an empty `<string></string>` or an empty bare `<value></value>`,
+/// which fire no text node; [`Value::parse`] records the mechanism and
+/// `reset-land.json`'s empty-member cases record the skip. A repeated member
+/// name never reaches here — [`MethodCall::parse`] refuses the body the way the
+/// pin's deserializer does — so the first hit is the only hit.
+fn member_value<'a>(members: &'a [(String, Value)], name: &str) -> Option<&'a Value> {
+    members
+        .iter()
+        .find(|(key, _)| key == name)
+        .map(|(_, value)| value)
+        .filter(|value| !matches!(value, Value::Nil))
+}
+
+/// The pin's request line (2286-2289) rendered as the pin renders it: the
+/// parsed group in `UUID.ToString()`'s canonical spelling, the music text as
+/// the member carried it, the flags in decimal, and `unchanged` for each field
+/// the request did not set. Ferroan's remote-admin lines carry the pin's text
+/// without the `[RADMIN]: ` prefix, as Q688's already do; `fixtures/remote-admin/reset-land.json`
+/// records the pin's rendered lines and the unit test requires this function
+/// against them, prefix stripped.
+fn reset_land_request_log(group: Option<Uuid>, music: Option<&str>, flags: Option<u32>) -> String {
+    let group = group.map_or_else(|| "unchanged".to_owned(), |id| id.to_string());
+    let music = music.unwrap_or("unchanged").to_owned();
+    let flags = flags.map_or_else(|| "unchanged".to_owned(), |value| value.to_string());
+    format!("Received Reset Land Request group={group} musicURL={music} flags={flags}")
 }
 
 /// The names `AddXmlRPCHandler` would register for `enabled_methods`.
@@ -913,13 +1066,59 @@ impl Value {
         }
     }
 
+    /// What the value's `.ToString()` returns, the text `XmlRpcResetLand`
+    /// parses and stores (2274-2284). The two culture-shaped arms delegate to
+    /// [`XmlValue::clr_string`], whose `double_text` and `date_text` are the
+    /// recorded .NET 10 en-US spellings (`fixtures/login/reply-doubles.xml`
+    /// behind them); the rest are the fixed texts a boxed type prints. A `Nil`
+    /// never reaches this: the pin's `!= null` guard (2274, 2276, 2283) skips
+    /// it before any stringification, and [`member_value`] applies the same
+    /// guard. An `Endpoint` is never a member either — `HandleXmlRpcRequests`
+    /// appends it beside the parameters (1220), not inside them — and
+    /// answers the empty text `clr_string` gives the case that cannot occur.
+    fn display_text(&self) -> String {
+        match self {
+            Self::String(text) => text.clone(),
+            Self::Integer(number) => number.to_string(),
+            Self::Double(number) => XmlValue::Real(*number).clr_string(),
+            Self::Boolean(flag) => {
+                if *flag {
+                    "True".to_owned()
+                } else {
+                    "False".to_owned()
+                }
+            }
+            Self::DateTime(text) => XmlValue::Date(text.clone()).clr_string(),
+            Self::Base64(_) => "System.Byte[]".to_owned(),
+            Self::Nil => String::new(),
+            Self::Array(_) => "System.Collections.ArrayList".to_owned(),
+            Self::Struct(_) => "System.Collections.Hashtable".to_owned(),
+            Self::Endpoint => String::new(),
+        }
+    }
+
     fn parse(element: &Element) -> Result<Self, String> {
         // A bare `<value>text</value>` is a string, as the spec and the
-        // deserializer both read it.
+        // deserializer both read it. The empty bare `<value></value>` is not:
+        // no text node fires, the deserializer's `</value>` arm assigns the
+        // null `_text` still holds, and the value boxes as null
+        // (`Library/xmlrpc.dll`, `XmlRpcDeserializer.DeserializeNode`).
         let Some(kind) = element.elements().next() else {
-            return Ok(Self::String(element.text()));
+            let text = element.text();
+            return Ok(if text.is_empty() {
+                Self::Nil
+            } else {
+                Self::String(text)
+            });
         };
         Ok(match kind.name.as_str() {
+            // The same null for `<string></string>`: no text node fires, the
+            // deserializer's `string` end arm assigns the null `_text` still
+            // holds, and the member boxes as null. `reset-land.json` records
+            // the empty faces as unchanged requests ("the music member is
+            // empty" writes no music), and `auth.json` records "the password
+            // is empty" against the null the password check reads.
+            "string" if kind.text().is_empty() => Self::Nil,
             "string" => Self::String(kind.text()),
             // Int32 is the pinned width: `http.json` records the member past
             // it answering 404, and the whitespace, `+` and leading-zero
@@ -1395,5 +1594,78 @@ mod tests {
 
         assert_eq!(sample(&"a".repeat(160)).len(), 160);
         assert_eq!(sample("password"), "password");
+    }
+
+    /// Every `UUID.TryParse` spelling the oracle probes, against the port the
+    /// reset body reads the `group` member through:
+    /// `fixtures/remote-admin/reset-land.json`'s `uuid_probes`, recorded from
+    /// the pinned OpenMetaverse itself. The spellings are the reset cases' own
+    /// faces plus the constructor's looser ones, so the port cannot pass by
+    /// meeting the cases alone.
+    #[test]
+    fn the_group_spellings_parse_as_the_pin_parses_them() {
+        let fixtures: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../fixtures/remote-admin/reset-land.json"
+        ))
+        .expect("the reset-land fixture");
+        let probes = fixtures["uuid_probes"].as_array().expect("the uuid probes");
+        // An empty or short section would satisfy every assert below while
+        // comparing nothing, so the count is asserted first.
+        assert_eq!(probes.len(), 18, "the fixture carries 18 uuid probes");
+        for probe in probes {
+            let text = probe["text"].as_str().expect("a probe text");
+            let parsed = probe["parsed"].as_bool().expect("a parsed flag");
+            let ported = crate::xmlrpc::try_parse_uuid(text);
+            if !parsed {
+                assert!(
+                    ported.is_none(),
+                    "the pin refuses {text:?} and the port must refuse it too"
+                );
+                continue;
+            }
+            let value = probe["value"].as_str().expect("a parsed value");
+            assert_eq!(
+                ported.map(|id| id.to_string()).as_deref(),
+                Some(value),
+                "the pin parses {text:?} to {value}"
+            );
+        }
+    }
+
+    /// Every `UInt32.TryParse` spelling the oracle probes, against the port
+    /// the reset body reads the `flags` member through:
+    /// `fixtures/remote-admin/reset-land.json`'s `u32_probes`, recorded under
+    /// the fixture's fixed en-US culture. The NUL, Unicode-digit and NBSP
+    /// faces are the ones the shared rule carries and the ones a plain Rust
+    /// parse gets wrong, so they are probed by name here rather than left to
+    /// the cases' own spellings.
+    #[test]
+    fn the_flags_spellings_parse_as_the_pin_parses_them() {
+        let fixtures: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../fixtures/remote-admin/reset-land.json"
+        ))
+        .expect("the reset-land fixture");
+        let probes = fixtures["u32_probes"].as_array().expect("the u32 probes");
+        // An empty or short section would satisfy every assert below while
+        // comparing nothing, so the count is asserted first.
+        assert_eq!(probes.len(), 31, "the fixture carries 31 u32 probes");
+        for probe in probes {
+            let text = probe["text"].as_str().expect("a probe text");
+            let parsed = probe["parsed"].as_bool().expect("a parsed flag");
+            let ported = ferroan_services::parse_u32(text);
+            if !parsed {
+                assert!(
+                    ported.is_none(),
+                    "the pin refuses {text:?} and the port must refuse it too"
+                );
+                continue;
+            }
+            let value = probe["value"].as_u64().expect("a parsed value");
+            assert_eq!(
+                ported.map(u64::from),
+                Some(value),
+                "the pin parses {text:?} to {value}"
+            );
+        }
     }
 }

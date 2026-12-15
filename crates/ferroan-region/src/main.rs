@@ -634,8 +634,16 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         RemoteAdmin::bind_policy(&config.remote_admin, config.http_bind.port());
     let remote_admin_shared = match &remote_admin_policy {
         // Port 0: the plugin gets the region's own HTTP server, so the dispatch
-        // goes on that server's root and no socket of its own is bound.
-        BindPolicy::Shared => Some(Arc::new(RemoteAdmin::new(&config.remote_admin)?)),
+        // goes on that server's root and no socket of its own is bound. The
+        // frame handle is what `XmlRpcResetLand`'s writes go through (P5.76b);
+        // a region without a frame leaves it `None`, and a reset then iterates
+        // no parcels — `success` true with nothing written, the pin's server
+        // whose scene manager holds none. A started frame that stops later is
+        // the other failure (docs/found/Q696.md records it).
+        BindPolicy::Shared => Some(Arc::new(RemoteAdmin::new(
+            &config.remote_admin,
+            terrain.clone(),
+        )?)),
         BindPolicy::Refused(refusal) => {
             tracing::error!(
                 "ferroan-region: [RemoteAdmin] is enabled but {}; refusing to bind a remote-admin listener",
@@ -648,7 +656,7 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     let remote_admin_listener = match &remote_admin_policy {
         BindPolicy::Listen { address, port } => Some(
             dedicated_admin_mount(
-                Arc::new(RemoteAdmin::new(&config.remote_admin)?),
+                Arc::new(RemoteAdmin::new(&config.remote_admin, terrain.clone())?),
                 *address,
                 *port,
                 config.http_bind.ip(),
@@ -6168,7 +6176,7 @@ mod tests {
             access_ip_addresses: Vec::new(),
             enabled_methods: "all".to_owned(),
         };
-        let admin = Arc::new(RemoteAdmin::new(&settings).expect("a listener"));
+        let admin = Arc::new(RemoteAdmin::new(&settings, None).expect("a listener"));
         let socket = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("bind");
@@ -6260,7 +6268,7 @@ mod tests {
             access_ip_addresses: Vec::new(),
             enabled_methods: "all".to_owned(),
         };
-        let admin = Arc::new(RemoteAdmin::new(&settings).expect("a listener"));
+        let admin = Arc::new(RemoteAdmin::new(&settings, None).expect("a listener"));
 
         // The policy's address wins: with the decoy as the region's own
         // address, a swapped pair binds an interface this host does not have.

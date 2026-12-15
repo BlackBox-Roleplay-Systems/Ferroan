@@ -97,7 +97,7 @@ async fn the_pins_failure_is_the_answer() {
             .iter()
             .map(|entry| entry.as_str().expect("an address"))
             .collect();
-        let admin = RemoteAdmin::new(&settings(password, &addresses))
+        let admin = RemoteAdmin::new(&settings(password, &addresses), None)
             .unwrap_or_else(|e| panic!("{label}: {e}"));
         let request = case["request"].as_str().expect("a request").to_owned();
         // The listener can only present the caller it connects from, so a
@@ -219,7 +219,7 @@ async fn the_dispatch_is_the_pinned_one() {
         SERVER_ERROR_METHOD.to_string(),
         "the fault code this row answers is not the pin's XmlRpcErrorCodes.SERVER_ERROR_METHOD"
     );
-    let admin = RemoteAdmin::new(&settings("s3cret-pass", &[])).expect("a listener");
+    let admin = RemoteAdmin::new(&settings("s3cret-pass", &[]), None).expect("a listener");
     let base = listener(admin).await.trim_end_matches('/').to_owned();
     for case in recorded["cases"].as_array().expect("an array") {
         let label = case["label"].as_str().expect("a label");
@@ -333,7 +333,8 @@ async fn the_dispatch_is_the_pinned_one() {
 /// nothing else about it.
 #[tokio::test]
 async fn the_shared_server_answers_only_its_root() {
-    let admin = Arc::new(RemoteAdmin::new(&settings("s3cret-pass", &[])).expect("a listener"));
+    let admin =
+        Arc::new(RemoteAdmin::new(&settings("s3cret-pass", &[]), None).expect("a listener"));
     let socket = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind");
@@ -435,7 +436,8 @@ async fn the_shared_server_answers_only_its_root() {
 /// that test (Q688's first-pass review).
 #[tokio::test]
 async fn a_root_request_with_no_connect_info_is_refused() {
-    let admin = Arc::new(RemoteAdmin::new(&settings("s3cret-pass", &[])).expect("a listener"));
+    let admin =
+        Arc::new(RemoteAdmin::new(&settings("s3cret-pass", &[]), None).expect("a listener"));
     let socket = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind");
@@ -484,7 +486,7 @@ async fn not_found() -> (axum::http::StatusCode, String) {
 /// `HttpRequest.cs` 327-328 answers, so no 250 MiB is ever allocated.
 #[tokio::test]
 async fn an_oversized_body_is_refused() {
-    let admin = RemoteAdmin::new(&settings("s3cret-pass", &[])).expect("a listener");
+    let admin = RemoteAdmin::new(&settings("s3cret-pass", &[]), None).expect("a listener");
     let socket = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind");
@@ -572,7 +574,8 @@ async fn a_gzip_body_past_the_bound_is_refused_while_it_inflates() {
     );
     wire.truncate(wire.len() - dropped);
 
-    let base = listener(RemoteAdmin::new(&settings("s3cret-pass", &[])).expect("a listener")).await;
+    let base =
+        listener(RemoteAdmin::new(&settings("s3cret-pass", &[]), None).expect("a listener")).await;
     let response = reqwest::Client::new()
         .post(&base)
         .header(reqwest::header::CONTENT_ENCODING, "gzip")
@@ -618,7 +621,7 @@ async fn a_gzip_body_past_the_bound_is_refused_while_it_inflates() {
 /// body answers; the listener is still serving after it.
 #[tokio::test]
 async fn a_body_deeper_than_the_xml_reader_is_refused() {
-    let admin = RemoteAdmin::new(&settings("s3cret-pass", &[])).expect("a listener");
+    let admin = RemoteAdmin::new(&settings("s3cret-pass", &[]), None).expect("a listener");
     let base = listener(admin).await;
     let client = reqwest::Client::new();
 
@@ -798,10 +801,13 @@ fn the_whitelist_is_the_pins_and_an_unknown_name_stops_startup() {
         ("Admin_Broadcast", "Admin_Broadcast"),
         ("admin_broadcast|admin_nope", "admin_nope"),
     ] {
-        let error = RemoteAdmin::new(&RemoteAdminSettings {
-            enabled_methods: configured.to_owned(),
-            ..settings("s3cret-pass", &[])
-        })
+        let error = RemoteAdmin::new(
+            &RemoteAdminSettings {
+                enabled_methods: configured.to_owned(),
+                ..settings("s3cret-pass", &[])
+            },
+            None,
+        )
         .err()
         .unwrap_or_else(|| panic!("{configured:?} must be refused (TB242)"));
         assert_eq!(error.0, expected, "{configured:?}");
