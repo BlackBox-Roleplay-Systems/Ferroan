@@ -440,6 +440,26 @@ async fn dedicated_admin_mount(
     ))
 }
 
+/// The `SimulatorGeo` the region installs for `llGetEnv` and
+/// `llRequestSimulatorData` (Q460), composed from the region config: the world
+/// location is the config's location scaled by `Constants.RegionSize` (256),
+/// the size and external host and scope id the config's own fields, and the
+/// version texts the geometry's defaults (Q435's answer 5). Factored out of
+/// `serve` so the composition is tested against a configured location rather
+/// than only through the replay's hand-written geometry.
+fn simulator_geo(config: &RegionConfig) -> ferroan_scene::simulator_data::SimulatorGeo {
+    ferroan_scene::simulator_data::SimulatorGeo {
+        world_loc: (
+            config.location[0].wrapping_mul(256),
+            config.location[1].wrapping_mul(256),
+        ),
+        size: (config.size[0], config.size[1]),
+        external_host: config.external_host.clone(),
+        scope_id: config.scope_id,
+        ..Default::default()
+    }
+}
+
 async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     let log_guard = ferroan_log::install(&config.logs)?;
     if ferroan_region::config::prioritization_scheme_differs(
@@ -469,6 +489,46 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     // answer. The load also overlays the handshake, which the walk does
     // not read.
     let region_settings = load_stored_settings(&mut config).await?;
+    // Q460: the simulator geometry and the neighbour grid the two
+    // environment functions read, installed before the script walk starts
+    // an item — the pin's region holds its `RegionInfo` and its
+    // `GridService` before `CreateScriptInstances` runs, and a script's
+    // first `llRequestSimulatorData` reads both. The world location is the
+    // config's location scaled by `Constants.RegionSize` — the composition
+    // `handle()` applies (config.rs 757) and the registration's `locX` and
+    // `locY` fields carry — and the version texts are the geometry's own
+    // defaults ("Ferroan <workspace version>", Q435's answer 5). An install
+    // failure warns, as the region info model's does: the functions then
+    // answer the fresh-region state and the default neighbour reply.
+    if let Some(frame) = &terrain {
+        let geo = simulator_geo(&config);
+        match frame.set_simulator_geo(geo) {
+            Ok(pending) => {
+                if let Err(error) = pending.wait().await {
+                    tracing::warn!(
+                        "ferroan-region: the simulator geometry was not installed: {error}"
+                    );
+                }
+            }
+            Err(error) => {
+                tracing::warn!("ferroan-region: the simulator geometry was not installed: {error}");
+            }
+        }
+        let grid = Arc::new(ferroan_region::grid::LaneSimulatorGrid::new(
+            ferroan_region::grid::GridClient::new(&config),
+            tokio::runtime::Handle::current(),
+        ));
+        match frame.set_simulator_grid(grid) {
+            Ok(pending) => {
+                if let Err(error) = pending.wait().await {
+                    tracing::warn!("ferroan-region: the simulator grid was not installed: {error}");
+                }
+            }
+            Err(error) => {
+                tracing::warn!("ferroan-region: the simulator grid was not installed: {error}");
+            }
+        }
+    }
     // `Scene.cs` 1105–1118 would install `MaptileStaticUUID` on
     // `RegionSettings.TerrainImageID` here when `GenerateMaptiles` is false.
     // `RegionConfig::from_configs` reads the two ini keys and refuses a region
@@ -619,6 +679,20 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         region_info_jobs.clone(),
         Arc::clone(&region_info_gate),
     ));
+    // EstateAccessCapModule.RegisterCaps (EstateAccess.cs 127-135) registers
+    // the cap on every accepted agent of a region whose Initialise (54-68)
+    // found Cap_EstateAccess enabled; the shipped defaults enable it
+    // (RegionServerDefaults.ini 924), and caps_policy grants it there. Its
+    // four lists come from the estate row startup loads below and its gate is
+    // the region's staff gate; both bind into one context after that load,
+    // and the cap fails closed to 401 until it does, as the listener does not
+    // serve until after that.
+    let estate_access_context: Arc<OnceLock<ferroan_region::estate_access::EstateContext>> =
+        Arc::new(OnceLock::new());
+    let estate_access_caps = Arc::new(ferroan_region::estate_access::EstateAccessCaps::new(
+        terrain.clone(),
+        Arc::clone(&estate_access_context),
+    ));
     let inventory_caps = ferroan_region::viewer_bakes::compose(bakes.service(), fetch.service());
     // The media capability reads the scene, so it is tried last: its two names
     // are disjoint from the inventory, asset and upload names above.
@@ -629,8 +703,11 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         Some(ferroan_region::viewer_bakes::compose(
             ferroan_region::viewer_bakes::compose(
                 ferroan_region::viewer_bakes::compose(
-                    parcel_caps.service(),
-                    region_info_caps.service(),
+                    ferroan_region::viewer_bakes::compose(
+                        parcel_caps.service(),
+                        region_info_caps.service(),
+                    ),
+                    estate_access_caps.service(),
                 ),
                 inventory_caps,
             ),
@@ -1003,6 +1080,15 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
             }
         }
     }
+    // The EstateAccess cap's context (Q718): the staff gate and the estate
+    // lists snapshot from the row loaded above — a store that gave nothing
+    // snapshots to the fresh EstateSettings shape, the empty lists the pin's
+    // cap answers on a region without an estate row. Binding happens after
+    // the estate load and before the listener serves, as the gate above is.
+    let _ = estate_access_context.set(ferroan_region::estate_access::EstateContext {
+        gate: simulation.staff_gate(),
+        lists: ferroan_region::estate_access::EstateLists::from_stored(stored_full_estate.as_ref()),
+    });
     if let Some(frame) = &terrain {
         if let Some(map) = frame.parcels() {
             if let Some(access) = stored_estate.as_ref() {
@@ -2233,6 +2319,12 @@ fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> SceneAnswer
         SceneCall::ParcelSetOtherCleanTime { local_id, seconds } => {
             queued(frame.parcel_clean_time(agent, local_id, seconds))
         }
+        SceneCall::ParcelReturnObjects {
+            local_id,
+            return_type,
+            owner_ids,
+            task_ids,
+        } => queued(frame.parcel_return_objects(agent, local_id, return_type, owner_ids, task_ids)),
         SceneCall::ObjectDeselect(local_ids) => queued(frame.object_deselect(local_ids)),
         SceneCall::EconomyDataRequest => queued(frame.economy_data_request(agent)),
         SceneCall::MoneyBalance {
@@ -3535,6 +3627,39 @@ mod tests {
         )
         .unwrap();
         StaffGate::from_config(&RegionConfig::from_configs(&server, &regions).unwrap())
+    }
+
+    /// The production `SimulatorGeo` composition (Q460): the world location is
+    /// the configured location scaled by 256, and the size, external host and
+    /// scope id are the config's own fields. The replay installs a hand-written
+    /// geometry, so this is the check that `serve` reads the right fields and
+    /// scales them the way the pin's harness does — its region at (1000, 1000)
+    /// answers `DATA_SIM_POS` `<256000, 256000, 0>`.
+    #[test]
+    fn the_simulator_geo_composition_scales_the_configured_location() {
+        let server = Config::parse(
+            "[Network]\nbind_ip_address=127.0.0.1\nhttp_listener_port=9000\n\
+             [GridService]\nGridServerURI=http://127.0.0.1:8003\n\
+             [PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n\
+             [GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n\
+             [Map]\nGenerateMaptiles=false\n\
+             [Estates]\nDefaultEstateOwnerUUID=00000000-0000-0000-0000-000000000001\n",
+        )
+        .unwrap();
+        let regions = Config::parse(
+            "[Ferroan Test]\nRegionUUID=00000000-0000-0000-0000-000000000074\n\
+             Location=1000,1001\nInternalAddress=127.0.0.1\nInternalPort=9100\n\
+             ExternalHostName=grid.example.test\n",
+        )
+        .unwrap();
+        let config = RegionConfig::from_configs(&server, &regions).unwrap();
+        let geo = simulator_geo(&config);
+        // The location scaled by Constants.RegionSize (256): 1000 -> 256000,
+        // 1001 -> 256256, the two components distinct so a swap fails.
+        assert_eq!(geo.world_loc, (256000, 256256));
+        assert_eq!(geo.external_host, "grid.example.test");
+        assert_eq!(geo.size, (config.size[0], config.size[1]));
+        assert_eq!(geo.scope_id, config.scope_id);
     }
 
     /// The (260) write helper: the gate's silent return, the conversion, and

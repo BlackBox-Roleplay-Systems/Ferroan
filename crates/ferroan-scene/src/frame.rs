@@ -90,7 +90,7 @@ use ferroan_protocol::msgs::ChatFromSimulator;
 use ferroan_scripting::scene_ids::{
     SCENE_CHECK_ODE, SCENE_CLEAR_INERTIA, SCENE_CLOSE_REMOTE_DATA_CHANNEL,
     SCENE_GET_AND_RESET_TIME, SCENE_GET_ANIMATION, SCENE_GET_ANIMATION_LIST,
-    SCENE_GET_ANIMATION_OVERRIDE, SCENE_GET_BOUNDING_BOX, SCENE_GET_DATE,
+    SCENE_GET_ANIMATION_OVERRIDE, SCENE_GET_BOUNDING_BOX, SCENE_GET_DATE, SCENE_GET_ENV,
     SCENE_GET_GEOMETRIC_CENTER, SCENE_GET_GMT_CLOCK, SCENE_GET_INERTIA_DATA,
     SCENE_GET_LINK_GLTF_OVERRIDES, SCENE_GET_LINK_SIT_FLAGS, SCENE_GET_MATERIAL_OVERRIDE,
     SCENE_GET_OBJECT_ANIMATION_NAMES, SCENE_GET_OBJECT_DETAILS, SCENE_GET_OBJECT_PERM_MASK,
@@ -107,16 +107,17 @@ use ferroan_scripting::scene_ids::{
     SCENE_SET_CLICK_ACTION, SCENE_SET_INERTIA, SCENE_SET_INERTIA_AS_BOX,
     SCENE_SET_INERTIA_AS_CYLINDER, SCENE_SET_INERTIA_AS_SPHERE, SCENE_SET_KEYFRAMED_MOTION,
     SCENE_SET_LINK_GLTF_OVERRIDES, SCENE_SET_LINK_RENDER_MATERIAL, SCENE_SET_LINK_SIT_FLAGS,
-    SCENE_SET_OBJECT_PERM_MASK, SCENE_SET_RENDER_MATERIAL, SCENE_SET_SCALE, SCENE_SET_SIT_TEXT,
+    SCENE_SET_OBJECT_PERM_MASK, SCENE_SET_OWNER_SPEED, SCENE_SET_PRIM_FLOAT_ON_WATER,
+    SCENE_SET_RENDER_MATERIAL, SCENE_SET_SCALE, SCENE_SET_SIT_TEXT, SCENE_SET_SPEED,
     SCENE_SET_TEXT, SCENE_SET_TOUCH_TEXT, SCENE_START_ANIMATION, SCENE_START_OBJECT_ANIMATION,
     SCENE_STOP_ANIMATION, SCENE_STOP_OBJECT_ANIMATION, SCENE_VOLUME_DETECT, SCENE_WATER,
 };
 use ferroan_scripting::{
-    CallContext, EngineLayout, EngineThrottles, ExecError, HostSay, ListValue, NoWorld, OsslGate,
-    RegionClock, RegionSink, RemoteDataPost, RezError, RezRouting, SceneAnswer, SceneBridge,
-    SceneCall, SceneOwner, SceneValue, ScriptThread, SharedRuntime, ThreatLevel, WallNow,
-    WallclockZone, ZoneLookup, date_text, gmt_seconds, lookup_zone, timestamp_text, unix_seconds,
-    wallclock_seconds,
+    CallContext, EngineLayout, EngineThrottles, ExecError, HostSay, ItemFacts, ListValue, NoWorld,
+    OsslError, OsslGate, RegionClock, RegionSink, RemoteDataPost, RezError, RezRouting,
+    SceneAnswer, SceneBridge, SceneCall, SceneOwner, SceneValue, ScriptThread, SharedRuntime,
+    ThreatLevel, WallNow, WallclockZone, ZoneLookup, date_text, gmt_seconds, lookup_zone,
+    timestamp_text, unix_seconds, wallclock_seconds,
 };
 use glam::Vec3;
 use tokio::sync::oneshot;
@@ -1168,7 +1169,7 @@ pub(crate) struct InertiaObservation {
     pub(crate) forwarded: Vec<(u32, ferroan_physics::InertiaData)>,
 }
 
-enum Request {
+pub(crate) enum Request {
     CameraReply {
         agent: Uuid,
         viewer: u32,
@@ -1851,6 +1852,27 @@ enum Request {
         call: SceneCall,
         reply: Sender<SceneAnswer>,
     },
+    /// The live region facts the `llRequestSimulatorData` lane body reads
+    /// (Q460): the body runs on a lane worker and must not hold the scene,
+    /// so the facts cross the frame's own request channel as owned data —
+    /// the pin's body reads `World.RegionInfo` on the service thread, and
+    /// this is the same read with the ownership the lane's body rule needs.
+    /// The answer is `None` only where the frame stopped mid-call; a live
+    /// frame always answers `Some`.
+    SimulatorFacts {
+        reply: Sender<Option<crate::simulator_data::SimulatorFacts>>,
+    },
+    /// The region's simulator geometry (Q460), installed by the region
+    /// before its scripts start.
+    SimulatorGeo {
+        geo: crate::simulator_data::SimulatorGeo,
+        reply: oneshot::Sender<()>,
+    },
+    /// The region's neighbour grid (Q460), installed beside the geometry.
+    SimulatorGrid {
+        grid: Arc<dyn crate::simulator_data::SimulatorGrid>,
+        reply: oneshot::Sender<()>,
+    },
     /// The stored scale of one part, for the scene-call replay test
     /// (Q432c). Test-only.
     #[cfg(test)]
@@ -1910,6 +1932,24 @@ enum Request {
     PartFlagRead {
         local_id: u32,
         reply: oneshot::Sender<Option<PartFlagState>>,
+    },
+    /// One presence's stored speed modifier, in its float bits, for the
+    /// osSetSpeed and osSetOwnerSpeed replay test (Q533). Test-only. The bits
+    /// and not the float: the recording carries the value's own text and the
+    /// compare must tell a NaN the call stored from a NaN no call touched,
+    /// which `f32` equality cannot.
+    #[cfg(test)]
+    AgentSpeed {
+        agent: Uuid,
+        reply: oneshot::Sender<Option<u32>>,
+    },
+    /// Every `(root, on)` pair the osSetPrimFloatOnWater handler (Q533) has
+    /// forwarded to the worker, in call order. Test-only: the seam stores the
+    /// flag nowhere (P3.88, Q575), so this record is the observation that the
+    /// handler ran the forward the pin's body runs.
+    #[cfg(test)]
+    FloatOnWaterForwarded {
+        reply: oneshot::Sender<Vec<(u32, bool)>>,
     },
     /// Hold the frame so the next heartbeat's gap is this long. Tests only.
     #[cfg(test)]
@@ -2071,6 +2111,17 @@ enum Inbound {
         agent: Uuid,
         local_id: i32,
         seconds: i32,
+    },
+    /// `ParcelReturnObjects` (Q657): the parcel branch's local id and return
+    /// type, the packet's owner list and task id list (`LLClientView.cs`
+    /// 10975-10990). Each list rides at most 255 ids, the wire format's own
+    /// u8 count. One post, no answer.
+    ParcelReturnObjects {
+        agent: Uuid,
+        local_id: i32,
+        return_type: u32,
+        owner_ids: Vec<Uuid>,
+        task_ids: Vec<Uuid>,
     },
     /// `ObjectDescription`. A later properties reply carries the text.
     ObjectDescription {
@@ -2464,6 +2515,33 @@ struct Scene {
     /// (Q616a), which the `RegionInfo` packet reads. Installed before logins
     /// and replaced when a write lands.
     region_info: crate::region_info::RegionInfoModel,
+    /// The config-resolved environment strings `llGetEnv` answers
+    /// (Q460), read once at open because the region ini does not change
+    /// after it: the `[Chat]` distances and the `[GridInfoService]` and
+    /// grid-name texts. A `[Chat]` distance the pin's `GetInt` cannot
+    /// convert refused the open, as the pin's `PhloxEngine.Initialise`
+    /// throw refuses region startup.
+    sim_env: crate::simulator_data::SimulatorEnv,
+    /// The region's geometry and identity for the two environment functions
+    /// (Q460): the world location, the sizes, the external host, the scope
+    /// and the version texts. The region installs it through
+    /// [`TerrainFrame::set_simulator_geo`] before its scripts start; the
+    /// default is the fresh-`RegionInfo` state.
+    sim_geo: crate::simulator_data::SimulatorGeo,
+    /// The region's neighbour grid for `llRequestSimulatorData` (Q460),
+    /// installed through [`TerrainFrame::set_simulator_grid`]. `None` is
+    /// the pin's null `World.GridService`: the neighbour lookup answers the
+    /// body's default reply.
+    sim_grid: Option<Arc<dyn crate::simulator_data::SimulatorGrid>>,
+    /// The run loop's frame counter, mirrored for the `llGetEnv` handler
+    /// (Q460): `World.Frame` (Scene.cs 1755), which the loop increments
+    /// once per tick. The handler reads the mirror; the loop keeps its own
+    /// counter for `Request::Frames`.
+    frame_count: u64,
+    /// `Scene.m_unixStartTime` (Scene.cs 1657): the Unix seconds the region
+    /// started, read at the top of the run loop. `region_start_time` answers
+    /// it and `region_up_time` the difference from now (Q460).
+    unix_start: i64,
     /// The region's OSSL gate (Q418, D167), the one built from the region ini
     /// at the start and given to the script thread for its pure `os*` bodies.
     /// The frame's scene-call handler reads this same gate for the gated
@@ -2591,6 +2669,16 @@ struct Scene {
     /// hand-off ran.
     #[cfg(test)]
     inertia_forwarded: Vec<(u32, ferroan_physics::InertiaData)>,
+    /// Tests only: every `(root, on)` pair the `osSetPrimFloatOnWater` handler
+    /// (Q533) has forwarded to the worker's
+    /// [`ferroan_physics::Physics::set_scene_prim_float_on_water`], in call
+    /// order, `on` carrying the pin's `floatYN == 1` conversion. The seam
+    /// stores the flag nowhere (P3.88, Q575), so like [`submit_inertia`]'s
+    /// record this is the only observation that the handler ran the forward —
+    /// the pin's own backend command, the actor's set-only no-op setter
+    /// (`PhysicsActor.cs` 541), leaves nothing to read.
+    #[cfg(test)]
+    float_on_water_forwarded: Vec<(u32, bool)>,
     /// `RegionInfo.RegionSettings.AllowDamage`. False until the region installs
     /// the stored row, as `RegionSettings.cs` 148–152 defaults it.
     allow_damage: bool,
@@ -2785,8 +2873,10 @@ pub const INVENTORY_REZ_JOBS: usize = 16;
 pub const GIVE_JOBS: usize = 16;
 
 /// One `script.rez-requests` slot. Dropping it, when the frame has handled
-/// the request or the channel is gone, frees the slot.
-struct RezTicket(Arc<AtomicUsize>);
+/// the request or the channel is gone, frees the slot. `pub(crate)`: the
+/// `Request::RezScript` variant carries it, and the request enum is
+/// crate-visible for the simulator-data lane body's facts request (Q460).
+pub(crate) struct RezTicket(Arc<AtomicUsize>);
 
 impl RezTicket {
     /// Take a slot, or refuse and report when [`REZ_REQUESTS`] are waiting.
@@ -3180,6 +3270,12 @@ impl TerrainFrame {
         // the engine's two anti-abuse switches beside the gate, in the same
         // throw-on-a-bad-boolean shape (Q348).
         let throttles = EngineThrottles::from_config(&frame_physics.config)?;
+        // `PhloxEngine.Initialise` (`PhloxEngine.cs` 279-285) reads the
+        // `[Chat]` distances beside the gate and the throttles, and a
+        // `GetInt` throw there fails region startup the same way (Q460).
+        // The read resolves the environment strings `llGetEnv` answers; the
+        // grid name and the `[GridInfoService]` texts come with it.
+        let sim_env = crate::simulator_data::SimulatorEnv::from_config(&frame_physics.config)?;
         // `Scene.m_update_terrain` (`Scene.cs` 388, 1158): the terrain tick's
         // period, read from the region's config before the first frame, as
         // the scene constructor reads it. A value the frame test cannot divide
@@ -3266,6 +3362,11 @@ impl TerrainFrame {
             external_hostname: String::new(),
             money: crate::money::MoneyModule::default(),
             region_info: crate::region_info::RegionInfoModel::default(),
+            sim_env,
+            sim_geo: crate::simulator_data::SimulatorGeo::default(),
+            sim_grid: None,
+            frame_count: 0,
+            unix_start: 0,
             ossl: Arc::clone(&ossl),
             npc: crate::npc::NpcModule::default(),
             npcs: HashMap::new(),
@@ -3286,6 +3387,8 @@ impl TerrainFrame {
             inertia_pending: Vec::new(),
             #[cfg(test)]
             inertia_forwarded: Vec::new(),
+            #[cfg(test)]
+            float_on_water_forwarded: Vec::new(),
             allow_damage: false,
             damage_listener: None,
             allow_land_resell: true,
@@ -4034,6 +4137,35 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// The region's simulator geometry and identity (Q460): the world
+    /// location, the sizes, the external host name, the scope and the
+    /// version texts `llGetEnv` and `llRequestSimulatorData` read. The
+    /// region installs it after the terrain loads and before its scripts
+    /// start, as [`Self::set_region_info_model`] does; a frame that
+    /// installed nothing answers the fresh-`RegionInfo` state
+    /// ([`crate::simulator_data::SimulatorGeo::default`]).
+    pub fn set_simulator_geo(
+        &self,
+        geo: crate::simulator_data::SimulatorGeo,
+    ) -> Result<Pending<()>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::SimulatorGeo { geo, reply })?;
+        Ok(answer)
+    }
+
+    /// The region's neighbour grid (Q460), installed beside the geometry:
+    /// the pin's `World.GridService` for `llRequestSimulatorData`'s
+    /// neighbour lookup (LSLSystemAPI.cs 16875). A region that installs
+    /// none answers the pin's null service: the default reply.
+    pub fn set_simulator_grid(
+        &self,
+        grid: Arc<dyn crate::simulator_data::SimulatorGrid>,
+    ) -> Result<Pending<()>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::SimulatorGrid { grid, reply })?;
+        Ok(answer)
+    }
+
     /// `SendRegionInfoPacketToAll` (`EstateManagementModule.cs` 2202–2209)
     /// (Q616a): build the `RegionInfo` packet for every open client and queue
     /// it. `Scene.ForEachClient` (`Scene.cs` 5952–5960, documented "all
@@ -4561,6 +4693,25 @@ impl TerrainFrame {
             agent,
             local_id,
             seconds,
+        })
+    }
+
+    /// `ParcelReturnObjects` (Q657): the parcel return request. One inbound
+    /// slot, no answer; a full queue drops it, as the packet's other posts do.
+    pub fn parcel_return_objects(
+        &self,
+        agent: Uuid,
+        local_id: i32,
+        return_type: u32,
+        owner_ids: Vec<Uuid>,
+        task_ids: Vec<Uuid>,
+    ) -> Result<(), TerrainError> {
+        self.push(Inbound::ParcelReturnObjects {
+            agent,
+            local_id,
+            return_type,
+            owner_ids,
+            task_ids,
         })
     }
 
@@ -5758,6 +5909,33 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// One presence's stored speed modifier in its float bits, read the way
+    /// the recording's speed lines carry it (Q533). Tests only: the
+    /// speed replay drives the script through the real path and reads the
+    /// field the write landed on back through the frame, on the frame thread,
+    /// after the script ran. `None` is the presence the region does not hold,
+    /// the recording's `none`.
+    #[cfg(test)]
+    pub(crate) fn speed_bits(&self, agent: Uuid) -> Result<Pending<Option<u32>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::AgentSpeed { agent, reply })?;
+        Ok(answer)
+    }
+
+    /// Every `(root, on)` pair the osSetPrimFloatOnWater handler forwarded to
+    /// the worker (Q533). Tests only, the [`Request::FloatOnWaterForwarded`]
+    /// shape [`TerrainFrame::inertia_observation`] rides: the seam stores the
+    /// flag nowhere, so this record is the handler's forward made readable on
+    /// the frame thread after the run.
+    #[cfg(test)]
+    pub(crate) fn float_on_water_forwarded(
+        &self,
+    ) -> Result<Pending<Vec<(u32, bool)>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::FloatOnWaterForwarded { reply })?;
+        Ok(answer)
+    }
+
     /// `SceneObjectGroup.SetInertiaData` (`SceneObjectGroup.cs` 6573–6590)
     /// for one part: the frame stores the override on the group's root and
     /// the next hand-off forwards it to the worker, where the Jolt module's
@@ -5998,6 +6176,13 @@ fn apply(post: Inbound, scene: &mut Scene) {
             local_id,
             seconds,
         } => scene.apply_parcel_clean_time(agent, local_id, seconds),
+        Inbound::ParcelReturnObjects {
+            agent,
+            local_id,
+            return_type,
+            owner_ids,
+            task_ids,
+        } => scene.return_objects_in_parcel(agent, local_id, return_type, &owner_ids, &task_ids),
         Inbound::ObjectDeselect { local_ids } => scene.deselect_prims(&local_ids),
         Inbound::ObjectChange { agent, edits } => scene.change_objects(agent, &edits),
         Inbound::PrimAppearance { agent, edits } => scene.apply_appearances(agent, &edits),
@@ -6966,6 +7151,29 @@ fn answer(
             let answer = scene.scene_call(&call, map, physics);
             let _ = reply.send(answer);
         }
+        Request::SimulatorFacts { reply } => {
+            // Q460: the live region facts the `llRequestSimulatorData` lane
+            // body reads — the pin's `World.RegionInfo` reads on the service
+            // thread (LSLSystemAPI.cs 16861-16878), answered here where the
+            // frame owns the scene state (D39). A live frame always answers
+            // `Some`; the body reads a dropped reply or a failed send as the
+            // pin's null-region guard.
+            let _ = reply.send(Some(crate::simulator_data::SimulatorFacts {
+                region_name: scene.region_info.sim_name.clone(),
+                maturity: scene.region_info.settings.maturity,
+                world_loc: scene.sim_geo.world_loc,
+                scope_id: scene.sim_geo.scope_id,
+                grid: scene.sim_grid.clone(),
+            }));
+        }
+        Request::SimulatorGeo { geo, reply } => {
+            scene.sim_geo = geo;
+            let _ = reply.send(());
+        }
+        Request::SimulatorGrid { grid, reply } => {
+            scene.sim_grid = Some(grid);
+            let _ = reply.send(());
+        }
         #[cfg(test)]
         Request::PartScale { local_id, reply } => {
             let scale = scene.objects.part_scale(local_id);
@@ -7050,6 +7258,22 @@ fn answer(
                     volume_detect: part.flags & crate::prim_flags::VOLUME_DETECT != 0,
                 });
             let _ = reply.send(flags);
+        }
+        #[cfg(test)]
+        Request::AgentSpeed { agent, reply } => {
+            // `ScenePresence.SpeedModifier` (ScenePresence.cs 1149-1153), in
+            // the float's own bits: the recording's speed line carries the
+            // value's text and the replay compares bits, so a NaN the call
+            // stored cannot match a NaN no call touched (Q533).
+            let bits = scene
+                .presences
+                .get(&agent)
+                .map(|avatar| avatar.body.view().speed_modifier.to_bits());
+            let _ = reply.send(bits);
+        }
+        #[cfg(test)]
+        Request::FloatOnWaterForwarded { reply } => {
+            let _ = reply.send(scene.float_on_water_forwarded.clone());
         }
         Request::RezScript {
             id,
@@ -8297,6 +8521,12 @@ fn run(
     bridge_tx: Sender<Request>,
 ) {
     let layers = map.as_ref().map(compress::land_layers).unwrap_or_default();
+    // `Scene.Start()` (`Scene.cs` 1657) stamps `m_unixStartTime` before the
+    // first frame runs, and `llGetEnv`'s `region_start_time` and
+    // `region_up_time` read it (Q460). The top of the run loop is the same
+    // instant: the scripts start below, and the clock the getters read is
+    // the same one the difference comes from.
+    scene.unix_start = scene.wall_now().secs;
     // The frame's own period, not `[Startup] FrameTime`. The region's ini
     // supplies `[Jolt]` and `[Startup] physics`. Drop detaches this thread;
     // the frame does not join it. Ordinary startup leaves `stock_heartbeat`
@@ -8342,6 +8572,7 @@ fn run(
             // the frame's own request channel. Installed before the first
             // request, as the gate is: a thread without one refuses every
             // scene call with the entry's own text.
+            let facts_tx = bridge_tx.clone();
             let bridge = FrameBridge {
                 tx: bridge_tx,
                 in_flight: AtomicBool::new(false),
@@ -8349,6 +8580,18 @@ fn run(
             if let Err(error) = thread.set_scene_bridge(Arc::new(bridge)) {
                 log::error!(
                     "ferroan-scene: the scene-call bridge did not reach the script thread: {error}"
+                );
+            }
+            // The `llRequestSimulatorData` service body (Q460): the first
+            // production lane body, installed before the first request as
+            // the gate and the bridge are. The body runs on a lane worker
+            // and reads the region's live facts through the frame's own
+            // request channel — the clone above — because the frame thread
+            // owns the scene state (D39) and a worker must not hold it.
+            let lane = crate::simulator_data::registration(facts_tx);
+            if let Err(error) = thread.lane_register("llRequestSimulatorData", lane) {
+                log::error!(
+                    "ferroan-scene: the simulator-data lane body did not reach the script thread: {error}"
                 );
             }
             let thread = Arc::new(thread);
@@ -8413,6 +8656,11 @@ fn run(
             // is still a miss here, so no reply waits on a paused region.
             deliver_camera_replies(&mut scene);
             frames = tick(&mut scene, map.as_mut(), frames);
+            // The `llGetEnv` handler's mirror of the counter (Q460): the
+            // handler runs inside `answer`, which the request arms read the
+            // counter through, and the loop's own copy stays for
+            // `Request::Frames`.
+            scene.frame_count = frames;
             note_script_frame(&mut scene);
             pump_remote_data(&mut scene);
             next = next_tick(next, now);
@@ -12968,10 +13216,14 @@ impl Scene {
             SCENE_GET_TIMESTAMP => self.scene_get_timestamp(call),
             SCENE_GET_GMT_CLOCK => self.scene_get_gmt_clock(call),
             SCENE_GET_UNIX_TIME => self.scene_get_unix_time(call),
+            SCENE_GET_ENV => self.scene_get_env(call),
             SCENE_GET_PHYSICS_ENGINE_TYPE => self.scene_get_physics_engine_type(call),
             SCENE_GET_PHYSICS_ENGINE_NAME => self.scene_get_physics_engine_name(),
             SCENE_CHECK_ODE => self.scene_check_ode(),
             SCENE_VOLUME_DETECT => self.scene_volume_detect(call),
+            SCENE_SET_SPEED => self.scene_set_speed(call),
+            SCENE_SET_OWNER_SPEED => self.scene_set_owner_speed(call),
+            SCENE_SET_PRIM_FLOAT_ON_WATER => self.scene_set_prim_float_on_water(call, physics),
             SCENE_GROUND => self.scene_ground(call, map),
             SCENE_WATER => self.scene_water(),
             SCENE_GROUND_SLOPE => self.scene_ground_slope(call, map),
@@ -14301,6 +14553,21 @@ impl Scene {
         }
     }
 
+    /// The OSSL gate's item facts for one scene call (Q533's review round):
+    /// the row the pin's `OsslItem` names — `m_host?.Inventory?
+    /// .GetInventoryItem(m_itemID)` (`LSLSystemAPI.cs` 11746 at Pin10), read
+    /// at the call — resolved off the calling part's live inventory under the
+    /// item the drive's context carries (Q476), by
+    /// [`crate::stored_scene::StoredScene::script_item_facts`]. `None` for
+    /// the drive without an item (a rezzed script's, the documented
+    /// [`SceneCall::item`] shape) and for a part or row the store no longer
+    /// holds: the pin's null item, whose branches the gate refuses.
+    fn scene_item_facts(&self, call: &SceneCall) -> Option<ItemFacts> {
+        let local_id = self.scene_owner_local(&call.owner)?;
+        let item_id = call.item?;
+        self.objects.script_item_facts(local_id, item_id)
+    }
+
     // ── The Q459 region identity and flags bindings ───────────────────────
     //
     // The pin's bodies are `LSLSystemAPI.cs` 1851, 1854-1861, 1862,
@@ -14809,6 +15076,28 @@ impl Scene {
             Some(nanos) => WallNow::from_unix_nanos(nanos),
             None => WallNow::now(),
         }
+    }
+
+    /// `llGetEnv` (Q460): the key table of `LSLSystemAPI.cs` 16912-16954
+    /// over the config-resolved environment strings, the installed geometry,
+    /// the live region model, and the frame's own counter and clock — the
+    /// reads the pin's body makes of `World`, its engine and its config. The
+    /// pin's null-region guard answers "", and a stopped frame refuses the
+    /// call before the handler, so the table is the whole answer space.
+    fn scene_get_env(&self, call: &SceneCall) -> SceneAnswer {
+        let Some(name) = call.args.texts.first() else {
+            return SceneAnswer::Failed("llGetEnv arrived without its name".into());
+        };
+        let text = crate::simulator_data::env_answer(
+            &self.sim_env,
+            &self.sim_geo,
+            &self.region_info,
+            self.frame_count,
+            self.unix_start,
+            self.wall_now().secs,
+            name,
+        );
+        SceneAnswer::Value(SceneValue::Text(text))
     }
 
     /// `llGetWallclock` (Q510):
@@ -16192,9 +16481,12 @@ impl Scene {
     /// the parcel tokens fail closed whatever the position holds, and a
     /// later scene-backed world line supplies the part's `AbsolutePosition`
     /// with the scene's own facts (Q418's stance, as the gate row in
-    /// `ossl_gate.rs` records). The script's inventory item is not plumbed
-    /// through the scene bridge, so a `Creators_` grant fails closed where
-    /// the pin's `OsslItem` would read it.
+    /// `ossl_gate.rs` records). The script's item rides the call as the
+    /// pin's `OsslItem` reads it (Q533's review round):
+    /// [`Self::scene_item_facts`] resolves it off the calling part's live
+    /// inventory, so a `Creators_` grant reads the row's creator where the
+    /// pin's `Test` reads `item.CreatorID`, and the item-less drives read
+    /// the pin's null item.
     fn scene_get_physics_engine_type(&self, call: &SceneCall) -> SceneAnswer {
         if !self.ossl.enabled() {
             return SceneAnswer::Value(SceneValue::Text(Vec::new()));
@@ -16203,10 +16495,11 @@ impl Scene {
             .scene_owner_local(&call.owner)
             .and_then(|local_id| self.with_target(local_id, |target| target.part.owner_id))
             .unwrap_or_else(Uuid::nil);
+        let item = self.scene_item_facts(call);
         let caller = CallContext {
             host_owner,
             host_position: [0.0; 3],
-            item: None,
+            item: item.as_ref(),
         };
         if self
             .ossl
@@ -16299,6 +16592,215 @@ impl Scene {
         self.offer_flag_effect(&effect);
         self.flush_storage_deletes();
         SceneAnswer::Value(SceneValue::Void)
+    }
+
+    // ── The Q533 speed and float-on-water bindings ─────────────────────────
+    //
+    // The pin's bodies are `LSLSystemAPI.cs` 12663-12669, 12672-12678 and
+    // 12689-12693 at Pin10 7dbaf74dd6, the speed field is
+    // `ScenePresence.SpeedModifier` (`ScenePresence.cs` 1149-1153) and the
+    // float-on-water command is `SceneObjectPart.SetFloatOnWater`
+    // (`SceneObjectPart.cs` 3791-3797) into the set-only virtual
+    // (`PhysicsActor.cs` 541). The three bodies open with a threat-level
+    // `OsslCheck` — Moderate, Moderate and VeryLow — which the generated
+    // arm's master-switch test does not carry: [`Self::scene_ossl_check`]
+    // runs the pin's full check here, on the frame's answer, and a denial
+    // stops the script with the pin's thrown text (D181) the way the
+    // stamps' do (Q546).
+
+    /// The pin's `OsslCheck(level, function, world, host, item)`
+    /// (`OsslGate.cs` 121-128): the master switch and the per-function test
+    /// together, a denial carrying the pin's thrown text. The caller carries
+    /// the calling part's owner, as the pin's `Test` reads `m_host.OwnerID`
+    /// through an `OWNERUUID` grant line (Q531's engine-type stance); a part
+    /// the region no longer holds reads the nil owner, and the gate still
+    /// runs, as the pin's body opens with the check before it touches the
+    /// host. It carries the script's item as the pin's `OsslItem` reads it
+    /// (Q533's review round): [`Self::scene_item_facts`] resolves the call's
+    /// item off the calling part's live inventory at the call, so a
+    /// `Creators_` grant reads the row's creator, owner and permissions
+    /// where the pin's `OsslGate.Test` reads them (`OsslGate.cs` 216,
+    /// 224-245), and the item-less drives — a rezzed script's, the documented
+    /// [`SceneCall::item`] shape — read the pin's null item. The position is
+    /// `[0.0; 3]` and the world [`NoWorld`], so the parcel and estate tokens
+    /// fail closed whatever the position holds — Q418's and Q546's stances,
+    /// as the gate row in `ossl_gate.rs` records.
+    fn scene_ossl_check(
+        &self,
+        level: ThreatLevel,
+        function: &'static str,
+        call: &SceneCall,
+    ) -> Result<(), OsslError> {
+        let host_owner = self
+            .scene_owner_local(&call.owner)
+            .and_then(|local_id| self.with_target(local_id, |target| target.part.owner_id))
+            .unwrap_or_else(Uuid::nil);
+        let item = self.scene_item_facts(call);
+        let caller = CallContext {
+            host_owner,
+            host_position: [0.0; 3],
+            item: item.as_ref(),
+        };
+        self.ossl.check_call(level, function, &caller, &NoWorld)
+    }
+
+    /// `osSetSpeed` (Q533, P4.G18.4): the pin's body at `LSLSystemAPI.cs`
+    /// 12663-12669 — the `OsslCheck(TlModerate, "osSetSpeed")` gate, then an
+    /// id the `UUID.TryParse` at 12666 refuses and an avatar the region does
+    /// not hold (12667-12668) both return with nothing run, and the presence
+    /// takes `avatar.SpeedModifier = SpeedModifier`: the plain field at
+    /// `ScenePresence.cs` 1149-1153, with no guard and no cap — this call
+    /// stores any value the script hands it, negative and large alike, where
+    /// its sibling `osSetOwnerSpeed` caps at 4. The id is the key text the
+    /// engine's strict parse compressed or passed raw (the compiler table
+    /// declares the parameter `key`, ossl-builtins.txt 179), read with the
+    /// pin's own UUID grammar — the parse `llGetAnimation`'s id rides
+    /// (Q476). The write lands on the presence's
+    /// [`crate::motion::Motion::speed_modifier`], the field Q574 left without
+    /// a writer, and the next walk or run intent the viewer sends scales by
+    /// it (`AddNewMovement`'s product, `ScenePresence.cs` 4022, which the
+    /// motion port already forms).
+    fn scene_set_speed(&mut self, call: &SceneCall) -> SceneAnswer {
+        if let Err(error) = self.scene_ossl_check(ThreatLevel::Moderate, "osSetSpeed", call) {
+            return SceneAnswer::Failed(error.to_string().into());
+        }
+        let gone = SceneAnswer::Value(SceneValue::Void);
+        let Some(id) = call
+            .args
+            .texts
+            .first()
+            .and_then(|text| try_parse_uuid(&String::from_utf8_lossy(text)))
+        else {
+            // The pin's refusal at 12666: nothing runs, silently.
+            return gone;
+        };
+        let Some(modifier) = call.args.floats.first() else {
+            // The generated arm checked the marker's counts before the
+            // bridge ran; a call without its float is the shape that
+            // check cannot produce.
+            return SceneAnswer::Failed("osSetSpeed arrived without its speed".into());
+        };
+        if let Some(avatar) = self.presences.get_mut(&id) {
+            avatar.body.set_speed_modifier(*modifier);
+        }
+        // An avatar the region does not hold (12667-12668): nothing runs.
+        gone
+    }
+
+    /// `osSetOwnerSpeed` (Q533): the pin's body at `LSLSystemAPI.cs`
+    /// 12672-12678 — the `OsslCheck(TlModerate, "osSetOwnerSpeed")` gate,
+    /// then the cap `if (SpeedModifier > 4) SpeedModifier = 4;` (12675), a
+    /// strict `>` so 4 itself, every value below it, and a NaN — for which
+    /// the comparison is false — pass through untouched, then the presence
+    /// `World.GetScenePresence(m_host.OwnerID)` finds (12676-12677): the
+    /// script's own part's owner and not an argument, and a part the region
+    /// no longer holds or an owner it does not hold both run nothing. The
+    /// write is the same plain field `osSetSpeed` writes, to the presence the
+    /// region holds under the host's owner id.
+    fn scene_set_owner_speed(&mut self, call: &SceneCall) -> SceneAnswer {
+        if let Err(error) = self.scene_ossl_check(ThreatLevel::Moderate, "osSetOwnerSpeed", call) {
+            return SceneAnswer::Failed(error.to_string().into());
+        }
+        let gone = SceneAnswer::Value(SceneValue::Void);
+        let Some(modifier) = call.args.floats.first() else {
+            // The generated arm checked the marker's counts before the
+            // bridge ran; a call without its float is the shape that
+            // check cannot produce.
+            return SceneAnswer::Failed("osSetOwnerSpeed arrived without its speed".into());
+        };
+        // The cap (12675), formed on the script's own float: the strict `>`
+        // stores 4 for every value past it and leaves 4, a negative and a NaN
+        // as they are.
+        let modifier = if *modifier > 4.0 { 4.0 } else { *modifier };
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            // A gone part is the pin's null host (D181): nothing runs.
+            return gone;
+        };
+        // `m_host.OwnerID` (12676): the host part's own owner.
+        let Some(owner) = self.with_target(local_id, |target| target.part.owner_id) else {
+            return gone;
+        };
+        if let Some(avatar) = self.presences.get_mut(&owner) {
+            avatar.body.set_speed_modifier(modifier);
+        }
+        // An owner the region does not hold (12677): nothing runs.
+        gone
+    }
+
+    /// `osSetPrimFloatOnWater` (Q533): the pin's body at `LSLSystemAPI.cs`
+    /// 12689-12693 — the `OsslCheck(TlVeryLow, "osSetPrimFloatOnWater")`
+    /// gate, which the shipped VeryLow ceiling allows, then
+    /// `m_host?.ParentGroup?.RootPart?.SetFloatOnWater(floatYN)`: the call
+    /// always routes to the script's part's group root, a child's script
+    /// included, and a null host, group or root runs nothing. The root's
+    /// `SetFloatOnWater` (`SceneObjectPart.cs` 3791-3797) sends the flag to
+    /// its `PhysActor` only when the part holds one, as `floatYN == 1` — the
+    /// strict test, so 2 and -1 are false exactly as 0 is — and the Jolt
+    /// chain's `FloatOnWater` is the set-only virtual that returns
+    /// (`PhysicsActor.cs` 541): under the only module Ferroan runs (D9) the
+    /// flag is stored nowhere and every body stays bit-identical, submerged
+    /// or not, at any water level (P3.88, Q575;
+    /// `fixtures/jolt-record/float-on-water.txt`).
+    ///
+    /// So this handler runs the pin's command — the forward to the worker's
+    /// [`Physics::set_scene_prim_float_on_water`], the seam Q575 left for
+    /// this row, which answers a placed and an unplaced part alike, the
+    /// pin's two no-op branches — and stores nothing for it to convert into.
+    /// A refusal the worker answers is logged, as the water push and the
+    /// inertia hand-off log theirs (`hand_to_physics`): the pin's call has
+    /// no failure a script could observe, so Ferroan adds no stop the pin has
+    /// no counterpart of. The direct-call path (`None`) has no worker to ask
+    /// and runs the command nowhere — the same no-op the seam answers.
+    fn scene_set_prim_float_on_water(
+        &mut self,
+        call: &SceneCall,
+        physics: Option<&Physics>,
+    ) -> SceneAnswer {
+        if let Err(error) =
+            self.scene_ossl_check(ThreatLevel::VeryLow, "osSetPrimFloatOnWater", call)
+        {
+            return SceneAnswer::Failed(error.to_string().into());
+        }
+        let gone = SceneAnswer::Value(SceneValue::Void);
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            // A gone part is the pin's null host (D181): nothing runs.
+            return gone;
+        };
+        let Some(facts) = self.objects.describe(local_id) else {
+            // A hidden part answers none here, as every scene read and write
+            // answers it (Q432c), and the body's null-conditional chain runs
+            // nothing.
+            return gone;
+        };
+        let Some(&flag) = call.args.ints.first() else {
+            // The generated arm checked the marker's counts before the
+            // bridge ran; a call without its integer is the shape that
+            // check cannot produce.
+            return SceneAnswer::Failed("osSetPrimFloatOnWater arrived without its integer".into());
+        };
+        // `ParentGroup.RootPart` (12692): the command routes to the group's
+        // root whatever part the script runs on.
+        let root = facts.root_local_id;
+        // The pin's `floatYN == 1` at the setter (`SceneObjectPart.cs`
+        // 3796): only the one stores true.
+        let on = flag == 1;
+        if let Some(physics) = physics {
+            let sent = physics.set_scene_prim_float_on_water(root, on);
+            if let Err(error) = sent {
+                log::error!(
+                    "ferroan-scene: the float-on-water flag did not reach the worker: {error}"
+                );
+            }
+            // Tests only: the record the replay reads back — every pair the
+            // handler actually sent to the worker, refusals included, as
+            // `submit_inertia` records the pairs it drains. The seam stores
+            // the flag nowhere (the field's own comment), so this record is
+            // the only observation that the forward ran: a handler that sends
+            // nothing leaves it empty, and the water sections fail on it.
+            #[cfg(test)]
+            self.float_on_water_forwarded.push((root, on));
+        }
+        gone
     }
 
     /// The `AbsolutePosition` setter's crossing (`SceneObjectGroup.cs`
@@ -17765,6 +18267,194 @@ impl Scene {
         }
     }
 
+    /// `LandManagementModule.ReturnObjectsInParcel` (1994–2055, Q657): the
+    /// UDP `ParcelReturnObjects` handler (`LLClientView.cs` 10975–10990).
+    ///
+    /// The parcel branch looks the parcel up by local id — an unknown id
+    /// answers nothing (1998–2003) — and asks
+    /// [`returns_for`](crate::parcels::returning::returns_for) for the
+    /// objects the return type selects, grouped by owner. The
+    /// `LocalID == -1` branch — the viewer's Top Colliders and Top Scripts
+    /// list, which carries specific object ids and no parcel — accepts only
+    /// return type 1 (2009–2014) and groups the task ids' objects by owner
+    /// (2016–2040). Each owner's list then faces
+    /// [`can_return_objects`](crate::parcels::returning::can_return_objects),
+    /// and an allowed list rides [`Self::return_objects`].
+    ///
+    /// The pin reads the parcel's objects from `primsOverMe`, a table its
+    /// land module maintains; Ferroan reads the same steady state from
+    /// positions, as [docs/found/Q657.md](../../../docs/found/Q657.md)
+    /// records. The per-owner call order is the selection's: the pin's is
+    /// its table's enumeration order, which no viewer read depends on —
+    /// each call is one owner's `returnObjects` on its own.
+    fn return_objects_in_parcel(
+        &mut self,
+        agent: Uuid,
+        local_id: i32,
+        return_type: u32,
+        owner_ids: &[Uuid],
+        task_ids: &[Uuid],
+    ) {
+        // The pin's handler runs on a live client wired to the scene
+        // (LLClientView.cs 8634, 10975–10978), and the circuit posts only
+        // for a logged-in session, so the viewer link is the client. A packet
+        // that outran the link drops, as `derez_objects` drops one.
+        let Some(rights) = self
+            .viewers
+            .get(&agent)
+            .map(|viewer| viewer.link.rights.clone())
+        else {
+            return;
+        };
+        let Some(parcels) = self.parcels.clone() else {
+            return;
+        };
+        let estate_staff = parcels.is_estate_staff(agent);
+        let ctx = crate::parcels::returning::ReturnContext {
+            agent,
+            // `sp.IsGod` rides the viewer's rights like every other gate's
+            // god input; the region grants no god mode in production.
+            is_god: rights.is_god,
+            estate_staff,
+            permissions: self.permission_mode,
+            bypass_value: true,
+            group_powers: &|group| rights.groups.get(&group).copied().unwrap_or(0),
+            land_at: &|position| {
+                parcels
+                    .at_metres(position[0], position[1])
+                    .map(crate::parcels::returning::ReturnParcel::from_parcel)
+            },
+        };
+        if local_id != -1 {
+            // `m_landList.TryGetValue` (1998–2003): an unknown parcel answers
+            // nothing, as the frame's other parcel gates do.
+            let Some(parcel) = parcels.by_local_id(local_id).cloned() else {
+                return;
+            };
+            let groups = crate::parcels::returning::returns_for(
+                &parcels,
+                &parcel,
+                return_type,
+                &self.objects.return_candidates(),
+                owner_ids,
+            );
+            for (_owner, list) in groups {
+                let mut objects = list;
+                // `ReturnLandObjects` (1981–1986) skips a refused list
+                // silently: the pin logs nothing here, unlike the -1 branch.
+                if crate::parcels::returning::can_return_objects(
+                    &ctx,
+                    Some(crate::parcels::returning::ReturnParcel::from_parcel(
+                        &parcel,
+                    )),
+                    &mut objects,
+                ) {
+                    self.return_objects(agent, &objects);
+                }
+            }
+            return;
+        }
+        // 2009–2014: the pin's enum names no return type 1 — the viewer's
+        // Top Colliders and Top Scripts return carries it — and every other
+        // value is logged as an unknown return type and refused.
+        if return_type != crate::parcels::returning::RETURN_TYPE_SPECIFIC {
+            tracing::warn!(
+                "ferroan-scene: ReturnObjectsInParcel: unknown return type {return_type}"
+            );
+            return;
+        }
+        // 2016–2035: the task ids carry object ids here; an unknown one is
+        // logged and skipped, the rest group by owner.
+        let mut candidates = Vec::new();
+        for &task_id in task_ids {
+            match self.objects.return_candidate_of_uuid(task_id) {
+                Some(candidate) => candidates.push(candidate),
+                None => {
+                    tracing::warn!("ferroan-scene: ReturnObjectsInParcel: unknown object {task_id}")
+                }
+            }
+        }
+        for (owner, list) in crate::parcels::returning::group_by_owner(&candidates) {
+            let mut objects = list;
+            // The decision answers false only after it has emptied the list it
+            // was handed (1783–1786), so the refused count is the length taken
+            // before it, not after.
+            let refused = objects.len();
+            if crate::parcels::returning::can_return_objects(&ctx, None, &mut objects) {
+                self.return_objects(agent, &objects);
+            } else {
+                // 2051–2053: the pin logs the refusal, and its own log line
+                // indexes the list `CanReturnObjects` just emptied, so the
+                // pin throws while formatting it
+                // (docs/found/Q657.md). Ferroan logs the count it held before
+                // the decision and the list's owner key; nothing leaves the
+                // scene either way. D245 records the choice.
+                tracing::warn!(
+                    "ferroan-scene: ReturnObjectsInParcel: not permitted to return {refused} object(s) belonging to user {owner}"
+                );
+            }
+        }
+    }
+
+    /// `Scene.returnObjects` (Scene.Inventory.cs 3544–3559) into
+    /// `DeRezObjects`' Return branch (2970–2990), for one owner's allowed
+    /// list (Q657).
+    ///
+    /// The pin records the return first (`AddReturn`, Scene.cs 2255–2275) and
+    /// the record leaves as an instant message on the next `Backup`
+    /// (2172–2231). Ferroan has no row for that drain yet and this row does
+    /// not add one — the row's closes are the permission decision and the
+    /// set of objects that leave, and
+    /// [docs/found/Q657.md](../../../docs/found/Q657.md) records the
+    /// deferral. The DeRezObjects half runs as [`Self::derez_objects`] runs
+    /// its own: a missing part joins the kill list `SendKillObject` filters
+    /// out (TB183, nothing is sent), a child part is skipped (2913), an
+    /// attachment never passes (2915–2921, the tautology TB184 records, and
+    /// the decision's own removal), and `AdjustChildPrimPermissions(false)`
+    /// (2924) runs on every candidate before the admission.
+    ///
+    /// The pin rechecks each object's permission here with no parcel
+    /// (2974), resolving the parcel under its position. Ferroan's selection
+    /// reads the same positions the decision just read, in the same frame
+    /// tick, so that recheck cannot diverge from the decision that admitted
+    /// the list; [docs/found/Q657.md] records the omission. The admitted
+    /// roots ride one job to the copy worker the way `takeDeleteGroups`
+    /// rides `DeleteToInventory` (2985–2987): the Return action carries the
+    /// Lost and Found copy, the item owner and the reply routing.
+    fn return_objects(
+        &mut self,
+        agent: Uuid,
+        objects: &[crate::parcels::returning::ReturnCandidate],
+    ) {
+        let mut admitted: Vec<u32> = Vec::new();
+        for object in objects {
+            let Some(facts) = self.objects.describe(object.root) else {
+                continue;
+            };
+            if !facts.is_root || facts.attachment {
+                continue;
+            }
+            let root = facts.root_local_id;
+            let effect = self
+                .objects
+                .apply_flag_edit(&crate::prim_flags::PrimFlagEdit::Adjust { local_id: root });
+            self.offer_flag_effect(&effect);
+            admitted.push(root);
+        }
+        if !admitted.is_empty() {
+            // `Scene.returnObjects` passes `UUID.Zero` as the destination
+            // (3557), and a Return never reads one: the folder decision
+            // answers Lost and Found on the item owner's principal
+            // (CreateItemForObject 807–811).
+            self.enqueue_derez_copies(
+                agent,
+                crate::take::DerezAction::Return,
+                Uuid::nil(),
+                admitted,
+            );
+        }
+    }
+
     /// `PermissionsModule.CanDeleteObject` (1256–1292) for a live client: god,
     /// the owner, a friend modify grant on the root, or group powers. Like
     /// [`Self::can_take`] this also answers for a freshly rezzed prim:
@@ -18268,6 +18958,8 @@ mod tests {
     mod region_identity_replay;
     mod scale_replay;
     mod script_accounting_replay;
+    mod simulator_data_replay;
+    mod speed_replay;
     mod stored_arrival;
     mod text_replay;
     mod time_replay;
@@ -18334,6 +19026,11 @@ mod tests {
             external_hostname: String::new(),
             money: crate::money::MoneyModule::default(),
             region_info: crate::region_info::RegionInfoModel::default(),
+            sim_env: test_sim_env(),
+            sim_geo: crate::simulator_data::SimulatorGeo::default(),
+            sim_grid: None,
+            frame_count: 0,
+            unix_start: 0,
             ossl: bare_gate(),
             npc: crate::npc::NpcModule::default(),
             npcs: HashMap::new(),
@@ -18353,6 +19050,7 @@ mod tests {
             water_pending: None,
             inertia_pending: Vec::new(),
             inertia_forwarded: Vec::new(),
+            float_on_water_forwarded: Vec::new(),
             allow_damage: false,
             damage_listener: None,
             allow_land_resell: true,
@@ -33860,6 +34558,13 @@ mod tests {
         Arc::new(OsslGate::new(&Config::default()).expect("an empty config reads an OSSL gate"))
     }
 
+    /// The environment strings an empty config reads (Q460): the pin's
+    /// defaults, the state a hand-driven scene's fresh region holds.
+    fn test_sim_env() -> crate::simulator_data::SimulatorEnv {
+        crate::simulator_data::SimulatorEnv::from_config(&Config::default())
+            .expect("an empty config reads the simulator environment")
+    }
+
     /// A scene driven by hand, without the frame thread, so the frame count
     /// is exact.
     fn bare_scene() -> Scene {
@@ -33884,6 +34589,11 @@ mod tests {
             external_hostname: String::new(),
             money: crate::money::MoneyModule::default(),
             region_info: crate::region_info::RegionInfoModel::default(),
+            sim_env: test_sim_env(),
+            sim_geo: crate::simulator_data::SimulatorGeo::default(),
+            sim_grid: None,
+            frame_count: 0,
+            unix_start: 0,
             ossl: bare_gate(),
             npc: crate::npc::NpcModule::default(),
             npcs: HashMap::new(),
@@ -33910,6 +34620,7 @@ mod tests {
             water_pending: None,
             inertia_pending: Vec::new(),
             inertia_forwarded: Vec::new(),
+            float_on_water_forwarded: Vec::new(),
             allow_damage: false,
             damage_listener: None,
             allow_land_resell: true,
@@ -39270,6 +39981,1011 @@ mod tests {
         let _ = frames(&frame);
         assert!(replies(&feeds[0]).is_empty());
         assert!(replies(&feeds[1]).is_empty());
+    }
+
+    /// The return tests' agents and groups (Q657): the parcel owner, a
+    /// stranger, the actor each test equips, the owner of the two group-set
+    /// boxes — a uuid with no viewer of his own, because the decision reads
+    /// the actor, never the object owner's presence — the group that deeded
+    /// the parcel and set one box, and the plain box's other group.
+    const R_OWNER: u128 = 1;
+    const R_STRANGER: u128 = 2;
+    const R_ACTOR: u128 = 3;
+    const R_DEEDER: u128 = 4;
+    const R_GROUP: u128 = 0xf1;
+    const R_OTHER_GROUP: u128 = 0xf2;
+
+    /// One stored box for the return scene: the fields the selection and the
+    /// decision read, at the login spot so every box sits on the parcel. The
+    /// group-deeded box's last owner is the stranger, so the group-deeded
+    /// item-owner rule (CreateItemForObject 748-756) has something to say.
+    fn return_part(id: u128, owner: Uuid, group: Uuid, last_owner: Uuid) -> crate::ObjectPart {
+        use crate::xml::blank_part;
+        use ferroan_types::{PERM_ALL_AND_EXPORT, PERM_MOVE, PERM_TRANSFER};
+
+        let mut part = blank_part();
+        part.uuid = Uuid::from_u128(id);
+        part.owner_id = owner;
+        part.group_id = group;
+        part.last_owner_id = last_owner;
+        part.name = format!("Box {id:x}");
+        part.owner_mask = PERM_ALL_AND_EXPORT;
+        part.base_mask = PERM_ALL_AND_EXPORT;
+        part.next_owner_mask = PERM_MOVE | PERM_TRANSFER;
+        part.shape.pcode = 9;
+        part.group_position = [128.0, 128.0, 25.0];
+        part
+    }
+
+    /// The return scene: the region's one parcel under `parcel_owner`, five
+    /// stored boxes at the login spot — the owner's, a stranger's, the
+    /// group-deeded box, the group-set box and the plain box — and the three
+    /// viewers attached and logged in. `group_owned` deeds the parcel to
+    /// `R_GROUP`, the way the sequence tests need; `setup` adjusts the map
+    /// (the estate) before the frame reads it. Returns the frame, the feeds
+    /// in `[R_OWNER, R_STRANGER, R_ACTOR]` order, the take inbox and the five
+    /// roots in `[own, guest, deeded, set, plain]` order. The parcel's local
+    /// id is the cover's 1.
+    fn return_scene(
+        parcel_owner: Uuid,
+        group_owned: bool,
+        setup: impl FnOnce(&crate::parcels::ParcelMap),
+    ) -> (
+        TerrainFrame,
+        [Arc<crate::terse::ViewerFeed>; 3],
+        crate::take::TakeInbox,
+        [u32; 5],
+    ) {
+        use crate::ObjectGroup;
+
+        let owner = Uuid::from_u128(R_OWNER);
+        let stranger = Uuid::from_u128(R_STRANGER);
+        let actor = Uuid::from_u128(R_ACTOR);
+        let deeder = Uuid::from_u128(R_DEEDER);
+        let group = Uuid::from_u128(R_GROUP);
+        let other_group = Uuid::from_u128(R_OTHER_GROUP);
+
+        let mut map = crate::parcels::test_parcel_cover(
+            parcel_owner,
+            1 | 2 | 8 | (1 << 13) | (1 << 27) | (1 << 29),
+        );
+        if group_owned {
+            let mut parcel = map.parcels()[0].clone();
+            parcel.owner = group;
+            parcel.group = group;
+            parcel.group_owned = true;
+            map = map
+                .replaced(parcel.local_id, parcel)
+                .expect("the row swaps");
+        }
+        setup(&map);
+        let groups = vec![
+            ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![return_part(0x41, owner, Uuid::nil(), owner)],
+            },
+            ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![return_part(0x42, stranger, Uuid::nil(), stranger)],
+            },
+            ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![return_part(0x43, group, group, stranger)],
+            },
+            ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![return_part(0x44, deeder, group, deeder)],
+            },
+            ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![return_part(0x45, deeder, other_group, deeder)],
+            },
+        ];
+        let frame = TerrainFrame::with_object_settings(
+            None,
+            Some(map),
+            Arc::new(groups),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            String::new(),
+            default_jolt_config().unwrap(),
+        )
+        .unwrap();
+        let feeds = [
+            attach(&frame, owner).1,
+            attach(&frame, stranger).1,
+            attach(&frame, actor).1,
+        ];
+        for agent in [owner, stranger, actor] {
+            login(&frame, agent, pose_at([128.0, 128.0, 25.0]));
+        }
+        let inbox = frame.take_inbox().unwrap();
+        for feed in &feeds {
+            drain_feed(feed);
+        }
+        let roots = [
+            take_local(&frame, 0x41),
+            take_local(&frame, 0x42),
+            take_local(&frame, 0x43),
+            take_local(&frame, 0x44),
+            take_local(&frame, 0x45),
+        ];
+        (frame, feeds, inbox, roots)
+    }
+
+    /// Every job the inbox holds, in order.
+    fn return_jobs(inbox: &mut crate::take::TakeInbox) -> Vec<crate::take::TakeJob> {
+        let mut jobs = Vec::new();
+        while let Ok(job) = inbox.try_recv() {
+            jobs.push(job);
+        }
+        jobs
+    }
+
+    /// The roots a job carries, in job order.
+    fn job_roots(job: &crate::take::TakeJob) -> Vec<u32> {
+        job.groups
+            .iter()
+            .map(|group| group.parts[0].local_id)
+            .collect()
+    }
+
+    /// The immediate and delayed kills of several roots, counted in one drain:
+    /// [`take_kills`] empties the feed on its first call, so a multi-root
+    /// test counts its roots together rather than root by root.
+    fn take_kills_multi(feed: &crate::terse::ViewerFeed, roots: &[u32]) -> Vec<(usize, usize)> {
+        use crate::terse::ViewerUpdate;
+        let mut immediate = vec![0usize; roots.len()];
+        let mut delayed = vec![0usize; roots.len()];
+        loop {
+            let batch = feed.take_avatar_packets(64);
+            if batch.is_empty() {
+                break;
+            }
+            for packet in &batch {
+                if let AvatarPacket::Kill(ids) = packet {
+                    for (index, root) in roots.iter().enumerate() {
+                        if ids.contains(root) {
+                            immediate[index] += 1;
+                        }
+                    }
+                }
+            }
+        }
+        feed.begin_update_pass();
+        while let Some(update) = feed.take_update() {
+            if let ViewerUpdate::Kill { local_id } = update {
+                for (index, root) in roots.iter().enumerate() {
+                    if local_id == *root {
+                        delayed[index] += 1;
+                    }
+                }
+            }
+        }
+        roots
+            .iter()
+            .zip(immediate)
+            .zip(delayed)
+            .map(|((_, immediate), delayed)| (immediate, delayed))
+            .collect()
+    }
+
+    /// The owner return end to end (Q657): the parcel path selects the parcel
+    /// owner's box under the Owner type, the decision keeps it for its owner
+    /// (1706-1707), and the box leaves on one Return job — the packet's zero
+    /// destination, the object's owner as the item's owner, the Lost and Found
+    /// folder, both kills and the scene removal the delete block runs.
+    #[test]
+    fn the_owner_return_leaves_the_parcel_owners_box_on_a_return_job() {
+        use crate::parcels::returning::RETURN_TYPE_OWNER;
+
+        let owner = Uuid::from_u128(R_OWNER);
+        let (frame, feeds, mut inbox, roots) = return_scene(owner, false, |_| {});
+        frame
+            .parcel_return_objects(owner, 1, RETURN_TYPE_OWNER, Vec::new(), Vec::new())
+            .unwrap();
+        let _ = frames(&frame);
+        let mut jobs = return_jobs(&mut inbox);
+        assert_eq!(jobs.len(), 1);
+        {
+            let job = &jobs[0];
+            assert_eq!(job.agent, owner);
+            assert_eq!(job.action, crate::take::DerezAction::Return);
+            assert_eq!(job.destination, Uuid::nil());
+            assert_eq!(job_roots(job), vec![roots[0]]);
+        }
+        let bundles = jobs.remove(0).bundles(false);
+        assert_eq!(bundles.len(), 1);
+        assert_eq!(bundles[0].item_owner, owner);
+        assert_eq!(bundles[0].folder, crate::take::FolderSpec::LostAndFound);
+        for feed in &feeds {
+            assert_eq!(take_kills(feed, roots[0]), (1, 1));
+        }
+        assert!(frame.objects.describe(roots[0]).is_none());
+        // The stranger's box never entered the selection.
+        assert!(frame.objects.describe(roots[1]).is_some());
+    }
+
+    /// The stranger's Owner-type return: the selection picks the parcel
+    /// owner's box, the decision strips it — the stranger owns neither the box
+    /// nor the land, and the land is not group-owned (1778-1780) — and the
+    /// parcel path skips the refused list silently (1981-1986): no job, no
+    /// kill, the box stays.
+    #[test]
+    fn the_strangers_owner_return_is_refused_silently() {
+        use crate::parcels::returning::RETURN_TYPE_OWNER;
+
+        let owner = Uuid::from_u128(R_OWNER);
+        let stranger = Uuid::from_u128(R_STRANGER);
+        let (frame, feeds, mut inbox, roots) = return_scene(owner, false, |_| {});
+        frame
+            .parcel_return_objects(stranger, 1, RETURN_TYPE_OWNER, Vec::new(), Vec::new())
+            .unwrap();
+        let _ = frames(&frame);
+        assert!(return_jobs(&mut inbox).is_empty());
+        for feed in &feeds {
+            assert_eq!(take_kills(feed, roots[0]), (0, 0));
+        }
+        assert!(frame.objects.describe(roots[0]).is_some());
+    }
+
+    /// The group-owned sequence (Q657), each powers case on its own frame:
+    /// the List type selects the deeded, set and plain boxes, every owner's
+    /// list faces the decision, and the section 5 answer to question 14
+    /// changes which bit each box needs — the pin (TB222) stacks all three
+    /// checks on the group-deeded box, Ferroan asks `ReturnGroupOwned` alone
+    /// (docs/found/Q657.md). The deeded box's item belongs to its last owner,
+    /// the group-deeded rule (CreateItemForObject 748-756); the set and plain
+    /// boxes' items belong to their owner.
+    #[test]
+    fn the_group_land_sequence_needs_its_own_bit_per_box() {
+        use crate::parcels::returning::{
+            POWER_RETURN_GROUP_OWNED, POWER_RETURN_GROUP_SET, POWER_RETURN_NON_GROUP,
+            RETURN_TYPE_LIST,
+        };
+
+        let actor = Uuid::from_u128(R_ACTOR);
+        let stranger = Uuid::from_u128(R_STRANGER);
+        let deeder = Uuid::from_u128(R_DEEDER);
+        let group = Uuid::from_u128(R_GROUP);
+        let owners = vec![group, deeder];
+        let all = POWER_RETURN_GROUP_OWNED | POWER_RETURN_GROUP_SET | POWER_RETURN_NON_GROUP;
+
+        // (powers, the box indices each job carries, in job order): no
+        // membership refuses both lists (1741-1748); the group-owned bit
+        // leaves the deeded box alone; the group-set bit leaves the set box;
+        // the non-group bit leaves the plain box; every bit leaves all three,
+        // one job per owner list.
+        let cases: [(u64, Vec<Vec<usize>>); 5] = [
+            (0, Vec::new()),
+            (POWER_RETURN_GROUP_OWNED, vec![vec![2]]),
+            (POWER_RETURN_GROUP_SET, vec![vec![3]]),
+            (POWER_RETURN_NON_GROUP, vec![vec![4]]),
+            (all, vec![vec![2], vec![3, 4]]),
+        ];
+        for (powers, expected_boxes) in cases {
+            let (frame, feeds, mut inbox, roots) = return_scene(group, true, |_| {});
+            frame
+                .set_delete_rights(
+                    actor,
+                    DeleteRights {
+                        groups: HashMap::from([(group, powers)]),
+                        ..DeleteRights::default()
+                    },
+                )
+                .unwrap();
+            frame
+                .parcel_return_objects(actor, 1, RETURN_TYPE_LIST, owners.clone(), Vec::new())
+                .unwrap();
+            let _ = frames(&frame);
+            let observed: Vec<(Vec<u32>, Vec<crate::take::TakeBundle>)> = return_jobs(&mut inbox)
+                .into_iter()
+                .map(|job| {
+                    let roots = job_roots(&job);
+                    (roots, job.bundles(false))
+                })
+                .collect();
+            let expected: Vec<Vec<u32>> = expected_boxes
+                .iter()
+                .map(|boxes| boxes.iter().map(|box_index| roots[*box_index]).collect())
+                .collect();
+            assert_eq!(
+                observed
+                    .iter()
+                    .map(|(roots, _)| roots.clone())
+                    .collect::<Vec<_>>(),
+                expected,
+                "powers {powers:#x}"
+            );
+            let returned: std::collections::HashSet<u32> =
+                expected.iter().flatten().copied().collect();
+            for (roots, bundles) in &observed {
+                for bundle in bundles {
+                    let deeded = bundle.groups[0].parts[0].owner_id == group;
+                    assert_eq!(
+                        bundle.item_owner,
+                        if deeded { stranger } else { deeder },
+                        "powers {powers:#x}: the item's owner"
+                    );
+                    assert_eq!(
+                        bundle.folder,
+                        crate::take::FolderSpec::LostAndFound,
+                        "powers {powers:#x}: the folder"
+                    );
+                }
+                assert_eq!(
+                    roots.len(),
+                    bundles.iter().map(|b| b.groups.len()).sum::<usize>()
+                );
+            }
+            let mut expected_kills = vec![(0, 0); roots.len()];
+            for (index, root) in roots.iter().enumerate() {
+                if returned.contains(root) {
+                    expected_kills[index] = (1, 1);
+                }
+            }
+            for feed in &feeds {
+                assert_eq!(
+                    take_kills_multi(feed, &roots),
+                    expected_kills,
+                    "powers {powers:#x}"
+                );
+            }
+            for root in roots {
+                assert_eq!(
+                    frame.objects.describe(root).is_none(),
+                    returned.contains(&root),
+                    "powers {powers:#x}: the scene holds what the decision kept"
+                );
+            }
+        }
+    }
+
+    /// The List type: the packet's owner list selects the stranger's box, the
+    /// parcel owner's land ownership keeps it (1734-1735), and an empty owner
+    /// list selects nothing — the decision never runs.
+    #[test]
+    fn the_list_return_rides_the_packet_owners() {
+        use crate::parcels::returning::RETURN_TYPE_LIST;
+
+        let owner = Uuid::from_u128(R_OWNER);
+        let stranger = Uuid::from_u128(R_STRANGER);
+        let (frame, feeds, mut inbox, roots) = return_scene(owner, false, |_| {});
+        frame
+            .parcel_return_objects(owner, 1, RETURN_TYPE_LIST, vec![stranger], Vec::new())
+            .unwrap();
+        let _ = frames(&frame);
+        let jobs = return_jobs(&mut inbox);
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(job_roots(&jobs[0]), vec![roots[1]]);
+        for feed in &feeds {
+            assert_eq!(take_kills(feed, roots[1]), (1, 1));
+        }
+        assert!(frame.objects.describe(roots[1]).is_none());
+        frame
+            .parcel_return_objects(owner, 1, RETURN_TYPE_LIST, Vec::new(), Vec::new())
+            .unwrap();
+        let _ = frames(&frame);
+        assert!(return_jobs(&mut inbox).is_empty());
+    }
+
+    /// The `LocalID == -1` path: only return type 1 runs (2009-2014), the
+    /// task ids resolve to objects and group by owner (2016-2035), an unknown
+    /// id is logged and skipped, and each owner's list faces the decision
+    /// with no parcel (2043) — the actor's own box leaves on the owner rule,
+    /// the stranger's box is refused over land the actor does not own, and
+    /// the refusal logs the count instead of the pin's throw
+    /// (docs/found/Q657.md). Any other return type refuses the whole packet.
+    #[test]
+    fn the_minus_one_path_returns_the_named_boxes_and_refuses_the_rest() {
+        use crate::parcels::returning::{RETURN_TYPE_OWNER, RETURN_TYPE_SPECIFIC};
+
+        let owner = Uuid::from_u128(R_OWNER);
+        let deeder = Uuid::from_u128(R_DEEDER);
+        // The parcel belongs to the deeder: the actor owns the land nowhere,
+        // so the stranger's box faces the non-group refusal (1778-1780).
+        let (frame, feeds, mut inbox, roots) = return_scene(deeder, false, |_| {});
+        frame
+            .parcel_return_objects(
+                owner,
+                -1,
+                RETURN_TYPE_SPECIFIC,
+                Vec::new(),
+                vec![
+                    Uuid::from_u128(0x41),
+                    Uuid::from_u128(0x42),
+                    Uuid::from_u128(0x99),
+                ],
+            )
+            .unwrap();
+        let _ = frames(&frame);
+        let jobs = return_jobs(&mut inbox);
+        assert_eq!(
+            jobs.len(),
+            1,
+            "the actor's own box rides; the stranger's refusal and the unknown id do not"
+        );
+        assert_eq!(job_roots(&jobs[0]), vec![roots[0]]);
+        let watched = [roots[0], roots[1]];
+        for feed in &feeds {
+            assert_eq!(take_kills_multi(feed, &watched), vec![(1, 1), (0, 0)]);
+        }
+        assert!(frame.objects.describe(roots[0]).is_none());
+        assert!(frame.objects.describe(roots[1]).is_some(), "refused");
+
+        // The type gate: any other return type refuses the whole packet,
+        // even the actor's own box (2009-2014).
+        let (frame2, feeds2, mut inbox2, roots2) = return_scene(deeder, false, |_| {});
+        frame2
+            .parcel_return_objects(
+                owner,
+                -1,
+                RETURN_TYPE_OWNER,
+                Vec::new(),
+                vec![Uuid::from_u128(0x41)],
+            )
+            .unwrap();
+        let _ = frames(&frame2);
+        assert!(return_jobs(&mut inbox2).is_empty());
+        for feed in &feeds2 {
+            assert_eq!(take_kills(feed, roots2[0]), (0, 0));
+        }
+        assert!(frame2.objects.describe(roots2[0]).is_some());
+    }
+
+    /// One stored box with one linked child at the login spot, the parcel
+    /// under `parcel_owner` and the owner viewer attached and logged in: the
+    /// shape the link-child test needs, where [`return_scene`]'s five boxes
+    /// are single-part. Returns the frame, the owner's feed, the take inbox
+    /// and the root's local id.
+    fn linked_return_scene(
+        parcel_owner: Uuid,
+    ) -> (
+        TerrainFrame,
+        Arc<crate::terse::ViewerFeed>,
+        crate::take::TakeInbox,
+        u32,
+    ) {
+        use crate::ObjectGroup;
+
+        let owner = Uuid::from_u128(R_OWNER);
+        let map = crate::parcels::test_parcel_cover(
+            parcel_owner,
+            1 | 2 | 8 | (1 << 13) | (1 << 27) | (1 << 29),
+        );
+        let groups = vec![ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![
+                return_part(0x41, owner, Uuid::nil(), owner),
+                return_part(0x51, owner, Uuid::nil(), owner),
+            ],
+        }];
+        let frame = TerrainFrame::with_object_settings(
+            None,
+            Some(map),
+            Arc::new(groups),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            String::new(),
+            default_jolt_config().unwrap(),
+        )
+        .unwrap();
+        let feed = attach(&frame, owner).1;
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+        let inbox = frame.take_inbox().unwrap();
+        drain_feed(&feed);
+        let root = take_local(&frame, 0x41);
+        (frame, feed, inbox, root)
+    }
+
+    /// The pin's task lookup answers the group itself and nothing else: the
+    /// graph's entity map holds groups and presences, no parts
+    /// (`SceneGraph.cs` 501-508, 1228-1233), so a link child's uuid
+    /// resolves to null exactly as an unknown uuid does, and the handler
+    /// logs an unknown object and skips the id (`LandManagementModule.cs`
+    /// 2019-2035, the log at 2033). The stored uuid map does hold children,
+    /// so `return_candidate_of_uuid` refuses a child instead of riding
+    /// through to its root — the task ids are packet input, and the pin
+    /// makes no viewer assumption. This test drives the real path, the
+    /// packet's task list through `parcel_return_objects` over a linked
+    /// box; the second list proves the skip lets the rest ride, the
+    /// refusal's own lesson (TB356).
+    #[test]
+    fn the_minus_one_return_path_skips_a_link_child_s_uuid() {
+        use crate::parcels::returning::RETURN_TYPE_SPECIFIC;
+
+        let owner = Uuid::from_u128(R_OWNER);
+        let deeder = Uuid::from_u128(R_DEEDER);
+        let (frame, feed, mut inbox, root) = linked_return_scene(deeder);
+        let child = take_local(&frame, 0x51);
+        assert_ne!(root, child, "the box is a linkset, not two solos");
+
+        // The child's uuid alone: the pin's null skips it, and nothing
+        // leaves.
+        frame
+            .parcel_return_objects(
+                owner,
+                -1,
+                RETURN_TYPE_SPECIFIC,
+                Vec::new(),
+                vec![Uuid::from_u128(0x51)],
+            )
+            .unwrap();
+        let _ = frames(&frame);
+        assert!(
+            return_jobs(&mut inbox).is_empty(),
+            "a link child's uuid skips, as the pin's null does"
+        );
+        assert_eq!(take_kills(&feed, root), (0, 0), "the box stays");
+        assert!(frame.objects.describe(root).is_some());
+        assert!(frame.objects.describe(child).is_some());
+
+        // The mixed list: the child still skips and the root's uuid rides
+        // behind it.
+        frame
+            .parcel_return_objects(
+                owner,
+                -1,
+                RETURN_TYPE_SPECIFIC,
+                Vec::new(),
+                vec![Uuid::from_u128(0x51), Uuid::from_u128(0x41)],
+            )
+            .unwrap();
+        let _ = frames(&frame);
+        let jobs = return_jobs(&mut inbox);
+        assert_eq!(
+            jobs.len(),
+            1,
+            "the root's uuid rides behind the skipped child"
+        );
+        assert_eq!(job_roots(&jobs[0]), vec![root]);
+        assert!(frame.objects.describe(root).is_none());
+        assert_eq!(take_kills(&feed, root), (1, 1));
+    }
+
+    /// A refused owner list comes first in the task order and the actor's own
+    /// list rides behind it: the pin's refusal log indexes the list the
+    /// decision just emptied and throws while formatting it
+    /// (`LandManagementModule.cs` 2051-2053, TB356), so the fixture's
+    /// `minus-one-refused-then-kept` records the throw before any call — the
+    /// iteration never reaches the actor's box. Ferroan logs the refusal and
+    /// the later list still leaves (docs/found/Q657.md): this is the one
+    /// observation a stop-at-first-refusal implementation cannot match. The
+    /// refusal line's own count is not asserted here — it is emitted on the
+    /// frame thread, which the thread-local capturing subscribers reach only
+    /// when the work runs on the test thread (`terrain_save.rs`'s comment
+    /// records that boundary and why a global install is not the answer).
+    #[test]
+    fn a_refused_list_first_does_not_stop_the_return_behind_it() {
+        use crate::parcels::returning::RETURN_TYPE_SPECIFIC;
+
+        let owner = Uuid::from_u128(R_OWNER);
+        let deeder = Uuid::from_u128(R_DEEDER);
+        // The parcel belongs to the deeder, as in the test above: the
+        // stranger's box faces the non-group refusal (1778-1780) and the
+        // actor's own box stays on the owner rule.
+        let (frame, feeds, mut inbox, roots) = return_scene(deeder, false, |_| {});
+        frame
+            .parcel_return_objects(
+                owner,
+                -1,
+                RETURN_TYPE_SPECIFIC,
+                Vec::new(),
+                vec![Uuid::from_u128(0x42), Uuid::from_u128(0x41)],
+            )
+            .unwrap();
+        let _ = frames(&frame);
+        let jobs = return_jobs(&mut inbox);
+        assert_eq!(
+            jobs.len(),
+            1,
+            "the later list rides even though the first was refused"
+        );
+        assert_eq!(job_roots(&jobs[0]), vec![roots[0]]);
+        let watched = [roots[0], roots[1]];
+        for feed in &feeds {
+            assert_eq!(take_kills_multi(feed, &watched), vec![(1, 1), (0, 0)]);
+        }
+        assert!(frame.objects.describe(roots[0]).is_none());
+        assert!(frame.objects.describe(roots[1]).is_some(), "refused");
+    }
+
+    /// The -1 branch decides under the box's live position, as the pin does:
+    /// `CanReturnObjects(null, …)` resolves the land under the group's
+    /// `AbsolutePosition` (`PermissionsModule.cs` 1718-1722 at Pin10), and
+    /// the resolver reads the posed override the way `return_candidates`
+    /// does — `view` merges `runtime.posed` — so a stranger's box refused
+    /// where it was stored (a third party's land, no group, 1778-1780)
+    /// leaves once its owner moves it onto the actor's land. This is the one
+    /// observation a stored-position resolver cannot match, and the test
+    /// pins the read against that regression
+    /// ([docs/found/Q657.md](../../../docs/found/Q657.md)).
+    #[test]
+    fn a_minus_one_return_decides_under_the_moved_box_s_live_position() {
+        use crate::parcels::returning::RETURN_TYPE_SPECIFIC;
+
+        let agent = Uuid::from_u128(R_OWNER);
+        let stranger = Uuid::from_u128(R_STRANGER);
+        let third_party = Uuid::from_u128(R_DEEDER);
+        // The actor's band west of 128 m, a third party's east of it, so the
+        // stranger's box faces the land-owner rule at one position and the
+        // no-group refusal at the other.
+        let flags = 1 | 2 | 8 | (1 << 13) | (1 << 27) | (1 << 29);
+        let map = crate::parcels::test_parcel_bands(&[
+            crate::parcels::ParcelBand {
+                min_x: 0,
+                max_x: 128,
+                owner: agent,
+                group: Uuid::nil(),
+                flags,
+                name: "actor west".into(),
+            },
+            crate::parcels::ParcelBand {
+                min_x: 128,
+                max_x: 256,
+                owner: third_party,
+                group: Uuid::nil(),
+                flags,
+                name: "third party east".into(),
+            },
+        ]);
+        let mut part = return_part(0x51, stranger, Uuid::nil(), stranger);
+        part.group_position = [200.0, 128.0, 25.0];
+        let frame = TerrainFrame::with_object_settings(
+            None,
+            Some(map),
+            Arc::new(vec![crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![part],
+            }]),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            String::new(),
+            default_jolt_config().unwrap(),
+        )
+        .unwrap();
+        let (_agent_id, _agent_feed, _agent_wake) = attach(&frame, agent);
+        let (_stranger_id, _stranger_feed, _stranger_wake) = attach(&frame, stranger);
+        login(&frame, agent, pose_at([64.0, 128.0, 25.0]));
+        login(&frame, stranger, pose_at([200.0, 128.0, 25.0]));
+        let mut inbox = frame.take_inbox().unwrap();
+        let stored_id = take_local(&frame, 0x51);
+
+        // Where it was stored — the third party's land, no group — the
+        // decision refuses and the box stays (1778-1780).
+        frame
+            .parcel_return_objects(
+                agent,
+                -1,
+                RETURN_TYPE_SPECIFIC,
+                Vec::new(),
+                vec![Uuid::from_u128(0x51)],
+            )
+            .unwrap();
+        let _ = frames(&frame);
+        assert!(return_jobs(&mut inbox).is_empty(), "refused where stored");
+        assert!(frame.objects.describe(stored_id).is_some());
+
+        // The stranger moves their own box onto the actor's land; the
+        // decision follows the live position and the box leaves.
+        let placed = [64.0, 128.0, 25.0];
+        frame
+            .object_change(stranger, vec![prim_edit(stored_id, 1, placed)])
+            .unwrap();
+        wait_until(&frame, |frame| {
+            frame.objects.view(stored_id).unwrap().part.group_position == placed
+        });
+        frame
+            .parcel_return_objects(
+                agent,
+                -1,
+                RETURN_TYPE_SPECIFIC,
+                Vec::new(),
+                vec![Uuid::from_u128(0x51)],
+            )
+            .unwrap();
+        let _ = frames(&frame);
+        let jobs = return_jobs(&mut inbox);
+        assert_eq!(jobs.len(), 1, "the moved box rides on the actor's land");
+        assert_eq!(job_roots(&jobs[0]), vec![stored_id]);
+        assert!(frame.objects.describe(stored_id).is_none());
+    }
+
+    /// A full copy queue refuses a return's job the way it refuses a take's:
+    /// the prim stays, no job rides, no viewer is told to kill it, and
+    /// `region.take-jobs` reports. The return's ordering is the pin's and the
+    /// derez path's — the per-candidate adjust runs before the single
+    /// enqueue (`Scene.Inventory.cs` 2924 ahead of 2962–2966 and the Return
+    /// case), so the adjust's recalculated flags and their queued full update
+    /// remain on the refusal, at the CRC the adjust advanced; what the refusal
+    /// strips is the next-owner narrowing, which the shared reservation lands
+    /// on the live part only once the job is in
+    /// (`a_full_take_queue_refuses_before_any_kill` asserts the same shape on
+    /// the take side, and a Return arms no narrowing at all).
+    #[test]
+    fn a_full_queue_refuses_the_return_and_keeps_the_adjust_s_update() {
+        use crate::parcels::returning::RETURN_TYPE_SPECIFIC;
+
+        let _limits = crate::parcels::limits_lock();
+        let owner = Uuid::from_u128(R_OWNER);
+        let stranger = Uuid::from_u128(R_STRANGER);
+        let deeder = Uuid::from_u128(R_DEEDER);
+        let (frame, feeds, mut inbox, roots) = return_scene(deeder, false, |_| {});
+        let crc_before = take_wire_crc(&frame, roots[0]);
+        let mask_before = frame.objects.view(roots[0]).unwrap().part.next_owner_mask;
+        // Sixteen stranger take-copies of the stranger's own box fill the
+        // queue; a take-copy leaves the prim, so the same filler rides again.
+        for _ in 0..TAKE_JOBS {
+            frame
+                .derez_take(stranger, true, Uuid::nil(), vec![roots[1]])
+                .unwrap();
+            let _ = frames(&frame);
+        }
+        assert_eq!(
+            frame.take_waiting.load(Ordering::Acquire),
+            TAKE_JOBS,
+            "the sixteen reservations hold the queue count"
+        );
+        let before = crate::parcels::limit_hits("region.take-jobs", "refuse");
+        // The owner's return of the owner's own box now refuses at the
+        // reservation, before any snapshot.
+        frame
+            .parcel_return_objects(
+                owner,
+                -1,
+                RETURN_TYPE_SPECIFIC,
+                Vec::new(),
+                vec![Uuid::from_u128(0x41)],
+            )
+            .unwrap();
+        let _ = frames(&frame);
+        assert!(
+            crate::parcels::limit_hits("region.take-jobs", "refuse") > before,
+            "the refusal reports the bound"
+        );
+        let jobs = return_jobs(&mut inbox);
+        assert_eq!(
+            jobs.len(),
+            TAKE_JOBS,
+            "the sixteen fillers remain and the return added nothing"
+        );
+        assert!(
+            jobs.iter()
+                .all(|job| !matches!(job.action, crate::take::DerezAction::Return)),
+            "no return job rides"
+        );
+        assert!(frame.objects.describe(roots[0]).is_some(), "the box stays");
+        for feed in &feeds {
+            assert_eq!(take_kills(feed, roots[0]), (0, 0));
+        }
+        // The refusal strips no narrowing: the mask is the fixture's, and the
+        // pending update is the adjust's, at the CRC the adjust advanced.
+        assert_eq!(
+            frame.objects.view(roots[0]).unwrap().part.next_owner_mask,
+            mask_before
+        );
+        assert_eq!(take_wire_crc(&frame, roots[0]), crc_before.wrapping_add(1));
+    }
+
+    /// A part-filled queue admits a return's lists per list, the way the pin
+    /// queues each admitted list on its unbounded `ConcurrentQueue`: fifteen
+    /// of the sixteen take-copies leave one slot free, and a two-owner
+    /// return's first list — the first-seen owner's, the actor's own box —
+    /// rides the last slot while the stranger's list refuses at the
+    /// reservation and reports the bound (`region.take-jobs`). The pin
+    /// returns every list; the bound is Ferroan's, and this is the case that
+    /// tells per-list admission from a whole-packet one
+    /// ([docs/found/Q657.md](../../../docs/found/Q657.md)).
+    #[test]
+    fn a_part_filled_queue_admits_the_return_lists_that_fit() {
+        use crate::parcels::returning::RETURN_TYPE_SPECIFIC;
+
+        let _limits = crate::parcels::limits_lock();
+        let owner = Uuid::from_u128(R_OWNER);
+        let stranger = Uuid::from_u128(R_STRANGER);
+        let (frame, _feeds, mut inbox, roots) = return_scene(owner, false, |_| {});
+        // Fifteen stranger take-copies of the stranger's own box: a
+        // take-copy leaves the prim, so the same filler rides again, and one
+        // slot of the sixteen stays free.
+        for _ in 0..(TAKE_JOBS - 1) {
+            frame
+                .derez_take(stranger, true, Uuid::nil(), vec![roots[1]])
+                .unwrap();
+            let _ = frames(&frame);
+        }
+        assert_eq!(
+            frame.take_waiting.load(Ordering::Acquire),
+            TAKE_JOBS - 1,
+            "fifteen reservations hold the queue, one slot free"
+        );
+        let before = crate::parcels::limit_hits("region.take-jobs", "refuse");
+        // The actor's return of two boxes — his own and the stranger's, on
+        // his own parcel — both lists admitted by the decision, asking two
+        // slots: the first list rides the last slot, the second refuses.
+        frame
+            .parcel_return_objects(
+                owner,
+                -1,
+                RETURN_TYPE_SPECIFIC,
+                Vec::new(),
+                vec![Uuid::from_u128(0x41), Uuid::from_u128(0x42)],
+            )
+            .unwrap();
+        let _ = frames(&frame);
+        assert!(
+            crate::parcels::limit_hits("region.take-jobs", "refuse") > before,
+            "the refused list reports the bound"
+        );
+        let jobs = return_jobs(&mut inbox);
+        assert_eq!(
+            jobs.len(),
+            TAKE_JOBS,
+            "the fifteen fillers and the one list that fits"
+        );
+        let returns: Vec<&crate::take::TakeJob> = jobs
+            .iter()
+            .filter(|job| matches!(job.action, crate::take::DerezAction::Return))
+            .collect();
+        assert_eq!(returns.len(), 1, "only the fitting list rides");
+        assert_eq!(job_roots(returns[0]), vec![roots[0]]);
+        assert!(
+            frame.objects.describe(roots[0]).is_none(),
+            "the first list's box left"
+        );
+        assert!(
+            frame.objects.describe(roots[1]).is_some(),
+            "the refused list's box stays"
+        );
+    }
+
+    /// An unknown parcel local id answers nothing (1998-2003): no job, every
+    /// box stays.
+    #[test]
+    fn an_unknown_parcel_local_id_answers_nothing() {
+        use crate::parcels::returning::RETURN_TYPE_OWNER;
+
+        let owner = Uuid::from_u128(R_OWNER);
+        let (frame, feeds, mut inbox, roots) = return_scene(owner, false, |_| {});
+        frame
+            .parcel_return_objects(owner, 99, RETURN_TYPE_OWNER, Vec::new(), Vec::new())
+            .unwrap();
+        let _ = frames(&frame);
+        assert!(return_jobs(&mut inbox).is_empty());
+        for feed in &feeds {
+            assert_eq!(take_kills(feed, roots[0]), (0, 0));
+        }
+        assert!(frame.objects.describe(roots[0]).is_some());
+    }
+
+    /// The attachment rule: the decision removes an attached box before any
+    /// land rule (1700-1704), so the owner's own attached box never leaves —
+    /// no job, no kill, the box stays.
+    #[test]
+    fn an_attached_box_never_leaves_through_the_return() {
+        use crate::parcels::returning::RETURN_TYPE_OWNER;
+
+        let owner = Uuid::from_u128(R_OWNER);
+        let (frame, feeds, mut inbox, roots) = return_scene(owner, false, |_| {});
+        frame.objects.set_attachment(roots[0], 4);
+        assert!(frame.objects.describe(roots[0]).expect("facts").attachment);
+        frame
+            .parcel_return_objects(owner, 1, RETURN_TYPE_OWNER, Vec::new(), Vec::new())
+            .unwrap();
+        let _ = frames(&frame);
+        assert!(return_jobs(&mut inbox).is_empty());
+        for feed in &feeds {
+            assert_eq!(take_kills(feed, roots[0]), (0, 0));
+        }
+        assert!(frame.objects.describe(roots[0]).is_some());
+    }
+
+    /// The bypass mode answers before any rule (1687): with the region's
+    /// permissions bypassed, the stranger returns the parcel owner's box —
+    /// the selection still runs, the decision does not refuse.
+    #[test]
+    fn the_bypass_mode_answers_before_any_rule() {
+        use crate::parcels::returning::RETURN_TYPE_OWNER;
+
+        let owner = Uuid::from_u128(R_OWNER);
+        let stranger = Uuid::from_u128(R_STRANGER);
+        let (frame, feeds, mut inbox, roots) = return_scene(owner, false, |_| {});
+        frame
+            .set_edit_permissions(PermissionMode::Bypass)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        frame
+            .parcel_return_objects(stranger, 1, RETURN_TYPE_OWNER, Vec::new(), Vec::new())
+            .unwrap();
+        let _ = frames(&frame);
+        let jobs = return_jobs(&mut inbox);
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(job_roots(&jobs[0]), vec![roots[0]]);
+        assert_eq!(jobs[0].agent, stranger, "the returner is the stranger");
+        for feed in &feeds {
+            assert_eq!(take_kills(feed, roots[0]), (1, 1));
+        }
+        assert!(frame.objects.describe(roots[0]).is_none());
+    }
+
+    /// The estate manager is privileged (1692, `IsEstateManager` 674-681):
+    /// the manager returns every box the Other type selects over the owner's
+    /// parcel — one job per owner list, the selection's first-seen order.
+    #[test]
+    fn the_estate_manager_returns_every_selected_box() {
+        use crate::parcels::returning::RETURN_TYPE_OTHER;
+
+        let owner = Uuid::from_u128(R_OWNER);
+        let actor = Uuid::from_u128(R_ACTOR);
+        let (frame, feeds, mut inbox, roots) = return_scene(owner, false, |map| {
+            map.set_estate(Some(owner), vec![actor], false);
+        });
+        frame
+            .parcel_return_objects(actor, 1, RETURN_TYPE_OTHER, Vec::new(), Vec::new())
+            .unwrap();
+        let _ = frames(&frame);
+        let jobs = return_jobs(&mut inbox);
+        assert_eq!(
+            jobs.iter().map(job_roots).collect::<Vec<_>>(),
+            vec![vec![roots[1]], vec![roots[2]], vec![roots[3], roots[4]],],
+            "the stranger's, the group's and the deeder's boxes, in first-seen order"
+        );
+        let watched = [roots[0], roots[1], roots[2], roots[3], roots[4]];
+        let expected = vec![(0, 0), (1, 1), (1, 1), (1, 1), (1, 1)];
+        for feed in &feeds {
+            assert_eq!(take_kills_multi(feed, &watched), expected);
+        }
+        assert!(frame.objects.describe(roots[0]).is_some());
+        for root in [roots[1], roots[2], roots[3], roots[4]] {
+            assert!(frame.objects.describe(root).is_none());
+        }
+    }
+
+    /// The god input: `sp.IsGod` rides the viewer's rights, and a god leaves
+    /// every box the selection picks, on land he owns nowhere (1692, 1706).
+    #[test]
+    fn a_god_return_keeps_every_selected_box() {
+        use crate::parcels::returning::RETURN_TYPE_OTHER;
+
+        let owner = Uuid::from_u128(R_OWNER);
+        let actor = Uuid::from_u128(R_ACTOR);
+        let (frame, feeds, mut inbox, roots) = return_scene(owner, false, |_| {});
+        frame
+            .set_delete_rights(
+                actor,
+                DeleteRights {
+                    is_god: true,
+                    ..DeleteRights::default()
+                },
+            )
+            .unwrap();
+        frame
+            .parcel_return_objects(actor, 1, RETURN_TYPE_OTHER, Vec::new(), Vec::new())
+            .unwrap();
+        let _ = frames(&frame);
+        let jobs = return_jobs(&mut inbox);
+        assert_eq!(jobs.len(), 3);
+        let watched = [roots[0], roots[1], roots[2], roots[3], roots[4]];
+        let expected = vec![(0, 0), (1, 1), (1, 1), (1, 1), (1, 1)];
+        for feed in &feeds {
+            assert_eq!(take_kills_multi(feed, &watched), expected);
+        }
+        for root in [roots[1], roots[2], roots[3], roots[4]] {
+            assert!(frame.objects.describe(root).is_none());
+        }
     }
 
     /// A stored scene of four boxes for the take tests: the owner's own default
