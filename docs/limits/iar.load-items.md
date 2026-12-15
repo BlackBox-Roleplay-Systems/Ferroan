@@ -1,0 +1,5 @@
+# `iar.load-items`
+
+| id | value | where | soft or hard | configurable | C# at the pin |
+| --- | --- | --- | --- | --- | --- |
+| `iar.load-items` | 65,536 items placed in one IAR load | `crates/ferroan-scene/src/iar/mod.rs` | hard | no | `AddItem` runs for every item member and every resolved link without a count bound, and the plan names the IAR load item count. The same value as `oar.parcels`. Ferroan refuses the load at the item past it, after the items before it are placed. The row bounds the placements and not the deferred-link buffer: a link member never reaches `AddItem` during the walk, because `LoadItem` records its id in `m_itemIDs` (444), adds it to `m_invLinks` and, when the folder is new, to `m_invLinksFolders` (473–479) and returns, so those three hold up to `iar.members` entries each — 262,144, four times this cap — and `LoadInventoryLinks` charges them against this cap afterwards. Charging the buffer here instead would refuse inside the walk, where the links before the refusal have not been added, and would place fewer items than this cap's refusal point does, so the buffer stays on `iar.members`. |

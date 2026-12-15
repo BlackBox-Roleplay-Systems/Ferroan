@@ -1,0 +1,1 @@
+QR11's local chat follows `Source/OpenSim.Region.CoreModules/Avatar/Chat/ChatModule.cs`, `Source/OpenSim.Framework/ChatTypeEnum.cs` and `Source/OpenSim.Region.ClientStack.LindenUDP/LLUDPServer.cs` at Tranquillity `c401bceecd1684832ae8ba86a31b5ee01a4ded7b` (BSD-3-Clause).
