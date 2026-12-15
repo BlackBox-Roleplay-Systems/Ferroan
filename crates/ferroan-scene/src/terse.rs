@@ -535,10 +535,12 @@ pub struct ViewerFeed {
 }
 
 /// The bound on one viewer's waiting terrain patches: a 256 m region holds
-/// 256 16 m patches, so four checks' worth of taints wait before a viewer
-/// that stops acknowledging costs a refused push and a readout. The circuit
-/// moves them onto its land bucket every drain pass, so a live viewer never
-/// comes near the bound.
+/// 256 16 m patches, so sixteen whole-map repaints' worth of taints wait
+/// before a viewer that stops acknowledging costs a refused push and a
+/// readout — the count [docs/LIMITS.md](../../../docs/LIMITS.md) states for
+/// `region.terrain-patches`, this same constant. The circuit moves them onto
+/// its land bucket every drain pass, so a live viewer never comes near the
+/// bound.
 pub const MAX_TERRAIN_PATCHES: usize = 4096;
 
 /// Interest state for one viewer. The handshake starts with bit 1 set (`0x2`),
