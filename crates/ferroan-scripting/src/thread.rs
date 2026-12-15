@@ -8996,6 +8996,54 @@ print(ll.UnescapeURL(\"%FF%41\"))
         thread.stop().unwrap();
     }
 
+    /// A parcel-paused start folds no execution time. The pin's slice that
+    /// never ran carries none, so the start's fold is guarded by the run flag
+    /// exactly as the pin's slice-end write is guarded by `!terminated`
+    /// (`PhloxExecutionScheduler.cs` 1467-1471, which Q772's three fold sites
+    /// mirror): a paused start compiled and queued, ran nothing, and what it
+    /// spent is not a completed slice's. The item still holds its mark — the
+    /// session is held paused, not refused — so the totals answer it with
+    /// `running` 1 and `time_s` exactly 0, and the running sibling beside it
+    /// is the control that makes that zero mean something: the same reading on
+    /// an item whose drive did run is positive, so the zero is the guard's and
+    /// not a mark nobody reads or a fold that lands on zero whatever runs.
+    #[test]
+    fn a_parcel_paused_start_folds_no_execution_time() {
+        let mut thread = ScriptThread::start().unwrap();
+        let paused = item(772);
+        let running = item(773);
+        for (id, part, run) in [(paused, asset(772), false), (running, asset(773), true)] {
+            thread
+                .region_start(
+                    id,
+                    part,
+                    REGION_START_ENTRY_ONLY,
+                    executor::CHANGED_REGION_START,
+                    run,
+                    none(),
+                    test_routing(),
+                    None,
+                )
+                .unwrap();
+        }
+        // Read before the stop: it retires every mark.
+        let runtime = thread.shared_runtime();
+        let held = runtime.script_totals(&[paused]);
+        assert_eq!(held.running, 1, "the paused item holds its mark");
+        assert_eq!(
+            held.time_s, 0.0,
+            "a parcel-paused start ran no slice, so it folds no execution time"
+        );
+        let drove = runtime.script_totals(&[running]);
+        assert_eq!(drove.running, 1, "the control item holds its mark too");
+        assert!(
+            drove.time_s > 0.0,
+            "the control: a drive that ran folds its wall-clock elapsed, so the \
+             zero above is the guard's and not a reading nobody takes"
+        );
+        thread.stop().unwrap();
+    }
+
     /// A drive the scheduler runs that faults closes the session and hands
     /// the reason to the sink once.
     #[test]
@@ -9019,6 +9067,66 @@ print(ll.UnescapeURL(\"%FF%41\"))
         let note = notes.recv_timeout(NOTE_WAIT).unwrap();
         assert!(matches!(note, RegionNote::Fault(_)), "{note:?}");
         assert!(thread.region_state(item(17)).unwrap().is_none());
+        assert_quiet(&notes);
+        thread.stop().unwrap();
+    }
+
+    /// A faulted drive retires the item's run-time mark with its session, so
+    /// the four codes answer it as one the engine no longer holds: `running` 0
+    /// and `time_s` 0, the folded elapsed gone with it (Q510's retirement, the
+    /// accounting field Q772 adds to the same mark). A mark that outlived its
+    /// session would make code 9 count a script the engine dropped and codes
+    /// 12 and 10001 read a dead session's figures.
+    ///
+    /// This is also the reason the fold's `is_ok()` guards at the continue and
+    /// delivery sites carry no assertion of their own (docs/found/Q772.md,
+    /// open question 5): a guard's whole job is to skip the fold of a drive
+    /// that faulted, and the fault path this test pins removes the mark a
+    /// statement after the guard would have written to it. `exec_ms` has
+    /// exactly one reader — [`SharedRuntime::script_totals`] — so no
+    /// observation distinguishes a faulted drive that folded from one that did
+    /// not, and no test can make either guard red. The start site's `run`
+    /// guard is the one of the three that is observable, and
+    /// [`a_parcel_paused_start_folds_no_execution_time`] pins it.
+    #[test]
+    fn a_faulted_drive_retires_the_item_s_run_time_mark() {
+        let mut thread = ScriptThread::start().unwrap();
+        let item_id = item(774);
+        // The start's drive sleeps, so the drive that faults is the resumed
+        // one the scheduler runs off the sleep heap, through `close_faulted`
+        // and not the start's own fault arm.
+        let source =
+            b"recurse() { recurse(); } default { state_entry() { llSleep(0.01); recurse(); } }";
+        let (sink, notes) = channel_sink();
+        thread
+            .region_start(
+                item_id,
+                asset(774),
+                source,
+                executor::CHANGED_REGION_START,
+                true,
+                sink,
+                test_routing(),
+                None,
+            )
+            .unwrap();
+        // The start's completed drive folded before the sleep, so the mark is
+        // not born empty and the zero below is the retirement's doing.
+        let before = thread.shared_runtime().script_totals(&[item_id]);
+        assert_eq!(
+            before.running, 1,
+            "the start holds its mark before the fault"
+        );
+        assert!(
+            before.time_s > 0.0,
+            "the start's completed drive folded, so the figure below is not a zero nothing wrote"
+        );
+        let note = notes.recv_timeout(NOTE_WAIT).unwrap();
+        assert!(matches!(note, RegionNote::Fault(_)), "{note:?}");
+        let after = thread.shared_runtime().script_totals(&[item_id]);
+        assert_eq!(after.running, 0, "the faulted session's mark is retired");
+        assert_eq!(after.time_s, 0.0, "and the elapsed it folded goes with it");
+        assert!(thread.region_state(item_id).unwrap().is_none());
         assert_quiet(&notes);
         thread.stop().unwrap();
     }
