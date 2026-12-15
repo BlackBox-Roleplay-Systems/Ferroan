@@ -382,21 +382,32 @@ public static class Program
         cases.Add("# (WorldMapModule.cs 138-153) and HGWorldMapModule");
         cases.Add("# (HGWorldMapModule.cs 55-64), each Initialised over the");
         cases.Add("# Nini config built here. map/startup: the key's value in");
-        cases.Add("# each section, '-' absent. base/hg: the two instances'");
+        cases.Add("# each section, '-' absent. startup-other: a key the");
+        cases.Add("# [Startup] section carries while WorldMapModule stays");
+        cases.Add("# absent - the layered RegionServer.ini shape, the section");
+        cases.Add("# present without the key. base/hg: the two instances'");
         cases.Add("# m_Enabled after Initialise.");
-        foreach ((string name, string map, string startup) in new[]
+        foreach ((string name, string map, string startup, string other) in new[]
         {
-            ("absent", "-", "-"),
-            ("map-names", "WorldMap", "-"),
-            ("map-hg", "HGWorldMap", "-"),
-            ("map-empty", "", "-"),
-            ("map-none", "None", "-"),
-            ("map-lowercase", "worldmap", "-"),
-            ("startup-names", "-", "WorldMap"),
-            ("startup-hg", "-", "HGWorldMap"),
-            ("startup-over-map", "WorldMap", "HGWorldMap"),
-            ("startup-over-map-reversed", "HGWorldMap", "WorldMap"),
-            ("startup-empty-over-map", "WorldMap", ""),
+            ("absent", "-", "-", null),
+            ("map-names", "WorldMap", "-", null),
+            ("map-hg", "HGWorldMap", "-", null),
+            ("map-empty", "", "-", null),
+            ("map-none", "None", "-", null),
+            ("map-lowercase", "worldmap", "-", null),
+            ("startup-names", "-", "WorldMap", null),
+            ("startup-hg", "-", "HGWorldMap", null),
+            ("startup-over-map", "WorldMap", "HGWorldMap", null),
+            ("startup-over-map-reversed", "HGWorldMap", "WorldMap", null),
+            ("startup-empty-over-map", "WorldMap", "", null),
+            // The layered-ini shape: a [Startup] section present without
+            // the key. GetConfigVarFromSections reads each visited section
+            // with the value resolved so far as its default (Util.cs
+            // 2154-2173), so the section's presence alone changes nothing:
+            // [Map]'s value stands, and with no [Map] key the original
+            // default "WorldMap" stands.
+            ("startup-present-map-none", "None", "-", "FrameTime=0.0909"),
+            ("startup-present-no-map", "-", "-", "FrameTime=0.0909"),
         })
         {
             var config = new StringBuilder();
@@ -404,9 +415,18 @@ public static class Program
             {
                 config.Append("[Map]\nWorldMapModule=").Append(map).Append('\n');
             }
-            if (startup != "-")
+            if (startup != "-" || other != null)
             {
-                config.Append("[Startup]\nWorldMapModule=").Append(startup).Append('\n');
+                config.Append("[Startup]");
+                if (startup != "-")
+                {
+                    config.Append("\nWorldMapModule=").Append(startup);
+                }
+                if (other != null)
+                {
+                    config.Append('\n').Append(other);
+                }
+                config.Append('\n');
             }
             var source = new IniConfigSource(new StringReader(config.ToString()));
             var module = new WorldMapModule();
@@ -415,6 +435,7 @@ public static class Program
             hg.Initialise(source);
             cases.Add(
                 $"mapkey {name} map={map} startup={startup}"
+                + (other != null ? $" startup-other={other}" : "")
                 + $" -> base={Flag(ModuleEnabled.GetValue(module))}"
                 + $" hg={Flag(ModuleEnabled.GetValue(hg))}");
         }

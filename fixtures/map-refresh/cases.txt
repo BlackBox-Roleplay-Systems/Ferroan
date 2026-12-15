@@ -33,7 +33,10 @@ case extra-params agent=owner module=present pre=min -> datagrams=1 id=134 relia
 # (WorldMapModule.cs 138-153) and HGWorldMapModule
 # (HGWorldMapModule.cs 55-64), each Initialised over the
 # Nini config built here. map/startup: the key's value in
-# each section, '-' absent. base/hg: the two instances'
+# each section, '-' absent. startup-other: a key the
+# [Startup] section carries while WorldMapModule stays
+# absent - the layered RegionServer.ini shape, the section
+# present without the key. base/hg: the two instances'
 # m_Enabled after Initialise.
 mapkey absent map=- startup=- -> base=true hg=false
 mapkey map-names map=WorldMap startup=- -> base=true hg=false
@@ -46,3 +49,5 @@ mapkey startup-hg map=- startup=HGWorldMap -> base=false hg=true
 mapkey startup-over-map map=WorldMap startup=HGWorldMap -> base=false hg=true
 mapkey startup-over-map-reversed map=HGWorldMap startup=WorldMap -> base=true hg=false
 mapkey startup-empty-over-map map=WorldMap startup= -> base=false hg=false
+mapkey startup-present-map-none map=None startup=- startup-other=FrameTime=0.0909 -> base=false hg=false
+mapkey startup-present-no-map map=- startup=- startup-other=FrameTime=0.0909 -> base=true hg=false

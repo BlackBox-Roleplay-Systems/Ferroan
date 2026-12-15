@@ -1271,7 +1271,13 @@ fn npc_config(server: &Config) -> Result<ferroan_scene::npc::NpcModuleConfig, Re
 ///
 /// `Util.GetConfigVarFromSections` visits `Map`, then `Startup`; the latter
 /// overwrites any value found before it, an explicitly empty value included
-/// (`Util.cs` 2154–2173). `WorldMapModule.Initialise` enables the module when
+/// (`Util.cs` 2154–2173). Each visited section reads the key with the value
+/// resolved so far as its own default, so a section present without the key
+/// changes nothing: `[Map]`'s value stands, and with no key in either section
+/// the original default stands — the fixture's `startup-present-map-none` and
+/// `startup-present-no-map` rows measure the layered RegionServer.ini shape,
+/// a `[Startup]` section carrying another key and none of `WorldMapModule`.
+/// `WorldMapModule.Initialise` enables the module when
 /// the resolved key is `"WorldMap"` — the key's own default, so an absent key
 /// registers the module (`WorldMapModule.cs` 140–153) — and
 /// `HGWorldMapModule.Initialise` enables the hypergrid subclass when it is
@@ -3276,6 +3282,17 @@ mod tests {
             if startup != "-" {
                 server.set("Startup", "WorldMapModule", startup);
             }
+            // The layered-ini rows: a [Startup] section present without the
+            // key, carrying another key instead.
+            if let Some(other) = rest
+                .split_whitespace()
+                .find_map(|word| word.strip_prefix("startup-other="))
+            {
+                let (key, value) = other
+                    .split_once('=')
+                    .unwrap_or_else(|| panic!("{name}: startup-other is not key=value"));
+                server.set("Startup", key, value);
+            }
             let config = RegionConfig::from_configs(&server, &regions()).unwrap();
             assert_eq!(
                 config.world_map_module.enabled(),
@@ -3284,7 +3301,7 @@ mod tests {
             );
             rows += 1;
         }
-        assert_eq!(rows, 11, "the fixture's mapkey rows");
+        assert_eq!(rows, 13, "the fixture's mapkey rows");
     }
 
     #[test]
