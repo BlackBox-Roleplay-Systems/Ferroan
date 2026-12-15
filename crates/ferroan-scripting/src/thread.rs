@@ -5602,6 +5602,18 @@ fn script_main(
                                         )
                                     })
                             };
+                            // The document open's wall clock, which folds into
+                            // the session's decaying execution time when the
+                            // drive ran and completed (Q772), over the same
+                            // span the region start's fold measures: after
+                            // the state import returns, the pin still posts
+                            // the start events when `m_Running`
+                            // (`XMRInstCtor.cs` 393-422 — the return at 626
+                            // is inside `LoadScriptState`), and those events
+                            // are the slices the open runs before it returns,
+                            // each charged at its slice end
+                            // (`PhloxExecutionScheduler.cs` 1467-1471).
+                            let drive_started = Instant::now();
                             let opened = {
                                 let _context = drive_context(
                                     scene_bridge.as_ref(),
@@ -5664,6 +5676,28 @@ fn script_main(
                                     DocumentRead::Unreadable => fresh(None),
                                 }
                             };
+                            // The guard matches the pause below: the fresh
+                            // fallback runs on `run` alone and a planned
+                            // document on `run && plan.running` — a parcel
+                            // pause and a cleared Running flag run nothing,
+                            // and the ordinary arm folds nothing for them
+                            // either; a faulted drive is the pin's terminated
+                            // slice, which the guard at 1467 skips. The fold
+                            // lands on the mark published above the open, so
+                            // the session is there to take it.
+                            let folds = match &opened {
+                                Ok((_, state, _)) => match &state.plan {
+                                    Some(plan) => run && plan.running,
+                                    None => run,
+                                },
+                                Err(_) => false,
+                            };
+                            if folds {
+                                runtime.note_drive(
+                                    SessionId::Item(item),
+                                    drive_started.elapsed().as_secs_f64() * 1000.0,
+                                );
+                            }
                             match opened {
                                 Ok((mut session, mut state, drive)) => {
                                     let held_id = next_held;
@@ -10182,21 +10216,28 @@ print(ll.UnescapeURL(\"%FF%41\"))
     /// session would make code 9 count a script the engine dropped and codes
     /// 12 and 10001 read a dead session's figures.
     ///
-    /// This is also the reason the fold's `is_ok()` guards at the continue and
-    /// delivery sites carry no assertion of their own (docs/found/Q772.md, the
-    /// 15 December entry on the two unobservable fold guards): a guard's whole
-    /// job is to skip the fold of a drive that faulted, and the fault path this
-    /// test pins removes the mark a statement after the guard would have
-    /// written to it. `exec_ms` has exactly one reader —
-    /// [`SharedRuntime::script_totals`] — so no observation distinguishes a
-    /// faulted drive that folded from one that did not, and no test can make
-    /// either guard red. The folds themselves are not unobservable and are
-    /// pinned: [`a_held_continue_drive_moves_the_execution_time`] and
+    /// This is also the reason the fold's `is_ok()` guards at the continue
+    /// and delivery sites — and the document arm's `Err` half, which the
+    /// document arm's own fault path retires the mark after — carry no
+    /// assertion of their own (docs/found/Q772.md, the 15 December entry on
+    /// the unobservable fold guards): a guard's whole job is to skip the
+    /// fold of a drive that faulted, and the fault paths remove the mark a
+    /// statement or two after the guard would have written to it. `exec_ms`
+    /// has exactly one reader — [`SharedRuntime::script_totals`] — so no
+    /// observation distinguishes a faulted drive that folded from one that
+    /// did not, and no test can make either guard red. The folds themselves
+    /// are not unobservable and are pinned:
+    /// [`a_held_continue_drive_moves_the_execution_time`] and
     /// [`a_delivered_event_drive_moves_the_execution_time`] move the reading
-    /// through those two sites, and
-    /// [`a_parcel_paused_start_folds_no_execution_time`] pins the start site's
-    /// observable `run` guard. What no test can do is turn the `is_ok()` half
-    /// of any of the three red.
+    /// through those two sites,
+    /// [`a_parcel_paused_start_folds_no_execution_time`] pins the start
+    /// site's observable `run` guard, and the document arm's guards — the
+    /// run flag on the fresh fallback and the Running flag on a planned
+    /// document — are pinned by
+    /// `a_document_start_folds_only_when_its_drive_runs` and
+    /// `a_refused_document_fresh_start_folds_its_first_drive` in
+    /// `tests/variables_restore.rs`. What no test can do is turn the
+    /// `is_ok()` half of any of the four sites red.
     #[test]
     fn a_faulted_drive_retires_the_item_s_run_time_mark() {
         let mut thread = ScriptThread::start().unwrap();

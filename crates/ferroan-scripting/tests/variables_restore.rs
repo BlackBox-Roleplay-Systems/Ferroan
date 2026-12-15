@@ -25,7 +25,9 @@
 //! documented divergence in `docs/found/Q247.md`), no `state_entry` say rides
 //! in, the stopped section holds paused and says nothing, and a refused
 //! document falls back to the fresh default start the pin answers a failed
-//! read with.
+//! read with. The execution time beside them: a document start folds its
+//! first drive only when its drive ran (Q772's fold at the document arm),
+//! and a refused document's fresh fallback folds like the ordinary start.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -929,4 +931,162 @@ fn an_oversize_document_falls_back_without_being_copied() {
         !says.iter().any(|s| s.starts_with("two ")),
         "the fallback must not import state two: {says:?}"
     );
+}
+
+/// A test item's UUID: the recording's items and assets carry the same
+/// zero-padded shape, and every start in a test needs its own item — a
+/// second start of a held item is refused as already held.
+fn test_id(n: u128) -> Uuid {
+    Uuid::from_u128(n)
+}
+
+/// A document start folds its first drive into the session's decaying
+/// execution time only when its drive ran (Q772's fold at the document
+/// arm, the region start's fourth drive site): the pin posts the start
+/// events after the state import returns when `m_Running`
+/// (`XMRInstCtor.cs` 393-422 — the return at 626 is inside
+/// `LoadScriptState`), and the scheduler charges every non-terminated
+/// slice at its end (`PhloxExecutionScheduler.cs` 1467-1471). A script
+/// that starts from the document and then idles therefore answers a
+/// positive `time_s`, the figure the same source answers from a fresh
+/// start; the parcel-paused document start and the stopped section's
+/// cleared Running flag — the pin posting no events to a stopped script
+/// (`XMRInstCtor.cs` 394) — ran no slice and fold nothing, and the
+/// running sibling is the control that makes those zeros the guard's
+/// and not a reading nobody takes, exactly as
+/// `a_parcel_paused_start_folds_no_execution_time` does for the
+/// ordinary arm.
+#[test]
+fn a_document_start_folds_only_when_its_drive_runs() {
+    let thread = ScriptThread::start().expect("the script thread starts");
+    let runtime = thread.shared_runtime();
+    // The parcel-paused document start: compiled and queued, nothing ran.
+    let paused = test_id(24701);
+    let (sink, _notes) = channel_sink();
+    let paused_start = thread
+        .region_start_document(
+            paused,
+            paused,
+            SCRIPT.as_bytes(),
+            DOCUMENT.as_bytes(),
+            CHANGED_REGION_START,
+            false,
+            sink,
+            routing(),
+            None,
+            None,
+        )
+        .expect("the paused document start is admitted");
+    assert!(
+        paused_start.start.paused,
+        "the parcel pause holds the start paused"
+    );
+    assert!(
+        !paused_start.start.ran_changed,
+        "and runs no handler, so no slice ran"
+    );
+    let held_paused = runtime.script_totals(&[paused]);
+    assert_eq!(held_paused.running, 1, "the paused item holds its mark");
+    assert_eq!(
+        held_paused.time_s, 0.0,
+        "a parcel-paused document start ran no slice, so it folds no execution time"
+    );
+    // The stopped section's document: the import places, but the pin
+    // posts no events to a script whose Running flag is cleared, so no
+    // slice ran and nothing folds.
+    let stopped = test_id(24702);
+    let (sink, _notes) = channel_sink();
+    let stopped_start = thread
+        .region_start_document(
+            stopped,
+            stopped,
+            SCRIPT.as_bytes(),
+            STOPPED.as_bytes(),
+            CHANGED_REGION_START,
+            true,
+            sink,
+            routing(),
+            None,
+            None,
+        )
+        .expect("the stopped document start is admitted");
+    assert!(
+        !stopped_start.start.ran_changed,
+        "the cleared Running flag posts no changed handler"
+    );
+    let held_stopped = runtime.script_totals(&[stopped]);
+    assert_eq!(held_stopped.running, 1, "the stopped item holds its mark");
+    assert_eq!(
+        held_stopped.time_s, 0.0,
+        "the cleared Running flag posts no events, so the start folds nothing"
+    );
+    // The control: the same document running folds its completed drive.
+    let running = test_id(24703);
+    let (sink, notes) = channel_sink();
+    let start = thread
+        .region_start_document(
+            running,
+            running,
+            SCRIPT.as_bytes(),
+            DOCUMENT.as_bytes(),
+            CHANGED_REGION_START,
+            true,
+            sink,
+            routing(),
+            None,
+            None,
+        )
+        .expect("the restore starts");
+    assert!(start.start.ran_changed, "the control's drive ran");
+    let ran = runtime.script_totals(&[running]);
+    assert_eq!(ran.running, 1, "the control item holds its mark too");
+    assert!(
+        ran.time_s > 0.0,
+        "the control: a drive that ran folds its wall-clock elapsed, so the \
+         zeros above are the guard's and not a fold nobody takes"
+    );
+    let says = start_says(&notes);
+    assert!(!says.is_empty(), "the control's changed handler said its lines");
+}
+
+/// A refused document's fresh fallback folds like the ordinary fresh
+/// start: the pin's reader failure deletes the state file and re-runs
+/// the default state (`XMRInstCtor.cs` 376-440), and that fresh start's
+/// slice is charged like any other — the guard's `None` plan arm. The
+/// document is the one the form gate refuses, the shape
+/// `a_refused_document_falls_back_to_the_fresh_default_start` uses.
+#[test]
+fn a_refused_document_fresh_start_folds_its_first_drive() {
+    let thread = ScriptThread::start().expect("the script thread starts");
+    // The form gate: SetXMLState would not have written this file.
+    let no_engine = DOCUMENT.replace(" Engine=\"XEngine\"", "");
+    let refused = test_id(24704);
+    let (sink, notes) = channel_sink();
+    let start = thread
+        .region_start_document(
+            refused,
+            refused,
+            SCRIPT.as_bytes(),
+            no_engine.as_bytes(),
+            CHANGED_REGION_START,
+            true,
+            sink,
+            routing(),
+            None,
+            None,
+        )
+        .expect("the refused document still starts");
+    assert!(start.plan.is_none(), "the document was refused");
+    assert!(
+        start.start.ran_state_entry,
+        "the fresh start ran state_entry, the drive the fold measures"
+    );
+    let totals = thread.shared_runtime().script_totals(&[refused]);
+    assert_eq!(totals.running, 1, "the fresh start holds its mark");
+    assert!(
+        totals.time_s > 0.0,
+        "the fresh fallback's completed drive folds, as the ordinary start's does"
+    );
+    let says = start_says(&notes);
+    assert!(says.iter().any(|s| say_text(s) == "entry"), "{says:?}");
 }
