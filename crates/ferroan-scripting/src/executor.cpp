@@ -2119,6 +2119,16 @@ struct FerroanSceneResult {
     size_t text_len;
     size_t text_cap;
     FerroanSceneList *list;
+    /// The milliseconds a value answer leaves the script asleep (Q375); 0
+    /// leaves it alone.
+    int32_t sleep_ms;
+    /// The shout a value answer runs inside the call (Q375), cut and prefixed
+    /// as the pin's `ShoutError` cuts and prefixes it; null when the answer
+    /// carries none. `ferroan_scene_free_result` frees it after the shim
+    /// spoke it, the way the text block rides.
+    uint8_t *shout;
+    size_t shout_len;
+    size_t shout_cap;
 };
 
 /// The status codes `ferroan_scene_call` returns, matching `SCENE_*` in
@@ -2845,6 +2855,65 @@ int scene_push_entry(lua_State *L) {
 // `scene_invoke`, which is its only writer.
 thread_local std::string t_scene_kill;
 
+// The pause a value answer carries (Q375, P4.F3.11's notecard reads): the
+// shout the pin's body runs inside the call — `ShoutError` on DEBUG_CHANNEL
+// (LSLSystemAPI.cs 657-662 at Pin10) — spoken first, protected the way the
+// result push is, and then the sleep `ScriptSleep` (241-252) leaves, set the
+// way `format_invoke`'s answer sets it: the pin's `ScriptSleep` replaces
+// `NextWakeup`, so this writes the sleep without the add. The pin's order is
+// the shout's, then the sleep's, then the return; the stack is left as this
+// function found it, and an environment without an `ll.Say` (the quanta print
+// record) drops the shout the way `say_on_debug_channel` drops it. A refused
+// shout — the call frame is the VM's allocation, and a memory refusal at the
+// script's limit is a longjmp — frees the answer's blocks, restores the
+// stack, drains the list arena and re-raises the VM's own error, as the
+// result push's refusal does, so the script dies as the engine's memory error
+// kills it and not as a new failure of the shim's.
+void scene_answer_pause(lua_State *L, int top, FerroanSceneResult *result) {
+    if (result->shout != nullptr) {
+        lua_getglobal(L, "ll");
+        if (lua_istable(L, -1)) {
+            lua_rawgetfield(L, -1, "Say");
+            if (lua_isfunction(L, -1)) {
+                luaSL_pushnativeinteger(L, kDebugChannel);
+                lua_pushlstring(L, reinterpret_cast<const char *>(result->shout),
+                                result->shout_len);
+                int shouted = lua_pcall(L, 2, 0, 0);
+                if (shouted != 0) {
+                    // The refusal left the VM's error object on the stack.
+                    // Read its text, drop it and the closure with the stack
+                    // restore, free the blocks the longjmp would skip, drain
+                    // the arena and re-raise — the push refusal below's shape.
+                    char msg[512];
+                    msg[0] = '\0';
+                    size_t msg_len = 0;
+                    if (lua_type(L, -1) == LUA_TSTRING) {
+                        const char *text = lua_tolstring(L, -1, &msg_len);
+                        if (text != nullptr) {
+                            size_t n = msg_len < sizeof(msg) - 1 ? msg_len : sizeof(msg) - 1;
+                            std::memcpy(msg, text, n);
+                            msg[n] = '\0';
+                        }
+                    }
+                    lua_settop(L, top);
+                    ferroan_scene_free_result(result);
+                    scene_arena_drain();
+                    luaL_error(L, "%s", msg[0] != '\0' ? msg : "scene shout failed");
+                }
+            } else {
+                lua_pop(L, 1);
+            }
+        }
+        lua_pop(L, 1);
+    }
+    if (result->sleep_ms > 0) {
+        Script *script = Script::fromLuaState(L);
+        if (script != nullptr) {
+            script->setSleep(static_cast<float>(result->sleep_ms) / 1000.0f);
+        }
+    }
+}
+
 // Calls one Rust scene entry and pushes the answer. A throw or an internal
 // error raises a Lua error, which stops the script the way the pin's kill
 // stops it. The heap blocks are freed after the push copied their bytes —
@@ -2865,6 +2934,12 @@ int scene_invoke(lua_State *L, int32_t func, const FerroanSceneArgs &args) {
     int top = lua_gettop(L);
     lua_pushcfunction(L, scene_push_entry, "scene_push_entry");
     int32_t status = ferroan_scene_call(func, &args, &result, err, sizeof(err));
+    // A value status may carry the answer's pause (Q375): the shout and the
+    // sleep run inside the call, the way the pin's bodies run them, before
+    // the result pushes.
+    if (status >= FERROAN_SCENE_VOID && status <= FERROAN_SCENE_LIST) {
+        scene_answer_pause(L, top, &result);
+    }
     switch (status) {
     case FERROAN_SCENE_VOID:
         // A void answer pushes nothing; the stack goes back where it was
@@ -3285,7 +3360,10 @@ void register_intconv(lua_State *L, const char *table) {
 // body and not register_ossl's placeholder. `SubStringIndex` is the same
 // arity-dispatch entry the `ll` table carries. Q345's other two `iw*` names,
 // `iwClampInt` and `iwClampFloat`, are arithmetic bodies with no marker, so
-// `register_numeric` carries their two keys.
+// `register_numeric` carries their two keys. Q375's four notecard readers
+// carry their full names in the generated `register_scene(L, "iw")` — which
+// runs after this function, the table it fills being the one made here — and
+// bind their cut names in the block below.
 void register_iw(lua_State *L) {
     lua_getglobal(L, "iw");
     if (!lua_istable(L, -1)) {
@@ -3310,6 +3388,16 @@ void register_iw(lua_State *L) {
     pure_set(L, "iwFormatTime", ll_format_time);
     pure_set(L, "VerifyType", iw_verify_type);
     pure_set(L, "iwVerifyType", iw_verify_type);
+    // Q375's notecard readers' cut names, the scene counterparts of the pure
+    // entries above: the frame's scene handlers answer them (D39), and the
+    // generated `register_scene(L, "iw")` — which the populate sites call
+    // after this function — carries their full names. The trampolines are in
+    // the generated include above, so both keys bind here the way the table's
+    // other entries do.
+    scene_set(L, "GetNotecardSegment", iw_get_notecard_segment);
+    scene_set(L, "GetLinkNumberOfNotecardLines", iw_get_link_number_of_notecard_lines);
+    scene_set(L, "GetLinkNotecardLine", iw_get_link_notecard_line);
+    scene_set(L, "GetLinkNotecardSegment", iw_get_link_notecard_segment);
     lua_setglobal(L, "iw");
 }
 
@@ -8548,6 +8636,7 @@ void populate_say(IEnvironment &environment, lua_State *L) {
     register_pure(L, "ll");
     register_scene(L, "ll");
     register_iw(L);
+    register_scene(L, "iw");
     populate_intconv(environment, L);
     populate_vector(environment, L);
     populate_numeric(environment, L);
@@ -9330,6 +9419,9 @@ int ran_code(int event) {
     case Luau::LSLEvent::LandCollisionStart: return FERROAN_RAN_LAND_COLLISION_START;
     case Luau::LSLEvent::LandCollision: return FERROAN_RAN_LAND_COLLISION;
     case Luau::LSLEvent::LandCollisionEnd: return FERROAN_RAN_LAND_COLLISION_END;
+    // Q375: the lane's own dataserver events report this code too — the
+    // code having been 0, unreported, until the row.
+    case Luau::LSLEvent::Dataserver: return FERROAN_RAN_DATASERVER;
     default: return 0;
     }
 }
@@ -10133,6 +10225,7 @@ void populate_start(IEnvironment &environment, lua_State *L) {
     register_pure(L, "ll");
     register_scene(L, "ll");
     register_iw(L);
+    register_scene(L, "iw");
     register_start_timer(L, "ll");
     register_start_timer(L, "llcompat");
     populate_intconv(environment, L);
@@ -10270,6 +10363,12 @@ struct HeadEvent {
     int32_t rd_idata = 0;
     const uint8_t *rd_sdata = nullptr;
     size_t rd_sdata_len = 0;
+    // The `dataserver` event's values (Q375): the query key's 16 bytes and
+    // the answer's text, as the region's notecard fan-out posts them once a
+    // fetch answer lands (PhloxEngine.cs 2137-2163 at Pin10).
+    const uint8_t *ds_key = nullptr; // 16 bytes
+    const uint8_t *ds_data = nullptr;
+    size_t ds_data_len = 0;
 };
 
 // The `listen()` handler's four arguments (integer channel, string name, key
@@ -10345,6 +10444,25 @@ void push_object_count_args(lua_State *handler, void *ctx) {
 void push_object_pos_args(lua_State *handler, void *ctx) {
     const HeadEvent *head = static_cast<const HeadEvent *>(ctx);
     lua_pushvector(handler, head->pos[0], head->pos[1], head->pos[2]);
+}
+
+// The `dataserver()` handler's two arguments — the query key, then the
+// answer's text (LSLBuiltins.h 83 and builtins.txt 1639: event dataserver(
+// key queryid, string data )) — pushed from the head the drive was handed
+// (Q375). The key crosses as the engine holds a key: its 16 bytes pushed
+// compactly, the same push the listen head's speaker key rides
+// (llsl.cpp luaSL_pushuuidbytes), and the same representation the pin's
+// fan-out lands — it passes the queryId's text and the engine's
+// string-to-key cast interns it (luaSL_pushuuidlstring parses the text to
+// these same 16 bytes), which is also what the scene's KEY answer rides:
+// the frame answers the reader's key as its canonical text, and the push
+// interns it. The script's `query_id == gQuery` therefore compares one
+// representation on both sides of the exchange. The bound is the cap
+// ferroan_executor_region_continue refuses a longer event at.
+void push_dataserver_args(lua_State *handler, void *ctx) {
+    const HeadEvent *head = static_cast<const HeadEvent *>(ctx);
+    luaSL_pushuuidbytes(handler, head->ds_key);
+    lua_pushlstring(handler, reinterpret_cast<const char *>(head->ds_data), head->ds_data_len);
 }
 
 // Why a drive stopped.
@@ -10431,6 +10549,10 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
         // (P4.10): the dispatch runs it with its own one-integer argument,
         // not the start's changed mask.
         bool posted_pick = false;
+        // This slice's dataserver event comes from the posted head (Q375),
+        // not from the lane's answer queue: the dispatch below tells the two
+        // apart by this flag alone, reset every slice.
+        bool head_dataserver = false;
         if (!script->isHandlerActive()) {
             // The engine only pends state_exit when the departing state
             // handles it. The commit runs the change into the new state's
@@ -10461,7 +10583,9 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
                 // LISTEN (P4.6), the module's REMOTE_DATA (Q443) — the
                 // drained inbound request and send answer, and the open's
                 // own channel — or a touch or collision OBJECT_EVENT
-                // (Q272), whose event index names one of the nine. A timer
+                // (Q272), whose event index names one of the nine — or the
+                // fetch answer's DATASERVER (Q375), the query key and the
+                // answer's text the region's notecard fan-out posted. A timer
                 // request recorded during this drive already removed a TIMER
                 // — SetTimer's RemovePendingTimerEvent
                 // (PhloxExecutionScheduler.cs 1248) runs while the handler
@@ -10486,7 +10610,9 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
                                 ? Luau::LSLEventBit::Timer
                                 : (head.kind == FERROAN_HEAD_LISTEN
                                            ? Luau::LSLEventBit::Listen
-                                           : Luau::LSLEventBit::RemoteData);
+                                           : (head.kind == FERROAN_HEAD_REMOTE_DATA
+                                                      ? Luau::LSLEventBit::RemoteData
+                                                      : Luau::LSLEventBit::Dataserver));
                 }
                 if ((script->getEventHandlers() & bit) == 0) {
                     out.head_outcome = FERROAN_HEAD_DROPPED;
@@ -10500,9 +10626,15 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
                                 ? Luau::LSLEvent::Timer
                                 : (head.kind == FERROAN_HEAD_LISTEN
                                            ? Luau::LSLEvent::Listen
-                                           : Luau::LSLEvent::RemoteData);
+                                           : (head.kind == FERROAN_HEAD_REMOTE_DATA
+                                                      ? Luau::LSLEvent::RemoteData
+                                                      : Luau::LSLEvent::Dataserver));
                 }
                 out.head_outcome = FERROAN_HEAD_DELIVERED;
+                // This slice delivers the head's dataserver, not a lane
+                // answer's: the dispatch below reads the head's payload for
+                // it and the lane queue's for the other.
+                head_dataserver = head.kind == FERROAN_HEAD_DATASERVER;
                 head.kind = FERROAN_HEAD_NONE;
             } else if (!session.record.lane_events.empty()) {
                 // A dataserver event the lane call's body posted (P4.21): the
@@ -10591,13 +10723,24 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
             // position the pin posts with them.
             result = script->callEventHandler(event, push_object_pos_args, &head);
         } else if (event == Luau::LSLEvent::Dataserver) {
-            // The lane's dataserver event: the query key and the data the
-            // call's body posted (the pin's PostDataserverEvent shape). The
-            // event is consumed here, as the pin's scheduler pops it off the
-            // delivery queue when it dispatches: the push closure reads the
-            // queue's front during the call, so the entry is erased after.
-            result = script->callEventHandler(event, push_lane_event, &session.record);
-            session.record.lane_event_pop_front();
+            if (head_dataserver) {
+                // The fetch answer the region's notecard fan-out posted
+                // (Q375): the head the drive was handed, its query key and
+                // the answer's text read from the posted queue's payload,
+                // which stays for the call's duration as the listen and
+                // remote_data payloads do. The host pops the head on the
+                // reported outcome, as it does every kind.
+                result = script->callEventHandler(event, push_dataserver_args, &head);
+            } else {
+                // The lane's dataserver event: the query key and the data
+                // the call's body posted (the pin's PostDataserverEvent
+                // shape). The event is consumed here, as the pin's scheduler
+                // pops it off the delivery queue when it dispatches: the push
+                // closure reads the queue's front during the call, so the
+                // entry is erased after.
+                result = script->callEventHandler(event, push_lane_event, &session.record);
+                session.record.lane_event_pop_front();
+            }
         } else if (event != Luau::LSLEvent::None) {
             result = script->callEventHandler(event, nullptr);
         } else {
@@ -12298,6 +12441,9 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
                                                 size_t head_rd_sdata_len,
                                                 int head_event, int32_t head_count,
                                                 float head_pos_x, float head_pos_y, float head_pos_z,
+                                                const uint8_t *head_ds_key,
+                                                const uint8_t *head_ds_data,
+                                                size_t head_ds_data_len,
                                                 uint8_t *says, size_t says_cap, size_t *says_len,
                                                 int *truncated, int *trunc_says, int *trunc_bytes,
                                                 size_t *trunc_observed, int *queued_state_entry,
@@ -12368,9 +12514,12 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
     head.pos[0] = head_pos_x;
     head.pos[1] = head_pos_y;
     head.pos[2] = head_pos_z;
+    head.ds_key = head_ds_key;
+    head.ds_data = head_ds_data;
+    head.ds_data_len = head_ds_data_len;
     if (head_kind != FERROAN_HEAD_NONE && head_kind != FERROAN_HEAD_TIMER &&
         head_kind != FERROAN_HEAD_LISTEN && head_kind != FERROAN_HEAD_REMOTE_DATA &&
-        head_kind != FERROAN_HEAD_OBJECT_EVENT) {
+        head_kind != FERROAN_HEAD_OBJECT_EVENT && head_kind != FERROAN_HEAD_DATASERVER) {
         write_cstr(err, err_cap, "unknown posted event kind");
         return 1;
     }
@@ -12395,6 +12544,12 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
          head_rd_message_len > FERROAN_EXECUTOR_POST_KEY_BYTES ||
          head_rd_sdata_len > FERROAN_EXECUTOR_POST_DATA_BYTES)) {
         write_cstr(err, err_cap, "posted remote_data event is not valid");
+        return 1;
+    }
+    if (head_kind == FERROAN_HEAD_DATASERVER &&
+        (head_ds_key == nullptr || head_ds_data == nullptr ||
+         head_ds_data_len > FERROAN_EXECUTOR_POST_DATASERVER_BYTES)) {
+        write_cstr(err, err_cap, "posted dataserver event is not valid");
         return 1;
     }
     *lane_parked = 0;
@@ -13919,6 +14074,7 @@ void populate_print(IEnvironment &environment, lua_State *L) {
     register_pure(L, "ll");
     register_scene(L, "ll");
     register_iw(L);
+    register_scene(L, "iw");
     populate_json(L);
     populate_colour(environment, L);
     register_formatstrings(L);
