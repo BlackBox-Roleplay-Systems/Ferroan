@@ -288,13 +288,54 @@ mod tests {
         assert!(pnj2k::probe(&reversible).expect("probes").reversible);
     }
 
+    /// The counter `ferroan_diag::metrics()` carries for one limit id, or 0 when
+    /// no row carries it. `refuse` keys the counter by `(id, action)` and this id
+    /// has only the refuse action, so the first row is the one.
+    fn limit_hits(id: &str) -> u64 {
+        let prefix = format!("ferroan_limit_hits_total{{limit=\"{id}\"");
+        for line in ferroan_diag::metrics().lines() {
+            if let Some(rest) = line.strip_prefix(&prefix) {
+                let (_, count) = rest.split_once("} ").expect("a metrics row");
+                return count.parse().expect("a metrics count");
+            }
+        }
+        0
+    }
+
+    /// The guard the two tests that raise `modules.vector-codestream-samples`
+    /// take in turn.
+    ///
+    /// `limit_hits` reads a counter `ferroan_diag` carries for the whole process,
+    /// and cargo runs one binary's tests on parallel threads, so an exact delta is
+    /// sound only where no other test raises the id between the two reads. Two
+    /// tests raise it and they are the only two in the crate that do: the one that
+    /// refuses an image past the bound on its declared size, and the one that
+    /// refuses a zero edge the product cannot see.
+    ///
+    /// The pattern is the synchronous form of the shared-resource guard
+    /// `crates/ferroan-region/src/groups.rs` uses for its column bytes, and the
+    /// one `textured.rs` takes for `maptile.texture-samples`.
+    static CODESTREAM_SAMPLE_SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// Take the guard above, recovering one a panic in the test that held it left
+    /// poisoned, so a failing assertion cannot wedge the other.
+    fn serialise_sample_refusals() -> std::sync::MutexGuard<'static, ()> {
+        match CODESTREAM_SAMPLE_SERIAL.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        }
+    }
+
     #[test]
     fn an_image_past_the_sample_bound_is_refused_before_it_is_encoded() {
         // The bound is the canvas ceiling. A width past it is refused on the
         // declared size alone, before a pixel is read, and the refusal reports
-        // the limit id: the readout is asserted here too, so a bound that
-        // refused without reporting would leave this test red, the way the
-        // glyph bound's test does for `modules.vector-glyph-samples`.
+        // the limit id: the readout is asserted here too, as a counter delta of
+        // one taken under the guard, so a bound that refused without reporting
+        // leaves this test red rather than leaning on the other refusing test's
+        // readout.
+        let _serial = serialise_sample_refusals();
+        let before = limit_hits(VECTOR_CODESTREAM_SAMPLES);
         let error = encode(&[], 2049, 2048).expect_err("past the bound");
         assert_eq!(
             error,
@@ -303,9 +344,14 @@ mod tests {
                 observed: 2049u64 * 2048
             }
         );
-        assert!(
-            ferroan_diag::metrics().contains(VECTOR_CODESTREAM_SAMPLES),
-            "the refusal left no readout under {VECTOR_CODESTREAM_SAMPLES}"
+        // A delta of one is sound because the guard is held across both reads and
+        // these are the only two tests in the crate that raise this id. Cargo runs
+        // one binary's tests on parallel threads, so without the guard the other
+        // test's two refusals could land between them.
+        assert_eq!(
+            limit_hits(VECTOR_CODESTREAM_SAMPLES) - before,
+            1,
+            "a limit hit has to leave a readout"
         );
     }
 
@@ -319,25 +365,32 @@ mod tests {
     #[test]
     fn a_zero_edge_is_refused_before_the_product_is_formed() {
         // The sample bound multiplies the two edges, so a zero edge makes the
-        // product zero whatever the other is and the bound cannot see the
-        // image. Measured on the unfixed code, `encode(&[], u32::MAX, 0)`
-        // cleared it and reached `pnj2k`, which refused the tile with
-        // "invalid parameter: tiles of 4294967295x0" and left no readout under
-        // the limit id. Both orders are refused here, before the product is
-        // formed, and the refusal reports the id, the way the sample bound's
-        // own test does.
+        // product zero whatever the other is and the bound cannot see the image.
+        // Measured on the unfixed code, `encode(&[], u32::MAX, 0)` cleared it and
+        // reached `pnj2k`, which refused the tile with "invalid parameter: tiles
+        // of 4294967295x0" and left no readout under the limit id. Both orders are
+        // refused here, before the product is formed, and each refusal moves the
+        // counter by exactly one under the guard, so this path's own reporting is
+        // asserted rather than the other refusing test's.
+        let _serial = serialise_sample_refusals();
         for (width, height) in [(u32::MAX, 0u32), (0, u32::MAX)] {
+            let before = limit_hits(VECTOR_CODESTREAM_SAMPLES);
             let error = encode(&[], width, height).expect_err("a zero edge is refused");
             assert_eq!(
                 error,
                 EncodeError::ZeroEdge { width, height },
                 "{width}x{height} was not refused as a zero edge"
             );
+            // A delta of one per call is sound because the guard is held across
+            // both reads and these are the only two tests in the crate that raise
+            // this id; without the guard the other test's refusal could land
+            // between the two reads.
+            assert_eq!(
+                limit_hits(VECTOR_CODESTREAM_SAMPLES) - before,
+                1,
+                "the refusal at {width}x{height} left no readout under {VECTOR_CODESTREAM_SAMPLES}"
+            );
         }
-        assert!(
-            ferroan_diag::metrics().contains(VECTOR_CODESTREAM_SAMPLES),
-            "the refusal left no readout under {VECTOR_CODESTREAM_SAMPLES}"
-        );
     }
 
     /// Decode a codestream to its RGBA rows with `pnj2k`, the one decoder both
