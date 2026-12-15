@@ -267,6 +267,10 @@ fn as_i32(value: &ferroan_llsd::Llsd) -> i32 {
             .map_or(0, |head| i32::from_be_bytes(*head)),
         Llsd::Array(items) if items.len() >= 4 => {
             let byte = |item: &ferroan_llsd::Llsd| as_i32(item) as u8;
+            // The pin's arm shifts promoted ints under C#'s unchecked
+            // semantics (OSD.cs 136), so the wrapped bits are its answer;
+            // Rust's shifts discard the bits past the top at the type level
+            // and answer them too, in every profile — docs/found/Q660.md.
             ((byte(&items[0]) as i32) << 24)
                 | ((byte(&items[1]) as i32) << 16)
                 | ((byte(&items[2]) as i32) << 8)
@@ -724,6 +728,54 @@ mod tests {
         assert_eq!(as_i32(&Llsd::String("-3000000000".into())), i32::MIN);
         assert_eq!(as_i32(&Llsd::String("NaN".into())), 0);
         assert_eq!(as_i32(&Llsd::String("Infinity".into())), 0);
+    }
+
+    /// `AsInteger`'s array arm packs the first four `AsInteger` bytes, and the
+    /// pin's C# shifts promoted ints under its default unchecked semantics: a
+    /// first byte at or past 128 answers the wrapped negative (OSD.cs 136).
+    /// The probe over the pinned StructuredData 1.2.9 assembly on .NET 10
+    /// recorded it — `[255,1,2,3]` answers -16711165, `[128,0,0,0]` answers
+    /// `int.MinValue` and `[-1,0,0,0]` answers -16777216 where the `(byte)`
+    /// cast truncates, and the five-element control answers 0x01020304 — and
+    /// Rust's shifts discard the bits past the top at the type level, so the
+    /// arm's int shifts answer those same bits in every profile: under
+    /// `-C overflow-checks=on` the rustc probe answers `255i32 << 24` =
+    /// -16777216 and `1i32 << 31` = `int.MinValue` without a panic, and the
+    /// shift-amount check fires only at a width or past it. The round that
+    /// proposed repacking this arm in `u32` for an overflow that cannot
+    /// happen is adjudicated with its probes in docs/found/Q660.md.
+    #[test]
+    fn the_packed_array_arm_wraps_where_the_pin_wraps() {
+        let first_255 = Llsd::Array(vec![
+            Llsd::Integer(255),
+            Llsd::Integer(1),
+            Llsd::Integer(2),
+            Llsd::Integer(3),
+        ]);
+        assert_eq!(as_i32(&first_255), -16711165, "the pin's unchecked wrap");
+        assert_eq!(as_u32(&first_255), 4278256131, "the same bits unsigned");
+        let first_128 = Llsd::Array(vec![
+            Llsd::Integer(128),
+            Llsd::Integer(0),
+            Llsd::Integer(0),
+            Llsd::Integer(0),
+        ]);
+        assert_eq!(as_i32(&first_128), i32::MIN, "the overflow's end");
+        let first_neg_one = Llsd::Array(vec![
+            Llsd::Integer(-1),
+            Llsd::Integer(0),
+            Llsd::Integer(0),
+            Llsd::Integer(0),
+        ]);
+        assert_eq!(as_i32(&first_neg_one), -16777216, "the byte cast truncates");
+        let control = Llsd::Array(vec![
+            Llsd::Integer(1),
+            Llsd::Integer(2),
+            Llsd::Integer(3),
+            Llsd::Integer(4),
+            Llsd::Integer(5),
+        ]);
+        assert_eq!(as_i32(&control), 0x01020304, "the five-element control");
     }
 
     /// `AsUInteger`'s arms: the real clamps and the even tie, the string's
