@@ -1035,7 +1035,7 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
             // turned god mode on (`StaffGate::is_god_mode`). The mark's
             // pre-check below reads the second one, so what this installs and
             // what it refuses are the same answer.
-            install_agent_rules(&map, &simulation.staff_gate());
+            install_agent_rules(map, &simulation.staff_gate());
         }
         install_region_values(
             frame,
@@ -11390,7 +11390,7 @@ mod tests {
             .map(|start| &body[start..])
             .expect("serve installs the agent rules on the frame's map");
         assert!(
-            call.starts_with("install_agent_rules(&map, &simulation.staff_gate())"),
+            call.starts_with("install_agent_rules(map, &simulation.staff_gate())"),
             "the install must pass the frame's map and the region's own gate; what it \
              passes is `{}`",
             call.lines().next().unwrap_or("")
