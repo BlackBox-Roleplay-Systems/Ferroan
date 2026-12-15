@@ -730,11 +730,18 @@ mod tests {
         method: String,
         acting: String,
         in_client_manager: bool,
+        /// The oracle seated the acting presence over this row's world, and
+        /// the recording client took the seat: the only rows whose walk
+        /// sends a recording can reach.
+        presence: bool,
         status: u16,
         content_type: String,
         body_length: usize,
         before: serde_json::Value,
         after: serde_json::Value,
+        /// The walk's sends the recording client captured, and null for
+        /// every row whose world seated no recording client.
+        sends: Option<Vec<serde_json::Value>>,
     }
 
     /// The pin's stranger: the oracle's `Id("b1")` literal, the acting id of
@@ -919,6 +926,17 @@ mod tests {
                 "{}: the body length",
                 row.label
             );
+            // The recording couples its walk sends to the seated presence:
+            // the oracle seats the recording client only on a row that adds
+            // the presence, so a row records sends exactly when it seated
+            // one, and only that row's walk shape is recording authority —
+            // the rest read the wrapper's source below.
+            assert_eq!(
+                row.sends.is_some(),
+                row.presence,
+                "{}: the recording's sends and presence",
+                row.label
+            );
             if answer.status != StatusCode::OK {
                 continue;
             }
@@ -958,9 +976,9 @@ mod tests {
                 );
                 continue;
             }
-            let element = element_for(&frame, &sent, acting).await;
             let after = &row.after;
             let label = &row.label;
+            let element = element_for(&frame, &sent, acting).await;
             assert_eq!(
                 string_of(&element, "Name"),
                 after["name"].as_str().expect("name"),
@@ -1095,31 +1113,95 @@ mod tests {
                     .expect("snapshotId parses"),
                 "{label}: snapshot"
             );
-            // The wrapper's walk fired for the stored edit: the snap send at
-            // sequence 0 (LandManagementModule.cs 1674, the shape the pin
-            // recorded for the media-echo row) as an element beyond the
-            // request's own, which answers with the selection's snap flag.
+            // The wrapper's walk fired for the stored edit: one
+            // land-properties element per seated viewer beyond the request's
+            // own, carrying the three keys the pin's client encodes on every
+            // one (LLClientView.cs 6756+: SequenceID, RequestResult,
+            // SnapSelection). Counted here, after the read-back: the frame
+            // processes the queued edit and its walk send before the
+            // request's response, so the capture holds both, and the
+            // response is excluded by its identity with the element just
+            // read. The row whose world seated a presence records its send,
+            // and the element is compared against the recording field by
+            // field; the rows that seated none recorded no send, and their
+            // shape comes from the wrapper's source — LandManagementModule.cs
+            // 1674 sends (0, true, LAND_RESULT_SINGLE) and LandChannel.cs 46
+            // makes LAND_RESULT_SINGLE 0.
             let stored_name = after["name"].as_str().expect("name");
             let marker = if stored_name.is_empty() {
                 "<key>Name</key><string />".to_owned()
             } else {
                 format!("<key>Name</key><string>{stored_name}</string>")
             };
-            let walked = sent
+            let walked: Vec<String> = sent
                 .lock()
                 .unwrap()
                 .iter()
-                .filter(|bytes| {
-                    let text = String::from_utf8_lossy(bytes);
+                .map(|bytes| String::from_utf8_lossy(bytes).into_owned())
+                .filter(|text| {
                     text.contains(&marker)
-                        && text.contains("<key>SequenceID</key><integer />")
-                        && text.contains("<key>SnapSelection</key><boolean>1</boolean>")
+                        && text.contains("<key>SequenceID</key>")
+                        && text.contains("<key>SnapSelection</key>")
+                        && text.contains("<key>RequestResult</key>")
+                        && text.as_str() != element.as_str()
                 })
-                .count();
-            assert_eq!(
-                walked, 1,
-                "{label}: the walk's snap send at sequence 0 (found {walked})"
-            );
+                .collect();
+            match &row.sends {
+                Some(entries) => {
+                    assert_eq!(
+                        walked.len(),
+                        entries.len(),
+                        "{label}: one walk element per recorded send (found {} of {})",
+                        walked.len(),
+                        entries.len()
+                    );
+                    for entry in entries {
+                        assert_eq!(
+                            entry["kind"].as_str().expect("kind"),
+                            "land-properties",
+                            "{label}: the parcel_out capture drives no other send kind"
+                        );
+                        let matches = walked
+                            .iter()
+                            .filter(|text| {
+                                i64::from(int_of(text, "SequenceID"))
+                                    == entry["sequence"].as_i64().expect("sequence")
+                                    && bool_of(text, "SnapSelection")
+                                        == entry["snap"].as_bool().expect("snap")
+                                    && i64::from(int_of(text, "RequestResult"))
+                                        == entry["request_result"]
+                                            .as_i64()
+                                            .expect("request_result")
+                            })
+                            .count();
+                        assert_eq!(
+                            matches, 1,
+                            "{label}: the recorded send matches exactly one walk element (found {matches})"
+                        );
+                    }
+                }
+                None => {
+                    assert_eq!(
+                        walked.len(),
+                        1,
+                        "{label}: the walk's snap send (found {})",
+                        walked.len()
+                    );
+                    let text = &walked[0];
+                    assert!(
+                        text.contains("<key>SequenceID</key><integer />"),
+                        "{label}: the walk's send is at sequence 0"
+                    );
+                    assert!(
+                        text.contains("<key>SnapSelection</key><boolean>1</boolean>"),
+                        "{label}: the walk's send snaps"
+                    );
+                    assert!(
+                        text.contains("<key>RequestResult</key><integer />"),
+                        "{label}: the walk's send carries LAND_RESULT_SINGLE"
+                    );
+                }
+            }
         }
     }
 }
