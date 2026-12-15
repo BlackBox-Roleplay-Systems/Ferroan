@@ -13042,12 +13042,14 @@ mod tests {
     /// the frame, and the frame answers with one `RegionInfo` packet to the
     /// agent that asked.
     ///
-    /// Four arms of this match are stubs that refuse — the (260) writes and
-    /// `refreshmapvisibility`, which the login-scene closure intercepts before
-    /// the frame — so an arm written as another stub would leave the suite
-    /// green while every viewer's Region tab stayed empty. This drives the call
-    /// through `scene_call` and reads the packet back out of the requester's own
-    /// feed.
+    /// Three arms of this match are stubs that refuse, and they cover four
+    /// variants between them — `SetRegionInfo`, the two (260) terrain writes,
+    /// which share one arm through its `|` pattern, and
+    /// `refreshmapvisibility`. The login-scene closure intercepts all four
+    /// before the frame, so an arm written as another stub would leave the
+    /// suite green while every viewer's Region tab stayed empty. This drives
+    /// the call through `scene_call` and reads the packet back out of the
+    /// requester's own feed.
     ///
     /// The agent is nobody in particular: not the estate owner and not a
     /// manager, and no gate is consulted on this route. That is the pin's
