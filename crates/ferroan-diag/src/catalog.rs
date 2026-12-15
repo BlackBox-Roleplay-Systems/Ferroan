@@ -381,6 +381,13 @@ pub const GRID_NAME_BYTES: &str = "grid.name-bytes";
 /// cannot answer more rows than `regions.results` allows.
 pub const GRID_SEARCH_MAX: &str = "grid.search-max";
 
+/// The area of the snapped `get_region_range` box, in 256 m region cells. C#
+/// reads any four `Int32` world coordinates; Ferroan refuses a box spanning
+/// more than 1,048,576 cells (1024 x 1024, a 256 km x 256 km area), because
+/// the store answers at most `regions.results` rows from any box and no map or
+/// grid client asks for a world-sized one.
+pub const GRID_RANGE_AREA: &str = "grid.range-area";
+
 /// Rows one `Friends` read may return. C#'s plugins return every row the query
 /// finds; Ferroan refuses past this, because the reply copies every row.
 pub const FRIENDS_ROWS: &str = "friends.rows";
