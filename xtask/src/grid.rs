@@ -5134,9 +5134,14 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn the_grid_rewrite_list_carries_every_service_uri_and_lands_on_the_example() {
+    fn the_grid_rewrite_list_carries_every_service_uri() {
         // The list `install_grid_common` walks, with Q29f's grid entry in
-        // its place after the auth one.
+        // its place after the auth one, and the rewrite function's refusals.
+        // This half reads no reference checkout: every byte it asserts on is
+        // text this test writes, so it runs on any host and witnesses the
+        // list and the refusals alone. The published example is the other
+        // test's witness, and that one names its skip when there is no
+        // checkout to read rather than standing in a typed literal.
         let bare = RegionStart {
             ferroan: false,
             login_only: false,
@@ -5197,38 +5202,6 @@ mod tests {
                 "AvatarServerURI",
             ]
         );
-        // The published example: with `FERROAN_REF` set, the real file from
-        // the reference checkout is read and the witness runs against it —
-        // exactly one `GridServerURI` assignment, under `[GridService]`, and
-        // the rewrite landing on that line alone (the example's other keys
-        // carry the same placeholders). Without the variable the typed
-        // literal stands in and the test says so, so a CI run without the
-        // checkout still witnesses the rewrite function.
-        let example = match std::env::var_os("FERROAN_REF").filter(|value| !value.is_empty()) {
-            Some(reference) => {
-                let path = Path::new(&reference).join("OpenSim-Tranquillity/Source/OpenSim.Server.RegionServer/AppData/config-include/GridCommon.ini.example");
-                let text = fs::read_to_string(&path)
-                    .unwrap_or_else(|error| panic!("could not read {}: {error}", path.display()));
-                let (count, section) = grid_server_uri_place(&text);
-                assert_eq!(
-                    count, 1,
-                    "the published example carries one GridServerURI assignment"
-                );
-                assert_eq!(section, "GridService");
-                text
-            }
-            None => {
-                eprintln!(
-                    "grid rewrite example: skipped the reference checkout (FERROAN_REF unset); the typed literal stands in"
-                );
-                "[GridService]\n    GridServerURI = \"${Const|PrivURL}:${Const|PrivatePort}\"\n"
-                    .to_string()
-            }
-        };
-        let pointed = rewrite_named_server_uri(&example, "GridServerURI", "http://127.0.0.1:9")
-            .expect("the example's one GridServerURI");
-        assert!(pointed.contains("GridServerURI = \"http://127.0.0.1:9\""));
-        assert!(!pointed.contains("GridServerURI = \"${Const|PrivURL}"));
         // The comment in Grid.ini's section is not an assignment, and a
         // doubled key is refused.
         assert!(
@@ -5238,6 +5211,64 @@ mod tests {
                 "http://127.0.0.1:9"
             )
             .is_err()
+        );
+    }
+
+    /// The published example's witness (Q29f): with a reference checkout the
+    /// real `GridCommon.ini.example` is read and every assertion runs against
+    /// that text — exactly one `GridServerURI` assignment, under
+    /// `[GridService]`, and the rewrite landing on that line alone, the
+    /// example's other keys carrying the same placeholders and staying
+    /// byte-identical.
+    ///
+    /// With no checkout the test names the skip and runs nothing. A literal
+    /// typed here would witness this test's own input rather than the pin's
+    /// file, and the run would stay green with the pin never read; the
+    /// rewrite list and the refusals are the other test's, and they need no
+    /// checkout, so nothing is lost on a host without one.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_published_example_carries_one_grid_server_uri_under_the_grid_service_section() {
+        let reference = match std::env::var_os("FERROAN_REF").filter(|value| !value.is_empty()) {
+            Some(reference) => PathBuf::from(reference),
+            None => {
+                eprintln!(
+                    "skipped the published GridCommon.ini.example witness (no reference checkout; FERROAN_REF unset): the one-assignment and section claims are unwitnessed on this host"
+                );
+                return;
+            }
+        };
+        let path = reference.join("OpenSim-Tranquillity/Source/OpenSim.Server.RegionServer/AppData/config-include/GridCommon.ini.example");
+        let text = fs::read_to_string(&path)
+            .unwrap_or_else(|error| panic!("could not read {}: {error}", path.display()));
+        let (count, section) = grid_server_uri_place(&text);
+        assert_eq!(
+            count, 1,
+            "the published example carries one GridServerURI assignment"
+        );
+        assert_eq!(section, "GridService");
+        let pointed = rewrite_named_server_uri(&text, "GridServerURI", "http://127.0.0.1:9")
+            .expect("the example's one GridServerURI");
+        assert!(pointed.contains("GridServerURI = \"http://127.0.0.1:9\""));
+        assert!(!pointed.contains("GridServerURI = \"${Const|PrivURL}"));
+        // The rewrite lands on that line alone: the example's other keys
+        // carry the same `${Const|...}` placeholders, so a rewrite that
+        // touched more than the grid key changes more than one line.
+        let before: Vec<&str> = text.lines().collect();
+        let after: Vec<&str> = pointed.lines().collect();
+        assert_eq!(before.len(), after.len(), "the rewrite keeps every line");
+        let changed: Vec<(&str, &str)> = before
+            .iter()
+            .zip(after.iter())
+            .filter(|(old, new)| *old != *new)
+            .map(|(old, new)| (*old, *new))
+            .collect();
+        assert_eq!(changed.len(), 1, "the rewrite changes one line only");
+        let (old, new) = changed[0];
+        assert!(old.contains("GridServerURI"), "{old}");
+        assert!(
+            new.contains("GridServerURI = \"http://127.0.0.1:9\""),
+            "{new}"
         );
     }
 
