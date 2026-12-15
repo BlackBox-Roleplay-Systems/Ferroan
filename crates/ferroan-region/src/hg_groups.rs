@@ -70,11 +70,13 @@
 //! `IMessageTransferModule`: the fetch is an input, because the region's
 //! `IOfflineIMService` is a later row (P6.29 selects the module, P6.50 the
 //! remote connector), and the forwarding rides Q331's [`MessageTransfer`],
-//! whose live transport is also a later row. A shipped region therefore
-//! answers the pin's null-module case on every arrival: both handles missing,
-//! nothing forwarded. The wiring site is the region's completed-move
-//! notification (`notify_root_arrival` in `main.rs`, the root-arrival and
-//! promotion arms), which calls this core once those rows install the handles;
+//! whose live transport is also a later row. No production code calls this
+//! core yet, so a shipped region runs nothing on an arrival: the row that
+//! installs the handles calls [`reaches_fetch`] before its fetch and this
+//! function after, at the region's completed-move notification
+//! (`notify_root_arrival` in `main.rs`, the root-arrival and promotion arms),
+//! and with both handles missing that is the pin's null-module case — nothing
+//! fetched, nothing forwarded, nothing consumed.
 //! [docs/found/Q756.md](../../../docs/found/Q756.md) records the chain and
 //! what is still missing.
 //!
