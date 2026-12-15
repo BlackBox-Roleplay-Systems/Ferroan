@@ -514,6 +514,13 @@ pub enum SceneCall {
     /// post, no answer. The region gates it, writes the settings, stores the
     /// row and fans the packet out; a refused post waits on nothing.
     SetRegionInfo(crate::estate_owner_message::SetRegionInfoMessage),
+    /// `EstateOwnerMessage` with the method `estateaccessdelta`, the invoice,
+    /// access type and target user converted at the circuit (LLClientView.cs
+    /// 11148–11152, Q617). One post, no answer. The region runs the gates,
+    /// the owner drop and the manager list, and answers the requesting client
+    /// with the alert or the `setaccess` reply the pin sends; a refused post
+    /// waits on nothing.
+    EstateAccessDelta(crate::estate_owner_message::EstateAccessDeltaMessage),
     /// A viewer's `SoundTrigger`. `HandleSoundTrigger`
     /// (`LLClientView.cs` 9516–9525) reads the packet's `SoundID`, `Gain`,
     /// `Position` and `Handle`, and substitutes the circuit's own agent id for
@@ -1427,6 +1434,19 @@ impl State {
                     // The arm binds a shared reference, so this clones the
                     // message and not the box: `**packet` is the `RegionInfo`
                     // and `encode_payload` takes `&M`.
+                    let mut stamped = (**packet).clone();
+                    stamped.agent_data.session_id = self.viewer_session;
+                    encode_payload(&stamped)?
+                }
+                // `SendEstateList` (Q617) ends with
+                // `OutPacket(packet, ThrottleOutPacketType.Task)`
+                // (`LLClientView.cs` 6562–6563), which is the task outbox and
+                // reliable, and the template marks 260 `Zerocoded`, so
+                // `encode_payload`'s two rules both apply as written.
+                // `AgentData.SessionID` is `SessionId` (6519), the circuit's
+                // own session, which the frame does not hold; the frame built
+                // the packet for the viewer whose circuit is open.
+                AvatarPacket::EstateAccessList(packet) => {
                     let mut stamped = (**packet).clone();
                     stamped.agent_data.session_id = self.viewer_session;
                     encode_payload(&stamped)?
@@ -2927,23 +2947,30 @@ impl State {
             // `HandleEstateOwnerMessage` (LLClientView.cs 11017–11042) reads
             // the method name and, for `setregioninfo`, gates on
             // `CanIssueEstateCommand` and converts the nine parameter blocks
-            // into the `SetEstateFlagsRequest` arguments. The conversion runs
-            // here, as the pin runs it inside the client stack; the gate runs
-            // on the region side, where the staff state lives, and a gate
-            // failure is silent — no alert, no write — exactly as a post the
-            // region refuses. The packet's ids already matched this circuit:
-            // `valid_packet_ids` ran first, as the pin's `NeedValidateIDs`
-            // check (LLUDPServer.cs 1327–1331) runs it before the handler. A
-            // method the pin does not act on, fewer than nine parameter
-            // blocks, or a conversion that throws posts nothing: the pin's
-            // job queue logs the exception and continues (JobEngine.cs
-            // 246–250) and the connection lives. The other method names
-            // (`getinfo`, the estate terrain and access cases) are later
+            // into the `SetEstateFlagsRequest` arguments; for
+            // `estateaccessdelta` (11148–11152, Q617) it gates on the same
+            // call and converts the access type and the target user. The
+            // conversion runs here, as the pin runs it inside the client
+            // stack; the gate runs on the region side, where the staff state
+            // lives, and a gate failure is silent — no alert, no write —
+            // exactly as a post the region refuses. The packet's ids already
+            // matched this circuit: `valid_packet_ids` ran first, as the
+            // pin's `NeedValidateIDs` check (LLUDPServer.cs 1327–1331) runs
+            // it before the handler. A method the pin does not act on, fewer
+            // parameter blocks than the case reads, or a conversion that
+            // throws posts nothing: the pin's job queue logs the exception
+            // and continues (JobEngine.cs 246–250) and the connection lives.
+            // The other method names (`getinfo`, the estate terrain cases)
+            // and the delta's other bits (allow, groups, bans) are later
             // rows.
-            if let Ok(message) = packet.decode::<EstateOwnerMessage>()
-                && let Some(write) = crate::estate_owner_message::set_region_info(&message)
-            {
-                self.post_scene(expect.agent_id, SceneCall::SetRegionInfo(write));
+            if let Ok(message) = packet.decode::<EstateOwnerMessage>() {
+                if let Some(write) = crate::estate_owner_message::set_region_info(&message) {
+                    self.post_scene(expect.agent_id, SceneCall::SetRegionInfo(write));
+                } else if let Some(delta) =
+                    crate::estate_owner_message::estate_access_delta(&message)
+                {
+                    self.post_scene(expect.agent_id, SceneCall::EstateAccessDelta(delta));
+                }
             }
         } else if packet.id == UseCircuitCode::ID {
             if let Ok(code) = packet.decode::<UseCircuitCode>()
@@ -5819,6 +5846,7 @@ mod tests {
                 | SceneCall::AgentSit
                 | SceneCall::ObjectDuplicate { .. }
                 | SceneCall::SetRegionInfo(_)
+                | SceneCall::EstateAccessDelta(_)
                 | SceneCall::SoundTrigger { .. } => Ok(SceneReply::Applied),
                 SceneCall::AgentDataUpdateRequest => Ok(SceneReply::Missing),
                 SceneCall::Departure => Ok(SceneReply::Departure(crate::circuit::SceneDeparture {

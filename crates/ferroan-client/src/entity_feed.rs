@@ -151,6 +151,14 @@ pub enum AvatarPacket {
     /// leaves `AgentData.SessionID` nil; this side stamps the circuit's own
     /// session, which is what `SessionId` is.
     RegionInfo(Box<ferroan_protocol::msgs::RegionInfo>),
+    /// `SendEstateList` (Q617): one chunk of the `setaccess` estate access
+    /// list reply — the manager list the estate delta commits. C# writes it
+    /// with `OutPacket` on the `Task` category (`LLClientView.cs`
+    /// 6562–6563), so it is reliable and, as the template marks 260,
+    /// zero-coded. The frame builds the packet and leaves `AgentData.SessionID`
+    /// nil; this side stamps the circuit's own session, which is what
+    /// `SessionId` is.
+    EstateAccessList(Box<ferroan_protocol::msgs::EstateOwnerMessage>),
     /// `SendHealth` (Q572): the health the heal tick, `setHealthWithUpdate` and
     /// the damage door hand the presence's own viewer. Reliable, and zero-coded
     /// as the template declares it (`LLClientView.cs` 3439–3445).

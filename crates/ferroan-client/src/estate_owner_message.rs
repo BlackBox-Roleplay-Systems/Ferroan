@@ -50,7 +50,8 @@
 // Ported to Rust for Ferroan from
 //   Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs
 //     (convertParamStringToBool 6491–6500, HandleEstateOwnerMessage
-//      11017–11042, the `setregioninfo` case at 11030–11039)
+//      11017–11042, the `setregioninfo` case at 11030–11039, the
+//      `estateaccessdelta` case at 11148–11152)
 //   Source/OpenSim.Framework/IClientAPI.cs (SetEstateFlagsRequest 347–349)
 //   Source/OpenSim.Framework/Culture.cs (NumberFormatInfo 84–88)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
@@ -60,30 +61,46 @@
 // `NumberFormatInfo`, `Convert.ToInt16` on the decimal and on the string, and
 // the `(float)` cast) are reproduced from runs of the runtime, not ported
 // from source; the runs are recorded in fixtures/region-write and
-// docs/found/Q616.md. The gate, the
+// docs/found/Q616.md. The `UUID(string)` constructor the `estateaccessdelta`
+// case runs is recorded in fixtures/estate-delta (`uuid260` rows) and
+// docs/found/Q617.md. The gate, the
 // clamp and bucket, the store and the fan-out are the region side's, in
 // ferroan-region's `region_info_write`, following EstateManagementModule.cs
-// 540–568 and 571–631 at the same pin.
+// 540–568 and 571–631 at the same pin; the estate manager delta's gate,
+// list and replies are the region side's, in ferroan-region's `staff` and
+// `main`, following EstateManagementModule.cs 812–817, 908–931 and
+// 1202–1261 at the same pin.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
-//! The `setregioninfo` method of the estate owner message (260), decoded and
-//! converted at the circuit. `HandleEstateOwnerMessage` (LLClientView.cs
-//! 11017–11042) reads the method name and, for `setregioninfo`, gates on
-//! `CanIssueEstateCommand` and then converts the nine parameter blocks into
-//! the `SetEstateFlagsRequest` arguments (IClientAPI.cs 347–349). This
-//! module is the conversion; the gate runs on the region side, where the
-//! staff state lives, and a gate failure is silent — no alert, no write —
-//! exactly as `None` posts nothing.
+//! The estate owner message (260) methods this crate converts: the circuit
+//! decodes them and posts the converted arguments; the gate, the list and
+//! the replies are the region side's.
+//!
+//! `HandleEstateOwnerMessage` (LLClientView.cs 11017–11042) reads the method
+//! name and, for `setregioninfo`, gates on `CanIssueEstateCommand` and then
+//! converts the nine parameter blocks into the `SetEstateFlagsRequest`
+//! arguments (IClientAPI.cs 347–349). This module is the conversion; the
+//! gate runs on the region side, where the staff state lives, and a gate
+//! failure is silent — no alert, no write — exactly as `None` posts nothing.
+//!
+//! The `estateaccessdelta` case (LLClientView.cs 11148–11152, Q617) gates on
+//! the same `CanIssueEstateCommand(agentId, false)` and then converts
+//! parameter 1 with `Convert.ToInt16` and parameter 2 with the
+//! `new UUID(...)` constructor, firing `OnUpdateEstateAccessDeltaRequest`
+//! with the invoice, the access type and the user. [`estate_access_delta`]
+//! is that conversion; the gates, the owner drop, the manager list and the
+//! `setaccess` reply are the region side's.
 //!
 //! The pin raises the handler on the per-client packet job queue
 //! (LLClientView.cs 8641 registers 260 with `doAsync`). A parameter block
-//! count below nine throws `IndexOutOfRangeException`, and a conversion that
-//! cannot parse throws `FormatException` or `OverflowException`;
-//! `JobEngine.ProcessRequests` (JobEngine.cs 218–252) logs the exception and
-//! continues, and a full queue drops the job the same way (182–216). The
-//! write does not happen and the connection lives. `set_region_info` answers
-//! `None` for all of those cases: the same observable behaviour.
+//! count below what the case reads throws `IndexOutOfRangeException`, and a
+//! conversion that cannot parse throws `FormatException` or
+//! `OverflowException`; `JobEngine.ProcessRequests` (JobEngine.cs 218–252)
+//! logs the exception and continues, and a full queue drops the job the same
+//! way (182–216). The write does not happen and the connection lives.
+//! `set_region_info` and `estate_access_delta` answer `None` for all of
+//! those cases: the same observable behaviour.
 //!
 //! `bytes_to_string` is `Utils.BytesToString` (one trailing NUL dropped, the
 //! rest lossy UTF-8); it is not `ferroan_protocol::field_str`, which cuts at
@@ -91,6 +108,7 @@
 
 use ferroan_protocol::msgs;
 use std::cmp::Ordering;
+use uuid::Uuid;
 
 /// The largest magnitude a `decimal` holds: 2^96 − 1, the digits `Convert.
 /// ToDecimal` keeps before it throws `OverflowException`.
@@ -156,6 +174,82 @@ pub fn set_region_info(message: &msgs::EstateOwnerMessage) -> Option<SetRegionIn
         restrict_push_object: convert_param_string_to_bool(parameter(7)),
         allow_parcel_changes: convert_param_string_to_bool(parameter(8)),
     })
+}
+
+/// One `estateaccessdelta` message with the arguments the pin reads at
+/// LLClientView.cs 11148–11152: the invoice the `setaccess` reply echoes
+/// (`MethodData.Invoice`), the access type parameter 1 converts with
+/// `Convert.ToInt16`, and the target user parameter 2 the `new UUID(...)`
+/// constructor reads. The gate, the owner drop, the manager list and the
+/// replies are the region side's.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EstateAccessDeltaMessage {
+    /// `MethodData.Invoice`, echoed by the `setaccess` reply (6517).
+    pub invoice: Uuid,
+    /// Parameter 1: `Convert.ToInt16(Utils.BytesToString(...))` (11150), the
+    /// estate access bits the region tests.
+    pub access_type: i16,
+    /// Parameter 2: `new UUID(Utils.BytesToString(...))` (11152), the target
+    /// user under the constructor's rules ([`omv_uuid_ctor`]).
+    pub user: Uuid,
+}
+
+/// One `estateaccessdelta` message converted, or `None` when the pin does
+/// nothing: another method name, fewer than three parameter blocks — the
+/// case reads `ParamList[1]` and `ParamList[2]` and a short list throws
+/// `IndexOutOfRangeException` into the job queue — or a conversion that
+/// throws (`Convert.ToInt16` or the `UUID(string)` constructor, both
+/// `FormatException` or `OverflowException`; see the module docs).
+pub fn estate_access_delta(message: &msgs::EstateOwnerMessage) -> Option<EstateAccessDeltaMessage> {
+    if bytes_to_string(&message.method_data.method) != "estateaccessdelta" {
+        return None;
+    }
+    let params = message.param_list.as_slice();
+    if params.len() < 3 {
+        return None;
+    }
+    Some(EstateAccessDeltaMessage {
+        invoice: message.method_data.invoice,
+        access_type: to_int16_plain(params[1].parameter.as_slice()).ok()?,
+        user: omv_uuid_ctor(&bytes_to_string(&params[2].parameter))?,
+    })
+}
+
+/// The OpenMetaverse `UUID(string)` constructor the pin runs on parameter 2
+/// (LLClientView.cs 11152): leading ASCII spaces skipped, then the
+/// 36-character hyphenated form — dashes at indexes 8, 13, 18 and 23 — or
+/// the 32-character flat hex form; everything past the body is ignored, and
+/// text the body rules refuse throws `FormatException`, which the packet job
+/// queue logs and continues past, so a refused field posts nothing. The rule
+/// is the probe `ferroan-services`' `dotnet` module records against .NET 10
+/// and `UtopiaSkye.OpenMetaverse.Types` 1.2.9 (`parse_uuid_ctor`: a tail, a
+/// trailing NUL, a tab and garbage all construct; a leading NUL, an interior
+/// NUL and a one-character-short body throw), and the fixture's `uuid260`
+/// rows measure it on the assemblies the pin links; this crate keeps its own
+/// copy because that module is crate-private, as `xmlrpc`'s does.
+fn omv_uuid_ctor(text: &str) -> Option<Uuid> {
+    let rest = text.trim_start_matches(' ');
+    let chars: Vec<char> = rest.chars().collect();
+    if chars.len() < 32 {
+        return None;
+    }
+    let hyphenated = chars[8] == '-';
+    let body_len = if hyphenated { 36 } else { 32 };
+    if chars.len() < body_len {
+        return None;
+    }
+    if hyphenated && (chars[13] != '-' || chars[18] != '-' || chars[23] != '-') {
+        return None;
+    }
+    let mut body = String::with_capacity(body_len);
+    for (index, ch) in chars.into_iter().take(body_len).enumerate() {
+        let hyphen_slot = hyphenated && matches!(index, 8 | 13 | 18 | 23);
+        if !hyphen_slot && !ch.is_ascii_hexdigit() {
+            return None;
+        }
+        body.push(ch);
+    }
+    Uuid::parse_str(&body).ok()
 }
 
 /// `Utils.BytesToString` (UtilsConversions.cs 1894–1902): the empty field is
@@ -493,10 +587,12 @@ fn to_int16_plain(field: &[u8]) -> Result<i16, ConversionError> {
 #[cfg(test)]
 mod tests {
     use super::{
-        ConversionError, Decimal, SetRegionInfoMessage, bytes_to_string,
-        convert_param_string_to_bool, decimal_en_us, set_region_info, to_int16_plain,
+        ConversionError, Decimal, EstateAccessDeltaMessage, SetRegionInfoMessage, bytes_to_string,
+        convert_param_string_to_bool, decimal_en_us, estate_access_delta, omv_uuid_ctor,
+        set_region_info, to_int16_plain,
     };
     use ferroan_protocol::msgs;
+    use uuid::Uuid;
 
     fn message(method: &[u8], params: &[&[u8]]) -> msgs::EstateOwnerMessage {
         let mut message = msgs::EstateOwnerMessage::default();
@@ -1146,5 +1242,240 @@ mod tests {
         let negative = decimal_en_us(b"-12.34").unwrap();
         assert_eq!(negative.to_int16().unwrap(), -12);
         assert_eq!(negative.to_f32(), -12.34);
+    }
+
+    /// The `estateaccessdelta` conversion (LLClientView.cs 11148–11152): the
+    /// invoice rides along, parameter 1 is `Convert.ToInt16` and parameter 2
+    /// the `UUID(string)` constructor. The fixture's `uuid260` rows carry the
+    /// constructor's spellings.
+    #[test]
+    fn estate_access_delta_converts_the_three_read_values() {
+        let mut delta = message(
+            b"estateaccessdelta",
+            &[b"ignored", b"256", b"00000000-0000-0000-0000-00000000002b"],
+        );
+        delta.method_data.invoice = Uuid::from_u128(7);
+        assert_eq!(
+            estate_access_delta(&delta),
+            Some(EstateAccessDeltaMessage {
+                invoice: Uuid::from_u128(7),
+                access_type: 256,
+                user: Uuid::parse_str("00000000-0000-0000-0000-00000000002b").unwrap(),
+            })
+        );
+        // The one-trailing-NUL method name drops and converts (the fixture's
+        // `param260 bytes` rule the `setregioninfo` name row already carries).
+        let mut nul = message(
+            b"estateaccessdelta\0",
+            &[b"x", b"512", b"0000000000000000000000000000002b"],
+        );
+        nul.method_data.invoice = Uuid::from_u128(8);
+        assert_eq!(
+            estate_access_delta(&nul),
+            Some(EstateAccessDeltaMessage {
+                invoice: Uuid::from_u128(8),
+                access_type: 512,
+                user: Uuid::parse_str("00000000-0000-0000-0000-00000000002b").unwrap(),
+            })
+        );
+    }
+
+    /// What posts nothing: another method name, fewer than three blocks —
+    /// the case reads `ParamList[1]` and `ParamList[2]` — an access type the
+    /// `i16` conversion refuses, and a user the constructor throws on. More
+    /// blocks than three post the first three the case reads.
+    #[test]
+    fn estate_access_delta_rejects() {
+        let three: &[&[u8]] = &[b"ignored", b"256", b"0000000000000000000000000000002b"];
+        assert!(estate_access_delta(&message(b"setregioninfo", three)).is_none());
+        assert!(estate_access_delta(&message(b"estateaccessdelta ", three)).is_none());
+        assert!(estate_access_delta(&message(b"estateaccessdelta\0\0", three)).is_none());
+        assert!(estate_access_delta(&message(b"", three)).is_none());
+        assert!(estate_access_delta(&message(b"estateaccessdelta", &three[..2])).is_none());
+        assert!(estate_access_delta(&message(b"estateaccessdelta", &[])).is_none());
+        assert!(estate_access_delta(&message(b"estateaccessdelta", three)).is_some());
+        // Parameter 1 past the `i16` range or not a number throws
+        // (`convert260 int16`'s rule, the fixture's rows).
+        for bad in ["40000", "abc", "", "256.5", "5-"] {
+            assert!(
+                estate_access_delta(&message(
+                    b"estateaccessdelta",
+                    &[
+                        b"ignored",
+                        bad.as_bytes(),
+                        b"0000000000000000000000000000002b"
+                    ]
+                ))
+                .is_none(),
+                "parameter 1 carrying {bad:?} posts nothing"
+            );
+        }
+        // Parameter 2 the constructor throws on: short, interior space, tab,
+        // brace, URN, leading NUL — the fixture's `uuid260` rows.
+        for bad in [
+            "",
+            "00000000-0000-0000-0000-00000000002",
+            "00000000 0000-0000-0000-00000000002b",
+            "00000000-0000-0000-0000\t00000000002b",
+            "{00000000-0000-0000-0000-00000000002b}",
+            "urn:uuid:00000000-0000-0000-0000-00000000002b",
+            "\u{0}000000000000000000000000000002b",
+        ] {
+            assert!(
+                estate_access_delta(&message(
+                    b"estateaccessdelta",
+                    &[b"ignored", b"256", bad.as_bytes()]
+                ))
+                .is_none(),
+                "parameter 2 carrying {bad:?} posts nothing"
+            );
+        }
+        // Ten blocks post the first three.
+        let mut ten = three.to_vec();
+        ten.extend_from_slice(&[b"x", b"y", b"z", b"w", b"v", b"u"]);
+        assert!(estate_access_delta(&message(b"estateaccessdelta", &ten)).is_some());
+    }
+
+    /// The constructor's spellings, row for row against the fixture's
+    /// `uuid260` rows: leading spaces skipped, the hyphenated and flat bodies
+    /// read, the tail ignored, and the throws.
+    #[test]
+    fn uuid_ctor_table() {
+        let flat = "0000000000000000000000000000002b";
+        let hyphenated = "00000000-0000-0000-0000-00000000002b";
+        let expected = Uuid::parse_str(hyphenated).unwrap();
+        assert_eq!(omv_uuid_ctor(flat), Some(expected));
+        assert_eq!(omv_uuid_ctor(hyphenated), Some(expected));
+        // Leading spaces skip; the tail is not read at all (the probe's
+        // `"<uuid>\0"`, `"<uuid>\t"`, `"<uuid> garbage"` rows, and the
+        // fixture's `uuid260 thirty-three-flat` row: a 33-character flat
+        // body constructs, the extra character past the 32 ignored).
+        assert_eq!(omv_uuid_ctor(&format!("  {flat}")), Some(expected));
+        assert_eq!(
+            omv_uuid_ctor("0000000000000000000000000000002b3"),
+            Some(expected)
+        );
+        assert_eq!(omv_uuid_ctor(&format!("{flat} garbage")), Some(expected));
+        assert_eq!(omv_uuid_ctor(&format!("{flat}\t")), Some(expected));
+        assert_eq!(omv_uuid_ctor(&format!("{hyphenated} tail")), Some(expected));
+        // The throws: short bodies, interior white and tabs, non-hex,
+        // misplaced dashes, braces and URNs.
+        for bad in [
+            "",
+            flat.strip_suffix('b').unwrap(),
+            "00000000-0000-0000-0000-00000000002",
+            "0000000000000000000000000 00002b",
+            "00000000-0000-0000-0000\t00000000002b",
+            "0000000000000000000000000000002g",
+            "{00000000-0000-0000-0000-00000000002b}",
+            "urn:uuid:00000000-0000-0000-0000-00000000002b",
+            "\u{0}000000000000000000000000000002b",
+            "00000000-0000_0000-0000-00000000002b",
+        ] {
+            assert_eq!(omv_uuid_ctor(bad), None, "{bad:?}");
+        }
+    }
+    /// Split a recorded row of the form `<kind> <label> '<text>' ->
+    /// <outcome>` into its label, its unescaped text and its outcome. The
+    /// escape scanner reads the oracle's `Escape` forms — `\\`, `\'`,
+    /// `\0`, `\t` and `\xNN` — so an escaped quote inside the text does
+    /// not end it, and the outcome is everything after the closing quote's
+    /// ` -> `.
+    fn recorded_row(line: &str, kind: &str) -> (String, String, String) {
+        let rest = line
+            .strip_prefix(&format!("{kind} "))
+            .unwrap_or_else(|| panic!("{line} is not a {kind} row"));
+        let open = rest
+            .find('\'')
+            .unwrap_or_else(|| panic!("{line} carries no quote"));
+        let label = rest[..open].trim_end().to_owned();
+        let chars: Vec<char> = rest[open + 1..].chars().collect();
+        let mut text = String::new();
+        let mut index = 0;
+        let mut close = None;
+        while index < chars.len() {
+            match chars[index] {
+                '\'' => {
+                    close = Some(index);
+                    break;
+                }
+                '\\' => {
+                    index += 1;
+                    let escaped = chars
+                        .get(index)
+                        .copied()
+                        .unwrap_or_else(|| panic!("{line} ends in an escape"));
+                    match escaped {
+                        '\\' => text.push('\\'),
+                        '\'' => text.push('\''),
+                        '0' => text.push(char::from(0)),
+                        't' => text.push('\t'),
+                        'x' => {
+                            let hex: String = chars[index + 1..index + 3].iter().collect();
+                            let value = u32::from_str_radix(&hex, 16)
+                                .unwrap_or_else(|error| panic!("{line}: {error}"));
+                            text.push(
+                                char::from_u32(value)
+                                    .unwrap_or_else(|| panic!("{line} escapes a non-character")),
+                            );
+                            index += 2;
+                        }
+                        other => panic!("the row escapes {other:?}"),
+                    }
+                }
+                plain => text.push(plain),
+            }
+            index += 1;
+        }
+        let close = close.unwrap_or_else(|| panic!("{line}'s quote never closes"));
+        let tail: String = chars[close + 1..].iter().collect();
+        let outcome = tail
+            .strip_prefix(" -> ")
+            .unwrap_or_else(|| panic!("{line} carries no outcome"));
+        (label, text, outcome.to_owned())
+    }
+
+    /// The recorded conversion rows replay through the two conversions the
+    /// `LLClientView` case runs on the parameter fields (11150–11152).
+    /// [fixtures/estate-delta](../../../fixtures/estate-delta/README.md)'s
+    /// `uuid260` rows measure the `UUID(string)` constructor and the
+    /// `convert260 int16` rows `Convert.ToInt16`, on the
+    /// `UtopiaSkye.OpenMetaverse` 1.2.9 assemblies the pin links (Q617).
+    /// Both tables compare here, so a rule the port reads differently from
+    /// the assembly fails the recording.
+    #[test]
+    fn the_recorded_conversion_rows_replay_through_the_constructors() {
+        assert_eq!(
+            include_str!("../../../fixtures/estate-delta/revision.txt").trim(),
+            "7dbaf74dd6d4c520d31875b7e37a31fade29323a"
+        );
+        let text = include_str!("../../../fixtures/estate-delta/cases.txt");
+        let mut uuid_rows = 0;
+        let mut int16_rows = 0;
+        for line in text.lines() {
+            if line.starts_with("uuid260 ") {
+                let (_label, field, outcome) = recorded_row(line, "uuid260");
+                let parsed = omv_uuid_ctor(&field).map(|id| id.to_string());
+                if outcome == "throws" {
+                    assert_eq!(parsed, None, "{line}");
+                } else {
+                    assert_eq!(parsed.as_deref(), Some(outcome.as_str()), "{line}");
+                }
+                uuid_rows += 1;
+            } else if line.starts_with("convert260 int16 ") {
+                let (_label, field, outcome) = recorded_row(line, "convert260 int16");
+                let parsed = to_int16_plain(field.as_bytes())
+                    .map(|value| value.to_string())
+                    .ok();
+                if outcome == "throws" {
+                    assert_eq!(parsed, None, "{line}");
+                } else {
+                    assert_eq!(parsed.as_deref(), Some(outcome.as_str()), "{line}");
+                }
+                int16_rows += 1;
+            }
+        }
+        assert_eq!(uuid_rows, 13, "the fixture's uuid260 rows");
+        assert_eq!(int16_rows, 16, "the fixture's convert260 int16 rows");
     }
 }
