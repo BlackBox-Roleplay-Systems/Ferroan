@@ -79,8 +79,7 @@ use ferroan_diag::{
     Action, Hit, Kind, PHYSICS_REQUEST_QUEUE, REGION_APPEARANCE_SAVES, REGION_BUY_JOBS,
     REGION_CHILD_NOTICES, REGION_CROSS_JOBS, REGION_GIVE_JOBS, REGION_INVENTORY_REZ_JOBS,
     REGION_SCENE_INBOUND, REGION_SCRIPT_REZ_JOBS, REGION_TAKE_JOBS, REGION_TERRAIN_FRAMES,
-    REGION_TERRAIN_SAVES,
-    SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME, SCRIPT_REZ_REQUESTS, hit, refuse,
+    REGION_TERRAIN_SAVES, SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME, SCRIPT_REZ_REQUESTS, hit, refuse,
 };
 use ferroan_llsd::{Llsd, format_real};
 use ferroan_physics::{
@@ -1152,7 +1151,10 @@ fn cross_channel() -> (
 
 /// One admitted script rez and the answer it is owed (Q450d). The reply rides
 /// inside the job, so no second table keys an in-flight rez by an id.
-pub(crate) type ScriptRezSlot = (script_rez::RezJob, oneshot::Sender<script_rez::ScriptRezAnswer>);
+pub(crate) type ScriptRezSlot = (
+    script_rez::RezJob,
+    oneshot::Sender<script_rez::ScriptRezAnswer>,
+);
 
 /// The queue the region's script-rez worker drains.
 pub(crate) type ScriptRezQueue = tokio::sync::mpsc::Receiver<ScriptRezSlot>;
@@ -13189,7 +13191,9 @@ impl Scene {
         // group root's, so a child part's own item is the root's for this row.
         if let Some(id) = placed.consumed_id {
             let root = self.objects.root_local(local_id).unwrap_or(local_id);
-            let removed = self.objects.remove_task_items(root, std::slice::from_ref(&id));
+            let removed = self
+                .objects
+                .remove_task_items(root, std::slice::from_ref(&id));
             if removed == 0 {
                 log::warn!(
                     "ferroan-scene: the no-copy item {} was not in the source prim's inventory; nothing was consumed",
@@ -19147,6 +19151,7 @@ mod tests {
     mod probes;
     mod region_identity_replay;
     mod scale_replay;
+    mod script_rez_queue;
     mod simulator_data_replay;
     mod speed_replay;
     mod stored_arrival;

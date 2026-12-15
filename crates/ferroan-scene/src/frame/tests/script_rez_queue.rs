@@ -1,0 +1,366 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
+//! The frame-side script-rez path (Q450d): the admission, the queue's two
+//! refusals, and the placement's re-resolution and removal.
+//!
+//! `script_rez.rs`'s own tests cover the pure checks and the plan against the
+//! pin's texts and order, and `fixtures/script-oracle/script-rez.txt` records
+//! what the pinned region does with a real scene. Neither reaches the wiring
+//! between them — `TerrainFrame::script_rez`'s request, `Scene::script_rez_call`'s
+//! queue, `Scene::script_rez_place`'s stored writes — so this does.
+//!
+//! The scene is the hand-built one the culling tests use, with its queue
+//! replaced by one the test holds: keeping the receiver is the admitted case,
+//! dropping it is the closed case and filling it without reading is the full
+//! one. That is the whole of the region's worker as far as these guards care,
+//! and it needs no runtime, because every answer is read with `try_recv`.
+
+use super::*;
+
+use crate::inventory_rez::RezAsset;
+use crate::script_rez::{Refusal, ScriptRezAnswer, ScriptRezRequest};
+
+const HOST: u128 = 0x5101;
+const OWNER: u128 = 0x5202;
+const ITEM: u128 = 0x5103;
+const ASSET: u128 = 0x5104;
+const AT: [f32; 3] = [128.0, 128.0, 25.0];
+
+/// The object item the prim holds: an `InventoryType.Object` row named `box`,
+/// copyable, which is what `RezChecked`'s lookup and type check admit.
+fn object_item() -> crate::objects::InventoryItem {
+    crate::objects::InventoryItem {
+        item_id: Uuid::from_u128(ITEM),
+        asset_id: Uuid::from_u128(ASSET),
+        inv_type: crate::INV_TYPE_OBJECT,
+        asset_type: crate::take::ASSET_TYPE_OBJECT,
+        name: "box".to_owned(),
+        owner_id: Uuid::from_u128(OWNER),
+        current_permissions: ferroan_types::PERM_ALL_EFFECTIVE,
+        next_permissions: ferroan_types::PERM_ALL_EFFECTIVE,
+        everyone_permissions: ferroan_types::PERM_ALL_EFFECTIVE,
+        group_permissions: ferroan_types::PERM_ALL_EFFECTIVE,
+        running: true,
+        perms_granter: Uuid::nil(),
+        perms_mask: 0,
+        ..crate::xml::blank_item(0)
+    }
+}
+
+/// A scene with one prim holding one object item, and the queue the frame
+/// thread admits into.
+///
+/// The prim carries the name the pin's failure text quotes (`m_host.ParentGroup`
+/// at Scene.Inventory.cs 3472) and the region carries the one parcel the item's
+/// owner holds: `can_rez_at` answers false with no parcel map at all
+/// (frame.rs 13347–13349), so without one the placement refuses before it ever
+/// reads the asset.
+fn rez_scene() -> (Scene, ScriptRezQueue) {
+    let (tx, rx) = script_rez_channel();
+    let mut group = cube(HOST, AT);
+    group.parts[0].shape.pcode = 9;
+    group.parts[0].name = "Prim".to_owned();
+    group.parts[0].owner_id = Uuid::from_u128(OWNER);
+    group.parts[0].items = vec![object_item()];
+    let mut scene = object_scene(
+        vec![group],
+        crate::culling::settings(true, false, 5000.0, 32.0),
+    );
+    scene.parcels = Some(Arc::new(crate::parcels::test_parcel_cover(
+        Uuid::from_u128(OWNER),
+        0,
+    )));
+    scene.script_rez_tx = tx;
+    (scene, rx)
+}
+
+fn request(item: &str, position: [f32; 3]) -> ScriptRezRequest {
+    ScriptRezRequest {
+        caller: SceneOwner::Part(Uuid::from_u128(HOST)),
+        item: item.to_owned(),
+        position,
+        velocity: [0.0; 3],
+        rotation: [0.0, 0.0, 0.0, 1.0],
+        parameter: 7,
+        at_root: false,
+    }
+}
+
+fn oneshot_pair() -> (
+    tokio::sync::oneshot::Sender<ScriptRezAnswer>,
+    tokio::sync::oneshot::Receiver<ScriptRezAnswer>,
+) {
+    tokio::sync::oneshot::channel()
+}
+
+/// The object document the worker hands back: the pin's own plain
+/// `<SceneObjectGroup>`, from Q73's fixture, so the plan reads what the C#
+/// region wrote and not what Ferroan's writer would.
+fn pin_asset() -> RezAsset {
+    let fixture: serde_json::Value =
+        serde_json::from_str(include_str!("../../../../../fixtures/rez/cases.json"))
+            .expect("the rez fixture is JSON");
+    fixture["assets"]
+        .as_object()
+        .expect("an asset table")
+        .values()
+        .map(|entry| entry["xml"].as_str().unwrap_or_default().to_owned())
+        .find(|xml| xml.starts_with("<SceneObjectGroup>"))
+        .map(|xml| RezAsset::Data(format!("{xml}\n").into_bytes()))
+        .expect("a plain SceneObjectGroup document")
+}
+
+/// One request through the frame loop's own dispatcher (frame.rs 7435–7441),
+/// the way `TerrainFrame::request` drives it: no heightmap, no terrain layers,
+/// no frame, no physics.
+fn dispatch(request: Request, scene: &mut Scene) -> bool {
+    answer(request, scene, None, &[], 0, no_physics(), None)
+}
+
+/// `ferroan_limit_hits_total{limit="<id>",action="refuse"}`.
+fn refusals(id: &str) -> u64 {
+    let prefix = format!("ferroan_limit_hits_total{{limit=\"{id}\",action=\"refuse\"}} ");
+    for line in ferroan_diag::metrics().lines() {
+        if let Some(rest) = line.strip_prefix(&prefix) {
+            return rest.parse().expect("the counter is a number");
+        }
+    }
+    0
+}
+
+#[test]
+fn a_refusal_answers_at_once_and_the_queue_stays_empty() {
+    let (scene, mut queue) = rez_scene();
+    let (tx, mut rx) = oneshot_pair();
+    scene.script_rez_call(request("nowhere", AT), tx);
+    let got = rx.try_recv().expect("a refusal answers without the queue");
+    assert_eq!(got.refusal, Some(Refusal::ItemNotFound));
+    assert!(
+        queue.try_recv().is_err(),
+        "a refusal must not reach the worker"
+    );
+}
+
+#[test]
+fn an_admitted_call_queues_the_hosts_facts_and_the_scenes_answers() {
+    let (scene, mut queue) = rez_scene();
+    scene.objects.set_bypass_permissions(false);
+    scene.objects.set_propagate_permissions(false);
+    let (tx, _rx) = oneshot_pair();
+    scene.script_rez_call(request("box", AT), tx);
+    let Ok((job, reply)) = queue.try_recv() else {
+        panic!("an admitted call must reach the worker");
+    };
+    assert_eq!(job.source_part, Uuid::from_u128(HOST));
+    assert_eq!(job.owner, Uuid::from_u128(OWNER));
+    assert_eq!(job.item.name, "box");
+    assert_eq!(job.item.asset_id, Uuid::from_u128(ASSET));
+    assert_eq!(job.position, AT);
+    assert_eq!(job.parameter, 7);
+    assert_eq!(job.group_name, "Prim");
+    // The three the scene answers, read at the call and carried on the job.
+    assert!(!job.bypass, "the stored bypass answer rides the job");
+    assert!(!job.propagate);
+    assert!(!job.die_at_edge);
+    // The reply is the caller's, and it is still open: the worker answers it.
+    assert!(reply.send(ScriptRezAnswer::job_queue()).is_ok());
+}
+
+#[test]
+fn the_queue_caps_at_sixteen_jobs_and_a_closed_queue_answers_the_same() {
+    // The refusal counter is process-global, so this test takes the lock in
+    // turn, as the buy and crossing bound tests do.
+    static SCRIPT_REZ_METRICS: Mutex<()> = Mutex::new(());
+    let _guard = SCRIPT_REZ_METRICS.lock().unwrap();
+
+    let (scene, mut queue) = rez_scene();
+    let before = refusals(ferroan_diag::REGION_SCRIPT_REZ_JOBS);
+    // The bound counts jobs in flight and not jobs buffered, so nothing is read
+    // while the loop runs: the sixteen go in and stay.
+    for _ in 0..SCRIPT_REZ_JOBS {
+        let (tx, _rx) = oneshot_pair();
+        scene.script_rez_call(request("box", AT), tx);
+    }
+    // Sixteen jobs are in flight; the seventeenth is refused and reported.
+    let (tx, mut rx) = oneshot_pair();
+    scene.script_rez_call(request("box", AT), tx);
+    let got = rx.try_recv().expect("a full queue answers at once");
+    assert_eq!(got.refusal, Some(Refusal::JobQueue));
+    assert_eq!(got.error, None, "the pin has no text for Ferroan's queue");
+    assert_eq!(got.sleep_ms, 0);
+    assert!(!got.rezzed());
+    assert_eq!(
+        refusals(ferroan_diag::REGION_SCRIPT_REZ_JOBS),
+        before + 1,
+        "the bound reports"
+    );
+    let mut held = 0;
+    while queue.try_recv().is_ok() {
+        held += 1;
+    }
+    assert_eq!(
+        held, SCRIPT_REZ_JOBS,
+        "the bound is jobs in flight, not jobs refused"
+    );
+
+    // A closed queue — the worker gone — answers the same refusal, and the
+    // caller is not left holding an answer nobody will send.
+    let (scene, queue) = rez_scene();
+    drop(queue);
+    let (tx, mut rx) = oneshot_pair();
+    scene.script_rez_call(request("box", AT), tx);
+    let got = rx.try_recv().expect("a closed queue answers at once");
+    assert_eq!(got.refusal, Some(Refusal::JobQueue));
+}
+
+#[test]
+fn the_placement_refuses_a_part_or_an_item_that_left_the_scene() {
+    // The queue is a window the pin does not have: `Scene.RezObject` reads
+    // `sourcePart.Inventory` on the calling thread. A part or an item that left
+    // inside it answers the pin's null rather than rezzing what the script never
+    // asked for.
+    //
+    // The asset is a real one, and the last case places with it: a missing
+    // asset refuses on its own (`a_missing_asset_is_the_pins_null`), so a test
+    // that refused for that reason would stay green with the guard deleted.
+    let (scene, mut queue) = rez_scene();
+    let job = {
+        let (tx, _rx) = oneshot_pair();
+        scene.script_rez_call(request("box", AT), tx);
+        queue.try_recv().expect("the job").0
+    };
+
+    // The item gone out of the prim: the job's snapshot names an item that is
+    // no longer there.
+    let mut gone_item = job.clone();
+    gone_item.item.id = Uuid::from_u128(0x9999);
+    let refused = scene.script_rez_place(gone_item, pin_asset());
+    assert_eq!(refused.refusal, Some(Refusal::RezFailed));
+    assert!(!refused.rezzed());
+
+    // The prim gone: its local id no longer resolves.
+    let mut gone_part = job.clone();
+    gone_part.caller = SceneOwner::Part(Uuid::from_u128(0x8888));
+    let refused = scene.script_rez_place(gone_part, pin_asset());
+    assert_eq!(refused.refusal, Some(Refusal::RezFailed));
+
+    // The same job with both still there places, so the two refusals above are
+    // the guard's and not the asset's.
+    let placed = scene.script_rez_place(job, pin_asset());
+    assert!(placed.rezzed(), "the asset must place on its own");
+    assert_eq!(placed.roots.len(), 1);
+}
+
+#[test]
+fn a_no_copy_item_leaves_the_prim_only_where_the_region_does_not_bypass() {
+    // 3364–3368 takes a no-copy item out before anything is placed, and the
+    // stored write is the frame's: the item leaves the prim and its inventory
+    // serial steps.
+    let asset = pin_asset();
+    for bypass in [true, false] {
+        let (scene, mut queue) = rez_scene();
+        scene.objects.set_bypass_permissions(bypass);
+        let job = {
+            let (tx, _rx) = oneshot_pair();
+            scene.script_rez_call(request("box", AT), tx);
+            let (mut job, _reply) = queue.try_recv().expect("the job");
+            // The item the call found is no-copy: `RezChecked`'s snapshot is
+            // the prim's own row, so clear Copy on it and on the row.
+            job.item.current_permissions &= !ferroan_types::PERM_COPY;
+            job.bypass = bypass;
+            job
+        };
+        let placed = scene.script_rez_place(job.clone(), asset.clone());
+        assert!(
+            placed.rezzed(),
+            "the object must place under bypass {bypass}"
+        );
+        assert_eq!(placed.roots.len(), 1);
+        let local = scene
+            .objects
+            .local_id_of_uuid(Uuid::from_u128(HOST))
+            .expect("the prim is in the scene");
+        let items = scene
+            .objects
+            .parts_of(local)
+            .map(|(part, _)| part.items.len())
+            .expect("the prim is in the scene");
+        if bypass {
+            assert_eq!(items, 1, "a bypassed region keeps the item");
+            assert!(!placed.consumed);
+        } else {
+            assert_eq!(items, 0, "3364–3368 took the item out");
+            assert!(placed.consumed);
+            assert_eq!(placed.consumed_id, Some(Uuid::from_u128(ITEM)));
+        }
+    }
+}
+
+/// The two dispatch arms a region's worker and a scene-call handler reach
+/// through, driven the way the frame loop drives them. Every test above calls
+/// the `Scene` methods directly; this one goes through `answer`, the frame
+/// loop's own dispatcher, so the wiring between the request, the queue and the
+/// stored write is covered as well — and the answer the caller holds is the one
+/// the worker sent on the reply the call carried.
+#[test]
+fn the_dispatch_arms_carry_a_call_and_the_workers_asset() {
+    let (mut scene, mut queue) = rez_scene();
+    scene.objects.set_bypass_permissions(false);
+
+    // A refusal leaves on the caller's own reply and never reaches the queue.
+    let (caller, got) = oneshot_pair();
+    assert!(dispatch(
+        Request::ScriptRez {
+            request: Box::new(request("nowhere", AT)),
+            reply: caller,
+        },
+        &mut scene,
+    ));
+    let refused = got.blocking_recv().expect("the refusal answers the caller");
+    assert_eq!(refused.refusal, Some(Refusal::ItemNotFound));
+    assert!(
+        queue.try_recv().is_err(),
+        "a refusal must not reach the worker"
+    );
+
+    // An admitted call reaches the queue carrying the caller's reply, and the
+    // worker's asset comes back through the second arm as the rezzed group.
+    let (caller, got) = oneshot_pair();
+    assert!(dispatch(
+        Request::ScriptRez {
+            request: Box::new(request("box", AT)),
+            reply: caller,
+        },
+        &mut scene,
+    ));
+    let (job, reply) = queue.try_recv().expect("the admitted job");
+    assert!(dispatch(
+        Request::ScriptRezAsset {
+            job: Box::new(job),
+            reply,
+            asset: pin_asset(),
+        },
+        &mut scene,
+    ));
+    let placed = got.blocking_recv().expect("the worker answers the caller");
+    assert!(placed.rezzed());
+    assert_eq!(placed.roots.len(), 1);
+    assert_eq!(
+        placed.sleep_ms,
+        crate::script_rez::SLEEP_MS,
+        "6496 leaves the sleep on a success too"
+    );
+    let local = scene
+        .objects
+        .local_id_of_uuid(Uuid::from_u128(HOST))
+        .expect("the prim is in the scene");
+    assert_eq!(
+        scene
+            .objects
+            .parts_of(local)
+            .map(|(part, _)| part.items.len()),
+        Some(1),
+        "a copyable item stays in the prim whatever the bypass answer"
+    );
+}

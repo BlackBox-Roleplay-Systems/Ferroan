@@ -129,7 +129,8 @@ pub const SLEEP_MS: u64 = 100;
 pub const ERROR_INVALID_POSITION: &str = "Unable to create requested object. Position is invalid.";
 
 /// The 10 m rule's text (`LSLSystemAPI.cs` 6468).
-pub const ERROR_DISTANCE: &str = "Unable to create requested object. Position exceeds 10m distance limit.";
+pub const ERROR_DISTANCE: &str =
+    "Unable to create requested object. Position exceeds 10m distance limit.";
 
 /// `PCode.Primitive`. `ClearPartAttachmentData` zeroes every part's shape
 /// state only for it, and not for a tree (`SceneObjectGroup.cs` 476–490), the
@@ -184,7 +185,9 @@ impl Refusal {
                 "Unable to create requested object. Inventory item '{item}' is something other than an object."
             )),
             Self::RezFailed => Some(format!(
-                "Object '{group}' is unable to create object '{item}' at <{}, {}, {}>. The object failed to rez",
+                // 6492–6493 join `spos` with a bare comma, so the position
+                // reads `<12,14,0>` and not `<12, 14, 0>`.
+                "Object '{group}' is unable to create object '{item}' at <{},{},{}>. The object failed to rez",
                 round_coord(position[0]),
                 round_coord(position[1]),
                 round_coord(position[2]),
@@ -950,7 +953,13 @@ mod tests {
     /// `checked` on a one-item prim, the shape every case below starts from.
     fn admit(item: &str, position: [f32; 3]) -> Stage {
         let part = host(vec![object_item()]);
-        checked(&request(item, position), Some(&part), ROT, part.uuid, config())
+        checked(
+            &request(item, position),
+            Some(&part),
+            ROT,
+            part.uuid,
+            config(),
+        )
     }
 
     #[test]
@@ -1138,7 +1147,9 @@ mod tests {
         assert_eq!(answer.refusal, Some(Refusal::NotAnObject));
         assert_eq!(
             answer.error.as_deref(),
-            Some("Unable to create requested object. Inventory item 'note' is something other than an object.")
+            Some(
+                "Unable to create requested object. Inventory item 'note' is something other than an object."
+            )
         );
         assert_eq!(answer.sleep_ms, 0);
     }
@@ -1148,10 +1159,7 @@ mod tests {
         // `FindInventoryItem(name, -1)` walks any type, so a notecard named
         // `box` ahead of the object answers the not-an-object refusal rather
         // than rezzing the object behind it.
-        let part = host(vec![
-            task_item("box", 7, PERM_COPY),
-            object_item(),
-        ]);
+        let part = host(vec![task_item("box", 7, PERM_COPY), object_item()]);
         let Stage::Refused(answer) = checked(
             &request("box", [0.0; 3]),
             Some(&part),
@@ -1266,7 +1274,12 @@ mod tests {
         // failure text. The plan answers the null.
         assert!(plan(&job_for(source_item()), &RezAsset::Missing, &mut Allow).is_none());
         assert!(
-            plan(&job_for(source_item()), &RezAsset::Data(Vec::new()), &mut Allow).is_none(),
+            plan(
+                &job_for(source_item()),
+                &RezAsset::Data(Vec::new()),
+                &mut Allow
+            )
+            .is_none(),
             "an empty document is the pin's null too"
         );
     }
@@ -1302,8 +1315,8 @@ mod tests {
     fn a_no_copy_item_is_consumed_only_when_the_scene_does_not_bypass() {
         // 3364–3368: `BypassPermissions()` true keeps the item, false takes a
         // no-copy one out before anything is placed.
-        let bypassed = plan(&job_for(source_item()), &pin_asset(), &mut Allow)
-            .expect("the plan must place");
+        let bypassed =
+            plan(&job_for(source_item()), &pin_asset(), &mut Allow).expect("the plan must place");
         assert!(!bypassed.consumed);
         assert_eq!(bypassed.consumed_id, None);
 
@@ -1371,17 +1384,19 @@ mod tests {
         std::fs::copy(&seeded, &path).unwrap();
         let connection = format!("Data Source={};Version=3", path.display());
         let region = Uuid::from_u128(0x450d);
-        let pool = ferroan_db::Pool::open(ferroan_db::Backend::Sqlite, &connection, &["RegionStore"])
-            .await
-            .unwrap();
+        let pool =
+            ferroan_db::Pool::open(ferroan_db::Backend::Sqlite, &connection, &["RegionStore"])
+                .await
+                .unwrap();
         crate::persist::save_groups(&pool, region, &[group, edged])
             .await
             .unwrap();
         pool.close().await;
 
-        let pool = ferroan_db::Pool::open(ferroan_db::Backend::Sqlite, &connection, &["RegionStore"])
-            .await
-            .unwrap();
+        let pool =
+            ferroan_db::Pool::open(ferroan_db::Backend::Sqlite, &connection, &["RegionStore"])
+                .await
+                .unwrap();
         let reloaded = crate::objects::load_objects(&pool, region).await.unwrap();
         pool.close().await;
 
@@ -1407,6 +1422,62 @@ mod tests {
             marked.parts[0].die_at_edge,
             "3446–3449 set the part's flag and the store carries it"
         );
+    }
+
+    /// `Refusal::error` and `Refusal::sleep_ms` as one table against the pin's
+    /// six answers. [`Refusal::RezFailed`] is the production path's common
+    /// refusal — a missing asset, a document that does not read as one object,
+    /// a `CanRezObject` refusal — and `fixtures/script-oracle/script-rez.txt`'s
+    /// `noasset` section reaches it through the pin, whose shout is this text
+    /// behind `ShoutError`'s own prefix (`LSLSystemAPI.cs` 658-662). The table
+    /// pins the two things the recording's one position cannot: the midpoint
+    /// rounding of a coordinate and the bare comma between them.
+    #[test]
+    fn every_refusal_carries_the_pins_text_and_its_one_sleep() {
+        // 6492–6493: `(int)Math.Round(pos.X)` of each coordinate, joined with a
+        // bare comma, so the position reads `<12,14,0>` and not `<12, 14, 0>`.
+        // `Math.Round(double)` sends a midpoint to the even integer, so 12.5
+        // rounds to 12 and 13.5 to 14, and -0.5 rounds to 0: a truncating, a
+        // half-up or a spaced formatting answers one of those differently.
+        assert_eq!(
+            Refusal::RezFailed.error("box", "Prim", [12.5, 13.5, -0.5]),
+            Some(
+                "Object 'Prim' is unable to create object 'box' at <12,14,0>. The object failed to rez"
+                    .to_owned()
+            )
+        );
+        // The texts that quote the call's own name, the two constants, and the
+        // one refusal the pin has no text for.
+        assert_eq!(
+            Refusal::ItemNotFound.error("box", "Prim", [0.0; 3]),
+            Some("Unable to create requested object. Inventory item 'box' not found.".to_owned())
+        );
+        assert_eq!(
+            Refusal::NotAnObject.error("note", "Prim", [0.0; 3]),
+            Some(
+                "Unable to create requested object. Inventory item 'note' is something other than an object."
+                    .to_owned()
+            )
+        );
+        assert_eq!(
+            Refusal::InvalidRotation.error("box", "Prim", [0.0; 3]),
+            Some(ERROR_INVALID_POSITION.to_owned())
+        );
+        assert_eq!(
+            Refusal::Distance.error("box", "Prim", [0.0; 3]),
+            Some(ERROR_DISTANCE.to_owned())
+        );
+        assert_eq!(Refusal::JobQueue.error("box", "Prim", [0.0; 3]), None);
+
+        // 6456–6497 leaves the 100 ms on the missing item alone. A placed object
+        // sleeps too (6496), and that sleep is the answer's and not a refusal's.
+        assert_eq!(Refusal::ItemNotFound.sleep_ms(), SLEEP_MS);
+        assert_eq!(
+            Refusal::RezFailed.sleep_ms(),
+            0,
+            "6490–6495 shouts and returns with no sleep"
+        );
+        assert_eq!(Refusal::JobQueue.sleep_ms(), 0, "Ferroan's own refusal");
     }
 
     fn source_item() -> RezSourceItem {
