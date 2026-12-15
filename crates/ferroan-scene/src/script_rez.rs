@@ -1,0 +1,853 @@
+// Copyright (c) Contributors, http://opensimulator.org/
+// See CONTRIBUTORS.TXT for a full list of copyright holders.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//     * Redistributions of source code must retain the above copyright
+//       notice, this list of conditions and the following disclaimer.
+//     * Redistributions in binary form must reproduce the above copyright
+//       notice, this list of conditions and the following disclaimer in the
+//       documentation and/or other materials provided with the distribution.
+//     * Neither the name of the OpenSimulator Project nor the
+//       names of its contributors may be used to endorse or promote products
+//       derived from this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE DEVELOPERS ``AS IS'' AND ANY
+// EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+// WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE CONTRIBUTORS BE LIABLE FOR ANY
+// DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+// (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+// LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+// ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+// (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+// SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// The check order, the four error texts and the two sleeps of [`checked`] are
+// ported from Source/Phlox.ScriptEngine/LSLSystemAPI.cs, which carries a
+// second notice:
+//
+// Copyright (c) InWorldz Halcyon Developers
+// Copyright (c) Contributors, http://opensimulator.org/
+// Copyright (c) 2015, InWorldz Halcyon Developers
+//
+// under the same BSD-3-Clause terms (see licenses/Halcyon.txt and
+// licenses/OpenSimulator-BSD-3-Clause.txt).
+//
+// Ported to Rust for Ferroan from
+//   Source/Phlox.ScriptEngine/LSLSystemAPI.cs
+//     (llRezObject 6403–6404, llRezAtRoot 6406–6407, RezObjectInternal
+//      6409–6446, RezChecked 6456–6497, OwnerBlockedFromRezzing 6523–6524,
+//      RezRotationIsNaN 6530–6535, FindInventoryItem 19519–19527,
+//      ScriptSleep 241–250, ShoutError 658–662)
+//   Source/OpenSim.Region.Framework/Scenes/Scene.Inventory.cs
+//     (RezObject 3336–3341 and 3343–3480, the eleven-parameter overload the
+//      Phlox call at 6485–6488 matches)
+//   Source/OpenSim.Region.Framework/Scenes/SceneObjectPartInventory.cs
+//     (GetRezReadySceneObjects 1239–1326, CreateScriptInstances 369–387)
+//   Source/OpenSim.Region.Framework/Scenes/Scene.Permissions.cs
+//     (CanRezObject 251–262, BypassPermissions 222–234,
+//      PropagatePermissions 236–248)
+//   Source/OpenSim.Region.Framework/Scenes/SceneGraph.cs
+//     (AddNewSceneObject 400–423)
+//   Source/OpenSim.Region.Framework/Scenes/SceneObjectGroup.cs
+//     (ClearPartAttachmentData 476–490, UpdateGroupRotationR 5973–5976,
+//      DieAtVoidEdge 826–836)
+//   Source/OpenSim.Region.Framework/Scenes/SceneObjectPart.cs
+//     (UpdateRotation 5188–5199)
+//   Source/OpenSim.Framework/Util.cs (GetDistanceTo 281–283)
+//   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+// Ferroan changes: Copyright (c) 2026 Ferroan contributors,
+// SPDX-License-Identifier: MIT
+
+//! Rez an object out of a prim's task inventory (Q450d, P4.G6.4d): the
+//! `fromTaskID` non-zero path of `Scene.RezObject`, which is what
+//! `llRezObject` and `llRezAtRoot` reach through `RezChecked`. Q73
+//! ([`crate::inventory_rez`]) ported the agent's own-inventory half of the
+//! same packet path; this is the script half, and the two differ exactly where
+//! the row names: the item is read from the **prim's** task inventory, a
+//! no-copy one leaves it **before** placement (`Scene.Inventory.cs`
+//! 3364–3368) rather than after it through `DoPostRezWhenFromItem`, the rezzer
+//! is the source part (3422–3426), `DieAtVoidEdge` follows
+//! `ScriptRezzedObjectsDieAtEdge` (3448–3449), and the group's scripts start
+//! with the call's parameter (3472).
+//!
+//! This module is the plan and nothing else. [`crate::TerrainFrame`] owns the
+//! call that runs it and the stored-scene writes and the viewer offer it
+//! reports; the region's script-rez worker owns the one read the frame thread
+//! cannot make, the object asset (D39).
+//!
+//! Two seams are left open on purpose, and each is named in docs/found/Q450d.md
+//! and in the row's READY block:
+//!
+//! * **The scripts of a rezzed object do not start.** The pin's
+//!   `group.CreateScriptInstances(param, true, DefaultScriptEngine, 3)` (3472)
+//!   is Q450b's. [`RezScriptItem`] is what it would start and
+//!   [`ScriptRezAnswer::start_parameter`] the parameter it would hand them.
+//! * **`object_rez` is not posted.** `PostObjectRez` (6418–6424) is Q450c's
+//!   channel. [`ScriptRezAnswer::roots`] is what it would carry, one entry per
+//!   rezzed group in the pin's order.
+//!
+//! The LSL functions are not bound here: Q450 binds `llRezObject`,
+//! `llRezAtRoot`, `llRezObjectWithParams` and `llGodLikeRezObject` onto this
+//! call. `llRezObjectWithParams`'s `REZ_*` rule list (`LSLSystemAPI.cs`
+//! 21270–21360) and the start string it stores at 6437 are its own, and
+//! [`ScriptRezAnswer::start_parameter`] carries only the integer the two
+//! plain calls pass.
+//!
+//! The pin's first check, `OwnerBlockedFromRezzing()` (6458–6462,
+//! 6523–6524), asks the core's `IBlockedOwnerModule` and refuses a blocked
+//! owner silently with [`SLEEP_MS`]. Ferroan registers no such module, so the
+//! request answers null and the expression is false: the unblocked branch is
+//! this row's answer, as docs/plans/PHASE4-FUNCTIONS-STAGE2.md section 1 rules
+//! for a module a row names and none supplies. A Phase 5 row that supplies the
+//! module adds the branch and its sleep.
+
+use ferroan_diag::{Kind, REGION_SCRIPT_REZ_ITEM_BYTES, refuse};
+use ferroan_scripting::{MAX_STRING_LEN, SceneOwner};
+use ferroan_types::{PERM_COPY, PERM_SLAM};
+use uuid::Uuid;
+
+use crate::inventory_rez::{
+    ITEM_FLAG_OVERWRITE_EVERYONE, ITEM_FLAG_OVERWRITE_GROUP, ITEM_FLAG_OVERWRITE_NEXT_OWNER,
+    RezAsset, apply_next_owner_permissions, change_inventory_owner, objects_to_rez, reset_ids,
+    set_absolute_position, set_group, trim_permissions,
+};
+use crate::objects::InventoryItem;
+use crate::{ObjectGroup, ObjectPart};
+
+/// `Util.GetDistanceTo(pos, m_host.AbsolutePosition) > 10f`
+/// (`LSLSystemAPI.cs` 6466).
+pub const DISTANCE_LIMIT: f32 = 10.0;
+
+/// The `ScriptSleep(100)` the pin leaves on three of its answers
+/// (`LSLSystemAPI.cs` 241–250, 6460, 6476 and 6496): a blocked owner, a
+/// missing item and a successful rez. Every other answer costs it nothing.
+pub const SLEEP_MS: u64 = 100;
+
+/// `RezRotationIsNaN`'s text (`LSLSystemAPI.cs` 6533).
+pub const ERROR_INVALID_POSITION: &str = "Unable to create requested object. Position is invalid.";
+
+/// The 10 m rule's text (`LSLSystemAPI.cs` 6468).
+pub const ERROR_DISTANCE: &str = "Unable to create requested object. Position exceeds 10m distance limit.";
+
+/// `PCode.Primitive`. `ClearPartAttachmentData` zeroes every part's shape
+/// state only for it, and not for a tree (`SceneObjectGroup.cs` 476–490), the
+/// same test [`crate::inventory_rez`]'s placement loop runs.
+const PCODE_PRIM: u8 = 9;
+
+/// Why a script rez answered what it did. Each variant names the line that
+/// produces it; [`Refusal::error`] gives the text the pin shouts on
+/// DEBUG_CHANNEL 2147483647 (`ShoutError` 658–662) or `None` where it is
+/// silent, and [`Refusal::sleep_ms`] the delay `ScriptSleep` leaves on the
+/// call's return.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    /// `RezRotationIsNaN` (6463, 6530–6535): a NaN component in the
+    /// rotation. It runs before the distance rule and is silent about the
+    /// position.
+    InvalidRotation,
+    /// The 10 m rule (6466–6469): the position is more than
+    /// [`DISTANCE_LIMIT`] from the calling part's absolute position.
+    Distance,
+    /// `FindInventoryItem` answered null (6472–6477): the prim's task
+    /// inventory holds no item of that name. The one refusal that sleeps.
+    ItemNotFound,
+    /// The item is not an `AssetType.Object` (6479–6482).
+    NotAnObject,
+    /// `World.RezObject` answered null or empty (6490–6495): the asset is
+    /// missing or empty, the document does not read as one object,
+    /// `CanRezObject` refused, or the scene cannot hold what the asset
+    /// describes. The item stays.
+    RezFailed,
+    /// **Ferroan's own, not the pin's.** The region's script-rez queue is full
+    /// or closed, so the asset was never read and nothing can be rezzed. The
+    /// pin has no queue: `RezObject` runs to completion on the calling
+    /// thread. Reported through [`ferroan_diag::REGION_SCRIPT_REZ_JOBS`]; the
+    /// item stays and the call carries no roots.
+    JobQueue,
+}
+
+impl Refusal {
+    /// The text the pin shouts for this refusal, and `None` where it is
+    /// silent. `item` is the call's own inventory name, `group` the calling
+    /// prim's group name and `position` the requested one; the last two are
+    /// quoted only by [`Refusal::RezFailed`].
+    pub fn error(self, item: &str, group: &str, position: [f32; 3]) -> Option<String> {
+        match self {
+            Self::InvalidRotation => Some(ERROR_INVALID_POSITION.to_owned()),
+            Self::Distance => Some(ERROR_DISTANCE.to_owned()),
+            Self::ItemNotFound => Some(format!(
+                "Unable to create requested object. Inventory item '{item}' not found."
+            )),
+            Self::NotAnObject => Some(format!(
+                "Unable to create requested object. Inventory item '{item}' is something other than an object."
+            )),
+            Self::RezFailed => Some(format!(
+                "Object '{group}' is unable to create object '{item}' at <{}, {}, {}>. The object failed to rez",
+                round_coord(position[0]),
+                round_coord(position[1]),
+                round_coord(position[2]),
+            )),
+            Self::JobQueue => None,
+        }
+    }
+
+    /// The `ScriptSleep(100)` the pin leaves on this refusal
+    /// (`LSLSystemAPI.cs` 6456–6497). The missing item is the only refusal
+    /// that sleeps; the blocked owner's silent refusal at 6460 does too, and
+    /// that branch is unreachable here (the module doc).
+    pub fn sleep_ms(self) -> u64 {
+        match self {
+            Self::ItemNotFound => SLEEP_MS,
+            Self::InvalidRotation
+            | Self::Distance
+            | Self::NotAnObject
+            | Self::RezFailed
+            | Self::JobQueue => 0,
+        }
+    }
+}
+
+/// `(int)Math.Round(pos.X)` of the failure text (`LSLSystemAPI.cs` 6492).
+/// `Math.Round(double)` sends a midpoint to the even integer and the cast then
+/// truncates toward zero. Rust's `as i32` saturates where C#'s unchecked cast
+/// is undefined, and a region coordinate reaches neither edge.
+fn round_coord(value: f32) -> i32 {
+    f64::from(value).round_ties_even() as i32
+}
+
+/// One `llRezObject` or `llRezAtRoot` call, as the frame's internal request.
+/// `caller` is the pin's `m_host`: the part the calling script lives in, by
+/// UUID for a region-start session and by local id for a rezzed script's —
+/// the two a [`SceneOwner`] already names.
+#[derive(Clone, Debug)]
+pub struct ScriptRezRequest {
+    /// The part that calls. A part the scene does not hold is the pin's null
+    /// host (6464) and answers [`Refusal::RezFailed`].
+    pub caller: SceneOwner,
+    /// The inventory item's name, compared against the part's task inventory
+    /// as `FindInventoryItem` does (`LSLSystemAPI.cs` 19519–19527).
+    pub item: String,
+    /// `pos`, the rez position in region coordinates.
+    pub position: [f32; 3],
+    /// `vel`, applied as an impulse to a physical root and nowhere else
+    /// (`SceneGraph.cs` 415–420).
+    pub velocity: [f32; 3],
+    /// `rot`, never null on the LSL path: both calls hand the engine's own
+    /// quaternion through (6403–6407, 6485–6488).
+    pub rotation: [f32; 4],
+    /// `param`, the start parameter `CreateScriptInstances` would hand the
+    /// rezzed object's scripts (3472).
+    pub parameter: i32,
+    /// `atRoot`: `llRezAtRoot`'s true. It moves the position only for a group
+    /// of more than one prim (3376–3420), which the scene cannot add after
+    /// startup, so it changes nothing here and is carried for the binding's
+    /// shape.
+    pub at_root: bool,
+}
+
+/// The task-inventory item the rez reads, as `FindInventoryItem` returned it:
+/// the snapshot the pin carries through `GetRezReadySceneObjects` and the
+/// placement, and every field this row reads off `TaskInventoryItem`.
+#[derive(Clone, Debug)]
+pub struct RezSourceItem {
+    /// `TaskInventoryItem.ItemID`, the id the no-copy removal takes.
+    pub id: Uuid,
+    /// `TaskInventoryItem.AssetID`, the object asset the rez reads.
+    pub asset_id: Uuid,
+    /// `TaskInventoryItem.Name`, which renames the rezzed root (1277).
+    pub name: String,
+    /// `TaskInventoryItem.Description`, which renames the rezzed root (1278).
+    pub description: String,
+    /// `CurrentPermissions`: the no-copy test at 3366 and the slam test at
+    /// 1284.
+    pub current_permissions: u32,
+    /// `NextPermissions`, under `ObjectOverwriteNextOwner`.
+    pub next_permissions: u32,
+    /// `EveryonePermissions`, under `ObjectOverwriteEveryone`.
+    pub everyone_permissions: u32,
+    /// `GroupPermissions`, under `ObjectOverwriteGroup`.
+    pub group_permissions: u32,
+    /// `Flags`: the slam bit at 1284 and the three overwrite bits.
+    pub flags: u32,
+}
+
+impl RezSourceItem {
+    /// `(item.CurrentPermissions & (uint)PermissionMask.Copy) == 0` (3366).
+    fn no_copy(&self) -> bool {
+        self.current_permissions & PERM_COPY == 0
+    }
+
+    /// `(item.CurrentPermissions & PermissionMask.Slam) != 0 || (item.Flags &
+    /// InventoryItemFlags.ObjectSlamPerm) != 0` (1284).
+    fn slam(&self) -> bool {
+        self.current_permissions & PERM_SLAM != 0
+            || self.flags & crate::take::ITEM_FLAG_SLAM_PERM != 0
+    }
+}
+
+/// One script item of a rezzed group, as `CreateScriptInstances`
+/// (`SceneObjectPartInventory.cs` 369–387) would start it: every item the
+/// inventory holds in its script map, each handed the same start parameter.
+/// **Q450b owns starting them.** This row names what it would start.
+#[derive(Clone, Debug)]
+pub struct RezScriptItem {
+    /// The part that stores it.
+    pub part: Uuid,
+    /// `TaskInventoryItem.ItemID`.
+    pub item: Uuid,
+    /// `TaskInventoryItem.Name`.
+    pub name: String,
+    /// `TaskInventoryItem.AssetID`, the script source the region fetches.
+    pub asset_id: Uuid,
+    /// `TaskInventoryItem.ScriptRunning`, the running flag a start reads.
+    pub running: bool,
+}
+
+/// What one call answered. `roots` is the pin's `result`:
+/// `RezObjectInternal` keeps the **last** rezzed group's root key
+/// (6439–6445) and posts `object_rez` once per group with it, so a successful
+/// one-part rez carries exactly one and a refused one carries none.
+#[derive(Clone, Debug)]
+pub struct ScriptRezAnswer {
+    /// Every rezzed group's root uuid, in the pin's order. Empty on a refusal.
+    pub roots: Vec<Uuid>,
+    /// Why the call answered what it did, and `None` on success.
+    pub refusal: Option<Refusal>,
+    /// The text the pin shouts for that refusal on DEBUG_CHANNEL 2147483647,
+    /// and `None` where it is silent.
+    pub error: Option<String>,
+    /// The `ScriptSleep(100)` the pin leaves on the call's return:
+    /// [`SLEEP_MS`] on a missing item and on a success, 0 on every other.
+    pub sleep_ms: u64,
+    /// `Scene.RezObject` 3364–3368 took the item out of the prim's inventory
+    /// before placing anything. The stored-scene write is the frame's.
+    pub consumed: bool,
+    /// The no-copy item's id, when [`ScriptRezAnswer::consumed`] is true.
+    pub consumed_id: Option<Uuid>,
+    /// **Q450b's seam**: every script item of every placed group, group
+    /// order then inventory order. Nothing starts them on this row.
+    pub scripts: Vec<RezScriptItem>,
+    /// **Q450b's seam**: the start parameter `CreateScriptInstances(param, …)`
+    /// receives (3472), the integer Q508's `llGetStartParameter` would read
+    /// back.
+    pub start_parameter: i32,
+}
+
+impl ScriptRezAnswer {
+    /// The region's script-rez queue refused the job: Ferroan's own refusal,
+    /// silent, with no roots and nothing consumed.
+    pub fn job_queue() -> Self {
+        Self {
+            roots: Vec::new(),
+            refusal: Some(Refusal::JobQueue),
+            error: None,
+            sleep_ms: 0,
+            consumed: false,
+            consumed_id: None,
+            scripts: Vec::new(),
+            start_parameter: 0,
+        }
+    }
+
+    pub(crate) fn refused(refusal: Refusal, item: &str, group: &str, position: [f32; 3]) -> Self {
+        let error = refusal.error(item, group, position);
+        let sleep_ms = refusal.sleep_ms();
+        Self {
+            roots: Vec::new(),
+            refusal: Some(refusal),
+            error,
+            sleep_ms,
+            consumed: false,
+            consumed_id: None,
+            scripts: Vec::new(),
+            start_parameter: 0,
+        }
+    }
+
+    /// Whether the call rezzed anything.
+    pub fn rezzed(&self) -> bool {
+        !self.roots.is_empty()
+    }
+}
+
+/// What [`checked`] left for the region's worker. The asset is the one thing
+/// the frame thread cannot read (D39), so a call that reaches it is a job.
+#[derive(Clone, Debug)]
+pub struct RezJob {
+    /// The part that called, re-resolved on the frame thread when the asset
+    /// comes back.
+    pub caller: SceneOwner,
+    /// The calling part's own uuid: `sourcePart.UUID`, the `RezzerID` a script
+    /// rez stamps (3422–3426).
+    pub source_part: Uuid,
+    /// The item the lookup resolved. The pin carries the one
+    /// `TaskInventoryItem` it found and never re-reads it, so the snapshot is
+    /// the faithful copy; the frame re-resolves the *part*, and a part that
+    /// left the scene in the queue's window answers [`Refusal::RezFailed`].
+    pub item: RezSourceItem,
+    pub position: [f32; 3],
+    pub velocity: [f32; 3],
+    pub rotation: [f32; 4],
+    pub parameter: i32,
+    pub at_root: bool,
+    /// `m_host.OwnerID`, the `newowner` the call passes (6487).
+    pub owner: Uuid,
+    /// `m_host.GroupID`, the `newgroup` the call passes (6487).
+    pub group: Uuid,
+    /// `m_host.ParentGroup.Name`, quoted by the failure text (6493): the root's
+    /// name, which for the one-part group this row adds is the part's own.
+    pub group_name: String,
+    /// `Permissions.BypassPermissions()` (`Scene.Permissions.cs` 222–234).
+    /// **True with no handler subscribed**, which is the module-less answer and
+    /// not a production one: `PermissionsModule` answers its own configured
+    /// value (692–695), and under a bypass a no-copy item is never consumed.
+    pub bypass: bool,
+    /// `Permissions.PropagatePermissions()` (236–248). True with no handler;
+    /// the module answers `m_propagatePermissions` and false under a bypass
+    /// (684–690).
+    pub propagate: bool,
+    /// `Scene.ScriptRezzedObjectsDieAtEdge` (`Scene.cs` 269, 1172), read from
+    /// `[EntityTransfer]` and false in the shipped ini
+    /// (`RegionServerDefaults.ini` 1023). Ferroan reads no `[EntityTransfer]`
+    /// section, so the frame's own default is the pin's.
+    pub die_at_edge: bool,
+}
+
+/// What [`checked`] answered: either a final refusal or a job.
+#[derive(Clone, Debug)]
+pub enum Stage {
+    /// `RezChecked` refused before the asset was read. The answer is final and
+    /// the item stays.
+    Refused(ScriptRezAnswer),
+    /// Every check that reads no asset passed. The region's worker fetches
+    /// [`RezJob::item`]'s asset id and hands it to [`plan`].
+    Job(RezJob),
+}
+
+/// The scene's two permission answers and its edge rule, the three the plan
+/// reads that the job does not carry. [`Scene::Permissions`] answers all three
+/// from handlers, and Ferroan's stored scene carries the two a region sets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RezConfig {
+    /// `Permissions.BypassPermissions()`.
+    pub bypass: bool,
+    /// `Permissions.PropagatePermissions()`.
+    pub propagate: bool,
+    /// `Scene.ScriptRezzedObjectsDieAtEdge`.
+    pub die_at_edge: bool,
+}
+
+/// `RezChecked`'s six checks in the pin's order (`LSLSystemAPI.cs` 6456–6483),
+/// the ones that read no asset. `host` is the resolved calling part,
+/// `root_rotation` its group's root part rotation, `source` the part's own
+/// uuid, and `config` the scene's three answers.
+///
+/// A host the scene does not hold is the pin's null host (6464): the answer is
+/// [`Refusal::RezFailed`] with the empty group name, which is what the pin's
+/// null produces once `RezChecked` formats its text — a null host never
+/// reaches 6493, so this row's null-host answer carries no text and the caller
+/// reads the refusal alone. **Divergence recorded**: the pin returns null
+/// silently at 6464 and shouts nothing, so [`Refusal::error`] is `None` for it
+/// and [`Refusal::RezFailed`]'s text belongs to the 6490–6495 case alone. The
+/// two share a variant because the pin shares an observable: a null `rezzed`.
+pub fn checked(
+    request: &ScriptRezRequest,
+    host: Option<&ObjectPart>,
+    root_rotation: [f32; 4],
+    source: Uuid,
+    config: RezConfig,
+) -> Stage {
+    // `RezRotationIsNaN(rot)` (6460, 6523–6535) runs before the null-host
+    // check at 6464, and reads no host: a script whose prim is gone still
+    // shouts the invalid-position text for a NaN rotation. The order is the
+    // pin's, so a NaN rotation answered against a null host says the same
+    // thing the pin says.
+    if request.rotation.iter().any(|component| component.is_nan()) {
+        return Stage::Refused(ScriptRezAnswer::refused(
+            Refusal::InvalidRotation,
+            &request.item,
+            "",
+            request.position,
+        ));
+    }
+    let Some(host) = host else {
+        // `m_host == null || World == null` (6464): null, silently. The pin
+        // never reaches 6493 from here, so the answer carries no text and the
+        // caller reads the refusal alone.
+        return Stage::Refused(ScriptRezAnswer {
+            roots: Vec::new(),
+            refusal: Some(Refusal::RezFailed),
+            error: None,
+            sleep_ms: 0,
+            consumed: false,
+            consumed_id: None,
+            scripts: Vec::new(),
+            start_parameter: 0,
+        });
+    };
+    // `Util.GetDistanceTo(pos, m_host.AbsolutePosition)` (6466–6469). A part's
+    // absolute position is its group's for a root part and the group's plus its
+    // rotated offset for a child (`SceneObjectPart.cs` 1367–1374), and
+    // `GroupPosition` reports the root's group position for every part of a
+    // group (873–895), which is what Ferroan stores in each part's
+    // `group_position`. The caller supplies the root's rotation, the only pose
+    // a part alone does not carry.
+    let absolute = if host.parent_id == 0 {
+        host.group_position
+    } else {
+        let turned = crate::motion::rotate_by_quat(host.offset, root_rotation);
+        [
+            host.group_position[0] + turned[0],
+            host.group_position[1] + turned[1],
+            host.group_position[2] + turned[2],
+        ]
+    };
+    if distance_to(request.position, absolute) > DISTANCE_LIMIT {
+        return Stage::Refused(ScriptRezAnswer::refused(
+            Refusal::Distance,
+            &request.item,
+            "",
+            request.position,
+        ));
+    }
+    // The item name is the one text a caller supplies and the job copies, so
+    // it is bounded before the copy (docs/LIMITS.md,
+    // `region.script-rez-item-bytes`). Past it the answer is the lookup's
+    // miss: no task-inventory row the pin's own column can hold carries a
+    // name that long, and 4096 is the engine's ceiling on one LSL string
+    // (`MAX_STRING_LEN`), so no LSL caller reaches it.
+    if request.item.len() as u64 > ITEM_NAME_BYTES {
+        refuse(
+            REGION_SCRIPT_REZ_ITEM_BYTES,
+            Kind::Hard,
+            ITEM_NAME_BYTES,
+            request.item.len() as u64,
+            "script rez",
+        );
+        return Stage::Refused(ScriptRezAnswer::refused(
+            Refusal::ItemNotFound,
+            "",
+            "",
+            request.position,
+        ));
+    }
+    let Some(item) = find_inventory_item(&host.items, &request.item) else {
+        return Stage::Refused(ScriptRezAnswer::refused(
+            Refusal::ItemNotFound,
+            &request.item,
+            "",
+            request.position,
+        ));
+    };
+    if item.asset_type != crate::take::ASSET_TYPE_OBJECT {
+        return Stage::Refused(ScriptRezAnswer::refused(
+            Refusal::NotAnObject,
+            &request.item,
+            "",
+            request.position,
+        ));
+    }
+    Stage::Job(RezJob {
+        caller: request.caller,
+        source_part: source,
+        item: RezSourceItem {
+            id: item.item_id,
+            asset_id: item.asset_id,
+            name: item.name.clone(),
+            description: item.description.clone(),
+            current_permissions: item.current_permissions,
+            next_permissions: item.next_permissions,
+            everyone_permissions: item.everyone_permissions,
+            group_permissions: item.group_permissions,
+            flags: item.flags,
+        },
+        position: request.position,
+        velocity: request.velocity,
+        rotation: request.rotation,
+        parameter: request.parameter,
+        at_root: request.at_root,
+        owner: host.owner_id,
+        group: host.group_id,
+        group_name: host.name.clone(),
+        bypass: config.bypass,
+        propagate: config.propagate,
+        die_at_edge: config.die_at_edge,
+    })
+}
+
+/// The bytes one call's inventory item name may carry
+/// (docs/LIMITS.md, `region.script-rez-item-bytes`): the engine's own ceiling
+/// on one LSL string, [`MAX_STRING_LEN`]. The pin caps nothing here.
+pub const ITEM_NAME_BYTES: u64 = MAX_STRING_LEN as u64;
+
+/// `FindInventoryItem(name, -1)` (`LSLSystemAPI.cs` 19519–19527): the first
+/// item whose name is equal, any type, under the inventory's read lock. The
+/// pin walks a `Dictionary`'s values, whose enumeration order is the insertion
+/// order while no key was removed; Ferroan's is a `Vec` in stored order. The
+/// first match is the same item unless two share a name, and the pin's own map
+/// cannot hold one key twice.
+fn find_inventory_item<'a>(items: &'a [InventoryItem], name: &str) -> Option<&'a InventoryItem> {
+    items.iter().find(|item| item.name == name)
+}
+
+/// `Util.GetDistanceTo` (`Util.cs` 281–283) over OpenMetaverse's
+/// `Vector3.Distance`: the f32 sum of the squared deltas, its square root
+/// taken in the `double` the runtime widens to, and narrowed back as the
+/// method's `double` return carries the f32.
+fn distance_to(a: [f32; 3], b: [f32; 3]) -> f32 {
+    let dx = a[0] - b[0];
+    let dy = a[1] - b[1];
+    let dz = a[2] - b[2];
+    let squared = dx * dx + dy * dy + dz * dz;
+    f64::from(squared).sqrt() as f32
+}
+
+/// The scene input the job does not carry: the parcel rule, which is the
+/// region's and not the plan's to compute.
+pub trait ScriptRezScene {
+    /// `Permissions.CanRezObject(totalPrims, newowner, position)`
+    /// (`Scene.Permissions.cs` 251–262). True with no handler subscribed; the
+    /// region's handler is `PermissionsModule.CanRezObject` (1789–1820), the
+    /// parcel rule.
+    fn can_rez(&mut self, count: usize, owner: Uuid, position: [f32; 3]) -> bool;
+}
+
+/// One group ready for the scene: the placed group, the position
+/// `AddNewSceneObject` takes and the rotation it applies.
+#[derive(Clone, Debug)]
+pub struct Placed {
+    pub group: ObjectGroup,
+    pub position: [f32; 3],
+    pub rotation: [f32; 4],
+}
+
+/// What [`plan`] produced, or `None` for the pin's null.
+#[derive(Clone, Debug)]
+pub struct Plan {
+    /// The placed groups, in the pin's order. One entry on this row: the
+    /// scene holds a post-startup object as one part.
+    pub placed: Vec<Placed>,
+    /// `Scene.RezObject` 3364–3368 took a no-copy item out of the prim before
+    /// placing anything.
+    pub consumed: bool,
+    /// The id [`Plan::consumed`] names, for the frame's stored-scene write.
+    pub consumed_id: Option<Uuid>,
+    /// **Q450b's seam**: every script item of every placed group.
+    pub scripts: Vec<RezScriptItem>,
+}
+
+/// `GetRezReadySceneObjects` (`SceneObjectPartInventory.cs` 1239–1326) then
+/// `Scene.RezObject`'s per-group half (`Scene.Inventory.cs` 3357–3477), for
+/// one item out of a prim's task inventory. `None` is the pin's null: the
+/// asset is missing or empty, the document does not read as one object, or
+/// `CanRezObject` refused.
+///
+/// Two refusals are Ferroan's and not the pin's, and both answer the pin's
+/// null so the caller sees the failure text either way:
+///
+/// * A **coalesced or linked** asset. The pin walks `objlist` of any length
+///   (3428–3477); the scene cannot add a linkset after startup, the same wall
+///   [`crate::TerrainFrame::rez_inventory`] already reports for the agent
+///   path, and the same count the region's object bound refuses.
+/// * An **asset past the byte ceiling** [`crate::inventory_rez::objects_to_rez`]
+///   refuses, which the pin has no ceiling for on this path.
+///
+/// The placement adjustment of 3376–3420 sits inside `if (totalPrims > 1)`, so
+/// a single prim takes the position exactly as the call gave it and the
+/// rotation exactly as `AddNewSceneObject` applies it (`SceneGraph.cs`
+/// 403–408): the absolute position, then `UpdateGroupRotationR`, which for a
+/// one-part group is the root's own rotation (`SceneObjectPart.cs`
+/// 5188–5199).
+///
+/// The velocity is **not** stored. The pin applies it as an impulse to a
+/// physical root actor and never writes `RootPart.Velocity` (415–420), and
+/// this path has no actor, so a non-zero velocity on a physical rezzed object
+/// is a seam the frame logs. A non-physical one takes no velocity at the pin
+/// either, and the recording's cases are non-physical.
+pub fn plan(job: &RezJob, asset: &RezAsset, scene: &mut impl ScriptRezScene) -> Option<Plan> {
+    let data = match asset {
+        RezAsset::Missing => return None,
+        RezAsset::Data(data) if data.is_empty() => return None,
+        RezAsset::Data(data) => data,
+    };
+    let objects = objects_to_rez(data);
+    // A broken coalesced member throws in C# before any object or item
+    // changes, and an oversized asset is Ferroan's own refusal the pin has no
+    // ceiling for; both are the pin's null here, before the consumption.
+    if objects.broken || objects.oversized {
+        return None;
+    }
+    // `GetObjectsToRez` returns the single-object flag, and the coalesced
+    // branch hands back a list the scene cannot hold after startup.
+    if !objects.single || objects.groups.len() != 1 {
+        return None;
+    }
+    let mut group = objects.groups.into_iter().next()?;
+    if group.parts.len() != 1 {
+        return None;
+    }
+    let count = group.parts.len();
+
+    // `Permissions.CanRezObject(totalPrims, newowner, pos)` (3361). The
+    // region's answer folds the object bound in as a refusal and reports it
+    // through `region.objects`, as the agent path's `FrameRez::can_rez` does.
+    if !scene.can_rez(count, job.owner, job.position) {
+        return None;
+    }
+
+    // The no-copy consumption (3364–3368), **before** any placement and out of
+    // the prim's own inventory — not the agent path's
+    // `DoPostRezWhenFromItem`, which runs after it.
+    let consumed = !job.bypass && job.item.no_copy();
+    let consumed_id = consumed.then_some(job.item.id);
+
+    // `GetRezReadySceneObjects`'s per-group half (1265–1322).
+    prepare(&mut group, job);
+
+    // `Scene.RezObject`'s placement loop (3428–3477), one group. `fixrot` and
+    // `netRot` belong to the multi-prim branch and stay unset, so `curpos` is
+    // `pos + veclist[0]` and `veclist[0]` is zero for a single object
+    // (`Scene.Inventory.cs` 3175).
+    let root = group.parts.first_mut()?;
+    if root.shape.state != 0 {
+        // 3437–3441, read before `AddNewSceneObject` moves the position.
+        root.attached_pos = root.group_position;
+        root.shape.last_attach_point = root.shape.state;
+    }
+    reset_ids(&mut group);
+    set_group(&mut group, job.group);
+    // `RezzerID = sourcePart.UUID` for a script rez (3422–3426), and
+    // `RezStringParameter = null` (3444): Phlox stores the start string after
+    // the scene does, and only for `llRezObjectWithParams`'s `REZ_PARAM_STRING`
+    // (6437).
+    for part in &mut group.parts {
+        part.rezzer_id = job.source_part;
+    }
+    group.rez_parameter = None;
+    if job.die_at_edge {
+        // 3446–3449. Not the stored flag: `DieAtVoidEdge` acts only where the
+        // object goes off world with no destination region
+        // (`SceneObjectGroup.cs` 826–836).
+        if let Some(root) = group.parts.first_mut() {
+            root.die_at_edge = true;
+        }
+    }
+    let position = job.position;
+    set_absolute_position(&mut group, position);
+    // `UpdateGroupRotationR(rot)` (`SceneGraph.cs` 406–407).
+    if let Some(root) = group.parts.first_mut() {
+        root.rotation = job.rotation;
+    }
+    // `ClearPartAttachmentData` runs inside `AddNewSceneObject`, after the
+    // pose (`SceneGraph.cs` 411–414), and zeroes every part's shape state for
+    // a prim and not for a tree.
+    if group
+        .parts
+        .first()
+        .is_some_and(|root| root.shape.pcode == PCODE_PRIM)
+    {
+        for part in &mut group.parts {
+            part.shape.state = 0;
+        }
+    }
+    let scripts = script_items(&group);
+    Some(Plan {
+        placed: vec![Placed {
+            group,
+            position,
+            rotation: job.rotation,
+        }],
+        consumed,
+        consumed_id,
+        scripts,
+    })
+}
+
+/// `GetRezReadySceneObjects`'s preparation of one group
+/// (`SceneObjectPartInventory.cs` 1265–1322), in its order.
+fn prepare(group: &mut ObjectGroup, job: &RezJob) {
+    // `ResetIDs` (1265): every part a random uuid and no local id, link
+    // numbers kept, and every task item a random id parented to its part.
+    reset_ids(group);
+    // The rename (1275–1279): only for the first object of a coalescence, and
+    // this row adds one group.
+    if let Some(root) = group.parts.first_mut() {
+        root.name = job.item.name.clone();
+        root.description = job.item.description.clone();
+    }
+    // `SetGroup(NewGroup, null)` (1281).
+    set_group(group, job.group);
+    let slam = job.item.slam();
+    let owner_differs = group
+        .parts
+        .first()
+        .is_some_and(|root| root.owner_id != job.owner);
+    // The propagate block (1284–1301): the three overwrite masks under their
+    // flags, then the group's `ApplyNextOwnerPermissions`, which is every
+    // part's.
+    if (owner_differs || slam) && job.propagate {
+        for part in &mut group.parts {
+            overwrite_masks(part, &job.item);
+        }
+        for part in &mut group.parts {
+            apply_next_owner_permissions(part);
+        }
+    }
+    // The owner block (1303–1319), which applies the same three masks again.
+    for part in &mut group.parts {
+        if part.owner_id != job.owner {
+            if part.group_id != part.owner_id {
+                part.last_owner_id = part.owner_id;
+            }
+            part.owner_id = job.owner;
+            change_inventory_owner(part, job.owner);
+        }
+        overwrite_masks(part, &job.item);
+    }
+    // `rootPart.TrimPermissions()` (1321). The pin ends with
+    // `InvalidateDeepEffectivePerms` (1322), which has no Ferroan counterpart:
+    // the effective masks are computed from these five, not stored.
+    if let Some(root) = group.parts.first_mut() {
+        trim_permissions(root);
+    }
+}
+
+/// The three `InventoryItemFlags.ObjectOverwrite*` masks (1291–1296,
+/// 1313–1318).
+fn overwrite_masks(part: &mut ObjectPart, item: &RezSourceItem) {
+    if item.flags & ITEM_FLAG_OVERWRITE_EVERYONE != 0 {
+        part.everyone_mask = item.everyone_permissions;
+    }
+    if item.flags & ITEM_FLAG_OVERWRITE_NEXT_OWNER != 0 {
+        part.next_owner_mask = item.next_permissions;
+    }
+    if item.flags & ITEM_FLAG_OVERWRITE_GROUP != 0 {
+        part.group_mask = item.group_permissions;
+    }
+}
+
+/// The group's script items, the map `CreateScriptInstances` walks
+/// (`SceneObjectPartInventory.cs` 369–387). Ferroan's rule for "an item the
+/// engine starts" is `InventoryType.LSL`, the one the region start offers
+/// (`crate::region_start::INV_TYPE_LSL`, recorded from the pin at
+/// `fixtures/region-start/start.txt`). **Q450b owns starting them.**
+fn script_items(group: &ObjectGroup) -> Vec<RezScriptItem> {
+    let mut out = Vec::new();
+    for part in &group.parts {
+        for item in &part.items {
+            if item.inv_type != crate::INV_TYPE_LSL {
+                continue;
+            }
+            out.push(RezScriptItem {
+                part: part.uuid,
+                item: item.item_id,
+                name: item.name.clone(),
+                asset_id: item.asset_id,
+                running: item.running,
+            });
+        }
+    }
+    out
+}

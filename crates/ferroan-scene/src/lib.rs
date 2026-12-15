@@ -143,6 +143,7 @@ pub mod remote_data;
 mod rez;
 mod row_cell;
 mod script_clock;
+pub mod script_rez;
 pub mod set_appearance;
 mod settings;
 mod sim_stats;
