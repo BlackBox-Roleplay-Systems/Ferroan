@@ -180,10 +180,11 @@ pub const DETECT_TYPE_SCRIPTED: i32 = 8;
 pub const DETECT_TYPE_OS_NPC: i32 = 0x0100_0000;
 
 /// One detect record: the fields the P4.5 row and the P4.19a recording name,
-/// from the Phlox `DetectVariables` that `ConvertDetectParams` fills
-/// (`PhloxEngine.cs` 2477–2510). The keys are the canonical UUID text Phlox
-/// stores (`Key.ToString()` and its two neighbours at 2486–2494), and the
-/// positions are the `float` triples the grab carried.
+/// plus the three the P4.19m recording's `record` lines name for the touch and
+/// collision posts (Q272, P4.20), from the Phlox `DetectVariables` that
+/// `ConvertDetectParams` fills (`PhloxEngine.cs` 2477–2510). The keys are the
+/// canonical UUID text Phlox stores (`Key.ToString()` and its two neighbours
+/// at 2486–2494), and the positions are the `float` triples the grab carried.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DetectRecord {
     /// The detected object's or agent's key.
@@ -192,11 +193,35 @@ pub struct DetectRecord {
     pub owner: String,
     /// The group captured with the event.
     pub group: String,
+    /// The detected object's or agent's name: the record's `Name`, stored
+    /// from `DetectParams.Name` (`PhloxEngine.cs` 2489; the constructor's
+    /// empty string, `Helpers.cs` 109). A touch carries the grabbing
+    /// avatar's name as the scene's presence reports it
+    /// (`BuildTouchDetectParams`, `PhloxEngine.cs` 1168–1187); a collision
+    /// that left the region keeps the name physics saw
+    /// (`FromDetectedObject`, 1280). Empty in the default record.
+    pub name: String,
+    /// The detected object's or agent's type flags: the record's `Type`,
+    /// stored from `DetectParams.Type` (`PhloxEngine.cs` 2493), the
+    /// [`DETECT_TYPE_AGENT`] and friends (`Helpers.cs` 97–101). A touch
+    /// comes from an avatar and types [`DETECT_TYPE_AGENT`]
+    /// (`PhloxEngine.cs` 1181); a collision keeps the collider's own type,
+    /// which physics stored (`FromDetectedObject`, 1287). Zero in the
+    /// default record.
+    pub kind: i32,
     /// The detected object's or agent's world position: the record's `Pos`,
     /// stored from `DetectParams.Position` (`PhloxEngine.cs` 2491). For a
     /// touch on a presence this is the avatar's absolute position, which the
     /// `Populate` copy takes (`Helpers.cs` 203). Zero in the default record.
     pub pos: [f32; 3],
+    /// The grab offset the record's `Grab` carries, stored from
+    /// `DetectParams.OffsetPos` (`PhloxEngine.cs` 2495). A touch posts the
+    /// offset the region's grab path named — zero for `touch_start` and
+    /// `touch_end` (`PhloxEngine.cs` 1123, 1153) and the moved offset for a
+    /// grab update (1141) — and a collision keeps what physics saw
+    /// (`FromDetectedObject` leaves it zero, 1278–1290). Zero in the default
+    /// record.
+    pub grab: [f32; 3],
     /// The link number of the detected prim within its linkset.
     pub link_number: i32,
     /// The touched face, or [`TOUCH_INVALID_FACE`].
@@ -213,17 +238,22 @@ pub struct DetectRecord {
 
 impl Default for DetectRecord {
     /// The `DetectParams` constructor (`Helpers.cs` 103–116) with
-    /// `initializeSurfaceTouch` (156–164): nil keys, link number 0, the
-    /// position and the touch position zero (`Position`, 111; `touchPos`,
-    /// 161), touch face −1 and touch ST and UV (−1, −1, 0). The same values
-    /// an out-of-range read answers, `InvalidDetect` (`LSLSystemAPI.cs`
-    /// 5207–5214) and the getters' nil-key fallback together.
+    /// `initializeSurfaceTouch` (156–164): nil keys, the empty name (109),
+    /// the zero type (113), link number 0, the position, the grab offset and
+    /// the touch position zero (`Position`, 111; `OffsetPos`, 106;
+    /// `touchPos`, 161), touch face −1 and touch ST and UV (−1, −1, 0). The
+    /// same values an out-of-range read answers, `InvalidDetect`
+    /// (`LSLSystemAPI.cs` 5207–5214) and the getters' nil-key fallback
+    /// together.
     fn default() -> Self {
         Self {
             key: NIL_KEY.to_owned(),
             owner: NIL_KEY.to_owned(),
             group: NIL_KEY.to_owned(),
+            name: String::new(),
+            kind: 0,
             pos: [0.0; 3],
+            grab: [0.0; 3],
             link_number: 0,
             touch_face: TOUCH_INVALID_FACE,
             touch_st: TOUCH_INVALID_TEXCOORD,
@@ -252,6 +282,14 @@ impl DetectVars {
         Self(vec![record])
     }
 
+    /// The array a post carries, in the order the post built it: the
+    /// collision kinds' one record per filtered collider (`FilteredColliders`
+    /// builds the array with no cap of its own, `PhloxEngine.cs` 1257-1276),
+    /// which is where the post seam's record-count bound comes from (Q272).
+    pub fn many(records: Vec<DetectRecord>) -> Self {
+        Self(records)
+    }
+
     /// How many records the event carries.
     pub fn len(&self) -> usize {
         self.0.len()
@@ -267,6 +305,13 @@ impl DetectVars {
     /// index comes from a script, so it is checked here and never used raw.
     pub fn get(&self, n: i32) -> Option<&DetectRecord> {
         usize::try_from(n).ok().and_then(|index| self.0.get(index))
+    }
+
+    /// The records in order, for the bounds that walk a post's array (Q272):
+    /// the walk visits exactly the records the array carries, with no index
+    /// for a caller to bound and nothing to unwrap.
+    pub fn records(&self) -> &[DetectRecord] {
+        &self.0
     }
 
     /// `llDetectedKey` (`LSLSystemAPI.cs` 5215): the record's key, or
@@ -882,7 +927,10 @@ mod tests {
                     touchpos,
                 ] => {
                     // The one record of the run is the touch's; the link
-                    // message holds none.
+                    // message holds none. The recording predates the record's
+                    // name, type and grab fields (Q272 added them for the
+                    // touchcollision lines), so those three keep the pin's
+                    // constructor defaults here.
                     assert_eq!((*event, *index), ("TOUCH_START", "0"));
                     assert!(recorded.is_none(), "the recording holds two records");
                     recorded = Some(DetectRecord {
@@ -895,6 +943,7 @@ mod tests {
                         touch_st: triple(st),
                         touch_uv: triple(uv),
                         touch_pos: triple(touchpos),
+                        ..DetectRecord::default()
                     });
                 }
                 ["said", channel, hex] => said.push((channel.parse().unwrap(), unhex(hex))),

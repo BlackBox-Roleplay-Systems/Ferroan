@@ -9251,6 +9251,14 @@ int ran_code(int event) {
     case Luau::LSLEvent::Listen: return FERROAN_RAN_LISTEN;
     case Luau::LSLEvent::RemoteData: return FERROAN_RAN_REMOTE_DATA;
     case Luau::LSLEvent::TouchStart: return FERROAN_RAN_TOUCH_START;
+    case Luau::LSLEvent::Touch: return FERROAN_RAN_TOUCH;
+    case Luau::LSLEvent::TouchEnd: return FERROAN_RAN_TOUCH_END;
+    case Luau::LSLEvent::CollisionStart: return FERROAN_RAN_COLLISION_START;
+    case Luau::LSLEvent::Collision: return FERROAN_RAN_COLLISION;
+    case Luau::LSLEvent::CollisionEnd: return FERROAN_RAN_COLLISION_END;
+    case Luau::LSLEvent::LandCollisionStart: return FERROAN_RAN_LAND_COLLISION_START;
+    case Luau::LSLEvent::LandCollision: return FERROAN_RAN_LAND_COLLISION;
+    case Luau::LSLEvent::LandCollisionEnd: return FERROAN_RAN_LAND_COLLISION_END;
     case Luau::LSLEvent::Email: return FERROAN_RAN_EMAIL;
     default: return 0;
     }
@@ -10172,6 +10180,15 @@ struct HeadEvent {
     const uint8_t *key = nullptr; // 16 bytes
     const uint8_t *message = nullptr;
     size_t message_len = 0;
+    // The touch and collision event's values (Q272): the engine's event
+    // index (touch_start through land_collision_end), the integer argument
+    // every touch and collision handler reads, and the vector argument the
+    // three land handlers read. The detect records stay on the Rust side;
+    // the engine's `llDetected*` getters are a later stage and the handler's
+    // own arguments are these.
+    int event = 0;
+    int32_t count = 0;
+    float pos[3] = {0.0f, 0.0f, 0.0f};
     // The `remote_data` event's values (Q443): the type, the channel and
     // message-id texts, the data's integer and text. The sender argument the
     // pin passes on all three kinds is the empty string, which the pusher
@@ -10242,6 +10259,32 @@ void push_remote_data_args(lua_State *handler, void *ctx) {
     lua_pushliteral(handler, "");
     luaSL_pushnativeinteger(handler, head->rd_idata);
     lua_pushlstring(handler, reinterpret_cast<const char *>(head->rd_sdata), head->rd_sdata_len);
+}
+
+// The touch and collision handler's argument (Q272): the count. The pin
+// posts `touch_start` and `touch_end` with the one detect record's count
+// (`PostTouchEvent`'s `new object[] { 1 }`, PhloxEngine.cs 1189-1190), a
+// grab update with the same one (GrabUpdateParams, 1193-1196), and the three
+// collision kinds with the filtered collider count (`OnScriptColliderStart`
+// and its neighbours, the posts at 1233, 1240 and 1247:
+// `new object[] { det.Length }`). The engine's
+// event table declares the handler `touch_start(integer num_detected)` and
+// the rest (builtins.txt 1615-1620 at the pinned slua).
+void push_object_count_args(lua_State *handler, void *ctx) {
+    const HeadEvent *head = static_cast<const HeadEvent *>(ctx);
+    luaSL_pushnativeinteger(handler, head->count);
+}
+
+// The land collision handler's argument (Q272): the ground position. The pin
+// posts each of the three land kinds with the collider's position as its only
+// argument (`OnScriptLandColliderStart`, `OnScriptLandColliding` and
+// `OnScriptLandColliderEnd`, PhloxEngine.cs 1292-1310: `new object[] {
+// detobj.posVector }`), and the engine's event table declares the handler
+// `land_collision_start(vector pos)` and the rest (builtins.txt 1621-1623 at
+// the pinned slua). `lua_pushvector` is the VM's own vector push (lua.h 274).
+void push_object_pos_args(lua_State *handler, void *ctx) {
+    const HeadEvent *head = static_cast<const HeadEvent *>(ctx);
+    lua_pushvector(handler, head->pos[0], head->pos[1], head->pos[2]);
 }
 
 // The `email` event's packed mail (Q273a): four [u32 little-endian
@@ -10422,10 +10465,12 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
                 // The posted event: the fired timer's TIMER, the region's
                 // LISTEN (P4.6), the module's REMOTE_DATA (Q443) — the
                 // drained inbound request and send answer, and the open's
-                // own channel — or the prim's EMAIL (Q273a), the mail one
-                // script took off the queue every script of the prim shares.
-                // A timer request recorded during this drive already removed a
-                // TIMER — SetTimer's RemovePendingTimerEvent
+                // own channel — or a touch or collision OBJECT_EVENT
+                // (Q272), whose event index names one of the nine, or the
+                // prim's EMAIL (Q273a), the mail one script took off the
+                // queue every script of the prim shares. A timer request
+                // recorded during this drive already removed a TIMER —
+                // SetTimer's RemovePendingTimerEvent
                 // (PhloxExecutionScheduler.cs 1248) runs while the handler
                 // is in flight, before this delivery point — and a state
                 // without the handler drops it, as the pin's delivery does
@@ -10450,6 +10495,13 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
                 case FERROAN_HEAD_REMOTE_DATA:
                     bit = Luau::LSLEventBit::RemoteData;
                     event = Luau::LSLEvent::RemoteData;
+                    break;
+                case FERROAN_HEAD_OBJECT_EVENT:
+                    // The entry validated the index (touch_start through
+                    // land_collision_end) at the boundary; the mask bit is
+                    // the engine's own (LSLBuiltins.h lslEventBit).
+                    bit = Luau::lslEventBit(head.event);
+                    event = head.event;
                     break;
                 default:
                     // FERROAN_HEAD_EMAIL: the boundary above refused every
@@ -10549,6 +10601,15 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
             // the packed buffer the head carries, which stays valid for the
             // call.
             result = script->callEventHandler(event, push_email_args, &head);
+        } else if (event >= Luau::LSLEvent::TouchStart && event <= Luau::LSLEvent::CollisionEnd) {
+            // The touch and collision events (Q272): the handler reads the
+            // one count argument the pin posts with them.
+            result = script->callEventHandler(event, push_object_count_args, &head);
+        } else if (event >= Luau::LSLEvent::LandCollisionStart &&
+                   event <= Luau::LSLEvent::LandCollisionEnd) {
+            // The three land events (Q272): the handler reads the ground
+            // position the pin posts with them.
+            result = script->callEventHandler(event, push_object_pos_args, &head);
         } else if (event == Luau::LSLEvent::Dataserver) {
             // The lane's dataserver event: the query key and the data the
             // call's body posted (the pin's PostDataserverEvent shape). The
@@ -12178,6 +12239,8 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
                                                 size_t head_rd_message_len, int32_t head_rd_idata,
                                                 const uint8_t *head_rd_sdata,
                                                 size_t head_rd_sdata_len,
+                                                int head_event, int32_t head_count,
+                                                float head_pos_x, float head_pos_y, float head_pos_z,
                                                 const uint8_t *head_email, size_t head_email_len,
                                                 uint8_t *says, size_t says_cap, size_t *says_len,
                                                 int *truncated, int *trunc_says, int *trunc_bytes,
@@ -12244,12 +12307,25 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
     head.rd_idata = head_rd_idata;
     head.rd_sdata = head_rd_sdata;
     head.rd_sdata_len = head_rd_sdata_len;
+    head.event = head_event;
+    head.count = head_count;
+    head.pos[0] = head_pos_x;
+    head.pos[1] = head_pos_y;
+    head.pos[2] = head_pos_z;
     head.email = head_email;
     head.email_len = head_email_len;
     if (head_kind != FERROAN_HEAD_NONE && head_kind != FERROAN_HEAD_TIMER &&
         head_kind != FERROAN_HEAD_LISTEN && head_kind != FERROAN_HEAD_REMOTE_DATA &&
-        head_kind != FERROAN_HEAD_EMAIL) {
+        head_kind != FERROAN_HEAD_OBJECT_EVENT && head_kind != FERROAN_HEAD_EMAIL) {
         write_cstr(err, err_cap, "unknown posted event kind");
+        return 1;
+    }
+    // The object head's event index names one of the nine the row delivers
+    // (Q272): an index past them is a caller fault refused at the boundary,
+    // as an unknown kind is, before anything runs.
+    if (head_kind == FERROAN_HEAD_OBJECT_EVENT &&
+        (head_event < Luau::LSLEvent::TouchStart || head_event > Luau::LSLEvent::LandCollisionEnd)) {
+        write_cstr(err, err_cap, "posted object event index is not one the row delivers");
         return 1;
     }
     if (head_kind == FERROAN_HEAD_LISTEN &&
@@ -12520,6 +12596,27 @@ extern "C" void ferroan_executor_region_close(FerroanRegion *handle) {
         return;
     }
     delete reinterpret_cast<RegionSession *>(handle);
+}
+
+// The current state's handler mask (Q272), for the scheduler's touch posts:
+// the pin's HandlesTouch asks whether the script's current state has a
+// touch() handler (PhloxExecutionScheduler.cs 1630-1631), and Ferroan's
+// session asks the same through the engine's own mask
+// (`Script::getEventHandlers`, Script.h 150). The script thread is the
+// caller, as it is of every region entry, so the read needs no lock; a state
+// change only moves the mask inside a drive, and drives and this entry never
+// interleave on one thread.
+extern "C" uint64_t ferroan_executor_region_event_handlers(const FerroanRegion *handle) {
+    if (handle == nullptr) {
+        return 0;
+    }
+    const auto *session = reinterpret_cast<const RegionSession *>(handle);
+    if (!session->script || !session->script->hasInstance()) {
+        // No instance declares handlers: the empty mask is the answer, the
+        // same guard the save entry takes.
+        return 0;
+    }
+    return session->script->getEventHandlers();
 }
 
 extern "C" int ferroan_executor_region_save(FerroanRegion *handle, uint8_t *out, size_t cap,
