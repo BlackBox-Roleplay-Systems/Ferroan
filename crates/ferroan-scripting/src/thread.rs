@@ -9044,6 +9044,105 @@ print(ll.UnescapeURL(\"%FF%41\"))
         thread.stop().unwrap();
     }
 
+    /// A held continue drive folds its own elapsed, and the figure moves. The
+    /// pin charges the timeslice a drive runs (`PhloxExecutionScheduler.cs`
+    /// 1467-1471), so a session the scheduler wakes off its sleep heap and
+    /// drives again does not read the execution time it read before the wake.
+    ///
+    /// The assertion is that the reading *moved*, not that it rose. The fold is
+    /// `_execMs * 0.9 + ms * 0.1` (`Interpreter.cs` 143-150), which exceeds the
+    /// old figure only when the new drive's elapsed is larger than it — a
+    /// continue shorter than what the start had accumulated lowers it — so a
+    /// direction or a magnitude would pin nothing. What the fold guarantees is
+    /// inequality: `exec_ms` has no writer but [`SharedRuntime::note_drive`],
+    /// so a figure that did not move is a site that folded nothing, and the
+    /// two readings are equal only if the continue's elapsed happens to equal
+    /// the accumulated figure to the bit.
+    #[test]
+    fn a_held_continue_drive_moves_the_execution_time() {
+        let mut thread = ScriptThread::start().unwrap();
+        let item_id = item(775);
+        // The start's drive parks the script on the sleep heap, so the drive
+        // that resumes it is a separate one the scheduler runs later — after
+        // `region_start` has returned and the first reading is taken. The
+        // sleep is long enough that the reading cannot race the wake.
+        let source = b"default { state_entry() { llSleep(0.2); llSay(0, \"woke\"); } }";
+        let (sink, notes) = channel_sink();
+        thread
+            .region_start(
+                item_id,
+                asset(775),
+                source,
+                executor::CHANGED_REGION_START,
+                true,
+                sink,
+                test_routing(),
+                None,
+            )
+            .unwrap();
+        let runtime = thread.shared_runtime();
+        let before = runtime.script_totals(&[item_id]).time_s;
+        assert!(before > 0.0, "the start's completed drive folded");
+        // The say is handed over after the drive's fold, so the reading taken
+        // once it arrives carries the continue's elapsed.
+        assert_eq!(collect_says(&notes, 1), vec![say(0, b"woke")]);
+        let after = runtime.script_totals(&[item_id]).time_s;
+        assert_ne!(
+            after.to_bits(),
+            before.to_bits(),
+            "the held continue drive folded its elapsed into the decaying average"
+        );
+        thread.stop().unwrap();
+    }
+
+    /// A delivered event's drive folds its own elapsed and moves the same
+    /// reading, for the same reason: the pin runs a delivered event in a
+    /// timeslice and writes the slice's stopwatch at its end
+    /// (`PhloxExecutionScheduler.cs` 1467-1471), and `run_delivery` is the
+    /// drive that runs it. The inequality carries the same weight as the
+    /// continue's — see that test for why neither direction nor magnitude can
+    /// stand in for it.
+    #[test]
+    fn a_delivered_event_drive_moves_the_execution_time() {
+        let mut thread = ScriptThread::start().unwrap();
+        let item_id = item(776);
+        let source = b"default {\
+            state_entry() { }\
+            touch_start(integer count) { llSay(0, \"touched\"); }\
+        }";
+        let (sink, notes) = channel_sink();
+        thread
+            .region_start(
+                item_id,
+                asset(776),
+                source,
+                executor::CHANGED_REGION_START,
+                true,
+                sink,
+                test_routing(),
+                None,
+            )
+            .unwrap();
+        let runtime = thread.shared_runtime();
+        let before = runtime.script_totals(&[item_id]).time_s;
+        assert!(before > 0.0, "the start's completed drive folded");
+        // The post is the delivery's own entry: `region_post` answers after
+        // `post_region_event` has run the drive, and the say the handler makes
+        // is handed over after that drive's fold, so either arrival proves the
+        // fold happened.
+        thread
+            .region_post(item_id, RegionEvent::TouchStart)
+            .unwrap();
+        assert_eq!(collect_says(&notes, 1), vec![say(0, b"touched")]);
+        let after = runtime.script_totals(&[item_id]).time_s;
+        assert_ne!(
+            after.to_bits(),
+            before.to_bits(),
+            "the delivered event's drive folded its elapsed into the decaying average"
+        );
+        thread.stop().unwrap();
+    }
+
     /// A drive the scheduler runs that faults closes the session and hands
     /// the reason to the sink once.
     #[test]
@@ -9079,15 +9178,20 @@ print(ll.UnescapeURL(\"%FF%41\"))
     /// 12 and 10001 read a dead session's figures.
     ///
     /// This is also the reason the fold's `is_ok()` guards at the continue and
-    /// delivery sites carry no assertion of their own (docs/found/Q772.md,
-    /// open question 5): a guard's whole job is to skip the fold of a drive
-    /// that faulted, and the fault path this test pins removes the mark a
-    /// statement after the guard would have written to it. `exec_ms` has
-    /// exactly one reader — [`SharedRuntime::script_totals`] — so no
-    /// observation distinguishes a faulted drive that folded from one that did
-    /// not, and no test can make either guard red. The start site's `run`
-    /// guard is the one of the three that is observable, and
-    /// [`a_parcel_paused_start_folds_no_execution_time`] pins it.
+    /// delivery sites carry no assertion of their own (docs/found/Q772.md, the
+    /// 15 December entry on the two unobservable fold guards): a guard's whole
+    /// job is to skip the fold of a drive that faulted, and the fault path this
+    /// test pins removes the mark a statement after the guard would have
+    /// written to it. `exec_ms` has exactly one reader —
+    /// [`SharedRuntime::script_totals`] — so no observation distinguishes a
+    /// faulted drive that folded from one that did not, and no test can make
+    /// either guard red. The folds themselves are not unobservable and are
+    /// pinned: [`a_held_continue_drive_moves_the_execution_time`] and
+    /// [`a_delivered_event_drive_moves_the_execution_time`] move the reading
+    /// through those two sites, and
+    /// [`a_parcel_paused_start_folds_no_execution_time`] pins the start site's
+    /// observable `run` guard. What no test can do is turn the `is_ok()` half
+    /// of any of the three red.
     #[test]
     fn a_faulted_drive_retires_the_item_s_run_time_mark() {
         let mut thread = ScriptThread::start().unwrap();
