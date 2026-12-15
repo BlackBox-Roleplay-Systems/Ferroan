@@ -30916,9 +30916,16 @@ mod tests {
     /// Compare one phase of the port's shape read-out against the pin's
     /// recorded lines for that phase: the record's two capsule fields, its
     /// supporting radius and the plane built from it, both masses, the stand
-    /// half, the marker's body and handle, the user data and the controller's
-    /// own id.
-    fn compare_size_read(case: &SizeProbeCase, prefix: &str, read: &SizeProbeRead) {
+    /// half, the marker's body and handle, and the record's user data against
+    /// the header's word. The read-out's eleventh field, the controller's own
+    /// id, has no recorded line and is not compared here; the case body reads
+    /// it to decide the rebuild.
+    fn compare_size_read(
+        case: &SizeProbeCase,
+        prefix: &str,
+        read: &SizeProbeRead,
+        user_data: u32,
+    ) {
         let line = |key: &str| {
             case.fields
                 .get(&format!("{prefix}_{key}"))
@@ -30987,6 +30994,11 @@ mod tests {
             count("marker_handle"),
             "{where_}: the marker handle"
         );
+        // The record's own user data, which `add_character` stores from the
+        // descriptor (5536) and the create's `SetUserData` does not touch: the
+        // header's word is what the descriptor was built with, so a setter that
+        // wrote a refused or a different value into the record moves this.
+        assert_eq!(read.8, user_data, "{where_}: the record's user data");
     }
 
     /// Q151 (P3.14e): the avatar size.
@@ -31144,7 +31156,7 @@ mod tests {
                 .scene_character_shape(handle)
                 .expect("read")
                 .expect("the case's character");
-            compare_size_read(case, "before", &before);
+            compare_size_read(case, "before", &before, user_data);
             let before_rays = cast_size_phase(case, "before", &physics, ray_max);
 
             // The change itself, through the port's actor law and the two
@@ -31202,7 +31214,7 @@ mod tests {
                 .scene_character_shape(handle)
                 .expect("read")
                 .expect("the case's character");
-            compare_size_read(case, "after", &after);
+            compare_size_read(case, "after", &after, user_data);
             // The controller's own id: a rebuild takes a new one from Jolt's
             // counter (CharacterID.h 74-92), and 3893-3894 decides on the
             // supporting radius alone.
