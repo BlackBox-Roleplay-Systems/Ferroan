@@ -296,13 +296,32 @@ impl LLLoginService {
     pub async fn admit(&self, request: &LoginRequest) -> Admission {
         // 367: the session id, random per login.
         let session = Uuid::new_v4();
+        // 371–372: the pin's request line, written before any check runs.
+        // `{5}` is the address without the port, as the pin's
+        // `clientIP.Address.ToString()` gives it, and the trailing space is
+        // the pin's own.
+        tracing::info!(
+            "[LLOGIN SERVICE]: Login request for {0} {1} at {2} using viewer {3}, channel {4}, IP {5}, Mac {6}, Id0 {7} ",
+            request.first,
+            request.last,
+            request.start_location,
+            request.client_version,
+            request.channel,
+            request.client_ip.ip(),
+            request.mac,
+            request.id0
+        );
         match self.admit_inner(request, session).await {
             Ok(admission) => admission,
             Err(()) => {
                 // 691–696: the warning, then the presence logout, then the
-                // internal error. The pin's `?.` makes a null presence
-                // service a no-op; a store that refuses the logout itself is
-                // still the exception path, so the reply does not change.
+                // internal error. The pin's warning carries the exception's
+                // text and stack at 693's `{2} {3}`; a `Failure` is
+                // structured and carries neither, so the line keeps the
+                // pin's prefix and drops them. The pin's `?.` makes a null
+                // presence service a no-op; a store that refuses the logout
+                // itself is still the exception path, so the reply does not
+                // change.
                 tracing::warn!(
                     "[LLOGIN SERVICE]: Exception processing login for {0} {1}",
                     request.first,
@@ -1115,6 +1134,83 @@ mod tests {
         assert_eq!(
             stores.names(),
             vec!["user_account", "authenticate", "grid_user_info"]
+        );
+    }
+
+    /// A subscriber that keeps every line at INFO and above, so the admission's
+    /// own log output can be required of a run.
+    struct LineStore(Arc<StdMutex<Vec<String>>>);
+
+    impl tracing::Subscriber for LineStore {
+        fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+            matches!(
+                *metadata.level(),
+                tracing::Level::ERROR | tracing::Level::WARN | tracing::Level::INFO
+            )
+        }
+        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+        fn event(&self, event: &tracing::Event<'_>) {
+            let mut message = String::new();
+            event.record(&mut LineMessage(&mut message));
+            if let Ok(mut guard) = self.0.lock() {
+                guard.push(message);
+            }
+        }
+        fn enter(&self, _: &tracing::span::Id) {}
+        fn exit(&self, _: &tracing::span::Id) {}
+    }
+
+    struct LineMessage<'a>(&'a mut String);
+
+    impl tracing::field::Visit for LineMessage<'_> {
+        fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+            if field.name() == "message" {
+                self.0.push_str(value);
+            }
+        }
+
+        fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+            if field.name() == "message" {
+                self.0.push_str(&format!("{value:?}"));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn the_admission_logs_the_pins_request_line() {
+        let stores = shared(Mock::new());
+        let login = service(stores.clone());
+        let lines = Arc::new(StdMutex::new(Vec::new()));
+        let capture = tracing::subscriber::set_default(LineStore(Arc::clone(&lines)));
+        let admission = login.admit(&login_request()).await;
+        drop(capture);
+        assert!(
+            matches!(admission, Admission::Admitted(_)),
+            "the fixture's admission passes: {admission:?}"
+        );
+        // Cloned out so the guard does not outlive this line, as the
+        // inventory service's capture test does.
+        let logged: Vec<String> = lines.lock().unwrap().clone();
+        let requests: Vec<&String> = logged
+            .iter()
+            .filter(|message| message.starts_with("[LLOGIN SERVICE]: Login request for"))
+            .collect();
+        assert_eq!(
+            requests.len(),
+            1,
+            "exactly one request line per admission, the pin's 371–372: {logged:?}"
+        );
+        // The pin's own text at 371–372 over this request's values. `{5}` is
+        // the address without the port, the fixture's empty `start_location`
+        // leaves the pin's one space after "at" standing alone, and the pin's
+        // literal ends with a space after `{7}`.
+        assert_eq!(
+            requests[0].as_str(),
+            "[LLOGIN SERVICE]: Login request for Fixture Resident at  using viewer Unknown, channel Unknown, IP 192.0.2.10, Mac Unknown, Id0 Unknown "
         );
     }
 
