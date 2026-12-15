@@ -1,0 +1,1084 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
+//! Q472's vehicle-parameter recording against the pin:
+//! `fixtures/script-oracle/vehicle.txt`, written by `tools/script-oracle`
+//! from a real Phlox engine on the Tranquillity pin, replayed here on the
+//! Ferroan frame through the region-start path — the entry the production
+//! region start runs and the entry the bridge's part owner serves (D39: the
+//! frame owns the scene state, and the script thread blocks for the answer
+//! while this frame thread answers its own request loop).
+//!
+//! Every case is self-contained: each opens by nulling the part's store with
+//! `llSetVehicleType(0)` and then makes a car, so the order the section runs
+//! them in carries nothing and the replay may run each on a part of its own
+//! the way the keyframed replay does. The recording's `script` line is the
+//! SHA-256 of the case's source and `vehicle-scripts.lsl` holds every source
+//! behind a `// == <name> ==` marker, so the replay runs the source the
+//! recording hashed and not a copy of the tool's builder, and asserts the hash.
+//!
+//! What the recording holds is the whole store the engine left on the part —
+//! all 43 fields of `VehicleData` (VehicleConstants.cs 191-265 at Pin10),
+//! each float as the eight hex digits of its IEEE-754 bits — and not only the
+//! field the case touched. A case that wrote another field, a clamp or a
+//! floor that binds one code too many, or a type's preset row read from the
+//! wrong table therefore fails here and not only in the case that meant to
+//! test it. Every case also says the word `llGetVehicleFlags()` reads back,
+//! which is the one figure of the store a script can see (LSLSystemAPI.cs
+//! 22346-22353), and every `said` line is compared including the
+//! DEBUG_CHANNEL refusals the pin's `LSLError` (277) shouts: a recording that
+//! dropped those could not tell a refused call from one that stored nothing.
+//!
+//! All three sections replay, the linkset one including: the pin's bodies
+//! reach `m_host.ParentGroup.RootPart`, so a child's script writes the ROOT's
+//! store and the child holds none, which the recording carries as a
+//! `child-store` line beside the root's store.
+//!
+//! One thing no recording can carry is the forward to the physics worker. The
+//! pin's harness makes no actor for a part — the scene never sees one — so
+//! `PhysActor?.` is a null-conditional no-op on both sides and the store is
+//! all either engine leaves. Ferroan's frame loop always holds a worker
+//! (`run`'s `Some(&physics)`), so the handlers do forward, and
+//! [`TerrainFrame::vehicle_forwarded`] is the only observation of it. The
+//! sections below read it for the rule it carries, that a nonphysical root
+//! forwards nothing, and `the_forward_reaches_a_worker_only_for_a_physical_root`
+//! drives the six calls directly to check the shape of what a physical root
+//! sends. [docs/found/Q472.md](../../../../../docs/found/Q472.md) names the
+//! gap and the divergence the physical section records.
+
+use super::*;
+
+/// The pin the recording is of (REFERENCES.md, `OpenSim-Tranquillity`).
+const VEHICLE_PIN: &str = "7dbaf74dd6d4c520d31875b7e37a31fade29323a";
+
+/// The longest the replay waits for the frame's say note.
+const VEHICLE_WAIT: Duration = Duration::from_secs(30);
+
+/// The part ids of the replay, distinct per section.
+const VEHICLE_ROOT_UUID: u128 = 0x4720_0001;
+const VEHICLE_PHYSICAL_UUID: u128 = 0x4720_0002;
+const VEHICLE_LINK_ROOT_UUID: u128 = 0x4720_0003;
+const VEHICLE_LINK_CHILD_UUID: u128 = 0x4720_0004;
+
+/// The item id base of the replay, distinct per case.
+const VEHICLE_ITEM_BASE: u128 = 0x4720_0100;
+
+/// The 43 field names of a `store` line, in the order the set writes them:
+/// `VehicleData`'s own declaration order (VehicleConstants.cs 191-265 at
+/// Pin10), which [`crate::Vehicle`] follows field for field. The names are for
+/// the failure message and for the count the parse checks; nothing here reads
+/// a field by name, so a list reordered against the record would show up as a
+/// value mismatch on the field it moved and not as a silent pass.
+const VEHICLE_FIELDS: [&str; 43] = [
+    "kind",
+    "flags",
+    "linear_motor_direction",
+    "linear_friction_timescale",
+    "linear_motor_decay_timescale",
+    "linear_motor_timescale",
+    "linear_motor_offset",
+    "angular_motor_direction",
+    "angular_motor_timescale",
+    "angular_motor_decay_timescale",
+    "angular_friction_timescale",
+    "angular_deflection_efficiency",
+    "angular_deflection_timescale",
+    "linear_deflection_efficiency",
+    "linear_deflection_timescale",
+    "banking_efficiency",
+    "banking_mix",
+    "banking_timescale",
+    "hover_height",
+    "hover_efficiency",
+    "hover_timescale",
+    "buoyancy",
+    "vertical_attraction_efficiency",
+    "vertical_attraction_timescale",
+    "reference_frame",
+    "linear_motor_timescale_axes",
+    "linear_motor_decay_timescale_axes",
+    "angular_motor_timescale_axes",
+    "angular_motor_decay_timescale_axes",
+    "mouselook_azimuth",
+    "mouselook_altitude",
+    "banking_azimuth",
+    "disable_motors_above",
+    "disable_motors_after",
+    "inverted_banking_modifier",
+    "linear_wind_efficiency",
+    "angular_wind_efficiency",
+    "linear_motor_run_age",
+    "linear_motor_run_direction",
+    "linear_motor_run_target",
+    "angular_motor_run_age",
+    "angular_motor_run_direction",
+    "angular_motor_run_target",
+];
+
+/// One recorded case: its name, the hash of the source the pin ran, every
+/// line it said, the store the part carries after it (`None` is the pin's
+/// `store none`) and, in the linkset section, what the child holds.
+#[derive(Debug)]
+struct RecordedCase {
+    name: String,
+    script: String,
+    says: Vec<HostSay>,
+    store: Option<Vec<String>>,
+    child_store: Option<bool>,
+}
+
+/// One recorded section.
+#[derive(Debug)]
+struct RecordedSection {
+    name: String,
+    cases: Vec<RecordedCase>,
+}
+
+/// The recording and the case list, every tie checked: the digest over the
+/// recording, the pin, the field count of every `store` line, the section and
+/// case order, and the source of every case against the case list and its
+/// hash.
+fn vehicle_recording() -> (Vec<RecordedSection>, Vec<(String, String)>) {
+    let text = include_str!("../../../../../fixtures/script-oracle/vehicle.txt");
+    let digest = include_str!("../../../../../fixtures/script-oracle/vehicle.sha256");
+    assert_eq!(
+        vehicle_sha256(text.as_bytes()),
+        digest.trim(),
+        "the digest does not cover the recording"
+    );
+    let listed: Vec<(String, String)> =
+        include_str!("../../../../../fixtures/script-oracle/vehicle-cases.txt")
+            .lines()
+            .map(|line| {
+                let (name, body) = line
+                    .split_once('\t')
+                    .unwrap_or_else(|| panic!("a case line has no tab: {line}"));
+                (name.to_owned(), body.to_owned())
+            })
+            .collect();
+    assert!(!listed.is_empty(), "the case list is empty");
+    let sources = vehicle_sources();
+    assert_eq!(
+        sources.len(),
+        listed.len(),
+        "the script fixture holds {} sources, the case list {} cases",
+        sources.len(),
+        listed.len()
+    );
+    for (name, _) in &listed {
+        assert!(
+            sources.contains_key(name),
+            "the script fixture holds no source for the case {name}"
+        );
+    }
+
+    let mut sections: Vec<RecordedSection> = Vec::new();
+    let mut case: Option<RecordedCase> = None;
+    for line in text.lines() {
+        let mut words = line.split(' ');
+        let key = words
+            .next()
+            .unwrap_or_else(|| panic!("a recording line is empty"));
+        match key {
+            "pin" => assert_eq!(
+                words.next(),
+                Some(VEHICLE_PIN),
+                "the recording is of another pin"
+            ),
+            "section" => {
+                vehicle_push(&mut sections, &mut case);
+                sections.push(RecordedSection {
+                    name: words
+                        .next()
+                        .unwrap_or_else(|| panic!("a section line has no name"))
+                        .to_string(),
+                    cases: Vec::new(),
+                });
+            }
+            // The engine's name and the leftover queue are the pin's own: the
+            // harness's engine and the queue its last tap left, neither of
+            // which a Ferroan frame reproduces, as the keyframed replay's
+            // comment on the same two lines says.
+            "engine" | "queue" => {}
+            "case" => {
+                vehicle_push(&mut sections, &mut case);
+                case = Some(RecordedCase {
+                    name: words
+                        .next()
+                        .unwrap_or_else(|| panic!("a case line has no name"))
+                        .to_string(),
+                    script: String::new(),
+                    says: Vec::new(),
+                    store: None,
+                    child_store: None,
+                });
+            }
+            // Each arm names the case it is filling before it borrows it
+            // mutably, so a panic inside the arm can still say which case.
+            "script" => {
+                let open = case
+                    .as_mut()
+                    .unwrap_or_else(|| panic!("a script line before any case"));
+                let name = open.name.clone();
+                open.script = words
+                    .next()
+                    .unwrap_or_else(|| panic!("case {name}: a script line has no hash"))
+                    .to_owned();
+            }
+            "said" => {
+                let open = case
+                    .as_mut()
+                    .unwrap_or_else(|| panic!("a said line before any case"));
+                let name = open.name.clone();
+                let channel: i32 = words
+                    .next()
+                    .unwrap_or_else(|| panic!("case {name}: a said line has no channel"))
+                    .parse()
+                    .unwrap_or_else(|_| panic!("case {name}: the said channel is not a number"));
+                let message = vehicle_hex(
+                    words
+                        .next()
+                        .unwrap_or_else(|| panic!("case {name}: a said line has no hex")),
+                );
+                open.says.push(HostSay { channel, message });
+            }
+            "store" => {
+                let open = case
+                    .as_mut()
+                    .unwrap_or_else(|| panic!("a store line before any case"));
+                let name = open.name.clone();
+                let first = words
+                    .next()
+                    .unwrap_or_else(|| panic!("case {name}: a store line has nothing after it"));
+                open.store = if first == "none" {
+                    None
+                } else {
+                    let mut fields = vec![first.to_owned()];
+                    fields.extend(words.map(str::to_owned));
+                    assert_eq!(
+                        fields.len(),
+                        VEHICLE_FIELDS.len(),
+                        "case {name}: a store line holds {} fields, the record has {}",
+                        fields.len(),
+                        VEHICLE_FIELDS.len()
+                    );
+                    Some(fields)
+                };
+            }
+            "child-store" => {
+                let open = case
+                    .as_mut()
+                    .unwrap_or_else(|| panic!("a child-store line before any case"));
+                let name = open.name.clone();
+                let held = match words.next() {
+                    Some("none") => false,
+                    Some("set") => true,
+                    other => {
+                        panic!("case {name}: a child-store line says {other:?}, not none or set")
+                    }
+                };
+                open.child_store = Some(held);
+            }
+            other => panic!("the recording holds an unhandled line: {other}"),
+        }
+    }
+    vehicle_push(&mut sections, &mut case);
+    assert_eq!(
+        sections.len(),
+        3,
+        "the recording holds {} sections, the set writes three",
+        sections.len()
+    );
+    for section in &sections {
+        assert!(
+            !section.cases.is_empty(),
+            "the {} section holds no case",
+            section.name
+        );
+        for case in &section.cases {
+            assert!(
+                listed.iter().any(|(name, _)| *name == case.name),
+                "the recording holds a case {} the case list does not",
+                case.name
+            );
+            let source = sources
+                .get(&case.name)
+                .unwrap_or_else(|| panic!("the script fixture holds no source for {}", case.name));
+            assert_eq!(
+                vehicle_sha256(source.as_bytes()),
+                case.script,
+                "case {}: the replay's source is not the source the pin hashed",
+                case.name
+            );
+        }
+    }
+    (sections, listed)
+}
+
+/// Close the open case, if any, into its section.
+fn vehicle_push(sections: &mut Vec<RecordedSection>, case: &mut Option<RecordedCase>) {
+    let Some(filled) = case.take() else { return };
+    sections
+        .last_mut()
+        .unwrap_or_else(|| panic!("a case before any section"))
+        .cases
+        .push(filled);
+}
+
+/// Every case's source, each behind its `// == <name> ==` marker.
+fn vehicle_sources() -> std::collections::BTreeMap<String, String> {
+    let scripts = include_str!("../../../../../fixtures/script-oracle/vehicle-scripts.lsl");
+    let mut sources = std::collections::BTreeMap::new();
+    let mut name: Option<String> = None;
+    let mut buffer = String::new();
+    for line in scripts.lines() {
+        if let Some(rest) = line.strip_prefix("// == ") {
+            if let Some(open) = name.take() {
+                sources.insert(open, std::mem::take(&mut buffer));
+            }
+            name = Some(
+                rest.strip_suffix(" ==")
+                    .unwrap_or_else(|| panic!("a marker line has no closing ==: {line}"))
+                    .to_owned(),
+            );
+            continue;
+        }
+        buffer.push_str(line);
+        buffer.push('\n');
+    }
+    if let Some(open) = name {
+        sources.insert(open, buffer);
+    }
+    sources
+}
+
+/// Lowercase hex, the case the tool's `Hex` writes (Program.cs 256).
+fn vehicle_hex(text: &str) -> Vec<u8> {
+    assert!(
+        text.len() % 2 == 0,
+        "a hex figure has an odd length: {text}"
+    );
+    (0..text.len() / 2)
+        .map(|index| {
+            u8::from_str_radix(&text[index * 2..index * 2 + 2], 16)
+                .unwrap_or_else(|_| panic!("a hex figure is not hex: {text}"))
+        })
+        .collect()
+}
+
+fn vehicle_sha256(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+// ── The store, encoded the way the recording spells it ────────────────────────
+
+/// One float as the eight uppercase hex digits of its IEEE-754 bits, so a
+/// `-0` is told from a `0` and a `NaN` from any other NaN.
+fn vehicle_bits(value: f32) -> String {
+    format!("{:08X}", value.to_bits())
+}
+
+fn vehicle_triple(value: &[f32; 3]) -> String {
+    format!(
+        "{}{}{}",
+        vehicle_bits(value[0]),
+        vehicle_bits(value[1]),
+        vehicle_bits(value[2])
+    )
+}
+
+fn vehicle_quad(value: &[f32; 4]) -> String {
+    format!(
+        "{}{}{}{}",
+        vehicle_bits(value[0]),
+        vehicle_bits(value[1]),
+        vehicle_bits(value[2]),
+        vehicle_bits(value[3])
+    )
+}
+
+fn vehicle_option_triple(value: Option<&[f32; 3]>) -> String {
+    value
+        .map(vehicle_triple)
+        .unwrap_or_else(|| "none".to_owned())
+}
+
+fn vehicle_option_bits(value: Option<f32>) -> String {
+    value.map(vehicle_bits).unwrap_or_else(|| "none".to_owned())
+}
+
+/// One record as the 43 fields of a `store` line, in [`VEHICLE_FIELDS`]'s
+/// order.
+fn vehicle_tokens(record: &crate::Vehicle) -> Vec<String> {
+    vec![
+        record.kind.to_string(),
+        record.flags.to_string(),
+        vehicle_triple(&record.linear_motor_direction),
+        vehicle_triple(&record.linear_friction_timescale),
+        vehicle_bits(record.linear_motor_decay_timescale),
+        vehicle_bits(record.linear_motor_timescale),
+        vehicle_triple(&record.linear_motor_offset),
+        vehicle_triple(&record.angular_motor_direction),
+        vehicle_bits(record.angular_motor_timescale),
+        vehicle_bits(record.angular_motor_decay_timescale),
+        vehicle_triple(&record.angular_friction_timescale),
+        vehicle_bits(record.angular_deflection_efficiency),
+        vehicle_bits(record.angular_deflection_timescale),
+        vehicle_bits(record.linear_deflection_efficiency),
+        vehicle_bits(record.linear_deflection_timescale),
+        vehicle_bits(record.banking_efficiency),
+        vehicle_bits(record.banking_mix),
+        vehicle_bits(record.banking_timescale),
+        vehicle_bits(record.hover_height),
+        vehicle_bits(record.hover_efficiency),
+        vehicle_bits(record.hover_timescale),
+        vehicle_bits(record.buoyancy),
+        vehicle_bits(record.vertical_attraction_efficiency),
+        vehicle_bits(record.vertical_attraction_timescale),
+        vehicle_quad(&record.reference_frame),
+        vehicle_option_triple(record.linear_motor_timescale_axes.as_ref()),
+        vehicle_option_triple(record.linear_motor_decay_timescale_axes.as_ref()),
+        vehicle_option_triple(record.angular_motor_timescale_axes.as_ref()),
+        vehicle_option_triple(record.angular_motor_decay_timescale_axes.as_ref()),
+        vehicle_bits(record.mouselook_azimuth),
+        vehicle_bits(record.mouselook_altitude),
+        vehicle_bits(record.banking_azimuth),
+        vehicle_bits(record.disable_motors_above),
+        vehicle_bits(record.disable_motors_after),
+        vehicle_bits(record.inverted_banking_modifier),
+        vehicle_option_triple(record.linear_wind_efficiency.as_ref()),
+        vehicle_option_triple(record.angular_wind_efficiency.as_ref()),
+        vehicle_option_bits(record.linear_motor_run_age),
+        vehicle_option_triple(record.linear_motor_run_direction.as_ref()),
+        vehicle_option_triple(record.linear_motor_run_target.as_ref()),
+        vehicle_option_bits(record.angular_motor_run_age),
+        vehicle_option_triple(record.angular_motor_run_direction.as_ref()),
+        vehicle_option_triple(record.angular_motor_run_target.as_ref()),
+    ]
+}
+
+/// Compare one recorded store against Ferroan's, field by field and by name.
+fn assert_store(what: &str, name: &str, want: &Option<Vec<String>>, got: Option<&crate::Vehicle>) {
+    let Some(want) = want else {
+        assert!(
+            got.is_none(),
+            "{what} case {name}: Ferroan holds a vehicle record, the pin recorded none"
+        );
+        return;
+    };
+    let Some(got) = got else {
+        panic!(
+            "{what} case {name}: the pin recorded {} fields, Ferroan holds no vehicle record",
+            want.len()
+        );
+    };
+    let tokens = vehicle_tokens(got);
+    assert_eq!(
+        tokens.len(),
+        VEHICLE_FIELDS.len(),
+        "{what} case {name}: Ferroan encoded {} fields, the record has {}",
+        tokens.len(),
+        VEHICLE_FIELDS.len()
+    );
+    assert_eq!(
+        want.len(),
+        tokens.len(),
+        "{what} case {name}: the recording holds {} fields",
+        want.len()
+    );
+    for (index, field) in VEHICLE_FIELDS.iter().enumerate() {
+        assert_eq!(
+            tokens[index], want[index],
+            "{what} case {name}, field {index} ({field}): Ferroan holds {}, the pin recorded {}",
+            tokens[index], want[index]
+        );
+    }
+}
+
+/// Every said line against the recording: the channel, the bytes and the
+/// order are all the pin's, the DEBUG_CHANNEL refusals included.
+fn assert_says(what: &str, got: &[HostSay], recorded: &[HostSay]) {
+    assert_eq!(
+        got.len(),
+        recorded.len(),
+        "the {what} said {} lines, the pin recorded {}",
+        got.len(),
+        recorded.len()
+    );
+    for (index, (say, want)) in got.iter().zip(recorded).enumerate() {
+        assert_eq!(
+            say.channel, want.channel,
+            "the {what}'s line {index} is on channel {}, the pin recorded {}",
+            say.channel, want.channel
+        );
+        assert_eq!(
+            &say.message,
+            &want.message,
+            "the {what}'s line {index}: Ferroan says {:?}, the pin recorded {:?}",
+            String::from_utf8_lossy(&say.message),
+            String::from_utf8_lossy(&want.message)
+        );
+    }
+}
+
+// ── The frame and the run ─────────────────────────────────────────────────────
+
+/// The part one case runs on: a blank part with the given uuid and flags,
+/// holding one running LSL item.
+fn vehicle_part(uuid: Uuid, flags: u32, item: u128) -> ObjectPart {
+    let mut part = crate::xml::blank_part();
+    part.uuid = uuid;
+    part.flags = flags;
+    let mut row = crate::xml::blank_item(1);
+    row.item_id = Uuid::from_u128(item);
+    row.inv_type = INV_TYPE_LSL;
+    row.running = true;
+    part.items.push(row);
+    part
+}
+
+/// A frame holding one group per entry, each with its own parts.
+fn vehicle_groups(groups: Vec<Vec<ObjectPart>>) -> TerrainFrame {
+    TerrainFrame::with_objects(
+        None,
+        Arc::new(
+            groups
+                .into_iter()
+                .map(|parts| ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts,
+                })
+                .collect(),
+        ),
+        None,
+    )
+    .unwrap()
+}
+
+/// One case's run: the region start of its source into the part, the says it
+/// produced — the answer's and the sink's, which must agree — and the store
+/// the part carries after it.
+fn run_case(
+    frame: &TerrainFrame,
+    part: Uuid,
+    item: u128,
+    source: &str,
+) -> (bool, bool, Vec<HostSay>, Option<Option<crate::Vehicle>>) {
+    let item = RegionScriptItem {
+        item_id: Uuid::from_u128(item),
+        part_id: part,
+        asset_id: Uuid::nil(),
+    };
+    let (tx, rx) = mpsc::channel();
+    let sink: RegionSink = Box::new(move |note| {
+        let _ = tx.send(note);
+    });
+    let outcome = frame
+        .start_region_script(item, source.as_bytes(), true, sink, shipped_layout())
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
+    let (ran_state_entry, finished, says) = match outcome {
+        RegionScriptOutcome::Started {
+            says,
+            ran_state_entry,
+            finished,
+            ..
+        } => (ran_state_entry, finished, says),
+        other => panic!("the case did not start: {other:?}"),
+    };
+    match rx.recv_timeout(VEHICLE_WAIT) {
+        Ok(ferroan_scripting::RegionNote::Says(notes)) => {
+            assert_says("the sink", &notes, &says);
+        }
+        Ok(other) => panic!("the sink got {other:?}"),
+        // A start that said nothing need not raise the note at all.
+        Err(_) if says.is_empty() => {}
+        Err(error) => panic!("no say note arrived: {error}"),
+    }
+    let local = frame
+        .objects
+        .local_id_of_uuid(part)
+        .unwrap_or_else(|| panic!("no live part carries {part}"));
+    let store = frame.part_vehicle(local).unwrap().blocking_wait().unwrap();
+    (ran_state_entry, finished, says, store)
+}
+
+/// Every forward the frame's vehicle handlers made, read on the frame thread
+/// after the run.
+fn vehicle_forwarded(frame: &TerrainFrame) -> Vec<(u32, VehicleForward)> {
+    frame.vehicle_forwarded().unwrap().blocking_wait().unwrap()
+}
+
+/// Replay one section: every case on a part of its own, its source from the
+/// script fixture, its says and its store against the recording.
+fn replay_section(section: &RecordedSection, uuid: u128, flags: u32) {
+    assert!(
+        !section.cases.is_empty(),
+        "the {} section holds no case",
+        section.name
+    );
+    let sources = vehicle_sources();
+    for (index, case) in section.cases.iter().enumerate() {
+        let source = sources
+            .get(&case.name)
+            .unwrap_or_else(|| panic!("the script fixture holds no source for {}", case.name));
+        let part_uuid = Uuid::from_u128(uuid);
+        let item = VEHICLE_ITEM_BASE + index as u128;
+        let frame = vehicle_groups(vec![vec![vehicle_part(part_uuid, flags, item)]]);
+        let (ran_state_entry, finished, says, store) = run_case(&frame, part_uuid, item, source);
+        let what = format!("{} case {}", section.name, case.name);
+        assert!(ran_state_entry, "{what}: state_entry did not run");
+        assert!(finished, "{what}: the region start did not finish");
+        assert_says(&what, &says, &case.says);
+        assert_store(
+            &section.name,
+            &case.name,
+            &case.store,
+            store.flatten().as_ref(),
+        );
+        // A part that is not a vehicle's root never reaches the worker: the
+        // pin makes no actor for it and Ferroan's handler refuses the forward
+        // on the same rule (`root_uses_physics`, SceneObjectGroup.cs
+        // 510-514). The physical section's part is a root that does, and every
+        // case opens with a type call the handler accepts, so that section's
+        // list must not be empty; what it carries beyond that is the shape
+        // `the_forward_reaches_a_worker_only_for_a_physical_root` checks, and
+        // the recording cannot show either half.
+        let forwarded = vehicle_forwarded(&frame);
+        if flags == 0 {
+            assert!(
+                forwarded.is_empty(),
+                "{what}: a nonphysical part forwarded {forwarded:?} to the worker"
+            );
+        } else {
+            assert!(
+                !forwarded.is_empty(),
+                "{what}: a physical part forwarded nothing to the worker"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_root_section_matches_the_phlox_recording() {
+    let (sections, _listed) = vehicle_recording();
+    let section = sections
+        .iter()
+        .find(|section| section.name == "root")
+        .expect("the recording holds no root section");
+    replay_section(section, VEHICLE_ROOT_UUID, 0);
+}
+
+#[test]
+fn the_physical_section_matches_the_phlox_recording() {
+    let (sections, _listed) = vehicle_recording();
+    let section = sections
+        .iter()
+        .find(|section| section.name == "physical")
+        .expect("the recording holds no physical section");
+    // The store is all the pin leaves on a physical part too: no body of the
+    // row consults a physics flag, and the harness makes no actor. What the
+    // section carries that the root's does not is the forward, which
+    // `the_forward_reaches_a_worker_only_for_a_physical_root` checks directly
+    // and the recording cannot show.
+    replay_section(section, VEHICLE_PHYSICAL_UUID, crate::prim_flags::PHYSICS);
+}
+
+#[test]
+fn the_linkset_section_matches_the_phlox_recording() {
+    let (sections, _listed) = vehicle_recording();
+    let section = sections
+        .iter()
+        .find(|section| section.name == "linkset")
+        .expect("the recording holds no linkset section");
+    assert!(
+        !section.cases.is_empty(),
+        "the linkset section holds no case"
+    );
+    let sources = vehicle_sources();
+    for (index, case) in section.cases.iter().enumerate() {
+        let source = sources
+            .get(&case.name)
+            .unwrap_or_else(|| panic!("the script fixture holds no source for {}", case.name));
+        // What the recording says about the child, tied before the run: the
+        // pin's bodies reach the root's record and never the part the script
+        // runs on, so the child holds no store of its own.
+        assert_eq!(
+            case.child_store,
+            Some(false),
+            "linkset case {}: the pin recorded the child holding {}",
+            case.name,
+            match case.child_store {
+                Some(true) => "a store",
+                Some(false) => "no store",
+                None => "nothing",
+            }
+        );
+
+        let child = Uuid::from_u128(VEHICLE_LINK_CHILD_UUID);
+        let root = Uuid::from_u128(VEHICLE_LINK_ROOT_UUID);
+        let item = VEHICLE_ITEM_BASE + index as u128;
+        let mut root_part = vehicle_part(root, 0, 0);
+        root_part.link_num = 1;
+        let mut child_part = vehicle_part(child, 0, item);
+        child_part.link_num = 2;
+        let frame = vehicle_groups(vec![vec![root_part, child_part]]);
+        let (ran_state_entry, finished, says, _unused) = run_case(&frame, child, item, source);
+        let what = format!("linkset case {}", case.name);
+        assert!(ran_state_entry, "{what}: state_entry did not run");
+        assert!(finished, "{what}: the region start did not finish");
+        assert_says(&what, &says, &case.says);
+
+        // The child's own store, read back: the pin's `child-store none`.
+        let child_local = frame
+            .objects
+            .local_id_of_uuid(child)
+            .expect("the frame holds the child");
+        let child_store = frame
+            .part_vehicle(child_local)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert!(
+            child_store.flatten().is_none(),
+            "{what}: Ferroan left a store on the child, the pin recorded none"
+        );
+        // The root's store, the one the calls wrote.
+        let root_local = frame
+            .objects
+            .local_id_of_uuid(root)
+            .expect("the frame holds the root");
+        let root_store = frame
+            .part_vehicle(root_local)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert_store(
+            "linkset",
+            &case.name,
+            &case.store,
+            root_store.flatten().as_ref(),
+        );
+        let forwarded = vehicle_forwarded(&frame);
+        assert!(
+            forwarded.is_empty(),
+            "{what}: a nonphysical root forwarded {forwarded:?} to the worker"
+        );
+    }
+}
+
+// ── The forward to the worker, which no recording can carry ───────────────────
+
+/// One scene call on the frame's request channel — the bridge's own shape
+/// (`FrameBridge::deliver`) — and the answer the frame's loop gave.
+fn vehicle_call(
+    frame: &TerrainFrame,
+    local: u32,
+    func: i32,
+    args: ferroan_scripting::SceneArgs,
+) -> SceneAnswer {
+    let call = SceneCall {
+        func,
+        owner: ferroan_scripting::SceneOwner::Local(local as u64),
+        session: ferroan_scripting::SessionId::Item(Uuid::nil()),
+        item: None,
+        args,
+    };
+    let (tx, rx) = mpsc::channel();
+    frame
+        .request(Request::ScriptScene { call, reply: tx })
+        .expect("the frame is running");
+    rx.recv_timeout(VEHICLE_WAIT).expect("the frame answered")
+}
+
+fn vehicle_args(
+    ints: Vec<i32>,
+    floats: Vec<f32>,
+    vectors: Vec<[f32; 3]>,
+    rotations: Vec<[f32; 4]>,
+) -> ferroan_scripting::SceneArgs {
+    ferroan_scripting::SceneArgs {
+        ints,
+        floats,
+        vectors,
+        rotations,
+        ..Default::default()
+    }
+}
+
+/// The six calls a physical root forwards and a nonphysical one does not, each
+/// in the shape the pin hands `PhysActor` (SceneObjectPart.cs 3880-3884,
+/// 3917-3921, 3929-3933, 3942-3946 and 3955-3959): the code and the value the
+/// script sent, for the type, the float, the vector, the rotation and the two
+/// flag arms. The store those calls write is the recording's business and the
+/// sections above carry it; this is the wiring they cannot show, because the
+/// pin's harness makes no actor and so records no forward of its own. The
+/// plain root on the second frame takes the same type call and forwards
+/// nothing, which is the rule's other half and the reason the two roots are
+/// two frames and not two parts of one group.
+#[test]
+fn the_forward_reaches_a_worker_only_for_a_physical_root() {
+    // Two frames, one physical root and one plain, so the rule under test is
+    // the group's own and not a second part's inside one group.
+    let physical = Uuid::from_u128(VEHICLE_PHYSICAL_UUID);
+    let plain = Uuid::from_u128(VEHICLE_ROOT_UUID);
+    let frame = vehicle_groups(vec![vec![vehicle_part(
+        physical,
+        crate::prim_flags::PHYSICS,
+        0,
+    )]]);
+    let quiet = vehicle_groups(vec![vec![vehicle_part(plain, 0, 0)]]);
+    let physical_local = frame
+        .objects
+        .local_id_of_uuid(physical)
+        .expect("the physical root");
+    let plain_local = quiet
+        .objects
+        .local_id_of_uuid(plain)
+        .expect("the plain root");
+
+    // A type makes the store the four parameter calls need, on both roots.
+    for (target, local) in [(&frame, physical_local), (&quiet, plain_local)] {
+        let answer = vehicle_call(
+            target,
+            local,
+            ferroan_scripting::scene_ids::SCENE_SET_VEHICLE_TYPE,
+            vehicle_args(vec![2], Vec::new(), Vec::new(), Vec::new()),
+        );
+        assert_eq!(
+            answer,
+            SceneAnswer::Value(SceneValue::Void),
+            "llSetVehicleType on {local} did not answer the pin's void"
+        );
+    }
+    assert!(
+        vehicle_forwarded(&quiet).is_empty(),
+        "a type call on a nonphysical root forwarded {:?} to the worker",
+        vehicle_forwarded(&quiet)
+    );
+    // Each entry: the call, its four argument lists, and the forward the pin
+    // hands `PhysActor` for it.
+    let calls = [
+        (
+            ferroan_scripting::scene_ids::SCENE_SET_VEHICLE_FLOAT_PARAM,
+            vec![24],
+            vec![1.25],
+            Vec::new(),
+            Vec::new(),
+            VehicleForward::Float(24, 1.25),
+        ),
+        (
+            ferroan_scripting::scene_ids::SCENE_SET_VEHICLE_VECTOR_PARAM,
+            vec![18],
+            Vec::new(),
+            vec![[1.0, 2.0, 3.0]],
+            Vec::new(),
+            VehicleForward::Vector(18, [1.0, 2.0, 3.0]),
+        ),
+        (
+            ferroan_scripting::scene_ids::SCENE_SET_VEHICLE_ROTATION_PARAM,
+            vec![44],
+            Vec::new(),
+            Vec::new(),
+            vec![[0.0, 0.0, 0.0, 1.0]],
+            VehicleForward::Rotation(44, [0.0, 0.0, 0.0, 1.0]),
+        ),
+        (
+            ferroan_scripting::scene_ids::SCENE_SET_VEHICLE_FLAGS,
+            vec![97],
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            VehicleForward::Flags(97, false),
+        ),
+        (
+            ferroan_scripting::scene_ids::SCENE_REMOVE_VEHICLE_FLAGS,
+            vec![1],
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            VehicleForward::Flags(1, true),
+        ),
+    ];
+    let mut want = vec![(physical_local, VehicleForward::Type(2))];
+    for (func, ints, floats, vectors, rotations, forward) in calls {
+        let answer = vehicle_call(
+            &frame,
+            physical_local,
+            func,
+            vehicle_args(ints, floats, vectors, rotations),
+        );
+        assert_eq!(
+            answer,
+            SceneAnswer::Value(SceneValue::Void),
+            "the call {func} on a physical root did not answer the pin's void"
+        );
+        want.push((physical_local, forward));
+    }
+    assert_eq!(
+        vehicle_forwarded(&frame),
+        want,
+        "the forwards are not the calls the pin hands PhysActor"
+    );
+
+    // The read answers the word the store holds and forwards nothing: a read
+    // is not a command.
+    let store = frame
+        .part_vehicle(physical_local)
+        .unwrap()
+        .blocking_wait()
+        .unwrap()
+        .flatten()
+        .expect("the physical root holds a store after six calls");
+    let answer = vehicle_call(
+        &frame,
+        physical_local,
+        ferroan_scripting::scene_ids::SCENE_GET_VEHICLE_FLAGS,
+        vehicle_args(Vec::new(), Vec::new(), Vec::new(), Vec::new()),
+    );
+    assert_eq!(
+        answer,
+        SceneAnswer::Value(SceneValue::Int(store.flags)),
+        "llGetVehicleFlags did not read back the word the two flag calls left"
+    );
+    assert_eq!(
+        vehicle_forwarded(&frame).len(),
+        want.len(),
+        "a read forwarded to the worker"
+    );
+}
+
+/// A part that is not a vehicle refuses the four parameter calls and stores
+/// nothing, and `TYPE_NONE` nulls the store a car left: the pin's null-store
+/// rule (SceneObjectPart.cs 3914-3915, 3927-3928, 3940-3941, 3953-3954 and
+/// SOPVehicle.cs 90-94), on the call itself rather than through a script, so a
+/// wrong gate fails here with the call that made it.
+#[test]
+fn a_part_that_is_not_a_vehicle_stores_nothing() {
+    let plain = Uuid::from_u128(VEHICLE_ROOT_UUID);
+    let frame = vehicle_groups(vec![vec![vehicle_part(plain, 0, 0)]]);
+    let local = frame.objects.local_id_of_uuid(plain).expect("the root");
+
+    let refusals = [
+        (
+            ferroan_scripting::scene_ids::SCENE_SET_VEHICLE_FLOAT_PARAM,
+            vehicle_args(vec![24], vec![1.25], Vec::new(), Vec::new()),
+        ),
+        (
+            ferroan_scripting::scene_ids::SCENE_SET_VEHICLE_VECTOR_PARAM,
+            vehicle_args(vec![18], Vec::new(), vec![[1.0, 2.0, 3.0]], Vec::new()),
+        ),
+        (
+            ferroan_scripting::scene_ids::SCENE_SET_VEHICLE_ROTATION_PARAM,
+            vehicle_args(vec![44], Vec::new(), Vec::new(), vec![[0.0, 0.0, 0.0, 1.0]]),
+        ),
+        (
+            ferroan_scripting::scene_ids::SCENE_SET_VEHICLE_FLAGS,
+            vehicle_args(vec![97], Vec::new(), Vec::new(), Vec::new()),
+        ),
+    ];
+    for (func, args) in refusals {
+        let answer = vehicle_call(&frame, local, func, args);
+        assert_eq!(
+            answer,
+            SceneAnswer::Value(SceneValue::Void),
+            "the call {func} on a part with no store did not answer the pin's void"
+        );
+    }
+    assert!(
+        frame
+            .part_vehicle(local)
+            .unwrap()
+            .blocking_wait()
+            .unwrap()
+            .flatten()
+            .is_none(),
+        "a call a part that is not a vehicle refuses left a store on it"
+    );
+    assert!(
+        vehicle_forwarded(&frame).is_empty(),
+        "a refused call forwarded to the worker"
+    );
+
+    // `TYPE_NONE` nulls the store a car left.
+    for code in [2, 0] {
+        let answer = vehicle_call(
+            &frame,
+            local,
+            ferroan_scripting::scene_ids::SCENE_SET_VEHICLE_TYPE,
+            vehicle_args(vec![code], Vec::new(), Vec::new(), Vec::new()),
+        );
+        assert_eq!(answer, SceneAnswer::Value(SceneValue::Void));
+        let store = frame
+            .part_vehicle(local)
+            .unwrap()
+            .blocking_wait()
+            .unwrap()
+            .flatten();
+        if code == 2 {
+            assert!(store.is_some(), "llSetVehicleType(2) left no store");
+        } else {
+            assert!(
+                store.is_none(),
+                "llSetVehicleType(0) did not null the store"
+            );
+        }
+    }
+}
+
+/// A type the validity gate refuses is shouted on DEBUG_CHANNEL and leaves no
+/// store, and the shout is the pin's `LSLError` text (LSLSystemAPI.cs 277):
+/// `Script error: LSL Runtime Error: ...`. The recording's root section carries
+/// the same rule through a script; this is the call's own shape, so a changed
+/// message fails on the text and not only on a count.
+#[test]
+fn an_invalid_type_is_shouted_and_stores_nothing() {
+    let plain = Uuid::from_u128(VEHICLE_ROOT_UUID);
+    let frame = vehicle_groups(vec![vec![vehicle_part(plain, 0, 0)]]);
+    let local = frame.objects.local_id_of_uuid(plain).expect("the root");
+    let answer = vehicle_call(
+        &frame,
+        local,
+        ferroan_scripting::scene_ids::SCENE_SET_VEHICLE_TYPE,
+        vehicle_args(vec![6], Vec::new(), Vec::new(), Vec::new()),
+    );
+    match answer {
+        SceneAnswer::ValueDelayed {
+            value,
+            sleep_ms,
+            shout,
+        } => {
+            assert_eq!(value, SceneValue::Void);
+            assert_eq!(sleep_ms, 0, "the refusal slept");
+            assert_eq!(
+                shout.as_deref(),
+                Some("Script error: LSL Runtime Error: llSetVehicleType(6) is not valid."),
+                "the refusal is not the pin's shout"
+            );
+        }
+        other => panic!("an invalid type answered {other:?}, not a shouted void"),
+    }
+    assert!(
+        frame
+            .part_vehicle(local)
+            .unwrap()
+            .blocking_wait()
+            .unwrap()
+            .flatten()
+            .is_none(),
+        "a refused type left a store"
+    );
+    assert!(
+        vehicle_forwarded(&frame).is_empty(),
+        "a refused call forwarded to the worker"
+    );
+}

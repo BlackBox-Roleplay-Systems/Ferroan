@@ -157,6 +157,7 @@ pub mod sound;
 mod store;
 mod stored_scene;
 pub mod terrain_handshake;
+mod vehicle;
 mod viewer_cache;
 mod viewer_environment;
 pub use stored_scene::{

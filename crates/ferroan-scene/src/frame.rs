@@ -104,19 +104,21 @@ use ferroan_scripting::scene_ids::{
     SCENE_GET_REGION_AGENT_COUNT, SCENE_GET_REGION_CORNER, SCENE_GET_REGION_FLAGS,
     SCENE_GET_REGION_NAME, SCENE_GET_RENDER_MATERIAL, SCENE_GET_SCALE, SCENE_GET_SIM_STATS,
     SCENE_GET_SIMULATOR_HOSTNAME, SCENE_GET_TIME, SCENE_GET_TIMESTAMP, SCENE_GET_UNIX_TIME,
-    SCENE_GET_WALLCLOCK, SCENE_GROUND, SCENE_GROUND_CONTOUR, SCENE_GROUND_NORMAL,
-    SCENE_GROUND_SLOPE, SCENE_INSTANT_MESSAGE, SCENE_IS_LINK_GLTF_MATERIAL,
+    SCENE_GET_VEHICLE_FLAGS, SCENE_GET_WALLCLOCK, SCENE_GROUND, SCENE_GROUND_CONTOUR,
+    SCENE_GROUND_NORMAL, SCENE_GROUND_SLOPE, SCENE_INSTANT_MESSAGE, SCENE_IS_LINK_GLTF_MATERIAL,
     SCENE_LINK_PARTICLE_SYSTEM, SCENE_LOADED_CREATION_DATE, SCENE_LOADED_CREATION_ID,
     SCENE_LOADED_CREATION_TIME, SCENE_MAKE_NOTECARD, SCENE_MAKE_NOTECARD_LIST,
     SCENE_OPEN_REMOTE_DATA_CHANNEL, SCENE_PARTICLE_SYSTEM, SCENE_REMOTE_DATA_REPLY,
-    SCENE_REMOTE_DATA_SET_REGION, SCENE_RENDER_MATERIAL, SCENE_RESET_ANIMATION_OVERRIDE,
-    SCENE_RESET_TIME, SCENE_SCALE_BY_FACTOR, SCENE_SCRIPT_DANGER, SCENE_SEND_REMOTE_DATA,
-    SCENE_SET_ANIMATION_OVERRIDE, SCENE_SET_CLICK_ACTION, SCENE_SET_INERTIA,
-    SCENE_SET_INERTIA_AS_BOX, SCENE_SET_INERTIA_AS_CYLINDER, SCENE_SET_INERTIA_AS_SPHERE,
-    SCENE_SET_KEYFRAMED_MOTION, SCENE_SET_LINK_GLTF_OVERRIDES, SCENE_SET_LINK_RENDER_MATERIAL,
-    SCENE_SET_LINK_SIT_FLAGS, SCENE_SET_OBJECT_PERM_MASK, SCENE_SET_OWNER_SPEED,
-    SCENE_SET_PRIM_FLOAT_ON_WATER, SCENE_SET_RENDER_MATERIAL, SCENE_SET_SCALE, SCENE_SET_SIT_TEXT,
-    SCENE_SET_SPEED, SCENE_SET_TEXT, SCENE_SET_TOUCH_TEXT, SCENE_START_ANIMATION,
+    SCENE_REMOTE_DATA_SET_REGION, SCENE_REMOVE_VEHICLE_FLAGS, SCENE_RENDER_MATERIAL,
+    SCENE_RESET_ANIMATION_OVERRIDE, SCENE_RESET_TIME, SCENE_SCALE_BY_FACTOR, SCENE_SCRIPT_DANGER,
+    SCENE_SEND_REMOTE_DATA, SCENE_SET_ANIMATION_OVERRIDE, SCENE_SET_CLICK_ACTION,
+    SCENE_SET_INERTIA, SCENE_SET_INERTIA_AS_BOX, SCENE_SET_INERTIA_AS_CYLINDER,
+    SCENE_SET_INERTIA_AS_SPHERE, SCENE_SET_KEYFRAMED_MOTION, SCENE_SET_LINK_GLTF_OVERRIDES,
+    SCENE_SET_LINK_RENDER_MATERIAL, SCENE_SET_LINK_SIT_FLAGS, SCENE_SET_OBJECT_PERM_MASK,
+    SCENE_SET_OWNER_SPEED, SCENE_SET_PRIM_FLOAT_ON_WATER, SCENE_SET_RENDER_MATERIAL,
+    SCENE_SET_SCALE, SCENE_SET_SIT_TEXT, SCENE_SET_SPEED, SCENE_SET_TEXT, SCENE_SET_TOUCH_TEXT,
+    SCENE_SET_VEHICLE_FLAGS, SCENE_SET_VEHICLE_FLOAT_PARAM, SCENE_SET_VEHICLE_ROTATION_PARAM,
+    SCENE_SET_VEHICLE_TYPE, SCENE_SET_VEHICLE_VECTOR_PARAM, SCENE_START_ANIMATION,
     SCENE_START_OBJECT_ANIMATION, SCENE_STOP_ANIMATION, SCENE_STOP_OBJECT_ANIMATION,
     SCENE_VOLUME_DETECT, SCENE_WATER,
 };
@@ -2026,6 +2028,15 @@ pub(crate) enum Request {
         local_id: u32,
         reply: oneshot::Sender<Option<KeyframeMotion>>,
     },
+    /// The vehicle parameter store one part carries, for the Q472 scene-call
+    /// replay test. Test-only. The outer `None` is a part the scene does not
+    /// hold or hides; the inner one is a part that is not a vehicle, the pin's
+    /// null `m_vehicleParams`.
+    #[cfg(test)]
+    PartVehicle {
+        local_id: u32,
+        reply: oneshot::Sender<Option<Option<crate::Vehicle>>>,
+    },
     /// The stored render-material state of one part, for the scene-call
     /// replay test (Q505). Test-only.
     #[cfg(test)]
@@ -2073,6 +2084,12 @@ pub(crate) enum Request {
     #[cfg(test)]
     FloatOnWaterForwarded {
         reply: oneshot::Sender<Vec<(u32, bool)>>,
+    },
+    /// Every vehicle call the Q472 handlers forwarded to the worker, so the
+    /// replay can tell the store's write from the actor's. Test-only.
+    #[cfg(test)]
+    VehicleForwarded {
+        reply: oneshot::Sender<Vec<(u32, VehicleForward)>>,
     },
     /// Hold the frame so the next heartbeat's gap is this long. Tests only.
     #[cfg(test)]
@@ -2919,6 +2936,14 @@ struct Scene {
     /// (`PhysicsActor.cs` 541), leaves nothing to read.
     #[cfg(test)]
     float_on_water_forwarded: Vec<(u32, bool)>,
+    /// Tests only: every `(root, call)` pair the Q472 vehicle handlers
+    /// forwarded to the worker through [`Scene::forward_vehicle`], in call
+    /// order, refusals included. The worker's controller keeps the record the
+    /// pin's `PhysActor` keeps and nothing in a scene reads it back, so like
+    /// [`submit_inertia`]'s and [`Scene::float_on_water_forwarded`]'s records
+    /// this is the only observation that the forward ran.
+    #[cfg(test)]
+    vehicle_forwarded: Vec<(u32, VehicleForward)>,
     /// `RegionInfo.RegionSettings.AllowDamage`. False until the region installs
     /// the stored row, as `RegionSettings.cs` 148–152 defaults it.
     allow_damage: bool,
@@ -3782,6 +3807,8 @@ impl TerrainFrame {
             inertia_forwarded: Vec::new(),
             #[cfg(test)]
             float_on_water_forwarded: Vec::new(),
+            #[cfg(test)]
+            vehicle_forwarded: Vec::new(),
             allow_damage: false,
             damage_listener: None,
             allow_land_resell: true,
@@ -6537,6 +6564,23 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// The vehicle parameter store one part carries, for the Q472 scene-call
+    /// replay: the stored scene's own read, on the frame thread, after the
+    /// write the script made landed in frame order. The outer `None` is a part
+    /// the scene does not hold or hides; the inner one is a part that is not a
+    /// vehicle, the pin's null `m_vehicleParams`
+    /// (`SceneObjectPart.cs` 3847-3859), which is what a `TYPE_NONE` or an
+    /// unset part answers.
+    #[cfg(test)]
+    pub(crate) fn part_vehicle(
+        &self,
+        local_id: u32,
+    ) -> Result<Pending<Option<Option<crate::Vehicle>>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::PartVehicle { local_id, reply })?;
+        Ok(answer)
+    }
+
     /// One part's render-material state, read the way the recording's state
     /// lines carry it (Q505). Tests only: the scene-call replay drives the
     /// script through the real path and reads the part's materials back
@@ -6635,6 +6679,21 @@ impl TerrainFrame {
     ) -> Result<Pending<Vec<(u32, bool)>>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::FloatOnWaterForwarded { reply })?;
+        Ok(answer)
+    }
+
+    /// Every `(root, call)` pair the Q472 vehicle handlers forwarded to the
+    /// worker, in call order. Tests only, the [`Request::VehicleForwarded`]
+    /// shape [`TerrainFrame::float_on_water_forwarded`] rides: the worker's
+    /// controller keeps the record and nothing in a scene reads it back, so
+    /// this is the handler's forward made readable on the frame thread after
+    /// the run.
+    #[cfg(test)]
+    pub(crate) fn vehicle_forwarded(
+        &self,
+    ) -> Result<Pending<Vec<(u32, VehicleForward)>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::VehicleForwarded { reply })?;
         Ok(answer)
     }
 
@@ -7976,6 +8035,11 @@ fn answer(
             let _ = reply.send(motion);
         }
         #[cfg(test)]
+        Request::PartVehicle { local_id, reply } => {
+            let store = scene.objects.part_vehicle(local_id);
+            let _ = reply.send(store);
+        }
+        #[cfg(test)]
         Request::PartMaterials { local_id, reply } => {
             let materials = scene
                 .objects
@@ -8055,6 +8119,10 @@ fn answer(
         #[cfg(test)]
         Request::FloatOnWaterForwarded { reply } => {
             let _ = reply.send(scene.float_on_water_forwarded.clone());
+        }
+        #[cfg(test)]
+        Request::VehicleForwarded { reply } => {
+            let _ = reply.send(scene.vehicle_forwarded.clone());
         }
         Request::RezScript {
             id,
@@ -9117,6 +9185,26 @@ fn submit_inertia(physics: &Physics, scene: &mut Scene) {
         #[cfg(test)]
         scene.inertia_forwarded.push((local, data));
     }
+}
+
+/// One vehicle call a script made, in the form the pin hands
+/// `PhysActor` (`SceneObjectPart.cs` 3880-3884, 3917-3921, 3929-3933,
+/// 3942-3946 and 3955-3959) and [`Scene::forward_vehicle`] hands the worker's
+/// vehicle controller. `pub(crate)` because the two test seams that carry it
+/// — [`Request::VehicleForwarded`] and [`TerrainFrame::vehicle_forwarded`] —
+/// are reachable that wide. Q472.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum VehicleForward {
+    /// `PhysActor.VehicleType`, the script's type code.
+    Type(i32),
+    /// `PhysActor.VehicleFloatParam`.
+    Float(i32, f32),
+    /// `PhysActor.VehicleVectorParam`.
+    Vector(i32, [f32; 3]),
+    /// `PhysActor.VehicleRotationParam`, the rotation the body normalized.
+    Rotation(i32, [f32; 4]),
+    /// `PhysActor.VehicleFlags`, with the `remove` the two bodies differ in.
+    Flags(i32, bool),
 }
 
 /// Tests only: one root's stored override and every pair the hand-offs have
@@ -15147,6 +15235,15 @@ impl Scene {
             SCENE_GET_LINK_NOTECARD_SEGMENT => self.scene_get_link_notecard_segment(call),
             SCENE_INSTANT_MESSAGE => self.scene_instant_message(call),
             SCENE_SET_KEYFRAMED_MOTION => self.scene_set_keyframed_motion(call),
+            SCENE_SET_VEHICLE_TYPE => self.scene_set_vehicle_type(call, physics),
+            SCENE_SET_VEHICLE_FLOAT_PARAM => self.scene_set_vehicle_float_param(call, physics),
+            SCENE_SET_VEHICLE_VECTOR_PARAM => self.scene_set_vehicle_vector_param(call, physics),
+            SCENE_SET_VEHICLE_ROTATION_PARAM => {
+                self.scene_set_vehicle_rotation_param(call, physics)
+            }
+            SCENE_SET_VEHICLE_FLAGS => self.scene_set_vehicle_flags(call, physics, false),
+            SCENE_REMOVE_VEHICLE_FLAGS => self.scene_set_vehicle_flags(call, physics, true),
+            SCENE_GET_VEHICLE_FLAGS => self.scene_get_vehicle_flags(call),
             SCENE_GET_RENDER_MATERIAL => self.scene_get_render_material(call),
             SCENE_SET_RENDER_MATERIAL => self.scene_set_render_material(call),
             SCENE_IS_LINK_GLTF_MATERIAL => self.scene_is_link_gltf_material(call),
@@ -17325,6 +17422,381 @@ impl Scene {
         match self.objects.view(local_id) {
             Some(view) => (view.part.group_position, view.part.rotation),
             None => ([0.0; 3], [0.0, 0.0, 0.0, 1.0]),
+        }
+    }
+
+    // ── The Q472 vehicle-parameter bindings ────────────────────────────────
+    //
+    // The pin's bodies are `LSLSystemAPI.cs` 2557-2570, 2572-2587, 2589-2603,
+    // 2605-2614, 2617-2621, 2623-2627 and 22346-22353 at Pin10
+    // `7dbaf74dd6`, the three validity gates they share are 2550-2555, and the
+    // group methods they call are `SceneObjectPart.cs` 3874-3962 over the
+    // scene's `SOPVehicle` store (`SOPVehicle.cs` 77-591), which
+    // [`crate::vehicle`] ports. Four things hold for all seven.
+    //
+    // Every write lands on the group's **root** part, whatever part the script
+    // runs on: the bodies call `m_host.ParentGroup.RootPart` (2566, 2584,
+    // 2600, 2611, 2619, 2625) and the read takes `RootPart.VehicleParams`
+    // (22351), so the handlers address [`StoredScene::part_vehicle`] and
+    // [`StoredScene::set_vehicle`] with the root's local id.
+    //
+    // The store exists only once a type other than `TYPE_NONE` is set:
+    // `SetVehicleType` nulls `m_vehicleParams` and builds a fresh `SOPVehicle`
+    // for any other type (3876-3895), and the four parameter setters and both
+    // flag setters return without storing anything while it is null
+    // (3914-3915, 3927-3928, 3940-3941 and 3953-3954). So a call on a part
+    // that is not a vehicle is silent, and so is its worker forward — the pin
+    // reaches `PhysActor` only from inside those methods, past the null test.
+    //
+    // A refused call shouts and stores nothing. The pin's `LSLError` (277)
+    // runs `ScriptShoutError`, which puts the line on DEBUG_CHANNEL and lets
+    // the script run on; [`SceneAnswer::ValueDelayed`] carries it, the form
+    // Q375's notecard reads use, so the row needs no gap here.
+    //
+    // And every accepted call hands the same code and value to the worker, as
+    // `PhysActor.VehicleType`, `VehicleFloatParam`, `VehicleVectorParam`,
+    // `VehicleRotationParam` and `VehicleFlags` take them (3880-3884,
+    // 3929-3933, 3942-3946, 3955-3959 and 3917-3921). Those are the forwards
+    // Q159 and Q161 left with no production caller; [`Self::forward_vehicle`]
+    // is this row's, and the record beside it is what the replay reads.
+
+    /// The pin's `LSLError` answer for one of the row's refused calls: the
+    /// body's own words inside `LSL Runtime Error: ` (277), cut to the chat's
+    /// bytes and prefixed `Script error: ` by [`script_error_shout`] the way
+    /// the pin's `ScriptShoutError` cuts and prefixes the line it shouts
+    /// (657-662). The value is nothing, the three writes answer, and the
+    /// script runs on.
+    ///
+    /// `sleep_ms` is 0 on every path this answers. The three bodies that carry
+    /// `finally { PhySleep(); }` (2569, 2586 and 2602) `return` before the
+    /// `try` on the refusal path, so the sleep does not run there; and on the
+    /// paths that do run it, `PhySleep` (297-303) sleeps only while
+    /// `PhysicsThrottle` is on and `PhysicsFrameTimeAvg` is above
+    /// `MAX_PHYSICS_TIME_BEFORE_DILATION` (291), thirty — a scene with no
+    /// physics backend never gets past it. The rotation, flag and read bodies
+    /// carry no `finally` at all.
+    fn vehicle_refusal(body: String) -> SceneAnswer {
+        SceneAnswer::ValueDelayed {
+            value: SceneValue::Void,
+            sleep_ms: 0,
+            shout: Some(script_error_shout(&body)),
+        }
+    }
+
+    /// `NormalizedRot` (`LSLSystemAPI.cs` 2028-2032, the Halcyon
+    /// `Rot2Quaternion`): the quaternion divided by its length, and the
+    /// identity for a length under `1e-6` or a NaN one. This is not
+    /// [`Self::ossl_normalised_rot`], which tests the squared length and
+    /// answers the zero quaternion where this answers the identity; the row's
+    /// rotation is the Halcyon form, and the two differ on a zero and on a NaN
+    /// component. The length is `Quaternion.LengthSquared`'s SSE order,
+    /// `(X*X + Y*Y) + (Z*Z + W*W)`, the order `ferroan_physics`'s
+    /// `vehicle_math` records for the same call.
+    fn normalized_rot(rot: [f32; 4]) -> [f32; 4] {
+        let xx = rot[0] * rot[0];
+        let yy = rot[1] * rot[1];
+        let zz = rot[2] * rot[2];
+        let ww = rot[3] * rot[3];
+        let length = ((xx + yy) + (zz + ww)).sqrt();
+        if length < 1e-6 || length.is_nan() {
+            [0.0, 0.0, 0.0, 1.0]
+        } else {
+            [
+                rot[0] / length,
+                rot[1] / length,
+                rot[2] / length,
+                rot[3] / length,
+            ]
+        }
+    }
+
+    /// The worker half of one accepted vehicle call. `SceneObjectPart` hands
+    /// the code and the value to the part's actor when the part is its group's
+    /// root and has one (3880-3884 and its four siblings), and the actor is
+    /// what gives a group its physics body: the gate here is the group's
+    /// physics flag, read the way [`Self::scene_set_scale`] reads
+    /// `ParentGroup.UsesPhysics`. A worker that refuses is logged, as the
+    /// water and inertia pushes log one, and the record the replay reads
+    /// takes the pair either way, as [`submit_inertia`]'s does.
+    fn forward_vehicle(&mut self, root: u32, physics: Option<&Physics>, forward: VehicleForward) {
+        let Some(physics) = physics else {
+            // The direct-call path has no worker to ask (Q432c), as the
+            // actor-less group has no actor.
+            return;
+        };
+        if !self.objects.root_uses_physics(root).unwrap_or(false) {
+            return;
+        }
+        let sent = match &forward {
+            VehicleForward::Type(code) => physics.scene_vehicle_type(root, *code),
+            VehicleForward::Float(code, value) => physics.scene_vehicle_float(root, *code, *value),
+            VehicleForward::Vector(code, value) => {
+                physics.scene_vehicle_vector(root, *code, *value)
+            }
+            VehicleForward::Rotation(code, value) => {
+                physics.scene_vehicle_rotation(root, *code, *value)
+            }
+            VehicleForward::Flags(script, remove) => {
+                physics.scene_vehicle_flags(root, *script, *remove)
+            }
+        };
+        if let Err(error) = sent {
+            log::error!("ferroan-scene: the vehicle call did not reach the worker: {error}");
+        }
+        #[cfg(test)]
+        self.vehicle_forwarded.push((root, forward));
+    }
+
+    /// `llSetVehicleType` (Q472): the guard, then the store the type's row
+    /// builds. A part with no group or a hidden one answers the pin's null
+    /// host with nothing run (2558 and 2565). A type outside 0 to 5 and
+    /// InWorldz's 10001 and 10002 (`VehicleTypeValid`, 2550) shouts
+    /// `llSetVehicleType(<type>) is not valid.` and stores nothing. `TYPE_NONE`
+    /// nulls the store, as `SetVehicleType` does at 3876-3883, and every other
+    /// type builds a fresh record and runs that type's row over it (3884-3885)
+    /// — the pin assigns a new `SOPVehicle`, so a record a previous type left
+    /// is not carried over. The worker takes the code on a root with physics.
+    fn scene_set_vehicle_type(
+        &mut self,
+        call: &SceneCall,
+        physics: Option<&Physics>,
+    ) -> SceneAnswer {
+        let done = SceneAnswer::Value(SceneValue::Void);
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return done;
+        };
+        let Some(facts) = self.objects.describe(local_id) else {
+            return done;
+        };
+        let Some(&code) = call.args.ints.first() else {
+            // The generated arm checked the marker's counts before the bridge
+            // ran; a call without its type is the shape that check cannot
+            // produce.
+            return SceneAnswer::Failed("llSetVehicleType arrived without its type".into());
+        };
+        if !crate::vehicle::type_valid(code) {
+            return Self::vehicle_refusal(format!(
+                "LSL Runtime Error: llSetVehicleType({code}) is not valid."
+            ));
+        }
+        let root = facts.root_local_id;
+        let store = if code == crate::vehicle::TYPE_NONE {
+            None
+        } else {
+            Some(crate::vehicle::fresh(code))
+        };
+        self.objects.set_vehicle(root, store);
+        self.forward_vehicle(root, physics, VehicleForward::Type(code));
+        done
+    }
+
+    /// `llSetVehicleFloatParam` (Q472): the guard, then the store. The guard
+    /// (2575-2581) runs before the null-host test and refuses a value that is
+    /// not a number or a code that is neither a float parameter nor a vector
+    /// one — a vector parameter also takes one float for all three of its axes,
+    /// the comment at 2573 — with `llSetVehicleFloatParam(<param>, <value>) is
+    /// not valid.`, the value in .NET's en-US general spelling
+    /// (`float.ToString()`, which [`crate::xml::format_f32`] gives and writes
+    /// an infinity as U+221E). A part that is not a vehicle stores nothing
+    /// (3927-3928) and reaches no actor. Otherwise `ProcessFloatVehicleParam`
+    /// clamps and stores (SOPVehicle.cs 96-238) and the worker takes the same
+    /// pair.
+    fn scene_set_vehicle_float_param(
+        &mut self,
+        call: &SceneCall,
+        physics: Option<&Physics>,
+    ) -> SceneAnswer {
+        let done = SceneAnswer::Value(SceneValue::Void);
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return done;
+        };
+        let Some(facts) = self.objects.describe(local_id) else {
+            return done;
+        };
+        let Some(&code) = call.args.ints.first() else {
+            return SceneAnswer::Failed(
+                "llSetVehicleFloatParam arrived without its parameter".into(),
+            );
+        };
+        let Some(&value) = call.args.floats.first() else {
+            return SceneAnswer::Failed("llSetVehicleFloatParam arrived without its value".into());
+        };
+        if value.is_nan()
+            || !(crate::vehicle::float_param_valid(code)
+                || crate::vehicle::vector_param_valid(code))
+        {
+            return Self::vehicle_refusal(format!(
+                "LSL Runtime Error: llSetVehicleFloatParam({code}, {}) is not valid.",
+                crate::xml::format_f32(value)
+            ));
+        }
+        let root = facts.root_local_id;
+        let Some(mut store) = self.objects.part_vehicle(root).flatten() else {
+            // `m_vehicleParams == null` (3927-3928): nothing stored, no actor.
+            return done;
+        };
+        crate::vehicle::process_float(&mut store, code, value);
+        self.objects.set_vehicle(root, Some(store));
+        self.forward_vehicle(root, physics, VehicleForward::Float(code, value));
+        done
+    }
+
+    /// `llSetVehicleVectorParam` (Q472): the guard, then the store. The guard
+    /// (2591-2598) refuses a component that is not a number or a code that is
+    /// not a vector parameter, with `llSetVehicleVectorParam(<param>, <value>)
+    /// is not valid.` and the value in OpenMetaverse's `<x, y, z>`, each
+    /// component in .NET's en-US general spelling. The store is this row's
+    /// motor direction, per-axis timescales and wind efficiencies
+    /// (`SOPVehicle.cs` 241-305); a part that is not a vehicle stores nothing
+    /// (3940-3941) and reaches no actor.
+    fn scene_set_vehicle_vector_param(
+        &mut self,
+        call: &SceneCall,
+        physics: Option<&Physics>,
+    ) -> SceneAnswer {
+        let done = SceneAnswer::Value(SceneValue::Void);
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return done;
+        };
+        let Some(facts) = self.objects.describe(local_id) else {
+            return done;
+        };
+        let Some(&code) = call.args.ints.first() else {
+            return SceneAnswer::Failed(
+                "llSetVehicleVectorParam arrived without its parameter".into(),
+            );
+        };
+        let Some(&value) = call.args.vectors.first() else {
+            return SceneAnswer::Failed(
+                "llSetVehicleVectorParam arrived without its vector".into(),
+            );
+        };
+        if value.iter().any(|axis| axis.is_nan()) || !crate::vehicle::vector_param_valid(code) {
+            return Self::vehicle_refusal(format!(
+                "LSL Runtime Error: llSetVehicleVectorParam({code}, <{}, {}, {}>) is not valid.",
+                crate::xml::format_f32(value[0]),
+                crate::xml::format_f32(value[1]),
+                crate::xml::format_f32(value[2]),
+            ));
+        }
+        let root = facts.root_local_id;
+        let Some(mut store) = self.objects.part_vehicle(root).flatten() else {
+            return done;
+        };
+        crate::vehicle::process_vector(&mut store, code, value);
+        self.objects.set_vehicle(root, Some(store));
+        self.forward_vehicle(root, physics, VehicleForward::Vector(code, value));
+        done
+    }
+
+    /// `llSetVehicleRotationParam` (Q472): the null host first and the guard
+    /// after it — the order this row's other two parameter calls reverse
+    /// (2607-2612) — then the store. A component that is not a number or a code
+    /// that is not the reference frame, 44 (`VehicleRotationParamValid`, 2555),
+    /// refuses with `llSetVehicleRotationParam(<param>, <value>) is not valid.`
+    /// and the rotation in OpenMetaverse's `<x, y, z, w>`. What is stored is
+    /// [`Self::normalized_rot`] of the argument (2613), and the worker takes
+    /// that same normalized rotation, as 3958's `rotation` parameter is.
+    fn scene_set_vehicle_rotation_param(
+        &mut self,
+        call: &SceneCall,
+        physics: Option<&Physics>,
+    ) -> SceneAnswer {
+        let done = SceneAnswer::Value(SceneValue::Void);
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return done;
+        };
+        let Some(facts) = self.objects.describe(local_id) else {
+            return done;
+        };
+        let Some(&code) = call.args.ints.first() else {
+            return SceneAnswer::Failed(
+                "llSetVehicleRotationParam arrived without its parameter".into(),
+            );
+        };
+        let Some(&rotation) = call.args.rotations.first() else {
+            return SceneAnswer::Failed(
+                "llSetVehicleRotationParam arrived without its rotation".into(),
+            );
+        };
+        if rotation.iter().any(|word| word.is_nan()) || !crate::vehicle::rotation_param_valid(code)
+        {
+            return Self::vehicle_refusal(format!(
+                "LSL Runtime Error: llSetVehicleRotationParam({code}, <{}, {}, {}, {}>) is not valid.",
+                crate::xml::format_f32(rotation[0]),
+                crate::xml::format_f32(rotation[1]),
+                crate::xml::format_f32(rotation[2]),
+                crate::xml::format_f32(rotation[3]),
+            ));
+        }
+        let rotation = Self::normalized_rot(rotation);
+        let root = facts.root_local_id;
+        let Some(mut store) = self.objects.part_vehicle(root).flatten() else {
+            return done;
+        };
+        crate::vehicle::process_rotation(&mut store, code, rotation);
+        self.objects.set_vehicle(root, Some(store));
+        self.forward_vehicle(root, physics, VehicleForward::Rotation(code, rotation));
+        done
+    }
+
+    /// `llSetVehicleFlags` and `llRemoveVehicleFlags` (Q472), the pin's two
+    /// bodies differing only in the `remove` they hand
+    /// `SetVehicleFlags` (2619 and 2625): the null host answers nothing, a part
+    /// that is not a vehicle stores nothing and reaches no actor
+    /// (3914-3915), and otherwise the word is OR-ed in or its bits cleared
+    /// (`SOPVehicle.ProcessVehicleFlags`, 340-350). No bit is tested on either
+    /// side, so `-1` clears every bit and an unknown word is stored as it
+    /// comes. The worker takes the same pair with the same `remove`.
+    fn scene_set_vehicle_flags(
+        &mut self,
+        call: &SceneCall,
+        physics: Option<&Physics>,
+        remove: bool,
+    ) -> SceneAnswer {
+        let done = SceneAnswer::Value(SceneValue::Void);
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return done;
+        };
+        let Some(facts) = self.objects.describe(local_id) else {
+            return done;
+        };
+        let Some(&word) = call.args.ints.first() else {
+            // The generated arm checked the marker's counts before the bridge
+            // ran; a call without its word is the shape that check cannot
+            // produce. The two bodies differ in the name only.
+            let name = if remove {
+                "llRemoveVehicleFlags"
+            } else {
+                "llSetVehicleFlags"
+            };
+            return SceneAnswer::Failed(format!("{name} arrived without its word").into());
+        };
+        let root = facts.root_local_id;
+        let Some(mut store) = self.objects.part_vehicle(root).flatten() else {
+            return done;
+        };
+        crate::vehicle::process_flags(&mut store, word, remove);
+        self.objects.set_vehicle(root, Some(store));
+        self.forward_vehicle(root, physics, VehicleForward::Flags(word, remove));
+        done
+    }
+
+    /// `llGetVehicleFlags` (Q472): the word the group's root part carries, or 0
+    /// when the part has no group, the group is deleted, or the part is not a
+    /// vehicle at all (22346-22353). The read consults no physics flag, so it
+    /// answers on a physical prim as on any other, and it takes no `PhySleep`.
+    fn scene_get_vehicle_flags(&self, call: &SceneCall) -> SceneAnswer {
+        let zero = SceneAnswer::Value(SceneValue::Int(0));
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return zero;
+        };
+        let Some(facts) = self.objects.describe(local_id) else {
+            return zero;
+        };
+        match self.objects.part_vehicle(facts.root_local_id).flatten() {
+            Some(store) => SceneAnswer::Value(SceneValue::Int(store.flags)),
+            None => zero,
         }
     }
 
@@ -21889,6 +22361,7 @@ mod tests {
     mod stored_arrival;
     mod text_replay;
     mod time_replay;
+    mod vehicle_replay;
     mod viewer_cache_fixture;
     use std::time::Duration;
 
@@ -21990,6 +22463,8 @@ mod tests {
             inertia_pending: Vec::new(),
             inertia_forwarded: Vec::new(),
             float_on_water_forwarded: Vec::new(),
+            #[cfg(test)]
+            vehicle_forwarded: Vec::new(),
             allow_damage: false,
             damage_listener: None,
             allow_land_resell: true,
@@ -40180,6 +40655,8 @@ mod tests {
             inertia_pending: Vec::new(),
             inertia_forwarded: Vec::new(),
             float_on_water_forwarded: Vec::new(),
+            #[cfg(test)]
+            vehicle_forwarded: Vec::new(),
             allow_damage: false,
             damage_listener: None,
             allow_land_resell: true,
