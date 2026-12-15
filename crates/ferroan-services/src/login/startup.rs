@@ -116,7 +116,7 @@ pub const WELCOME_BYTE_CAP: usize = 1024 * 1024;
 pub const WELCOME_TIMEOUT: Duration = Duration::from_millis(100_000);
 
 /// `Constants.MaxAgentGroups` (`Constants.cs` 35), the default `[Groups]`
-/// `MaxAgentGroups` reads over (198). The field's own initializer at 82 is
+/// `MaxAgentGroups` reads over (198). The field's own initializer at 85 is
 /// 42 and the constructor overwrites it before anything reads it.
 pub const DEFAULT_MAX_AGENT_GROUPS: i32 = 60;
 
@@ -129,7 +129,7 @@ pub const DEFAULT_WELCOME_MESSAGE: &str = "Welcome to OpenSim!";
 /// The sections the four access-control keys are read over (142).
 const ACCESS_CONTROL_SECTIONS: [&str; 2] = ["AccessControl", "LoginService"];
 
-/// One compiled client pattern: the pin's `Regex` at 145 and 158.
+/// One compiled client pattern: the pin's `Regex` at 148 and 162.
 #[derive(Clone)]
 pub struct ClientPattern {
     prepared: PreparedMatch,
@@ -183,32 +183,32 @@ pub struct Startup {
     pub avatar_service: String,
     /// `SimulationService` (119).
     pub simulation_service: String,
-    /// `RequireInventory` (121), default true. P1.13c reads it.
+    /// `RequireInventory` (122), default true. P1.13c reads it.
     pub require_inventory: bool,
-    /// `AllowRemoteSetLoginLevel` (122), default false. `SetLevel`'s gate.
+    /// `AllowRemoteSetLoginLevel` (123), default false. `SetLevel`'s gate.
     pub allow_remote_set_login_level: bool,
-    /// `MinLoginLevel` (123), default 0.
+    /// `MinLoginLevel` (124), default 0.
     pub min_login_level: i32,
     /// `GatekeeperURI` over `[Startup]`, `[Hypergrid]`, `[LoginService]`
-    /// (124). P1.13c's; read here as the pin reads it.
+    /// (125). P1.13c's; read here as the pin reads it.
     pub gatekeeper_url: String,
-    /// `MapTileURL` (125), normalised at 217–221.
+    /// `MapTileURL` (127), normalised at 216–221.
     pub map_tile_url: String,
-    /// `ProfileServerURL` (126).
+    /// `ProfileServerURL` (128).
     pub profile_url: String,
-    /// `OpenIDServerURL` (127).
+    /// `OpenIDServerURL` (129).
     pub open_id_url: String,
-    /// `SearchURL` (128).
+    /// `SearchURL` (130).
     pub search_url: String,
-    /// `AgentAppearanceServiceURL` (132), normalised at 225–230.
+    /// `AgentAppearanceServiceURL` (134), normalised at 225–231.
     pub agent_appearance_service_url: String,
-    /// `Currency` (133).
+    /// `Currency` (135).
     pub currency: String,
-    /// `ClassifiedFee` (134).
+    /// `ClassifiedFee` (136).
     pub classified_fee: String,
-    /// `DestinationGuide` (135).
+    /// `DestinationGuide` (137).
     pub destination_guide: String,
-    /// `AvatarPicker` (136).
+    /// `AvatarPicker` (138).
     pub avatar_picker: String,
     /// `AllowLoginFallbackToAnyRegion` (140), default true at 97–98.
     /// P1.13c's; read here as the pin reads it.
@@ -232,7 +232,7 @@ pub struct Startup {
     pub dst_zone: String,
     /// `MaxAgentGroups` (198–201).
     pub max_agent_groups: i32,
-    /// `AllowDuplicatePresences` (209–213), default false at 89.
+    /// `AllowDuplicatePresences` (209–213), default false at 95.
     pub allow_duplicate_presences: bool,
     /// `[Messaging] MessageKey` (233–235), the god-kill's message key.
     pub message_key: String,
@@ -440,7 +440,7 @@ fn read_after_download(startup: &mut Startup, config: &Config) -> Result<(), Log
 
     // 215–231: the trailing-slash normalisation. MapTileURL keeps its text
     // when it is whitespace-only (there is no else), and
-    // AgentAppearanceServiceURL is set to empty in that case (230).
+    // AgentAppearanceServiceURL is set to empty in that case (231).
     if !startup.map_tile_url.is_empty() && !startup.map_tile_url.trim().is_empty() {
         let trimmed = startup.map_tile_url.trim().to_string();
         startup.map_tile_url = if trimmed.ends_with('/') {
