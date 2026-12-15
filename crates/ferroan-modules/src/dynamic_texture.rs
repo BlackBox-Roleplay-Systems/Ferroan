@@ -146,7 +146,9 @@ pub enum TexturesError {
     /// "TRUE", "tRue", "false", "False", "FALSE", " true " and "\ttrue"
     /// answering; this side reads the ASCII case variants the recording names
     /// and refuses the rest as a structured error rather than a throw.
-    #[error("the [Textures] key {key} holds {value:?}, which Nini's GetBoolean reads as neither true nor false")]
+    #[error(
+        "the [Textures] key {key} holds {value:?}, which Nini's GetBoolean reads as neither true nor false"
+    )]
     NotABoolean {
         /// The key the value was read from.
         key: &'static str,
@@ -215,10 +217,7 @@ pub fn lookup_key(data: &str, extra_params: &str) -> String {
 /// [`lookup_key`] is the pin's and is reproduced: mixed-case parameters never
 /// hit the entry their own call stored, and a later all-lowercase call hits it.
 pub fn store_key(data: &str, extra_params: &str) -> String {
-    format!(
-        "{data}{}",
-        dotnet::to_lower(dotnet::trim(extra_params))
-    )
+    format!("{data}{}", dotnet::to_lower(dotnet::trim(extra_params)))
 }
 
 /// The discard-level-2 threshold `IsDataSizeReuseable` computes (155):
@@ -684,7 +683,10 @@ mod tests {
     fn the_lookup_key_is_the_raw_concatenation() {
         // 309-312: string.Format("{0}{1}", data, extraParams) — the parameters
         // as written, case and padding intact.
-        assert_eq!(lookup_key("MoveTo 1,2;", "Width:256"), "MoveTo 1,2;Width:256");
+        assert_eq!(
+            lookup_key("MoveTo 1,2;", "Width:256"),
+            "MoveTo 1,2;Width:256"
+        );
         assert_eq!(
             lookup_key("data", " Width:256,height:256 "),
             "data Width:256,height:256 "
@@ -743,7 +745,10 @@ mod tests {
         assert_eq!(disp_for_add(DISP_TEMP | DISP_EXPIRE, true), DISP_TEMP);
         assert_eq!(disp_for_add(DISP_EXPIRE, true), 0);
         assert_eq!(disp_for_add(DISP_TEMP, true), DISP_TEMP);
-        assert_eq!(disp_for_add(DISP_TEMP | DISP_EXPIRE, false), DISP_TEMP | DISP_EXPIRE);
+        assert_eq!(
+            disp_for_add(DISP_TEMP | DISP_EXPIRE, false),
+            DISP_TEMP | DISP_EXPIRE
+        );
     }
 
     // ---------------------------------------------------------------- cache
@@ -774,7 +779,10 @@ mod tests {
         let first = Uuid::new_v4();
         let second = Uuid::new_v4();
         assert_eq!(cache.store("k", first, at(0)), StoreOutcome::Stored);
-        assert_eq!(cache.store("k", second, at(1000)), StoreOutcome::AlreadyPresent);
+        assert_eq!(
+            cache.store("k", second, at(1000)),
+            StoreOutcome::AlreadyPresent
+        );
         assert_eq!(cache.len(), 1);
         // The expiry is still the first store's: one second past it, the
         // entry misses even though the second store asked for 24 hours more.
@@ -811,7 +819,10 @@ mod tests {
         );
         // A key already held answers AlreadyPresent even past the cap: the
         // pin's Contains test runs before anything else (449).
-        assert_eq!(cache.store("key-0", Uuid::new_v4(), at(0)), StoreOutcome::AlreadyPresent);
+        assert_eq!(
+            cache.store("key-0", Uuid::new_v4(), at(0)),
+            StoreOutcome::AlreadyPresent
+        );
     }
 
     #[test]
@@ -866,10 +877,19 @@ mod tests {
         let mut cache = ReuseCache::new();
         let id = Uuid::new_v4();
         cache.store("datawidth:256", id, at(0));
-        let plan = plan_add(&mut cache, &settings(false, false), request("data", "width:256"), at(1), |_| true);
-        assert_eq!(plan, AddPlan::Generate {
-            disp: DISP_TEMP | DISP_EXPIRE,
-        });
+        let plan = plan_add(
+            &mut cache,
+            &settings(false, false),
+            request("data", "width:256"),
+            at(1),
+            |_| true,
+        );
+        assert_eq!(
+            plan,
+            AddPlan::Generate {
+                disp: DISP_TEMP | DISP_EXPIRE,
+            }
+        );
     }
 
     #[test]
@@ -896,18 +916,36 @@ mod tests {
         let mut cache = ReuseCache::new();
         let id = Uuid::new_v4();
         cache.store("datawidth:256", id, at(0));
-        let plan = plan_add(&mut cache, &settings(true, false), request("data", "width:256"), at(1), |found| {
-            assert_eq!(found, id, "the alive check runs on the cached id");
-            true
-        });
+        let plan = plan_add(
+            &mut cache,
+            &settings(true, false),
+            request("data", "width:256"),
+            at(1),
+            |found| {
+                assert_eq!(found, id, "the alive check runs on the cached id");
+                true
+            },
+        );
         assert_eq!(plan, AddPlan::Reuse { id });
         // The asset removed: the entry is invalidated and the request
         // generates, with the expire flag cleared under reuse.
-        let plan = plan_add(&mut cache, &settings(true, false), request("data", "width:256"), at(1), |_| false);
+        let plan = plan_add(
+            &mut cache,
+            &settings(true, false),
+            request("data", "width:256"),
+            at(1),
+            |_| false,
+        );
         assert_eq!(plan, AddPlan::Generate { disp: DISP_TEMP });
         assert!(cache.is_empty(), "the dead entry should be invalidated");
         // A second call with the asset gone finds nothing to invalidate.
-        let plan = plan_add(&mut cache, &settings(true, false), request("data", "width:256"), at(1), |_| false);
+        let plan = plan_add(
+            &mut cache,
+            &settings(true, false),
+            request("data", "width:256"),
+            at(1),
+            |_| false,
+        );
         assert_eq!(plan, AddPlan::Generate { disp: DISP_TEMP });
     }
 
@@ -918,9 +956,21 @@ mod tests {
         let id = Uuid::new_v4();
         cache.store("datawidth:256", id, at(0));
         let req = request("data", "width:256");
-        let on = plan_add(&mut cache, &settings(true, false), req, at(24 * 3600 - 1), |_| true);
+        let on = plan_add(
+            &mut cache,
+            &settings(true, false),
+            req,
+            at(24 * 3600 - 1),
+            |_| true,
+        );
         assert_eq!(on, AddPlan::Reuse { id });
-        let after = plan_add(&mut cache, &settings(true, false), req, at(24 * 3600), |_| true);
+        let after = plan_add(
+            &mut cache,
+            &settings(true, false),
+            req,
+            at(24 * 3600),
+            |_| true,
+        );
         assert_eq!(after, AddPlan::Generate { disp: DISP_TEMP });
     }
 
@@ -933,22 +983,43 @@ mod tests {
         let id = Uuid::new_v4();
         let big = rendered(id, 9999);
         let small = rendered(id, 100);
-        assert_eq!(store_gate(&settings(true, false), request("d", "p"), &big), StoreGate::Open);
-        assert_eq!(store_gate(&settings(false, false), request("d", "p"), &big), StoreGate::ReuseOff);
+        assert_eq!(
+            store_gate(&settings(true, false), request("d", "p"), &big),
+            StoreGate::Open
+        );
+        assert_eq!(
+            store_gate(&settings(false, false), request("d", "p"), &big),
+            StoreGate::ReuseOff
+        );
         // Reuse off wins over every other arm: it is the first test.
         let mut blending = request("d", "p");
         blending.blending = true;
-        assert_eq!(store_gate(&settings(false, true), blending, &big), StoreGate::ReuseOff);
-        assert_eq!(store_gate(&settings(true, false), blending, &big), StoreGate::Blending);
+        assert_eq!(
+            store_gate(&settings(false, true), blending, &big),
+            StoreGate::ReuseOff
+        );
+        assert_eq!(
+            store_gate(&settings(true, false), blending, &big),
+            StoreGate::Blending
+        );
         let mut image = rendered(id, 9999);
         image.is_reusable = false;
-        assert_eq!(store_gate(&settings(true, false), request("d", "p"), &image), StoreGate::NotReusable);
+        assert_eq!(
+            store_gate(&settings(true, false), request("d", "p"), &image),
+            StoreGate::NotReusable
+        );
         // The low-data flag opens the size arm (the recording's
         // reuse-on-low-data-stored case).
-        assert_eq!(store_gate(&settings(true, true), request("d", "p"), &small), StoreGate::Open);
+        assert_eq!(
+            store_gate(&settings(true, true), request("d", "p"), &small),
+            StoreGate::Open
+        );
         assert_eq!(
             store_gate(&settings(true, false), request("d", "p"), &small),
-            StoreGate::DataTooSmall { threshold: 2048, data_len: 100 }
+            StoreGate::DataTooSmall {
+                threshold: 2048,
+                data_len: 100
+            }
         );
     }
 
@@ -961,10 +1032,22 @@ mod tests {
         let id = Uuid::new_v4();
         let req = request("data", "Width:256,height:256");
         assert_eq!(
-            finish_generated(&mut cache, &settings(true, false), req, &rendered(id, 9999), at(0)),
+            finish_generated(
+                &mut cache,
+                &settings(true, false),
+                req,
+                &rendered(id, 9999),
+                at(0)
+            ),
             Finish::Stored
         );
-        let lowercase = plan_add(&mut cache, &settings(true, false), request("data", "width:256,height:256"), at(1), |_| true);
+        let lowercase = plan_add(
+            &mut cache,
+            &settings(true, false),
+            request("data", "width:256,height:256"),
+            at(1),
+            |_| true,
+        );
         assert_eq!(lowercase, AddPlan::Reuse { id });
         let mixed = plan_add(&mut cache, &settings(true, false), req, at(1), |_| true);
         assert_eq!(mixed, AddPlan::Generate { disp: DISP_TEMP });
@@ -989,10 +1072,22 @@ mod tests {
         assert_eq!(second, AddPlan::Reuse { id: id1 });
         // The same request stored again answers first-wins, not a refresh.
         assert_eq!(
-            finish_generated(&mut cache, &cfg, req, &rendered(Uuid::new_v4(), 9999), at(3600)),
+            finish_generated(
+                &mut cache,
+                &cfg,
+                req,
+                &rendered(Uuid::new_v4(), 9999),
+                at(3600)
+            ),
             Finish::AlreadyPresent
         );
-        let other = plan_add(&mut cache, &cfg, request("MoveTo 30,30;", "width:256,height:256"), at(3600), |_| true);
+        let other = plan_add(
+            &mut cache,
+            &cfg,
+            request("MoveTo 30,30;", "width:256,height:256"),
+            at(3600),
+            |_| true,
+        );
         assert!(matches!(other, AddPlan::Generate { .. }));
         // Past the TTL the cached id stops answering.
         let expired = plan_add(&mut cache, &cfg, req, at(24 * 3600 + 1), |_| true);

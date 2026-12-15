@@ -55,8 +55,8 @@
 //! integers the pin's `(int)` casts answer, as integer-valued `f64`s like the
 //! pin's `out double` parameters.
 
-use ab_glyph::{Font, FontArc};
 use super::font::{FontError, load_font};
+use ab_glyph::{Font, FontArc};
 
 /// The font a [`string_size`] measures with: the rasteriser's typeface and
 /// the two `hhea` numbers Skia's metrics are built from.
@@ -85,10 +85,8 @@ pub fn load_text_font(bytes: &[u8]) -> Result<TextFont, FontError> {
     // without an `hhea` errors here instead of at the field read below. The
     // borrowed `Face` owns nothing; `owned_ttf_parser`'s re-export of
     // `ttf_parser::*` is what makes it reachable without a new dependency.
-    let face = owned_ttf_parser::Face::parse(bytes, 0).map_err(|error| {
-        FontError::Invalid {
-            reason: format!("the font has no hhea table to measure with: {error}"),
-        }
+    let face = owned_ttf_parser::Face::parse(bytes, 0).map_err(|error| FontError::Invalid {
+        reason: format!("the font has no hhea table to measure with: {error}"),
     })?;
     let units_per_em = font.units_per_em().ok_or_else(|| FontError::Invalid {
         reason: "the font names no units per em".to_string(),
@@ -182,9 +180,7 @@ fn text_lines(text: &str) -> Vec<std::borrow::Cow<'_, str>> {
             .map(std::borrow::Cow::Owned)
             .collect()
     } else {
-        text.split('\n')
-            .map(std::borrow::Cow::Borrowed)
-            .collect()
+        text.split('\n').map(std::borrow::Cow::Borrowed).collect()
     }
 }
 
@@ -234,8 +230,7 @@ mod tests {
         assert_eq!(font.hhea_ascender, 1901);
         assert_eq!(font.hhea_descender, -483);
         assert_eq!(font.units_per_em, 2048.0);
-        let spacing_at_14 =
-            ((483.0f32 * 14.0 / 2048.0) + (1901.0f32 * 14.0 / 2048.0)) as f64;
+        let spacing_at_14 = ((483.0f32 * 14.0 / 2048.0) + (1901.0f32 * 14.0 / 2048.0)) as f64;
         assert!((spacing_at_14 - 16.296875).abs() < 1e-9, "{spacing_at_14}");
     }
 

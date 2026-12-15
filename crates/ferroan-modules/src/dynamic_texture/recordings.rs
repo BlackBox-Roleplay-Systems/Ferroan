@@ -45,8 +45,8 @@ const FIXTURE: &str = include_str!("../../../../fixtures/vector-render/reuse.jso
 
 /// The recording, with its header checked before any of it is believed.
 fn fixture() -> Value {
-    let value: Value =
-        serde_json::from_str(FIXTURE).expect("fixtures/vector-render/reuse.json is not the recording");
+    let value: Value = serde_json::from_str(FIXTURE)
+        .expect("fixtures/vector-render/reuse.json is not the recording");
     let pin = value["pin"]
         .as_str()
         .expect("the recording names no pin it was recorded at");
@@ -88,7 +88,9 @@ fn fixture() -> Value {
 /// The committed font file the recording names, under the digest it carries.
 fn committed_font(fixture: &Value) -> TextFont {
     let font = &fixture["font"];
-    let path = font["path"].as_str().expect("the recording names a font file");
+    let path = font["path"]
+        .as_str()
+        .expect("the recording names a font file");
     let bytes = std::fs::read(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../fixtures/vector-render")
@@ -126,7 +128,10 @@ fn id_for(case: usize, call: usize) -> Uuid {
 fn the_recording_is_the_pinned_revision_on_the_one_font() {
     let value = fixture();
     assert_eq!(value["font"]["family"].as_str(), Some("DejaVu Sans"));
-    assert_eq!(value["font"]["typeface_family"].as_str(), Some("DejaVu Sans"));
+    assert_eq!(
+        value["font"]["typeface_family"].as_str(),
+        Some("DejaVu Sans")
+    );
     // The font loads and its digest is the recorded one, so every measurement
     // below runs on the one file both sides name.
     committed_font(&value);
@@ -178,14 +183,20 @@ fn the_nini_probes_answer_as_recorded() {
             }
         }
     }
-    assert!(answered > 0 && threw > 0, "the probes must hold both arms: {answered} answered, {threw} threw");
+    assert!(
+        answered > 0 && threw > 0,
+        "the probes must hold both arms: {answered} answered, {threw} threw"
+    );
     // The absent-key probes: the default the parameter carries answers, and
     // the absent section (331–333's null test) leaves the flags at their
     // field defaults. Both defaults are false (52, 63).
     assert_eq!(nini["absent_key_false_default"].as_bool(), Some(false));
     assert_eq!(nini["absent_key_true_default"].as_bool(), Some(true));
     assert_eq!(nini["absent_section"].as_bool(), Some(true));
-    assert_eq!(TexturesSettings::from_values(None, None).expect("absent resolves"), TexturesSettings::default());
+    assert_eq!(
+        TexturesSettings::from_values(None, None).expect("absent resolves"),
+        TexturesSettings::default()
+    );
 }
 
 #[test]
@@ -278,7 +289,9 @@ fn the_string_sizes_measure_within_the_rows_two_pixel_tolerance() {
 fn the_metrics_are_hhea_derived_as_recorded() {
     let value = fixture();
     let font = committed_font(&value);
-    let metrics = value["string_sizes"]["metrics"].as_array().expect("the metrics");
+    let metrics = value["string_sizes"]["metrics"]
+        .as_array()
+        .expect("the metrics");
     assert!(!metrics.is_empty());
     for metric in metrics {
         let size = metric["font_size"].as_i64().expect("a size") as f32;
@@ -316,7 +329,9 @@ fn the_measure_text_probes_are_the_rounded_advances() {
         let size = probe["font_size"].as_i64().expect("a size") as f32;
         let text = probe["text"].as_str().expect("text");
         let hinted = probe["width"].as_f64().expect("the hinted width");
-        let unhinted = probe["unhinted_width"].as_f64().expect("the unhinted width");
+        let unhinted = probe["unhinted_width"]
+            .as_f64()
+            .expect("the unhinted width");
         // Every probe text is one line, so `string_size`'s width is this
         // text's summed per-glyph advance: the rounded-sum rule must answer
         // the pin's hinted `MeasureText` exactly.
@@ -353,7 +368,9 @@ fn the_per_glyph_and_kerning_probes_hold_the_rules() {
         assert_eq!(text.chars().count(), 1, "{text:?} is not one glyph");
         let size = probe["font_size"].as_i64().expect("a size");
         let hinted = probe["width"].as_f64().expect("the hinted width");
-        let unhinted = probe["unhinted_width"].as_f64().expect("the unhinted width");
+        let unhinted = probe["unhinted_width"]
+            .as_f64()
+            .expect("the unhinted width");
         assert_eq!(
             hinted,
             unhinted.round(),
@@ -388,8 +405,10 @@ fn the_per_glyph_and_kerning_probes_hold_the_rules() {
             }
         }
     }
-    let measured: std::collections::BTreeSet<String> =
-        glyphs.iter().filter_map(|p| p["char"].as_str().map(str::to_string)).collect();
+    let measured: std::collections::BTreeSet<String> = glyphs
+        .iter()
+        .filter_map(|p| p["char"].as_str().map(str::to_string))
+        .collect();
     for ch in &named {
         assert!(
             measured.contains(&ch.to_string()),
@@ -402,9 +421,16 @@ fn the_per_glyph_and_kerning_probes_hold_the_rules() {
     let kerning = &value["string_sizes"]["kerning"];
     assert_eq!(kerning["font_size"].as_i64(), Some(14));
     let letters = kerning["letters"].as_i64().expect("the letter count");
-    assert!(letters >= 52, "the scan does not cover the letters: {letters}");
+    assert!(
+        letters >= 52,
+        "the scan does not cover the letters: {letters}"
+    );
     let checked = kerning["checked"].as_i64().expect("the checked count");
-    assert_eq!(checked, letters * letters, "the scan did not check every pair");
+    assert_eq!(
+        checked,
+        letters * letters,
+        "the scan did not check every pair"
+    );
     assert_eq!(
         kerning["differing"].as_i64().expect("the differing count"),
         0,
@@ -436,7 +462,9 @@ fn the_manager_delegation_measures_the_same_string() {
     );
     // And it equals the hello-14 case exactly: the same measurement through
     // one more frame.
-    let cases = value["string_sizes"]["cases"].as_array().expect("the cases");
+    let cases = value["string_sizes"]["cases"]
+        .as_array()
+        .expect("the cases");
     let hello = cases
         .iter()
         .find(|case| case["name"].as_str() == Some("hello-14"))
@@ -488,13 +516,24 @@ fn the_recorded_keys_and_size_rule_match_this_modules() {
         let data_len = convert["data_len"].as_u64().expect("data length") as usize;
         assert_eq!(
             is_data_size_reuseable(width, height, data_len),
-            case["size_reuse"]["result"].as_bool().expect("the size rule's answer"),
+            case["size_reuse"]["result"]
+                .as_bool()
+                .expect("the size rule's answer"),
             "{name}: the size rule answers differently for the recorded facts"
         );
         // The same facts through the reflected size record beside it.
-        assert_eq!(case["size_reuse"]["width"].as_i64(), convert["width"].as_i64());
-        assert_eq!(case["size_reuse"]["height"].as_i64(), convert["height"].as_i64());
-        assert_eq!(case["size_reuse"]["data_len"].as_u64(), convert["data_len"].as_u64());
+        assert_eq!(
+            case["size_reuse"]["width"].as_i64(),
+            convert["width"].as_i64()
+        );
+        assert_eq!(
+            case["size_reuse"]["height"].as_i64(),
+            convert["height"].as_i64()
+        );
+        assert_eq!(
+            case["size_reuse"]["data_len"].as_u64(),
+            convert["data_len"].as_u64()
+        );
     }
 }
 
@@ -506,10 +545,16 @@ fn the_reuse_timelines_answer_as_recorded() {
     for (index, case) in cases.iter().enumerate() {
         let name = case["name"].as_str().expect("a name");
         let reuse = case["scene"]["reuse_textures"].as_bool().expect("reuse");
-        let low_data = case["scene"]["reuse_low_data_textures"].as_bool().expect("low data");
+        let low_data = case["scene"]["reuse_low_data_textures"]
+            .as_bool()
+            .expect("low data");
         // The module's flags after Initialise read the case's config text,
         // and the manager is the scene's registered one.
-        assert_eq!(case["manager_flags"]["reuse_textures"].as_bool(), Some(reuse), "{name}");
+        assert_eq!(
+            case["manager_flags"]["reuse_textures"].as_bool(),
+            Some(reuse),
+            "{name}"
+        );
         assert_eq!(
             case["manager_flags"]["reuse_low_data_textures"].as_bool(),
             Some(low_data),
@@ -566,7 +611,9 @@ fn the_reuse_timelines_answer_as_recorded() {
             let (now, alive) = match (call_index, after_call0) {
                 (0, _) => (at(start), true),
                 (1, Some("age-cache-entry")) => (at(start + 24 * 3600 + 1), true),
-                (i, Some("age-cache-entry")) => (at(start + 24 * 3600 + 1 + 60 * (i as u64 - 1)), true),
+                (i, Some("age-cache-entry")) => {
+                    (at(start + 24 * 3600 + 1 + 60 * (i as u64 - 1)), true)
+                }
                 (1, Some("remove-asset")) => (at(start + 60), false),
                 (i, _) => (at(start + 60 * i as u64), true),
             };
@@ -579,10 +626,7 @@ fn the_reuse_timelines_answer_as_recorded() {
             // decodes the J2K codestream `Draw` just produced with
             // `SKBitmap.Decode`, SkiaSharp carries no JPEG2000 decoder, and
             // the call throws before any store or face write.
-            let threw = call
-                .get("threw")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
+            let threw = call.get("threw").and_then(Value::as_bool).unwrap_or(false);
             let returned_zero = call.get("returned_zero").and_then(Value::as_bool);
             if threw {
                 let error = call["error"].as_str().expect("the recorded exception");
@@ -726,9 +770,14 @@ fn the_reuse_timelines_answer_as_recorded() {
                 .map(|key| key.as_str().expect("a key").to_string())
                 .collect();
             let mut want = match name {
-                "reuse-off-two-calls" | "expire-old-asset-off" | "reuse-on-blend"
-                | "reuse-on-image-command" | "reuse-on-low-data-refused" => Vec::new(),
-                "reuse-on-mixed-case-params" | "reuse-on-hit" | "reuse-on-asset-removed"
+                "reuse-off-two-calls"
+                | "expire-old-asset-off"
+                | "reuse-on-blend"
+                | "reuse-on-image-command"
+                | "reuse-on-low-data-refused" => Vec::new(),
+                "reuse-on-mixed-case-params"
+                | "reuse-on-hit"
+                | "reuse-on-asset-removed"
                 | "reuse-on-low-data-stored" => vec![key0.clone()],
                 "reuse-on-two-keys" | "expire-old-asset-on" => {
                     if call_index == 0 {
@@ -750,8 +799,14 @@ fn the_reuse_timelines_answer_as_recorded() {
             if call_index == 1 && after_call0 == Some("age-cache-entry") {
                 // The pin's story for the stale call, as recorded: the sweep
                 // emptied the cache and nothing was stored.
-                assert_eq!(recorded_count, 0, "{name}: the aged call should show the swept cache");
-                assert!(recorded_keys.is_empty(), "{name}: the aged call should show no keys");
+                assert_eq!(
+                    recorded_count, 0,
+                    "{name}: the aged call should show the swept cache"
+                );
+                assert!(
+                    recorded_keys.is_empty(),
+                    "{name}: the aged call should show no keys"
+                );
             } else {
                 assert_eq!(
                     cache.len() as u64,
@@ -769,7 +824,11 @@ fn the_reuse_timelines_answer_as_recorded() {
         // pin stored once, answered the aged entry once more, and stored
         // again — both inside the row's contract, the pin one call later.
         if name == "reuse-on-expired" {
-            assert_eq!(stored.len(), 2, "{name}: this module should have stored twice");
+            assert_eq!(
+                stored.len(),
+                2,
+                "{name}: this module should have stored twice"
+            );
         }
     }
 }

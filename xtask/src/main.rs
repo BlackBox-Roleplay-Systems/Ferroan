@@ -587,12 +587,18 @@ fn main() -> ExitCode {
         }
         // Q607's recording lives beside Q602's in the same fixture directory,
         // which is also where the committed font file both sides name.
-        ["dynamic-texture-reuse", "generate"] => {
-            access_oracle::run_into("dynamic-texture-reuse", "DynamicTextureReuseOracle", "vector-render", true)
-        }
-        ["dynamic-texture-reuse", "verify"] => {
-            access_oracle::run_into("dynamic-texture-reuse", "DynamicTextureReuseOracle", "vector-render", false)
-        }
+        ["dynamic-texture-reuse", "generate"] => access_oracle::run_into(
+            "dynamic-texture-reuse",
+            "DynamicTextureReuseOracle",
+            "vector-render",
+            true,
+        ),
+        ["dynamic-texture-reuse", "verify"] => access_oracle::run_into(
+            "dynamic-texture-reuse",
+            "DynamicTextureReuseOracle",
+            "vector-render",
+            false,
+        ),
         ["linkset-data", "generate"] => {
             access_oracle::run("linkset-data", "LinksetDataOracle", true)
         }
