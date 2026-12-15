@@ -16464,6 +16464,12 @@ impl Scene {
         let motion = avatar.body.view();
         let animator = avatar.body.animator();
         let mut flags = 0;
+        // `AGENT_ALWAYS_RUN` has a Ferroan source and no recorded
+        // case on either side: the pin's harness runs BasicPhysics,
+        // whose actor refuses the request, so a seated case would
+        // answer 0 on the pin and 4096 here and break the recording's
+        // pass rule. The replay's header and `docs/found/Q483.md`
+        // record the gap; the arm is code-parity only.
         if motion.always_run {
             flags |= Self::AGENT_ALWAYS_RUN;
         }
