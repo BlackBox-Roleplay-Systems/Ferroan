@@ -4997,17 +4997,51 @@ mod tests {
     /// `[Messaging] OfflineMessageURL` at its address, so the arrival wiring's
     /// fetch is the served endpoint's read-then-delete, not a stub.
     struct OfflineService {
-        // Held for its Drop, which removes the directory; no test reads it.
-        #[allow(dead_code)]
-        dir: ferroan_testkit::TempDir,
         database: std::path::PathBuf,
         addr: SocketAddr,
-        server: tokio::task::JoinHandle<()>,
+        server: Option<tokio::task::JoinHandle<()>>,
+        /// The service's pool drain handle, kept outside the spawned task so
+        /// the passing path closes every connection before the folder goes.
+        closer: Option<ferroan_db::PoolCloser>,
+        /// Ends the serve task's graceful shutdown; the task completes on it.
+        shutdown: Option<tokio::sync::oneshot::Sender<()>>,
+        /// Declared last, so the panic path's field drops remove the folder
+        /// after everything else. `stop` takes it once the pool is drained.
+        dir: Option<ferroan_testkit::TempDir>,
     }
 
     impl Drop for OfflineService {
+        /// The panic path: cancel the task without a drain. The passing path
+        /// goes through `stop`, which joins the task and closes the pool
+        /// before the folder is removed and asserted gone.
         fn drop(&mut self) {
-            self.server.abort();
+            if let Some(server) = &self.server {
+                server.abort();
+            }
+        }
+    }
+
+    impl OfflineService {
+        /// The passing path's teardown, the contract `ferroan-testkit` names:
+        /// stop the service and join it, drain its pool with a real await,
+        /// then remove the folder and fail when it is still there. On Windows
+        /// an open handle makes removal a sharing violation, so the drain is
+        /// what lets the guard remove the folder there.
+        async fn stop(&mut self) {
+            if let Some(shutdown) = self.shutdown.take() {
+                let _ = shutdown.send(());
+            }
+            if let Some(server) = self.server.take() {
+                let _ = server.await;
+            }
+            self.closer
+                .take()
+                .expect("stop drains the service's pool once")
+                .close()
+                .await;
+            if let Some(dir) = self.dir.take() {
+                dir.assert_removed();
+            }
         }
     }
 
@@ -5028,15 +5062,25 @@ mod tests {
         let http = ferroan_services::offlineim::OfflineImHttp::open(&service)
             .await
             .expect("the service");
+        let closer = http.closer();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let server =
-            tokio::spawn(async move { axum::serve(listener, http.into_router()).await.unwrap() });
+        let (shutdown, stopped) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, http.into_router())
+                .with_graceful_shutdown(async move {
+                    let _ = stopped.await;
+                })
+                .await
+                .unwrap()
+        });
         OfflineService {
-            dir,
             database,
             addr,
-            server,
+            server: Some(server),
+            closer: Some(closer),
+            shutdown: Some(shutdown),
+            dir: Some(dir),
         }
     }
 
@@ -5092,7 +5136,7 @@ mod tests {
     /// query behind that post sees the seat.
     #[tokio::test]
     async fn a_completed_hg_movement_consumes_the_stored_messages() {
-        let service = offline_service().await;
+        let mut service = offline_service().await;
         let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
         let mut harness =
             Harness::with_hg_arrival(Some(Arc::clone(&frame)), format!("http://{}", service.addr))
@@ -5117,6 +5161,7 @@ mod tests {
         .await;
         assert!(drained.is_ok(), "the stored set was not consumed");
         harness.finish().await.unwrap();
+        service.stop().await;
     }
 
     /// The same packet on a plain arrival: the event fires — the circuit arms
@@ -5129,7 +5174,7 @@ mod tests {
     /// rows still counted.
     #[tokio::test]
     async fn a_completed_movement_without_the_hg_bit_consumes_nothing() {
-        let service = offline_service().await;
+        let mut service = offline_service().await;
         let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
         let mut harness =
             Harness::with_hg_arrival(Some(Arc::clone(&frame)), format!("http://{}", service.addr))
@@ -5152,6 +5197,7 @@ mod tests {
         assert!(drained.is_err(), "the polling loop exited on its own");
         assert_eq!(stored_message_count(&service, visitor.agent_id).await, 2);
         harness.finish().await.unwrap();
+        service.stop().await;
     }
 
     /// The two (260) terrain methods' production routing (Q621): a

@@ -831,17 +831,52 @@ mod tests {
     }
 
     struct World {
-        #[allow(dead_code)]
-        dir: ferroan_testkit::TempDir,
         database: PathBuf,
         addr: SocketAddr,
-        server: tokio::task::JoinHandle<()>,
+        server: Option<tokio::task::JoinHandle<()>>,
         client: OfflineImClient,
+        /// The service's pool drain handle, kept outside the spawned task so
+        /// the passing path closes every connection before the folder goes.
+        closer: Option<ferroan_db::PoolCloser>,
+        /// Ends the serve task's graceful shutdown; the task completes on it.
+        shutdown: Option<tokio::sync::oneshot::Sender<()>>,
+        /// Declared last, so the panic path's field drops remove the folder
+        /// after everything else. `stop` takes it once the pool is drained.
+        dir: Option<ferroan_testkit::TempDir>,
     }
 
     impl Drop for World {
+        /// The panic path: cancel the task without a drain. The passing path
+        /// goes through `stop`, which joins the task and closes the pool
+        /// before the folder is removed and asserted gone.
         fn drop(&mut self) {
-            self.server.abort();
+            if let Some(server) = &self.server {
+                server.abort();
+            }
+        }
+    }
+
+    impl World {
+        /// The passing path's teardown, the contract `ferroan-testkit` names:
+        /// stop the service and join it, drain its pool with a real await,
+        /// then remove the folder and fail when it is still there. On Windows
+        /// an open handle makes removal a sharing violation, so the drain is
+        /// what lets the guard remove the folder there.
+        async fn stop(&mut self) {
+            if let Some(shutdown) = self.shutdown.take() {
+                let _ = shutdown.send(());
+            }
+            if let Some(server) = self.server.take() {
+                let _ = server.await;
+            }
+            self.closer
+                .take()
+                .expect("stop drains the service's pool once")
+                .close()
+                .await;
+            if let Some(dir) = self.dir.take() {
+                dir.assert_removed();
+            }
         }
     }
 
@@ -862,17 +897,27 @@ mod tests {
         ))
         .expect("the service ini");
         let http = OfflineImHttp::open(&service).await.expect("the service");
+        let closer = http.closer();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let server =
-            tokio::spawn(async move { axum::serve(listener, http.into_router()).await.unwrap() });
+        let (shutdown, stopped) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, http.into_router())
+                .with_graceful_shutdown(async move {
+                    let _ = stopped.await;
+                })
+                .await
+                .unwrap()
+        });
         let client = OfflineImClient::new(&format!("http://{addr}"));
         World {
-            dir,
             database,
             addr,
-            server,
+            server: Some(server),
             client,
+            closer: Some(closer),
+            shutdown: Some(shutdown),
+            dir: Some(dir),
         }
     }
 
@@ -958,7 +1003,7 @@ mod tests {
     /// service's delete-on-read leaves no row behind.
     #[tokio::test]
     async fn an_open_gate_fetches_forwards_and_consumes_the_stored_set() {
-        let world = world().await;
+        let mut world = world().await;
         seed(&world, uuid(VISITOR), 0xF1, "first").await;
         seed(&world, uuid(VISITOR), 0xF2, "second").await;
         let frame = seated_frame(uuid(VISITOR), false).await;
@@ -1002,11 +1047,12 @@ mod tests {
                 .expect("the get")
                 .is_empty()
         );
+        world.stop().await;
     }
 
     #[tokio::test]
     async fn a_child_seat_forwards_to_the_child() {
-        let world = world().await;
+        let mut world = world().await;
         seed(&world, uuid(VISITOR), 0xF1, "first").await;
         let frame = seated_frame(uuid(VISITOR), true).await;
         let report = wiring(&world)
@@ -1027,6 +1073,7 @@ mod tests {
                 .delivery,
             Delivery::Child
         );
+        world.stop().await;
     }
 
     /// Every closed gate — no frame, an unseated agent, a circuit word without
@@ -1034,7 +1081,7 @@ mod tests {
     /// unselected — forwards nothing and consumes nothing.
     #[tokio::test]
     async fn a_closed_gate_never_fetches_and_never_consumes() {
-        let world = world().await;
+        let mut world = world().await;
         seed(&world, uuid(VISITOR), 0xF1, "first").await;
         seed(&world, uuid(VISITOR), 0xF2, "second").await;
         let frame = seated_frame(uuid(VISITOR), false).await;
@@ -1110,6 +1157,7 @@ mod tests {
                 .is_none()
         );
         assert_eq!(stored_rows(&world, uuid(VISITOR)).await, 2);
+        world.stop().await;
     }
 
     /// The pin's repeated-firing semantics: the first firing delivers because
@@ -1117,7 +1165,7 @@ mod tests {
     /// answered the empty list (OfflineIMService.cs 116–117, 104–105).
     #[tokio::test]
     async fn a_later_firing_is_answered_the_empty_list() {
-        let world = world().await;
+        let mut world = world().await;
         seed(&world, uuid(VISITOR), 0xF1, "first").await;
         seed(&world, uuid(VISITOR), 0xF2, "second").await;
         let frame = seated_frame(uuid(VISITOR), false).await;
@@ -1142,5 +1190,6 @@ mod tests {
         assert!(second.fetched);
         assert!(second.forwarded.is_empty());
         assert_eq!(stored_rows(&world, uuid(VISITOR)).await, 0);
+        world.stop().await;
     }
 }
