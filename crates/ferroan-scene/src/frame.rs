@@ -37713,13 +37713,20 @@ mod tests {
                 0,
                 "{s}: the paused poll accumulated"
             );
+            // The clock's reading before the door, which is the bound the
+            // oracle's own relation uses — `last_poll_reset` is
+            // `NavLastPoll >= before`, taken at the door. The pushed stamp sits
+            // 90 s below this reading, so a resume that did not stamp leaves
+            // the record under the bound; `>= 0` would hold either way.
+            let before_resume = scene_now_ms();
             assert!(resume_bot(&mut scene, bot, owner));
             compare_nav_stage(&rows, s, "resumed_", &scene, bot);
             compare_move_stage(&rows, s, "resumed_", &scene, bot, false);
             compare_q635_state(&rows, s, "resumed_", &scene, bot);
             assert!(flag(s, "last_poll_reset"));
+            let stamped = nav_record(&scene, bot).expect("the record").nav_last_poll;
             assert!(
-                nav_record(&scene, bot).expect("the record").nav_last_poll >= 0,
+                stamped >= before_resume,
                 "{s}: the resume did not stamp the clock"
             );
             assert!(flag(s, "resume_elapsed_zero"));
