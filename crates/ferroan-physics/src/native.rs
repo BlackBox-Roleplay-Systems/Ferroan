@@ -43653,7 +43653,7 @@ mod tests {
     /// 118–121), and the hint turned back on before the next heartbeat clears
     /// the ending and, already keyframed, returns with the body and the
     /// waiting pose untouched (108–110). The waiting pose is then carried out
-    /// by the next heartbeat as a motion (386–400's track arm), and the move
+    /// by the next heartbeat as a motion (the track arm, 414–418), and the move
     /// goes on: the body stays kinematic across two heartbeats and the handle
     /// never steps. The recordings never reach either arm. A `SetEnding` that
     /// ended at once turns the first body read red; a `ClearEnding` that left
@@ -43670,8 +43670,10 @@ mod tests {
                 .expect("body read")
                 .expect("the deck is placed")
         };
-        // A pose 0.15 m out: within the follow band the pin's own cruise sets
-        // cover (`JoltPrim.Kinematic.cs` 48's comment), a motion and not a jump.
+        // A pose 0.15 m out: the size of the pin's own cruise sets — 3 m/s
+        // keyframed motion moves 0.27 m a heartbeat (`JoltPrim.Kinematic.cs`
+        // 47–48's comment) — and far inside the jump limit: a motion, not a
+        // jump.
         let pose = [at[0] + 0.15, at[1], at[2]];
 
         assert!(
@@ -43836,7 +43838,8 @@ mod tests {
     /// with the pin's `KinematicSetSlack` (0.1,
     /// `JoltPrim.Kinematic.cs` 59, read at 391) and `max(4.0, 40.0 * 1/11)` =
     /// 4.0 m without it; a pose 6 m out sits between the two. Under the pin's
-    /// slack it is a motion, followed (`StepTracked`, 319–332 and 410–414):
+    /// slack it is a motion, followed (`StepTracked`, 319–332, called at
+    /// 414–418):
     /// the body takes the velocity that carries it to the pose within the
     /// heartbeat (`MoveKinematicBody`, `JoltPhysicsBackend.cs` 2354–2366) and
     /// keeps it. A zeroed slack would judge it a jump and land it stopped
