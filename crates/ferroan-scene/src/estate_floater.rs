@@ -385,10 +385,16 @@ mod tests {
         assert_eq!(text(params, 0), "Estate Name");
         assert_eq!(text(params, 1), "00000000-0000-0000-0000-0000000000aa");
         assert_eq!(text(params, 2), "120");
-        // The flags word is `GetEstateFlags` (2360–2405), not `GetRegionFlags`;
-        // `the_fixture_estate_replays_the_measured_rows` below pins the number
-        // the fixture measures for it.
-        assert_eq!(text(params, 3), model.estate_flags().to_string());
+        // The flags word is `GetEstateFlags` (2360–2405), not `GetRegionFlags`,
+        // and the literal is the fixture's own: `floater owner packet 0 param 3
+        // hex=33333637353637373400` is the `estateflags fresh` word 336756774
+        // the pin's method answers for an estate at its sixteen defaults, which
+        // this model is — `fixture_estate()` below moves no bool either, so both
+        // tests read the same word. Recomputing it with `model.estate_flags()`
+        // would compare the builder against itself and could not see a wrong
+        // word; `the_fixture_estate_replays_the_measured_rows` is the test that
+        // carries the hex row.
+        assert_eq!(text(params, 3), "336756774");
         // 511 passes the literal 0 for sunPosition.
         assert_eq!(text(params, 4), "0");
         assert_eq!(text(params, 5), "7");
