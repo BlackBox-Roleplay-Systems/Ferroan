@@ -571,6 +571,13 @@ pub const SCRIPT_URL_EVENTS: &str = "script.url-events";
 /// The engine's answer buffers for one URL call (P4.F3.9): the key, the
 /// status word and the event body the module's post carries.
 pub const SCRIPT_URL_ANSWER: &str = "script.url-answer";
+/// The detect records one touch or collision post may carry (Q272):
+/// Ferroan's own per-event count bound and the text cap on each record's
+/// key, owner, group and name, refused before the copy.
+pub const SCRIPT_OBJECT_POST_DETECT: &str = "script.object-post-detect";
+/// The entries one held session's posted-object-event log keeps (Q272):
+/// the recording's readback of what its touch and collision events became.
+pub const SCRIPT_POSTED_EVENTS: &str = "script.posted-events";
 /// Binary operations the `script-fuzz` eval case will run in one chunk.
 pub const SCRIPT_EVAL_OPS: &str = "script.eval-ops";
 /// Octaves `osPerlinNoise2D` runs for one call (Q345).
@@ -720,6 +727,11 @@ pub const WIND_VOLUME_SPEED: &str = "wind.volume-speed";
 /// whole seconds under the same rule as `wind.volume-radius`.
 pub const WIND_VOLUME_LIFETIME: &str = "wind.volume-lifetime";
 
+/// Wall seconds one profiles oracle call may take. The cross-read runs the
+/// pinned plugin as a child and waits for it; a child that never answers is
+/// killed and the wait reported under this id rather than hanging the suite.
+pub const PROFILES_ORACLE_WALL: &str = "profiles.oracle-wall";
+
 /// Rows one profiles list read keeps.
 pub const PROFILES_ROWS: &str = "profiles.rows";
 
@@ -731,3 +743,6 @@ pub const PROFILES_RPC_BYTES: &str = "profiles.rpc-bytes";
 
 /// Nesting depth one JSON-RPC profiles request body may reach.
 pub const PROFILES_RPC_DEPTH: &str = "profiles.rpc-depth";
+
+/// Bytes in one remote-admin XML-RPC request body.
+pub const REMOTE_ADMIN_REQUEST_BODY: &str = "remote-admin.request-body";
