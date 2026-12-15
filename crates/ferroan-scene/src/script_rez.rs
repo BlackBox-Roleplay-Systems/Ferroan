@@ -1112,6 +1112,10 @@ mod tests {
         // answered as the lookup's miss so the caller sees one text either way.
         let before = limit_hits(REGION_SCRIPT_REZ_ITEM_BYTES);
 
+        // The documented value, so moving the constant leaves this red rather
+        // than green: docs/LIMITS.md's `region.script-rez-item-bytes` says
+        // 4096 bytes, and the inputs below are built from the constant.
+        assert_eq!(ITEM_NAME_BYTES, 4096);
         // The ceiling itself is not past the bound: a name of exactly
         // `ITEM_NAME_BYTES` bytes reaches the lookup and misses it.
         let exact = "x".repeat(ITEM_NAME_BYTES as usize);

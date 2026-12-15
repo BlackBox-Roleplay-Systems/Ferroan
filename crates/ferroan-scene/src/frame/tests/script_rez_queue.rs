@@ -209,6 +209,10 @@ fn the_queue_caps_at_sixteen_jobs_and_a_closed_queue_answers_the_same() {
 
     let (scene, mut queue) = rez_scene();
     let before = refusals(ferroan_diag::REGION_SCRIPT_REZ_JOBS);
+    // The documented value, so moving the constant leaves this red rather than
+    // green: docs/LIMITS.md's `region.script-rez-jobs` says 16 jobs, and the
+    // fill loop and the readback below are both written against it.
+    assert_eq!(SCRIPT_REZ_JOBS, 16);
     // The bound counts jobs in flight and not jobs buffered, so nothing is read
     // while the loop runs: the sixteen go in and stay.
     for _ in 0..SCRIPT_REZ_JOBS {
