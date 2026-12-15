@@ -316,7 +316,7 @@ fn vehicle_recording() -> (Vec<RecordedSection>, Vec<(String, String)>) {
 }
 
 /// Close the open case, if any, into its section.
-fn vehicle_push(sections: &mut Vec<RecordedSection>, case: &mut Option<RecordedCase>) {
+fn vehicle_push(sections: &mut [RecordedSection], case: &mut Option<RecordedCase>) {
     let Some(filled) = case.take() else { return };
     sections
         .last_mut()
@@ -355,7 +355,7 @@ fn vehicle_sources() -> std::collections::BTreeMap<String, String> {
 /// Lowercase hex, the case the tool's `Hex` writes (Program.cs 256).
 fn vehicle_hex(text: &str) -> Vec<u8> {
     assert!(
-        text.len() % 2 == 0,
+        text.len().is_multiple_of(2),
         "a hex figure has an odd length: {text}"
     );
     (0..text.len() / 2)
