@@ -564,14 +564,14 @@ mod tests {
 
     use base64::Engine as _;
     use ferroan_scene::inventory_transfer::{
-        DIALOG_INVENTORY_DECLINED, DIALOG_TASK_INVENTORY_ACCEPTED, ITEM_OR_FOLDER_NOT_FOUND,
-        ResponseJob, ResponseOutcome, TRASH_NOT_FOUND,
+        DIALOG_INVENTORY_DECLINED, DIALOG_TASK_INVENTORY_ACCEPTED, DIALOG_TASK_INVENTORY_DECLINED,
+        ITEM_OR_FOLDER_NOT_FOUND, ResponseJob, ResponseOutcome, TRASH_NOT_FOUND,
     };
     use uuid::Uuid;
 
     use super::{
-        InventoryClient, REGION_RESPONSE_WALK_FOLDERS, REGION_RESPONSE_WALK_ITEMS, decline,
-        folder_branch, task_accept,
+        InventoryClient, REGION_RESPONSE_WALK_FOLDERS, REGION_RESPONSE_WALK_ITEMS, TerrainFrame,
+        decline, folder_branch, response_job, task_accept,
     };
 
     /// The acceptor — the offer's recipient, whose inventory holds the copy.
@@ -1484,6 +1484,56 @@ mod tests {
             ids[2],
             "the update carries the moved folder"
         );
+    }
+
+    /// Q665 self-review: the routing itself. [`response_job`] is the only place
+    /// that decides which arm a dialog code takes — the pin's 387 test sends
+    /// dialog 11 down the decline's trash path, the task decline sharing the
+    /// move and forwarding nothing — and every worker test above calls the arm
+    /// it expects directly, so a swap of the two declines' codes would leave
+    /// every suite green. These drive `response_job` over the three codes the
+    /// worker admits and compare the mock's call order with each case's own
+    /// recording: both declines read the trash first (348) and move the copy
+    /// under the trash (370), while the task accept reads its destination
+    /// first (305) and never the trash.
+    #[tokio::test]
+    async fn the_worker_routes_each_admitted_dialog_to_the_arms_recording_names() {
+        for (dialog, name) in [
+            (DIALOG_INVENTORY_DECLINED, "decline-item"),
+            (DIALOG_TASK_INVENTORY_DECLINED, "task-decline-item"),
+            (DIALOG_TASK_INVENTORY_ACCEPTED, "task-accept-item"),
+        ] {
+            let case = recorded_response_case(name);
+            let actor = fixture_uuid(RECIPIENT_ID);
+            let copy = fixture_uuid(COPY_ID);
+            let dest = fixture_uuid(DEST_ID);
+            let mock = MockResponse::new();
+            *lock(&mock.trash) = Some(owned_folder_reply(
+                fixture_uuid(TRASH_ID),
+                Uuid::nil(),
+                14,
+                actor,
+            ));
+            lock(&mock.folders).insert(dest, owned_folder_reply(dest, Uuid::nil(), 6, actor));
+            lock(&mock.items).insert(copy, fixture_item_reply(copy, OBJECT_FOLDER, actor));
+            let (_base, client) = mock_service(mock.clone()).await;
+            let frame = TerrainFrame::start_without_map().unwrap();
+            response_job(
+                fixture_job(
+                    dialog,
+                    copy,
+                    (dialog == DIALOG_TASK_INVENTORY_ACCEPTED).then_some(dest),
+                ),
+                &frame,
+                &client,
+            )
+            .await;
+            assert_eq!(
+                mock.methods(),
+                recorded_response_calls(&case),
+                "{name}: dialog {dialog} takes the arm the pin's recording names"
+            );
+        }
     }
 
     /// Q665: the fixture's folder decline through the worker — the item read
