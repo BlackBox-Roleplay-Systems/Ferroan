@@ -61,8 +61,9 @@ use crate::client_flags::PermissionMode;
 
 use super::{LandAccess, Parcel};
 
-/// `ParcelFlags` (OpenMetaverse `ParcelFlags`). Only the bits this method names
-/// are listed; [`super::properties`] keeps the region-flag bits it uses.
+/// `ParcelFlags` (OpenMetaverse `ParcelFlags`). Only the bits the ported
+/// parcel methods name are listed; [`super::properties`] keeps the
+/// region-flag bits it uses.
 pub mod flags {
     pub const ALLOW_FLY: u32 = 1;
     pub const ALLOW_OTHER_SCRIPTS: u32 = 2;
@@ -72,11 +73,14 @@ pub mod flags {
     pub const ALLOW_DAMAGE: u32 = 32;
     pub const CREATE_OBJECTS: u32 = 64;
     /// `ForSaleObjects`, the other of the two 540-542 records as never settable.
-    /// `ClientOnParcelGodForceOwner` clears it (1744) although no edit can put
-    /// it there, so [`crate::parcels::god::SALE_AND_DIRECTORY`] carries it. The number is
-    /// the package's, read out of the assembly by `tools/god-land-oracle`
-    /// (`fixtures/god-land`), not inferred from the bit's place in the table:
-    /// an earlier draft put it at 1 << 24 and the oracle answered 128.
+    /// `UpdateLandSold`'s cleared mask names it (LandObject.cs 761), the buy row
+    /// validates against `ForSale` alone (1845) and the transfer clears both
+    /// bits. `ClientOnParcelGodForceOwner` clears it (1744, 1766, 1794) although
+    /// no edit can put it there, so [`crate::parcels::god::SALE_AND_DIRECTORY`]
+    /// carries it. The number is the package's, read out of the assembly by
+    /// `tools/god-land-oracle` (`fixtures/god-land`), not inferred from the bit's
+    /// place in the table: an earlier draft put it at 1 << 24 and the oracle
+    /// answered 128.
     pub const FOR_SALE_OBJECTS: u32 = 128;
     pub const USE_ACCESS_GROUP: u32 = 256;
     pub const USE_ACCESS_LIST: u32 = 512;
@@ -105,7 +109,8 @@ pub mod flags {
     pub const DENY_AGE_UNVERIFIED: u32 = 2147483648;
 }
 
-/// `GroupPowers` (OpenMetaverse `GroupPowers`), the powers this method asks for.
+/// `GroupPowers` (OpenMetaverse `GroupPowers`), the powers the ported parcel
+/// methods ask for.
 pub mod powers {
     pub const FIND_PLACES: u64 = 131072;
     pub const LAND_CHANGE_IDENTITY: u64 = 262144;
@@ -113,6 +118,9 @@ pub mod powers {
     pub const CHANGE_MEDIA: u64 = 1048576;
     pub const LAND_OPTIONS: u64 = 4194304;
     pub const LAND_SET_SALE: u64 = 16384;
+    /// `LandDeed`, the power a group buy needs in the group it buys for
+    /// (`LandManagementModule.cs` 1851, the buy row's validate handler).
+    pub const LAND_DEED: u64 = 4096;
     pub const LAND_MANAGE_ALLOWED: u64 = 536870912;
     pub const LAND_MANAGE_BANNED: u64 = 1073741824;
     pub const LAND_MANAGE_PASSES: u64 = 2147483648;
