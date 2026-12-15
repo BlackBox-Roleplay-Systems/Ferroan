@@ -287,9 +287,13 @@ static class Program
         // `Lower`'s own floor, which is not the estate's: a map below the
         // brush's amplitude drives the sphere's centre to a negative height and
         // LowerSphere.cs 56-57 clamps that to exactly 0 instead of writing it.
-        // `lower-limit-clamp` above never reaches the floor — its 4 m amplitude
-        // off the default 18 m map stops at 14 — so without this row a `<` for
-        // the `<=`, or a written negative, replays green.
+        // `lower-limit-clamp` above never reaches the floor either: its 4 m
+        // amplitude drives every one of its cells more than the estate's -0.5 m
+        // lower limit allows, and `LimitChannelChanges` (TerrainModule.cs 1078,
+        // 1105-1107) holds a painted cell to `bakedHeight + minDelta`, so all 45
+        // of its recorded cells are the clamped 17.5 on the default 18 m map —
+        // nowhere near 0 — and without this row a `<` for the `<=`, or a written
+        // negative, replays green.
         new("lower-clamps-to-zero",
             Map: new MapSpec("flat", 2f),
             Parcels: [new Parcel("all", "owner")],
