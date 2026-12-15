@@ -91,6 +91,7 @@ pub mod bot;
 pub mod buy;
 pub mod client_flags;
 pub mod coarse;
+mod collision_sounds;
 mod compress;
 mod compressed_update;
 pub mod create_update;
