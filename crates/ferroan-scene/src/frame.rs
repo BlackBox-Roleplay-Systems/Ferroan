@@ -20210,7 +20210,12 @@ impl Scene {
     /// the updater in the dictionary; Ferroan refuses before registering, so
     /// a refused request leaves nothing behind. The answer the script gets
     /// is the throw's either way, and the stray updater the pin keeps is not
-    /// observable.
+    /// observable. The render's refusal arm cannot be reached by any request
+    /// — the walk clamps both edges to 1..=2048 — but it withdraws the
+    /// registration it made, so the contract holds there too; a rendered
+    /// request leaves nothing behind either, `return_data` removing the
+    /// updater as the pin's does (133-139). The replay's per-case registry
+    /// count guards both halves of that contract.
     fn dynamic_texture_add(
         &mut self,
         req: &crate::dynamic_texture::DynamicTextureRequest,
@@ -20275,7 +20280,19 @@ impl Scene {
                 // the caller.
                 let rendered = match crate::dynamic_texture::render_vector(&params) {
                     Ok(rendered) => rendered,
-                    Err(refusal) => return DynamicTextureAnswer::Refused(refusal),
+                    Err(refusal) => {
+                        // The refusal withdraws the registration it made, so
+                        // a refused request leaves nothing behind on this arm
+                        // too. No request can reach it — the walk clamps both
+                        // edges to 1..=2048, and the bitmap refuses only an
+                        // edge at or below zero or past 4096 — so no test
+                        // drives the removal; the replay's per-case registry
+                        // count guards the withdrawal the rendered requests
+                        // make, and `render_vector`'s own unit test is the
+                        // evidence the arm answers a refusal at all.
+                        self.dynamic_updaters.remove(&updater_id);
+                        return DynamicTextureAnswer::Refused(refusal);
+                    }
                 };
                 let (asset, chat) = self.return_data(updater_id, rendered.data);
                 DynamicTextureAnswer::Id { asset, chat }

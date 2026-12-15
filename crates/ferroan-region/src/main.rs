@@ -731,15 +731,9 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     fetch.bind_uploader_routes(caps.uploader_routes());
     bakes.bind_routes(caps.uploader_routes());
     fetch.bind_local_assets(Arc::clone(&bakes));
-    // The region's local dynamic-texture assets (Q604): the frame's scene
-    // caches the pin's `iac.Cache` entries there, and the `GetTexture` cap
-    // reads them ahead of the asset service, as the pin's
-    // `FlotsamAssetCache` answers a cache hit before it asks the service and
-    // dynamic images never leave the region
-    // (`DynamicTextureModule.cs` 531, 534).
-    if let Some(terrain) = &terrain {
-        fetch.bind_dynamic_assets(terrain.dynamic_assets());
-    }
+    // The region's local dynamic-texture assets (Q604), bound through the
+    // helper the wiring's own test drives.
+    wire_dynamic_assets(&fetch, &terrain);
     // A full child share must leave room for queued roots as well as running ones.
     let (accepted, agents) = ferroan_region::simulation::dispatch_queue();
     let mut simulation =
@@ -2074,6 +2068,19 @@ async fn load_terrain(config: &RegionConfig) -> Result<Option<Arc<TerrainFrame>>
         .await
         .map_err(|error| RunError::Terrain(error.to_string()))?;
     Ok(Some(Arc::new(frame)))
+}
+
+/// The region's local dynamic-texture assets (Q604): the frame's scene
+/// caches the pin's `iac.Cache` entries there, and the `GetTexture` cap
+/// reads them ahead of the asset service, as the pin's
+/// `FlotsamAssetCache` answers a cache hit before it asks the service and
+/// dynamic images never leave the region (`DynamicTextureModule.cs` 531,
+/// 534). `serve` makes this one call, and the region's cap-wiring test
+/// drives the cap through it, so a dropped bind reddens that test.
+fn wire_dynamic_assets(fetch: &FetchCaps, terrain: &Option<Arc<TerrainFrame>>) {
+    if let Some(terrain) = terrain {
+        fetch.bind_dynamic_assets(terrain.dynamic_assets());
+    }
 }
 
 /// Ferroan's lines for the cases `Scene.LoadWorldMap` logs.
@@ -7896,6 +7903,76 @@ mod tests {
             case["asset"]["data_head_hex"].as_str().expect("the head"),
             "the codestream markers"
         );
+    }
+
+    /// Q604 round-three review (check 4): the fetch cap's dynamic arm had a
+    /// test that bound the store by hand, and the end-to-end test above reads
+    /// the frame's store directly, so dropping the bind from `serve` would
+    /// leave every check green while a viewer's fetch for a dynamic texture
+    /// fell through to the asset service and answered a miss. This drives the
+    /// wiring the way `serve` makes it — the same helper, on a frame
+    /// `load_terrain` built — and answers through the cap's public service,
+    /// the surface the listener exposes, so the bind the helper makes is what
+    /// puts the store where the cap reads it.
+    #[tokio::test]
+    async fn the_serve_wiring_answers_the_frames_cached_dynamic_asset_through_the_cap() {
+        use axum::http::StatusCode;
+
+        use ferroan_client::CapExchange;
+        use ferroan_services::Asset;
+
+        let server = Config::parse(
+            "[Network]\nbind_ip_address=127.0.0.1\nhttp_listener_port=9000\n\
+             [GridService]\nGridServerURI=http://127.0.0.1:8003\n\
+             [PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n\
+             [GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n\
+             [Map]\nGenerateMaptiles=false\nWorldMapModule=None\n",
+        )
+        .unwrap();
+        let regions = Config::parse(
+            "[Ferroan Test]\nRegionUUID=00000000-0000-0000-0000-000000000074\n\
+             Location=1000,1001\nInternalAddress=127.0.0.1\nInternalPort=9100\n\
+             ExternalHostName=127.0.0.1\n",
+        )
+        .unwrap();
+        let config = RegionConfig::from_configs(&server, &regions).unwrap();
+        let frame = load_terrain(&config)
+            .await
+            .unwrap()
+            .expect("load_terrain builds a frame");
+        let fetch = Arc::new(FetchCaps::new(&config));
+        // The call `serve` makes, on a frame `load_terrain` built.
+        wire_dynamic_assets(&fetch, &Some(frame.clone()));
+        // An asset the request path would have cached, under an id of this
+        // row's own.
+        let id = Uuid::from_u128(0x6042);
+        frame.dynamic_assets().cache(Asset {
+            id,
+            name: "DynamicImage1".to_owned(),
+            description: "URL image : Local image".to_owned(),
+            type_code: 0,
+            local: true,
+            temporary: true,
+            creator_id: Uuid::from_u128(1).to_string(),
+            flags: 0,
+            data: b"serve-wired-body".to_vec(),
+            upload_attempts: 0,
+        });
+        let answer = fetch.service()(CapExchange {
+            name: "GetTexture".to_owned(),
+            path: "/texture".to_owned(),
+            method: "GET".to_owned(),
+            query: format!("texture_id={id}"),
+            range: None,
+            body: Vec::new(),
+            agent_id: Uuid::from_u128(1),
+            peer: None,
+        })
+        .await;
+        assert!(answer.handled, "the cap handled the exchange");
+        assert_eq!(answer.status, StatusCode::OK);
+        assert_eq!(answer.body, b"serve-wired-body");
+        assert_eq!(answer.content_type, "image/x-j2c");
     }
 
     /// A restored animesh root with one known animation sends that

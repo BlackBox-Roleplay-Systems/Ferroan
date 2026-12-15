@@ -12,9 +12,13 @@
 //! this row's Ferroan side has a counterpart for is compared: the answer's
 //! kind and id shape, the cached asset's fields, the stored texture entry
 //! byte for byte (the random asset id masked on both sides with the
-//! recording's token), the face list, the cache, the chat, and the
+//! recording's token), the face list, the cache, the chat, the
 //! recording's zero-viewer premise — `clients` is 0 in every recorded case,
-//! and the replay scene holds no viewers either.
+//! and the replay scene holds no viewers either — and, per case, the state
+//! the registry holds afterwards: a contract the pin's lines 133-139 and
+//! 204-205 fix rather than a recorded field, so a rendered request withdraws
+//! its updater, a refused or content-type-gated request registers none, and
+//! a vector URL request's updater stays for the fetch Q605 lands.
 //!
 //! The rest of the recording is pin facts with no Ferroan counterpart in
 //! this row, and is not compared: the `PseudoCRC` delta, the update flag and
@@ -442,6 +446,25 @@ fn compare_case(
             .expect("expired")
             .is_empty(),
         "{name}: the pin expired an asset; the expiry arm is Q606's"
+    );
+
+    // The registry after the case, as the request's shape demands. The
+    // vector URL request's updater stays for the fetch Q605 lands (204-205),
+    // and every other case leaves nothing registered: the rendered requests
+    // withdrew theirs through `return_data` as the pin's does (133-139), the
+    // refused walk never got past the parse, and the unregistered content
+    // types answered the zero at the gate (182, 227-228).
+    let expected_updaters = match (
+        case["request"]["body"].as_str(),
+        case["request"]["content_type"].as_str(),
+    ) {
+        (Some("url"), Some("vector")) => 1,
+        _ => 0,
+    };
+    assert_eq!(
+        scene.dynamic_updaters.len(),
+        expected_updaters,
+        "{name}: the registry holds what the request's shape leaves"
     );
 }
 
