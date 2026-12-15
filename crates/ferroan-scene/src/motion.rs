@@ -839,6 +839,18 @@ impl Body {
         self.colliding
     }
 
+    /// `ScenePresence.SpeedModifier = value` (`ScenePresence.cs`
+    /// 1149-1153), the plain field write the pin's property is: no guard and
+    /// no clamp, so a NaN and every value the script hands it land as they
+    /// are. The writers are the script calls Q533 (P4.G18.4) owns —
+    /// `osSetSpeed` uncapped and `osSetOwnerSpeed` capped at 4 by its own
+    /// body — and the reader is [`Motion::speed_modifier`]'s product in
+    /// [`Body::add_new_movement`] (4022), which scales the next walk or run
+    /// intent by it.
+    pub(crate) fn set_speed_modifier(&mut self, value: f32) {
+        self.motion.speed_modifier = value;
+    }
+
     /// `sp.Velocity = Vector3.Zero` and a new physics actor at rest. The fly
     /// and sit flags, the angular velocity and a pending delayed stop stay:
     /// neither `TeleportAgentWithinRegion` nor `MakeRootAgent` clears them.

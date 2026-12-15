@@ -64,6 +64,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use uuid::Uuid;
 
 use ferroan_diag::{Kind, OBJECT_MEDIA_LLSD, REGION_OBJECTS, refuse};
+use ferroan_scripting::ItemFacts;
 
 use crate::PhysicsInertia;
 use crate::entity_queue::{FULL_UPDATE, FULL_UPDATE_WITH_ANIM, MATERIAL_OVR};
@@ -98,6 +99,29 @@ fn script_item_grant(items: &[InventoryItem], item_id: Uuid) -> Option<(Uuid, i3
         .iter()
         .find(|item| item.item_id == item_id && item.asset_type == ASSET_TYPE_LSL_TEXT)
         .map(|item| (item.perms_granter, item.perms_mask))
+}
+
+/// The OSSL gate's item facts off the row the given item id names (Q533's
+/// review round): the four `TaskInventoryItem` fields the pin's
+/// `OsslGate.Test` reads — `OwnerID`, `CreatorID`, `GroupID` and
+/// `CurrentPermissions` (`OsslGate.cs` 216, 224-245 at Pin10) — the creator
+/// read as the pin's `TaskInventoryItem.CreatorID` carries it, the
+/// `CreatorIdentification` text through
+/// [`crate::object_properties::creator_uuid`]. Unlike [`script_item_grant`]'s
+/// read this makes no asset-type check: the `Type == 10` test belongs to the
+/// pin's `GetInventorySelf` — the permission path, Q476 — and the gate's own
+/// resolution, `OsslItem => m_host?.Inventory?.GetInventoryItem(m_itemID)`
+/// (`LSLSystemAPI.cs` 11746 at Pin10), has no counterpart of it.
+fn gate_item_facts(items: &[InventoryItem], item_id: Uuid) -> Option<ItemFacts> {
+    items
+        .iter()
+        .find(|item| item.item_id == item_id)
+        .map(|item| ItemFacts {
+            owner_id: item.owner_id,
+            creator_id: crate::object_properties::creator_uuid(&item.creator_id),
+            group_id: item.group_id,
+            current_permissions: item.current_permissions,
+        })
 }
 
 /// `region.object-media-llsd`, the reply cap `ObjectMedia::handle` enforces
@@ -2706,6 +2730,39 @@ impl StoredScene {
             }
         }
         script_item_grant(&entry.snapshot.items, item_id)
+    }
+
+    /// The OSSL gate's item facts for one inventory row of the addressed
+    /// part (Q533's review round): the row the pin's `OsslItem` names —
+    /// `m_host?.Inventory?.GetInventoryItem(m_itemID)` (`LSLSystemAPI.cs`
+    /// 11746 at Pin10), the host's inventory row under the item id the
+    /// drive's context carries (Q476) — resolved with
+    /// [`Self::script_part`]'s order: runtime first, then the posed overlay
+    /// over the admitted snapshot, then the snapshot. The four fields are
+    /// [`gate_item_facts`]'s, and as there the read makes no asset-type
+    /// check — the pin's gate path goes through `GetInventoryItem`, whose
+    /// only refusal is a row the part does not hold. `None` when the part is
+    /// hidden or unknown or holds no such row: the pin's null item, whose
+    /// branches the gate refuses.
+    pub(crate) fn script_item_facts(&self, local_id: u32, item_id: Uuid) -> Option<ItemFacts> {
+        if self.hidden(local_id) {
+            return None;
+        }
+        {
+            let runtime = self.runtime();
+            if let Some(prim) = runtime.parts.get(&local_id) {
+                return gate_item_facts(&prim.part.items, item_id);
+            }
+        }
+        let &index = self.by_local_id.get(&local_id)?;
+        let entry = self.parts.get(index)?;
+        {
+            let runtime = self.runtime();
+            if let Some(posed) = runtime.posed.get(&local_id) {
+                return gate_item_facts(&posed.part.items, item_id);
+            }
+        }
+        gate_item_facts(&entry.snapshot.items, item_id)
     }
 
     /// The root's `PrimFlags.Physics` bit for the addressed part, as
@@ -5869,6 +5926,110 @@ impl StoredScene {
             .map(|root| root.local_id)
             .collect();
         (selected, live, shadowed)
+    }
+
+    /// The roots the return selection reads (Q657): the `SceneObjectGroup`
+    /// fields `ReturnLandObjects` (`LandObject.cs` 1913-1980) and
+    /// `CanReturnObjects` (`PermissionsModule.cs` 1684-1787) read, for the
+    /// stored groups and the runtime roots alike. The enumeration mirrors
+    /// [`Self::count_inputs`]: a shadowed stored root counts through its live
+    /// record, a link member stays with its root, and a hidden root is gone.
+    /// A position reads the posed override the way the parcel tally reads it.
+    ///
+    /// The pin answers the same set from `LandObject.primsOverMe`, the list
+    /// its land module maintains from the scene's own events; Ferroan holds no
+    /// table and reads the steady state here, as
+    /// [docs/found/Q657.md](../../../docs/found/Q657.md) records. Unlike the
+    /// prim tally, a temporary-on-rez root stays in: the pin's rebuild
+    /// (`LandManagementModule.cs` 1195-1207) drops only the deleted and the
+    /// attached, and `PrimCountModule`'s temporary skip has no counterpart in
+    /// `primsOverMe`.
+    pub(crate) fn return_candidates(&self) -> Vec<crate::parcels::returning::ReturnCandidate> {
+        use crate::parcels::returning::ReturnCandidate;
+        let runtime = self.runtime();
+        let mut candidates = Vec::new();
+        for group in self.groups.iter() {
+            let Some(root) = group.parts.first() else {
+                continue;
+            };
+            if runtime.parts.contains_key(&root.local_id) {
+                // Shadowed: the live record carries this group.
+                continue;
+            }
+            if self.hidden(root.local_id) {
+                continue;
+            }
+            let position = runtime
+                .posed
+                .get(&root.local_id)
+                .map(|posed| posed.part.group_position)
+                .unwrap_or(root.group_position);
+            candidates.push(ReturnCandidate {
+                root: root.local_id,
+                owner: root.owner_id,
+                group: root.group_id,
+                position,
+                attachment: runtime.attachments.contains_key(&root.local_id),
+            });
+        }
+        let mut ids: Vec<u32> = runtime
+            .parts
+            .keys()
+            .copied()
+            .filter(|id| !runtime.link_of.get(id).is_some_and(|root| *root != *id))
+            .collect();
+        ids.sort_unstable();
+        for id in ids {
+            if self.hidden(id) {
+                continue;
+            }
+            let Some(prim) = runtime.parts.get(&id) else {
+                continue;
+            };
+            candidates.push(ReturnCandidate {
+                root: id,
+                owner: prim.part.owner_id,
+                group: prim.part.group_id,
+                position: prim.part.group_position,
+                attachment: runtime.attachments.contains_key(&id),
+            });
+        }
+        candidates
+    }
+
+    /// One root by its uuid, for the `LocalID == -1` branch's task ids
+    /// (Q657): `Scene.GetSceneObjectGroup` (`Scene.cs` 5823) reads the
+    /// graph's entity map, which holds groups and presences and no parts —
+    /// `SceneGraph.GetSceneObjectGroup` (`SceneGraph.cs` 1228-1233) answers
+    /// the uuid's entity only when that entity *is* the `SceneObjectGroup`,
+    /// and a group enters the map under its root's uuid (501-508) — so a
+    /// link child's uuid answers `None` exactly as an unknown uuid does,
+    /// and the handler logs an unknown object and skips the id
+    /// (`LandManagementModule.cs` 2019-2035, the log at 2033). A hidden
+    /// part answers `None` the same way. The facts are the root's, as
+    /// [`Self::return_candidates`] reads them.
+    pub(crate) fn return_candidate_of_uuid(
+        &self,
+        full_id: Uuid,
+    ) -> Option<crate::parcels::returning::ReturnCandidate> {
+        // The addressed part's own id, as `local_of_uuid` resolves it across
+        // both layers: the pin's lookup is a test on the entity the uuid
+        // names, and a child part is not the group its root would answer —
+        // the task ids are packet input, so the assumption that only group
+        // uuids ever arrive is not one the pin makes either.
+        let local_id = self.local_of_uuid(full_id)?;
+        let facts = self.describe(local_id)?;
+        if !facts.is_root {
+            return None;
+        }
+        let view = self.view(local_id)?;
+        Some(crate::parcels::returning::ReturnCandidate {
+            root: local_id,
+            owner: view.part.owner_id,
+            group: view.part.group_id,
+            position: view.part.group_position,
+            attachment: facts.attachment,
+        })
     }
 
     /// `SceneObjectGroup.inTransit` for the group that holds `local_id`.
