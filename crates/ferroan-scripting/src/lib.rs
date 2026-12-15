@@ -218,6 +218,9 @@ pub use json::{
     Element, JSON_ARRAY, JSON_DEPTH, JSON_FALSE, JSON_INVALID, JSON_NULL, JSON_NUMBER, JSON_OBJECT,
     JSON_STRING, JSON_TRUE, JsonThrow, Specifier, json_2_list, json_get_value, json_value_type,
 };
+// Q372: the value side of the `llHTTPRequest` option lists spells a float
+// with .NET's shortest round-trip (`LSLList.ToString` → `float.ToString`),
+// and the frame's handler runs that spelling out of this crate.
 pub use lane::{
     ASYNC_WORKERS, LaneAnswer, LaneArg, LaneBody, LaneEvent, LaneFault, LaneKind, LaneMode,
     LaneOutcome, LaneRegistration, LaneStats, SERVICE_CALL_THREADS, SERVICE_CALL_TIMEOUT_MS,
@@ -230,6 +233,7 @@ pub use listens::{
     DEFAULT_WHISPER_DISTANCE, LISTEN_FILTER_BYTES, LISTEN_TEXT_BYTES, ListenEvent, ListenLimits,
     ListenManager, ListenRouter, ListenSink,
 };
+pub use number::format_f32;
 pub use object::{Global, HEADER_STRING, Header, OBJECT_BYTES, VERSION, read_header};
 pub use ossl_gate::{
     CallContext, GateFacts, ItemFacts, LandFacts, NoWorld, OSSL_FUNCTION_BYTES, OSSL_FUNCTIONS,

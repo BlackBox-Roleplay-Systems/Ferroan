@@ -21,8 +21,8 @@
 // units (LSLSystemAPI.cs 658-663, 15212-15220) — and the trampoline pushes
 // the key answer as it stands: the request id's text, the all-zeros text on
 // a refusal that returns NULL_KEY, and the empty text on the four refusals
-// the pin answers `string.Empty` (15072, 15079, 15101, 15133, 15139,
-// 15157), which the engine's string-to-key cast makes the empty-text key
+// the pin answers `string.Empty` (15072, 15134, 15140, 15158), which the
+// engine's string-to-key cast makes the empty-text key
 // (llsl.cpp 410-412 and 1251: "(key)\"\" is distinct from NULL_KEY in LSL").
 // The completed request's delivery is the `http_response` head (Q372's pump
 // in the frame posts it to the prim's scripts); the event carries the

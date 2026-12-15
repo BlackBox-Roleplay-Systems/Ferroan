@@ -960,10 +960,12 @@ enum Command {
         gate: Option<Arc<OsslGate>>,
         reply: Sender<bool>,
     },
-    /// The engine's two anti-abuse switches for the scripts this thread runs
+    /// The engine's anti-abuse switches for the scripts this thread runs
     /// from now on (Q348): `[InWorldz.Phlox] FormatStringThrottle` and
     /// `ChatThrottle`. The reply is whether the thread took them; nothing in
-    /// the command can fail.
+    /// the command can fail. The struct carries `HttpInFlightThrottle` too
+    /// (Q372), but that one is the frame's to read — the script thread's
+    /// engine state has no third switch.
     Throttles {
         throttles: EngineThrottles,
         reply: Sender<bool>,
@@ -4642,7 +4644,10 @@ impl ScriptThread {
     /// (`PhloxEngine.cs` 304, 310). A thread that never gets them runs both
     /// on, the pin's defaults (`PhloxEngine.cs` 185, 203-204). Commands run
     /// in order, so a script started after this returns sees them. The
-    /// region frame calls this beside [`Self::set_ossl_gate`].
+    /// region frame calls this beside [`Self::set_ossl_gate`]. The struct's
+    /// third switch, `HttpInFlightThrottle` (Q372), is the frame's to read:
+    /// the frame holds it on its own scene state for the `llHTTPRequest`
+    /// handler (`PhloxEngine.cs` 311).
     pub fn set_engine_throttles(&self, throttles: EngineThrottles) -> Result<(), ScheduleError> {
         let (reply, rx) = mpsc::channel();
         match self.send_reserved(Command::Throttles { throttles, reply }, Slot::Command) {

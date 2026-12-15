@@ -104,19 +104,19 @@ use ferroan_scripting::scene_ids::{
     SCENE_GET_REGION_NAME, SCENE_GET_RENDER_MATERIAL, SCENE_GET_SCALE, SCENE_GET_SIM_STATS,
     SCENE_GET_SIMULATOR_HOSTNAME, SCENE_GET_TIME, SCENE_GET_TIMESTAMP, SCENE_GET_UNIX_TIME,
     SCENE_GET_WALLCLOCK, SCENE_GROUND, SCENE_GROUND_CONTOUR, SCENE_GROUND_NORMAL,
-    SCENE_GROUND_SLOPE, SCENE_IS_LINK_GLTF_MATERIAL, SCENE_LINK_PARTICLE_SYSTEM,
-    SCENE_LOADED_CREATION_DATE, SCENE_LOADED_CREATION_ID, SCENE_LOADED_CREATION_TIME,
-    SCENE_MAKE_NOTECARD, SCENE_MAKE_NOTECARD_LIST, SCENE_OPEN_REMOTE_DATA_CHANNEL,
-    SCENE_PARTICLE_SYSTEM, SCENE_REMOTE_DATA_REPLY, SCENE_REMOTE_DATA_SET_REGION,
-    SCENE_RENDER_MATERIAL, SCENE_RESET_ANIMATION_OVERRIDE, SCENE_RESET_TIME, SCENE_SCRIPT_DANGER,
-    SCENE_SEND_REMOTE_DATA, SCENE_SET_ANIMATION_OVERRIDE, SCENE_SET_CLICK_ACTION,
-    SCENE_SET_INERTIA, SCENE_SET_INERTIA_AS_BOX, SCENE_SET_INERTIA_AS_CYLINDER,
-    SCENE_SET_INERTIA_AS_SPHERE, SCENE_SET_KEYFRAMED_MOTION, SCENE_SET_LINK_GLTF_OVERRIDES,
-    SCENE_SET_LINK_RENDER_MATERIAL, SCENE_SET_LINK_SIT_FLAGS, SCENE_SET_OBJECT_PERM_MASK,
-    SCENE_SET_OWNER_SPEED, SCENE_SET_PRIM_FLOAT_ON_WATER, SCENE_SET_RENDER_MATERIAL,
-    SCENE_SET_SCALE, SCENE_SET_SIT_TEXT, SCENE_SET_SPEED, SCENE_SET_TEXT, SCENE_SET_TOUCH_TEXT,
-    SCENE_START_ANIMATION, SCENE_START_OBJECT_ANIMATION, SCENE_STOP_ANIMATION,
-    SCENE_STOP_OBJECT_ANIMATION, SCENE_VOLUME_DETECT, SCENE_WATER,
+    SCENE_GROUND_SLOPE, SCENE_HTTP_REQUEST, SCENE_IS_LINK_GLTF_MATERIAL,
+    SCENE_LINK_PARTICLE_SYSTEM, SCENE_LOADED_CREATION_DATE, SCENE_LOADED_CREATION_ID,
+    SCENE_LOADED_CREATION_TIME, SCENE_MAKE_NOTECARD, SCENE_MAKE_NOTECARD_LIST,
+    SCENE_OPEN_REMOTE_DATA_CHANNEL, SCENE_PARTICLE_SYSTEM, SCENE_REMOTE_DATA_REPLY,
+    SCENE_REMOTE_DATA_SET_REGION, SCENE_RENDER_MATERIAL, SCENE_RESET_ANIMATION_OVERRIDE,
+    SCENE_RESET_TIME, SCENE_SCRIPT_DANGER, SCENE_SEND_REMOTE_DATA, SCENE_SET_ANIMATION_OVERRIDE,
+    SCENE_SET_CLICK_ACTION, SCENE_SET_INERTIA, SCENE_SET_INERTIA_AS_BOX,
+    SCENE_SET_INERTIA_AS_CYLINDER, SCENE_SET_INERTIA_AS_SPHERE, SCENE_SET_KEYFRAMED_MOTION,
+    SCENE_SET_LINK_GLTF_OVERRIDES, SCENE_SET_LINK_RENDER_MATERIAL, SCENE_SET_LINK_SIT_FLAGS,
+    SCENE_SET_OBJECT_PERM_MASK, SCENE_SET_OWNER_SPEED, SCENE_SET_PRIM_FLOAT_ON_WATER,
+    SCENE_SET_RENDER_MATERIAL, SCENE_SET_SCALE, SCENE_SET_SIT_TEXT, SCENE_SET_SPEED,
+    SCENE_SET_TEXT, SCENE_SET_TOUCH_TEXT, SCENE_START_ANIMATION, SCENE_START_OBJECT_ANIMATION,
+    SCENE_STOP_ANIMATION, SCENE_STOP_OBJECT_ANIMATION, SCENE_VOLUME_DETECT, SCENE_WATER,
 };
 use ferroan_scripting::{
     CallContext, DataserverPost, EngineLayout, EngineThrottles, ExecError, HostSay, ItemFacts,
@@ -140,9 +140,17 @@ use crate::culling::CullSettings;
 use crate::descendents::try_parse_uuid;
 use crate::entity_queue::{FULL_UPDATE, FULL_UPDATE_WITH_ANIM};
 use crate::error::TerrainError;
+use crate::fixed6::{format_vec3, format_vec4};
 use crate::gltf;
 use crate::health::{AvatarHealth, DamageBatch, DamageListener, DamageOutcome};
 use crate::height::{DEFAULT_HEIGHT, Heightmap, movement_z, normal_to_slope};
+use crate::http_request::{
+    CustomHeader, HTTP_CAPPED_DELAY_MS, HTTP_CUSTOM_HEADER, HTTP_MIMETYPE, HttpDoorError,
+    HttpRequestDoor, HttpStartWho, NIL_KEY_TEXT, custom_header_rule, dotnet_to_string,
+    forbidden_header_silent, invalid_custom_header_name, lsl_string_item, merge_custom_header,
+    mime_valid, over_header_cut, parse_flag_int, set_simulator_header, verbose_throttle,
+    yengine_error_shout,
+};
 use crate::inventory_rez;
 use crate::inventory_transfer;
 use crate::link;
@@ -391,6 +399,12 @@ const EMERGENCY: [f32; 3] = [128.0, 128.0, 128.0];
 /// The region size the minimap scales to. `ferroan-region` refuses any
 /// other size.
 const REGION_SIZE: [u32; 2] = [256, 256];
+/// `RuntimeState.MAX_EVENT_QUEUE_SIZE` (Q372): the scheduler's event-queue
+/// cap the pin's `GetEventQueueFreeSpacePercentage` divides by and clamps at
+/// (`PhloxEngine.cs` 240-242 at Pin10). The same figure the sleeps
+/// recording's pressure section measures (63 queued reads 48 ms, 39 reads
+/// 1 ms, 38 reads none).
+const MAX_EVENT_QUEUE_SIZE: usize = 64;
 /// The six `REGION_FLAG_*` bits `llGetRegionFlags` ORs for the region
 /// settings it holds (`LSL_Constants.cs` 617-625 at Pin10 `7dbaf74dd6`, the
 /// same six `SlConst.cs` 355-360 declares, and the six
@@ -1597,6 +1611,11 @@ pub(crate) enum Request {
     /// Install the remote-data door (Q443), or remove it with `None`.
     RemoteDataDoor {
         door: Option<Arc<dyn RemoteDataDoor>>,
+        reply: oneshot::Sender<()>,
+    },
+    /// Install the HTTP-request door (Q372), or remove it with `None`.
+    HttpRequestDoor {
+        door: Option<Arc<dyn HttpRequestDoor>>,
         reply: oneshot::Sender<()>,
     },
     /// `ScenePresence.Invulnerable` (598–609) for one presence. The pin's writer
@@ -2882,6 +2901,31 @@ struct Scene {
     /// 15555-15557 at Pin10). Nothing installs one until the transport row
     /// mounts the module and its listener (`docs/found/Q568.md`).
     remote_data: Option<Arc<dyn RemoteDataDoor>>,
+    /// The HTTP-request door the `llHTTPRequest` handler and the frame's
+    /// response pump reach the region's HTTP request module through (Q372).
+    /// `None` is the pin's null-module case —
+    /// `World.RequestModuleInterface<IHttpRequestModule>()` answers null and
+    /// the body returns the all-zeros key text with no sleep
+    /// (`LSLSystemAPI.cs` 15053-15054 at Pin10). The region's door installs
+    /// one once the transport row mounts the module and its wire
+    /// (`docs/found/Q372.md`).
+    http_request: Option<Arc<dyn HttpRequestDoor>>,
+    /// `[Network] shard`, default "OpenSim" (Q372): the pin's
+    /// `AddSimulatorHeaders` reads it once per call from the resolved config
+    /// (`LSLSystemAPI.cs` 15317 at Pin10, `Configs["Network"].GetString`),
+    /// and Ferroan resolves it once per scene open like every other config
+    /// value here. `Config::get` answers `Some("")` for a present-empty
+    /// value and `None` for an absent one; the pin's Nini `GetString` with a
+    /// default answers the default only for an absent key, so an empty value
+    /// stays empty.
+    http_shard: String,
+    /// `[InWorldz.Phlox] HttpInFlightThrottle`, default true (Q372): the
+    /// back-pressure `llHTTPRequest` runs under — the queue-pressure sleep,
+    /// the caps' 80 ms and the throttle refusal's 80 ms all sit behind it
+    /// (`LSLSystemAPI.cs` 15056-15057, 15065, 15179;
+    /// `PhloxEngine.cs` 311). The script thread's engine state has no third
+    /// switch, so the frame holds this reading itself.
+    http_in_flight_throttle: bool,
     /// Rezzed prims whose one follow-up is not yet offered. The instant is
     /// the earliest frame that may send it, so the rez's own tick does not
     /// merge it into the block still waiting.
@@ -2983,9 +3027,12 @@ struct Scene {
     /// The four `[InWorldz.Phlox]` notecard knobs (Q375), resolved once at
     /// the scene open as the pin's `PhloxEngine.Initialise` reads them.
     notecard_cfg: NotecardConfig,
-    /// `[InWorldz.Phlox] ChatThrottle` (Q375): the 15 ms gate the miss
-    /// shouts' `ChatSleep` runs under, the engine throttles' own reading.
-    notecard_chat_throttle: bool,
+    /// `[InWorldz.Phlox] ChatThrottle` (Q375, Q372): the 15 ms gate the
+    /// `ChatSleep` runs under — the notecard miss shouts' and the
+    /// `llHTTPRequest` refusals' `ScriptShoutError` alike. One engine value,
+    /// one reading; the field carried the notecard row's name until Q372's
+    /// handler met the same key.
+    chat_throttle: bool,
     /// The region's parsed-notecard cache (Q375): the pin's
     /// `PhloxNotecardCache`, with Ferroan's entry and byte bounds.
     notecard_cache: NotecardCache,
@@ -3601,7 +3648,22 @@ impl TerrainFrame {
         let notecard_cfg = NotecardConfig::from_config(&frame_physics.config)?;
         // The miss shouts' `ChatSleep` gate, the engine throttles' own
         // reading of the same key the pin's `ChatSleep` checks.
-        let notecard_chat_throttle = throttles.chat_throttle;
+        let chat_throttle = throttles.chat_throttle;
+        // `HttpInFlightThrottle` (Q372): the back-pressure `llHTTPRequest`
+        // runs under — the frame's own reading of the engine's third switch,
+        // the script thread's engine state carrying no copy of it.
+        let http_in_flight_throttle = throttles.http_in_flight_throttle;
+        // `[Network] shard` (Q372): the `X-SecondLife-Shard` header's value.
+        // The pin reads it per call through Nini's `GetString` with the
+        // default "OpenSim" (`LSLSystemAPI.cs` 15317 at Pin10); Ferroan
+        // resolves it once per scene open like every other config value here.
+        // An absent key takes the default, and a present-empty value stays
+        // empty, as Nini's does.
+        let http_shard = frame_physics
+            .config
+            .get("Network", "shard")
+            .unwrap_or("OpenSim")
+            .to_owned();
         // `WallclockTimeZone` (`LSLSystemAPI.cs` 1895-1910 at Pin10):
         // `GetWallclockTimeZone` from `[InWorldz.Phlox]`, else the same key
         // from `[YEngine]`, else UTC — the pin reads it once per script API
@@ -3728,6 +3790,9 @@ impl TerrainFrame {
             allow_land_resell: true,
             permission_mode: PermissionMode::Enforce,
             remote_data: None,
+            http_request: None,
+            http_shard,
+            http_in_flight_throttle,
             rez_follow: Mutex::new(Vec::new()),
             #[cfg(test)]
             rez_follow_hold: false,
@@ -3765,7 +3830,7 @@ impl TerrainFrame {
             _notecard_hold: None,
             notecard_waiting: Arc::clone(&notecard_waiting),
             notecard_cfg,
-            notecard_chat_throttle,
+            chat_throttle,
             notecard_cache: NotecardCache::new(),
             notecard_asset_tx,
             _notecard_asset_hold: None,
@@ -4290,6 +4355,20 @@ impl TerrainFrame {
     ) -> Result<Pending<()>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::RemoteDataDoor { door, reply })?;
+        Ok(answer)
+    }
+
+    /// Install the HTTP-request door the `llHTTPRequest` handler and the
+    /// frame's response pump reach the region's HTTP request module through
+    /// (Q372). `None` removes it. Nothing installs one until the transport row
+    /// mounts the module and its wire (`docs/found/Q372.md`), and the scene
+    /// then runs the pin's null-module case on every HTTP path.
+    pub fn set_http_request_door(
+        &self,
+        door: Option<Arc<dyn HttpRequestDoor>>,
+    ) -> Result<Pending<()>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::HttpRequestDoor { door, reply })?;
         Ok(answer)
     }
 
@@ -7665,6 +7744,10 @@ fn answer(
             scene.remote_data = door;
             let _ = reply.send(());
         }
+        Request::HttpRequestDoor { door, reply } => {
+            scene.http_request = door;
+            let _ = reply.send(());
+        }
         Request::Invulnerable {
             agent,
             invulnerable,
@@ -9143,13 +9226,15 @@ fn install_ossl_gate(thread: &ScriptThread, gate: Arc<OsslGate>) {
     }
 }
 
-/// Put the engine's two anti-abuse switches in front of the scripts on the
+/// Put the engine's anti-abuse switches in front of the scripts on the
 /// thread before any script starts on it (Q348): the pin's engine holds the
-/// switches it read at `Initialise` (`PhloxEngine.cs` 304, 310) and every
-/// `iwFormatString` call meets them. The thread is fresh and nothing in the
-/// command can fail, so the only refusals left are a stopped thread or a
-/// full command queue, neither possible before the first command; either is
-/// logged.
+/// switches it read at `Initialise` (`PhloxEngine.cs` 304, 310, 311) and
+/// every `iwFormatString` call meets them. The struct's third switch,
+/// `HttpInFlightThrottle` (Q372), rides along on the thread's copy but is
+/// read here by the frame's `llHTTPRequest` handler instead of by the
+/// engine. The thread is fresh and nothing in the command can fail, so the
+/// only refusals left are a stopped thread or a full command queue, neither
+/// possible before the first command; either is logged.
 fn install_engine_throttles(thread: &ScriptThread, throttles: EngineThrottles) {
     if let Err(error) = thread.set_engine_throttles(throttles) {
         log::error!("ferroan-scene: the engine throttles did not reach the script thread: {error}");
@@ -9318,6 +9403,7 @@ fn run(
             scene.frame_count = frames;
             note_script_frame(&mut scene);
             pump_remote_data(&mut scene);
+            pump_http_response(&mut scene);
             next = next_tick(next, now);
             continue;
         }
@@ -9474,6 +9560,52 @@ fn pump_remote_data(scene: &mut Scene) {
             log::warn!(
                 "ferroan-scene: a remote_data event did not reach the script thread: {error}"
             );
+        }
+    }
+}
+
+/// The frame's half of the pin's pump (`AsyncCommand/Plugins/HttpRequest.cs`
+/// 58-115): drain the door's completed queue and fan each response out to
+/// the prim the request was made from, the way `PostObjectEvent` does
+/// (`PhloxEngine.cs` 1968-2050) — every LSL item of that part's inventory
+/// (`DrainPrimLane` 2022-2050 posts to `TaskInventory`'s `LSLText` entries),
+/// the post not waiting. A gone part posts nothing, as `PostObjectEvent`
+/// answers false for a null part (1970-1971), and a response whose script
+/// was reset or removed never reaches the drain: the door's ownership check
+/// (`HttpRequest.cs` 149-224) dropped it there.
+///
+/// Two divergences the pin does not have, recorded in `docs/found/Q372.md`:
+/// the fan-out order — the pin iterates the task inventory in dictionary
+/// order with no sort, Ferroan in the stored inventory's order — and the
+/// caps, which the thread enforces per post rather than the prim once (the
+/// notecard fan-out's shape), so an over-bound response refuses per script
+/// with its own readout.
+fn pump_http_response(scene: &mut Scene) {
+    let Some(door) = scene.http_request.as_ref() else {
+        // The pin's pump returns on the null module: the plugin's
+        // `CheckHttpRequests` takes the module through the world, and a world
+        // with no registered module answers null (`HttpRequest.cs` 58-64).
+        return;
+    };
+    let Some(thread) = scene.script_clock.thread.as_ref() else {
+        return;
+    };
+    for (local, post) in door.drain() {
+        let Some(part) = scene.objects.script_part(local) else {
+            // The pin's null part: `PostObjectEvent` answers false and the
+            // pump ignores it (1970-1971, 102-103).
+            continue;
+        };
+        for item in part
+            .items
+            .iter()
+            .filter(|item| item.asset_type == ASSET_TYPE_LSL_TEXT)
+        {
+            if let Err(error) = thread.post_http_response(item.item_id, post.clone()) {
+                log::warn!(
+                    "ferroan-scene: an http_response event did not reach the script thread: {error}"
+                );
+            }
         }
     }
 }
@@ -14837,6 +14969,7 @@ impl Scene {
             SCENE_REMOTE_DATA_REPLY => self.scene_remote_data_reply(call),
             SCENE_CLOSE_REMOTE_DATA_CHANNEL => self.scene_close_remote_data_channel(call),
             SCENE_REMOTE_DATA_SET_REGION => self.scene_remote_data_set_region(call),
+            SCENE_HTTP_REQUEST => self.scene_http_request(call),
             SCENE_GET_NOTECARD_LINE => self.scene_get_notecard_line(call),
             SCENE_GET_NUMBER_OF_NOTECARD_LINES => self.scene_get_number_of_notecard_lines(call),
             SCENE_GET_NOTECARD_SEGMENT => self.scene_get_notecard_segment(call),
@@ -15769,6 +15902,475 @@ impl Scene {
         }
     }
 
+    // ── The Q372 HTTP request row ─────────────────────────────────────────
+    //
+    // `llHTTPRequest` (`LSLSystemAPI.cs` 15049-15181 at Pin10 7dbaf74dd6):
+    // the pin's body and the helper bodies it runs — the queue-pressure
+    // sleep (`HttpQueuePressureSleep` 15225-15236 over
+    // `PhloxEngine.GetEventQueueFreeSpacePercentage` 235-243), the throttle
+    // refusal (15059-15068 with `VerboseThrottle` 15238-15251), the
+    // outbound filter's refusal (`OutboundAllowed` 15193-15203), the option
+    // loop with its four refusal texts and the custom-header rules
+    // (`CustomHeaderRule` 15286-15295, the forbidden table 15258-15272, the
+    // eight-header cap and the 253-character cut 15122-15141), the media
+    // type check (15154-15158, `HttpRequestMimeType.IsValid`
+    // `IHttpRequests.cs` 55-91), the simulator's own nine headers
+    // (`AddSimulatorHeaders` 15303-15328) and the plugin's start with its
+    // in-flight caps (`AsyncCommand/Plugins/HttpRequest.cs` 179-194 around
+    // `HttpRequestModule.StartHttpRequest` 354-446).
+    //
+    // The door carries the module and plugin side (throttle buckets, the
+    // outbound filter, the start's caps and tracking, the pump's drain);
+    // everything above is the engine's own and runs here. The sleeps are the
+    // pin's `ScriptSleep` assignments (241-252 — `NextWakeup = now + ms`,
+    // last writer wins) tracked in one `sleep_ms`, and the shouts ride the
+    // answer: the first inside the call ([`SceneAnswer::ValueDelayed`]'s
+    // `shout`, spoken by `scene_answer_pause` the way the pin shouts before
+    // it sleeps), the repeats on the thread's shout queue. The divergences
+    // this row carries — the null-module case with no door, the owner name
+    // with no account service, the repeat shout's place after the call's
+    // slice, the module's `int.Parse` throw mapping to a refusal instead of
+    // the pin's kill — are recorded in `docs/found/Q372.md`.
+
+    /// `llHTTPRequest` (Q372): the pin's body at `LSLSystemAPI.cs`
+    /// 15049-15181. The null module answers the all-zeros key text with no
+    /// sleep and no shout (15051-15054); every refusal below answers the
+    /// text the pin's body returns there — the all-zeros key on the seven
+    /// `UUID.Zero` returns (15051, 15054, 15066, 15087, 15095, 15103, 15118),
+    /// the empty text on the four `string.Empty` returns (15072, 15134, 15140, 15158) — with the pause
+    /// and the shout the body runs on that path.
+    fn scene_http_request(&self, call: &SceneCall) -> SceneAnswer {
+        let Some(door) = self.http_request.as_ref() else {
+            // The pin's null module (15053-15054): the world answers null for
+            // a region that never registered one, and the body returns the
+            // all-zeros key text before the pressure sleep, the throttle or
+            // the filter — no sleep, no shout, no request.
+            return Self::nil_key_answer();
+        };
+        let Some(item) = call.item else {
+            // Every script the pin runs has an item id, as the remote-data
+            // handlers refuse (Q443): the door's tracking keys by it.
+            return SceneAnswer::Failed("llHTTPRequest arrived without the script's item".into());
+        };
+        let Some(local) = self.scene_owner_local(&call.owner) else {
+            return SceneAnswer::Failed(
+                "llHTTPRequest arrived without the part it belongs to".into(),
+            );
+        };
+        let Some(part) = self.objects.script_part(local) else {
+            return SceneAnswer::Failed("llHTTPRequest's part is gone".into());
+        };
+        let (Some(url), Some(options)) = (call.args.texts.first(), call.args.lists.first()) else {
+            // The generated arm checked the marker's counts before the bridge
+            // ran; a call without its texts or list is the shape that check
+            // cannot produce.
+            return SceneAnswer::Failed("llHTTPRequest arrived without its url or options".into());
+        };
+        let Some(body) = call.args.texts.get(1) else {
+            return SceneAnswer::Failed("llHTTPRequest arrived without its body".into());
+        };
+        let url = String::from_utf8_lossy(url);
+        let body = String::from_utf8_lossy(body);
+        // `m_host.ParentGroup?.UUID ?? m_host.UUID` (15170): the group's UUID
+        // is its root part's (`SceneObjectGroup.cs` 2033-2036), and a solo
+        // prim is its own root. The in-flight caps group by it.
+        let root = self
+            .objects
+            .describe(local)
+            .and_then(|facts| {
+                if facts.root_local_id == local {
+                    None
+                } else {
+                    self.objects.script_part(facts.root_local_id)
+                }
+            })
+            .unwrap_or_else(|| part.clone());
+
+        // The pin's back-pressure: the engine's `HttpInFlightThrottle`
+        // (15056, `PhloxEngine.cs` 311), the frame's own reading. It gates
+        // the pressure sleep, the throttle refusal's 80 ms and the start's.
+        let back_pressure = self.http_in_flight_throttle;
+        // The pin's `ScriptSleep` (241-252) assigns `NextWakeup`, so the last
+        // assignment on the path taken wins; this tracks it.
+        let mut sleep_ms: u32 = 0;
+        // The shouts in the pin's order: the first rides the answer (spoken
+        // inside the call, before the return), the repeats ride the thread's
+        // shout queue (`docs/found/Q372.md` records the place after the
+        // call's slice they land in).
+        let mut shouts: Vec<String> = Vec::new();
+
+        if back_pressure {
+            // `HttpQueuePressureSleep` (15225-15236): the script's own event
+            // queue 60% or more full sleeps, growing to 50 ms as it fills.
+            // The pin reads the scheduler's queue at the call
+            // (`PhloxEngine.cs` 235-243: a script the engine does not run
+            // reads 1.0, 64 or more queued reads 0.0, else `1 - queued/64`);
+            // the frame reads the depth the thread published at the drive's
+            // start (`SharedRuntime::queue_depth`), the queue's own less the
+            // head the drive delivers. A self-post before the call is not
+            // counted — `docs/found/Q372.md`.
+            let free: f32 = match self
+                .script_runtime
+                .as_ref()
+                .and_then(|runtime| runtime.queue_depth(call.session))
+            {
+                None => 1.0,
+                Some(queued) if queued >= MAX_EVENT_QUEUE_SIZE => 0.0,
+                Some(queued) => 1.0 - queued as f32 / 64.0,
+            };
+            if free <= 0.4 {
+                // The pin's float arithmetic: `(int)((1.0f - free / 0.4f) *
+                // 50)`, truncating, and `ScriptSleep` answers for a delay of
+                // zero or less (243).
+                let delay = ((1.0 - free / 0.4) * 50.0) as i32;
+                if delay > 0 {
+                    sleep_ms = u32::try_from(delay).unwrap_or(0);
+                }
+            }
+        }
+
+        // The throttle's refusal (15059-15067): the shout under the scan's
+        // answer, the 80 ms under back-pressure, the all-zeros key text. A
+        // module bound on the call refuses it and stops the script, as the
+        // start's bound does.
+        let throttled = match door.check_throttle(local, part.owner_id) {
+            Ok(throttled) => throttled,
+            Err(error) => {
+                self.http_refused(&error);
+                return SceneAnswer::Failed(format!("llHTTPRequest was refused: {error}").into());
+            }
+        };
+        if !throttled {
+            if verbose_throttle(options) {
+                shouts.push(script_error_shout(
+                    "llHTTPRequest: request throttled: too many HTTP requests from this object or owner.",
+                ));
+            }
+            if back_pressure {
+                sleep_ms = HTTP_CAPPED_DELAY_MS;
+            }
+            return self.http_answer(
+                item,
+                SceneValue::Key(NIL_KEY_TEXT.as_bytes().to_vec()),
+                sleep_ms,
+                &mut shouts,
+            );
+        }
+
+        // The operator's outbound filter (15071-15072, `OutboundAllowed`
+        // 15193-15203): the door runs the pre-check — a text that is not an
+        // absolute http or https URL is admitted, and so is a URL the world's
+        // filter allows — and its refusal answers YEngine's result: the shout
+        // on DEBUG_CHANNEL, the one-second sleep, the empty text, no request.
+        if !door.outbound_allowed(&url) {
+            shouts.push(yengine_error_shout(
+                "llHttpRequest",
+                &format!("Request to {url} disallowed by filter"),
+            ));
+            sleep_ms = 1000;
+            return self.http_answer(item, SceneValue::Key(Vec::new()), sleep_ms, &mut shouts);
+        }
+
+        // The option loop (15076-15160): the pairs into the module's
+        // parameter list and the custom-header dictionary. The pin's
+        // dictionary is `StringComparer.OrdinalIgnoreCase` — one spelling is
+        // one header, the first spelling's kept — and `headers` below is the
+        // ordered list carrying that lookup.
+        let mut params: Vec<String> = Vec::new();
+        let mut headers: Vec<(String, String)> = Vec::new();
+        let mut custom_headers: i32 = 0;
+        let mut i = 0usize;
+        while i < options.len() {
+            // A flag with no value is an error, not dropped (15084-15088).
+            if i + 1 >= options.len() {
+                shouts.push(script_error_shout(
+                    "Invalid number of parameters in options list for llHTTPRequest.",
+                ));
+                if self.chat_throttle {
+                    sleep_ms = 15;
+                }
+                return self.http_answer(
+                    item,
+                    SceneValue::Key(NIL_KEY_TEXT.as_bytes().to_vec()),
+                    sleep_ms,
+                    &mut shouts,
+                );
+            }
+            // The flag as the list writes it (`GetLSLStringItem` 15090-15095:
+            // a float reads "1.000000" and `int.TryParse` refuses it).
+            let Some(option) = parse_flag_int(&lsl_string_item(&options[i])) else {
+                shouts.push(script_error_shout(
+                    "Invalid flag passed in parameters list of llHTTPRequest.",
+                ));
+                if self.chat_throttle {
+                    sleep_ms = 15;
+                }
+                return self.http_answer(
+                    item,
+                    SceneValue::Key(NIL_KEY_TEXT.as_bytes().to_vec()),
+                    sleep_ms,
+                    &mut shouts,
+                );
+            };
+            // The value side: the member's own `ToString` (15097).
+            let value = dotnet_to_string(&options[i + 1]);
+            // HTTP_CUSTOM_HEADER without its value is an error (15100-15103).
+            if option == HTTP_CUSTOM_HEADER && i + 2 >= options.len() {
+                shouts.push(script_error_shout(
+                    "Invalid number of parameters in the HTTP_CUSTOM_HEADER options for llHTTPRequest.",
+                ));
+                if self.chat_throttle {
+                    sleep_ms = 15;
+                }
+                return self.http_answer(
+                    item,
+                    SceneValue::Key(NIL_KEY_TEXT.as_bytes().to_vec()),
+                    sleep_ms,
+                    &mut shouts,
+                );
+            }
+            if option == HTTP_CUSTOM_HEADER {
+                let name = value;
+                let header_value = dotnet_to_string(&options[i + 2]);
+                // The pin's `i++` (15111) consumes the extra parameter; the
+                // pair step below then lands on the next flag.
+                i += 1;
+                match custom_header_rule(&name, &header_value) {
+                    CustomHeader::RuntimeError => {
+                        // SL's runtime script error, plain `ShoutError`
+                        // (15115-15118): no `ChatSleep`, and the pressure
+                        // sleep already assigned stands.
+                        shouts.push(script_error_shout(
+                            "llHTTPRequest: Content-Type cannot be set with HTTP_CUSTOM_HEADER; use HTTP_MIMETYPE.",
+                        ));
+                        return self.http_answer(
+                            item,
+                            SceneValue::Key(NIL_KEY_TEXT.as_bytes().to_vec()),
+                            sleep_ms,
+                            &mut shouts,
+                        );
+                    }
+                    CustomHeader::Dropped => {}
+                    CustomHeader::Allowed => {
+                        if custom_headers >= 8 {
+                            // The excess is ignored, not refused (15124-15127):
+                            // the shout, then the loop continues.
+                            shouts.push(yengine_error_shout(
+                                "llHTTPRequest",
+                                "Max number of custom headers is 8, excess ignored",
+                            ));
+                        } else if invalid_custom_header_name(&name) {
+                            // 15129-15134: YEngine's error, the empty text,
+                            // no sleep — the parameter number is the name's
+                            // index after the pin's `i++`.
+                            shouts.push(yengine_error_shout(
+                                "llHTTPRequest",
+                                &format!("Name is invalid as a custom header at parameter {i}"),
+                            ));
+                            return self.http_answer(
+                                item,
+                                SceneValue::Key(Vec::new()),
+                                sleep_ms,
+                                &mut shouts,
+                            );
+                        } else if forbidden_header_silent(&name) {
+                            // 15136: left out silently.
+                        } else if over_header_cut(&name, &header_value) {
+                            // 15137-15140: the 253-character cut, in UTF-16
+                            // units, with the pin's own spelling of "exceds".
+                            shouts.push(yengine_error_shout(
+                                "llHTTPRequest",
+                                &format!(
+                                    "name and value length exceds 253 characters for custom header at parameter {i}"
+                                ),
+                            ));
+                            return self.http_answer(
+                                item,
+                                SceneValue::Key(Vec::new()),
+                                sleep_ms,
+                                &mut shouts,
+                            );
+                        } else {
+                            custom_headers += 1;
+                            merge_custom_header(&mut headers, name, &header_value);
+                        }
+                    }
+                }
+                i += 2;
+                continue;
+            }
+            // HTTP_MIMETYPE becomes the Content-Type line as given, so the
+            // core refuses any value that is not a media type (15148-15158):
+            // YEngine's error, the one-second sleep, the empty text, no
+            // request.
+            if option == HTTP_MIMETYPE && !mime_valid(&value) {
+                shouts.push(yengine_error_shout(
+                    "llHTTPRequest",
+                    "HTTP_MIMETYPE is not a valid media type",
+                ));
+                sleep_ms = 1000;
+                return self.http_answer(item, SceneValue::Key(Vec::new()), sleep_ms, &mut shouts);
+            }
+            params.push(option.to_string());
+            params.push(value);
+            i += 2;
+        }
+
+        // The simulator's own values, set last so they always win over
+        // anything the script sent (15303-15328).
+        self.add_simulator_headers(&mut headers, &part, &root);
+
+        // The start (15168-15180): the plugin's caps and tracking around the
+        // module's walk. The pin's `WhileOurs` has no counterpart — Ferroan
+        // has no `llResetScript` yet (`docs/found/Q372.md`), so nothing can
+        // reset the script inside the call.
+        let who = HttpStartWho {
+            local,
+            item,
+            object: root.uuid,
+        };
+        let outcome = match door.start(who, &url, &params, &headers, &body) {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                // The module's bounds and its `int.Parse` throw (15173-15175,
+                // `HttpRequestModule.cs` 397-399, 426-428): the bound reports
+                // under its own limit id and stops the script, the frame's
+                // established shape; the throw maps to a refusal here instead
+                // of the pin's kill-with-shout (`docs/found/Q372.md`).
+                self.http_refused(&error);
+                return SceneAnswer::Failed(format!("llHTTPRequest was refused: {error}").into());
+            }
+        };
+        // Halcyon's in-flight caps refuse with NULL_KEY and no error (15176-
+        // 15179): the 80 ms under back-pressure, whichever of the two the
+        // start answered.
+        if back_pressure && (outcome.capped || outcome.request_id.is_nil()) {
+            sleep_ms = HTTP_CAPPED_DELAY_MS;
+        }
+        let text = if outcome.request_id.is_nil() {
+            NIL_KEY_TEXT.to_owned()
+        } else {
+            outcome.request_id.to_string()
+        };
+        self.http_answer(
+            item,
+            SceneValue::Key(text.into_bytes()),
+            sleep_ms,
+            &mut shouts,
+        )
+    }
+
+    /// The answer an `llHTTPRequest` path rides: the first shout inside the
+    /// call, the repeats on the thread's shout queue. The pin shouts each
+    /// `ShoutError`/`YEngineError` synchronously inside the call; the answer
+    /// carries one, and [`ScriptThread::post_shout`]'s command runs on the
+    /// thread's command loop once the drive ends — after the call's own
+    /// slice, so a say later in the slice precedes the repeats. Only two or
+    /// more excess custom headers in one call show it, and the recording
+    /// carries one (`docs/found/Q372.md`).
+    fn http_answer(
+        &self,
+        item: Uuid,
+        value: SceneValue,
+        sleep_ms: u32,
+        shouts: &mut Vec<String>,
+    ) -> SceneAnswer {
+        let first = if shouts.is_empty() {
+            None
+        } else {
+            Some(shouts.remove(0))
+        };
+        for extra in shouts.drain(..) {
+            let Some(thread) = self.script_clock.thread.as_ref() else {
+                break;
+            };
+            if let Err(error) = thread.post_shout(item, extra) {
+                log::warn!(
+                    "ferroan-scene: an llHTTPRequest error shout did not reach the script thread: {error}"
+                );
+            }
+        }
+        SceneAnswer::ValueDelayed {
+            value,
+            sleep_ms,
+            shout: first,
+        }
+    }
+
+    /// Logs a module refusal the pin does not have — the door's bound or the
+    /// module's throw — beside the frame's answer. The bound already
+    /// reported under its own limit id at the door; the throw has no text
+    /// the pin's kill would carry, so the log is the readout.
+    fn http_refused(&self, error: &HttpDoorError) {
+        log::warn!("ferroan-scene: llHTTPRequest was refused: {error}");
+    }
+
+    /// The pin's `AddSimulatorHeaders` (`LSLSystemAPI.cs` 15303-15328): the
+    /// nine X-SecondLife-* values SL's simulator sends, set last so they
+    /// always win. The pin's removal pass (15305-15306) finds nothing here —
+    /// `custom_header_rule` drops every x-secondlife name before the option
+    /// loop reaches them — and none of the nine can meet a script's for the
+    /// same reason, so [`set_simulator_header`]'s replace arm is the defense
+    /// the pin's carries and the push is the path every recording reads.
+    ///
+    /// The facts are the pin's own reads: the position is the part's world
+    /// position (`m_host.AbsolutePosition`), the velocity the part's
+    /// (`m_host.Velocity`, 1046-1055 — the physics actor's or the stored one,
+    /// the stored one here), the rotation the part's `RotationOffset`
+    /// (997-1010 — the root's actor orientation, a child's root-relative,
+    /// which is the stored rotation either way), the owner the part's
+    /// `OwnerID` (1540). The owner's name is the presence's when the owner
+    /// is here (`ScenePresence.Name` 1202, "Firstname Lastname") and the
+    /// empty text otherwise — `OwnerNameLookup`'s account service has no
+    /// counterpart (`docs/found/Q372.md`). The region is the name and the
+    /// corner in global metres, the same figures `llGetRegionName` and
+    /// `llGetRegionCorner` answer (16971-16998).
+    fn add_simulator_headers(
+        &self,
+        headers: &mut Vec<(String, String)>,
+        part: &ObjectPart,
+        root: &ObjectPart,
+    ) {
+        let position = Self::world_position(root, part);
+        let owner = part.owner_id;
+        let owner_name = self
+            .presences
+            .get(&owner)
+            .map(|avatar| self.presence_name(owner, avatar))
+            .unwrap_or_default();
+        let [loc_x, loc_y] = self.script_clock.location;
+        // `"{0} ({1}, {2})"` with the corner in global metres (15321): the
+        // same `uint * uint` wrapping multiply `llGetRegionCorner` runs
+        // (16984-16991), printed as the pin's integer.
+        let region = format!(
+            "{} ({}, {})",
+            self.region_info.sim_name,
+            loc_x.wrapping_mul(REGION_SIZE[0]),
+            loc_y.wrapping_mul(REGION_SIZE[1]),
+        );
+        set_simulator_header(headers, "X-SecondLife-Shard", self.http_shard.clone());
+        set_simulator_header(headers, "X-SecondLife-Object-Name", part.name.clone());
+        set_simulator_header(headers, "X-SecondLife-Object-Key", part.uuid.to_string());
+        set_simulator_header(headers, "X-SecondLife-Region", region);
+        set_simulator_header(
+            headers,
+            "X-SecondLife-Local-Position",
+            format_vec3(position),
+        );
+        set_simulator_header(
+            headers,
+            "X-SecondLife-Local-Velocity",
+            format_vec3(part.velocity),
+        );
+        set_simulator_header(
+            headers,
+            "X-SecondLife-Local-Rotation",
+            format_vec4(part.rotation),
+        );
+        set_simulator_header(headers, "X-SecondLife-Owner-Name", owner_name);
+        set_simulator_header(headers, "X-SecondLife-Owner-Key", owner.to_string());
+    }
+
     // ── The Q375 notecard readers ─────────────────────────────────────────
     //
     // The six bindings (`LSLSystemAPI.cs` 5792-5843 and 6324-6380 at Pin10)
@@ -15837,7 +16439,7 @@ impl Scene {
         let line = call.args.ints.first().copied().unwrap_or(0);
         let found = notecard_asset_in(&part.items, &name, omv_uuid(&name));
         let asset = (found != Uuid::nil()).then_some(found);
-        let miss_sleep = line_miss_sleep(self.notecard_chat_throttle);
+        let miss_sleep = line_miss_sleep(self.chat_throttle);
         self.notecard_read(
             item,
             owner_local,
@@ -15871,7 +16473,7 @@ impl Scene {
         let name = String::from_utf8_lossy(name);
         let found = notecard_asset_in(&part.items, &name, omv_uuid(&name));
         let asset = (found != Uuid::nil()).then_some(found);
-        let miss_sleep = count_miss_sleep(&self.notecard_cfg, self.notecard_chat_throttle, true);
+        let miss_sleep = count_miss_sleep(&self.notecard_cfg, self.chat_throttle, true);
         self.notecard_read(
             item,
             owner_local,
@@ -15917,7 +16519,7 @@ impl Scene {
         };
         let found = notecard_asset_in(&part.items, &name, omv_uuid(&name));
         let asset = (found != Uuid::nil()).then_some(found);
-        let miss_sleep = line_miss_sleep(self.notecard_chat_throttle);
+        let miss_sleep = line_miss_sleep(self.chat_throttle);
         self.notecard_read(
             item,
             owner_local,
@@ -15964,11 +16566,7 @@ impl Scene {
         let slices: Vec<&[InventoryItem]> =
             parts.iter().map(|part| part.items.as_slice()).collect();
         let asset = link_notecard_assets(&slices, &name, omv_uuid(&name));
-        let miss_sleep = count_miss_sleep(
-            &self.notecard_cfg,
-            self.notecard_chat_throttle,
-            parts.len() == 1,
-        );
+        let miss_sleep = count_miss_sleep(&self.notecard_cfg, self.chat_throttle, parts.len() == 1);
         self.notecard_read(
             item,
             owner_local,
@@ -16008,7 +16606,7 @@ impl Scene {
         let slices: Vec<&[InventoryItem]> =
             parts.iter().map(|part| part.items.as_slice()).collect();
         let asset = link_notecard_assets(&slices, &name, omv_uuid(&name));
-        let miss_sleep = link_miss_sleep(self.notecard_chat_throttle, !parts.is_empty());
+        let miss_sleep = link_miss_sleep(self.chat_throttle, !parts.is_empty());
         let line = call.args.ints.get(1).copied().unwrap_or(0);
         self.notecard_read(
             item,
@@ -16048,7 +16646,7 @@ impl Scene {
         let slices: Vec<&[InventoryItem]> =
             parts.iter().map(|part| part.items.as_slice()).collect();
         let asset = link_notecard_assets(&slices, &name, omv_uuid(&name));
-        let miss_sleep = link_miss_sleep(self.notecard_chat_throttle, !parts.is_empty());
+        let miss_sleep = link_miss_sleep(self.chat_throttle, !parts.is_empty());
         let (Some(line), Some(start_offset), Some(max_length)) = (
             call.args.ints.get(1).copied(),
             call.args.ints.get(2).copied(),
@@ -21513,6 +22111,9 @@ mod tests {
             allow_land_resell: true,
             permission_mode: PermissionMode::Enforce,
             remote_data: None,
+            http_request: None,
+            http_shard: "OpenSim".to_owned(),
+            http_in_flight_throttle: true,
             rez_follow: Mutex::new(Vec::new()),
             rez_follow_hold: false,
             physics_enabled: true,
@@ -21555,7 +22156,7 @@ mod tests {
             _notecard_asset_hold: Some(notecard_asset_rx),
             notecard_waiting: Arc::new(AtomicUsize::new(0)),
             notecard_cfg: NotecardConfig::default(),
-            notecard_chat_throttle: true,
+            chat_throttle: true,
             notecard_cache: NotecardCache::new(),
             cross_tx: test_cross_tx,
             _cross_hold: Some(test_cross_rx),
@@ -39698,6 +40299,9 @@ mod tests {
             allow_land_resell: true,
             permission_mode: PermissionMode::Enforce,
             remote_data: None,
+            http_request: None,
+            http_shard: "OpenSim".to_owned(),
+            http_in_flight_throttle: true,
             rez_follow: Mutex::new(Vec::new()),
             rez_follow_hold: false,
             physics_enabled: true,
@@ -39740,7 +40344,7 @@ mod tests {
             _notecard_asset_hold: Some(notecard_asset_rx),
             notecard_waiting: Arc::new(AtomicUsize::new(0)),
             notecard_cfg: NotecardConfig::default(),
-            notecard_chat_throttle: true,
+            chat_throttle: true,
             notecard_cache: NotecardCache::new(),
             cross_tx: test_cross_tx,
             _cross_hold: Some(test_cross_rx),
