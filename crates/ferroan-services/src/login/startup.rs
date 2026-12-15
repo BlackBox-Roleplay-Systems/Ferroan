@@ -556,7 +556,8 @@ pub async fn download_welcome(
 }
 
 /// One `GetStringAsync` over the pin's legacy client: the body bounded, the
-/// status checked and the error text scrubbed of the URL.
+/// status checked, the error text scrubbed of the URL, and an undecodable body
+/// refused — the recorded divergence the refusal's own comment names.
 async fn download(http: &reqwest::Client, url: &str) -> Result<String, String> {
     let response = http
         .get(url)
@@ -591,6 +592,11 @@ async fn download(http: &reqwest::Client, url: &str) -> Result<String, String> {
         }
         buf.extend_from_slice(&chunk);
     }
+    // An undecodable body is refused here and the configured text answers —
+    // a recorded divergence, not the pin's shape: its 181 `GetStringAsync`
+    // answers U+FFFD for every invalid byte rather than throwing (measured,
+    // and recorded in `docs/found/Q36b.md`), so the pin stores the
+    // replacement text and 190's emptiness test passes on it.
     String::from_utf8(buf).map_err(|_| "the welcome message is not utf-8".to_string())
 }
 
