@@ -259,6 +259,15 @@ pub const ESTATE_CODE_MANAGERS: i32 = 8;
 /// [`MAX_ESTATE_MANAGERS`] — so one packet is the recorded shape, and the
 /// loop is the pin's for later codes.
 ///
+/// The shape is the pin's and not this builder's: the `estate-list` and
+/// `codex` rows of [fixtures/estate-delta](../../../fixtures/estate-delta)
+/// run `SendEstateList` on a real `LLClientView` over a recording UDP server
+/// and record every parameter block, the method bytes, the invoice, the
+/// agent, the throttle category and the reliable flag, for the empty list,
+/// one id, the 63-id batch, the 64-id split and the 127-id loop, and for each
+/// of the four codex bits with the two combinations.
+/// `the_estate_list_packets_match_the_recorded_reply` replays them.
+///
 /// `AgentData.SessionID` stays nil: `SessionId` is the circuit's own session,
 /// which the frame does not hold, and the circuit stamps it as it does the
 /// `RegionInfo` packet's (Q616a).
@@ -1037,106 +1046,295 @@ mod tests {
     }
 
     /// `SendEstateList` (LLClientView.cs 6501–6567, Q617): the `setaccess`
-    /// shape the builder produces. The estate id and the code ride as decimal
-    /// text (6530–6531), the four per-kind counts with the code's bit picking
-    /// which carries the id count and the other three carrying `"0"`
-    /// (6533–6553), the ids as the raw 16-byte `UUID.GetBytes()` values
-    /// (6555–6560) — the probe run's hex matches the uuid crate's big-endian
-    /// bytes on the hyphenated, the flat and the all-ones spellings, and the
-    /// fixture's `param-bytes` rows pin the form on the assemblies — and the
-    /// method is `Utils.StringToBytes("setaccess")`, the text's bytes with
-    /// one NUL terminator (6521) — the measured form the `param-bytes` rows
-    /// carry. The `do`/`while` batches at 63 (6509–6513), and an empty list
-    /// still sends one packet with zero counts, as the `do` runs once before
-    /// its condition.
+    /// reply the builder produces, compared packet for packet against the
+    /// packets the pin's own method handed its UDP server.
+    /// [fixtures/estate-delta](../../../fixtures/estate-delta)'s `estate-list`
+    /// rows run `LLClientView.SendEstateList` on a real client view over a
+    /// `TestLLUDPServer` that records what it is given to send — the harness
+    /// the pin's own `EstateExperienceReplyTests.SendThroughClientView`
+    /// builds, and whose socket it never starts — for the empty list, one id,
+    /// the 63-id batch, the 64-id split and the 127-id three-batch loop on the
+    /// manager code, and for each of the four codex bits with the two
+    /// combinations a reply carries more than one of. The `codex` rows are the
+    /// pin's enum values (`Constants.cs` 91–97), and the manager code the
+    /// flush passes (889) is one of them. Every parameter block, the method
+    /// bytes, the invoice and the agent are read off the pin's packet, so a
+    /// reordered header, a count block the code's bit does not select, a batch
+    /// carrying the whole list's count, an id block in another order or a
+    /// different batch size fails here rather than against a literal this test
+    /// writes. What the rows cannot carry is Ferroan's own half — the session
+    /// the circuit stamps at send and the random transaction id — asserted on
+    /// every packet below; the circuit's own test carries the wire's reliable
+    /// and zero-coded flags and the session it puts back
+    /// (`crates/ferroan-client/src/circuit_tests.rs`,
+    /// `the_estate_access_list_packet_carries_the_circuits_own_session`).
     #[test]
-    fn the_estate_list_packets_carry_the_pins_setaccess_shape() {
-        let agent = Uuid::from_u128(0x11);
-        let invoice = Uuid::from_u128(0x22);
-        let first = Uuid::from_u128(0x0e57_a7e0_0000_4000_8000_0000_0000_0003);
-        let second = Uuid::from_u128(0x44);
-        fn texts(packet: &ferroan_protocol::msgs::EstateOwnerMessage) -> Vec<&[u8]> {
-            packet
-                .param_list
-                .iter()
-                .map(|block| block.parameter.as_slice())
+    fn the_estate_list_packets_match_the_recorded_reply() {
+        assert_eq!(
+            include_str!("../../../fixtures/estate-delta/revision.txt").trim(),
+            "7dbaf74dd6d4c520d31875b7e37a31fade29323a"
+        );
+        let text = include_str!("../../../fixtures/estate-delta/cases.txt");
+        fn hex(bytes: &[u8]) -> String {
+            bytes.iter().map(|byte| format!("{byte:02X}")).collect()
+        }
+        fn unhex(value: &str, line: &str) -> Vec<u8> {
+            assert!(value.len() % 2 == 0, "{line}: the hex has an odd length");
+            (0..value.len() / 2)
+                .map(|index| {
+                    u8::from_str_radix(&value[index * 2..index * 2 + 2], 16)
+                        .unwrap_or_else(|error| panic!("{line}: {error}"))
+                })
                 .collect()
         }
+        fn count(value: &str, line: &str) -> usize {
+            value
+                .parse()
+                .unwrap_or_else(|error: std::num::ParseIntError| panic!("{line}: {error}"))
+        }
 
-        // Two ids, code 8: the six header blocks plus the two raw ids.
-        let packets =
-            estate_list_packets(agent, invoice, 120, ESTATE_CODE_MANAGERS, &[first, second]);
-        assert_eq!(packets.len(), 1);
-        let packet = &packets[0];
-        assert_eq!(packet.agent_data.agent_id, agent);
-        assert_eq!(
-            packet.agent_data.session_id,
-            Uuid::nil(),
-            "the circuit stamps the session"
-        );
-        assert!(
-            !packet.agent_data.transaction_id.is_nil(),
-            "UUID.Random() at 6517"
-        );
-        assert_eq!(packet.method_data.method, b"setaccess\0");
-        assert_eq!(
-            packet.method_data.invoice, invoice,
-            "the request's invoice (6520)"
-        );
-        assert_eq!(packet.omitted_trailing_blocks, 0);
-        let blocks = texts(packet);
-        assert_eq!(blocks.len(), 8);
-        assert_eq!(blocks[0], b"120\0");
-        assert_eq!(blocks[1], b"8\0");
-        assert_eq!(
-            &blocks[2..6],
-            [&b"0\0"[..], &b"0\0"[..], &b"0\0"[..], &b"2\0"[..]],
-            "the code's bit 8 carries the count, the other three carry zero"
-        );
-        assert_eq!(blocks[6], &first.as_bytes()[..]);
-        assert_eq!(blocks[7], &second.as_bytes()[..]);
+        /// One recorded packet: what the pin's method handed the server.
+        struct Packet {
+            agent: Uuid,
+            invoice: Uuid,
+            method: Vec<u8>,
+            category: String,
+            reliable: bool,
+            blocks: usize,
+            params: Vec<Vec<u8>>,
+        }
+        /// One recorded call: the arguments it ran with and the packets it
+        /// produced.
+        struct Case {
+            shape: String,
+            code: i32,
+            estate: u32,
+            base: u128,
+            ids: usize,
+            declared: usize,
+            packets: Vec<Packet>,
+        }
 
-        // An empty list still sends one packet, every count zero.
-        let empty = estate_list_packets(agent, invoice, 120, ESTATE_CODE_MANAGERS, &[]);
-        assert_eq!(empty.len(), 1);
-        let blocks = texts(&empty[0]);
-        assert_eq!(blocks.len(), 6);
+        let mut cases: Vec<Case> = Vec::new();
+        let mut codex: Vec<(String, i32)> = Vec::new();
+        for line in text.lines() {
+            if let Some(rest) = line.strip_prefix("codex ") {
+                let (name, value) = rest
+                    .split_once(" -> ")
+                    .unwrap_or_else(|| panic!("{line} carries no outcome"));
+                codex.push((
+                    name.to_owned(),
+                    value
+                        .parse::<i32>()
+                        .unwrap_or_else(|error| panic!("{line}: {error}")),
+                ));
+                continue;
+            }
+            let Some(rest) = line.strip_prefix("estate-list ") else {
+                continue;
+            };
+            let (head, outcome) = match rest.split_once(" -> ") {
+                Some((head, outcome)) => (head, Some(outcome)),
+                None => (rest, None),
+            };
+            let words: Vec<&str> = head.split_whitespace().collect();
+            let shape = words
+                .first()
+                .copied()
+                .unwrap_or_else(|| panic!("{line} names no shape"))
+                .to_owned();
+            let field = |key: &str| -> &str {
+                let prefix = format!("{key}=");
+                words
+                    .iter()
+                    .skip(1)
+                    .find_map(|word| word.strip_prefix(prefix.as_str()))
+                    .unwrap_or_else(|| panic!("{line} carries no {key}"))
+            };
+            match outcome {
+                Some(outcome) => {
+                    let declared = outcome
+                        .strip_prefix("packets=")
+                        .unwrap_or_else(|| panic!("{line}: the outcome is not a packet count"));
+                    let (base, ids) = field("ids")
+                        .split_once(',')
+                        .unwrap_or_else(|| panic!("{line}: the ids are not a base and a count"));
+                    cases.push(Case {
+                        shape: shape.clone(),
+                        code: field("code")
+                            .parse()
+                            .unwrap_or_else(|error| panic!("{line}: {error}")),
+                        estate: field("estate")
+                            .parse()
+                            .unwrap_or_else(|error| panic!("{line}: {error}")),
+                        base: u128::from_str_radix(
+                            base.strip_prefix("base=")
+                                .unwrap_or_else(|| panic!("{line}: the ids carry no base")),
+                            16,
+                        )
+                        .unwrap_or_else(|error| panic!("{line}: {error}")),
+                        ids: count(
+                            ids.strip_prefix("count=")
+                                .unwrap_or_else(|| panic!("{line}: the ids carry no count")),
+                            line,
+                        ),
+                        declared: count(declared, line),
+                        packets: Vec::new(),
+                    });
+                }
+                None => {
+                    let case = cases
+                        .last_mut()
+                        .unwrap_or_else(|| panic!("{line} follows no estate-list case"));
+                    assert_eq!(case.shape, shape, "{line} follows another shape");
+                    let index = count(field("packet"), line);
+                    assert_eq!(index, case.packets.len(), "{line} is out of order");
+                    case.packets.push(Packet {
+                        agent: field("agent")
+                            .parse()
+                            .unwrap_or_else(|error| panic!("{line}: {error}")),
+                        invoice: field("invoice")
+                            .parse()
+                            .unwrap_or_else(|error| panic!("{line}: {error}")),
+                        method: unhex(field("method"), line),
+                        category: field("category").to_owned(),
+                        reliable: match field("reliable") {
+                            "True" => true,
+                            "False" => false,
+                            other => panic!("{line}: the flag is {other}"),
+                        },
+                        blocks: count(field("blocks"), line),
+                        params: field("params")
+                            .split(',')
+                            .map(|parameter| unhex(parameter, line))
+                            .collect(),
+                    });
+                }
+            }
+        }
+
+        // The codex rows are the pin's enum values, and the manager code the
+        // builder's constant claims is the one the flush passes (889).
+        assert_eq!(codex.len(), 4, "the fixture's codex rows");
+        let codex_value = |name: &str| -> i32 {
+            codex
+                .iter()
+                .find(|(key, _)| key == name)
+                .unwrap_or_else(|| panic!("the fixture records no {name} codex"))
+                .1
+        };
+        assert_eq!(codex_value("AllowedAccess"), 1);
+        assert_eq!(codex_value("AllowedGroups"), 2);
+        assert_eq!(codex_value("EstateBans"), 4);
+        assert_eq!(codex_value("EstateManagers"), ESTATE_CODE_MANAGERS);
+
+        // The shapes the row names, so a dropped case cannot pass unnoticed.
+        let shapes: Vec<&str> = cases.iter().map(|case| case.shape.as_str()).collect();
         assert_eq!(
-            &blocks[2..6],
-            [&b"0\0"[..], &b"0\0"[..], &b"0\0"[..], &b"0\0"[..]]
+            shapes,
+            [
+                "empty",
+                "one",
+                "batch63",
+                "split64",
+                "loop127",
+                "allow-bit",
+                "groups-bit",
+                "bans-bit",
+                "managers-bit",
+                "allow-and-managers",
+                "all-four-bits",
+            ],
+            "the recorded estate-list shapes"
         );
 
-        // The batch: 64 ids take 63 then 1, and the second packet's count is
-        // its own batch's, not the whole list's.
-        let many: Vec<Uuid> = (1..=64).map(Uuid::from_u128).collect();
-        let packets = estate_list_packets(agent, invoice, 7, ESTATE_CODE_MANAGERS, &many);
-        assert_eq!(packets.len(), 2);
-        assert_eq!(packets[0].param_list.len(), 6 + 63);
-        assert_eq!(&packets[0].param_list[5].parameter, b"63\0");
-        assert_eq!(packets[1].param_list.len(), 6 + 1);
-        assert_eq!(&packets[1].param_list[5].parameter, b"1\0");
-        assert_eq!(
-            &packets[1].param_list[6].parameter,
-            &Uuid::from_u128(64).as_bytes()[..]
-        );
-
-        // The code's bit picks the count's block: the pin tests the four bits
-        // separately (6533–6553), and the manager reply runs code 8 alone.
-        // Codes 9 and 2 are the builder's general shape, which the allow,
-        // group and ban rows will use.
-        let packets = estate_list_packets(agent, invoice, 3, 9, &[first]);
-        let blocks = texts(&packets[0]);
-        assert_eq!(blocks[1], b"9\0");
-        assert_eq!(
-            &blocks[2..6],
-            [&b"1\0"[..], &b"0\0"[..], &b"0\0"[..], &b"1\0"[..]]
-        );
-        let packets = estate_list_packets(agent, invoice, 3, 2, &[first]);
-        let blocks = texts(&packets[0]);
-        assert_eq!(
-            &blocks[2..6],
-            [&b"0\0"[..], &b"1\0"[..], &b"0\0"[..], &b"0\0"[..]]
-        );
+        let agent = Uuid::from_u128(0x11);
+        let invoice = Uuid::from_u128(0x22);
+        // The harness's own client and the request's invoice, as the fixture's
+        // role table names them: the pin writes the client's agent id into
+        // `AgentData` (6518) and echoes the invoice it was given (6520).
+        let reply_agent = Uuid::parse_str("00000000-0000-0000-0000-00000000002e").unwrap();
+        let reply_invoice = Uuid::parse_str("00000000-0000-0000-0000-000000000077").unwrap();
+        let owner = Uuid::parse_str("00000000-0000-0000-0000-00000000002a").unwrap();
+        for case in &cases {
+            // The row names its ids by the seeded manager words, the spelling
+            // the harness parses (`00000000-0000-0000-0000-<word>`), so the
+            // replay builds the same ids and the recording pins their bytes.
+            let ids: Vec<Uuid> = (0..case.ids)
+                .map(|index| {
+                    let word = case.base + u128::try_from(index).unwrap();
+                    let id = Uuid::from_u128(word);
+                    assert_eq!(
+                        id.hyphenated().to_string(),
+                        format!("00000000-0000-0000-0000-{word:012x}"),
+                        "{}: the word the row names",
+                        case.shape
+                    );
+                    id
+                })
+                .collect();
+            let built = estate_list_packets(agent, invoice, case.estate, case.code, &ids);
+            assert_eq!(
+                built.len(),
+                case.declared,
+                "{}: the packet count",
+                case.shape
+            );
+            assert_eq!(
+                built.len(),
+                case.packets.len(),
+                "{}: the recorded packets",
+                case.shape
+            );
+            for (index, packet) in built.iter().enumerate() {
+                let row = &case.packets[index];
+                let label = format!("{} packet {index}", case.shape);
+                assert_eq!(
+                    packet.param_list.len(),
+                    row.blocks,
+                    "{label}: the block count"
+                );
+                assert_eq!(row.blocks, row.params.len(), "{label}: the recorded blocks");
+                for (slot, (block, parameter)) in
+                    packet.param_list.iter().zip(&row.params).enumerate()
+                {
+                    assert_eq!(
+                        hex(&block.parameter),
+                        hex(parameter),
+                        "{label}: block {slot} of {}",
+                        case.shape
+                    );
+                }
+                assert_eq!(
+                    hex(&packet.method_data.method),
+                    hex(&row.method),
+                    "{label}: the method bytes"
+                );
+                assert_eq!(packet.agent_data.agent_id, agent, "{label}: the agent");
+                assert_eq!(packet.method_data.invoice, invoice, "{label}: the invoice");
+                assert_eq!(row.agent, reply_agent, "{label}: the pin's own client");
+                assert_ne!(row.agent, owner, "{label}: not the estate owner's");
+                assert_eq!(row.invoice, reply_invoice, "{label}: the echoed invoice");
+                assert_eq!(
+                    row.category, "Task",
+                    "{label}: the category the circuit copies"
+                );
+                assert!(row.reliable, "{label}: the pin marks the reply reliable");
+                // Ferroan's half, which the pin's packet cannot carry: the
+                // circuit stamps the session, and the transaction is the pin's
+                // `UUID.Random()` (6517), which no recording can pin.
+                assert_eq!(
+                    packet.agent_data.session_id,
+                    Uuid::nil(),
+                    "{label}: the circuit stamps the session"
+                );
+                assert!(
+                    !packet.agent_data.transaction_id.is_nil(),
+                    "{label}: UUID.Random() at 6517"
+                );
+                assert_eq!(packet.omitted_trailing_blocks, 0, "{label}");
+            }
+        }
     }
     /// The recorded reply bytes replay through the reply builder's two
     /// forms: the `param-bytes string` rows measure
