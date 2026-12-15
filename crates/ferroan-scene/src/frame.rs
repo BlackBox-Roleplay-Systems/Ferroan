@@ -50346,15 +50346,16 @@ mod tests {
     /// forward at once (274-291, the arm that reads no service), the zero
     /// accept's nothing (276-278), the decline's queued job and the worker's
     /// answer with the create-update on the acceptor's own feed and the
-    /// forward on the giver's (387-399), the refusal alert alone (351, 358),
-    /// the absent giver's log line with the move's packets still arriving,
-    /// and the task accept's bulk packet with no message (294-342).
+    /// forward on the giver's (387-399), the task decline's queued job with no
+    /// forward (387's test is false for 11), the refusal alert alone (351,
+    /// 358), the absent giver's log line with the move's packets still
+    /// arriving, and the task accept's bulk packet with no message (294-342).
     #[test]
     fn an_inventory_response_travels_from_the_queue_to_the_viewer() {
         use crate::create_update::CreateUpdateItem;
         use crate::inventory_transfer::{
             DIALOG_INVENTORY_ACCEPTED, DIALOG_INVENTORY_DECLINED, DIALOG_TASK_INVENTORY_ACCEPTED,
-            ITEM_OR_FOLDER_NOT_FOUND,
+            DIALOG_TASK_INVENTORY_DECLINED, ITEM_OR_FOLDER_NOT_FOUND,
         };
 
         let giver = Uuid::from_u128(0x625_0001);
@@ -50559,6 +50560,44 @@ mod tests {
         );
         assert_eq!(forwarded.message_block.to_agent_id, giver);
         assert_eq!(forwarded.message_block.id, copy);
+
+        // 387's test is false for 11: the task decline shares the trash move
+        // and forwards nothing, so its queued job carries no forward and its
+        // delivery sends the giver nothing.
+        frame
+            .response_item(
+                acceptor,
+                packet(
+                    DIALOG_TASK_INVENTORY_DECLINED,
+                    giver,
+                    copy,
+                    plain_bucket.clone(),
+                ),
+            )
+            .unwrap();
+        let job = inbox.try_recv().expect("the task decline is queued");
+        assert_eq!(
+            job.dialog, DIALOG_TASK_INVENTORY_DECLINED,
+            "the circuit's dialog code rides the job"
+        );
+        assert!(
+            job.forward.is_none(),
+            "the task decline forwards nothing (387)"
+        );
+        frame
+            .response_done(
+                job,
+                inventory_transfer::ResponseOutcome::Moved {
+                    create_update: None,
+                    bulk: vec![],
+                },
+            )
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(
+            giver_feed.take_avatar_packets(64).is_empty(),
+            "the task decline sends no message"
+        );
 
         // 356-360: the alert ends the arm — the acceptor is told, the giver
         // is not.
