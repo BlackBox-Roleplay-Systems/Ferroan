@@ -254,7 +254,7 @@ pub struct LLLoginService {
     /// `m_MinLoginLevel` (123), which `login level` and `login reset` change
     /// (1204–1215) and `SetLevel` reads.
     min_login_level: Mutex<i32>,
-    /// `m_WelcomeMessage` (120, 192), which `login text` changes (1218–1223).
+    /// `m_WelcomeMessage` (121, 191), which `login text` changes (1218–1223).
     welcome_message: Mutex<String>,
 }
 
@@ -269,7 +269,7 @@ impl std::fmt::Debug for LLLoginService {
 impl LLLoginService {
     /// The constructor's two halves: [`super::startup::open`]'s reads and the
     /// stores and client the admission and the god-kill need. The pin builds
-    /// its client per download (179) and per send (`InstantMessageServiceConnector.cs`
+    /// its client per download (180) and per send (`InstantMessageServiceConnector.cs`
     /// 56); this one is the caller's and carries the two fixed deadlines per
     /// request, so a grid that configures neither opens no connection.
     pub fn new(

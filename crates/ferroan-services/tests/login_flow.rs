@@ -441,8 +441,8 @@ async fn the_startup_reads_match_the_recording() {
         );
 
         // The welcome message the constructor leaves when no `MessageUrl` is
-        // set: the configured text or `DEFAULT_WELCOME_MESSAGE` at 120, and
-        // the 193 replacement over whichever answered (192). The four
+        // set: the configured text or `DEFAULT_WELCOME_MESSAGE` at 121, and
+        // the 193 replacement over whichever answered (191). The four
         // `welcome-*` cases configure a URL and belong to the download test,
         // which answers them from a listener of its own.
         if !text_of(&case, "config").contains("MessageUrl") {
@@ -469,7 +469,7 @@ async fn the_startup_reads_match_the_recording() {
             );
             // The same text from the half that opens no connection: the pin's
             // constructor left this field filled whether or not a download ran
-            // (120, 191–193), so `reads` owes the recording's answer too and
+            // (121, 190–193), so `reads` owes the recording's answer too and
             // not an empty one.
             let read = startup::reads(&config)
                 .unwrap_or_else(|error| panic!("{id}: the recorded config refuses: {error}"));
