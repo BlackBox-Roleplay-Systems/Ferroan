@@ -712,6 +712,85 @@ fn a_gone_part_answers_the_pins_null_host() {
     );
 }
 
+/// The pin's two further `llSetRegionPos` refusals the recording cannot
+/// carry: a position above 4096 m and a NaN component (`LSLSystemAPI.cs`
+/// 2217-2222, `position.Z > 4096f || float.IsNaN(position.X) ||
+/// float.IsNaN(position.Y) || float.IsNaN(position.Z)`), each answering
+/// FALSE with the object left in place. The oracle's five region cases are
+/// the pin's own test geometry — all far below the ceiling and finite — so
+/// the scene-call channel drives these beside the replay, as it drives the
+/// gone part's null-host answers.
+///
+/// The NaN case rides the z slot on purpose: a NaN in x or y is refused
+/// identically with or without its `is_nan` test, because the position then
+/// fails the in-region test and the no-region answer returns the same FALSE
+/// without a move, while a NaN z otherwise flows on into the position the
+/// move writes. The z slot is therefore the one whose guard the pose
+/// read-back can tell from a NaN landing; the x and y tests are the pin's
+/// own redundancy, carried for parity and untestable by construction.
+#[test]
+fn the_region_pos_ceiling_and_nan_guards_refuse_and_do_not_move() {
+    let live = Uuid::from_u128(POSITION_ROOT_UUID);
+    let frame = position_frame(vec![position_part(
+        live,
+        POSITION_ROOT_AT,
+        POSITION_IDENTITY,
+        [0.0; 3],
+        0,
+        None,
+    )]);
+
+    // Above the pin's 4096 m ceiling: FALSE, and the part stays where it is.
+    let answer = scene_call_answer(
+        &frame,
+        SceneCall {
+            func: SCENE_SET_REGION_POS,
+            session: SessionId::Item(Uuid::nil()),
+            owner: SceneOwner::Part(live),
+            item: None,
+            args: SceneArgs {
+                vectors: vec![[100.0, 100.0, 5000.0]],
+                ..SceneArgs::default()
+            },
+        },
+    );
+    assert_eq!(
+        answer,
+        SceneAnswer::Value(SceneValue::Int(0)),
+        "a position above the pin's 4096 m ceiling is not refused"
+    );
+    assert_eq!(
+        read_pose(&frame, live).world_position,
+        POSITION_ROOT_AT,
+        "the refused ceiling move touched the part"
+    );
+
+    // A NaN component: FALSE, and the part stays where it is.
+    let answer = scene_call_answer(
+        &frame,
+        SceneCall {
+            func: SCENE_SET_REGION_POS,
+            session: SessionId::Item(Uuid::nil()),
+            owner: SceneOwner::Part(live),
+            item: None,
+            args: SceneArgs {
+                vectors: vec![[100.0, 100.0, f32::NAN]],
+                ..SceneArgs::default()
+            },
+        },
+    );
+    assert_eq!(
+        answer,
+        SceneAnswer::Value(SceneValue::Int(0)),
+        "a NaN-component region move is not refused"
+    );
+    assert_eq!(
+        read_pose(&frame, live).world_position,
+        POSITION_ROOT_AT,
+        "the refused NaN move touched the part"
+    );
+}
+
 /// One rotation as the recording's R text names it, for a failure message.
 fn rot_text(rot: [f32; 4]) -> String {
     format!("({}, {}, {}, {})", rot[0], rot[1], rot[2], rot[3])
