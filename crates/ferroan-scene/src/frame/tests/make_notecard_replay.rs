@@ -1670,3 +1670,82 @@ fn a_part_at_the_item_cap_refuses_the_notecard_and_reports_the_bound() {
         "the refused call queued an asset job past the bound"
     );
 }
+
+/// The review FIX's end-to-end route: a list argument whose nested member
+/// carries the engine's lone-high-surrogate bytes — the shape `iwInt2Char(55296)`
+/// leaves, which `strings.rs`'s `bytes` writes as the three-byte UTF-8-style
+/// encoding and `decode_list` carries into `ListValue::Text` as they are —
+/// must reach the queued asset spelled the way the pin's own walk spells it:
+/// the lone high surrogate consumes the join comma and writes nothing for
+/// either, and with four or more counted bytes behind it the pin's card reads
+/// `[bc]` + the newline. Measured on the pin's compiled assemblies
+/// (tools/script-oracle's Pin10 build; docs/found/Q537.md's probe round):
+/// the cut `5b 62 63 5d 0a` inside the document below. The mutation that
+/// restored a lossy decode of the nested text reddens here: the replacement
+/// characters stay and the comma stays with them.
+#[test]
+fn a_nested_surrogate_list_form_reaches_the_asset_the_pin_spells() {
+    let frame = make_notecard_frame(MAKE_NOTECARD_HIGH_INI);
+    let mut inbox = frame
+        .notecard_inbox()
+        .expect("the frame holds the notecard asset queue");
+    let (tx, rx) = mpsc::channel();
+    frame
+        .request(Request::ScriptScene {
+            call: SceneCall {
+                func: SCENE_MAKE_NOTECARD_LIST,
+                owner: SceneOwner::Part(Uuid::from_u128(MAKE_NOTECARD_PART)),
+                session: ferroan_scripting::SessionId::Item(Uuid::nil()),
+                item: None,
+                args: SceneArgs {
+                    texts: vec![b"made".to_vec()],
+                    lists: vec![vec![ListValue::List(vec![
+                        ListValue::Text(vec![0xED, 0xA0, 0x80]),
+                        ListValue::Text(b"bc".to_vec()),
+                    ])]],
+                    ..SceneArgs::default()
+                },
+            },
+            reply: tx,
+        })
+        .expect("the frame is running");
+    let answer = rx
+        .recv_timeout(MAKE_NOTECARD_WAIT)
+        .expect("the frame did not answer");
+    assert_eq!(
+        answer,
+        SceneAnswer::Value(SceneValue::Void),
+        "the list-form call did not answer void"
+    );
+    let job = inbox
+        .try_recv()
+        .expect("the list-form call queued no asset job");
+    assert_eq!(
+        job.name, "made",
+        "the queued asset does not carry the requested name"
+    );
+    // The pin's document for the shape, byte for byte (the probe's case G):
+    // the header over `Text length 5`, the cut `5b 62 63 5d 0a` — `[bc]` +
+    // the newline, the join comma consumed by the lone high surrogate — and
+    // the closing brace.
+    assert_eq!(
+        job.data,
+        b"Linden text version 2\n{\nLLEmbeddedItems version 1\n{\ncount 0\n}\nText length 5\n[bc]\n}"
+    );
+    let local = frame
+        .objects
+        .local_id_of_uuid(Uuid::from_u128(MAKE_NOTECARD_PART))
+        .expect("no live part carries the replay's part");
+    let part = frame
+        .objects
+        .script_part(local)
+        .expect("the replay's part is live");
+    assert_eq!(
+        part.items
+            .iter()
+            .filter(|item| item.inv_type == crate::notecard::INV_TYPE_NOTECARD)
+            .count(),
+        1,
+        "the list-form call did not land its item"
+    );
+}

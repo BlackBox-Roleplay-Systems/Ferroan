@@ -164,11 +164,15 @@ pub fn list_body(items: &[ListValue]) -> Vec<u8> {
 }
 
 /// One list item's LSL string, the pin's `GetLSLStringItem`
-/// (`InWorldz.Phlox/Types/LSLList.cs` 437-464): a string or a key as it is,
-/// a float and a vector and a rotation at six fixed decimals
+/// (`InWorldz.Phlox/Types/LSLList.cs` 437-464): a string or a key as it is —
+/// the engine's bytes, the units a .NET string holds between the two calls
+/// and an unpaired surrogate's three-byte UTF-8-style encoding included, so
+/// the `osUTF8` cut walks the same units the pin's walk does — a float and a
+/// vector and a rotation at six fixed decimals
 /// (`Util.Encoding.FloatToStringWith6FractionalDigits` and its two tuple
 /// siblings, `Encoding.cs` 151-165), an integer and a nested list by their
-/// own `ToString` (`LSLList.cs` 212-225 for the nested list's). The YEngine
+/// own `ToString` (`LSLList.cs` 212-225 for the nested list's, whose string
+/// members keep their units through [`nested_list_string`]). The YEngine
 /// face's `GetStringItem` (`LSL_Types.cs` 968-978) answers the same text for
 /// these shapes — its `LSLFloat`, `Vector3` and `Quaternion` spell six
 /// decimals too (`LSL_Types.cs` 178-182, 694-698, 3180-3183), and the pin's
@@ -183,12 +187,15 @@ pub fn list_item_string(value: &ListValue) -> Vec<u8> {
         ListValue::Vector(components) => tuple_string(components),
         ListValue::Rotation(components) => tuple_string(components),
         // A nested list is the pin's `LSLList.ToString` fall-through:
-        // brackets and its members' own `ToString`, comma-joined. The
+        // brackets and its members' own `ToString`, comma-joined — and the
+        // join is the pin's `StringBuilder` over the members' own units, so
+        // a string or key member contributes the engine's bytes as they are
+        // and the `osUTF8` walk sees the same units the pin's walk sees. The
         // engine's LSL lists hold no null element (`scene.rs`'s
         // `ListValue::Null` is the round trip's honesty), so the null arm
         // has no pin behaviour to match; it answers the empty text, and no
         // recorded call reaches it.
-        ListValue::List(items) => nested_list_string(items).into_bytes(),
+        ListValue::List(items) => nested_list_string(items),
         ListValue::Null => Vec::new(),
     }
 }
@@ -305,6 +312,21 @@ fn tuple_string(components: &[f32]) -> Vec<u8> {
 /// top-level conversion uses, because the fall-through reaches `ToString`
 /// and not the `Encoding` helpers.
 ///
+/// The join is the pin's `StringBuilder` over the members' own units, and a
+/// string or key member contributes the engine's bytes as they are — the
+/// same route [`list_item_string`] takes for a top-level string. The pin's
+/// .NET string holds every unit its member was built with, an unpaired
+/// surrogate's three-byte UTF-8-style encoding included (`strings.rs`'s
+/// `units` and `bytes` carry it between the two calls), and `ToString`
+/// appends those units as they are (460-462's fall-through). The
+/// `osUTF8` walk that cuts the joined body then sees the units and applies
+/// its own rule to them — a lone high surrogate consumes the unit after it,
+/// the join comma in the two-member shape, and writes nothing for either
+/// (the pin's two walks, `UtilsConversions.cs` 2477-2490 and 2070-2082,
+/// measured on the pin's compiled assemblies in docs/found/Q537.md). A lossy decode here would rewrite the
+/// triple into replacement characters before the walk and keep the comma
+/// the pin loses; the review round's fix put the bytes through instead.
+///
 /// .NET spells a float whose shortest spelling's exponent leaves [-4, +8]
 /// with an exponent — `1E+20` for the float nearest 1e20 — where Rust's
 /// `Display` writes the digits out, and inside that range the two agree on
@@ -317,21 +339,32 @@ fn tuple_string(components: &[f32]) -> Vec<u8> {
 /// alike — which Rust's `Display` does not carry; the six-decimal path's
 /// `Infinity` words belong to [`fixed_six`]'s invariant path alone
 /// ([`float_shortest`]).
-fn nested_list_string(items: &[ListValue]) -> String {
-    let parts: Vec<String> = items.iter().map(shortest_string).collect();
-    format!("[{}]", parts.join(","))
+fn nested_list_string(items: &[ListValue]) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.push(b'[');
+    for (index, item) in items.iter().enumerate() {
+        if index > 0 {
+            out.push(b',');
+        }
+        out.extend_from_slice(&shortest_string(item));
+    }
+    out.push(b']');
+    out
 }
 
-/// One nested member's C# `ToString`: the shapes the engine's lists hold.
-fn shortest_string(value: &ListValue) -> String {
+/// One nested member's C# `ToString` as the bytes the engine holds it in:
+/// the shapes the engine's lists hold, a string or key member as its own
+/// bytes so the walk sees the units they carry, the numbers at their
+/// spellings.
+fn shortest_string(value: &ListValue) -> Vec<u8> {
     match value {
-        ListValue::Text(text) | ListValue::Key(text) => String::from_utf8_lossy(text).into_owned(),
-        ListValue::Int(value) => value.to_string(),
-        ListValue::Float(value) => float_shortest(*value),
-        ListValue::Vector(components) => tuple_shortest(components),
-        ListValue::Rotation(components) => tuple_shortest(components),
+        ListValue::Text(text) | ListValue::Key(text) => text.clone(),
+        ListValue::Int(value) => value.to_string().into_bytes(),
+        ListValue::Float(value) => float_shortest(*value).into_bytes(),
+        ListValue::Vector(components) => tuple_shortest(components).into_bytes(),
+        ListValue::Rotation(components) => tuple_shortest(components).into_bytes(),
         ListValue::List(items) => nested_list_string(items),
-        ListValue::Null => String::new(),
+        ListValue::Null => Vec::new(),
     }
 }
 
@@ -619,6 +652,119 @@ mod tests {
         assert_eq!(
             list_item_string(&items[0]),
             "[<∞, -∞, NaN>,<NaN, ∞, 0, 2.5>]".as_bytes()
+        );
+    }
+
+    #[test]
+    fn a_nested_high_surrogate_consumes_the_join_comma_the_pin_loses() {
+        // The review FIX's shape, measured on the pin's own compiled
+        // assemblies (docs/found/Q537.md's probe round): a nested member's
+        // text and key ride as the engine's bytes, so the osUTF8 walk sees
+        // the lone high surrogate's triple and consumes the unit after it —
+        // the join comma — writing nothing for either
+        // (UtilsConversions.cs 2483-2485 and 2079-2082). A lossy decode here rewrote the
+        // triple into replacement characters before the walk and kept the
+        // comma the pin loses. With four or more counted bytes behind the
+        // surrogate the two walks agree and the pin's card is what Ferroan
+        // writes: `[bc]` + the newline for the two-member shape (the pin's
+        // cut 5b 62 63 5d 0a) and `[bcde]` + the newline for the four-member
+        // one (5b 62 63 64 65 5d 0a).
+        let lone_high = [0xED, 0xA0, 0x80u8]; // U+D800, the engine's bytes
+        let items = [ListValue::List(vec![
+            ListValue::Text(lone_high.to_vec()),
+            ListValue::Text(b"bc".to_vec()),
+        ])];
+        // The join keeps the triple as the engine wrote it: the walk, not
+        // the spelling, is where the units meet their rule.
+        assert_eq!(list_item_string(&items[0]), b"[\xED\xA0\x80,bc]");
+        // The top-level arm already took this route: a top-level member's
+        // bytes ride as they are, the way the string form's own contents
+        // ride through the frame's handler.
+        assert_eq!(
+            list_item_string(&ListValue::Text(lone_high.to_vec())),
+            lone_high
+        );
+        let data = notecard_asset_data(&list_body(&items));
+        assert_eq!(
+            data,
+            b"Linden text version 2\n{\nLLEmbeddedItems version 1\n{\ncount 0\n}\nText length 5\n[bc]\n}"
+        );
+        let items = [ListValue::List(vec![
+            ListValue::Text(lone_high.to_vec()),
+            ListValue::Text(b"bcde".to_vec()),
+        ])];
+        let data = notecard_asset_data(&list_body(&items));
+        assert_eq!(
+            data,
+            b"Linden text version 2\n{\nLLEmbeddedItems version 1\n{\ncount 0\n}\nText length 7\n[bcde]\n}"
+        );
+        // The key arm takes the same route: a nested key's bytes ride as
+        // they are, and the pin's card for the key-shaped shape is the same.
+        let items = [ListValue::List(vec![
+            ListValue::Key(lone_high.to_vec()),
+            ListValue::Key(b"bc".to_vec()),
+        ])];
+        let data = notecard_asset_data(&list_body(&items));
+        assert_eq!(
+            data,
+            b"Linden text version 2\n{\nLLEmbeddedItems version 1\n{\ncount 0\n}\nText length 5\n[bc]\n}"
+        );
+    }
+
+    #[test]
+    fn a_nested_high_surrogate_with_a_short_tail_lands_the_counted_bytes_as_tb382_records() {
+        // The review's exact shape — nested [loneHigh, "b"] — is the TB382
+        // class: three counted bytes follow the surrogate (b, the bracket,
+        // the newline), so the pin's encode walk breaks at its
+        // `dst > dstend4` test and the pin's card carries the NUL run
+        // 5b 00 00 00 (measured on the pin's compiled assemblies,
+        // docs/found/Q537.md). Ferroan's recorded decision (TB382) writes
+        // the counted bytes over the pin's NULs at the pin's own array
+        // length: `[b]` + the newline, 4 bytes — the comma consumed and the
+        // brackets kept, the walk's rule the fix puts the units through.
+        let items = [ListValue::List(vec![
+            ListValue::Text(vec![0xED, 0xA0, 0x80]),
+            ListValue::Text(b"b".to_vec()),
+        ])];
+        let data = notecard_asset_data(&list_body(&items));
+        assert_eq!(
+            data,
+            b"Linden text version 2\n{\nLLEmbeddedItems version 1\n{\ncount 0\n}\nText length 4\n[b]\n}"
+        );
+    }
+
+    #[test]
+    fn a_nested_lone_low_surrogate_is_skipped_and_the_comma_stays() {
+        // The pin skips a lone low surrogate and keeps the join comma
+        // (UtilsConversions.cs 2479-2480's `continue`, measured: the cut
+        // 5b 2c 62 5d 0a), so nested [loneLow, "b"] reads `[,b]` + the
+        // newline at the pin and here alike.
+        let items = [ListValue::List(vec![
+            ListValue::Text(vec![0xED, 0xB0, 0x80]),
+            ListValue::Text(b"b".to_vec()),
+        ])];
+        let data = notecard_asset_data(&list_body(&items));
+        assert_eq!(
+            data,
+            b"Linden text version 2\n{\nLLEmbeddedItems version 1\n{\ncount 0\n}\nText length 5\n[,b]\n}"
+        );
+    }
+
+    #[test]
+    fn a_nested_surrogate_pair_is_kept_whole() {
+        // The astral pair's standard four bytes ride through the raw-byte
+        // route unchanged, as the pin's pair writes its four bytes (measured:
+        // the cut 5b f09f9880 2c 62 5d 0a). The lossy decode never broke the
+        // pair and neither does this; the test is the regression guard that
+        // keeps it that way.
+        let items = [ListValue::List(vec![
+            ListValue::Text("😀".as_bytes().to_vec()),
+            ListValue::Text(b"b".to_vec()),
+        ])];
+        let data = notecard_asset_data(&list_body(&items));
+        assert_eq!(
+            data,
+            b"Linden text version 2\n{\nLLEmbeddedItems version 1\n{\ncount 0\n}\nText length 9\n[\xF0\x9F\x98\x80,b]\n}"
         );
     }
 }
