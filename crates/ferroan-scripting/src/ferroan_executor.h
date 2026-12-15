@@ -106,6 +106,14 @@ extern "C" {
 #define FERROAN_EXECUTOR_POST_KEY_BYTES 64
 #define FERROAN_EXECUTOR_POST_DATA_BYTES 8192
 
+/* Bytes one posted dataserver event's answer text may carry (Q375). The
+ * pin's fan-out posts the text whole (PhloxEngine.cs 2137-2163 at Pin10);
+ * the bound is Ferroan's own, above sixteen times the largest line a
+ * notecard reader answers. Keep this equal to POST_DATASERVER_BYTES in
+ * src/events.rs; the Rust side refuses a longer post before the call and
+ * reports it under script.dataserver-post-bytes. */
+#define FERROAN_EXECUTOR_POST_DATASERVER_BYTES 1048576
+
 /* Cap on a posted link_message event's str bytes (Q243). Ferroan's own bound,
  * as the two above: the pin's llMessageLinked builds its EventParams from the
  * caller's string and bounds no text (LSLSystemAPI.cs 3076-3089 at Pin10),
@@ -119,8 +127,8 @@ extern "C" {
 #define FERROAN_EXECUTOR_POST_LINK_TEXT_BYTES 1048576
 
 /* The posted event kinds a drive is handed (the head of the session's
- * posted queue, P4.6; the remote_data kind, Q443; the object-event kind,
- * Q272; the link_message kind, Q243). */
+ * posted queue, P4.6; the remote_data kind, Q443; the dataserver kind,
+ * Q375; the object-event kind, Q272; the link_message kind, Q243). */
 #define FERROAN_HEAD_NONE 0
 #define FERROAN_HEAD_TIMER 1
 #define FERROAN_HEAD_LISTEN 2
@@ -133,6 +141,10 @@ extern "C" {
  * ground position). The engine's builtins.txt declares the nine shapes
  * (`event touch_start( integer num_detected )` and the rest). */
 #define FERROAN_HEAD_OBJECT_EVENT 4
+/* The dataserver event (Q375): the notecard fan-out's fetch answer, the
+ * query key in head_ds_key and the answer's text in head_ds_data. Code 5 —
+ * Q272's object-event kind took 4 first, so this row's moved off it. */
+#define FERROAN_HEAD_DATASERVER 5
 /* The link message (Q243) takes the kind after the object events': the two
  * rows were cut apart and each claimed 4, and main's is the published one.
  * It moved again over 5, which origin/main's Q375 publishes for the
@@ -154,22 +166,25 @@ extern "C" {
  * 1 STATE_ENTRY, 2 STATE_EXIT, 3 CHANGED, 4 TIMER, 5 LISTEN, 6 REMOTE_DATA,
  * and the nine object events Q272 delivers: 7 TOUCH_START, 8 TOUCH,
  * 9 TOUCH_END, 10 COLLISION_START, 11 COLLISION, 12 COLLISION_END,
- * 13 LAND_COLLISION_START, 14 LAND_COLLISION, 15 LAND_COLLISION_END, and
- * the link message Q243 delivers: 17 LINK_MESSAGE. The minimum event delay's
- * post entry (P4.10) takes the TOUCH_START and CHANGED codes as its two
- * posted stimulus kinds, and the drive report's handler starts name their
- * events with the same codes, so the Rust side never reads the engine's own
- * event numbers. The pin posts a touch with the detected count 1
- * (`PhloxEngine.cs` PostTouchEvent, `new object[] { 1 }`, at Pin10
- * `7dbaf74dd6`); a changed event carries its mask. Keep these equal to
- * RAN_TOUCH_START / RAN_CHANGED and the ran codes in src/executor.rs. The
- * link message is Q243's and takes the code after the touch family's: the
- * rows were cut apart and each claimed the next free code, thrice — over 7,
- * which main's published TOUCH_START kept and moved this row to 8, over 8,
- * which main's published TOUCH and its eight siblings took and moved this
- * row to 16, and over 16, which origin/main's Q375 publishes for its
- * dataserver event; main's is the published one each time, so this row moves
- * to 17 here and the merge that follows brings the dataserver in beside it. */
+ * 13 LAND_COLLISION_START, 14 LAND_COLLISION, 15 LAND_COLLISION_END,
+ * 16 DATASERVER (Q375; the lane's own dataserver events report it too, the
+ * code having been 0 — unreported — until the row, and 8 having been Q272's
+ * TOUCH by the time this merge landed), and the link message Q243 delivers:
+ * 17 LINK_MESSAGE. The minimum event delay's post entry (P4.10) takes the
+ * TOUCH_START and CHANGED codes as its two posted stimulus kinds, and the
+ * drive report's handler starts name their events with the same codes, so
+ * the Rust side never reads the engine's own event numbers. The pin posts a
+ * touch with the detected count 1 (`PhloxEngine.cs` PostTouchEvent, `new
+ * object[] { 1 }`, at Pin10 `7dbaf74dd6`); a changed event carries its mask.
+ * Keep these equal to RAN_TOUCH_START / RAN_CHANGED and the ran codes in
+ * src/executor.rs. The link message is Q243's and takes the code after the
+ * touch family's: the rows were cut apart and each claimed the next free
+ * code, thrice — over 7, which main's published TOUCH_START kept and moved
+ * this row to 8, over 8, which main's published TOUCH and its eight siblings
+ * took and moved this row to 16, and over 16, which origin/main's Q375
+ * publishes for its dataserver event; main's is the published one each time,
+ * so this row moves to 17 here and the merge that follows brings the
+ * dataserver in beside it. */
 #define FERROAN_RAN_STATE_ENTRY 1
 #define FERROAN_RAN_STATE_EXIT 2
 #define FERROAN_RAN_CHANGED 3
@@ -185,6 +200,7 @@ extern "C" {
 #define FERROAN_RAN_LAND_COLLISION_START 13
 #define FERROAN_RAN_LAND_COLLISION 14
 #define FERROAN_RAN_LAND_COLLISION_END 15
+#define FERROAN_RAN_DATASERVER 16
 /* The link message takes the code after the nine object events': the rows
  * were cut apart and each claimed the next free code, and main's is the
  * published one each time — 8 by Q272's touch family, then 16 by origin/main's
@@ -363,21 +379,25 @@ FerroanRegion *ferroan_executor_region_open(const uint8_t *source, size_t len, i
  * the pending state bits and the posted changed, and delivers the posted head
  * event when the session reaches its delivery point. The head is the front of
  * the session's posted queue: head_kind is FERROAN_HEAD_NONE, _TIMER,
- * _LISTEN, _REMOTE_DATA, _OBJECT_EVENT or _LINK_MESSAGE; a listen head
- * carries its four arguments (head_channel, the name bytes, the 16-byte key,
- * the message bytes), each pointer valid for the call and its length at most
+ * _LISTEN, _REMOTE_DATA, _OBJECT_EVENT, _DATASERVER or _LINK_MESSAGE; a
+ * listen head carries its four arguments (head_channel, the name bytes, the
+ * 16-byte key, the message bytes), each pointer valid for the call and its
+ * length at most
  * FERROAN_EXECUTOR_POST_NAME_BYTES / FERROAN_EXECUTOR_POST_MESSAGE_BYTES. A
  * remote-data head carries the event's arguments but the sender, which every
  * kind posts empty (head_rd_type, the channel bytes, the message-id bytes,
  * head_rd_idata, the sdata bytes), each pointer valid for the call and its
  * length at most FERROAN_EXECUTOR_POST_KEY_BYTES for the two keys and
- * FERROAN_EXECUTOR_POST_DATA_BYTES for the sdata. An object-event head
- * carries the engine's event index in head_event (3 to 11), the integer
- * argument the handler reads in head_count and the vector argument in
- * head_pos_x/y/z (Q272); the detect records stay on the Rust side, where the
- * session's posted queue holds them. A link-message head carries the four the
- * pin's call builds (head_lm_sender, head_lm_num, the str bytes, the 16-byte
- * key), each pointer valid for the call and its text length at most
+ * FERROAN_EXECUTOR_POST_DATA_BYTES for the sdata. A dataserver head (Q375)
+ * carries the query key's 16 bytes (head_ds_key) and the answer's text
+ * (head_ds_data), the pointer valid for the call and its length at most
+ * FERROAN_EXECUTOR_POST_DATASERVER_BYTES. An object-event head carries the
+ * engine's event index in head_event (3 to 11), the integer argument the
+ * handler reads in head_count and the vector argument in head_pos_x/y/z
+ * (Q272); the detect records stay on the Rust side, where the session's
+ * posted queue holds them. A link-message head carries the four the pin's
+ * call builds (head_lm_sender, head_lm_num, the str bytes, the 16-byte key),
+ * each pointer valid for the call and its text length at most
  * FERROAN_EXECUTOR_POST_LINK_TEXT_BYTES (Q243). *head_outcome reports what the drive
  * did with the head (the codes above). The other outputs have the shape of
  * ferroan_executor_region_open's, including the minimum event delay
@@ -402,6 +422,9 @@ int ferroan_executor_region_continue(FerroanRegion *region, float sim_fps, float
                                      size_t head_rd_sdata_len,
                                      int head_event, int32_t head_count,
                                      float head_pos_x, float head_pos_y, float head_pos_z,
+                                     const uint8_t *head_ds_key,
+                                     const uint8_t *head_ds_data,
+                                     size_t head_ds_data_len,
                                      int32_t head_lm_sender, int32_t head_lm_num,
                                      const uint8_t *head_lm_text,
                                      size_t head_lm_text_len,
