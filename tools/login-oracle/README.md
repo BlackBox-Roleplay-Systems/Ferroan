@@ -67,6 +67,27 @@ names every member the recording fixes rather than captures: the body's
 tool's own assembly path, a welcome message over 256 characters, and the member
 order inside a captured body.
 
+The POSTs are recorded twice, and the second recording is the one that fixes the
+writer's escaping. `flow/god-kill-request.xml` is a rendering: the tool parses
+the body and re-emits it with its members in ordinal order, and a parsed value
+read through `InnerText` decodes a character reference back to the character it
+names, so that file cannot tell `&#xD;` from a carriage return. `flow/god-kill.json`
+is the same POSTs as the writer emitted them, folded over the bytes and not over
+a document, one row per `grid_instant_message` with the key the pin read, the
+body's identifiers checked against the recorders' answers, the posted byte count,
+the folded body's count and digest and the body itself. Its
+`live-session-message-key-controls` case is the measurement behind the rule this
+tool's wire layer already recorded for the response serializer: the pin posts the
+carriage return, the line feed and the tab raw, spells the vertical tab, the form
+feed and the NUL `&#xB;`, `&#xC;` and `&#x0;`, and leaves the DEL and the no-break
+space raw. That case's `[Messaging] MessageKey` is installed on the loaded config
+source through `IniConfig.Set` and recorded as `config_memory` beside the ini
+text, because the ini format is line-based and Nini-core 0.9.2.16 was measured to
+keep a raw carriage return and tab inside a value while refusing a line feed: a
+quoted value throws `IniException: Expected closing quote`, a backslash and an
+`n` stay two characters, a leading line feed breaks the assignment, and a
+trailing carriage return is trimmed.
+
 The mode never starts a server or a region, and `verify` fails on a stray file
 in the directory: a fixture the Rust side reads and nothing regenerates would be
 compared against nothing.

@@ -326,14 +326,44 @@ impl GodKillSender for Sender {
 }
 
 /// The service one recorded case built, through the production constructor.
-async fn service_for(config_text: &str, store: Arc<Store>, sender: Arc<Sender>) -> LLLoginService {
-    let config = Config::parse(config_text)
+/// The service the recording's own case built. Ferroan reads the same ini text,
+/// and the rows the ini format could not carry go in through [`Config::set`],
+/// which is the step the oracle took on the loaded config source before the
+/// pin's constructor read them.
+async fn service_for(
+    case: &serde_json::Value,
+    store: Arc<Store>,
+    sender: Arc<Sender>,
+) -> LLLoginService {
+    let mut config = Config::parse(&text_of(case, "config"))
         .unwrap_or_else(|error| panic!("the recorded config does not parse: {error}"));
+    for (section, key, value) in memory_rows(case) {
+        config.set(&section, &key, &value);
+    }
     let http = reqwest::Client::new();
     let opened = startup::open(&config, &http)
         .await
         .unwrap_or_else(|error| panic!("the recorded config refuses: {error}"));
     LLLoginService::new(opened, store, sender)
+}
+
+/// The config rows a case installed on the source rather than wrote into the
+/// ini text, because the format is line-based and Nini-core refuses a line
+/// feed inside a value. Empty for every case but the escaping one; the
+/// recording carries the rows as `config_memory` beside the text.
+fn memory_rows(case: &serde_json::Value) -> Vec<(String, String, String)> {
+    let Some(rows) = case["config_memory"].as_array() else {
+        return Vec::new();
+    };
+    rows.iter()
+        .map(|row| {
+            (
+                text_of(row, "section"),
+                text_of(row, "key"),
+                text_of(row, "value"),
+            )
+        })
+        .collect()
 }
 
 // The startup recording.
@@ -953,7 +983,7 @@ async fn the_admission_matches_the_recording() {
         let server_uri = "http://127.0.0.1:9/".to_string();
         let store = Arc::new(Store::from_case(&case, server_uri.clone()));
         let sender = Sender::new(Outcome::Delivered);
-        let service = service_for(&text_of(&case, "config"), store.clone(), sender.clone()).await;
+        let service = service_for(&case, store.clone(), sender.clone()).await;
         let admission = service.admit(&request_of(&case)).await;
 
         // The call sequence, against the recording's prefix.
@@ -1072,14 +1102,16 @@ async fn the_admission_matches_the_recording() {
             );
         }
     }
-    // Thirty-four cases: twenty-six the admission answers, seven SetLevel and
-    // one console (both in their own tests below), and of the twenty-six nine
-    // reach the inventory service the row does not port, leaving seventeen
+    // Thirty-five cases: twenty-seven the admission answers, seven SetLevel and
+    // one console (both in their own tests below), and of the twenty-seven nine
+    // reach the inventory service the row does not port, leaving eighteen
     // compared whole. The two of those beyond the fifteen the recording had
     // before are `braced-token` and `urn-token`, which the pin refuses at 489
     // because OpenMetaverse's `UUID.TryParse` takes the dashed and the plain
-    // 32-hex forms and not the braced or the `urn:uuid:` ones.
-    assert_eq!(compared, 17, "the recording's refusal cases changed count");
+    // 32-hex forms and not the braced or the `urn:uuid:` ones. The third beyond
+    // them is `live-session-message-key-controls`, whose POST is compared here
+    // and byte for byte in `every_posted_god_kill_body_is_the_pin_s`.
+    assert_eq!(compared, 18, "the recording's refusal cases changed count");
     assert_eq!(passed, 9, "the recording's past-522 cases changed count");
 }
 
@@ -1157,6 +1189,110 @@ fn the_god_kill_body_matches_the_capture() {
     );
 }
 
+/// The same POSTs a second time, as the writer emitted them and not as a
+/// document reads them. `god-kill.json` exists because the rendering
+/// `god-kill-request.xml` comes from reads every value through `InnerText`,
+/// which decodes a character reference back to the character it names, so it
+/// cannot tell `&#xD;` from a carriage return — the one distinction the
+/// escaping case is about. Its key carries a carriage return, a line feed, a
+/// tab, a vertical tab, a form feed, a NUL, a DEL, a no-break space and the
+/// three entity characters, and the pin posts the first three raw, spells the
+/// middle three `&#xB;`, `&#xC;` and `&#x0;`, and leaves the DEL and the
+/// no-break space raw. Ferroan's body is rebuilt from the recorded inputs and
+/// compared byte for byte, envelope included.
+#[test]
+fn every_posted_god_kill_body_is_the_pin_s() {
+    let rows = cases("god-kill.json");
+    assert_eq!(
+        rows.len(),
+        3,
+        "the recording's god-kill cases changed count"
+    );
+    // The three ids are the three cases `admission.json` records a POST for,
+    // and `the_admission_matches_the_recording` compares Ferroan's own posted
+    // body against that recording's member list and byte count through the
+    // real service, so the length this file names is checked there as well.
+    for case in &rows {
+        let id = text_of(case, "id");
+        // The key the pin read, as the input and not as its own output: the
+        // recording carries it from the service's field, so feeding it back is
+        // the port's job and not a round trip through the capture.
+        let key = match &case["message_key"] {
+            serde_json::Value::Null => String::new(),
+            serde_json::Value::String(text) => text.clone(),
+            other => panic!("{id}: message_key is recorded as {other}, which is not a key"),
+        };
+        let agent = uuid_of(case, "agent");
+        let scope = uuid_of(case, "scope");
+        let stamp: u32 = text_of(case, "timestamp").parse().unwrap_or_else(|error| {
+            panic!("{id}: the recorded timestamp is not a number: {error}")
+        });
+        let want = case["body"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{id}: the recording carries no body"))
+            .as_bytes();
+
+        let wrote = god_kill_body(agent, scope, stamp, &key);
+        assert_eq!(
+            wrote.len() as u64,
+            case["folded_bytes"]
+                .as_u64()
+                .expect("the recording carries no folded byte count"),
+            "{id}: the folded body is not the length the recording names"
+        );
+        assert_eq!(
+            wrote, want,
+            "{id}: Ferroan's body is not the body the pin posted"
+        );
+        assert_eq!(
+            sha256_of(&wrote),
+            text_of(case, "sha256"),
+            "{id}: the body's digest is not the one the recording names"
+        );
+    }
+
+    // The escaping case is the one the file is for, and it is the only one
+    // whose key carries a character the writer escapes: asserted here so a
+    // recording that lost its controls cannot pass by carrying three plain
+    // keys.
+    let controls = rows
+        .iter()
+        .find(|case| text_of(case, "id") == "live-session-message-key-controls")
+        .expect("the recording lost the escaping case");
+    let key = text_of(controls, "message_key");
+    for expected in [
+        '\r', '\n', '\t', '\u{b}', '\u{c}', '\u{0}', '\u{7f}', '\u{a0}', '&', '<', '>',
+    ] {
+        assert!(
+            key.contains(expected),
+            "the escaping case's key no longer carries {expected:?}"
+        );
+    }
+    // The whole member as the pin spelled it, which is what the byte comparison
+    // above reduces to for this case: the letters fix each character's
+    // position, so a writer that moved one, dropped one or spelled one
+    // differently differs here and not only in a length.
+    let body = text_of(controls, "body");
+    let spelled = [
+        (
+            "A\rB\nC\tD",
+            "the carriage return, the line feed and the tab raw",
+        ),
+        ("D&#xB;E", "the vertical tab as an uppercase reference"),
+        ("E&#xC;F", "the form feed as an uppercase reference"),
+        ("F&#x0;G", "the NUL as an uppercase reference"),
+        ("G\u{7f}H", "the DEL raw"),
+        ("H\u{a0}I", "the no-break space raw"),
+        ("I&amp;J&lt;K&gt;L", "the three entities"),
+    ];
+    for (text, why) in spelled {
+        assert!(
+            body.contains(text),
+            "the pin's body no longer holds {text:?} ({why})"
+        );
+    }
+}
+
 // SetLevel and the console.
 
 fn recorded_success(case: &serde_json::Value) -> bool {
@@ -1196,7 +1332,7 @@ async fn set_level_matches_the_recording() {
             .collect();
         let store = Arc::new(Store::from_case(&case, "http://127.0.0.1:9/".to_string()));
         let sender = Sender::new(Outcome::Delivered);
-        let service = service_for(&text_of(&case, "config"), store.clone(), sender).await;
+        let service = service_for(&case, store.clone(), sender).await;
         let request = request_of(&case);
         let level = 137;
         let answered = service
@@ -1285,7 +1421,7 @@ async fn the_console_commands_match_the_recording() {
 
     let store = Arc::new(Store::from_case(&case, "http://127.0.0.1:9/".to_string()));
     let sender = Sender::new(Outcome::Delivered);
-    let service = service_for(&text_of(&case, "config"), store, sender).await;
+    let service = service_for(&case, store, sender).await;
 
     // The oracle echoes each command it dispatches and captures what the
     // pin wrote to its console beside it.

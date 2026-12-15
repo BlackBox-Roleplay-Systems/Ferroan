@@ -402,8 +402,26 @@ fn base64_one(value: u8) -> String {
 }
 
 /// The XML-RPC text escaping `XmlRpcRequestSerializer` writes: the three
-/// entities, and a control character XML 1.0 forbids as an uppercase hex
-/// reference.
+/// entities, and a control character XML 1.0 forbids in content as an
+/// uppercase hex reference — except the three XML 1.0 allows raw in content,
+/// the tab, the line feed and the carriage return, which the writer leaves as
+/// they are.
+///
+/// The spelling is fixed by a capture and not by this function.
+/// `fixtures/login/flow/god-kill.json`'s `live-session-message-key-controls`
+/// row is the body the pin posted, read off the wire by
+/// `cargo xtask login flow generate`, for a `[Messaging] MessageKey` carrying
+/// a carriage return, a line feed, a tab, a vertical tab, a form feed, a NUL,
+/// a DEL, a no-break space and the three entity characters: its `message_key`
+/// member holds the first three raw, spells the vertical tab, the form feed
+/// and the NUL `&#xB;`, `&#xC;` and `&#x0;`, and leaves the DEL and the
+/// no-break space raw. `tests/login_flow.rs` rebuilds that body from the
+/// recorded inputs and compares it byte for byte. The response-side recording
+/// in `fixtures/login` says the same rule — `fault-set-login-level-escapes.xml`
+/// carries the carriage return, tab and line feed raw and `&#xB;`, and
+/// `fault-set-login-level-escapes-controls.xml` carries `&#x0;`, `&#x8;`,
+/// `&#xC;`, `&#x1F;` and a raw DEL — so the two serializers agree and the
+/// request side is the one this body goes through.
 fn escape(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for ch in text.chars() {
@@ -411,8 +429,10 @@ fn escape(text: &str) -> String {
             '&' => out.push_str("&amp;"),
             '<' => out.push_str("&lt;"),
             '>' => out.push_str("&gt;"),
-            '\r' => out.push_str("&#xD;"),
-            '\n' => out.push_str("&#xA;"),
+            // XML 1.0 allows #x9, #xA and #xD raw in content, and the pin's
+            // writer leaves them there; this arm has to come before the
+            // one below, which would otherwise take all three.
+            '\t' | '\n' | '\r' => out.push(ch),
             c if (c as u32) < 0x20 => out.push_str(&format!("&#x{:X};", c as u32)),
             c => out.push(c),
         }
@@ -595,11 +615,27 @@ mod tests {
         assert!(broken.len() <= 500);
     }
 
+    /// The rule `fixtures/login/flow/god-kill.json`'s
+    /// `live-session-message-key-controls` row measures: the three entities,
+    /// the tab, the line feed and the carriage return raw, every other control
+    /// below 0x20 as an uppercase hex reference with no padding, and the DEL
+    /// and the no-break space raw. The byte-for-byte comparison against the
+    /// capture is in `tests/login_flow.rs`; this is the spelling on its own.
     #[test]
     fn the_escaping_is_the_serializers() {
         assert_eq!(escape("a&b<c>d"), "a&amp;b&lt;c&gt;d");
-        assert_eq!(escape("a\r\nb"), "a&#xD;&#xA;b");
-        assert_eq!(escape("\u{b}"), "&#xB;");
+        assert_eq!(escape("a\r\nb"), "a\r\nb", "the pin posts CR and LF raw");
+        assert_eq!(escape("a\tb"), "a\tb", "the pin posts a tab raw");
+        assert_eq!(
+            escape("\u{b}\u{c}\u{0}\u{1}\u{8}\u{1f}"),
+            "&#xB;&#xC;&#x0;&#x1;&#x8;&#x1F;",
+            "the forbidden controls go out as unpadded uppercase references"
+        );
+        assert_eq!(
+            escape("\u{7f}\u{a0}e\u{301}"),
+            "\u{7f}\u{a0}e\u{301}",
+            "the DEL, the no-break space and everything above 0x20 stay raw"
+        );
     }
 
     #[test]

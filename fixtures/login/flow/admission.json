@@ -882,6 +882,55 @@
       ]
     },
     {
+      "id": "live-session-message-key-controls",
+      "rule": "the posted key carries every character the writer's escaping turns on",
+      "config": "[LoginService]\nUserAccountService = <oracle-assembly>\nAuthenticationService = <oracle-assembly>\n",
+      "config_memory": [
+        {"section": "Messaging", "key": "MessageKey", "value": "A\rB\nC\tD\u000bE\u000cF\u0000G\u007fH\u00a0I&J<K>L"}
+      ],
+      "request": {
+        "first_name": "Fixture",
+        "last_name": "Resident",
+        "passwd": "secret",
+        "start": "last",
+        "scope_id": "00000000-0000-0000-0000-000000000000",
+        "client_version": "Firestorm 7.2.0",
+        "channel": "login",
+        "mac": "02:00:00:00:00:aa",
+        "id0": "id0-01",
+        "client_ip": "192.0.2.10:50000"
+      },
+      "reply": "LLFailedLoginResponse.AlreadyLoggedInProblem",
+      "stubs": {
+        "account": {"found": true, "level": 0, "principal": "00000000-0000-4000-8000-0000000000aa", "scope": "00000000-0000-4000-8000-0000000000bb", "refuses": false},
+        "auth": {"token": "00000000-0000-4000-8000-0000000000dd", "real_id": "00000000-0000-4000-8000-0000000000ee"},
+        "grid_user": {"online": true, "last_region": "00000000-0000-4000-8000-0000000000cc", "last_position": "128.5, 130.25, 30", "last_look_at": "0, 1, 0"},
+        "region": {"answered": true, "null": false, "region_id": "00000000-0000-4000-8000-0000000000cc", "server_uri": "http://127.0.0.1:<port>/"},
+        "presence": {"sessions": 1},
+        "inventory": {"skeleton": "empty"}
+      },
+      "commands": [
+        "Users False login level login level <level> Set the minimum user level to log in -> HandleLoginCommand",
+        "Users False login reset login reset Reset the login level to allow all users -> HandleLoginCommand",
+        "Users False login text login text <text> Set the text users will see on login -> HandleLoginCommand"
+      ],
+      "calls": [
+        "IUserAccountService.GetUserAccount(00000000-0000-0000-0000-000000000000, \"Fixture\", \"Resident\")",
+        "IAuthenticationService.Authenticate(00000000-0000-4000-8000-0000000000aa, \"5ebe2294ecd0e0f08eab7690d2a6ee69\", 30, out realID=00000000-0000-4000-8000-0000000000ee)",
+        "IGridUserService.GetGridUserInfo(\"00000000-0000-4000-8000-0000000000aa\")",
+        "IPresenceService.GetAgents([\"00000000-0000-4000-8000-0000000000aa\"])",
+        "IGridService.GetRegionByUUID(00000000-0000-4000-8000-0000000000bb, 00000000-0000-4000-8000-0000000000cc)",
+        "IGridUserService.LoggedOut(\"00000000-0000-4000-8000-0000000000aa\", 00000000-0000-0000-0000-000000000000, 00000000-0000-4000-8000-0000000000cc, (128.5, 130.25, 30), (0, 1, 0))",
+        "IGridUserService.LoggedOut(\"00000000-0000-4000-8000-0000000000aa\", 00000000-0000-4000-8000-0000000000bb, 00000000-0000-4000-8000-0000000000cc, (128.5, 130.25, 30), (0, 1, 0))"
+      ],
+      "http": [
+        "{\"method\": \"grid_instant_message\", \"target\": \"http://127.0.0.1:<port>/\", \"bytes\": 1761, \"members\": [\"binary_bucket=string:AA==\", \"dialog=string:+g==\", \"from_agent_id=string:6571e388-6218-4574-87db-f9379718315e\", \"from_agent_name=string:GRID\", \"from_agent_session=string:00000000-0000-0000-0000-000000000000\", \"from_group=string:FALSE\", \"im_session_id=string:00000000-0000-0000-0000-000000000000\", \"message=string:New login detected\", \"message_key=string:A\\rB\\nC\\tD&#xB;E&#xC;F&#x0;G\\u007fH\\u00a0I&amp;J&lt;K&gt;L\", \"offline=string:AA==\", \"parent_estate_id=string:0\", \"position_x=string:0\", \"position_y=string:0\", \"position_z=string:0\", \"region_handle=i4:0\", \"region_id=string:00000000-0000-4000-8000-0000000000bb\", \"timestamp=string:1796000000\", \"to_agent_id=string:00000000-0000-4000-8000-0000000000aa\"], \"normalized_sha256\": \"0970f3d42c4f0d21c82108931f67bcf5f7621bac64e91247935ac1fce469d337\" }"
+      ],
+      "console": [
+
+      ]
+    },
+    {
       "id": "live-session-dead-region",
       "rule": "the region's ServerURI cannot be connected to",
       "config": "[LoginService]\nUserAccountService = <oracle-assembly>\nAuthenticationService = <oracle-assembly>\n",

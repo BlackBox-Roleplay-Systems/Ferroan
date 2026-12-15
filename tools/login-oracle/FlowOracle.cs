@@ -9,7 +9,6 @@ using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
-using System.Xml;
 using Nini.Config;
 using OpenMetaverse;
 using OpenSim.Framework;
@@ -94,6 +93,21 @@ static class FlowOracle
 
     /// <summary>How far the captured timestamp may sit from the oracle's clock.</summary>
     const int TimestampWindowSeconds = 600;
+
+    /// <summary>
+    /// The <c>[Messaging] MessageKey</c> the escaping case posts, carrying
+    /// every character the writer's rule turns on: a carriage return, a line
+    /// feed, a tab, the controls XML 1.0 forbids in content that the rule
+    /// escapes (vertical tab, form feed, NUL), DEL, a no-break space and the
+    /// three characters the entities stand for. The letters fix each
+    /// character's position, so a writer that escapes one the pin leaves raw,
+    /// or leaves raw one the pin escapes, or spells a reference in another
+    /// case, differs from this capture and not merely from another case's
+    /// output.
+    /// </summary>
+    static string ControlMessageKey() => string.Concat(
+        'A', (char)13, 'B', (char)10, 'C', (char)9, 'D', (char)11, 'E', (char)12,
+        'F', (char)0, 'G', (char)127, 'H', (char)0xA0, 'I', '&', 'J', '<', 'K', '>', 'L');
 
     /// <summary>
     /// How many characters of the stored welcome message the startup recording
@@ -414,7 +428,9 @@ static class FlowOracle
         var temps = new List<string>();
         try
         {
-            service = Construct(raw, temps, null);
+            // No startup case carries a value the ini format cannot hold, so
+            // the file is the whole of its config.
+            service = Construct(raw, temps, null, []);
         }
         catch (Exception e)
         {
@@ -485,11 +501,74 @@ static class FlowOracle
     {
         var rows = new List<string>();
         var bodies = new SortedDictionary<string, byte[]>(StringComparer.Ordinal);
+        var raws = new List<RawCall>();
         foreach (var (id, rule, build) in AdmissionDefinitions())
-            rows.Add(RunAdmission(id, rule, build, bodies));
+            rows.Add(RunAdmission(id, rule, build, bodies, raws));
         outputs["admission.json"] = Encoding.UTF8.GetBytes(Document(revision, "admission", rows));
+        outputs["god-kill.json"] = Encoding.UTF8.GetBytes(GodKillDocument(revision, raws));
         foreach (var (name, bytes) in bodies)
             outputs[name] = bytes;
+    }
+
+    /// <summary>
+    /// The god-kill bodies as the pin posted them, one row per
+    /// <c>grid_instant_message</c> the recording made. Each carries the key the
+    /// pin read, the two identifiers the body carries, the fixed timestamp, the
+    /// posted byte count and the folded body's own count and digest, so the
+    /// Rust side rebuilds the body from the recorded inputs and compares bytes.
+    /// </summary>
+    static string GodKillDocument(string revision, List<RawCall> raws)
+        => Document(revision, "god-kill", raws.Select(GodKillRow).ToList());
+
+    static string GodKillRow(RawCall raw)
+    {
+        var text = Encoding.UTF8.GetString(raw.Body);
+        var folded = FoldPostedBody(raw.Id, raw.Body);
+        var foldedBytes = Encoding.UTF8.GetBytes(folded);
+        var members = ParseMembers(raw.Id, text, out var method);
+        if (method != "grid_instant_message")
+            throw new InvalidOperationException(raw.Id + ": the recorded call is not the god-kill");
+        var agent = MemberValue(members, "to_agent_id");
+        var scope = MemberValue(members, "region_id");
+        // The two identifiers the body carries, checked against the recorder's
+        // own answers rather than read back out of the body the test rebuilds.
+        if (!string.Equals(agent, AgentId.ToString(), StringComparison.Ordinal))
+            throw new InvalidOperationException(raw.Id + ": the body's to_agent_id is " + agent
+                + ", not the principal the account recorder answers for");
+        if (!string.Equals(scope, ScopeId.ToString(), StringComparison.Ordinal))
+            throw new InvalidOperationException(raw.Id + ": the body's region_id is " + scope
+                + ", not the scope the account recorder answers for");
+
+        var builder = new StringBuilder();
+        builder.Append("    {\n");
+        builder.Append("      \"id\": ").Append(JsonString(raw.Id)).Append(",\n");
+        builder.Append("      \"method\": ").Append(JsonString(method)).Append(",\n");
+        builder.Append("      \"message_key\": ")
+            .Append(raw.Key is null ? "null" : JsonString(raw.Key)).Append(",\n");
+        builder.Append("      \"agent\": ").Append(JsonString(agent)).Append(",\n");
+        builder.Append("      \"scope\": ").Append(JsonString(scope)).Append(",\n");
+        builder.Append("      \"timestamp\": ").Append(JsonString(FixedTimestamp)).Append(",\n");
+        builder.Append("      \"bytes\": ")
+            .Append(raw.Body.Length.ToString(CultureInfo.InvariantCulture)).Append(",\n");
+        builder.Append("      \"folded_bytes\": ")
+            .Append(foldedBytes.Length.ToString(CultureInfo.InvariantCulture)).Append(",\n");
+        builder.Append("      \"sha256\": ").Append(JsonString(Sha256(folded))).Append(",\n");
+        builder.Append("      \"body\": ").Append(JsonString(folded)).Append("\n");
+        builder.Append("    }");
+        return builder.ToString();
+    }
+
+    /// <summary>One member's value text as the posted body spelled it.</summary>
+    static string MemberValue(List<KeyValuePair<string, string>> members, string name)
+    {
+        foreach (var pair in members)
+        {
+            if (pair.Key != name)
+                continue;
+            var parts = pair.Value.Split(':', 2);
+            return parts.Length > 1 ? parts[1] : string.Empty;
+        }
+        throw new InvalidOperationException("the posted body carries no " + name + " member");
     }
 
     static IEnumerable<(string Id, string Rule, Action<Rig> Build)> AdmissionDefinitions()
@@ -685,6 +764,23 @@ static class FlowOracle
                 rig.Region(listener: true);
             });
 
+        // The body's one free-text member, with every character the writer's
+        // rule turns on. [Messaging] MessageKey (233-235) is config-sourced
+        // text and the ini format is line-based, so the key goes in on the
+        // loaded config source: Nini-core 0.9.2.16 keeps a raw carriage return
+        // and a raw tab inside a value but refuses a line feed, and the
+        // measurement is in Ini.Memory's comment and in the manifest.
+        yield return ("live-session-message-key-controls", "the posted key carries every character the writer's escaping turns on",
+            rig =>
+            {
+                rig.Memory("Messaging", "MessageKey", ControlMessageKey());
+                rig.Account(0);
+                rig.Authenticate(Token.ToString(), RealId);
+                rig.GridUserInfo(online: true);
+                rig.PresenceAgents(1);
+                rig.Region(listener: true);
+            });
+
         yield return ("live-session-dead-region", "the region's ServerURI cannot be connected to",
             rig =>
             {
@@ -806,12 +902,20 @@ static class FlowOracle
     }
 
     static string RunAdmission(string id, string rule, Action<Rig> build,
-        SortedDictionary<string, byte[]> bodies)
+        SortedDictionary<string, byte[]> bodies, List<RawCall> raws)
     {
         using var rig = new Rig();
         build(rig);
-        return rig.Run(id, rule, bodies);
+        return rig.Run(id, rule, bodies, raws);
     }
+
+    /// <summary>
+    /// One <c>grid_instant_message</c> POST, as the writer emitted it. The body
+    /// is the posted bytes and not a re-rendering, because the rendering reads
+    /// every value through <c>InnerText</c>, which decodes a character
+    /// reference back to the character it names.
+    /// </summary>
+    sealed record RawCall(string Id, string Key, byte[] Body);
 
     // ------------------------------------------------------------------
     // the rig
@@ -850,6 +954,18 @@ static class FlowOracle
         public Rig Section(string name, string key, string value)
         {
             m_ini.Section(name, key, value);
+            return this;
+        }
+
+        /// <summary>
+        /// A row the case installs on the loaded config source rather than into
+        /// the ini text, for a value the line-based format cannot carry. See
+        /// <see cref="Ini.Memory"/>; the recording carries the row beside the
+        /// ini text as <c>config_memory</c>.
+        /// </summary>
+        public Rig Memory(string name, string key, string value)
+        {
+            m_ini.Memory(name, key, value);
             return this;
         }
 
@@ -936,7 +1052,8 @@ static class FlowOracle
             return builder.ToString();
         }
 
-        public string Run(string id, string rule, SortedDictionary<string, byte[]> bodies)
+        public string Run(string id, string rule, SortedDictionary<string, byte[]> bodies,
+            List<RawCall> raws)
         {
             // As the pin reads it, and as the fixture records it.
             var raw = m_ini.Raw();
@@ -944,7 +1061,7 @@ static class FlowOracle
             object service;
             try
             {
-                service = Construct(raw, m_temps, m_recorders);
+                service = Construct(raw, m_temps, m_recorders, m_ini.MemoryRows);
             }
             catch (Exception e)
             {
@@ -969,8 +1086,12 @@ static class FlowOracle
                 reply = ((ILoginService)service).Login(First, Last, Passwd, Start, RequestScope,
                     ClientVersion, Channel, Mac, Id0,
                     new IPEndPoint(IPAddress.Parse(CallerAddress), 50000));
+                // The key the pin read, beside the bytes it posted: the body's
+                // own message_key member is the pin's spelling of it and not the
+                // input, so the recording carries the input too.
+                var key = Field(service, "m_messageKey") as string;
                 foreach (var received in m_ini.Drain())
-                    http.Add(Capture(received, bodies));
+                    http.Add(Capture(received, bodies, raws, id, key));
             }
 
             var builder = new StringBuilder();
@@ -978,6 +1099,17 @@ static class FlowOracle
             builder.Append("      \"id\": ").Append(JsonString(id)).Append(",\n");
             builder.Append("      \"rule\": ").Append(JsonString(rule)).Append(",\n");
             builder.Append("      \"config\": ").Append(JsonString(text)).Append(",\n");
+            if (m_ini.MemoryRows.Count > 0)
+            {
+                // The rows the ini format could not carry, recorded beside the
+                // text it did carry, because the pin read both.
+                builder.Append("      \"config_memory\": [\n");
+                builder.Append(string.Join(",\n", m_ini.MemoryRows.Select(row =>
+                    "        " + JsonObj(
+                        ("section", JsonString(row.Section)),
+                        ("key", JsonString(row.Key)),
+                        ("value", JsonString(row.Value)))))).Append("\n      ],\n");
+            }
             builder.Append("      \"request\": {\n");
             builder.Append("        \"first_name\": ").Append(JsonString(First)).Append(",\n");
             builder.Append("        \"last_name\": ").Append(JsonString(Last)).Append(",\n");
@@ -1072,7 +1204,31 @@ static class FlowOracle
     sealed class Ini
     {
         readonly List<(string Section, string Key, string Value)> m_rows = [];
+        readonly List<(string Section, string Key, string Value)> m_memory = [];
         readonly List<Loopback> m_listeners = [];
+
+        /// <summary>
+        /// The rows the case installs on the loaded config source rather than
+        /// writes into the ini text, for a value the ini format cannot carry.
+        /// The file is line-based: Nini-core 0.9.2.16 keeps a raw carriage
+        /// return and a raw tab inside a value — a file row <c>MessageKey =
+        /// A</c>, CR, <c>B</c> reads back as the two letters around the CR —
+        /// but refuses a line feed: a quoted value throws <c>IniException:
+        /// Expected closing quote</c>, a backslash and an <c>n</c> stay two
+        /// characters, a leading line feed breaks the assignment and a
+        /// trailing carriage return is trimmed. <see cref="Construct"/> sets
+        /// these on the <c>IConfig</c> the pin reads at 233-235 after the
+        /// load and before the constructor runs, so the value the pin reads is
+        /// the one recorded here and not a transcription of it.
+        /// </summary>
+        public Ini Memory(string name, string key, string value)
+        {
+            m_memory.Add((name, key, value));
+            return this;
+        }
+
+        /// <summary>The in-memory rows, in the order the case added them.</summary>
+        public IReadOnlyList<(string Section, string Key, string Value)> MemoryRows => m_memory;
 
         /// <summary>The two keys the constructor requires (237-238).</summary>
         public Ini Required() => Set("UserAccountService", PluginPath())
@@ -1700,7 +1856,18 @@ static class FlowOracle
     // the recording's helpers
     // ------------------------------------------------------------------
 
-    static object Construct(string iniText, List<string> temps, Recorders recorders)
+    /// <summary>
+    /// Stands the pin's real <c>LLLoginService</c> up over one case's ini text.
+    /// </summary>
+    /// <param name="memory">
+    /// The rows the case installs on the loaded config source instead of the
+    /// ini text, for a value the line-based format cannot carry
+    /// (<see cref="Ini.Memory"/>). They are set after the load and before the
+    /// constructor runs, so the value the pin reads at 233-235 is the recorded
+    /// one; an empty list leaves the file as the whole of the config.
+    /// </param>
+    static object Construct(string iniText, List<string> temps, Recorders recorders,
+        IReadOnlyList<(string Section, string Key, string Value)> memory)
     {
         // The pin registers its console commands once per process
         // (LLLoginService.cs 289-293 and the static Initialized at 51), so the
@@ -1717,6 +1884,18 @@ static class FlowOracle
         temps.Add(path);
         var source = new IniConfigSource();
         source.Load(path);
+        foreach (var (section, key, value) in memory)
+        {
+            // A section the file never named is added here, because the pin's
+            // own read at 233-235 tests Configs["Messaging"] for null and
+            // leaves m_messageKey alone when it is. AddConfig answers a
+            // ConfigBase and the file's own sections are IniConfigs; both are
+            // the IConfig the pin reads through.
+            IConfig config = source.Configs[section] ?? source.AddConfig(section);
+            if (config is null)
+                throw new InvalidOperationException("Nini answered no config for [" + section + "]");
+            config.Set(key, value);
+        }
         var service = new LLLoginService(source, null, null);
         recorders?.Install(service);
         return service;
@@ -1903,7 +2082,12 @@ static class FlowOracle
                 case '\r': builder.Append("\\r"); break;
                 case '\t': builder.Append("\\t"); break;
                 default:
-                    if (c < ' ')
+                    // Every control and every DEL is escaped, and so is every
+                    // character past ASCII: the escaping case's key carries a
+                    // raw DEL and a no-break space the pin posted, and an
+                    // invisible byte in a byte-compared fixture is one an editor
+                    // can drop without the diff showing it.
+                    if (c < ' ' || c >= 0x7F)
                         builder.Append("\\u").Append(((int)c).ToString("x4", CultureInfo.InvariantCulture));
                     else
                         builder.Append(c);
@@ -1992,6 +2176,28 @@ static class FlowOracle
         builder.Append("randomizes string hashes, so the pin's own order is not fixed either.\n");
         builder.Append("The tags, the values and the member set are the pin's.\n");
         builder.Append("\n");
+        builder.Append("god-kill.json is the same POSTs a second time, as the writer emitted\n");
+        builder.Append("them and not as a document reads them: one row per grid_instant_message,\n");
+        builder.Append("carrying the key the pin read from [Messaging] MessageKey (233-235), the\n");
+        builder.Append("body's own to_agent_id and region_id checked against the recorders' answers,\n");
+        builder.Append("the fixed timestamp, the posted byte count, the folded body's byte count and\n");
+        builder.Append("digest, and the folded body itself. The fold is over the bytes and not over a\n");
+        builder.Append("parsed document, because a parsed value read through InnerText decodes a\n");
+        builder.Append("character reference back to the character it names and the rendering writes it\n");
+        builder.Append("raw, which is the one distinction this file exists to keep: god-kill-request.xml\n");
+        builder.Append("is written from the first POST whose bytes hold no reference and no byte the\n");
+        builder.Append("rendering would not reproduce.\n");
+        builder.Append("\n");
+        builder.Append("The escaping case's [Messaging] MessageKey is installed on the loaded config\n");
+        builder.Append("source through IniConfig.Set rather than parsed out of the ini text, and the\n");
+        builder.Append("case's row in admission.json carries it as config_memory beside the text the\n");
+        builder.Append("file held. The ini format is line-based: Nini-core 0.9.2.16 was measured to\n");
+        builder.Append("keep a raw carriage return and a raw tab inside a value, and to refuse a line\n");
+        builder.Append("feed three ways — a quoted value throws IniException \"Expected closing quote\",\n");
+        builder.Append("a backslash and an n stay two characters, a leading line feed breaks the\n");
+        builder.Append("assignment, and a trailing carriage return is trimmed. The constructor reads\n");
+        builder.Append("the same IConfig either way, so what the pin read is what the recording carries.\n");
+        builder.Append("\n");
         builder.Append("The oversized welcome body is recorded as its byte length and its digest,\n");
         builder.Append("not as a megabyte of text: a message over 256 characters is carried as that\n");
         builder.Append("prefix with welcome_truncated true beside its byte length and digest.\n");
@@ -2005,10 +2211,11 @@ static class FlowOracle
     }
 
     /// <summary>One recorded HTTP exchange, normalised for the fixture.</summary>
-    static string Capture(Loopback.Received received, SortedDictionary<string, byte[]> bodies)
+    static string Capture(Loopback.Received received, SortedDictionary<string, byte[]> bodies,
+        List<RawCall> raws, string id, string key)
     {
         var body = Encoding.UTF8.GetString(received.Body);
-        var members = ParseMembers(body, out var method);
+        var members = ParseMembers(id, body, out var method);
         members = method is null ? members : NormalizeMembers(method, members);
         var normalized = method is null ? body : RenderCall(method, members);
         var builder = new StringBuilder();
@@ -2021,29 +2228,186 @@ static class FlowOracle
                 .Select(pair => JsonString(pair.Key + "=" + pair.Value))))
             .Append("], \"normalized_sha256\": ").Append(JsonString(Sha256(normalized)))
             .Append(" }");
-        if (method == "grid_instant_message" && !bodies.ContainsKey("god-kill-request.xml"))
-            bodies["god-kill-request.xml"] = Encoding.UTF8.GetBytes(normalized);
+        if (method == "grid_instant_message")
+        {
+            // The posted bytes, beside the rendering: god-kill.json carries
+            // every one of them and god-kill-request.xml carries the first
+            // whose rendering the parser leaves alone.
+            raws.Add(new RawCall(id, key, received.Body));
+            if (RenderingSurvivesTheParser(received.Body) && !bodies.ContainsKey("god-kill-request.xml"))
+                bodies["god-kill-request.xml"] = Encoding.UTF8.GetBytes(normalized);
+        }
         return builder.ToString();
     }
 
-    /// <summary>Reads the method name and the member list out of a call body.</summary>
-    static List<KeyValuePair<string, string>> ParseMembers(string body, out string method)
+    /// <summary>
+    /// True when a posted body is one the normalized rendering reproduces.
+    /// <see cref="ParseMembers"/> reads every value with <c>InnerText</c>,
+    /// which decodes a character reference back to the character it names, and
+    /// <see cref="RenderCall"/> writes that character raw, so a body carrying a
+    /// reference or a byte outside what the writer leaves raw would come out of
+    /// the rendering with the spelling the recording exists to keep gone.
+    /// </summary>
+    static bool RenderingSurvivesTheParser(byte[] body)
+    {
+        foreach (var b in body)
+        {
+            if (b >= 0x7F)
+                return false;
+            if (b < 0x20 && b is not (0x09 or 0x0A or 0x0D))
+                return false;
+        }
+        return !Encoding.UTF8.GetString(body).Contains("&#", StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A posted body as the writer emitted it, with the two things a recording
+    /// cannot leave live folded: the wall-clock timestamp replaced by
+    /// <see cref="FixedTimestamp"/> after the captured value is checked against
+    /// the oracle's clock, and the members put in ordinal order, because a
+    /// <c>Hashtable</c> of strings enumerates in a per-process order. The fold
+    /// is over the bytes and not over a parsed document, for the reason
+    /// <see cref="RenderingSurvivesTheParser"/> gives. The split is asserted to
+    /// consume the whole struct, so a shape the writer did not produce fails
+    /// the run instead of recording a fragment.
+    /// </summary>
+    static string FoldPostedBody(string id, byte[] body)
+    {
+        const string Timestamp = "<member><name>timestamp</name><value><string>";
+
+        var (prefix, blocks, suffix) = SplitCall(id, Encoding.UTF8.GetString(body));
+
+        int replaced = 0;
+        foreach (var block in blocks)
+        {
+            if (!block.StartsWith(Timestamp, StringComparison.Ordinal))
+                continue;
+            int stop = block.IndexOf("</string></value></member>", StringComparison.Ordinal);
+            if (stop < 0)
+                throw new InvalidOperationException(id + ": the timestamp member does not close");
+            var observed = block[Timestamp.Length..stop];
+            var seconds = long.TryParse(observed, NumberStyles.Integer,
+                CultureInfo.InvariantCulture, out var parsed) ? parsed : -1L;
+            var now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            if (Math.Abs(now - seconds) > TimestampWindowSeconds)
+                throw new InvalidOperationException(id + ": the captured grid_instant_message timestamp "
+                    + observed + " is " + Math.Abs(now - seconds)
+                    + " s from the oracle's clock, outside the "
+                    + TimestampWindowSeconds.ToString(CultureInfo.InvariantCulture) + " s window");
+            replaced++;
+        }
+        if (replaced != 1)
+            throw new InvalidOperationException(id + ": the body carries " + replaced + " timestamp members");
+
+        // Rebuilt rather than edited in place, so the substitution is over the
+        // one member and nothing else moves.
+        for (int i = 0; i < blocks.Count; i++)
+        {
+            if (!blocks[i].StartsWith(Timestamp, StringComparison.Ordinal))
+                continue;
+            int stop = blocks[i].IndexOf("</string></value></member>", StringComparison.Ordinal);
+            blocks[i] = Timestamp + FixedTimestamp + blocks[i][stop..];
+        }
+        blocks.Sort((left, right) =>
+            string.CompareOrdinal(MemberName(id, left), MemberName(id, right)));
+        return prefix + string.Concat(blocks) + suffix;
+    }
+
+    /// <summary>
+    /// Splits a call body into the bytes up to and including its struct's open
+    /// tag, the member blocks between that and the close tag, and the bytes
+    /// from the close tag on. The split is asserted to consume the whole
+    /// struct, so a shape the writer did not produce fails the run instead of
+    /// recording a fragment.
+    /// </summary>
+    static (string Prefix, List<string> Blocks, string Suffix) SplitCall(string id, string text)
+    {
+        const string Struct = "<struct>";
+        const string CloseStruct = "</struct>";
+        const string Open = "<member><name>";
+        const string Close = "</member>";
+
+        int start = text.IndexOf(Struct, StringComparison.Ordinal);
+        int end = text.IndexOf(CloseStruct, StringComparison.Ordinal);
+        if (start < 0 || end < start)
+            throw new InvalidOperationException(id + ": the posted body holds no struct");
+        string middle = text[(start + Struct.Length)..end];
+
+        var blocks = new List<string>();
+        int at = 0;
+        while (true)
+        {
+            int open = middle.IndexOf(Open, at, StringComparison.Ordinal);
+            if (open < 0)
+                break;
+            int close = middle.IndexOf(Close, open, StringComparison.Ordinal);
+            if (close < 0)
+                throw new InvalidOperationException(id + ": a member of the struct does not close");
+            blocks.Add(middle[open..(close + Close.Length)]);
+            at = close + Close.Length;
+        }
+        if (at != middle.Length)
+            throw new InvalidOperationException(id + ": " + (middle.Length - at)
+                + " bytes of the struct sit outside a member");
+        if (blocks.Count is 0 or > 64)
+            throw new InvalidOperationException(id + ": the struct holds " + blocks.Count + " members");
+        return (text[..(start + Struct.Length)], blocks, text[end..]);
+    }
+
+    /// <summary>
+    /// One member block as its three parts. The value text is what the writer
+    /// put between the value's open and close tags and not a document's reading
+    /// of it, so a character reference is recorded as the reference.
+    /// </summary>
+    static (string Name, string Tag, string Text) MemberParts(string id, string block)
+    {
+        const string Open = "<member><name>";
+        const string Value = "</name><value><";
+        const string Close = "</value></member>";
+
+        int nameEnd = block.IndexOf(Value, Open.Length, StringComparison.Ordinal);
+        if (nameEnd < 0)
+            throw new InvalidOperationException(id + ": a member block names no value");
+        int tagEnd = block.IndexOf('>', nameEnd + Value.Length);
+        if (tagEnd < 0)
+            throw new InvalidOperationException(id + ": a member's value opens no tag");
+        string tag = block[(nameEnd + Value.Length)..tagEnd];
+        string close = "</" + tag + ">" + Close;
+        int stop = block.IndexOf(close, tagEnd + 1, StringComparison.Ordinal);
+        if (stop < 0)
+            throw new InvalidOperationException(id + ": a " + tag + " member does not close");
+        return (block[Open.Length..nameEnd], tag, block[(tagEnd + 1)..stop]);
+    }
+
+    /// <summary>The name one member block carries.</summary>
+    static string MemberName(string id, string block) => MemberParts(id, block).Name;
+
+    /// <summary>
+    /// Reads the method name and the member list out of a call body. Both are
+    /// read as bytes and not as a document: a member's value is recorded with
+    /// the characters the writer emitted, reference included, because the
+    /// reference and the character it names are different bytes on the wire and
+    /// telling them apart is what the recording is for.
+    /// </summary>
+    static List<KeyValuePair<string, string>> ParseMembers(string id, string body, out string method)
     {
         var members = new List<KeyValuePair<string, string>>();
         method = null;
-        var document = new XmlDocument();
-        document.LoadXml(body);
-        method = document.SelectSingleNode("//methodName")?.InnerText;
-        var nodes = document.SelectNodes("//struct/member");
-        if (nodes is not null)
+        int nameStart = body.IndexOf("<methodName>", StringComparison.Ordinal);
+        if (nameStart >= 0)
         {
-            foreach (XmlNode member in nodes)
+            int nameEnd = body.IndexOf("</methodName>", nameStart, StringComparison.Ordinal);
+            if (nameEnd < 0)
+                throw new InvalidOperationException(id + ": the body names no method close");
+            method = body[(nameStart + "<methodName>".Length)..nameEnd];
+        }
+        if (body.Contains("<struct>", StringComparison.Ordinal))
+        {
+            var (_, blocks, _) = SplitCall(id, body);
+            foreach (var block in blocks)
             {
-                var name = member.SelectSingleNode("name")?.InnerText ?? string.Empty;
-                var value = member.SelectSingleNode("value/*");
-                members.Add(new(name, value is null
-                    ? string.Empty
-                    : value.Name + ":" + value.InnerText));
+                var (name, tag, text) = MemberParts(id, block);
+                members.Add(new(name, tag + ":" + text));
             }
         }
         return members;
@@ -2080,7 +2444,15 @@ static class FlowOracle
     }
 
     /// <summary>
-    /// Re-emits a captured call body with its members in ordinal order.
+    /// Re-emits a captured call body with its members in ordinal order. A
+    /// member's name and value go out exactly as <see cref="ParseMembers"/>
+    /// read them, which is as the writer emitted them: re-escaping here would
+    /// turn the <c>&amp;amp;</c> of a value that already carried <c>&amp;amp;</c>
+    /// into a spelling the pin never posted. The rendering's own line breaks are
+    /// the fixture writer's and not the wire's, which is why
+    /// <c>tests/login_flow.rs</c> removes them before comparing bytes, and why
+    /// <see cref="RenderingSurvivesTheParser"/> keeps a body whose values carry
+    /// a control character or a reference out of the file this produces.
     /// </summary>
     static string RenderCall(string method, List<KeyValuePair<string, string>> members)
     {
@@ -2093,8 +2465,8 @@ static class FlowOracle
             var parts = pair.Value.Split(':', 2);
             var tag = parts[0];
             var text = parts.Length > 1 ? parts[1] : string.Empty;
-            builder.Append("<member><name>").Append(Escape(pair.Key)).Append("</name><value><")
-                .Append(tag).Append('>').Append(Escape(text)).Append("</").Append(tag)
+            builder.Append("<member><name>").Append(pair.Key).Append("</name><value><")
+                .Append(tag).Append('>').Append(text).Append("</").Append(tag)
                 .Append("></value></member>\n");
         }
         builder.Append("</struct></value></param></params></methodCall>\n");

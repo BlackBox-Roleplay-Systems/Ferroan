@@ -64,7 +64,7 @@ cargo xtask login flow verify
   `[LoginService]` beating `[Hypergrid]` and `[Startup]` for `GatekeeperURI`,
   which is what `Util.GetConfigVarFromSections` (2154–2174) does by carrying the
   running value as the next section's default.
-- `flow/admission.json` — thirty-four cases, each carrying the config, the eleven
+- `flow/admission.json` — thirty-five cases, each carrying the config, the eleven
   `Login` arguments, the reply, the three console commands the constructor
   registered, the ordered call log of every service call the admission made and
   every HTTP request it sent. The reply is named by the
@@ -77,7 +77,14 @@ cargo xtask login flow verify
   rule at 489 is recorded four ways, the plain refusal beside the braced and
   the `urn:uuid:` spellings the pin's `UUID.TryParse` takes and the dashed
   form it refuses. Seven `SetLevel` cases and one console case share the file
-  and are checked by their own tests.
+  and are checked by their own tests. The thirty-fifth is
+  `live-session-message-key-controls`, whose `[Messaging] MessageKey` carries a
+  carriage return, a line feed, a tab, a vertical tab, a form feed, a NUL, a
+  DEL, a no-break space and the three entity characters; the ini format is
+  line-based and Nini-core 0.9.2.16 refuses a line feed inside a value, so the
+  case carries the key as a `config_memory` row the oracle installed on the
+  loaded config source before the constructor read it, beside the ini text the
+  file held.
   Each case also carries the `stubs` block its stubs were configured with — the
   account's level, principal, scope and refusal, the token and real id, the
   GridUser record, the region's shape and URI, the presence count and the
@@ -96,9 +103,24 @@ cargo xtask login flow verify
   returned), and `message_key` present only when `[Messaging]` holds one — the
   no-key case is in `admission.json` with seventeen members against this one's
   eighteen.
+- `flow/god-kill.json` — the same POSTs a second time, as the writer emitted
+  them and not as a document reads them: one row per `grid_instant_message`,
+  carrying the key the pin read, the body's own `to_agent_id` and `region_id`
+  checked against the recorders' answers, the fixed timestamp, the posted byte
+  count, the folded body's byte count and digest, and the folded body itself.
+  This is the evidence for the **escaping**: the file above is re-rendered from
+  a parsed document, and a parsed value read through `InnerText` decodes a
+  character reference back to the character it names, so it cannot tell `&#xD;`
+  from a carriage return. The pin posts the carriage return, the line feed and
+  the tab **raw**, spells the vertical tab, the form feed and the NUL `&#xB;`,
+  `&#xC;` and `&#x0;` — uppercase, unpadded — and leaves the DEL and the
+  no-break space raw, which is the rule `crates/ferroan-services/src/login/god_kill.rs`'s
+  `escape()` now carries and `every_posted_god_kill_body_is_the_pin_s` compares
+  byte for byte. The response-side recording above says the same rule, so the
+  two serializers of `xmlrpc.dll` agree.
 - `flow/manifest.txt` — the revision and every member the recording fixes
   rather than captures.
 
-`flow/` holds exactly those four files and `flow verify` fails on a stray one.
+`flow/` holds exactly those five files and `flow verify` fails on a stray one.
 
 The identities are fixed test values. No live grid or real account is involved.

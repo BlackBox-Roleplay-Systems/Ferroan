@@ -55,7 +55,10 @@
 //! exchange and the console transcript. `tests/login_flow.rs` feeds Ferroan
 //! those same inputs through [`startup::open`] and [`native::LLLoginService`]
 //! and compares its outputs against them; [`god_kill`]'s body is compared
-//! against `flow/god-kill-request.xml`, the pin's own POST. The row's
+//! against `flow/god-kill-request.xml`, the pin's own POST, and byte for byte
+//! against `flow/god-kill.json`, the same POSTs as the writer emitted them —
+//! the file that fixes the escaping, because a rendering read through a
+//! document decodes a character reference back to the character it names. The row's
 //! admission stops at `LLLoginService.cs` 522 and the pin's does not, so the
 //! nine recorded cases that reach the inventory service are compared against
 //! the recording's prefix and answered with [`Admitted`]; the boundary is
