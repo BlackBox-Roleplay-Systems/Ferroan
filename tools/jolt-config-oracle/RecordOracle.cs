@@ -310,6 +310,10 @@ static partial class RecordOracle
         manifest.Append("avatar-stand-60").Append('\n');
         manifest.Append("avatar-stairs").Append('\n');
         manifest.Append("avatar-loose-gate").Append('\n');
+        // Q195 (P3.75): the two shuttle channels — the rider on the keyframed
+        // deck, standing and dropped.
+        manifest.Append("shuttle-keyframed-0").Append('\n');
+        manifest.Append("shuttle-keyframed-2.5-drop2.6").Append('\n');
         manifest.Append("sit-ray").Append('\n');
         manifest.Append("inertia").Append('\n');
         manifest.Append("fast-body").Append('\n');
@@ -527,6 +531,14 @@ static partial class RecordOracle
         string avatarLooseGate = AvatarLooseGateText();
         RejectMachinePaths(avatarLooseGate, reference);
         File.WriteAllText(Path.Combine(directory, "avatar-loose-gate.txt"), avatarLooseGate);
+        // Q195 (P3.75): the two shuttle channels — the rider on the keyframed
+        // deck, standing and dropped.
+        string shuttleStand = AvatarShuttleStandText();
+        RejectMachinePaths(shuttleStand, reference);
+        File.WriteAllText(Path.Combine(directory, "shuttle-keyframed-0.txt"), shuttleStand);
+        string shuttleDrop = AvatarShuttleDropText();
+        RejectMachinePaths(shuttleDrop, reference);
+        File.WriteAllText(Path.Combine(directory, "shuttle-keyframed-2.5-drop2.6.txt"), shuttleDrop);
         string sitRay = SitRayText();
         RejectMachinePaths(sitRay, reference);
         File.WriteAllText(Path.Combine(directory, "sit-ray.txt"), sitRay);

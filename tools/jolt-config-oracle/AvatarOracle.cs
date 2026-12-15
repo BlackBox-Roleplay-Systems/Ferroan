@@ -1522,6 +1522,12 @@ static partial class RecordOracle
         /// <summary>The run's avatar actor, the latch bit's owner.</summary>
         internal object Actor;
 
+        /// <summary>Q195 (P3.75): attach to the run's second actor instead of
+        /// its first. The shuttle scenario makes the deck the actor and the
+        /// avatar the second actor (ShuttleScenarios.Ride's Setup), so its
+        /// capture attaches here to `run.Other`.</summary>
+        internal bool AttachOther;
+
         /// <summary>The descriptor and intent block, read while the run is alive.</summary>
         internal string CharacterBlock;
 
@@ -1557,10 +1563,16 @@ static partial class RecordOracle
         {
             if (run.PhysicsScene is not JoltScene scene)
                 throw new InvalidOperationException(scenarioName + " scene was not Jolt");
-            Actor = run.Actor;
+            // Q195 (P3.75): the shuttle's avatar is the run's second actor,
+            // its deck the first, so the target is a field and not the actor.
+            object target = AttachOther ? run.Other : run.Actor;
+            if (target is null)
+                throw new InvalidOperationException(
+                    scenarioName + (AttachOther ? " run has no rider" : " run has no actor"));
+            Actor = target;
             Backend = Member(scene, "_backend") as IPhysicsBackend
                 ?? throw new InvalidOperationException(scenarioName + " backend is missing");
-            if (!HasCharacter(run.Actor))
+            if (!HasCharacter(target))
             {
                 // avatar-stand-up-inside adds its avatar mid-run, at 1 s, as
                 // ScenePresence.StandUp places one with no clearance check;
@@ -1568,7 +1580,7 @@ static partial class RecordOracle
                 Pending = (scenarioName, run);
                 return;
             }
-            object character = Member(run.Actor, "_character");
+            object character = Member(target, "_character");
             object value = Member(character, "Value");
             if (value is not uint handle)
                 throw new InvalidOperationException(scenarioName + " character handle is not a uint");
@@ -1906,5 +1918,266 @@ static partial class RecordOracle
             Buffer.BlockCopy(le, 0, bytes, i * sizeof(float), sizeof(float));
         }
         return Convert.ToHexString(SHA256.HashData(bytes));
+    }
+
+    // Q195 (P3.75): the shuttle channels — a rider on a deck that keyframed
+    // motion moves. The run is the harness's own shuttle scenario
+    // (ShuttleScenarios.Ride), keyframed: the deck is a non-physical prim moved
+    // along a speed profile by a position set every 50 ms with
+    // PhysicsActor.MovedByKeyframedMotion on, as core plays llSetKeyframedMotion
+    // (JoltPrim.Kinematic.cs 9-31). It runs at physics rate 0 — one step per
+    // 1/11 s heartbeat — under the VehicleBehaviour key the rig's runs set
+    // (KinematicTestRig.Run), the shipped default (JoltConfig.cs 66), and
+    // ShippedConfig's own keys, as the rig's do.
+    //
+    // The deck is the run's actor and the avatar its second actor (Ride's
+    // Setup), so a sample's Position is the deck and Other the avatar — the
+    // reverse of the avatar-platform channels. The capture attaches to the
+    // second actor (AvatarCapture.AttachOther). Three series are read per
+    // heartbeat, each where the harness reads:
+    //   - the state line, the avatar's, in the avatar-platform format: state 0
+    //     at creation, state k after heartbeat k-1;
+    //   - the body line, the deck's body: the handle its actor holds (the
+    //     backend's table handle — CreateBody returns `new BodyId(handle)`,
+    //     JoltPhysicsBackend.cs 2169, the space the state line's ground field
+    //     and the Rust side's body read answer in), its position, its linear
+    //     velocity and its awake bit. The handle steps a generation when the
+    //     hint recreates the body (on, and off again at EndHint), the pose
+    //     trails the object's set pose by the follow band while the body is
+    //     tracked, and the velocity is what the move gave it: together the
+    //     three are the support mechanism's own trace. The deck's object pose —
+    //     the prim's `_position` cache, the last set — is in the sample line.
+    //     Its velocity cache is not: a kinematic prim's drain skips
+    //     (JoltPrim.cs 681-682), so the cache holds the zero it was born with
+    //     and says nothing the body line does not; the deck's IsColliding is
+    //     not carried either — it is BodyHadContact (2975-2985), the contact
+    //     listener's per-step bookkeeping, which belongs to the contact row
+    //     (P3.14c) and not to this one.
+    //   - the sample line, both objects: the deck's object pose, the avatar's
+    //     object pose and reported velocity, and the engine's awake count.
+    //
+    // After the run the pin's own figures (ShuttleScenarios.Measure 296-340)
+    // are recorded as double hex bits: the row's closure (RiderOnMovingDeckTests.cs
+    // 63-66 — on at the end, the deck's stop time known, the rider's speed
+    // against the stopped deck under 0.3 m/s, no lost contact) is asserted on
+    // the Rust side against them and against the Rust replay's own measure of
+    // the same samples.
+    //
+    // Two channels: `shuttle-keyframed-0`, the rider standing at the deck's
+    // middle — support retained throughout; and `shuttle-keyframed-2.5-drop2.6`,
+    // the rider 2.5 m ahead of the middle and 2.6 m above the deck — it falls
+    // and lands on the moving deck, support lost and then retained. The
+    // physical-sled, linkset and region-crossing variants of the scenario are
+    // other rows' (the sled is the vehicle row, P3.20b+; the crossing is the
+    // scene-level border mechanics), and the keyframed variant is what this
+    // row's hint port moves. Two reads of each must agree byte for byte.
+    static string AvatarShuttleStandText()
+    {
+        string first = CaptureShuttle(0f, 0f);
+        string second = CaptureShuttle(0f, 0f);
+        if (!string.Equals(first, second, StringComparison.Ordinal))
+            throw new InvalidOperationException("shuttle-keyframed-0 recording differed between two reads");
+        return first;
+    }
+
+    static string AvatarShuttleDropText()
+    {
+        string first = CaptureShuttle(2.5f, 2.6f);
+        string second = CaptureShuttle(2.5f, 2.6f);
+        if (!string.Equals(first, second, StringComparison.Ordinal))
+            throw new InvalidOperationException("shuttle-keyframed-2.5-drop2.6 recording differed between two reads");
+        return first;
+    }
+
+    static string CaptureShuttle(float ahead, float drop)
+    {
+        NativeIdentity native = RequireAnchor();
+        var capture = new ShuttleCapture { Ahead = ahead, Drop = drop };
+        Scenario source = ShuttleScenarios.Ride(false, ahead, drop: drop);
+        var scenario = new Scenario
+        {
+            Name = source.Name,
+            Description = source.Description,
+            Slopes = source.Slopes,
+            UsesSlope = source.UsesSlope,
+            DefaultDuration = source.DefaultDuration,
+            DefaultHold = source.DefaultHold,
+            World = source.World,
+            Setup = run =>
+            {
+                source.Setup(run);
+                capture.Attach(source.Name, run);
+            },
+            Input = run =>
+            {
+                source.Input(run);
+                capture.BeforeHeartbeat();
+            },
+            Steady = source.Steady,
+            SteadyFromPath = source.SteadyFromPath,
+            Gap = source.Gap,
+            PassedThrough = source.PassedThrough,
+            UsesShot = source.UsesShot,
+            AllowsTerrainFile = source.AllowsTerrainFile,
+        };
+        var options = new HarnessOptions { RateHz = 11.0, PhysicsRateHz = 0 };
+        options.Jolt["VehicleBehaviour"] = "InWorldz";
+        RunResult result = Harness.Run(scenario, options);
+        ConfirmLoaded(native);
+        capture.Finish(source.Name, result);
+        return capture.Text(source.Name, result, native);
+    }
+
+    static string F64(double value) =>
+        BitConverter.DoubleToInt64Bits(value).ToString("X16", CultureInfo.InvariantCulture);
+
+    /// <summary>The shuttle run's capture: the avatar's own lines through an
+    /// inner AvatarCapture attached to the run's second actor, the deck body's
+    /// line per heartbeat, and the pin's figures after the run.</summary>
+    sealed class ShuttleCapture
+    {
+        internal readonly AvatarCapture Avatar = new();
+        internal float Ahead;
+        internal float Drop;
+        internal Run Run;
+        internal readonly List<string> Bodies = new();
+        internal ShuttleScenarios.Figures Figures;
+
+        internal void Attach(string scenarioName, Run run)
+        {
+            if (run.Other is null)
+                throw new InvalidOperationException(scenarioName + " run has no rider");
+            Avatar.AttachOther = true;
+            Avatar.Attach(scenarioName, run);
+            Run = run;
+        }
+
+        // The harness calls Input before every heartbeat, so this reads what the
+        // coming step sees: the state line is the avatar's and the body line the
+        // deck's, after the hint toggle and the pose sets this heartbeat's Input
+        // made (a toggle recreates the body inside the Input, so the handle the
+        // line carries is the new one and the pose the old body's).
+        internal void BeforeHeartbeat()
+        {
+            Avatar.BeforeHeartbeat();
+            CaptureBody();
+        }
+
+        private void CaptureBody()
+        {
+            IPhysicsBackend backend = Avatar.Backend
+                ?? throw new InvalidOperationException("shuttle backend was never attached");
+            BodyId deck = (BodyId)Member(Run.Actor, "_body");
+            if (!backend.TryGetBodyState(deck, out BodyState state))
+                throw new InvalidOperationException("deck body state is missing");
+            var words = new List<string>
+            {
+                "body", Bodies.Count.ToString(CultureInfo.InvariantCulture),
+                "handle", deck.Value.ToString(CultureInfo.InvariantCulture),
+                "px", F(state.Position.X), "py", F(state.Position.Y), "pz", F(state.Position.Z),
+                "vx", F(state.LinearVelocity.X), "vy", F(state.LinearVelocity.Y), "vz", F(state.LinearVelocity.Z),
+                "active", (state.Flags & BodyStateFlags.Active) != 0 ? "1" : "0",
+            };
+            Bodies.Add(string.Join(' ', words));
+        }
+
+        internal void Finish(string scenarioName, RunResult result)
+        {
+            Avatar.Finish(scenarioName, result);
+            int frames = result.Samples.Count;
+            if (Bodies.Count != Avatar.States.Count)
+                throw new InvalidOperationException(
+                    scenarioName + " captured " + Bodies.Count.ToString(CultureInfo.InvariantCulture)
+                    + " body lines for " + Avatar.States.Count.ToString(CultureInfo.InvariantCulture) + " states");
+            if (frames != Avatar.States.Count)
+                throw new InvalidOperationException(
+                    scenarioName + " produced " + frames.ToString(CultureInfo.InvariantCulture)
+                    + " samples for " + Avatar.States.Count.ToString(CultureInfo.InvariantCulture) + " states");
+            Figures = ShuttleScenarios.Measure(result);
+        }
+
+        internal string Text(string scenarioName, RunResult result, NativeIdentity native)
+        {
+            var text = new StringBuilder();
+            text.Append(FormatLine).Append('\n');
+            text.Append("channel harness\n");
+            text.Append("scenario ").Append(scenarioName).Append('\n');
+            // The course is the flat one (the shuttle scenario takes no slope),
+            // as the avatar channels' zero-slope lines carry.
+            text.Append("slope ").Append(F(0f)).Append('\n');
+            text.Append("rate_hz ").Append(result.RateHz.ToString("R", CultureInfo.InvariantCulture)).Append('\n');
+            text.Append("physics_rate_hz ").Append(result.PhysicsRateHz.ToString("R", CultureInfo.InvariantCulture)).Append('\n');
+            // The span the lines cover: 686 heartbeats of 1/11 s, which is not a
+            // whole number of seconds. The line is the same quotient the
+            // avatar channels write; the shuttle replay reads `frames` and not
+            // this.
+            text.Append("duration ").Append((Avatar.States.Count / result.RateHz)
+                .ToString("R", CultureInfo.InvariantCulture)).Append('\n');
+            text.Append("frames ").Append(Avatar.States.Count.ToString(CultureInfo.InvariantCulture)).Append('\n');
+            text.Append("reads 2\n");
+            text.Append("vehicle_behaviour InWorldz\n");
+            // The scenario's own constants as the bits the run used: the Rust
+            // replay ports ShuttleScenarios' arithmetic and drives these, and
+            // checks the header against its own before a line is compared.
+            text.Append("shuttle ahead ").Append(F(Ahead)).Append('\n');
+            text.Append("shuttle drop ").Append(F(Drop)).Append('\n');
+            text.Append("shuttle deck_side ").Append(F(ShuttleScenarios.DeckSide)).Append('\n');
+            text.Append("shuttle deck_thickness ").Append(F(ShuttleScenarios.DeckThickness)).Append('\n');
+            text.Append("shuttle distance ").Append(F(ShuttleScenarios.Distance)).Append('\n');
+            text.Append("shuttle cruise ").Append(F(ShuttleScenarios.Cruise)).Append('\n');
+            text.Append("shuttle ramp ").Append(F(ShuttleScenarios.Ramp)).Append('\n');
+            text.Append("shuttle min_speed ").Append(F(ShuttleScenarios.MinSpeed)).Append('\n');
+            text.Append("shuttle linear_acceleration ").Append(F(ShuttleScenarios.LinearAcceleration)).Append('\n');
+            text.Append("shuttle start_x ").Append(F(ShuttleScenarios.InRegionStartX)).Append('\n');
+            text.Append("shuttle start_y ").Append(F(ShuttleScenarios.StartY)).Append('\n');
+            text.Append("shuttle settle_seconds ").Append(F64(ShuttleScenarios.SettleSeconds)).Append('\n');
+            text.Append("shuttle wait_seconds ").Append(F64(ShuttleScenarios.WaitSeconds)).Append('\n');
+            text.Append("shuttle keyframe_interval ").Append(F64(ShuttleScenarios.KeyframeInterval)).Append('\n');
+            text.Append("shuttle trail_seconds ").Append(F64(ShuttleScenarios.TrailSeconds)).Append('\n');
+            // The shuttle scenario sets no Steady predicate, so both measures
+            // are the NaN the harness reports; the lines are the avatar
+            // channels' own and say so.
+            text.Append("steady ").Append(F(result.Summary.SteadySpeed)).Append('\n');
+            text.Append("steady_horizontal ").Append(F(result.Summary.SteadyHorizontalSpeed)).Append('\n');
+            text.Append("baseline ").Append(Baseline).Append('\n');
+            text.Append("heartbeat 1/11\n");
+            text.Append("native_file ").Append(native.File).Append('\n');
+            text.Append("native_size ").Append(native.Bytes.ToString(CultureInfo.InvariantCulture)).Append('\n');
+            text.Append("native_sha256 ").Append(native.Sha256).Append('\n');
+            text.Append("native_rid ").Append(native.Rid).Append('\n');
+            text.Append("native_origin ").Append(native.Origin).Append('\n');
+            text.Append("package ").Append(JoltNative.PackageId).Append('\n');
+            text.Append("package_version ").Append(JoltNative.PackageVersion).Append('\n');
+            AppendTerrain(text, 0f);
+            text.Append(Avatar.CharacterBlock);
+            foreach (string line in Avatar.States)
+                text.Append(line).Append('\n');
+            foreach (string line in Bodies)
+                text.Append(line).Append('\n');
+            for (int at = 0; at < result.Samples.Count; at++)
+            {
+                Sample sample = result.Samples[at];
+                text.Append("sample dpx ").Append(F(sample.Position.X))
+                    .Append(" dpy ").Append(F(sample.Position.Y))
+                    .Append(" dpz ").Append(F(sample.Position.Z))
+                    .Append(" opx ").Append(F(sample.Other.X))
+                    .Append(" opy ").Append(F(sample.Other.Y))
+                    .Append(" opz ").Append(F(sample.Other.Z))
+                    .Append(" ovx ").Append(F(sample.OtherVelocity.X))
+                    .Append(" ovy ").Append(F(sample.OtherVelocity.Y))
+                    .Append(" ovz ").Append(F(sample.OtherVelocity.Z))
+                    .Append(" active ").Append(sample.Active.ToString(CultureInfo.InvariantCulture))
+                    .Append('\n');
+            }
+            text.Append("figure on_at_end ").Append(Figures.OnAtEnd ? "1" : "0").Append('\n');
+            text.Append("figure lost_contact_t ").Append(F64(Figures.LostContactT)).Append('\n');
+            text.Append("figure max_slide_back ").Append(F64(Figures.MaxSlideBack)).Append('\n');
+            text.Append("figure max_ahead ").Append(F64(Figures.MaxAhead)).Append('\n');
+            text.Append("figure end_distance ").Append(F64(Figures.EndDistance)).Append('\n');
+            text.Append("figure speed_while_stopped ").Append(F64(Figures.SpeedWhileStopped)).Append('\n');
+            text.Append("figure end_rel_z ").Append(F64(Figures.EndRelZ)).Append('\n');
+            text.Append("figure deck_stop_t ").Append(F64(Figures.DeckStopT)).Append('\n');
+            return text.ToString();
+        }
     }
 }
