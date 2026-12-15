@@ -151,6 +151,17 @@ pub enum AvatarPacket {
     /// leaves `AgentData.SessionID` nil; this side stamps the circuit's own
     /// session, which is what `SessionId` is.
     RegionInfo(Box<ferroan_protocol::msgs::RegionInfo>),
+    /// `SendRegionHandshake` (Q621): the region handshake the estate terrain
+    /// write resends to every open client, built by the region's installed
+    /// builder for this viewer and carrying that viewer's post-write terrain.
+    /// C# writes it with `SendUDPPacket` on the `Unknown` category
+    /// (`LLClientView.cs` 1049), a category this circuit does not model, so
+    /// the task outbox carries it as it carries `CreateUpdate` above
+    /// (docs/found/Q213.md, docs/found/Q683.md). The packet class is reliable
+    /// and the template marks it zero-coded, so `encode_payload` gives the
+    /// same bytes the login send writes. Unlike `RegionInfo` it carries no
+    /// `AgentData`, so there is no session for the circuit to stamp.
+    RegionHandshake(Box<ferroan_protocol::msgs::RegionHandshake>),
     /// `SendHealth` (Q572): the health the heal tick, `setHealthWithUpdate` and
     /// the damage door hand the presence's own viewer. Reliable, and zero-coded
     /// as the template declares it (`LLClientView.cs` 3439–3445).
