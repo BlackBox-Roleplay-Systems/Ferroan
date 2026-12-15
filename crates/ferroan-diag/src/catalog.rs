@@ -812,7 +812,7 @@ pub const LOGIN_WELCOME_BYTES: &str = "login.welcome-bytes";
 pub const LOGIN_ACCESS_CONTROL_BYTES: &str = "login.access-control-bytes";
 
 /// Bytes one region's `grid_instant_message` god-kill reply may hold
-/// (`InstantMessageServiceConnector.cs` 48–75 at Pin10). The reply decides
+/// (`InstantMessageServiceConnector.cs` 48–77 at Pin10). The reply decides
 /// nothing — the pin ignores the send result at `LLLoginService.cs` 1270 — so
 /// a refusal stops the wait and the login proceeds. [D249](../../../docs/DECISIONS.md).
 pub const LOGIN_GOD_KILL_REPLY_BYTES: &str = "login.god-kill-reply-bytes";

@@ -624,7 +624,7 @@ impl LLLoginService {
         let outcome = self.http.send(&region.server_uri, &body).await;
         match &outcome {
             Outcome::Failed(why) => {
-                // 70–74: the connector's own error log, which the pin writes
+                // 73: the connector's own error log, which the pin writes
                 // and the login cannot see.
                 tracing::error!(
                     "[GRID INSTANT MESSAGE]: Error sending message to {0} : {1}",

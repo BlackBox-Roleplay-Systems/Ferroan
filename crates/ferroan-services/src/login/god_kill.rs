@@ -24,7 +24,7 @@
 // SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 //
 // Ported to Rust for Ferroan from
-//   Source/OpenSim.Services.Connectors/InstantMessage/InstantMessageServiceConnector.cs (48-113)
+//   Source/OpenSim.Services.Connectors/InstantMessage/InstantMessageServiceConnector.cs (48-114)
 //   Source/OpenSim.Services.LLLoginService/LLLoginService.cs (1234-1276)
 //   Source/OpenSim.Framework/Constants.cs (88-89)
 //   Source/OpenSim.Framework/WebUtil.cs (283-302, the 10 s Timeout at 297 and
@@ -39,12 +39,12 @@
 //! service calls when the grid user record says the agent is online and the
 //! presence service has no session for them.
 //!
-//! `InstantMessageServiceConnector.SendInstantMessage` (48–75) builds the
-//! struct `ConvertGridInstantMessageToXMLRPC` (84–113) writes, adds
+//! `InstantMessageServiceConnector.SendInstantMessage` (48–77) builds the
+//! struct `ConvertGridInstantMessageToXMLRPC` (84–114) writes, adds
 //! `region_handle = 0` (51), posts a `grid_instant_message` request to the
 //! region's `ServerURI` verbatim (57) on `WebUtil.GetNewGlobalHttpClient(10000)`
 //! (56), casts the reply's value to a `Hashtable` (59) and answers whether
-//! `success` is the string `"TRUE"` (60–66). A reply with no `success` key is
+//! `success` is the string `"TRUE"` (61–64). A reply with no `success` key is
 //! logged at debug and answers false (67–68); a throwing send is logged at
 //! error and answers false (71–76).
 //!
@@ -135,17 +135,17 @@ pub const METHOD: &str = "grid_instant_message";
 /// leaves it, because the pin discards the bool at 1270.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
-    /// The region answered `success` as the string `"TRUE"` (60–64).
+    /// The region answered `success` as the string `"TRUE"` (61–64).
     Delivered,
     /// The region answered, and `success` was anything else (63).
     Refused,
-    /// The region answered a struct with no `success` key (63–65).
+    /// The region answered a struct with no `success` key (65–69).
     NoAnswer,
     /// The region's reply was past [`GOD_KILL_REPLY_BYTE_CAP`], reported
     /// under `login.god-kill-reply-bytes` [D249].
     ReplyPastBound,
     /// The send timed out at [`GOD_KILL_TIMEOUT`], or the transport or the
-    /// reply failed; the text is the scrubbed reason (70–74).
+    /// reply failed; the text is the scrubbed reason (71–76).
     Failed(String),
 }
 
@@ -156,7 +156,7 @@ impl Outcome {
     }
 }
 
-/// The struct `ConvertGridInstantMessageToXMLRPC` (84–113) writes for the
+/// The struct `ConvertGridInstantMessageToXMLRPC` (84–114) writes for the
 /// god-kill, plus the `region_handle = 0` the connector adds at 51.
 ///
 /// Every member carries the XML-RPC tag the pin's serializer writes for it,
@@ -318,11 +318,11 @@ pub async fn send(http: &reqwest::Client, url: &str, body: &[u8]) -> Outcome {
     read_reply(&buf)
 }
 
-/// The reply's `success` member (58–66): the string `"TRUE"` and nothing
+/// The reply's `success` member (61–69): the string `"TRUE"` and nothing
 /// else delivers. A document that is not a `methodResponse`, a fault, a value
 /// that is not a string and a struct with no `success` key all answer
 /// [`Outcome::NoAnswer`] or [`Outcome::Refused`], which the pin's own cast and
-/// `ContainsKey` reach through an exception the connector catches (70–74) or
+/// `ContainsKey` reach through an exception the connector catches (71–76) or
 /// through the missing-key branch (65–69); the login cannot tell them apart
 /// because it discards the answer.
 fn read_reply(bytes: &[u8]) -> Outcome {
@@ -393,7 +393,7 @@ fn failed(text: &str) -> Outcome {
 }
 
 /// `Convert.ToBase64String(new byte[] { value }, Base64FormattingOptions.None)`
-/// (104–105), which for one byte is its four-character base64 spelling.
+/// (106–107), which for one byte is its four-character base64 spelling.
 fn base64_one(value: u8) -> String {
     const TABLE: [u8; 64] = *b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let first = TABLE[(value >> 2) as usize & 0x3f];
@@ -660,7 +660,7 @@ mod tests {
             read_reply(reply(&member("true")).as_bytes()),
             Outcome::Refused
         );
-        // No success key: the connector's 63–65 branch.
+        // No success key: the connector's 65–69 branch.
         assert_eq!(
             read_reply(
                 reply("<member><name>other</name><value><string>x</string></value></member>")

@@ -39,7 +39,7 @@
 //!   the console commands, `OnlineFlagIsStale` and `SendAgentGodKillToRegion`,
 //!   which [`startup`], [`native`] and [`god_kill`] hold (P1.13b, Q36b).
 //! - `Source/OpenSim.Services.Connectors/InstantMessage/InstantMessageServiceConnector.cs`
-//!   (48–75, 84–113) with `Constants.cs` (88–89): the god-kill's POST and its
+//!   (48–77, 84–114) with `Constants.cs` (88–89): the god-kill's POST and its
 //!   `grid_instant_message` field list, which [`god_kill`] writes
 //!   (P1.13b, Q36b).
 //!
