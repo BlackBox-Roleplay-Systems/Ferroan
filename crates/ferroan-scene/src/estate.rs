@@ -31,12 +31,19 @@
 //   Source/OpenSim.Region.CoreModules/World/Estate/EstateManagementModule.cs
 //     (GetRegionFlags) at OpenSim-NGC/OpenSim-Tranquillity @
 //     7dbaf74dd6d4c520d31875b7e37a31fade29323a
+//   Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs
+//     (SendEstateList 6501–6567) at OpenSim-NGC/OpenSim-Tranquillity @
+//     7dbaf74dd6d4c520d31875b7e37a31fade29323a
+//   Source/OpenSim.Framework/Constants.cs (MaxEstateManagers 38,
+//     EstateAccessCodex 91–97, EstateAccessLimits 99–107) at
+//     OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
 //! Estate owner, managers and the estate columns `SendLandProperties`,
 //! `EstateManagementModule.GetRegionFlags` and
-//! `LandObject.UpdateLandProperties` read for one region.
+//! `LandObject.UpdateLandProperties` read for one region, plus the
+//! `setaccess` reply the estate manager delta sends (Q617).
 //!
 //! `EstateDataService` (`Source/OpenSim.Services.EstateService/EstateDataService.cs`)
 //! reads `[DatabaseService] ConnectionString`, then `EstateConnectionString`,
@@ -232,6 +239,140 @@ pub fn estate_region_flags(
         flags |= 1 << 9; // RegionFlags.AllowEnvironmentOverride
     }
     flags
+}
+
+/// `Constants.EstateAccessCodex.EstateManagers` (`Constants.cs` 91–97): the
+/// `setaccess` reply code the manager list rides (Q617).
+pub const ESTATE_CODE_MANAGERS: i32 = 8;
+
+/// `LLClientView.SendEstateList` (`LLClientView.cs` 6501–6567, Q617): the
+/// `setaccess` reply packets for one list. The method data carries the
+/// request's invoice (6520) and `Utils.StringToBytes("setaccess")` (6521);
+/// the parameters are the estate id and the codex code as decimal text
+/// (6530–6531), the four per-kind counts — the code's bit selects which one
+/// carries the id count and the other three carry `"0"` (6533–6553) — and
+/// the ids as the raw 16-byte `UUID.GetBytes()` values (6555–6560). The pin
+/// batches at 63 ids per packet (the `do`/`while` at 6507–6564), and an
+/// empty list still sends one packet with a zero count, as the `do` runs
+/// once before its condition. The manager list this row answers with cannot
+/// pass 63 — the load bound and the add cap both hold it at
+/// [`MAX_ESTATE_MANAGERS`] — so one packet is the recorded shape, and the
+/// loop is the pin's for later codes.
+///
+/// `AgentData.SessionID` stays nil: `SessionId` is the circuit's own session,
+/// which the frame does not hold, and the circuit stamps it as it does the
+/// `RegionInfo` packet's (Q616a).
+pub fn estate_list_packets(
+    agent: Uuid,
+    invoice: Uuid,
+    estate_id: u32,
+    code: i32,
+    ids: &[Uuid],
+) -> Vec<ferroan_protocol::msgs::EstateOwnerMessage> {
+    /// `SendEstateList`'s batch: `TotalnumberIDs > 63` takes 63 (6509–6513).
+    const CHUNK: usize = 63;
+    let mut packets = Vec::new();
+    let mut remaining = ids.len();
+    let mut index = 0;
+    loop {
+        let number = remaining.min(CHUNK);
+        remaining -= number;
+        let parameter = |text: &str| ferroan_protocol::msgs::estate_owner_message::ParamList {
+            parameter: omv_string_to_bytes(text),
+        };
+        let count = number.to_string();
+        let kind = |bit: i32| {
+            if (code & bit) != 0 {
+                count.clone()
+            } else {
+                "0".to_owned()
+            }
+        };
+        let mut param_list = vec![
+            parameter(&estate_id.to_string()),
+            parameter(&code.to_string()),
+            parameter(&kind(1)),
+            parameter(&kind(2)),
+            parameter(&kind(4)),
+            parameter(&kind(8)),
+        ];
+        param_list.extend(ids[index..index + number].iter().map(|id| {
+            ferroan_protocol::msgs::estate_owner_message::ParamList {
+                parameter: id.as_bytes().to_vec(),
+            }
+        }));
+        packets.push(ferroan_protocol::msgs::EstateOwnerMessage {
+            agent_data: ferroan_protocol::msgs::estate_owner_message::AgentData {
+                agent_id: agent,
+                session_id: Uuid::nil(),
+                // `UUID.Random()` (6517): a fresh random id per packet, the
+                // value unobservable.
+                transaction_id: Uuid::new_v4(),
+            },
+            method_data: ferroan_protocol::msgs::estate_owner_message::MethodData {
+                method: omv_string_to_bytes("setaccess"),
+                invoice,
+            },
+            param_list,
+            // The pin builds the block array to the full count (6521–6528);
+            // every block is written.
+            omitted_trailing_blocks: 0,
+        });
+        if remaining == 0 {
+            break;
+        }
+        index += number;
+    }
+    packets
+}
+
+/// `Utils.StringToBytes` (the one-argument form the pin's `SendEstateList`
+/// runs at `LLClientView.cs` 6521 and 6530–6553, in the
+/// `UtopiaSkye.OpenMetaverse` 1.2.9 assembly the pin links): the text's
+/// UTF-8 bytes and one NUL terminator; the empty string the empty field,
+/// with no terminator. The mirror of the inbound `Utils.BytesToString`
+/// (`UtilsConversions.cs` 1894–1902, the Q616 fixture's `param260` rows),
+/// which drops one trailing NUL. The `param-bytes` rows of
+/// `fixtures/estate-delta` measure this form on the assemblies: `"setaccess"`
+/// is `73657461636365737300`, `"8"` is `3800`, and the empty field is empty.
+fn omv_string_to_bytes(text: &str) -> Vec<u8> {
+    if text.is_empty() {
+        return Vec::new();
+    }
+    let mut bytes = text.as_bytes().to_vec();
+    bytes.push(0);
+    bytes
+}
+
+/// What one estate access delta leaves for the frame side (Q617): the alert
+/// the pin sends at once, and the `setaccess` manager list reply with the
+/// changed list. Both `None` is the pin's drop — the outer gate, the owner
+/// drop, or a request without a manager bit.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct EstateDeltaSend {
+    /// `SendAlertMessage` (`LLClientView.cs` 3186–3192) text, `None` when
+    /// the pin sends no alert. The alert fires at once (1208, 1219); the
+    /// list reply waits for the worker's idle flush (866–895), and the frame
+    /// queues the two in that order.
+    pub alert: Option<String>,
+    /// The manager list reply when the add or the remove committed.
+    pub managers: Option<EstateManagersReply>,
+}
+
+/// The `SendEstateList` manager reply: the invoice the request carried and
+/// the changed list, which the parcel map's estate row mirror takes as well
+/// (the two are the same list for the manager code).
+#[derive(Clone, Debug, PartialEq)]
+pub struct EstateManagersReply {
+    /// `MethodData.Invoice`, echoed (6520).
+    pub invoice: Uuid,
+    /// The changed `EstateSettings.l_EstateManagers`: the flush at
+    /// `EstateManagementModule.cs` 886–889 reads the live list after every
+    /// request in the batch ran, so a batch's clients all answer with the
+    /// final list and the last invoice (the dictionary at 847 is keyed by
+    /// client). Ferroan answers each delta as it runs; the divergence is
+    /// recorded in docs/found/Q617.md.
+    pub managers: Vec<Uuid>,
 }
 
 /// A refused estate request, a missing settings row, or a store read that
@@ -893,5 +1034,155 @@ mod tests {
             estate_cases, 2,
             "the recording carries the two estate cases"
         );
+    }
+
+    /// `SendEstateList` (LLClientView.cs 6501–6567, Q617): the `setaccess`
+    /// shape the builder produces. The estate id and the code ride as decimal
+    /// text (6530–6531), the four per-kind counts with the code's bit picking
+    /// which carries the id count and the other three carrying `"0"`
+    /// (6533–6553), the ids as the raw 16-byte `UUID.GetBytes()` values
+    /// (6555–6560) — the probe run's hex matches the uuid crate's big-endian
+    /// bytes on the hyphenated, the flat and the all-ones spellings, and the
+    /// fixture's `param-bytes` rows pin the form on the assemblies — and the
+    /// method is `Utils.StringToBytes("setaccess")`, the text's bytes with
+    /// one NUL terminator (6521) — the measured form the `param-bytes` rows
+    /// carry. The `do`/`while` batches at 63 (6509–6513), and an empty list
+    /// still sends one packet with zero counts, as the `do` runs once before
+    /// its condition.
+    #[test]
+    fn the_estate_list_packets_carry_the_pins_setaccess_shape() {
+        let agent = Uuid::from_u128(0x11);
+        let invoice = Uuid::from_u128(0x22);
+        let first = Uuid::from_u128(0x0e57_a7e0_0000_4000_8000_0000_0000_0003);
+        let second = Uuid::from_u128(0x44);
+        fn texts(packet: &ferroan_protocol::msgs::EstateOwnerMessage) -> Vec<&[u8]> {
+            packet
+                .param_list
+                .iter()
+                .map(|block| block.parameter.as_slice())
+                .collect()
+        }
+
+        // Two ids, code 8: the six header blocks plus the two raw ids.
+        let packets =
+            estate_list_packets(agent, invoice, 120, ESTATE_CODE_MANAGERS, &[first, second]);
+        assert_eq!(packets.len(), 1);
+        let packet = &packets[0];
+        assert_eq!(packet.agent_data.agent_id, agent);
+        assert_eq!(
+            packet.agent_data.session_id,
+            Uuid::nil(),
+            "the circuit stamps the session"
+        );
+        assert!(
+            !packet.agent_data.transaction_id.is_nil(),
+            "UUID.Random() at 6517"
+        );
+        assert_eq!(packet.method_data.method, b"setaccess\0");
+        assert_eq!(
+            packet.method_data.invoice, invoice,
+            "the request's invoice (6520)"
+        );
+        assert_eq!(packet.omitted_trailing_blocks, 0);
+        let blocks = texts(packet);
+        assert_eq!(blocks.len(), 8);
+        assert_eq!(blocks[0], b"120\0");
+        assert_eq!(blocks[1], b"8\0");
+        assert_eq!(
+            &blocks[2..6],
+            [&b"0\0"[..], &b"0\0"[..], &b"0\0"[..], &b"2\0"[..]],
+            "the code's bit 8 carries the count, the other three carry zero"
+        );
+        assert_eq!(blocks[6], &first.as_bytes()[..]);
+        assert_eq!(blocks[7], &second.as_bytes()[..]);
+
+        // An empty list still sends one packet, every count zero.
+        let empty = estate_list_packets(agent, invoice, 120, ESTATE_CODE_MANAGERS, &[]);
+        assert_eq!(empty.len(), 1);
+        let blocks = texts(&empty[0]);
+        assert_eq!(blocks.len(), 6);
+        assert_eq!(
+            &blocks[2..6],
+            [&b"0\0"[..], &b"0\0"[..], &b"0\0"[..], &b"0\0"[..]]
+        );
+
+        // The batch: 64 ids take 63 then 1, and the second packet's count is
+        // its own batch's, not the whole list's.
+        let many: Vec<Uuid> = (1..=64).map(Uuid::from_u128).collect();
+        let packets = estate_list_packets(agent, invoice, 7, ESTATE_CODE_MANAGERS, &many);
+        assert_eq!(packets.len(), 2);
+        assert_eq!(packets[0].param_list.len(), 6 + 63);
+        assert_eq!(&packets[0].param_list[5].parameter, b"63\0");
+        assert_eq!(packets[1].param_list.len(), 6 + 1);
+        assert_eq!(&packets[1].param_list[5].parameter, b"1\0");
+        assert_eq!(
+            &packets[1].param_list[6].parameter,
+            &Uuid::from_u128(64).as_bytes()[..]
+        );
+
+        // The code's bit picks the count's block: the pin tests the four bits
+        // separately (6533–6553), and the manager reply runs code 8 alone.
+        // Codes 9 and 2 are the builder's general shape, which the allow,
+        // group and ban rows will use.
+        let packets = estate_list_packets(agent, invoice, 3, 9, &[first]);
+        let blocks = texts(&packets[0]);
+        assert_eq!(blocks[1], b"9\0");
+        assert_eq!(
+            &blocks[2..6],
+            [&b"1\0"[..], &b"0\0"[..], &b"0\0"[..], &b"1\0"[..]]
+        );
+        let packets = estate_list_packets(agent, invoice, 3, 2, &[first]);
+        let blocks = texts(&packets[0]);
+        assert_eq!(
+            &blocks[2..6],
+            [&b"0\0"[..], &b"1\0"[..], &b"0\0"[..], &b"0\0"[..]]
+        );
+    }
+    /// The recorded reply bytes replay through the reply builder's two
+    /// forms: the `param-bytes string` rows measure
+    /// `Utils.StringToBytes` — the one-argument form the pin's
+    /// `SendEstateList` runs — and the `param-bytes uuid` rows
+    /// `UUID.GetBytes()`, on the `UtopiaSkye.OpenMetaverse` 1.2.9
+    /// assemblies the pin links ([fixtures/estate-delta](../../../fixtures/estate-delta/README.md),
+    /// Q617). Both tables compare against what [`omv_string_to_bytes`]
+    /// and the uuid crate's own byte order write, so a form the builder
+    /// writes differently from the pin fails the recording.
+    #[test]
+    fn the_recorded_param_bytes_rows_match_the_reply_forms() {
+        assert_eq!(
+            include_str!("../../../fixtures/estate-delta/revision.txt").trim(),
+            "7dbaf74dd6d4c520d31875b7e37a31fade29323a"
+        );
+        let text = include_str!("../../../fixtures/estate-delta/cases.txt");
+        let hex = |bytes: &[u8]| -> String {
+            bytes
+                .iter()
+                .map(|byte| format!("{byte:02X}"))
+                .collect::<Vec<_>>()
+                .join("")
+        };
+        // The rows carry no escapes — the text set is digits, the method
+        // name and the fixed ids — so the quotes are the delimiters and
+        // the outcome follows ` -> `.
+        let mut string_rows = 0;
+        let mut uuid_rows = 0;
+        for line in text.lines() {
+            if let Some(rest) = line.strip_prefix("param-bytes string '") {
+                let (field, outcome) = rest
+                    .split_once("' -> ")
+                    .unwrap_or_else(|| panic!("{line} carries no outcome"));
+                assert_eq!(hex(&omv_string_to_bytes(field)), outcome, "{line}");
+                string_rows += 1;
+            } else if let Some(rest) = line.strip_prefix("param-bytes uuid '") {
+                let (field, outcome) = rest
+                    .split_once("' -> ")
+                    .unwrap_or_else(|| panic!("{line} carries no outcome"));
+                let id = Uuid::parse_str(field).unwrap_or_else(|error| panic!("{line}: {error}"));
+                assert_eq!(hex(id.as_bytes()), outcome, "{line}");
+                uuid_rows += 1;
+            }
+        }
+        assert_eq!(string_rows, 8, "the fixture's param-bytes string rows");
+        assert_eq!(uuid_rows, 6, "the fixture's param-bytes uuid rows");
     }
 }

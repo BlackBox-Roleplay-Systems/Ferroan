@@ -203,6 +203,14 @@ pub enum AvatarPacket {
     /// circuit carries it reliable and zero-coded like the other task
     /// packets.
     RegionInfo(Box<ferroan_protocol::msgs::RegionInfo>),
+    /// `SendEstateList` (Q617): one chunk of the estate access list reply —
+    /// the `setaccess` method of the estate owner message — built by
+    /// [`crate::estate::estate_list_packets`]. C# writes it with `OutPacket`
+    /// on the `Task` category (`LLClientView.cs` 6562–6563), so the circuit
+    /// carries it reliable and, as the template marks 260, zero-coded. The
+    /// frame builds the packet and leaves `AgentData.SessionID` nil; this
+    /// side stamps the circuit's own session, which is what `SessionId` is.
+    EstateAccessList(Box<ferroan_protocol::msgs::EstateOwnerMessage>),
     /// `SendHealth` (Q572): the health the heal tick, `setHealthWithUpdate` and
     /// the damage door hand the presence's own viewer, as a `HealthMessage` on
     /// the task throttle (`LLClientView.cs` 3439–3445).
