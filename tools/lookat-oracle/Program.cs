@@ -402,11 +402,18 @@ static class LookAtOracle
     /// 2 on z packs to, and `clamped_shorts_takes_the_pins_packing_at_its_branches`
     /// (`terse.rs`) carries all five. Each case moves one thing the port
     /// decides: the stored spin, the factor and the zero point answer; the
-    /// zero, the unwritten vector; the two-axis vector, the scale — its x
-    /// moves when the factor is wrong even though z saturates either way; the
+    /// zero, the unwritten vector; the two-axis vector, the scale; the
     /// negative component, the below-zero step; and the floor, a spin past the
     /// range, which answers 0. A port that scaled, clamped or rounded
     /// differently fails its own case here rather than agreeing with itself.
+    ///
+    /// Read the scaled case's number through the scale, which runs before the
+    /// packing: once the largest axis is past the range the library scales the
+    /// whole vector by `range / largest`, so (30, 0, 128) at 64 packs as
+    /// (15, 0, 64) and x answers 40447, the truncation of (15 + 64) / 64 times
+    /// 32767.5 — not 48127, which is 30 packed unscaled. z saturates at 65535
+    /// whatever the factor is, so the case carries the second axis: x is what
+    /// moves when the scale is wrong, and z alone would not show it.
     sealed record PackCase(string Name, Vector3 Input, float Range, string Expected);
 
     static readonly PackCase[] PackCases =

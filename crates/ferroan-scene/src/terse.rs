@@ -2206,8 +2206,11 @@ mod tests {
     /// port that scaled, clamped or rounded differently fails here instead of
     /// agreeing with itself. Each case moves one thing the port decides: the
     /// factor and the zero point, the unwritten vector, the scale, the
-    /// below-zero step and the floor. The first is the field a stored spin
-    /// offers, which
+    /// below-zero step and the floor. The scaled case reads through the scale,
+    /// which runs before the packing: (30, 0, 128) at 64 packs as (15, 0, 64),
+    /// so its x answers 40447 — the truncation of (15 + 64) / 64 times 32767.5
+    /// — and not 48127, which is 30 packed unscaled. The first case is the
+    /// field a stored spin offers, which
     /// `frame::tests::lookat_replay::the_offered_update_blocks_carry_the_stored_spin`
     /// reads off the block itself.
     #[test]
