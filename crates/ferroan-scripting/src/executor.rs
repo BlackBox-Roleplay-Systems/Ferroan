@@ -11863,6 +11863,10 @@ seen = 1
             ferroan_scene_call(
                 crate::scene_ids::SCENE_GET_RENDER_MATERIAL,
                 &args,
+                // The memory sample the shim reads at the call (Q772); these
+                // tests' point is the shout channel, so the sample is the zero
+                // a state with no script gives and nothing reads it.
+                0,
                 &mut result,
                 err.as_mut_ptr(),
                 err.len(),
@@ -11955,6 +11959,10 @@ seen = 1
             ferroan_scene_call(
                 crate::scene_ids::SCENE_GET_RENDER_MATERIAL,
                 &args,
+                // The memory sample the shim reads at the call (Q772); these
+                // tests' point is the shout channel, so the sample is the zero
+                // a state with no script gives and nothing reads it.
+                0,
                 &mut result,
                 err.as_mut_ptr(),
                 err.len(),
