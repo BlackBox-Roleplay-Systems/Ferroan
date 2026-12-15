@@ -301,8 +301,9 @@ fn tuple_string(components: &[f32]) -> Vec<u8> {
 /// spellings, where .NET keeps the even last digit and Rust steps away from
 /// zero (`176071.125` reads `176071.12` there and `176071.13` here). No
 /// recorded call reaches either difference, and docs/found/Q537.md records
-/// both, measured. The non-finite spellings are .NET's (`Infinity`, `NaN`),
-/// which Rust's `Display` does not carry.
+/// both, measured. The non-finite spellings are .NET's (`Infinity`,
+/// `-Infinity`, `NaN`) on every member — the scalar float and each tuple
+/// component alike — which Rust's `Display` does not carry.
 fn nested_list_string(items: &[ListValue]) -> String {
     let parts: Vec<String> = items.iter().map(shortest_string).collect();
     format!("[{}]", parts.join(","))
@@ -313,19 +314,7 @@ fn shortest_string(value: &ListValue) -> String {
     match value {
         ListValue::Text(text) | ListValue::Key(text) => String::from_utf8_lossy(text).into_owned(),
         ListValue::Int(value) => value.to_string(),
-        ListValue::Float(value) => {
-            if value.is_nan() {
-                "NaN".to_string()
-            } else if value.is_infinite() {
-                if *value < 0.0 {
-                    "-Infinity".to_string()
-                } else {
-                    "Infinity".to_string()
-                }
-            } else {
-                value.to_string()
-            }
-        }
+        ListValue::Float(value) => float_shortest(*value),
         ListValue::Vector(components) => tuple_shortest(components),
         ListValue::Rotation(components) => tuple_shortest(components),
         ListValue::List(items) => nested_list_string(items),
@@ -333,11 +322,39 @@ fn shortest_string(value: &ListValue) -> String {
     }
 }
 
+/// One nested float as C#'s `float.ToString()` writes it: the shortest
+/// round-trip spelling for a finite value, and .NET's non-finite words —
+/// `NaN`, `-Infinity`, `Infinity` — where Rust's `Display` writes `NaN`,
+/// `-inf`, `inf`. The pin reaches those words on both nested float paths:
+/// the scalar member's own `ToString` (`LSLList.cs` 212-225's `Append`
+/// fall-through) and the tuple members' `OpenMetaverse.Types` overrides,
+/// each component through `float.ToString(Utils.EnUsCulture)`
+/// (`Vector3.cs` 1466-1477 and `Quaternion.cs` 1350-1363 at libomv
+/// `a3596616c`; the en-US culture's own words, `Utils.cs` 52-53).
+fn float_shortest(value: f32) -> String {
+    if value.is_nan() {
+        "NaN".to_string()
+    } else if value.is_infinite() {
+        if value < 0.0 {
+            "-Infinity".to_string()
+        } else {
+            "Infinity".to_string()
+        }
+    } else {
+        value.to_string()
+    }
+}
+
 /// One nested vector or rotation member's C# `ToString`: the components at
 /// their shortest round-trip spelling in `<a, b, c>` brackets, the shapes
-/// `OpenMetaverse.Types`' `Vector3` and `Quaternion` overrides write.
+/// `OpenMetaverse.Types`' `Vector3` and `Quaternion` overrides write — each
+/// component through [`float_shortest`], the overrides spelling a non-finite
+/// component the way `float.ToString` does.
 fn tuple_shortest(components: &[f32]) -> String {
-    let parts: Vec<String> = components.iter().map(f32::to_string).collect();
+    let parts: Vec<String> = components
+        .iter()
+        .map(|component| float_shortest(*component))
+        .collect();
     format!("<{}>", parts.join(", "))
 }
 
@@ -547,5 +564,23 @@ mod tests {
             ListValue::Float(f32::NAN),
         ])];
         assert_eq!(list_item_string(&items[0]), b"[Infinity,-Infinity,NaN]");
+    }
+
+    #[test]
+    fn a_nested_non_finite_tuple_component_prints_the_net_spelling() {
+        // The pin's Vector3 and Quaternion ToString overrides spell every
+        // component through float.ToString (Vector3.cs 1466-1477 and
+        // Quaternion.cs 1350-1363 at libomv a3596616c), so a nested vector
+        // or rotation member carries Infinity/-Infinity/NaN where Rust's
+        // Display writes inf; the components route through the same helper
+        // the scalar member uses.
+        let items = [ListValue::List(vec![
+            ListValue::Vector([f32::INFINITY, f32::NEG_INFINITY, f32::NAN]),
+            ListValue::Rotation([f32::NAN, f32::INFINITY, 0.0, 2.5]),
+        ])];
+        assert_eq!(
+            list_item_string(&items[0]),
+            b"[<Infinity, -Infinity, NaN>,<NaN, Infinity, 0, 2.5>]"
+        );
     }
 }
