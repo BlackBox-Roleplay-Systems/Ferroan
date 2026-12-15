@@ -47914,6 +47914,94 @@ mod tests {
         frame.objects.set_rezzed_for_test(root, ticks);
     }
 
+    /// The periodic gate is the pin's own — `PeriodicBackup && Frame %
+    /// m_update_backup == 0` (`Scene.cs` 1880 at Pin10, the run loop counting
+    /// the frame first and then testing it, which is why the first frame here
+    /// is 1) — and the sweep sits behind it, so a policy the gate refuses
+    /// leaves a day-old stranger's box exactly where it is: no job, no kill,
+    /// the box still described. Two refusals over one scene, then the control:
+    /// `PeriodicBackup` off, an interval past the frames these run, and the
+    /// periodic pass every frame the other autoreturn tests install. The last
+    /// phase is what makes the first two mean anything — a scene whose box was
+    /// never eligible would pass them the same way — and it is also what makes
+    /// this test kill the mutation that hoists the sweep above the gate: with
+    /// the sweep outside, the first refused policy would already carry the box
+    /// out and the job assertion below would fire.
+    #[test]
+    fn the_refused_backup_policy_keeps_the_sweep_off_the_frame() {
+        let owner = Uuid::from_u128(R_OWNER);
+        let stranger = Uuid::from_u128(R_STRANGER);
+        let (frame, feed, mut inbox, _viewer, roots) = autoreturn_scene(
+            30,
+            owner,
+            Uuid::nil(),
+            &[(0x7071, stranger, Uuid::nil(), stranger)],
+        );
+        age_box(&frame, roots[0], 40);
+        // One scene, one box, one age; only the policy changes. `use_backup`
+        // stays off as the helper installs it — the pin's autoreturn half
+        // reads no `UseBackup` state (3246-3285), so the gate is the only
+        // variable these phases turn.
+        let mut refuses = |policy: crate::persist::BackupPolicy| {
+            frame
+                .install_backup(policy)
+                .unwrap()
+                .blocking_wait()
+                .unwrap();
+            wait_frames(&frame, 3);
+            assert!(
+                return_jobs(&mut inbox).is_empty(),
+                "the gate refuses the pass, so no root reaches the queue"
+            );
+            assert_eq!(
+                take_kills(&feed, roots[0]),
+                (0, 0),
+                "and the box is not killed"
+            );
+            assert!(
+                frame.objects.describe(roots[0]).is_some(),
+                "the aged stranger's box is still in the scene"
+            );
+        };
+        refuses(crate::persist::BackupPolicy {
+            use_backup: false,
+            periodic: false,
+            ..crate::persist::BackupPolicy::default()
+        });
+        refuses(crate::persist::BackupPolicy {
+            use_backup: false,
+            // An interval no frame count reaches, so this refusal does not
+            // depend on how fast the test's frames tick: the loop counts the
+            // frame first and starts at 1, and `Frame % m_update_backup == 0`
+            // holds only at 0 for an interval past every count. A finite one
+            // would leave the phase to the load — the loop runs a tick at once
+            // once it falls a frame behind — and the interval's own arms, the
+            // multiple and the zero, are unit-tested in `persist.rs`.
+            every_n_frames: u64::MAX,
+            ..crate::persist::BackupPolicy::default()
+        });
+        // The control: the admitted pass carries the same box out, so the two
+        // refusals above were the gate's and not the scene's.
+        frame
+            .install_backup(crate::persist::BackupPolicy {
+                use_backup: false,
+                periodic: true,
+                every_n_frames: 1,
+                ..crate::persist::BackupPolicy::default()
+            })
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        wait_frames(&frame, 3);
+        assert_eq!(
+            return_jobs(&mut inbox).len(),
+            1,
+            "the admitted pass sweeps the box the refusals kept"
+        );
+        assert_eq!(take_kills(&feed, roots[0]), (1, 1));
+        assert!(frame.objects.describe(roots[0]).is_none());
+    }
+
     /// The aged stranger's box leaves on the periodic pass (Q707): the sweep
     /// reads the parcel under the box, finds the stranger's box a day past the
     /// `OtherCleanTime` bound with no sitter on it, and the box leaves the way
