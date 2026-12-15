@@ -217,10 +217,25 @@ async fn the_recorded_reset_cases_write_what_the_pin_writes() {
                     .to_owned()
             })
             .collect();
+        // The pin's method writes exactly two lines whenever its body runs —
+        // the request line (2286-2289) and the completion line (2307) — so the
+        // recorded count is asserted before the comparison below: a recording
+        // whose logs section came back short or empty, and a capture broken by
+        // a target-spelling move, would otherwise pass on two empty vectors
+        // and leave the two required lines unproven for every case.
+        assert_eq!(
+            expected_logs.len(),
+            2,
+            "{label}: the pin's method logs the request line and the completion line"
+        );
         let captured = {
             let buffer = lines.lock().unwrap_or_else(|poison| poison.into_inner());
             captured_messages(&buffer)
         };
+        assert!(
+            !captured.is_empty(),
+            "{label}: the run logged at the remote-admin target"
+        );
         assert_eq!(captured, expected_logs, "{label}: the log lines");
         drop(_guard);
         // The store the pin's parcels kept: a no-op door behind the request
