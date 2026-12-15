@@ -801,13 +801,19 @@ static class Program
     /// to <c>OpenSim.Framework.Util.Clamp&lt;T&gt;</c>; <c>volume_clamp</c>
     /// records the two clamps' differing answers, and this section records the
     /// identity half the resolution claim rests on: the assembly's full name,
-    /// the three overloads with their parameter and return types, and the probe
-    /// below — 380's own argument spellings, a <c>double</c> against two
-    /// <c>int</c> literals — whose runtime return type says which overload
-    /// bound: <c>Double</c>, where the <c>Single</c> and <c>Int32</c> overloads
-    /// answer <c>Float</c> and <c>Int32</c>. The program throws unless exactly
-    /// three overloads exist and the probe binds the <c>Double</c> one, so the
-    /// section cannot record a package that changed under the claim.
+    /// the three overloads with their parameter and return types, the pin's
+    /// own argument type reflected off the built <c>SoundModule</c> (both
+    /// <c>SendSound</c> overloads take a <c>double volume</c>, so the probe's
+    /// spellings are the pin's and not this file's), and the probe below —
+    /// those spellings, a <c>double</c> against two <c>int</c> literals —
+    /// whose runtime return type says which overload bound: <c>Double</c>,
+    /// where the <c>Single</c> and <c>Int32</c> overloads answer <c>Float</c>
+    /// and <c>Int32</c>. The probe is declared with <c>var</c> on purpose: a
+    /// variable declared <c>double</c> answers <c>Double</c> whatever bound,
+    /// and the measurement would be the declaration. The program throws unless
+    /// exactly three overloads exist, both volume parameters are <c>Double</c>
+    /// and the probe binds the <c>Double</c> one, so the section cannot record
+    /// a package that changed under the claim.
     /// </summary>
     static JsonObject UtilsClampOverloads()
     {
@@ -843,12 +849,44 @@ static class Program
         {
             overloads.Add(entry.json);
         }
-        // 380's own spellings: a double volume against two int literals.
-        double bound = Utils.Clamp(0.5, 0, 1);
+        // 380's and 407's own argument, off the built module: both SendSound
+        // overloads declare a double volume, so the spellings the probe uses
+        // are the pin's parameter type against the two int literals 380 and
+        // 407 write, and not this file's choice.
+        var volumes = new List<string>();
+        foreach (
+            MethodInfo send
+            in typeof(SoundModule).GetMethods(BindingFlags.Public | BindingFlags.Instance)
+        )
+        {
+            if (send.Name != "SendSound")
+            {
+                continue;
+            }
+            foreach (ParameterInfo parameter in send.GetParameters())
+            {
+                if (parameter.Name == "volume")
+                {
+                    volumes.Add(parameter.ParameterType.Name);
+                }
+            }
+        }
+        volumes.Sort((a, b) => string.CompareOrdinal(a, b));
+        var volumeParameters = new JsonArray();
+        foreach (string name in volumes)
+        {
+            volumeParameters.Add(name);
+        }
+        // 380's and 407's own spellings: a double volume against two int
+        // literals. `var`, not `double`: a variable declared `double` reports
+        // `Double` whatever bound, and only the inferred type is the overload
+        // the compiler picked.
+        var bound = Utils.Clamp(0.5, 0, 1);
         var document = new JsonObject
         {
             ["assembly"] = typeof(Utils).Assembly.FullName,
             ["overloads"] = overloads,
+            ["send_sound_volume_parameters"] = volumeParameters,
             ["probe_arguments"] = "0.5, 0, 1",
             ["probe_returns"] = bound.GetType().Name,
             ["probe_value"] = bound.ToString("R", CultureInfo.InvariantCulture),
@@ -858,6 +896,14 @@ static class Program
             throw new InvalidOperationException(
                 "OpenMetaverse.Utils carries " + overloads.Count
                 + " Clamp overloads; F1 recorded three");
+        }
+        if (volumes.Count != 2 || volumes[0] != "Double" || volumes[1] != "Double")
+        {
+            throw new InvalidOperationException(
+                "the pin's SendSound carries " + volumes.Count
+                + " volume parameters (" + string.Join(",", volumes)
+                + "); 380 and 407 clamp a double"
+            );
         }
         if (bound.GetType().Name != "Double")
         {

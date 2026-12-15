@@ -997,12 +997,14 @@ mod tests {
 
     /// The overload list and binding [docs/found/Q612.md](../../../docs/found/Q612.md)
     /// F1's resolution claim rests on, read back from the same fixture: the
-    /// assembly that carries `Utils`, its three `Clamp` overloads, and the
-    /// runtime type 380's own argument spellings bind to. The oracle throws
-    /// unless the list is three long and the probe binds `Double`; this test
-    /// ties the recorded assembly and binding to the claim, so a regeneration
-    /// from a changed package cannot pass unnoticed under a document that
-    /// never reads them.
+    /// assembly that carries `Utils`, its three `Clamp` overloads, the pin's
+    /// own `volume` parameter type reflected off the built `SoundModule` at
+    /// both `SendSound` overloads, and the runtime type 380's own argument
+    /// spellings bind to. The oracle throws unless the list is three long,
+    /// both volume parameters are `Double` and the probe binds `Double`; this
+    /// test ties the recorded assembly, argument type and binding to the
+    /// claim, so a regeneration from a changed package cannot pass unnoticed
+    /// under a document that never reads them.
     #[test]
     fn the_utils_clamp_overload_list_is_the_pins_package_and_the_double_binds() {
         let document = recorded();
@@ -1053,5 +1055,23 @@ mod tests {
             0.5,
             "the probe's answer is the input, inside the limits"
         );
+        // 380's and 407's own argument, reflected off the pin's built module:
+        // both `SendSound` overloads clamp a `double volume`, so the probe's
+        // spellings are the pin's and not this oracle's choice.
+        let volumes = section["send_sound_volume_parameters"]
+            .as_array()
+            .unwrap_or_else(|| panic!("the fixture has no send_sound_volume_parameters"));
+        assert_eq!(
+            volumes.len(),
+            2,
+            "380 and 407 are the two call sites F1 names"
+        );
+        for entry in volumes {
+            assert_eq!(
+                entry.as_str().expect("string"),
+                "Double",
+                "the pin's SendSound volume is a double at both call sites"
+            );
+        }
     }
 }
