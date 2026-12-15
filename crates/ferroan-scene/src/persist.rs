@@ -66,6 +66,9 @@ pub const DEFAULT_MIN_SECONDS: i64 = 60;
 pub const DEFAULT_MAX_SECONDS: i64 = 600;
 /// One second in `DateTime` ticks. The scene multiplies the second counts by this.
 pub const TICKS_PER_SECOND: i64 = 10_000_000;
+/// One minute in `DateTime` ticks. `LandData.OtherCleanTime` counts minutes and
+/// the autoreturn age is a tick difference, so the comparison scales one side.
+pub const TICKS_PER_MINUTE: i64 = 60 * TICKS_PER_SECOND;
 /// `Scene.cs` `m_update_backup`.
 pub const DEFAULT_BACKUP_FRAMES: u64 = 200;
 /// Largest accepted `UpdateStorageEveryNFrames`. Zero is refused because the frame test divides by it.
@@ -257,6 +260,78 @@ fn time_to_persist(facts: &BackupFacts) -> bool {
         facts.first_changed
     };
     facts.now.saturating_sub(last) > min_ticks || facts.now.saturating_sub(first) > max_ticks
+}
+
+/// The inputs of `ProcessBackup`'s autoreturn block, one root's worth. The
+/// frame's sweep ([`crate::TerrainFrame`]'s backup pass) builds these from the
+/// parcel under the root's position, the root's own fields and the sitter walk,
+/// and the preamble guards it drops before them are the block's own first
+/// four returns: the `Backup` flag (an attachment is never subscribed, so its
+/// `ProcessBackup` never runs), `IsDeleted`, `inTransit` and `UUID.IsZero()`
+/// (`SceneObjectGroup.cs` 3224-3240 at Pin10), then `TemporaryOnRez` (3238).
+/// The three scene gates ahead of the block (3246-3248: `!ShuttingDown`,
+/// `LoginsEnabled`, `!LoadingPrims`) have no Ferroan state here — the periodic
+/// backup pass runs only in the frame loop, after the region's prims are
+/// admitted and before the shutdown batch, so all three hold whenever this
+/// runs; the shutdown pass never sweeps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AutoreturnFacts {
+    /// `parcel.LandData.OtherCleanTime` — the autoreturn number of minutes
+    /// (`LandData.cs` 710-724). Zero turns the block off (3253-3254); the pin
+    /// reads the stored value with no range test, so a negative one is not a
+    /// second off switch.
+    pub other_clean_time: i32,
+    /// `parcel.LandData.OwnerID` (3256).
+    pub parcel_owner: Uuid,
+    /// `parcel.LandData.GroupID` (3257-3258).
+    pub parcel_group: Uuid,
+    /// `SceneObjectGroup.OwnerID`, the root part's (3256).
+    pub owner: Uuid,
+    /// `SceneObjectGroup.GroupID`, the root part's (3257).
+    pub group: Uuid,
+    /// `DateTime.UtcNow` minus `RootPart.Rezzed`, in `DateTime` ticks (3260).
+    /// A future `Rezzed` reads negative, as the pin's `TimeSpan` does.
+    pub age_ticks: i64,
+    /// A live non-NPC avatar sitting on the group: the pin's sitter loop
+    /// (3266-3275) answers true when any of the group's sitting avatars is
+    /// `!IsDeleted && !IsNPC && IsSatOnObject`, and one that answers keeps the
+    /// group. `IsDeleted` is the presence's removal in Ferroan — a logout drops
+    /// the presence and its seat with it — and an NPC sitter does not keep.
+    pub sitter: bool,
+}
+
+/// `ProcessBackup`'s autoreturn decision (`SceneObjectGroup.cs` 3246-3285 at
+/// Pin10, 3186-3224 at Pin9 — the block is byte-identical at both pins), the
+/// eligibility half of the backup pass (P5.8b, Q707).
+///
+/// The object stays when its owner matches the parcel's, when its group matches
+/// a non-zero parcel group, or when the parcel's `OtherCleanTime` is 0 (3253-
+/// 3258). A zero parcel group is the escape the pin's disjunct keeps: with no
+/// group on the land, every stranger's object is eligible whatever group it
+/// carries, its own included. Past the age — `(UtcNow - Rezzed).TotalMinutes`
+/// strictly greater than `OtherCleanTime` (3260-3261) — a live non-NPC sitter
+/// keeps the group and an NPC sitter does not (3266-3275).
+///
+/// The age comparison is the pin's in integers: `TotalMinutes` is the tick
+/// difference over 10^7 as a double, and `age_ticks > other_clean_time *
+/// TICKS_PER_MINUTE` is that comparison's exact form — the division's rounding
+/// cannot move a difference of one tick (10^-7 minutes) across an integral
+/// minute bound at any age the field reaches. The equal age stays, as `>` does.
+pub fn autoreturn_eligible(facts: &AutoreturnFacts) -> bool {
+    if facts.other_clean_time == 0 {
+        return false;
+    }
+    if facts.parcel_owner == facts.owner {
+        return false;
+    }
+    if facts.parcel_group == facts.group && !facts.parcel_group.is_nil() {
+        return false;
+    }
+    let bound = i64::from(facts.other_clean_time) * TICKS_PER_MINUTE;
+    if facts.age_ticks <= bound {
+        return false;
+    }
+    !facts.sitter
 }
 
 /// Replace each part's prim, shape and task-inventory rows. `parts[0]` is the
@@ -1696,5 +1771,116 @@ mod tests {
             Some(""),
             "the writer spells a null column empty"
         );
+    }
+
+    // ---- The autoreturn decision (Q707) ----
+    //
+    // The oracle fixture's replay lives beside the sweep that reads it; these
+    // unit tests pin the decision's own arms — the threshold straddle, the two
+    // match stays, the zero-group escape, the sitter — one at a time, each
+    // mutation-checked against the pin's block.
+
+    fn autoreturn() -> AutoreturnFacts {
+        AutoreturnFacts {
+            other_clean_time: 30,
+            parcel_owner: Uuid::from_u128(2),
+            parcel_group: Uuid::nil(),
+            owner: Uuid::from_u128(3),
+            group: Uuid::nil(),
+            age_ticks: 31 * TICKS_PER_MINUTE,
+            sitter: false,
+        }
+    }
+
+    #[test]
+    fn the_stranger_s_old_object_leaves() {
+        let facts = autoreturn();
+        assert!(autoreturn_eligible(&facts), "31 minutes over a 30 bound");
+    }
+
+    #[test]
+    fn the_equal_age_stays_and_one_tick_past_leaves() {
+        // The pin compares `TotalMinutes > OtherCleanTime`, strictly: the age
+        // at exactly the bound stays, and a tick past it leaves.
+        let mut facts = autoreturn();
+        facts.age_ticks = 30 * TICKS_PER_MINUTE;
+        assert!(!autoreturn_eligible(&facts), "the equal age stays");
+        facts.age_ticks = 30 * TICKS_PER_MINUTE + 1;
+        assert!(autoreturn_eligible(&facts), "one tick past leaves");
+        facts.age_ticks = 29 * TICKS_PER_MINUTE + TICKS_PER_MINUTE - 1;
+        assert!(!autoreturn_eligible(&facts), "a tick under stays");
+    }
+
+    #[test]
+    fn a_future_rezzed_is_a_negative_age_and_stays() {
+        // A clock step back stamps `Rezzed` ahead of `UtcNow`; the pin's
+        // TimeSpan reads negative and the bound refuses it.
+        let mut facts = autoreturn();
+        facts.age_ticks = -TICKS_PER_MINUTE;
+        assert!(!autoreturn_eligible(&facts));
+    }
+
+    #[test]
+    fn the_owner_match_stays() {
+        let mut facts = autoreturn();
+        facts.owner = facts.parcel_owner;
+        assert!(!autoreturn_eligible(&facts), "3256");
+        // The parcel owner's own object stays whatever its age and group.
+        facts.age_ticks = 10_000 * TICKS_PER_MINUTE;
+        facts.group = facts.parcel_group;
+        assert!(!autoreturn_eligible(&facts));
+    }
+
+    #[test]
+    fn the_group_match_on_a_non_zero_parcel_group_stays() {
+        let group = Uuid::from_u128(4);
+        let mut facts = autoreturn();
+        facts.parcel_group = group;
+        facts.group = group;
+        assert!(!autoreturn_eligible(&facts), "3257-3258");
+        // The object's group differing leaves the parcel's group beside it.
+        facts.group = Uuid::from_u128(5);
+        assert!(autoreturn_eligible(&facts));
+    }
+
+    #[test]
+    fn the_zero_parcel_group_is_the_escape() {
+        // With no group on the land the disjunct at 3258 answers regardless of
+        // the object's group: a zero-grouped stranger's object leaves, and so
+        // does a group-set one — the pin sends the second home to its owner.
+        let mut facts = autoreturn();
+        facts.group = Uuid::from_u128(4);
+        assert!(autoreturn_eligible(&facts), "parcel group zero, object set");
+        facts.owner = facts.parcel_owner;
+        assert!(!autoreturn_eligible(&facts), "the owner still stays");
+    }
+
+    #[test]
+    fn the_zero_clean_time_turns_the_block_off() {
+        let mut facts = autoreturn();
+        facts.other_clean_time = 0;
+        assert!(!autoreturn_eligible(&facts), "3253-3254");
+        // The gate is `!= 0`, not a positivity test: the pin compares the age
+        // against the stored value as it stands, negative bound included.
+        facts.other_clean_time = -5;
+        facts.age_ticks = TICKS_PER_MINUTE;
+        assert!(autoreturn_eligible(&facts), "1 > -5 minutes");
+        facts.age_ticks = 0;
+        assert!(autoreturn_eligible(&facts), "0 > -5 minutes");
+        // A negative age under the bound stays, as the pin's comparison reads:
+        // -10 minutes is not greater than -5.
+        facts.age_ticks = -10 * TICKS_PER_MINUTE;
+        assert!(!autoreturn_eligible(&facts), "-10 > -5 is false");
+    }
+
+    #[test]
+    fn the_sitter_keeps_and_the_boundary_of_the_gate_holds() {
+        let mut facts = autoreturn();
+        facts.sitter = true;
+        assert!(!autoreturn_eligible(&facts), "3266-3275");
+        // The sitter is read inside the age gate at the pin; an unaged object
+        // with a sitter stays for the age alone, and the two answers agree.
+        facts.age_ticks = 0;
+        assert!(!autoreturn_eligible(&facts));
     }
 }
