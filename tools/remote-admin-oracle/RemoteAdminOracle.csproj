@@ -40,9 +40,9 @@
          same global properties and MSBuild builds each project once (Q794).
          Do not add TreatWarningsAsErrors here. The pin sets no
          TreatWarningsAsErrors at this revision, and a property that only these
-         edges carry splits the graph: OpenSim.Framework.Servers.HttpServer is
-         reached by an edge that carries it and by RemoteController's own
-         reference that does not, so MSBuild builds it twice, with different
+         edges carry split this graph in two: OpenSim.Framework.Servers.HttpServer
+         is reached by an edge that carries it and by RemoteController's own
+         reference that does not, so MSBuild built it twice, with different
          global properties, and everything below it twice as well. The
          parallel scheduler builds the two instances into the same artifacts
          output at once, and the concurrent writes fail the build intermittently
