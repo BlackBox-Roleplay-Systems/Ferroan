@@ -48,7 +48,7 @@
 //! (289–293) are [`super::native`]'s, not this module's.
 //!
 //! Three things here are Ferroan's own and are recorded as departures, all
-//! under [D245](../../../docs/DECISIONS.md):
+//! under [D249](../../../docs/DECISIONS.md):
 //!
 //! - the four access-control texts are bounded at
 //!   [`ACCESS_CONTROL_BYTE_CAP`], each key on its own and the four not
@@ -469,7 +469,7 @@ pub async fn open(config: &Config, http: &reqwest::Client) -> Result<Startup, Lo
 /// at 184–188 does; one that answers empty falls back without the warning,
 /// because 191's `IsNullOrEmpty` test is what answers it. A body past
 /// [`WELCOME_BYTE_CAP`] is refused, reported under `login.welcome-bytes` and
-/// falls back the same way a failure does ([D245](../../../docs/DECISIONS.md)).
+/// falls back the same way a failure does ([D249](../../../docs/DECISIONS.md)).
 /// On timeout, error or refusal the client stops waiting with nothing left
 /// running: the request carries [`WELCOME_TIMEOUT`], the pin's own, and that
 /// one deadline covers the body read and not only the headers — reqwest's
@@ -578,7 +578,7 @@ fn bounded_pattern(
 /// The bound of one access-control text (142–172): the value
 /// `Util.GetConfigVarFromSections` answers, empty when no section holds the
 /// key. Each of the four is measured on its own and the four are not summed,
-/// so one long list does not crowd out three short ones ([D245]).
+/// so one long list does not crowd out three short ones ([D249]).
 fn bounded_text(config: &Config, key: &str) -> Result<String, LoginError> {
     let value = config_var(config, key, &ACCESS_CONTROL_SECTIONS);
     if value.len() > ACCESS_CONTROL_BYTE_CAP {

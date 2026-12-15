@@ -1412,7 +1412,7 @@ async fn the_ferroan_side_bounds_refuse_what_the_pin_stores_whole() {
     handle.abort();
 
     // The access-control bound is per key, so one long list does not crowd
-    // out three short ones (D245); the recording's four texts are all short.
+    // out three short ones (D249); the recording's four texts are all short.
     // The row names all four keys, and the bound is per key and not summed,
     // so each is measured on its own beside three short ones.
     let mut long = String::new();

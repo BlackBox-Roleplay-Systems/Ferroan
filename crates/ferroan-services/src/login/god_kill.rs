@@ -55,7 +55,7 @@
 //! (519–520). What the sender answers here is therefore a readout, not a
 //! decision, and [`Outcome`] names what happened for the log.
 //!
-//! Two things are Ferroan's own and join [D245](../../../docs/DECISIONS.md):
+//! Two things are Ferroan's own and join [D249](../../../docs/DECISIONS.md):
 //!
 //! - the reply is bounded at [`GOD_KILL_REPLY_BYTE_CAP`], 64 KiB, reported
 //!   under `login.god-kill-reply-bytes`. The pin parses it at any size within
@@ -142,7 +142,7 @@ pub enum Outcome {
     /// The region answered a struct with no `success` key (63–65).
     NoAnswer,
     /// The region's reply was past [`GOD_KILL_REPLY_BYTE_CAP`], reported
-    /// under `login.god-kill-reply-bytes` [D245].
+    /// under `login.god-kill-reply-bytes` [D249].
     ReplyPastBound,
     /// The send timed out at [`GOD_KILL_TIMEOUT`], or the transport or the
     /// reply failed; the text is the scrubbed reason (70–74).
