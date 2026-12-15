@@ -270,7 +270,8 @@ pub fn terrain_heights(message: &msgs::EstateOwnerMessage) -> Option<Vec<Terrain
 /// parameter is the id text: `new UUID(Utils.BytesToString(block.Parameter))`
 /// (11142), with no `Split` between the two, so the leading-space skip and
 /// the read-the-head rule are [`parse_uuid_ctor`]'s, measured by the
-/// `terrain260 uuid` rows of fixtures/region-write.
+/// `covenant260 uuid` rows of fixtures/region-write, which run this very
+/// composition on the pin.
 pub fn estate_covenant_change(message: &msgs::EstateOwnerMessage) -> Option<Vec<Uuid>> {
     if bytes_to_string(&message.method_data.method) != "estatechangecovenantid" {
         return None;
@@ -1917,7 +1918,7 @@ mod tests {
         let hyphenated = b"b8d3965a-ad78-bf43-699b-bff8eca6c975".to_vec();
         let plain = b"b8d3965aad78bf43699bbff8eca6c975".to_vec();
         // The constructor skips leading spaces only (UUID.cs 105-111) and
-        // reads its head, ignoring the tail (the `terrain260 uuid` rows).
+        // reads its head, ignoring the tail (the `covenant260 uuid` rows).
         let spaced = b"  b8d3965a-ad78-bf43-699b-bff8eca6c975".to_vec();
         let tailed = b"b8d3965a-ad78-bf43-699b-bff8eca6c975tail".to_vec();
         let terminated = b"b8d3965a-ad78-bf43-699b-bff8eca6c975\0".to_vec();
@@ -1928,6 +1929,14 @@ mod tests {
         let bad_hyphen = b"b8d3965a-ad78bf43-bf43-699b-bff8eca6c97".to_vec();
         let short = b"b8d3965aad78bf43699bbff8eca6c97".to_vec();
         let embedded_nul = b"b8d3965a\0ad78-bf43-699b-bff8eca6c975".to_vec();
+        // The group's last two shapes: a zero-byte parameter, which decodes
+        // to the empty string, and 0xff 0xfe 0x41, which `bytes_to_string`
+        // decodes lossily to two replacement characters and an `A`. Neither
+        // is a head the constructor can read, and the fixture records the
+        // pin throwing `FormatException` for both — the `empty` and
+        // `invalid_utf8` rows.
+        let empty: Vec<u8> = Vec::new();
+        let invalid_utf8: Vec<u8> = vec![0xff, 0xfe, 0x41];
 
         let params: Vec<&[u8]> = vec![&hyphenated, &plain, &spaced, &tailed, &terminated];
         assert_eq!(
@@ -1968,6 +1977,20 @@ mod tests {
             estate_covenant_change(&message(b"estatechangecovenantid", &params)),
             Some(Vec::new()),
             "an embedded NUL is not a hex digit and ends the walk"
+        );
+
+        let params: Vec<&[u8]> = vec![&hyphenated, &empty, &plain];
+        assert_eq!(
+            estate_covenant_change(&message(b"estatechangecovenantid", &params)),
+            Some(vec![texture_id()]),
+            "an empty parameter throws and ends the walk before the blocks behind it"
+        );
+
+        let params: Vec<&[u8]> = vec![&hyphenated, &invalid_utf8, &plain];
+        assert_eq!(
+            estate_covenant_change(&message(b"estatechangecovenantid", &params)),
+            Some(vec![texture_id()]),
+            "a parameter that does not decode ends the walk at its replacements"
         );
 
         // A packet with no blocks at all converts to nothing, which the
