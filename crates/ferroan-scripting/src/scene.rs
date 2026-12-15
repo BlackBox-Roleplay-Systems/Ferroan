@@ -694,6 +694,38 @@ mod tests {
         assert!(decode_list(&short, 2).is_err());
     }
 
+    /// The decoder's half of the depth bound: an argument tree nested past
+    /// it is refused here, and the walks the frame's handlers run — the
+    /// notecard list spelling's recursion included — only ever see the
+    /// trees that passed this refusal and the shim's charged walk before
+    /// it, so their recursion depth is bounded by the bound and not by the
+    /// script. The mutation that dropped the decoder's depth check
+    /// reddens it.
+    #[test]
+    fn a_list_argument_nested_past_the_depth_is_refused() {
+        // The refused shape: the argument list's one element is a chain of
+        // seventeen nested lists over an integer — the wrappers in preorder,
+        // each naming its child span, the innermost last.
+        let past: Vec<RawElement<'static>> = (0..=SCENE_LIST_DEPTH)
+            .map(|i| RawElement::List {
+                child_count: 1,
+                child_span: (SCENE_LIST_DEPTH + 1 - i) as usize,
+            })
+            .chain([RawElement::Int(1)])
+            .collect();
+        let error = decode_list(&past, 1).expect_err("the nesting is past the depth");
+        assert!(error.contains("depth"), "{error}");
+        // Inside the bound the same shape answers: sixteen wrappers.
+        let inside: Vec<RawElement<'static>> = (0..SCENE_LIST_DEPTH)
+            .map(|i| RawElement::List {
+                child_count: 1,
+                child_span: (SCENE_LIST_DEPTH - i) as usize,
+            })
+            .chain([RawElement::Int(1)])
+            .collect();
+        assert!(decode_list(&inside, 1).is_ok());
+    }
+
     /// The charging's arithmetic: the block charge plus the text charge,
     /// and the depth checked ahead of the bytes.
     #[test]
