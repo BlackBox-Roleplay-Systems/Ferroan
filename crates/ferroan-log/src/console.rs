@@ -668,6 +668,43 @@ mod tests {
         assert!(lines.contains(">Bakes deleted</Line>"));
     }
 
+    /// The dispatch runs a registered command on a blocking thread —
+    /// `spawn_blocking` at the one call site in `run_command` — the execution
+    /// context the grid registration's comment in
+    /// `crates/ferroan-robust/src/main.rs` assumes: its closure drives the
+    /// service's future with `Handle::block_on`, legal on a blocking thread
+    /// and a panic on a runtime task. The closure below captures the
+    /// runtime's own handle and blocks on it from the dispatch; a change
+    /// that ran commands on a task instead would panic the `block_on` inside
+    /// the request and the output assertion below would go red.
+    #[tokio::test]
+    async fn a_service_command_drives_its_future_on_a_blocking_thread() {
+        let state = console();
+        let handle = tokio::runtime::Handle::current();
+        state.service_commands.lock().unwrap().push(ServiceCommand {
+            words: &["show", "fixture"],
+            help_xml: r#"<Level Name="show"><Level Name="fixture"/></Level>"#,
+            run: Arc::new(move |_args| {
+                handle.block_on(async {
+                    tokio::task::yield_now().await;
+                    "driven on a blocking thread".to_owned()
+                })
+            }),
+        });
+        let id = Uuid::new_v4();
+        assert!(state.try_open(id));
+        let form = format!("ID={id}&COMMAND=show fixture");
+        assert_eq!(
+            session_command(State(state.clone()), form).await.status(),
+            HttpStatus::OK
+        );
+        let (_, lines, _) = text(read_responses(State(state), Path(id.to_string())).await).await;
+        assert!(
+            lines.contains(">driven on a blocking thread</Line>"),
+            "{lines}"
+        );
+    }
+
     #[tokio::test]
     async fn session_commands_match_the_client_forms() {
         let state = console();
