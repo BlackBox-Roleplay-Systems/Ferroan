@@ -1986,7 +1986,7 @@ mod tests {
             return Vec::new();
         }
         assert!(
-            hex.len() % 2 == 0,
+            hex.len().is_multiple_of(2),
             "the fixture's hex has a half byte: {hex:?}"
         );
         (0..hex.len() / 2)
