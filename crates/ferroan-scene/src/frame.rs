@@ -50348,7 +50348,8 @@ mod tests {
     /// answer with the create-update on the acceptor's own feed and the
     /// forward on the giver's (387-399), the task decline's queued job with no
     /// forward (387's test is false for 11), the refusal alert alone (351,
-    /// 358), the absent giver's log line with the move's packets still
+    /// 358), the stopped walk's no packet and no forward (2738's throw skipping
+    /// 384-399), the absent giver's log line with the move's packets still
     /// arriving, and the task accept's bulk packet with no message (294-342).
     #[test]
     fn an_inventory_response_travels_from_the_queue_to_the_viewer() {
@@ -50635,6 +50636,39 @@ mod tests {
         assert!(
             giver_feed.take_avatar_packets(64).is_empty(),
             "the alert ends the arm before the forward (359)"
+        );
+
+        // 384-399's throw: the folder branch's move ran and its bulk walk
+        // stopped on a collection the service refused, which is the pin's null
+        // dereference at `LLClientView.cs` 2738 throwing out of the module —
+        // so the walk's packets and the user decline's forward are both
+        // skipped, and the move the service already took stays with the
+        // acceptor. The job carries the forward a user decline owes (387); a
+        // stopped answer must spend neither it nor a packet.
+        frame
+            .response_item(
+                acceptor,
+                packet(DIALOG_INVENTORY_DECLINED, giver, copy, plain_bucket.clone()),
+            )
+            .unwrap();
+        let job = inbox
+            .try_recv()
+            .expect("the stopped walk's decline is queued");
+        assert!(
+            job.forward.is_some(),
+            "a user decline owes the forward the throw then skips"
+        );
+        frame
+            .response_done(job, inventory_transfer::ResponseOutcome::Stopped)
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(
+            acceptor_feed.take_avatar_packets(64).is_empty(),
+            "the stopped walk sends the acceptor no packet: 2738's throw skips 384"
+        );
+        assert!(
+            giver_feed.take_avatar_packets(64).is_empty(),
+            "the pin's throw skips 387's forward too"
         );
 
         // The giver outside the region: the move's packets still arrive and
