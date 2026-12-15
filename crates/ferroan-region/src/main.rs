@@ -4838,6 +4838,84 @@ mod tests {
         assert_eq!(frame.reprioritize_settings(), (7500.0, 48.0));
     }
 
+    /// `serve` installs the stored terrain row on the frame and the region's own
+    /// handshake builder beside it, before the write worker can take a job
+    /// (Q621). The harness never runs that part of `serve`, and neither half of
+    /// the install is new machinery: `TerrainSettings::from_stored` over a real
+    /// store row is what
+    /// `region_info_write::tests::a_terrain_packet_moves_the_row_and_resends_the_handshake`
+    /// installs, and `terrain_handshake_for` is what this file's own packet tests
+    /// drive. What no test could see is that `serve` performs them, on the row it
+    /// loaded, in front of the worker. A frame that misses the install starts on
+    /// [`ferroan_scene::TerrainSettings::default`], so the first terrain write
+    /// would store those defaults over the row's other corners, and the resend
+    /// would answer zero with the log line saying a builder was never installed.
+    ///
+    /// The arrangement is `serve_installs_the_region_reprioritization`'s, for the
+    /// same reason: `serve`'s body is the subject, so the call is asserted in it.
+    /// A test that repeated the two expressions would pass with the body deleted,
+    /// which is the mutation this one exists to refuse.
+    #[test]
+    fn serve_installs_the_terrain_row_and_the_handshake_builder() {
+        let source = include_str!("main.rs");
+        let body = source
+            .split_once("async fn serve(")
+            .expect("serve")
+            .1
+            .split_once("async fn notify_startup(")
+            .expect("notify_startup")
+            .0;
+        let row = body
+            .find("let stored_terrain = region_settings")
+            .expect("serve maps the row it loaded");
+        // The whole call, not the method name: `serve` could keep both methods
+        // and still install something else, and the row is the point of the
+        // install. A default in place of `stored_terrain` is the mutation this
+        // refuses.
+        let terrain = body
+            .find("frame.set_terrain_settings(stored_terrain)")
+            .expect("serve installs the terrain settings");
+        let builder = body
+            .find("frame.set_handshake_builder(Arc::new(move |agent, terrain| {")
+            .expect("serve installs the handshake builder");
+        let worker = body
+            .find("spawn_write_worker(")
+            .expect("serve spawns the write worker");
+        assert!(
+            row < terrain && terrain < builder && builder < worker,
+            "the row, the install, the builder and the worker must appear in that order \
+             in serve, the worker being the first thing that can take a job: row at {row}, \
+             terrain at {terrain}, builder at {builder}, worker at {worker}"
+        );
+
+        let install = &body[row..builder];
+        assert!(
+            install.contains(".map(ferroan_scene::TerrainSettings::from_stored)"),
+            "the install must map the row `serve` loaded rather than build a fresh one; \
+             what it reads is `{}`",
+            install.lines().next().unwrap_or("")
+        );
+        assert!(
+            install.contains(".unwrap_or_default();"),
+            "a region with no stored row must start from the fresh `RegionSettings` the \
+             pin's initialisers give, which is `TerrainSettings::default`"
+        );
+        assert!(
+            install.contains("let handshake_config = config.handshake.clone();")
+                && install.contains("let handshake_caps = caps.clone();"),
+            "the builder must be made from the region's own config and caps registry, the \
+             same two the login send reads, so the resend and the login agree on every \
+             field they share"
+        );
+        assert!(
+            body.contains(
+                "terrain_handshake_for(&handshake_config, &handshake_caps, agent, terrain)"
+            ),
+            "the installed builder must be the region's own `terrain_handshake_for` and \
+             not a stand-in: the resent packet's fields are its and no other's"
+        );
+    }
+
     /// The startup path opens the experience connector before the terrain
     /// (Q641's review): a grid region whose remote connector cannot name its
     /// service does not start, and the error is the config error, not the
