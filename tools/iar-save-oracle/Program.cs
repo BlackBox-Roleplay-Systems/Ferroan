@@ -1424,6 +1424,45 @@ static class Cases
             });
         }
 
+        // 20. noassets-skipbadassets: both asset flags on one line, the
+        // combination `Execute` 352-359 resolves to `SaveAssets == true`. The
+        // constructor sets it true at 134, 352-353 clears it on `noassets` and
+        // 355-359 sets it back on `skipbadassets`, so the pair leaves the
+        // gatherer running: the control file carries `assets_included` True and
+        // no "Not saving assets" line is logged. Case 3 records `--noassets`
+        // alone and case 1 the neither-flag default, so three corners of that
+        // truth table are observed rather than derived, and the port's writer
+        // and its replay allowance both have to read the two flags together
+        // instead of reading `noassets` and calling it `SaveAssets`.
+        //
+        // The tree carries the shared tree's folders and none of its items, and
+        // that is deliberate. Once `SkipBadAssets` is true `SaveInvItem`
+        // 209-224 fetches each item's asset and `return`s when the scene cannot
+        // supply it, so over the item-bearing tree the pin records `save_count`
+        // 0, three `[INVENTORY ARCHIVER] missing asset` error lines and no item
+        // member at all - measured on this same case index before the tree was
+        // emptied. That path is the asset gatherer's, which this row's TASKS.md
+        // sends to P5.68a (Q685), and the port writes no assets either way, so a
+        // case over items would record a member set and a line family the port
+        // must not yet reproduce. With no items the 207-254 block never runs,
+        // the gatherer still runs and still logs its summary, and every line and
+        // member the case records is one the port writes.
+        {
+            int c = n++;
+            var tree = Tree(c);
+            UUID target = Ids.Account(c, 1);
+            cases.Add(new CaseSpec
+            {
+                Name = "noassets-skipbadassets",
+                Source = tree.Source,
+                Accounts = Accounts(c, tree.Source, target),
+                Folders = tree.Folders,
+                Command = ["save", "iar", "--noassets", "--skipbadassets", "Percy", "Shelley", "/", Pw, "bothflags.iar"],
+                Target = target,
+                TargetFolders = [new FolderSpec { Id = Ids.Folder(c, 9), Owner = target, Name = "My Inventory", Type = (short)FolderType.None }],
+            });
+        }
+
         return cases;
     }
 

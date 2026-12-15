@@ -113,8 +113,19 @@ fn run_case(case: &Value, name: &str) {
     let command = argv(case, &context);
     let (mut inventory, mut accounts) = seed(case, name);
     let written = parse_save_iar(&command.iter().map(String::as_str).collect::<Vec<_>>());
-    let no_assets = match &written {
-        SaveIarParse::Ready(command) => command.options.no_assets,
+    // The allowance below counts the gatherer's lines, and the pin writes those
+    // only inside `if (SaveAssets)` at `InventoryArchiveWriteRequest` 466. That
+    // flag is not `!no_assets`: `Execute` 352–359 clears it on `noassets` and
+    // sets it back on `skipbadassets`, over the constructor's `true` at 134, so a
+    // line carrying both leaves it true and the gatherer runs. `save_iar` derives
+    // the same combined value at save.rs:359 for `assets_included` and the "Not
+    // saving" branch; keying the allowance to `no_assets` alone would let the port
+    // and its recording disagree about when the gatherer runs, which is exactly
+    // the combination no fixture case used to carry.
+    let save_assets = match &written {
+        SaveIarParse::Ready(command) => {
+            command.options.skip_bad_assets || !command.options.no_assets
+        }
         _ => false,
     };
     let mut tar = Vec::new();
@@ -143,7 +154,7 @@ fn run_case(case: &Value, name: &str) {
         // The lines the pin logged before its exception: the fixture records
         // them beside the thrown exception, and the port has to carry them out
         // with the error, or a command that logged nothing would still match.
-        compare_logs(case, &failure.notices, no_assets, &members, &context);
+        compare_logs(case, &failure.notices, save_assets, &members, &context);
         assert_eq!(
             case["event"],
             Value::Null,
@@ -160,7 +171,7 @@ fn run_case(case: &Value, name: &str) {
         Ok(report) => report,
         Err(error) => panic!("{context}: the save failed with {error}"),
     };
-    compare_logs(case, &report.notices, no_assets, &members, &context);
+    compare_logs(case, &report.notices, save_assets, &members, &context);
     compare_event(case, &report, &context);
     compare_file_name(case, &written, &report, &context);
     compare_members(case, &report, &context);
@@ -574,7 +585,7 @@ pub(super) fn seed(case: &Value, name: &str) -> (MemoryInventory, TestAccounts) 
 fn compare_logs(
     case: &Value,
     notices: &[Notice],
-    no_assets: bool,
+    save_assets: bool,
     members: &[Value],
     context: &str,
 ) {
@@ -588,7 +599,7 @@ fn compare_logs(
         .partition(|row| is_asset_line(row["message"].as_str().unwrap_or_default()));
     assert_eq!(
         asset.len(),
-        asset_line_count(no_assets, members),
+        asset_line_count(save_assets, members),
         "{context}: the asset gatherer's lines are not the ones the members imply"
     );
     let got: Vec<Value> = notices
@@ -638,11 +649,16 @@ fn is_asset_line(message: &str) -> bool {
 }
 
 /// How many of those lines the case's members imply: one per item saved when
-/// assets are on and something was written, the "possible assets" summary always
-/// when something was written, and the "of these" summary only when at least one
-/// item was saved.
-fn asset_line_count(no_assets: bool, members: &[Value]) -> usize {
-    if no_assets || members.is_empty() {
+/// the pin's `SaveAssets` is true and something was written, the "possible
+/// assets" summary always when something was written, and the "of these"
+/// summary only when at least one item was saved.
+///
+/// The first argument is that combined flag and not `no_assets` alone: `Execute`
+/// 466 gates the whole block on `SaveAssets`, which 352–359 leaves true when a
+/// line carries both `--noassets` and `--skipbadassets`, so the gatherer runs and
+/// writes its lines there too.
+fn asset_line_count(save_assets: bool, members: &[Value]) -> usize {
+    if !save_assets || members.is_empty() {
         return 0;
     }
     let items = members

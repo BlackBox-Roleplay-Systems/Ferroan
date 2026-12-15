@@ -5116,6 +5116,202 @@
           }
         ]
       }
+    },
+    {
+      "name": "noassets-skipbadassets",
+      "command": [
+        "save",
+        "iar",
+        "--noassets",
+        "--skipbadassets",
+        "Percy",
+        "Shelley",
+        "/",
+        "pw-save",
+        "bothflags.iar"
+      ],
+      "source": "00000000-0000-4000-8000-000000130000",
+      "seed": {
+        "accounts": [
+          {
+            "id": "00000000-0000-4000-8000-000000130000",
+            "first": "Percy",
+            "last": "Shelley",
+            "password": "pw-save"
+          },
+          {
+            "id": "00000000-0000-4000-8000-000000130001",
+            "first": "Bea",
+            "last": "Bo",
+            "password": "pw-save"
+          }
+        ],
+        "folders": [
+          {
+            "id": "00000000-0000-4000-8001-000000130000",
+            "owner": "00000000-0000-4000-8000-000000130000",
+            "name": "My Inventory",
+            "type": -1,
+            "parent": "00000000-0000-0000-0000-000000000000",
+            "version": 1
+          },
+          {
+            "id": "00000000-0000-4000-8001-000000130001",
+            "owner": "00000000-0000-4000-8000-000000130000",
+            "name": "Loot",
+            "type": -1,
+            "parent": "00000000-0000-4000-8001-000000130000",
+            "version": 1
+          },
+          {
+            "id": "00000000-0000-4000-8001-000000130002",
+            "owner": "00000000-0000-4000-8000-000000130000",
+            "name": "My Outfits",
+            "type": 48,
+            "parent": "00000000-0000-4000-8001-000000130000",
+            "version": 1
+          },
+          {
+            "id": "00000000-0000-4000-8001-000000130009",
+            "owner": "00000000-0000-4000-8000-000000130001",
+            "name": "My Inventory",
+            "type": -1,
+            "parent": "00000000-0000-0000-0000-000000000000",
+            "version": 1
+          }
+        ],
+        "items": []
+      },
+      "thrown": null,
+      "logs": [
+        {
+          "level": "Information",
+          "message": "[INVENTORY ARCHIVER]: Saving archive bothflags.iar using inventory path / for Percy Shelley"
+        },
+        {
+          "level": "Information",
+          "message": "[INVENTORY ARCHIVER]: Adding control file to archive."
+        },
+        {
+          "level": "Information",
+          "message": "[INVENTORY ARCHIVER]: Creating version 0.3 IAR"
+        },
+        {
+          "level": "Debug",
+          "message": "[INVENTORY ARCHIVER]: Found folder My Inventory 00000000-0000-4000-8001-000000130000 at /"
+        },
+        {
+          "level": "Debug",
+          "message": "[INVENTORY ARCHIVER]: The items to save reference 0 possible assets"
+        },
+        {
+          "level": "Information",
+          "message": "[INVENTORY ARCHIVER]: Saved archive with 0 items for Percy Shelley"
+        }
+      ],
+      "event": {
+        "succeeded": true,
+        "save_count": 0,
+        "filter_count": 0,
+        "exception": null,
+        "exception_type": null
+      },
+      "file": "bothflags.iar",
+      "gzip_sha256": "2b28b61ab1cfc18f4759ede81662e6c2eadd10ab0c39bab90d6fc0d481da033a",
+      "tar_sha256": "cf0de8acc5fec6d582406711bdd3be2c252763d06f814e0b391a350ac830eff2",
+      "members": [
+        {
+          "path": "archive.xml",
+          "kind": "TYPE_NORMAL_FILE",
+          "size": 138,
+          "body": "\u003C?xml version=\u00221.0\u0022 encoding=\u0022utf-16\u0022?\u003E\n\u003Carchive major_version=\u00220\u0022 minor_version=\u00223\u0022\u003E\n  \u003Cassets_included\u003ETrue\u003C/assets_included\u003E\n\u003C/archive\u003E",
+          "sha256": "ed88681f71f80b61192ebc1adb29cb4d540c8c7bcad0f5dc5ddb1c414aed373c"
+        },
+        {
+          "path": "inventory/Loot__00000000-0000-4000-8001-000000130001/",
+          "kind": "TYPE_DIRECTORY",
+          "size": 0,
+          "body": "",
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        {
+          "path": "inventory/My Outfits__00000000-0000-4000-8001-000000130002/",
+          "kind": "TYPE_DIRECTORY",
+          "size": 0,
+          "body": "",
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        }
+      ],
+      "round_trip": {
+        "command": [
+          "load",
+          "iar",
+          "Bea",
+          "Bo",
+          "",
+          "pw-save",
+          "bothflags.iar"
+        ],
+        "logs": [
+          {
+            "level": "Information",
+            "message": "[INVENTORY ARCHIVER]: Loading archive bothflags.iar to inventory path  for Bea Bo"
+          },
+          {
+            "level": "Information",
+            "message": "[INVENTORY ARCHIVER]: Loading IAR with version 0.3"
+          },
+          {
+            "level": "Debug",
+            "message": "[INVENTORY ARCHIVER]: Created folder Loot__00000000-0000-4000-8001-000000130001/ from IAR"
+          },
+          {
+            "level": "Debug",
+            "message": "[INVENTORY ARCHIVER]: Created folder My Outfits__00000000-0000-4000-8001-000000130002/ from IAR"
+          },
+          {
+            "level": "Debug",
+            "message": "[INVENTORY ARCHIVER]: Successfully loaded 0 assets with 0 failures"
+          },
+          {
+            "level": "Information",
+            "message": "[INVENTORY ARCHIVER]: Loaded 0 items from archive  for Bea Bo"
+          }
+        ],
+        "event": {
+          "succeeded": true,
+          "load_count": 0,
+          "exception": null,
+          "exception_type": null
+        },
+        "thrown": null,
+        "tree": [
+          {
+            "kind": "folder",
+            "id": "00000000-0000-4000-8001-000000130009",
+            "name": "My Inventory",
+            "type": -1,
+            "parent": "\u003Cuuid:0\u003E",
+            "version": 1
+          },
+          {
+            "kind": "folder",
+            "id": "\u003Cuuid:1\u003E",
+            "name": "Loot",
+            "type": -1,
+            "parent": "00000000-0000-4000-8001-000000130009",
+            "version": 1
+          },
+          {
+            "kind": "folder",
+            "id": "\u003Cuuid:2\u003E",
+            "name": "My Outfits",
+            "type": -1,
+            "parent": "00000000-0000-4000-8001-000000130009",
+            "version": 1
+          }
+        ]
+      }
     }
   ],
   "grammar": [
