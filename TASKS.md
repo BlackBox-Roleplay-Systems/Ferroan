@@ -10,6 +10,7 @@ Status values: `TODO`, `IN PROGRESS`, `AWAITING VALIDATION`, `DONE`, `BLOCKED`. 
 | B02 | DONE | CI passed on Linux, Windows and macOS for the bootstrap commit `24746aa` ([run 44043347533](https://github.com/KanikaBreed/Ferroan/actions/runs/44043347533)). |
 | B03 | DONE | Licence changed to GPL-3.0-or-later (D4) so Aurora Viewer's crates can be reused (D11); reference checkouts pinned in docs/REFERENCES.md; Phase 0 action plan written. |
 | B04 | TODO | Contributor onboarding for volunteers: label starter tasks, and decide how task claims are made (issue, PR or this file). |
+| Q792 | DONE (this PR) | Repository moved to `BlackBox-Roleplay-Systems/Ferroan` on 15 Dec 2026; old URLs redirect. `Cargo.toml`, `README.md`, `SECURITY.md`, `CONTRIBUTING.md`, `HUMANS.md` and `.github/ISSUE_TEMPLATE/config.yml` now name the new home (Cargo.lock unaffected; the ~150 PR links in this file and in WORK_QUEUE.md were left alone on purpose). |
 
 ## Prerequisite in Tranquillity (C#)
 
