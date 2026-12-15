@@ -11667,6 +11667,61 @@ seen = 1
         );
     }
 
+    /// The two-list shape's entry-check refusal: `osDrawPolygon`'s y
+    /// argument is not a list, and the reader's own type refusal raises
+    /// through the draining path — the x argument's built arena and the
+    /// empty y arena both go with the registry's drain instead of crossing
+    /// the longjmp for the next list call's entry to reclaim. The mutation
+    /// that proves this test is `pure_list`'s type check losing its
+    /// `scene_arena_drain()`: without it the call leaves its arenas
+    /// registered.
+    #[test]
+    fn a_not_a_list_refusal_on_the_second_argument_drains_the_arenas() {
+        let source = b"ossl.osDrawPolygon(\"k\", {1,2,3}, 5)";
+        let baseline = scene_arenas_in_flight();
+        let run = run_script_says(source, false, crate::RegionClock::default());
+        let run = match run {
+            Ok(run) => run,
+            Err(error) => panic!("the not-a-list call did not run: {error:?}"),
+        };
+        let fault = run.fault.expect("the type refusal stopped the run");
+        assert!(
+            fault.contains("pure function: argument 3 is not a list"),
+            "the fault is not the pure reader's type refusal: {fault}"
+        );
+        assert_eq!(
+            scene_arenas_in_flight(),
+            baseline,
+            "the not-a-list refusal left the call's arenas registered"
+        );
+    }
+
+    /// The scene twin: `llSetKeyframedMotion`'s options argument is not a
+    /// list, and the frames arena the first walk built goes with the
+    /// reader's drain — the scene path's half of the same discipline, on
+    /// the two-list binding main carries. The mutation that proves this
+    /// test is `scene_list`'s type check losing its `scene_arena_drain()`.
+    #[test]
+    fn a_not_a_list_refusal_on_a_scene_call_drains_the_arenas() {
+        let source = b"ll.SetKeyframedMotion({1,2}, 5)";
+        let baseline = scene_arenas_in_flight();
+        let run = run_script_says(source, false, crate::RegionClock::default());
+        let run = match run {
+            Ok(run) => run,
+            Err(error) => panic!("the scene not-a-list call did not run: {error:?}"),
+        };
+        let fault = run.fault.expect("the type refusal stopped the run");
+        assert!(
+            fault.contains("scene function: argument 2 is not a list"),
+            "the fault is not the scene reader's type refusal: {fault}"
+        );
+        assert_eq!(
+            scene_arenas_in_flight(),
+            baseline,
+            "the not-a-list refusal left the call's arenas registered"
+        );
+    }
+
     /// The success path's bridge: records the func id of every call and
     /// answers void, the kind both particle markers name (`result=void`).
     /// The recording keeps the arena test honest about which call it

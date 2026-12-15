@@ -2391,13 +2391,18 @@ void scene_rotation(lua_State *L, int idx, FerroanSceneArgs &args, int slot) {
 // Every arena is heap-owned and registered here, which is what makes the
 // guard safe on both sides:
 //
-// - the raises this file controls — `scene_list_refuse`, `scene_invoke`'s
-//   push-refusal re-raise and its throw/internal raise, and `pure_invoke`'s
-//   three raises for a call that carries a list argument (Q432d widened the
-//   pure grammar to the list kind, and the guard covers the pure path's
-//   half) — drain the registry before raising, freeing every registered
-//   arena's buffer. A later argument's refusal therefore frees an earlier
-//   argument's built arena too (D181's first surface).
+// - the raises this file controls — `scene_list_refuse`, the two list
+//   readers' own entry checks (`scene_list`'s and `pure_list`'s slot and
+//   type refusals, whose drains the second review round added: a reader
+//   raise after an earlier argument's walk stranded that arena for the next
+//   list call's entry, and the readers' checks are raises the shim
+//   controls), `scene_invoke`'s push-refusal re-raise and its throw/internal
+//   raise, and `pure_invoke`'s three raises for a call that carries a list
+//   argument (Q432d widened the pure grammar to the list kind, and the
+//   guard covers the pure path's half) — drain the registry before raising,
+//   freeing every registered arena's buffer. A later argument's refusal
+//   therefore frees an earlier argument's built arena too (D181's first
+//   surface).
 // - the raises the shim cannot intercept — an engine reader's raise
 //   mid-walk, the VM's refusal of the closure push — leave the arena
 //   registered and alive. A heap arena outlives its dead frame, so the next
@@ -2692,9 +2697,15 @@ size_t walk_scene_list(lua_State *L, int idx, const char *what, SceneArena &aren
 
 void scene_list(lua_State *L, int idx, FerroanSceneArgs &args, int slot, SceneArena &arena) {
     if (slot < 0 || slot >= 2) {
+        // A raise the shim controls drains first: an earlier argument's
+        // walk may have registered its arena, and the longjmp would strand
+        // it for the next list call's entry drain — the discipline the
+        // registry's note names, on the reader's own checks.
+        scene_arena_drain();
         luaL_error(L, "scene function: list slot %d is past the block", slot);
     }
     if (lua_type(L, idx) != LUA_TTABLE) {
+        scene_arena_drain();
         luaL_error(L, "scene function: argument %d is not a list", idx);
     }
     uint64_t entries = 0;
@@ -2761,9 +2772,14 @@ void pure_vector(lua_State *L, int idx, FerroanPureArgs &args, int slot) {
 
 void pure_list(lua_State *L, int idx, FerroanPureArgs &args, int slot, SceneArena &arena) {
     if (slot < 0 || slot >= 2) {
+        // The scene reader's twin, drains and all: the entry checks are
+        // raises the shim controls, and an earlier argument's walk may have
+        // registered its arena (the registry's note).
+        scene_arena_drain();
         luaL_error(L, "pure function: list slot %d is past the block", slot);
     }
     if (lua_type(L, idx) != LUA_TTABLE) {
+        scene_arena_drain();
         luaL_error(L, "pure function: argument %d is not a list", idx);
     }
     uint64_t entries = 0;
