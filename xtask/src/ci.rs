@@ -381,15 +381,78 @@ mod tests {
         }
     }
 
+    /// The verify commands the split delivered to each area job at Q591c:
+    /// 32 to `scenarios_region` and 18 to `scenarios_services`, in the old
+    /// job's order. Each area job must still carry every one of them — the
+    /// assertion is coverage, not equality — so a new row adds its verify
+    /// command to its area job and edits neither list, and only retiring a
+    /// command edits them. That keeps this test from becoming the shared
+    /// list every oracle pull request would conflict on (the
+    /// script_oracle_digests.rs lesson) while still failing when a merge
+    /// resolution or an edit drops a command.
+    const REGION_VERIFY_BASELINE: [&str; 32] = [
+        "cargo xtask sound verify",
+        "cargo xtask jolt substeps-verify",
+        "cargo xtask jolt config-verify",
+        "cargo xtask jolt file-verify",
+        "cargo xtask jolt record-verify",
+        "cargo xtask access verify",
+        "cargo xtask permissions verify",
+        "cargo xtask oar verify",
+        "cargo xtask oar-owners verify",
+        "cargo xtask creator-name verify",
+        "cargo xtask skywater verify",
+        "cargo xtask vector-render verify",
+        "cargo xtask linkset-data verify",
+        "cargo xtask oar-parcels verify",
+        "cargo xtask parcel-props verify",
+        "cargo xtask return verify",
+        "cargo xtask oar-assets verify",
+        "cargo xtask oar-settings verify",
+        "cargo xtask raw32 verify",
+        "cargo xtask load-oar-options verify",
+        "cargo xtask oar-save verify",
+        "cargo xtask iar verify",
+        "cargo xtask terrain-member verify",
+        "cargo xtask maptile verify",
+        "cargo xtask object-media verify",
+        "cargo xtask wind verify",
+        "cargo xtask region-write verify",
+        "cargo xtask estate-access verify",
+        "cargo xtask map-refresh verify",
+        "cargo xtask sit-oracle verify",
+        "cargo xtask sit-height verify",
+        "cargo xtask remote-admin verify",
+    ];
+    const SERVICES_VERIFY_BASELINE: [&str; 18] = [
+        "cargo xtask oracle verify",
+        "cargo xtask schema verify",
+        "cargo xtask config verify",
+        "cargo xtask http verify",
+        "cargo xtask http status-verify",
+        "cargo xtask http auth-verify",
+        "cargo xtask avatar appearance-verify",
+        "cargo xtask avatar bakes-verify",
+        "cargo xtask asset verify",
+        "cargo xtask pin3 verify",
+        "cargo xtask throttle verify",
+        "cargo xtask viewer-bakes verify",
+        "cargo xtask presence verify",
+        "cargo xtask friends service-verify",
+        "cargo xtask mutelist service-verify",
+        "cargo xtask friends parse-verify",
+        "cargo xtask xmlrpc verify",
+        "cargo xtask offlineim parsers-verify",
+    ];
+
     /// Q591c split the old single `scenarios` job into `scenarios_region`,
     /// `scenarios_services` and `scenarios_harness`. The split must keep
-    /// every check of the old job: no `cargo xtask` command runs twice
-    /// across the family, the two live-run steps and the CAPS polls stay
-    /// together in the harness job in their original order, and each job
-    /// keeps the scope dependency and the documentation-only guard. The
-    /// command list is not pinned: a new row adds its verify command to the
-    /// area job that owns it, and this test must not be the floor that
-    /// makes every such PR edit a shared list.
+    /// every check of the old job: each area job still covers the verify
+    /// commands the split delivered to it (the two baselines above), no
+    /// `cargo xtask` command runs twice across the family, the two live-run
+    /// steps and the CAPS polls stay together in the harness job in their
+    /// original order, and each job keeps the scope dependency and the
+    /// documentation-only guard.
     #[test]
     fn the_scenarios_split_keeps_every_check_exactly_once() {
         let workflow = include_str!("../../.github/workflows/live.yml");
@@ -421,6 +484,38 @@ mod tests {
             assert!(
                 seen.insert(*command),
                 "the split runs {command} in more than one job"
+            );
+        }
+        // Each area job still carries every verify command the split
+        // delivered to it: a dropped line — a merge resolution that lost a
+        // side, an edit that meant to move rather than delete — fails here.
+        let (region_block, after_region) = family
+            .split_once("\n  scenarios_services:\n")
+            .unwrap_or_else(|| panic!("the services job is gone from the family"));
+        let services_block = after_region
+            .split_once("\n  scenarios_harness:\n")
+            .unwrap_or_else(|| panic!("the harness job is gone from the family"))
+            .0;
+        let region_cmds: Vec<&str> = region_block
+            .lines()
+            .map(str::trim)
+            .filter(|line| line.starts_with("cargo xtask "))
+            .collect();
+        let services_cmds: Vec<&str> = services_block
+            .lines()
+            .map(str::trim)
+            .filter(|line| line.starts_with("cargo xtask "))
+            .collect();
+        for want in REGION_VERIFY_BASELINE {
+            assert!(
+                region_cmds.contains(&want),
+                "the region job lost its baseline verify {want}"
+            );
+        }
+        for want in SERVICES_VERIFY_BASELINE {
+            assert!(
+                services_cmds.contains(&want),
+                "the services job lost its baseline verify {want}"
             );
         }
         // The harness job keeps the old job's two run steps whole, in order.
