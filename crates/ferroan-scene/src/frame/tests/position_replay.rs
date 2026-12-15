@@ -714,7 +714,7 @@ fn a_gone_part_answers_the_pins_null_host() {
 
 /// The pin's two further `llSetRegionPos` refusals the recording cannot
 /// carry: a position above 4096 m and a NaN component (`LSLSystemAPI.cs`
-/// 2217-2222, `position.Z > 4096f || float.IsNaN(position.X) ||
+/// 2217-2220, `position.Z > 4096f || float.IsNaN(position.X) ||
 /// float.IsNaN(position.Y) || float.IsNaN(position.Z)`), each answering
 /// FALSE with the object left in place. The oracle's five region cases are
 /// the pin's own test geometry — all far below the ceiling and finite — so
@@ -1034,6 +1034,126 @@ fn the_child_cap_stops_the_offset_at_the_pins_zero_anchor() {
             POSITION_ROOT_AT[2]
         ],
         "the child's world position is not the capped offset through the root's frame"
+    );
+}
+
+/// The parcel-crossing rez refusal the recording cannot carry: every replay
+/// frame is built over the one cover parcel and the recording's region cases
+/// all stay on it, so `here.id != there.id` (`LSLSystemAPI.cs` 2232) is never
+/// true in any test until this one. The scene-call channel drives the pin's
+/// check (2230-2234) on a two-parcel frame — the west and east halves, both
+/// carrying only the primitive-entry flag (1 << 27), which is what lets any
+/// agent through the entry gate across the border; what separates the two
+/// drives is the rez check alone: the estate owner matches the parcel's owner,
+/// a stranger matches nothing (`CREATE_OBJECTS` is 1 << 6, not carried, and
+/// the estate land's group is nil). The owner's root crossing west to east
+/// lands the move and answers TRUE; the stranger's root crossing the same
+/// line is refused FALSE with its world position untouched. Deleting the
+/// whole refusal or inverting the parcel comparison turns this test red —
+/// the stranger's crossing would land `Int(1)` — and refusing every crossing
+/// turns it red on the owner's drive.
+#[test]
+fn the_parcel_crossing_rez_check_refuses_a_stranger_and_allows_the_owner() {
+    let owner = Uuid::from_u128(0x4970_00A1);
+    let stranger = Uuid::from_u128(0x4970_00A2);
+    let owned_uuid = Uuid::from_u128(POSITION_ROOT_UUID);
+    let foreign_uuid = Uuid::from_u128(POSITION_CHILD_UUID);
+    let map = Heightmap::from_cells(256, 256, vec![POSITION_GROUND; 256 * 256]);
+    let parcels = crate::parcels::ParcelMap::test_east_west(owner, 1 << 27);
+    let mut owned = position_part(
+        owned_uuid,
+        [100.0, 128.0, 30.0],
+        POSITION_IDENTITY,
+        [0.0; 3],
+        0,
+        None,
+    );
+    owned.owner_id = owner;
+    let mut foreign = position_part(
+        foreign_uuid,
+        [60.0, 128.0, 30.0],
+        POSITION_IDENTITY,
+        [0.0; 3],
+        0,
+        None,
+    );
+    foreign.owner_id = stranger;
+    let frame = TerrainFrame::with_object_settings(
+        Some(map),
+        Some(parcels),
+        Arc::new(vec![
+            ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![owned],
+            },
+            ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![foreign],
+            },
+        ]),
+        None,
+        PhysicsScaleLimits::default(),
+        true,
+        true,
+        String::new(),
+        default_jolt_config().unwrap(),
+    )
+    .unwrap();
+
+    // The owner's crossing: the entry gate passes on the flag, the parcel
+    // halves differ, and the rez check grants — the move lands and the
+    // landing tolerance answers TRUE.
+    let answer = scene_call_answer(
+        &frame,
+        SceneCall {
+            func: SCENE_SET_REGION_POS,
+            session: SessionId::Item(Uuid::nil()),
+            owner: SceneOwner::Part(owned_uuid),
+            item: None,
+            args: SceneArgs {
+                vectors: vec![[150.0, 128.0, 25.0]],
+                ..SceneArgs::default()
+            },
+        },
+    );
+    assert_eq!(
+        answer,
+        SceneAnswer::Value(SceneValue::Int(1)),
+        "the owner's parcel crossing was not allowed"
+    );
+    assert_eq!(
+        read_pose(&frame, owned_uuid).world_position,
+        [150.0, 128.0, 25.0],
+        "the owner's parcel crossing did not land the move"
+    );
+
+    // The stranger's crossing of the same line: the entry gate passes on the
+    // flag, the parcel halves differ, and the rez check refuses — FALSE and
+    // the root stays where it is.
+    let answer = scene_call_answer(
+        &frame,
+        SceneCall {
+            func: SCENE_SET_REGION_POS,
+            session: SessionId::Item(Uuid::nil()),
+            owner: SceneOwner::Part(foreign_uuid),
+            item: None,
+            args: SceneArgs {
+                vectors: vec![[150.0, 128.0, 25.0]],
+                ..SceneArgs::default()
+            },
+        },
+    );
+    assert_eq!(
+        answer,
+        SceneAnswer::Value(SceneValue::Int(0)),
+        "the stranger's parcel crossing was not refused"
+    );
+    assert_eq!(
+        read_pose(&frame, foreign_uuid).world_position,
+        [60.0, 128.0, 30.0],
+        "the refused crossing moved the stranger's root"
     );
 }
 

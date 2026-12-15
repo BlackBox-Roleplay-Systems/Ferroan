@@ -15740,7 +15740,7 @@ impl Scene {
     /// (its test `PastTheEdgeWithNoRegionThereIsFalseAndDoesNotMove`). The
     /// crossing into a region that does sit past the edge is the gap
     /// docs/found/Q497.md records, and with it the `!inRegion` answer branch at
-    /// 2242, unreachable past that refusal.
+    /// 2243, unreachable past that refusal.
     fn scene_set_region_pos(&self, call: &SceneCall, map: Option<&Heightmap>) -> SceneAnswer {
         let no = SceneAnswer::Value(SceneValue::Int(0));
         let Some(local_id) = self.scene_owner_local(&call.owner) else {
@@ -15763,7 +15763,7 @@ impl Scene {
         if physical {
             return no;
         }
-        // 2217-2222: more than 10 m outside the region, above 4096 m, or a NaN
+        // 2217-2220: more than 10 m outside the region, above 4096 m, or a NaN
         // component answers FALSE and does not move.
         let size_x = REGION_SIZE[0] as f32;
         let size_y = REGION_SIZE[1] as f32;
@@ -15778,7 +15778,7 @@ impl Scene {
         {
             return no;
         }
-        // 2224-2227: inside the region or not, the ground under the clamped
+        // 2222-2225: inside the region or not, the ground under the clamped
         // point, and below ground the object goes to ground level.
         let in_region = px >= 0.0 && px < size_x && py >= 0.0 && py < size_y;
         let ground = map
@@ -15788,7 +15788,7 @@ impl Scene {
         let z = if pz < ground { ground } else { pz };
         let position = [px, py, z];
         if in_region {
-            // 2229-2237: core's object-entry check, then the rez check when the
+            // 2229-2234: core's object-entry check, then the rez check when the
             // move changes parcel.
             if !self.can_object_entry(local_id, position) {
                 return no;
@@ -15804,12 +15804,12 @@ impl Scene {
                 }
             }
         } else {
-            // 2238-2240: past the edge, the grid must have a region there. The
+            // 2236-2239: past the edge, the grid must have a region there. The
             // frame carries no grid lookup, so this is the pin's no-region
             // answer (docs/found/Q497.md).
             return no;
         }
-        // 2242: `UpdateGroupPosition` — the group position, the entry gate the
+        // 2241: `UpdateGroupPosition` — the group position, the entry gate the
         // check above already ran, so the change carries it.
         let applied = self.objects.apply_change(
             local_id,
@@ -15826,10 +15826,12 @@ impl Scene {
             },
         );
         self.offer_edit(&applied.offers);
-        // 2243-2245: below ground the move happened but the call is FALSE; the
-        // `!inRegion` branch is unreachable past the refusal above. Inside the
-        // region the answer is TRUE when the object came to rest within 0.1 m of
-        // the point, read from the position the move left.
+        // 2242-2244: below ground the move happened but the call is FALSE
+        // (2242); the `!inRegion` branch (2243) is unreachable past the
+        // refusal above; inside the region the answer is the pin's own landing
+        // tolerance (2244), `DistanceSquared(...) <= 0.01f` — TRUE when the
+        // object came to rest within 0.1 m of the point, read from the
+        // position the move left.
         if deep_below_ground {
             return no;
         }
