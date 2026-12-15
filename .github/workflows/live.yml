@@ -3,6 +3,12 @@ name: Live harness
 on:
   # Every pull request: main requires this check before a merge.
   pull_request:
+  # A queued batch runs the same required check on its merge commit; the
+  # trigger carries no branch filter, so it fires for a batch on whichever
+  # branch the merge queue is enabled on (today, main only). Without this
+  # trigger the merge queue would hang.
+  merge_group:
+    types: [checks_requested]
   schedule:
     - cron: "17 6 * * *"
   workflow_dispatch:
@@ -11,7 +17,10 @@ permissions:
   contents: read
 
 concurrency:
-  group: live-${{ github.workflow }}-${{ github.ref }}
+  # The batch's head sha makes its group unique to it, so no push and no
+  # later batch can cancel a running batch before its required check reports,
+  # which would stall the queue. The sha is empty on every other event.
+  group: live-${{ github.workflow }}-${{ github.ref }}-${{ github.event.merge_group.head_sha }}
   cancel-in-progress: true
 
 jobs:
@@ -45,7 +54,7 @@ jobs:
         id: scope
         env:
           EVENT_NAME: ${{ github.event_name }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
         run: cargo xtask ci scope
 
   scenarios:
