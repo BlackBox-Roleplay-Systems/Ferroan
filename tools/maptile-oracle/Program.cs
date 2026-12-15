@@ -284,6 +284,66 @@ foreach (Oracle.PrimCase tile in Oracle.PrimCases())
     primLines.Append(pixels).Append('\n');
 }
 
+// The rotation the prim pass transcribes, measured against the shipped
+// assembly the operator comes from: every draw compares `vector * quaternion`
+// over UtopiaSkye.OpenMetaverse 1.2.9 with the exact form
+// crates/ferroan-modules/src/prim_pass.rs reproduces, products and
+// association alike. The seed and the draw order are fixed, so verify re-runs
+// the same 200,000 draws, and one bit mismatch fails the run before any file
+// is written. The samples are the shipped operator's own answers for every
+// 3125th draw — 64 of them, the even draws on normalized quaternions and the
+// odd on raw ones — and the Rust test compares `rotate` against those bits.
+var rotRnd = new Random(99);
+var rotSamples = new StringBuilder();
+int rotMismatches = 0;
+for (int i = 0; i < 200_000; i++)
+{
+    var q = new Quaternion(
+        (float)(rotRnd.NextDouble() * 2 - 1),
+        (float)(rotRnd.NextDouble() * 2 - 1),
+        (float)(rotRnd.NextDouble() * 2 - 1),
+        (float)(rotRnd.NextDouble() * 2 - 1));
+    bool normalized = i % 2 == 0;
+    if (normalized)
+        q.Normalize();
+    var v = new Vector3(
+        (float)(rotRnd.NextDouble() * 4 - 2),
+        (float)(rotRnd.NextDouble() * 4 - 2),
+        (float)(rotRnd.NextDouble() * 4 - 2));
+    Vector3 shipped = v * q;
+    Vector3 form = Oracle.OmvForm(v, q);
+    if (Oracle.SingleBits(shipped.X) != Oracle.SingleBits(form.X)
+        || Oracle.SingleBits(shipped.Y) != Oracle.SingleBits(form.Y)
+        || Oracle.SingleBits(shipped.Z) != Oracle.SingleBits(form.Z))
+    {
+        rotMismatches++;
+        if (rotMismatches <= 3)
+            Console.Error.WriteLine(
+                $"rotation mismatch v=({v.X:R},{v.Y:R},{v.Z:R}) q=({q.X:R},{q.Y:R},{q.Z:R},{q.W:R}) "
+                + $"shipped=({shipped.X:R},{shipped.Y:R},{shipped.Z:R}) form=({form.X:R},{form.Y:R},{form.Z:R})");
+    }
+    if (i % 3125 == 0)
+    {
+        rotSamples
+            .Append("sample ").Append(i / 3125).Append(normalized ? " n " : " r ")
+            .Append(Oracle.NumberF(v.X)).Append(' ').Append(Oracle.NumberF(v.Y)).Append(' ')
+            .Append(Oracle.NumberF(v.Z)).Append(' ')
+            .Append(Oracle.NumberF(q.X)).Append(' ').Append(Oracle.NumberF(q.Y)).Append(' ')
+            .Append(Oracle.NumberF(q.Z)).Append(' ').Append(Oracle.NumberF(q.W)).Append(' ')
+            .Append(Oracle.NumberF(shipped.X)).Append(' ').Append(Oracle.NumberF(shipped.Y)).Append(' ')
+            .Append(Oracle.NumberF(shipped.Z)).Append('\n');
+    }
+}
+if (rotMismatches != 0)
+{
+    Console.Error.WriteLine($"rotation: {rotMismatches} mismatches over 200000 draws");
+    return 1;
+}
+var rotLines = new StringBuilder();
+rotLines.Append("pin ").Append(revision).Append('\n');
+rotLines.Append("sweep seed 99 draws 200000 mismatches 0\n");
+rotLines.Append(rotSamples);
+
 lines.Insert(lines.ToString().IndexOf('\n') + 1,
     $"layout colour-type {colourType} alpha-type {alphaType}\n");
 primLines.Insert(primLines.ToString().IndexOf('\n') + 1,
@@ -293,16 +353,21 @@ byte[] encoded = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false).GetByt
 string digest = Convert.ToHexString(SHA256.HashData(encoded)).ToLowerInvariant();
 byte[] primEncoded = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false).GetBytes(primLines.ToString());
 string primDigest = Convert.ToHexString(SHA256.HashData(primEncoded)).ToLowerInvariant();
+byte[] rotEncoded = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false).GetBytes(rotLines.ToString());
+string rotDigest = Convert.ToHexString(SHA256.HashData(rotEncoded)).ToLowerInvariant();
 Directory.CreateDirectory(directory);
 string casesPath = Path.Combine(directory, "cases.txt");
 string digestPath = Path.Combine(directory, "digest.txt");
 string primCasesPath = Path.Combine(directory, "prims.txt");
 string primDigestPath = Path.Combine(directory, "prims-digest.txt");
+string rotProbePath = Path.Combine(directory, "rotprobe.txt");
+string rotProbeDigestPath = Path.Combine(directory, "rotprobe-digest.txt");
 
 if (action == "verify")
 {
     if (!File.Exists(casesPath) || !File.Exists(digestPath)
-        || !File.Exists(primCasesPath) || !File.Exists(primDigestPath))
+        || !File.Exists(primCasesPath) || !File.Exists(primDigestPath)
+        || !File.Exists(rotProbePath) || !File.Exists(rotProbeDigestPath))
     {
         Console.Error.WriteLine("map tile fixture is missing");
         return 1;
@@ -321,6 +386,13 @@ if (action == "verify")
         Console.Error.WriteLine($"map tile prim fixture differs: {primDigest}");
         return 1;
     }
+    byte[] storedRot = File.ReadAllBytes(rotProbePath);
+    string storedRotDigest = File.ReadAllText(rotProbeDigestPath).Trim();
+    if (!storedRot.AsSpan().SequenceEqual(rotEncoded) || storedRotDigest != rotDigest)
+    {
+        Console.Error.WriteLine($"map tile rotation fixture differs: {rotDigest}");
+        return 1;
+    }
 }
 else
 {
@@ -328,10 +400,13 @@ else
     File.WriteAllText(digestPath, digest + "\n", new UTF8Encoding(false));
     File.WriteAllBytes(primCasesPath, primEncoded);
     File.WriteAllText(primDigestPath, primDigest + "\n", new UTF8Encoding(false));
+    File.WriteAllBytes(rotProbePath, rotEncoded);
+    File.WriteAllText(rotProbeDigestPath, rotDigest + "\n", new UTF8Encoding(false));
 }
 
 Console.WriteLine($"map tile: {colourType} {alphaType} {digest}");
 Console.WriteLine($"map tile prims: {primColourType} {primAlphaType} {primDigest}");
+Console.WriteLine($"map tile rotprobe: {rotDigest}");
 return 0;
 
 /// The cases, the scene setup and the digests.
@@ -830,6 +905,37 @@ static class Oracle
     /// `parse::<f32>()` answers the same bits.
     public static string NumberF(float value) =>
         value.ToString("R", CultureInfo.InvariantCulture);
+
+    /// The exact form of OpenMetaverse's `Vector3.operator *(Vector3,
+    /// Quaternion)` (`OpenMetaverse.Types/Vector3.cs` 1557–1582 at the
+    /// libopenmetaverse pin), with the operator's own intermediate products
+    /// and association — the same form `crates/ferroan-modules/src/prim_pass.rs`'s
+    /// `rotate` reproduces in Rust. The sweep compares it against the shipped
+    /// operator bit for bit over 200,000 fixed-seed draws.
+    public static Vector3 OmvForm(Vector3 vec, Quaternion rot)
+    {
+        float x2 = rot.X + rot.X;
+        float y2 = rot.Y + rot.Y;
+        float z2 = rot.Z + rot.Z;
+        float wx2 = rot.W * x2;
+        float wy2 = rot.W * y2;
+        float wz2 = rot.W * z2;
+        float xx2 = rot.X * x2;
+        float xy2 = rot.X * y2;
+        float xz2 = rot.X * z2;
+        float yy2 = rot.Y * y2;
+        float yz2 = rot.Y * z2;
+        float zz2 = rot.Z * z2;
+        float vX = vec.X, vY = vec.Y, vZ = vec.Z;
+        return new Vector3(
+            vX * (1.0f - yy2 - zz2) + vY * (xy2 - wz2) + vZ * (xz2 + wy2),
+            vX * (xy2 + wz2) + vY * (1.0f - xx2 - zz2) + vZ * (yz2 - wx2),
+            vX * (xz2 - wy2) + vY * (yz2 + wx2) + vZ * (1.0f - xx2 - yy2));
+    }
+
+    /// A `float` as its bits, so the sweep compares answers by value and not
+    /// by rounding.
+    public static uint SingleBits(float value) => BitConverter.SingleToUInt32Bits(value);
 
     static double Parse(string text) => double.Parse(text, CultureInfo.InvariantCulture);
 

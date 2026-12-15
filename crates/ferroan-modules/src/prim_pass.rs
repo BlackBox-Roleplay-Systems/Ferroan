@@ -76,6 +76,12 @@
 //! operator uses. Measured bit-identical against the shipped
 //! `UtopiaSkye.OpenMetaverse` 1.2.9 assembly over 200,000 random vectors and
 //! quaternions, normalised and not.
+//!
+//! The caller's prim list is the one input the pass bounds itself: the pin
+//! walks the scene's entities as they come and caps nothing, and Ferroan
+//! refuses a list past `maptile.prim-count` before the loop spends it — a
+//! memory guard on caller-supplied data, not a scene policy, and
+//! `docs/found/Q673.md` records the divergence.
 
 use tiny_skia::{FillRule, IntSize, Paint, PathBuilder, Pixmap, Transform};
 
@@ -135,6 +141,17 @@ const DEFAULT_DOT: Rgba = Rgba {
     alpha: 255,
 };
 
+/// The prim-list bound, `maptile.prim-count`. The pin caps nothing —
+/// `DrawObjectVolume` walks the scene's entities as they come (297) — and
+/// 262,144 is the member count one OAR restore can bring into a scene
+/// (`oar.members` in `docs/LIMITS.md`). Every part that passes the filters
+/// costs a `Drawn` of six faces by five projected points, one sort slot and
+/// one set entry, so the transient at the bound stays beside the tile
+/// bitmap's own 64 MiB maximum. The refusal is a memory guard on the
+/// caller's list, not a scene policy; `docs/found/Q673.md` records the
+/// divergence from the pin it adds.
+const MAX_PRIMS: usize = 262_144;
+
 /// One part that passed the filters: the pin's `DrawStruct` plus its sort
 /// key.
 struct Drawn {
@@ -174,6 +191,34 @@ pub fn draw_object_volume(
     prims: &[Prim],
     region: [i32; 2],
 ) -> Result<Bitmap, TileFailure> {
+    // The mismatch `create_map_tile` refuses, for a caller that reaches the
+    // pass directly: `cells`, `width` and `height` are three public fields and
+    // nothing ties them together, and the Z check reads `terrain.cells` at the
+    // prim's cell, which a short buffer would index past its end instead of
+    // answering an error.
+    if !terrain.holds_its_grid() {
+        return Err(TileFailure::Dimensions {
+            width: terrain.width,
+            height: terrain.height,
+        });
+    }
+    // 297: the pin walks the scene's entities as they come and caps nothing.
+    // Ferroan bounds the caller's list before the loop spends it, and reports
+    // the refusal through `maptile.prim-count`. See [`MAX_PRIMS`].
+    if prims.len() > MAX_PRIMS {
+        let observed = prims.len() as u64;
+        ferroan_diag::refuse(
+            ferroan_diag::MAPTILE_PRIM_COUNT,
+            ferroan_diag::Kind::Hard,
+            MAX_PRIMS as u64,
+            observed,
+            "maptile",
+        );
+        return Err(TileFailure::PrimCount {
+            configured: MAX_PRIMS as u64,
+            observed,
+        });
+    }
     let mut drawn: Vec<Drawn> = Vec::new();
     for prim in prims {
         // 310–311: "Draw if the object is at least 1 meter wide in any
@@ -518,22 +563,41 @@ mod tests {
 
     #[test]
     fn the_rotation_is_open_metavises_operator_to_the_bit() {
-        // The values the shipped UtopiaSkye.OpenMetaverse 1.2.9 assembly
-        // answers for `vector * quaternion`, read off the assembly itself.
-        let cases: [([f32; 3], [f32; 4], [f32; 3]); 3] = [
-            ([1.0, 2.0, 3.0], [0.0, 0.0, 0.0, 1.0], [1.0, 2.0, 3.0]),
-            (
-                [1.0, 0.0, 0.0],
-                [0.0, 0.0, 0.7071068, 0.7071068],
-                [-1.1920929e-7, 1.0000001, 0.0],
-            ),
-            (
-                [-1.0, 0.5, 2.0],
-                [-0.3, 0.4, -0.5, 0.6],
-                [1.5600002, 0.92, 0.79999995],
-            ),
-        ];
-        for (vector, rotation, expected) in cases {
+        // `fixtures/maptile/rotprobe.txt` records the shipped
+        // UtopiaSkye.OpenMetaverse 1.2.9 operator's own answers: the sweep in
+        // `tools/maptile-oracle` compares the operator with the transcription
+        // this module reproduces over 200,000 fixed-seed draws, half of them
+        // normalized quaternions, and fails the run on any bit mismatch; the
+        // 64 samples below are what the operator answered for every 3125th
+        // draw. `cargo xtask maptile generate` re-runs the sweep and rewrites
+        // the file, so these are values read off the assembly, not ones
+        // `rotate` computed for itself.
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/maptile/rotprobe.txt");
+        let text = std::fs::read_to_string(&path)
+            .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+        let mut samples = 0;
+        let mut normalized = 0;
+        for line in text.lines() {
+            let Some(rest) = line.strip_prefix("sample ") else {
+                continue;
+            };
+            let fields: Vec<&str> = rest.split(' ').collect();
+            assert_eq!(fields.len(), 12, "sample line: {line}");
+            assert_eq!(fields[0], samples.to_string(), "sample numbering: {line}");
+            let flag = fields[1];
+            assert!(flag == "n" || flag == "r", "sample flag: {line}");
+            if flag == "n" {
+                normalized += 1;
+            }
+            let number = |index: usize| -> f32 {
+                fields[index]
+                    .parse()
+                    .unwrap_or_else(|error| panic!("{}: {error}", fields[index]))
+            };
+            let vector = [number(2), number(3), number(4)];
+            let rotation = [number(5), number(6), number(7), number(8)];
+            let expected = [number(9), number(10), number(11)];
             let got = rotate(vector, rotation);
             for channel in 0..3 {
                 assert_eq!(
@@ -542,7 +606,13 @@ mod tests {
                     "channel {channel} of ({vector:?}) * ({rotation:?})"
                 );
             }
+            samples += 1;
         }
+        assert_eq!(samples, 64, "the recording carries 64 samples");
+        assert_eq!(
+            normalized, 32,
+            "half the samples are normalized quaternions"
+        );
     }
 
     #[test]
@@ -645,6 +715,48 @@ mod tests {
         assert_eq!(
             draw_object_volume(&land, &map, &[first, second], [16, 16]).err(),
             Some(TileFailure::DuplicatePrim { local_id: 9 })
+        );
+    }
+
+    #[test]
+    fn a_short_cells_buffer_fails_the_tile() {
+        // `cells`, `width` and `height` are three public fields and nothing
+        // ties them together; a direct caller with a short buffer must get the
+        // failure the drawing entry points answer, not the Z check's cell read
+        // indexing past the end of `cells`.
+        let short = vec![20.0f32; 100];
+        let land = terrain(&short, 16, 16);
+        let map = Bitmap::new(16, 16).unwrap();
+        assert_eq!(
+            draw_object_volume(&land, &map, &[prim(1, [8.0, 8.0, 25.0])], [16, 16]).err(),
+            Some(TileFailure::Dimensions {
+                width: 16,
+                height: 16
+            })
+        );
+    }
+
+    #[test]
+    fn a_prim_list_past_the_bound_fails_the_tile() {
+        let cells = vec![20.0f32; 256];
+        let land = terrain(&cells, 16, 16);
+        let map = Bitmap::new(16, 16).unwrap();
+        // The prims sit outside the region so the bound is what the refusal
+        // answers, not the filters: at the bound the list is walked and every
+        // part is filtered, and one past it the tile fails before the loop.
+        let at_bound: Vec<Prim> = (0..MAX_PRIMS as u32)
+            .map(|id| prim(id, [100.0, 100.0, 25.0]))
+            .collect();
+        assert!(draw_object_volume(&land, &map, &at_bound, [16, 16]).is_ok());
+        let over_bound: Vec<Prim> = (0..=MAX_PRIMS as u32)
+            .map(|id| prim(id, [100.0, 100.0, 25.0]))
+            .collect();
+        assert_eq!(
+            draw_object_volume(&land, &map, &over_bound, [16, 16]).err(),
+            Some(TileFailure::PrimCount {
+                configured: MAX_PRIMS as u64,
+                observed: (MAX_PRIMS + 1) as u64
+            })
         );
     }
 

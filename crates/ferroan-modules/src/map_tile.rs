@@ -84,7 +84,8 @@ impl Terrain<'_> {
     /// a sane region, and the tile comes out water where the heightmap was never
     /// short: a wrong answer with no error, and the reason every public entry
     /// point that draws refuses the mismatch instead. That is `create_map_tile`,
-    /// `shaded::render` and `textured::Renderer::render`, each of which answers
+    /// `shaded::render`, `textured::Renderer::render` and
+    /// `prim_pass::draw_object_volume`, each of which answers
     /// `TileFailure::Dimensions` carrying the grid it was asked for. A grid of no
     /// cells at all is not a mismatch and is left to the renderers, which refuse
     /// it in their own words.
@@ -206,6 +207,11 @@ pub enum TileFailure {
     /// A terrain texture decodes to more samples than `maptile.texture-samples`
     /// allows. The pin has no bound here; see `docs/LIMITS.md`.
     TextureSamples { configured: u64, observed: u64 },
+    /// The scene holds more prims than `maptile.prim-count` allows. The pin
+    /// walks the list as it comes and caps nothing; this is Ferroan's memory
+    /// guard on the caller's list, refused before the loop spends it. See
+    /// `docs/LIMITS.md`.
+    PrimCount { configured: u64, observed: u64 },
     /// Two prims share a `LocalId`. The pin's `z_sort.Add`
     /// (`MapImageModule.cs` 556) throws `ArgumentException` there, the throw
     /// leaves `DrawObjectVolume` and `CreateMapTile`'s `catch (Exception)`
@@ -233,6 +239,15 @@ impl fmt::Display for TileFailure {
                 write!(
                     formatter,
                     "terrain texture decodes to {observed} samples past the {configured} cap"
+                )
+            }
+            TileFailure::PrimCount {
+                configured,
+                observed,
+            } => {
+                write!(
+                    formatter,
+                    "the scene holds {observed} prims past the {configured} cap"
                 )
             }
             TileFailure::DuplicatePrim { local_id } => {

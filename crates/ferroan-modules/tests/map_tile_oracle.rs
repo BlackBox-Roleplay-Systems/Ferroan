@@ -26,6 +26,15 @@
 //! [section 5 item 1](../../../docs/plans/PHASE5-REGION-FEATURES.md) compares
 //! the prim pass within 2 per channel. The terrain half of those bitmaps is the
 //! Q672 renderer's, which `cases.txt` proves matches exactly.
+//!
+//! Q673's rotation measurement sits beside them: `rotprobe.txt` and
+//! `rotprobe-digest.txt` record the sweep in which `tools/maptile-oracle`
+//! compares the shipped `UtopiaSkye.OpenMetaverse` 1.2.9 rotation operator
+//! with the transcription `crates/ferroan-modules/src/prim_pass.rs`
+//! reproduces, over 200,000 fixed-seed draws. The verdict line is that
+//! sweep's answer, and the 64 samples are the operator's own answers, which
+//! `the_rotation_is_open_metavises_operator_to_the_bit` compares `rotate`
+//! against bit for bit.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -797,4 +806,41 @@ fn every_recorded_prim_bitmap_matches_the_pin() {
             );
         }
     }
+}
+
+/// `fixtures/maptile/rotprobe.txt` and the digest beside it agree, its first
+/// line names the recorded revision, and its sweep verdict is the passing one:
+/// the samples in that file are what
+/// `the_rotation_is_open_metavises_operator_to_the_bit` in
+/// `crates/ferroan-modules/src/prim_pass.rs` compares `rotate` against bit for
+/// bit, and `cargo xtask maptile verify` re-runs the sweep and diffs the file.
+#[test]
+fn the_rotation_probe_records_a_passing_sweep() {
+    let text = fs::read_to_string(fixtures().join("rotprobe.txt"))
+        .unwrap_or_else(|error| panic!("rotprobe.txt: {error}"));
+    let digest = fs::read_to_string(fixtures().join("rotprobe-digest.txt"))
+        .unwrap_or_else(|error| panic!("rotprobe-digest.txt: {error}"));
+    assert_eq!(
+        digest.trim(),
+        sha256_hex(text.as_bytes()),
+        "rotprobe-digest.txt does not match rotprobe.txt"
+    );
+    let mut lines = text.lines();
+    let first = lines
+        .next()
+        .unwrap_or_else(|| panic!("rotprobe.txt is empty"));
+    let Some(revision) = first.strip_prefix("pin ") else {
+        panic!("rotprobe.txt line 1 is not a pin: {first:?}");
+    };
+    assert_eq!(
+        revision, FIXTURE_REVISION,
+        "the fixture was generated at {revision:?}, not at the recorded revision"
+    );
+    let second = lines
+        .next()
+        .unwrap_or_else(|| panic!("rotprobe.txt has no sweep line"));
+    assert_eq!(
+        second, "sweep seed 99 draws 200000 mismatches 0",
+        "the recorded sweep did not pass: {second:?}"
+    );
 }
