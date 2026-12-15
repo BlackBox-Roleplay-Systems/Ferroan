@@ -20409,6 +20409,15 @@ impl Scene {
         // `unix_secs_ticks`; the raw product would sit some five and a half
         // thousand years before now and age every restored box out at once.
         let start = crate::viewer_cache::unix_secs_ticks(self.unix_start);
+        // One walk over the presence map per pass, not one per candidate:
+        // the pin's sitter loop walks the group's own `m_sittingAvatars` —
+        // a short list — and only once the age comparison has passed
+        // (3260-3261 ahead of 3265-3275), while Ferroan's sits live on the
+        // presence. Collecting the seated roots once keeps the frame thread
+        // off the candidates-times-presences walk the pin's short per-group
+        // list never needs, and `autoreturn_eligible` stays the single
+        // decision the fixture's replay drives.
+        let sitters = self.autoreturn_sitter_roots();
         let mut eligible: Vec<crate::parcels::returning::ReturnCandidate> = Vec::new();
         for candidate in self.objects.return_candidates() {
             if candidate.attachment || self.objects.in_transit(candidate.root) {
@@ -20430,7 +20439,7 @@ impl Scene {
             else {
                 continue;
             };
-            let sitter = self.autoreturn_sitter(candidate.root);
+            let sitter = sitters.contains(&candidate.root);
             if !crate::persist::autoreturn_eligible(&crate::persist::AutoreturnFacts {
                 other_clean_time: parcel.other_clean_time,
                 parcel_owner: parcel.owner,
@@ -20458,35 +20467,50 @@ impl Scene {
                     "ferroan-scene: Returning object {} due to parcel autoreturn",
                     uuid.map_or_else(|| "?".to_string(), |uuid| uuid.to_string())
                 );
+            } else {
+                // The reservation only fails when the queue is full, and
+                // nothing on the frame thread frees a slot between two
+                // roots of one pass: every later root would refuse
+                // identically and report the bound again, one line per
+                // root per due frame into the 1000-line ring. Break here;
+                // the refused roots stay eligible and ride the next due
+                // frame, the retry shape the bound's row records
+                // (docs/LIMITS.md, docs/found/Q657.md).
+                break;
             }
         }
     }
 
-    /// The pin's sitter loop (3266-3275) for one group: true when a live
-    /// non-NPC avatar sits on it, which keeps the object. The pin iterates the
-    /// group's `m_sittingAvatars` — the record every sit writes, sit target set
-    /// or not (`SceneObjectPart.AddSittingAvatar` 5858-5881) — and answers on
-    /// the first `!IsDeleted && !IsNPC && IsSatOnObject`. Ferroan's sits live
-    /// on the presence: the viewer pipeline's seat and the NPC door's body seat
-    /// are the two records a sit writes, and a seat whose part resolves to the
-    /// group's root is `IsSatOnObject` (`ParentID != 0`, `ScenePresence.cs`
-    /// 1019) on it. `IsDeleted` is the presence's removal — a logout drops the
-    /// presence and its seat with it, so a map member is a live sitter — and
-    /// the NPC kind answers false, "do not respect npcs" (3268). Child agents
-    /// are not filtered: this loop does not filter them, unlike the removal
-    /// stand-up [`Self::sitters_of_group`] walks.
-    fn autoreturn_sitter(&self, root: u32) -> bool {
-        self.presences.values().any(|avatar| {
-            if avatar.presence == crate::npc::PresenceType::Npc {
-                return false;
-            }
-            let seated = avatar
-                .seat
-                .as_ref()
-                .map(|seat| seat.part)
-                .or_else(|| avatar.body.sitting_on().map(|seat| seat.part));
-            seated.is_some_and(|part| self.objects.root_of_uuid(part) == Some(root))
-        })
+    /// The roots a live non-NPC avatar sits on, collected once per sweep
+    /// pass: the pin's sitter loop (3266-3275) answers per group over the
+    /// group's `m_sittingAvatars` — the record every sit writes, sit target
+    /// set or not (`SceneObjectPart.AddSittingAvatar` 5858-5881) — and keeps
+    /// the group on the first `!IsDeleted && !IsNPC && IsSatOnObject`.
+    /// Ferroan's sits live on the presence: the viewer pipeline's seat and
+    /// the NPC door's body seat are the two records a sit writes, and a seat
+    /// whose part resolves to the group's root is `IsSatOnObject`
+    /// (`ParentID != 0`, `ScenePresence.cs` 1019) on it. `IsDeleted` is the
+    /// presence's removal — a logout drops the presence and its seat with it,
+    /// so a map member is a live sitter — and the NPC kind answers false, "do
+    /// not respect npcs" (3268). Child agents are not filtered: this set does
+    /// not filter them, unlike the removal stand-up
+    /// [`Self::sitters_of_group`] walk. The set answers the pin's per-group
+    /// question at the pin's cost shape — one walk of the sitting records
+    /// per pass, then a lookup per candidate — instead of walking the whole
+    /// presence map for every candidate.
+    fn autoreturn_sitter_roots(&self) -> HashSet<u32> {
+        self.presences
+            .values()
+            .filter(|avatar| avatar.presence != crate::npc::PresenceType::Npc)
+            .filter_map(|avatar| {
+                avatar
+                    .seat
+                    .as_ref()
+                    .map(|seat| seat.part)
+                    .or_else(|| avatar.body.sitting_on().map(|seat| seat.part))
+            })
+            .filter_map(|part| self.objects.root_of_uuid(part))
+            .collect()
     }
 
     /// `DeleteFromStorage` does not wait for the backup frame.
@@ -48230,6 +48254,118 @@ mod tests {
         }
         assert_eq!(take_kills(&feed, target), (1, 1));
         assert!(frame.objects.describe(target).is_none());
+    }
+
+    /// The queue bound reports once per pass, not once per root: two aged
+    /// boxes under a full queue refuse identically — the reservation fails
+    /// only when the queue is full, and the frame thread frees no slot
+    /// between two roots of one pass — so the sweep breaks at the first
+    /// refusal instead of walking every root into the bound, and one
+    /// `region.take-jobs` line rides each due frame rather than one per
+    /// root into the 1000-line ring. Both refused roots stay eligible, and
+    /// the freed slots carry both out: the break drops neither.
+    #[test]
+    fn the_queue_bound_reports_once_per_pass_not_once_per_root() {
+        let _limits = crate::parcels::limits_lock();
+        let owner = Uuid::from_u128(R_OWNER);
+        let stranger = Uuid::from_u128(R_STRANGER);
+        let viewer = Uuid::from_u128(R_ACTOR);
+        // Two boxes for the sweep and sixteen young decoys for the viewer's
+        // TakeCopy calls to fill the queue with — young, so the sweep passes
+        // them over while it fills.
+        let mut boxes: Vec<(u128, Uuid, Uuid, Uuid)> = vec![
+            (0x7078, stranger, Uuid::nil(), stranger),
+            (0x7079, stranger, Uuid::nil(), stranger),
+        ];
+        boxes.extend((0..TAKE_JOBS as u128).map(|i| (0x7080 + i, viewer, Uuid::nil(), viewer)));
+        let (frame, feed, mut inbox, _viewer, roots) =
+            autoreturn_scene(30, owner, Uuid::nil(), &boxes);
+        let target = roots[0];
+        let second = roots[1];
+        for (i, decoy) in roots[2..].iter().enumerate() {
+            frame
+                .derez_take(viewer, true, Uuid::nil(), vec![*decoy])
+                .unwrap();
+            let _ = frames(&frame);
+            assert_eq!(
+                frame.take_waiting.load(Ordering::Acquire),
+                i + 1,
+                "the take reserves its slot before the snapshot"
+            );
+        }
+        let prepared = frame.objects.take_prepared();
+        age_box(&frame, target, 40);
+        age_box(&frame, second, 41);
+        let before = crate::parcels::limit_hits("region.take-jobs", "refuse");
+        let frames_before = frames(&frame);
+        // The due passes retry and report; none admits a job, the reports
+        // stay at one per frame at most — the break — and the refusal lands
+        // at the reservation, before any group is snapshotted: the prepared
+        // count is the fillers' alone.
+        wait_frames(&frame, 3);
+        let hits = crate::parcels::limit_hits("region.take-jobs", "refuse");
+        let frames_after = frames(&frame);
+        assert!(
+            hits > before,
+            "each due pass retried and reported the bound"
+        );
+        assert!(
+            hits - before <= frames_after - frames_before,
+            "one refusal report per pass at most, not one per root"
+        );
+        assert_eq!(
+            frame.take_waiting.load(Ordering::Acquire),
+            TAKE_JOBS,
+            "the refused pass reserved no slot"
+        );
+        assert_eq!(
+            frame.objects.take_prepared(),
+            prepared,
+            "the refused pass snapshotted no group"
+        );
+        assert!(frame.objects.describe(target).is_some());
+        assert!(frame.objects.describe(second).is_some());
+        assert_eq!(
+            take_kills_multi(&feed, &[target, second]),
+            vec![(0, 0), (0, 0)],
+            "the refused pass killed nothing"
+        );
+        // The sixteen jobs on the queue are the fillers' alone — TakeCopy
+        // jobs for the decoys, no sweep job among them — and taking them
+        // back frees every reserved slot.
+        for _ in 0..TAKE_JOBS {
+            let job = inbox.try_recv().expect("the sixteen fillers ride out");
+            assert_eq!(job.action, crate::take::DerezAction::TakeCopy);
+            assert_eq!(job.agent, viewer);
+        }
+        assert_eq!(frame.take_waiting.load(Ordering::Acquire), 0);
+        assert!(inbox.try_recv().is_err());
+        // The freed slots admit the retry: both refused roots leave, the
+        // break having dropped neither.
+        wait_frames(&frame, 3);
+        let jobs = return_jobs(&mut inbox);
+        assert_eq!(jobs.len(), 2, "two eligible roots, two jobs");
+        let mut rode: Vec<u32> = Vec::new();
+        for job in &jobs {
+            assert_eq!(job.agent, Uuid::nil(), "the sweep is nobody");
+            assert_eq!(job.action, crate::take::DerezAction::Return);
+            assert_eq!(job.destination, Uuid::nil());
+            rode.extend(job_roots(job));
+        }
+        rode.sort_unstable();
+        let mut both = vec![target, second];
+        both.sort_unstable();
+        assert_eq!(rode, both, "both refused roots ride out");
+        // One drain counts both roots: `take_kills` empties the feed, so a
+        // second call would find the first root's neighbour's kills already
+        // spent.
+        assert_eq!(
+            take_kills_multi(&feed, &[target, second]),
+            vec![(1, 1), (1, 1)],
+            "both refused roots leave with both kills"
+        );
+        assert!(frame.objects.describe(target).is_none());
+        assert!(frame.objects.describe(second).is_none());
     }
 
     /// The sitter keeps the group (3265-3275): a live viewer avatar sitting on
