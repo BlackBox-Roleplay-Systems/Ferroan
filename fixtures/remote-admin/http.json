@@ -1,0 +1,1350 @@
+{
+  "revision": "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+  "cases": [
+    {
+      "label": "a registered method with the right password",
+      "method": "POST",
+      "path": "/",
+      "content_type": "text/xml",
+      "content_encoding": "",
+      "encoding_header": "",
+      "request_hex": "3c6d6574686f6443616c6c3e3c6d6574686f644e616d653e61646d696e5f62726f6164636173743c2f6d6574686f644e616d653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e70617373776f72643c2f6e616d653e3c76616c75653e3c737472696e673e7333637265742d706173733c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f6443616c6c3e",
+      "status": 200,
+      "reply_content_type": "text/xml",
+      "connection": "close",
+      "access_control_allow_origin": "*",
+      "reply_length": 208,
+      "fault_string_hex": "",
+      "reply": {
+        "root": "methodResponse",
+        "root_attributes": {},
+        "params": [
+          {
+            "type": "struct",
+            "members": [
+              {
+                "name": "body_ran",
+                "value": {
+                  "type": "boolean",
+                  "text": "1"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "label": "a registered method with the wrong password",
+      "method": "POST",
+      "path": "/",
+      "content_type": "text/xml",
+      "content_encoding": "",
+      "encoding_header": "",
+      "request_hex": "3c6d6574686f6443616c6c3e3c6d6574686f644e616d653e61646d696e5f62726f6164636173743c2f6d6574686f644e616d653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e70617373776f72643c2f6e616d653e3c76616c75653e3c737472696e673e6e6f70653c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f6443616c6c3e",
+      "status": 200,
+      "reply_content_type": "text/xml",
+      "connection": "close",
+      "access_control_allow_origin": "*",
+      "reply_length": 361,
+      "fault_string_hex": "",
+      "reply": {
+        "root": "methodResponse",
+        "root_attributes": {},
+        "params": [
+          {
+            "type": "struct",
+            "members": [
+              {
+                "name": "accepted",
+                "value": {
+                  "type": "boolean",
+                  "text": "0"
+                }
+              },
+              {
+                "name": "error",
+                "value": {
+                  "type": "string",
+                  "text": "wrong password"
+                }
+              },
+              {
+                "name": "success",
+                "value": {
+                  "type": "boolean",
+                  "text": "0"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "label": "a method nobody registered",
+      "method": "POST",
+      "path": "/",
+      "content_type": "text/xml",
+      "content_encoding": "",
+      "encoding_header": "",
+      "request_hex": "3c6d6574686f6443616c6c3e3c6d6574686f644e616d653e61646d696e5f6e6f745f615f6d6574686f643c2f6d6574686f644e616d653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e70617373776f72643c2f6e616d653e3c76616c75653e3c737472696e673e7333637265742d706173733c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f6443616c6c3e",
+      "status": 200,
+      "reply_content_type": "text/xml",
+      "connection": "close",
+      "access_control_allow_origin": "",
+      "reply_length": 307,
+      "fault_string_hex": "526571756573746564206d6574686f64205b61646d696e5f6e6f745f615f6d6574686f645d206e6f7420666f756e64",
+      "reply": {
+        "root": "methodResponse",
+        "root_attributes": {},
+        "fault": true,
+        "members": {
+          "type": "struct",
+          "members": [
+            {
+              "name": "faultCode",
+              "value": {
+                "type": "i4",
+                "text": "-32601"
+              }
+            },
+            {
+              "name": "faultString",
+              "value": {
+                "type": "string",
+                "text": "Requested method [admin_not_a_method] not found"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "label": "an empty body",
+      "method": "POST",
+      "path": "/",
+      "content_type": "text/xml",
+      "content_encoding": "",
+      "encoding_header": "",
+      "request_hex": "",
+      "status": 404,
+      "reply_content_type": "text/html; charset=UTF-8",
+      "connection": "close",
+      "access_control_allow_origin": "",
+      "reply_length": 0,
+      "fault_string_hex": "",
+      "reply": {
+        "empty": true
+      }
+    },
+    {
+      "label": "a body that is not XML-RPC",
+      "method": "POST",
+      "path": "/",
+      "content_type": "text/xml",
+      "content_encoding": "",
+      "encoding_header": "",
+      "request_hex": "3c68746d6c3e3c626f64793e6e6f3c2f626f64793e3c2f68746d6c3e",
+      "status": 404,
+      "reply_content_type": "text/html; charset=UTF-8",
+      "connection": "close",
+      "access_control_allow_origin": "",
+      "reply_length": 0,
+      "fault_string_hex": "",
+      "reply": {
+        "empty": true
+      }
+    },
+    {
+      "label": "a body with no method name",
+      "method": "POST",
+      "path": "/",
+      "content_type": "text/xml",
+      "content_encoding": "",
+      "encoding_header": "",
+      "request_hex": "3c6d6574686f6443616c6c3e3c706172616d732f3e3c2f6d6574686f6443616c6c3e",
+      "status": 404,
+      "reply_content_type": "text/html; charset=UTF-8",
+      "connection": "close",
+      "access_control_allow_origin": "",
+      "reply_length": 0,
+      "fault_string_hex": "",
+      "reply": {
+        "empty": true
+      }
+    },
+    {
+      "label": "a registered method with a padded name",
+      "method": "POST",
+      "path": "/",
+      "content_type": "text/xml",
+      "content_encoding": "",
+      "encoding_header": "",
+      "request_hex": "3c6d6574686f6443616c6c3e3c6d6574686f644e616d653e2061646d696e5f62726f616463617374203c2f6d6574686f644e616d653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e70617373776f72643c2f6e616d653e3c76616c75653e3c737472696e673e7333637265742d706173733c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f6443616c6c3e",
+      "status": 200,
+      "reply_content_type": "text/xml",
+      "connection": "close",
+      "access_control_allow_origin": "",
+      "reply_length": 306,
+      "fault_string_hex": "526571756573746564206d6574686f64205b2061646d696e5f62726f616463617374205d206e6f7420666f756e64",
+      "reply": {
+        "root": "methodResponse",
+        "root_attributes": {},
+        "fault": true,
+        "members": {
+          "type": "struct",
+          "members": [
+            {
+              "name": "faultCode",
+              "value": {
+                "type": "i4",
+                "text": "-32601"
+              }
+            },
+            {
+              "name": "faultString",
+              "value": {
+                "type": "string",
+                "text": "Requested method [ admin_broadcast ] not found"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "label": "a method nobody registered with a padded name",
+      "method": "POST",
+      "path": "/",
+      "content_type": "text/xml",
+      "content_encoding": "",
+      "encoding_header": "",
+      "request_hex": "3c6d6574686f6443616c6c3e3c6d6574686f644e616d653e2061646d696e5f6e6f745f615f6d6574686f64203c2f6d6574686f644e616d653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e70617373776f72643c2f6e616d653e3c76616c75653e3c737472696e673e7333637265742d706173733c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f6443616c6c3e",
+      "status": 200,
+      "reply_content_type": "text/xml",
+      "connection": "close",
+      "access_control_allow_origin": "",
+      "reply_length": 309,
+      "fault_string_hex": "526571756573746564206d6574686f64205b2061646d696e5f6e6f745f615f6d6574686f64205d206e6f7420666f756e64",
+      "reply": {
+        "root": "methodResponse",
+        "root_attributes": {},
+        "fault": true,
+        "members": {
+          "type": "struct",
+          "members": [
+            {
+              "name": "faultCode",
+              "value": {
+                "type": "i4",
+                "text": "-32601"
+              }
+            },
+            {
+              "name": "faultString",
+              "value": {
+                "type": "string",
+                "text": "Requested method [ admin_not_a_method ] not found"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "label": "a struct with the password member twice, the right one first",
+      "method": "POST",
+      "path": "/",
+      "content_type": "text/xml",
+      "content_encoding": "",
+      "encoding_header": "",
+      "request_hex": "3c6d6574686f6443616c6c3e3c6d6574686f644e616d653e61646d696e5f62726f6164636173743c2f6d6574686f644e616d653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e70617373776f72643c2f6e616d653e3c76616c75653e3c737472696e673e7333637265742d706173733c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e70617373776f72643c2f6e616d653e3c76616c75653e3c737472696e673e6e6f742d7468652d70617373776f72643c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f6443616c6c3e",
+      "status": 404,
+      "reply_content_type": "text/html; charset=UTF-8",
+      "connection": "close",
+      "access_control_allow_origin": "",
+      "reply_length": 0,
+      "fault_string_hex": "",
+      "reply": {
+        "empty": true
+      }
+    },
+    {
+      "label": "a struct with the password member twice, the wrong one first",
+      "method": "POST",
+      "path": "/",
+      "content_type": "text/xml",
+      "content_encoding": "",
+      "encoding_header": "",
+      "request_hex": "3c6d6574686f6443616c6c3e3c6d6574686f644e616d653e61646d696e5f62726f6164636173743c2f6d6574686f644e616d653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e70617373776f72643c2f6e616d653e3c76616c75653e3c737472696e673e6e6f742d7468652d70617373776f72643c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c6d656d6265723e3c6e616d653e70617373776f72643c2f6e616d653e3c76616c75653e3c737472696e673e7333637265742d706173733c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f6443616c6c3e",
+      "status": 404,
+      "reply_content_type": "text/html; charset=UTF-8",
+      "connection": "close",
+      "access_control_allow_origin": "",
+      "reply_length": 0,
+      "fault_string_hex": "",
+      "reply": {
+        "empty": true
+      }
+    },
+    {
+      "label": "a base64 password member that decodes to bytes, not to text",
+      "method": "POST",
+      "path": "/",
+      "content_type": "text/xml",
+      "content_encoding": "",
+      "encoding_header": "",
+      "request_hex": "3c6d6574686f6443616c6c3e3c6d6574686f644e616d653e61646d696e5f62726f6164636173743c2f6d6574686f644e616d653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e70617373776f72643c2f6e616d653e3c76616c75653e3c6261736536343e626d39304c58526f5a53317759584e7a643239795a413d3d3c2f6261736536343e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f6443616c6c3e",
+      "status": 200,
+      "reply_content_type": "text/xml",
+      "connection": "close",
+      "access_control_allow_origin": "*",
+      "reply_length": 344,
+      "fault_string_hex": "",
+      "reply": {
+        "root": "methodResponse",
+        "root_attributes": {},
+        "params": [
+          {
+            "type": "struct",
+            "members": [
+              {
+                "name": "error",
+                "value": {
+                  "type": "string",
+                  "text": "Unable to cast object of type \u0027System.Byte[]\u0027 to type \u0027System.String\u0027."
+                }
+              },
+              {
+                "name": "success",
+                "value": {
+                  "type": "boolean",
+                  "text": "0"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "label": "a base64 password member that is not base64",
+      "method": "POST",
+      "path": "/",
+      "content_type": "text/xml",
+      "content_encoding": "",
+      "encoding_header": "",
+      "request_hex": "3c6d6574686f6443616c6c3e3c6d6574686f644e616d653e61646d696e5f62726f6164636173743c2f6d6574686f644e616d653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e70617373776f72643c2f6e616d653e3c76616c75653e3c6261736536343e6e6f742d76616c6964213c2f6261736536343e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f6443616c6c3e",
+      "status": 404,
+      "reply_content_type": "text/html; charset=UTF-8",
+      "connection": "close",
+      "access_control_allow_origin": "",
+      "reply_length": 0,
+      "fault_string_hex": "",
+      "reply": {
+        "empty": true
+      }
+    },
+    {
+      "label": "a base64 password member with no padding",
+      "method": "POST",
+      "path": "/",
+      "content_type": "text/xml",
+      "content_encoding": "",
+      "encoding_header": "",
+      "request_hex": "3c6d6574686f6443616c6c3e3c6d6574686f644e616d653e61646d696e5f62726f6164636173743c2f6d6574686f644e616d653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e70617373776f72643c2f6e616d653e3c76616c75653e3c6261736536343e61476b3c2f6261736536343e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f6443616c6c3e",
+      "status": 404,
+      "reply_content_type": "text/html; charset=UTF-8",
+      "connection": "close",
+      "access_control_allow_origin": "",
+      "reply_length": 0,
+      "fault_string_hex": "",
+      "reply": {
+        "empty": true
+      }
+    },
+    {
+      "label": "a base64 password member whose trailing bits are not zero",
+      "method": "POST",
+      "path": "/",
+      "content_type": "text/xml",
+      "content_encoding": "",
+      "encoding_header": "",
+      "request_hex": "3c6d6574686f6443616c6c3e3c6d6574686f644e616d653e61646d696e5f62726f6164636173743c2f6d6574686f644e616d653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e70617373776f72643c2f6e616d653e3c76616c75653e3c6261736536343e61476c3d3c2f6261736536343e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f6443616c6c3e",
+      "status": 200,
+      "reply_content_type": "text/xml",
+      "connection": "close",
+      "access_control_allow_origin": "*",
+      "reply_length": 344,
+      "fault_string_hex": "",
+      "reply": {
+        "root": "methodResponse",
+        "root_attributes": {},
+        "params": [
+          {
+            "type": "struct",
+            "members": [
+              {
+                "name": "error",
+                "value": {
+                  "type": "string",
+                  "text": "Unable to cast object of type \u0027System.Byte[]\u0027 to type \u0027System.String\u0027."
+                }
+              },
+              {
+                "name": "success",
+                "value": {
+                  "type": "boolean",
+                  "text": "0"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "label": "an i4 password member past the Int32 range",
+      "method": "POST",
+      "path": "/",
+      "content_type": "text/xml",
+      "content_encoding": "",
+      "encoding_header": "",
+      "request_hex": "3c6d6574686f6443616c6c3e3c6d6574686f644e616d653e61646d696e5f62726f6164636173743c2f6d6574686f644e616d653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e70617373776f72643c2f6e616d653e3c76616c75653e3c69343e323134373438333634383c2f69343e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f6443616c6c3e",
+      "status": 404,
+      "reply_content_type": "text/html; charset=UTF-8",
+      "connection": "close",
+      "access_control_allow_origin": "",
+      "reply_length": 0,
+      "fault_string_hex": "",
+      "reply": {
+        "empty": true
+      }
+    },
+    {
+      "label": "an i4 password member that is not a number",
+      "method": "POST",
+      "path": "/",
+      "content_type": "text/xml",
+      "content_encoding": "",
+      "encoding_header": "",
+      "request_hex": "3c6d6574686f6443616c6c3e3c6d6574686f644e616d653e61646d696e5f62726f6164636173743c2f6d6574686f644e616d653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e70617373776f72643c2f6e616d653e3c76616c75653e3c69343e6162633c2f69343e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f6443616c6c3e",
+      "status": 404,
+      "reply_content_type": "text/html; charset=UTF-8",
+      "connection": "close",
+      "access_control_allow_origin": "",
+      "reply_length": 0,
+      "fault_string_hex": "",
+      "reply": {
+        "empty": true
+      }
+    },
+    {
+      "label": "a boolean password member reading yes",
+      "method": "POST",
+      "path": "/",
+      "content_type": "text/xml",
+      "content_encoding": "",
+      "encoding_header": "",
+      "request_hex": "3c6d6574686f6443616c6c3e3c6d6574686f644e616d653e61646d696e5f62726f6164636173743c2f6d6574686f644e616d653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e70617373776f72643c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e7965733c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f6443616c6c3e",
+      "status": 404,
+      "reply_content_type": "text/html; charset=UTF-8",
+      "connection": "close",
+      "access_control_allow_origin": "",
+      "reply_length": 0,
+      "fault_string_hex": "",
+      "reply": {
+        "empty": true
+      }
+    },
+    {
+      "label": "a boolean password member reading 1",
+      "method": "POST",
+      "path": "/",
+      "content_type": "text/xml",
+      "content_encoding": "",
+      "encoding_header": "",
+      "request_hex": "3c6d6574686f6443616c6c3e3c6d6574686f644e616d653e61646d696e5f62726f6164636173743c2f6d6574686f644e616d653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e70617373776f72643c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e313c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f6443616c6c3e",
+      "status": 200,
+      "reply_content_type": "text/xml",
+      "connection": "close",
+      "access_control_allow_origin": "*",
+      "reply_length": 345,
+      "fault_string_hex": "",
+      "reply": {
+        "root": "methodResponse",
+        "root_attributes": {},
+        "params": [
+          {
+            "type": "struct",
+            "members": [
+              {
+                "name": "error",
+                "value": {
+                  "type": "string",
+                  "text": "Unable to cast object of type \u0027System.Boolean\u0027 to type \u0027System.String\u0027."
+                }
+              },
+              {
+                "name": "success",
+                "value": {
+                  "type": "boolean",
+                  "text": "0"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "label": "a boolean password member reading true",
+      "method": "POST",
+      "path": "/",
+      "content_type": "text/xml",
+      "content_encoding": "",
+      "encoding_header": "",
+      "request_hex": "3c6d6574686f6443616c6c3e3c6d6574686f644e616d653e61646d696e5f62726f6164636173743c2f6d6574686f644e616d653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e70617373776f72643c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e747275653c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f6443616c6c3e",
+      "status": 404,
+      "reply_content_type": "text/html; charset=UTF-8",
+      "connection": "close",
+      "access_control_allow_origin": "",
+      "reply_length": 0,
+      "fault_string_hex": "",
+      "reply": {
+        "empty": true
+      }
+    },
+    {
+      "label": "a double password member that overflows",
+      "method": "POST",
+      "path": "/",
+      "content_type": "text/xml",
+      "content_encoding": "",
+      "encoding_header": "",
+      "request_hex": "3c6d6574686f6443616c6c3e3c6d6574686f644e616d653e61646d696e5f62726f6164636173743c2f6d6574686f644e616d653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e70617373776f72643c2f6e616d653e3c76616c75653e3c646f75626c653e31653939393c2f646f75626c653e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f6443616c6c3e",
+      "status": 200,
+      "reply_content_type": "text/xml",
+      "connection": "close",
+      "access_control_allow_origin": "*",
+      "reply_length": 344,
+      "fault_string_hex": "",
+      "reply": {
+        "root": "methodResponse",
+        "root_attributes": {},
+        "params": [
+          {
+            "type": "struct",
+            "members": [
+              {
+                "name": "error",
+                "value": {
+                  "type": "string",
+                  "text": "Unable to cast object of type \u0027System.Double\u0027 to type \u0027System.String\u0027."
+                }
+              },
+              {
+                "name": "success",
+                "value": {
+                  "type": "boolean",
+                  "text": "0"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "label": "a double password member in range",
+      "method": "POST",
+      "path": "/",
+      "content_type": "text/xml",
+      "content_encoding": "",
+      "encoding_header": "",
+      "request_hex": "3c6d6574686f6443616c6c3e3c6d6574686f644e616d653e61646d696e5f62726f6164636173743c2f6d6574686f644e616d653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e70617373776f72643c2f6e616d653e3c76616c75653e3c646f75626c653e372e353c2f646f75626c653e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f6443616c6c3e",
+      "status": 200,
+      "reply_content_type": "text/xml",
+      "connection": "close",
+      "access_control_allow_origin": "*",
+      "reply_length": 344,
+      "fault_string_hex": "",
+      "reply": {
+        "root": "methodResponse",
+        "root_attributes": {},
+        "params": [
+          {
+            "type": "struct",
+            "members": [
+              {
+                "name": "error",
+                "value": {
+                  "type": "string",
+                  "text": "Unable to cast object of type \u0027System.Double\u0027 to type \u0027System.String\u0027."
+                }
+              },
+              {
+                "name": "success",
+                "value": {
+                  "type": "boolean",
+                  "text": "0"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "label": "a boolean password member reading 0",
+      "method": "POST",
+      "path": "/",
+      "content_type": "text/xml",
+      "content_encoding": "",
+      "encoding_header": "",
+      "request_hex": "3c6d6574686f6443616c6c3e3c6d6574686f644e616d653e61646d696e5f62726f6164636173743c2f6d6574686f644e616d653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e70617373776f72643c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e303c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f6443616c6c3e",
+      "status": 200,
+      "reply_content_type": "text/xml",
+      "connection": "close",
+      "access_control_allow_origin": "*",
+      "reply_length": 345,
+      "fault_string_hex": "",
+      "reply": {
+        "root": "methodResponse",
+        "root_attributes": {},
+        "params": [
+          {
+            "type": "struct",
+            "members": [
+              {
+                "name": "error",
+                "value": {
+                  "type": "string",
+                  "text": "Unable to cast object of type \u0027System.Boolean\u0027 to type \u0027System.String\u0027."
+                }
+              },
+              {
+                "name": "success",
+                "value": {
+                  "type": "boolean",
+                  "text": "0"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "label": "a boolean password member reading 2",
+      "method": "POST",
+      "path": "/",
+      "content_type": "text/xml",
+      "content_encoding": "",
+      "encoding_header": "",
+      "request_hex": "3c6d6574686f6443616c6c3e3c6d6574686f644e616d653e61646d696e5f62726f6164636173743c2f6d6574686f644e616d653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e70617373776f72643c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e323c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f6443616c6c3e",
+      "status": 200,
+      "reply_content_type": "text/xml",
+      "connection": "close",
+      "access_control_allow_origin": "*",
+      "reply_length": 361,
+      "fault_string_hex": "",
+      "reply": {
+        "root": "methodResponse",
+        "root_attributes": {},
+        "params": [
+          {
+            "type": "struct",
+            "members": [
+              {
+                "name": "accepted",
+                "value": {
+                  "type": "boolean",
+                  "text": "0"
+                }
+              },
+              {
+                "name": "error",
+                "value": {
+                  "type": "string",
+                  "text": "wrong password"
+                }
+              },
+              {
+                "name": "success",
+                "value": {
+                  "type": "boolean",
+                  "text": "0"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "label": "a double password member that is not a number",
+      "method": "POST",
+      "path": "/",
+      "content_type": "text/xml",
+      "content_encoding": "",
+      "encoding_header": "",
+      "request_hex": "3c6d6574686f6443616c6c3e3c6d6574686f644e616d653e61646d696e5f62726f6164636173743c2f6d6574686f644e616d653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e70617373776f72643c2f6e616d653e3c76616c75653e3c646f75626c653e6162633c2f646f75626c653e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f6443616c6c3e",
+      "status": 404,
+      "reply_content_type": "text/html; charset=UTF-8",
+      "connection": "close",
+      "access_control_allow_origin": "",
+      "reply_length": 0,
+      "fault_string_hex": "",
+      "reply": {
+        "empty": true
+      }
+    },
+    {
+      "label": "an int password member under the alias name",
+      "method": "POST",
+      "path": "/",
+      "content_type": "text/xml",
+      "content_encoding": "",
+      "encoding_header": "",
+      "request_hex": "3c6d6574686f6443616c6c3e3c6d6574686f644e616d653e61646d696e5f62726f6164636173743c2f6d6574686f644e616d653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e70617373776f72643c2f6e616d653e3c76616c75653e3c696e743e373c2f696e743e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f6443616c6c3e",
+      "status": 200,
+      "reply_content_type": "text/xml",
+      "connection": "close",
+      "access_control_allow_origin": "*",
+      "reply_length": 343,
+      "fault_string_hex": "",
+      "reply": {
+        "root": "methodResponse",
+        "root_attributes": {},
+        "params": [
+          {
+            "type": "struct",
+            "members": [
+              {
+                "name": "error",
+                "value": {
+                  "type": "string",
+                  "text": "Unable to cast object of type \u0027System.Int32\u0027 to type \u0027System.String\u0027."
+                }
+              },
+              {
+                "name": "success",
+                "value": {
+                  "type": "boolean",
+                  "text": "0"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "label": "an i4 password member with whitespace around it",
+      "method": "POST",
+      "path": "/",
+      "content_type": "text/xml",
+      "content_encoding": "",
+      "encoding_header": "",
+      "request_hex": "3c6d6574686f6443616c6c3e3c6d6574686f644e616d653e61646d696e5f62726f6164636173743c2f6d6574686f644e616d653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e70617373776f72643c2f6e616d653e3c76616c75653e3c69343e2037203c2f69343e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f6443616c6c3e",
+      "status": 200,
+      "reply_content_type": "text/xml",
+      "connection": "close",
+      "access_control_allow_origin": "*",
+      "reply_length": 343,
+      "fault_string_hex": "",
+      "reply": {
+        "root": "methodResponse",
+        "root_attributes": {},
+        "params": [
+          {
+            "type": "struct",
+            "members": [
+              {
+                "name": "error",
+                "value": {
+                  "type": "string",
+                  "text": "Unable to cast object of type \u0027System.Int32\u0027 to type \u0027System.String\u0027."
+                }
+              },
+              {
+                "name": "success",
+                "value": {
+                  "type": "boolean",
+                  "text": "0"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "label": "a double password member written INFINITY",
+      "method": "POST",
+      "path": "/",
+      "content_type": "text/xml",
+      "content_encoding": "",
+      "encoding_header": "",
+      "request_hex": "3c6d6574686f6443616c6c3e3c6d6574686f644e616d653e61646d696e5f62726f6164636173743c2f6d6574686f644e616d653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e70617373776f72643c2f6e616d653e3c76616c75653e3c646f75626c653e494e46494e4954593c2f646f75626c653e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f6443616c6c3e",
+      "status": 200,
+      "reply_content_type": "text/xml",
+      "connection": "close",
+      "access_control_allow_origin": "*",
+      "reply_length": 344,
+      "fault_string_hex": "",
+      "reply": {
+        "root": "methodResponse",
+        "root_attributes": {},
+        "params": [
+          {
+            "type": "struct",
+            "members": [
+              {
+                "name": "error",
+                "value": {
+                  "type": "string",
+                  "text": "Unable to cast object of type \u0027System.Double\u0027 to type \u0027System.String\u0027."
+                }
+              },
+              {
+                "name": "success",
+                "value": {
+                  "type": "boolean",
+                  "text": "0"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "label": "a double password member written inf",
+      "method": "POST",
+      "path": "/",
+      "content_type": "text/xml",
+      "content_encoding": "",
+      "encoding_header": "",
+      "request_hex": "3c6d6574686f6443616c6c3e3c6d6574686f644e616d653e61646d696e5f62726f6164636173743c2f6d6574686f644e616d653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e70617373776f72643c2f6e616d653e3c76616c75653e3c646f75626c653e696e663c2f646f75626c653e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f6443616c6c3e",
+      "status": 404,
+      "reply_content_type": "text/html; charset=UTF-8",
+      "connection": "close",
+      "access_control_allow_origin": "",
+      "reply_length": 0,
+      "fault_string_hex": "",
+      "reply": {
+        "empty": true
+      }
+    },
+    {
+      "label": "a boolean password member past the Int16 range",
+      "method": "POST",
+      "path": "/",
+      "content_type": "text/xml",
+      "content_encoding": "",
+      "encoding_header": "",
+      "request_hex": "3c6d6574686f6443616c6c3e3c6d6574686f644e616d653e61646d696e5f62726f6164636173743c2f6d6574686f644e616d653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e70617373776f72643c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e33323736383c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f6443616c6c3e",
+      "status": 404,
+      "reply_content_type": "text/html; charset=UTF-8",
+      "connection": "close",
+      "access_control_allow_origin": "",
+      "reply_length": 0,
+      "fault_string_hex": "",
+      "reply": {
+        "empty": true
+      }
+    },
+    {
+      "label": "a double password member with a thousands separator",
+      "method": "POST",
+      "path": "/",
+      "content_type": "text/xml",
+      "content_encoding": "",
+      "encoding_header": "",
+      "request_hex": "3c6d6574686f6443616c6c3e3c6d6574686f644e616d653e61646d696e5f62726f6164636173743c2f6d6574686f644e616d653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e70617373776f72643c2f6e616d653e3c76616c75653e3c646f75626c653e312c3030303c2f646f75626c653e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f6443616c6c3e",
+      "status": 200,
+      "reply_content_type": "text/xml",
+      "connection": "close",
+      "access_control_allow_origin": "*",
+      "reply_length": 344,
+      "fault_string_hex": "",
+      "reply": {
+        "root": "methodResponse",
+        "root_attributes": {},
+        "params": [
+          {
+            "type": "struct",
+            "members": [
+              {
+                "name": "error",
+                "value": {
+                  "type": "string",
+                  "text": "Unable to cast object of type \u0027System.Double\u0027 to type \u0027System.String\u0027."
+                }
+              },
+              {
+                "name": "success",
+                "value": {
+                  "type": "boolean",
+                  "text": "0"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "label": "a double password member whose comma leads",
+      "method": "POST",
+      "path": "/",
+      "content_type": "text/xml",
+      "content_encoding": "",
+      "encoding_header": "",
+      "request_hex": "3c6d6574686f6443616c6c3e3c6d6574686f644e616d653e61646d696e5f62726f6164636173743c2f6d6574686f644e616d653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e70617373776f72643c2f6e616d653e3c76616c75653e3c646f75626c653e2c3130303c2f646f75626c653e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f6443616c6c3e",
+      "status": 404,
+      "reply_content_type": "text/html; charset=UTF-8",
+      "connection": "close",
+      "access_control_allow_origin": "",
+      "reply_length": 0,
+      "fault_string_hex": "",
+      "reply": {
+        "empty": true
+      }
+    },
+    {
+      "label": "a double password member with a comma after the decimal point",
+      "method": "POST",
+      "path": "/",
+      "content_type": "text/xml",
+      "content_encoding": "",
+      "encoding_header": "",
+      "request_hex": "3c6d6574686f6443616c6c3e3c6d6574686f644e616d653e61646d696e5f62726f6164636173743c2f6d6574686f644e616d653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e70617373776f72643c2f6e616d653e3c76616c75653e3c646f75626c653e312e3030302c353c2f646f75626c653e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f6443616c6c3e",
+      "status": 404,
+      "reply_content_type": "text/html; charset=UTF-8",
+      "connection": "close",
+      "access_control_allow_origin": "",
+      "reply_length": 0,
+      "fault_string_hex": "",
+      "reply": {
+        "empty": true
+      }
+    },
+    {
+      "label": "an i4 password member written with an underscore",
+      "method": "POST",
+      "path": "/",
+      "content_type": "text/xml",
+      "content_encoding": "",
+      "encoding_header": "",
+      "request_hex": "3c6d6574686f6443616c6c3e3c6d6574686f644e616d653e61646d696e5f62726f6164636173743c2f6d6574686f644e616d653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e70617373776f72643c2f6e616d653e3c76616c75653e3c69343e315f303c2f69343e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f6443616c6c3e",
+      "status": 404,
+      "reply_content_type": "text/html; charset=UTF-8",
+      "connection": "close",
+      "access_control_allow_origin": "",
+      "reply_length": 0,
+      "fault_string_hex": "",
+      "reply": {
+        "empty": true
+      }
+    },
+    {
+      "label": "an int password member written with an underscore",
+      "method": "POST",
+      "path": "/",
+      "content_type": "text/xml",
+      "content_encoding": "",
+      "encoding_header": "",
+      "request_hex": "3c6d6574686f6443616c6c3e3c6d6574686f644e616d653e61646d696e5f62726f6164636173743c2f6d6574686f644e616d653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e70617373776f72643c2f6e616d653e3c76616c75653e3c696e743e315f303c2f696e743e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f6443616c6c3e",
+      "status": 404,
+      "reply_content_type": "text/html; charset=UTF-8",
+      "connection": "close",
+      "access_control_allow_origin": "",
+      "reply_length": 0,
+      "fault_string_hex": "",
+      "reply": {
+        "empty": true
+      }
+    },
+    {
+      "label": "a boolean password member written with an underscore",
+      "method": "POST",
+      "path": "/",
+      "content_type": "text/xml",
+      "content_encoding": "",
+      "encoding_header": "",
+      "request_hex": "3c6d6574686f6443616c6c3e3c6d6574686f644e616d653e61646d696e5f62726f6164636173743c2f6d6574686f644e616d653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e70617373776f72643c2f6e616d653e3c76616c75653e3c626f6f6c65616e3e315f303c2f626f6f6c65616e3e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f6443616c6c3e",
+      "status": 404,
+      "reply_content_type": "text/html; charset=UTF-8",
+      "connection": "close",
+      "access_control_allow_origin": "",
+      "reply_length": 0,
+      "fault_string_hex": "",
+      "reply": {
+        "empty": true
+      }
+    },
+    {
+      "label": "a double password member written with an underscore",
+      "method": "POST",
+      "path": "/",
+      "content_type": "text/xml",
+      "content_encoding": "",
+      "encoding_header": "",
+      "request_hex": "3c6d6574686f6443616c6c3e3c6d6574686f644e616d653e61646d696e5f62726f6164636173743c2f6d6574686f644e616d653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e70617373776f72643c2f6e616d653e3c76616c75653e3c646f75626c653e315f302e353c2f646f75626c653e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f6443616c6c3e",
+      "status": 404,
+      "reply_content_type": "text/html; charset=UTF-8",
+      "connection": "close",
+      "access_control_allow_origin": "",
+      "reply_length": 0,
+      "fault_string_hex": "",
+      "reply": {
+        "empty": true
+      }
+    },
+    {
+      "label": "no content type at all",
+      "method": "POST",
+      "path": "/",
+      "content_type": "",
+      "content_encoding": "",
+      "encoding_header": "",
+      "request_hex": "3c6d6574686f6443616c6c3e3c6d6574686f644e616d653e61646d696e5f62726f6164636173743c2f6d6574686f644e616d653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e70617373776f72643c2f6e616d653e3c76616c75653e3c737472696e673e7333637265742d706173733c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f6443616c6c3e",
+      "status": 200,
+      "reply_content_type": "text/xml",
+      "connection": "close",
+      "access_control_allow_origin": "*",
+      "reply_length": 208,
+      "fault_string_hex": "",
+      "reply": {
+        "root": "methodResponse",
+        "root_attributes": {},
+        "params": [
+          {
+            "type": "struct",
+            "members": [
+              {
+                "name": "body_ran",
+                "value": {
+                  "type": "boolean",
+                  "text": "1"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "label": "application/xml",
+      "method": "POST",
+      "path": "/",
+      "content_type": "application/xml",
+      "content_encoding": "",
+      "encoding_header": "",
+      "request_hex": "3c6d6574686f6443616c6c3e3c6d6574686f644e616d653e61646d696e5f62726f6164636173743c2f6d6574686f644e616d653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e70617373776f72643c2f6e616d653e3c76616c75653e3c737472696e673e7333637265742d706173733c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f6443616c6c3e",
+      "status": 200,
+      "reply_content_type": "text/xml",
+      "connection": "close",
+      "access_control_allow_origin": "*",
+      "reply_length": 208,
+      "fault_string_hex": "",
+      "reply": {
+        "root": "methodResponse",
+        "root_attributes": {},
+        "params": [
+          {
+            "type": "struct",
+            "members": [
+              {
+                "name": "body_ran",
+                "value": {
+                  "type": "boolean",
+                  "text": "1"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "label": "text/html",
+      "method": "POST",
+      "path": "/",
+      "content_type": "text/html",
+      "content_encoding": "",
+      "encoding_header": "",
+      "request_hex": "3c6d6574686f6443616c6c3e3c6d6574686f644e616d653e61646d696e5f62726f6164636173743c2f6d6574686f644e616d653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e70617373776f72643c2f6e616d653e3c76616c75653e3c737472696e673e7333637265742d706173733c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f6443616c6c3e",
+      "status": 200,
+      "reply_content_type": "text/xml",
+      "connection": "close",
+      "access_control_allow_origin": "*",
+      "reply_length": 208,
+      "fault_string_hex": "",
+      "reply": {
+        "root": "methodResponse",
+        "root_attributes": {},
+        "params": [
+          {
+            "type": "struct",
+            "members": [
+              {
+                "name": "body_ran",
+                "value": {
+                  "type": "boolean",
+                  "text": "1"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "label": "a path that is not the root",
+      "method": "POST",
+      "path": "/RPC_2",
+      "content_type": "text/xml",
+      "content_encoding": "",
+      "encoding_header": "",
+      "request_hex": "3c6d6574686f6443616c6c3e3c6d6574686f644e616d653e61646d696e5f62726f6164636173743c2f6d6574686f644e616d653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e70617373776f72643c2f6e616d653e3c76616c75653e3c737472696e673e7333637265742d706173733c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f6443616c6c3e",
+      "status": 200,
+      "reply_content_type": "text/html; charset=UTF-8",
+      "connection": "Keep-Alive",
+      "access_control_allow_origin": "",
+      "reply_length": 0,
+      "fault_string_hex": "",
+      "reply": {
+        "empty": true
+      }
+    },
+    {
+      "label": "a GET at the root with a body",
+      "method": "GET",
+      "path": "/",
+      "content_type": "text/xml",
+      "content_encoding": "",
+      "encoding_header": "",
+      "request_hex": "3c6d6574686f6443616c6c3e3c6d6574686f644e616d653e61646d696e5f62726f6164636173743c2f6d6574686f644e616d653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e70617373776f72643c2f6e616d653e3c76616c75653e3c737472696e673e7333637265742d706173733c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f6443616c6c3e",
+      "status": 200,
+      "reply_content_type": "text/xml",
+      "connection": "close",
+      "access_control_allow_origin": "*",
+      "reply_length": 208,
+      "fault_string_hex": "",
+      "reply": {
+        "root": "methodResponse",
+        "root_attributes": {},
+        "params": [
+          {
+            "type": "struct",
+            "members": [
+              {
+                "name": "body_ran",
+                "value": {
+                  "type": "boolean",
+                  "text": "1"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "label": "a GET at the root with no body",
+      "method": "GET",
+      "path": "/",
+      "content_type": "text/xml",
+      "content_encoding": "",
+      "encoding_header": "",
+      "request_hex": "",
+      "status": 404,
+      "reply_content_type": "text/html; charset=UTF-8",
+      "connection": "close",
+      "access_control_allow_origin": "",
+      "reply_length": 0,
+      "fault_string_hex": "",
+      "reply": {
+        "empty": true
+      }
+    },
+    {
+      "label": "OPTIONS on a path that is not the root",
+      "method": "OPTIONS",
+      "path": "/RPC_2",
+      "content_type": "",
+      "content_encoding": "",
+      "encoding_header": "",
+      "request_hex": "",
+      "status": 200,
+      "reply_content_type": "text/html; charset=UTF-8",
+      "connection": "Keep-Alive",
+      "access_control_allow_origin": "*",
+      "reply_length": 0,
+      "fault_string_hex": "",
+      "reply": {
+        "empty": true
+      }
+    },
+    {
+      "label": "a gzip body",
+      "method": "POST",
+      "path": "/",
+      "content_type": "text/xml",
+      "content_encoding": "gzip",
+      "encoding_header": "Content-Encoding",
+      "request_hex": "1f8b08000000000000034d8fb10ec3300844bfa862e88a58baf7172262a33692b12370d2dfafec3851a603eee94ea04afd96f8e294088ff9cd2ac451973ccd563806f68a70f3706563f5a1843ba74d08bdda166a4bd1598c30377665f75fb188d0d71bbbe40ff93398d4478310c60d6130700635a7275fce283ed43b7a7df1074272740ed2000000",
+      "status": 200,
+      "reply_content_type": "text/xml",
+      "connection": "close",
+      "access_control_allow_origin": "*",
+      "reply_length": 208,
+      "fault_string_hex": "",
+      "reply": {
+        "root": "methodResponse",
+        "root_attributes": {},
+        "params": [
+          {
+            "type": "struct",
+            "members": [
+              {
+                "name": "body_ran",
+                "value": {
+                  "type": "boolean",
+                  "text": "1"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "label": "a gzip body that is not gzip",
+      "method": "POST",
+      "path": "/",
+      "content_type": "text/xml",
+      "content_encoding": "gzip",
+      "encoding_header": "Content-Encoding",
+      "request_hex": "3c68746d6c3e6e6f3c2f68746d6c3e",
+      "status": 404,
+      "reply_content_type": "text/html; charset=UTF-8",
+      "connection": "close",
+      "access_control_allow_origin": "",
+      "reply_length": 0,
+      "fault_string_hex": "",
+      "reply": {
+        "empty": true
+      }
+    },
+    {
+      "label": "a gzip body sent as X-Content-Encoding",
+      "method": "POST",
+      "path": "/",
+      "content_type": "text/xml",
+      "content_encoding": "gzip",
+      "encoding_header": "X-Content-Encoding",
+      "request_hex": "1f8b08000000000000034d8fb10ec3300844bfa862e88a58baf7172262a33692b12370d2dfafec3851a603eee94ea04afd96f8e294088ff9cd2ac451973ccd563806f68a70f3706563f5a1843ba74d08bdda166a4bd1598c30377665f75fb188d0d71bbbe40ff93398d4478310c60d6130700635a7275fce283ed43b7a7df1074272740ed2000000",
+      "status": 200,
+      "reply_content_type": "text/xml",
+      "connection": "close",
+      "access_control_allow_origin": "*",
+      "reply_length": 208,
+      "fault_string_hex": "",
+      "reply": {
+        "root": "methodResponse",
+        "root_attributes": {},
+        "params": [
+          {
+            "type": "struct",
+            "members": [
+              {
+                "name": "body_ran",
+                "value": {
+                  "type": "boolean",
+                  "text": "1"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "label": "a method name the writer must escape",
+      "method": "POST",
+      "path": "/",
+      "content_type": "text/xml",
+      "content_encoding": "",
+      "encoding_header": "",
+      "request_hex": "3c6d6574686f6443616c6c3e3c6d6574686f644e616d653e6126616d703b62266c743b632667743b642265276609670a680d6920c3a920e4b8ad20f09f98803c2f6d6574686f644e616d653e3c706172616d733e3c706172616d3e3c76616c75653e3c7374727563743e3c6d656d6265723e3c6e616d653e70617373776f72643c2f6e616d653e3c76616c75653e3c737472696e673e7333637265742d706173733c2f737472696e673e3c2f76616c75653e3c2f6d656d6265723e3c2f7374727563743e3c2f76616c75653e3c2f706172616d3e3c2f706172616d733e3c2f6d6574686f6443616c6c3e",
+      "status": 200,
+      "reply_content_type": "text/xml",
+      "connection": "close",
+      "access_control_allow_origin": "",
+      "reply_length": 328,
+      "fault_string_hex": "526571756573746564206d6574686f64205b6126616d703b62266c743b632667743b642265276609670a680d6920c3a920e4b8ad20f09f98805d206e6f7420666f756e64",
+      "reply": {
+        "root": "methodResponse",
+        "root_attributes": {},
+        "fault": true,
+        "members": {
+          "type": "struct",
+          "members": [
+            {
+              "name": "faultCode",
+              "value": {
+                "type": "i4",
+                "text": "-32601"
+              }
+            },
+            {
+              "name": "faultString",
+              "value": {
+                "type": "string",
+                "text": "Requested method [a\u0026b\u003Cc\u003Ed\u0022e\u0027f\tg\nh\ri \u00E9 \u4E2D \uD83D\uDE00] not found"
+              }
+            }
+          ]
+        }
+      }
+    },
+    {
+      "label": "OPTIONS on the root",
+      "method": "OPTIONS",
+      "path": "/",
+      "content_type": "",
+      "content_encoding": "",
+      "encoding_header": "",
+      "request_hex": "",
+      "status": 200,
+      "reply_content_type": "text/html; charset=UTF-8",
+      "connection": "Keep-Alive",
+      "access_control_allow_origin": "*",
+      "reply_length": 0,
+      "fault_string_hex": "",
+      "reply": {
+        "empty": true
+      }
+    }
+  ],
+  "error_codes": {
+    "PARSE_ERROR_MALFORMED": "-32700",
+    "PARSE_ERROR_MALFORMED_MSG": "Parse Error, not well formed",
+    "PARSE_ERROR_ENCODING": "-32701",
+    "PARSE_ERROR_ENCODING_MSG": "Parse Error, unsupported encoding",
+    "SERVER_ERROR_METHOD": "-32601",
+    "SERVER_ERROR_METHOD_MSG": "Server Error, requested method not found",
+    "SERVER_ERROR_PARAMS": "-32602",
+    "SERVER_ERROR_PARAMS_MSG": "Server Error, invalid method parameters",
+    "APPLICATION_ERROR": "-32500",
+    "APPLICATION_ERROR_MSG": "Application Error",
+    "TRANSPORT_ERROR": "-32300",
+    "TRANSPORT_ERROR_MSG": "Transport Layer Error"
+  }
+}
