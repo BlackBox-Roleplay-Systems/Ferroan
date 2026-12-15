@@ -18163,14 +18163,14 @@ impl Scene {
     // The four script-accounting codes the row's split moved to Q772 — 9
     // (`OBJECT_RUNNING_SCRIPT_COUNT`), 11 (`OBJECT_SCRIPT_MEMORY`), 12
     // (`OBJECT_SCRIPT_TIME`) and 10001 (`IW_OBJECT_SCRIPT_MEMORY_USED`), all
-    // read through `ScriptTotal` (11389-11416) — are not implemented: they
-    // need per-item engine accounting Ferroan does not have, and
-    // `docs/found/Q496.md` names them, the answer Ferroan gives until Q772
-    // lands, and the recording's exclusion of them. Code 10
-    // (`OBJECT_TOTAL_SCRIPT_COUNT`) *is* implemented: the pin reads
-    // `grp.ScriptCount()` (6629-6637), the count of the group's LSL
-    // task-inventory items, which Ferroan stores and the split's exclusion
-    // list does not name.
+    // read through `ScriptTotal` (11389-11416) — are implemented here (Q772),
+    // from the per-item engine accounting the script thread publishes through
+    // the shared run-time state and this frame reads while the asking
+    // script's thread is blocked in the call (D181). Code 10
+    // (`OBJECT_TOTAL_SCRIPT_COUNT`), which the pin reads from the same body
+    // (`grp.ScriptCount()`, 6629-6637 — the count of the group's LSL
+    // task-inventory items), was implemented here first; `docs/found/Q496.md`
+    // names the split and `docs/found/Q772.md` the four codes' engine side.
     //
     // A gone part answers the null host as every scene read and write does
     // (Q432c), and a key that is neither a presence nor a part answers the
@@ -18199,7 +18199,16 @@ impl Scene {
     const DETAIL_OWNER: i32 = 6;
     const DETAIL_GROUP: i32 = 7;
     const DETAIL_CREATOR: i32 = 8;
+    /// `OBJECT_RUNNING_SCRIPT_COUNT` (`LSL_Constants.cs` 683), the pin's
+    /// `ScriptTotal` reading `grp.RunningScriptCount()` (11399) — Q772.
+    const DETAIL_RUNNING_SCRIPT_COUNT: i32 = 9;
     const DETAIL_TOTAL_SCRIPT_COUNT: i32 = 10;
+    /// `OBJECT_SCRIPT_MEMORY` (`LSL_Constants.cs` 685), the allowance arm at
+    /// 11403-11414 — Q772.
+    const DETAIL_SCRIPT_MEMORY: i32 = 11;
+    /// `OBJECT_SCRIPT_TIME` (`LSL_Constants.cs` 686), the decaying-average
+    /// arm at 11402 — Q772.
+    const DETAIL_SCRIPT_TIME: i32 = 12;
     const DETAIL_PRIM_EQUIVALENCE: i32 = 13;
     const DETAIL_SERVER_COST: i32 = 14;
     const DETAIL_STREAMING_COST: i32 = 15;
@@ -18216,6 +18225,13 @@ impl Scene {
     const DETAIL_BODY_SHAPE_TYPE: i32 = 26;
     const DETAIL_LAST_OWNER_ID: i32 = 27;
     const DETAIL_CLICK_ACTION: i32 = 28;
+    /// `IW_OBJECT_SCRIPT_MEMORY_USED` (`LSLSystemAPI.cs` 11379), the memory
+    /// in use the `ScriptTotal` arm at 11401 sums — Q772.
+    const DETAIL_IW_OBJECT_SCRIPT_MEMORY_USED: i32 = 10_001;
+    /// The per-script memory allowance code 11 adds: `MemoryInfo.MAX_MEMORY`
+    /// (`MemoryInfo.cs` 26, `0x20000`), the same figure Ferroan's engine
+    /// holds as its own default limit (`kDefaultMemoryLimit`).
+    const MAX_SCRIPT_MEMORY: i32 = 131_072;
     /// `OPT_OTHER` and `OPT_LEGACY_LINKSET` (`LSLSystemAPI.cs` 11377-11380).
     const DETAIL_OPT_OTHER: i32 = -1;
     const DETAIL_OPT_LEGACY_LINKSET: i32 = 0;
@@ -18326,6 +18342,27 @@ impl Scene {
                     .filter(|item| item.inv_type == crate::region_start::INV_TYPE_LSL)
                     .count() as i32
         })
+    }
+
+    /// The group's LSL task-inventory item ids, in the parts' order (Q772):
+    /// the keys the four accounting codes' engine reading is taken under —
+    /// the same items [`Self::lsl_script_count`] counts, and what the pin's
+    /// `ScriptTotal` loops over (`LSLSystemAPI.cs` 11396-11414 collects each
+    /// part's `GetInventoryItems(InventoryType.LSL)`, and
+    /// `SceneObjectGroup.ScriptExecutionTime` 6655-6668 takes their ids). The
+    /// pin dedupes those ids into a `HashSet` before offering them to the
+    /// engines; an item id belongs to one part's inventory, so the two lists
+    /// are the same length here and the dedupe has nothing to drop.
+    fn lsl_script_ids(parts: &[ObjectPart]) -> Vec<Uuid> {
+        parts
+            .iter()
+            .flat_map(|part| {
+                part.items
+                    .iter()
+                    .filter(|item| item.inv_type == crate::region_start::INV_TYPE_LSL)
+                    .map(|item| item.item_id)
+            })
+            .collect()
     }
 
     /// `Convert.ToInt32(param)` as the pin's `try`/`catch` runs it
@@ -18749,6 +18786,56 @@ impl Scene {
             // `part.CreatorID`, the `CreatorIdentification` head.
             Self::DETAIL_CREATOR => text(crate::object_properties::creator_uuid(&part.creator_id)),
             Self::DETAIL_TOTAL_SCRIPT_COUNT => ListValue::Int(Self::lsl_script_count(parts)),
+            // The four accounting codes Q772 owns, which the pin's five-code
+            // arm (11453-11458) groups with code 10 under one `ScriptTotal`
+            // (11389-11416): the running count (9), the memory allowance (11),
+            // the decaying script time (12) and the memory in use (10001),
+            // summed over the group's LSL items. The engine-side figures are
+            // the shared run-time state's, published per held session and read
+            // here while the asking script's own thread is blocked in this
+            // call (D181); code 11's allowance reads the inventory, not the
+            // engine's held state, and the arm says why.
+            Self::DETAIL_RUNNING_SCRIPT_COUNT
+            | Self::DETAIL_SCRIPT_MEMORY
+            | Self::DETAIL_SCRIPT_TIME
+            | Self::DETAIL_IW_OBJECT_SCRIPT_MEMORY_USED => {
+                let items = Self::lsl_script_ids(parts);
+                // With no script thread — and so no published session — the
+                // pin's own sums answer the zeros an empty engine list gives
+                // (`SceneObjectGroup.cs` 6646-6647 and 6690-6691), so this
+                // reads the zeros too rather than refusing a mark.
+                let totals = self
+                    .script_runtime
+                    .as_ref()
+                    .map(|runtime| runtime.script_totals(&items))
+                    .unwrap_or_default();
+                match param {
+                    Self::DETAIL_RUNNING_SCRIPT_COUNT => ListValue::Int(totals.running),
+                    // One `MemoryInfo.MAX_MEMORY` per LSL item the engine
+                    // holds (`LSLSystemAPI.cs` 11403-11414, `MemoryInfo.cs`
+                    // 26). The pin holds a fresh script whose Running flag is
+                    // off (`PhloxExecutionScheduler.cs` 395-405), a state
+                    // Ferroan's region does not produce — a stored item's
+                    // `running` is true on every loaded item and the engine
+                    // starts none of them stopped — so the inventory count is
+                    // the reading that agrees with the pin on every state both
+                    // sides reach; the recording's stopped section is the case
+                    // that tells the two apart (docs/found/Q772.md). The
+                    // product wraps the way the pin's unchecked `int`
+                    // accumulation wraps, and the wrap is load-bearing rather
+                    // than a formality no region reaches: the two bounds are
+                    // per part (`object.task-items` 10,000) and per group
+                    // (`region.linkset-prims` 10,000), so one group can hold
+                    // 100,000,000 LSL items and the product 1.31e13 against
+                    // `i32::MAX`'s 2.15e9. It first passes the width at
+                    // 16,384 items — 2^31 over `MAX_SCRIPT_MEMORY`'s 2^17.
+                    Self::DETAIL_SCRIPT_MEMORY => {
+                        ListValue::Int((items.len() as i32).wrapping_mul(Self::MAX_SCRIPT_MEMORY))
+                    }
+                    Self::DETAIL_SCRIPT_TIME => ListValue::Float(totals.time_s),
+                    _ => ListValue::Int(totals.memory_used),
+                }
+            }
             // The prim count is what NGC's parcels count, so it is this core's
             // land impact: the group's part count (11457).
             Self::DETAIL_PRIM_EQUIVALENCE => ListValue::Int(parts.len() as i32),
@@ -18812,10 +18899,11 @@ impl Scene {
             // `SceneObjectGroup.cs` 2048), not the addressed part's.
             Self::DETAIL_LAST_OWNER_ID => text(root.last_owner_id),
             Self::DETAIL_CLICK_ACTION => ListValue::Int(part.click_action as i32),
-            // The four codes Q772 owns fall here, as does every code the pin
-            // does not know: the default arm answers `OBJECT_UNKNOWN_DETAIL`
-            // (11484). docs/found/Q496.md records that Ferroan gives the four
-            // no answer of their own until Q772 lands.
+            // Every code the pin does not know falls here: the default arm
+            // answers `OBJECT_UNKNOWN_DETAIL` (11484). The four accounting
+            // codes Q496's split set aside are answered above (Q772);
+            // docs/found/Q496.md records the split and this row's recording
+            // asks all five.
             _ => ListValue::Int(Self::DETAIL_UNKNOWN),
         }
     }
@@ -18824,8 +18912,10 @@ impl Scene {
     /// standing avatar — Ferroan has no seated one — whose root is itself,
     /// whose group, creator and last owner are the zero key, and whose seven
     /// later flags carry the values Halcyon and YEngine give an avatar. Its
-    /// script totals are its attachments', and the four accounting codes among
-    /// them belong to Q772.
+    /// script totals are its attachments', the four accounting codes among
+    /// them answered by the same reading the object path's arm documents
+    /// (Q772), over an empty attachment list summing to the zeros the
+    /// recording's avatar section holds.
     fn avatar_object_details(
         &self,
         agent: Uuid,
@@ -18870,6 +18960,33 @@ impl Scene {
                 }
                 Self::DETAIL_TOTAL_SCRIPT_COUNT => {
                     ListValue::Int(Self::lsl_script_count(&attachments))
+                }
+                // The four accounting codes over the attachments' items, the
+                // pin's avatar arm grouping the five under
+                // `ScriptTotal(sp.GetAttachments(), p)` (11508-11513). An
+                // avatar with no attachments sums an empty list to the zeros
+                // the object path's arm answers for an empty group, which is
+                // what the recording's avatar section holds; the engine-side
+                // figures and code 11's inventory reading are the object
+                // path's own (the arm above documents both).
+                Self::DETAIL_RUNNING_SCRIPT_COUNT
+                | Self::DETAIL_SCRIPT_MEMORY
+                | Self::DETAIL_SCRIPT_TIME
+                | Self::DETAIL_IW_OBJECT_SCRIPT_MEMORY_USED => {
+                    let items = Self::lsl_script_ids(&attachments);
+                    let totals = self
+                        .script_runtime
+                        .as_ref()
+                        .map(|runtime| runtime.script_totals(&items))
+                        .unwrap_or_default();
+                    match param {
+                        Self::DETAIL_RUNNING_SCRIPT_COUNT => ListValue::Int(totals.running),
+                        Self::DETAIL_SCRIPT_MEMORY => ListValue::Int(
+                            (items.len() as i32).wrapping_mul(Self::MAX_SCRIPT_MEMORY),
+                        ),
+                        Self::DETAIL_SCRIPT_TIME => ListValue::Float(totals.time_s),
+                        _ => ListValue::Int(totals.memory_used),
+                    }
                 }
                 Self::DETAIL_PRIM_EQUIVALENCE => ListValue::Int(1),
                 Self::DETAIL_SERVER_COST
@@ -21402,6 +21519,7 @@ mod tests {
     mod probes;
     mod region_identity_replay;
     mod scale_replay;
+    mod script_accounting_replay;
     mod simulator_data_replay;
     mod speed_replay;
     mod stored_arrival;
