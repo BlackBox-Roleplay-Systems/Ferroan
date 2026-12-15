@@ -11124,7 +11124,10 @@ impl Scene {
     /// parcel tally counts a group as selected when its `GetSittingAvatarsCount`
     /// is non-zero (`PrimCountModule.AddObject` 209–210), and that count covers
     /// every sitter on any part of the group, so a seat on a child part resolves
-    /// to the root here as [`Self::sitters_of_group`] does.
+    /// to the root here as [`Self::sitters_of_group`] does. Both the stored
+    /// branch and the runtime fallback of [`StoredScene::root_of_uuid`] resolve
+    /// the linkset root — the fallback through `link_of` (Q656) — so a sitter
+    /// on a rezzed linkset's child counts the group like an admitted one's.
     fn sitting_roots(&self) -> HashSet<u32> {
         let mut roots = HashSet::new();
         for avatar in self.presences.values() {
@@ -46794,6 +46797,187 @@ mod tests {
         );
         assert!(
             after.contains("<key>OwnerPrims</key><integer>1</integer>"),
+            "{after}"
+        );
+    }
+
+    /// A sitter on a child part of a runtime linkset — two prims rezzed after
+    /// startup and linked with `ObjectLink` — counts the group as selected
+    /// through `sitting_roots`' `root_of_uuid` runtime fallback, which must
+    /// apply the linkset's `link_of` root as `describe` does: `count_inputs`
+    /// keys the live record by the linkset root and drops every runtime
+    /// member, so the member's own local id would key a sitting set no record
+    /// reads, while the pin counts the group whenever any of its parts holds
+    /// a sitter (`PrimCountModule.AddObject` 209–210, over
+    /// `GetSittingAvatarsCount` 6777). The admitted-linkset test above
+    /// resolves through the stored branch of `root_of_uuid` and cannot see
+    /// this; the first-pass review of Q656 found it.
+    #[test]
+    fn a_sitter_on_a_runtime_linkset_child_counts_the_group_as_selected() {
+        let owner = Uuid::from_u128(88);
+        let frame = link_test_frame(
+            crate::parcels::ParcelMap::test_cover(
+                owner,
+                1 | 2 | 8 | (1 << 13) | (1 << 27) | (1 << 29),
+            ),
+            vec![],
+        );
+        let (_id, _feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([128.0, 130.0, 25.0]));
+        frame.object_add(owner, rez::tests_request(0.5, 0)).unwrap();
+        frame.object_add(owner, rez::tests_request(0.5, 0)).unwrap();
+        wait_until(&frame, |frame| frame.objects.runtime_ids().len() == 2);
+        let ids = frame.objects.runtime_ids();
+        let (parent, child) = (ids[0], ids[1]);
+        let child_uuid = frame.objects.view(child).unwrap().part.uuid;
+        frame.object_link(owner, parent, vec![child]).unwrap();
+        wait_until(&frame, |frame| {
+            frame.objects.group_local_ids(child) == Some(vec![parent, child])
+        });
+        let sent = Arc::new(std::sync::Mutex::new(Vec::<Vec<u8>>::new()));
+        let sink = Arc::clone(&sent);
+        frame
+            .set_parcel_sender(Arc::new(move |_agent, bytes| {
+                sink.lock().unwrap().push(bytes.to_vec());
+            }))
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        let ask = || {
+            sent.lock().unwrap().clear();
+            frame
+                .parcel_request(
+                    owner,
+                    crate::parcels::PropertiesRequest {
+                        west: 128.0,
+                        south: 128.0,
+                        east: 132.0,
+                        north: 132.0,
+                        sequence_id: 1,
+                        snap_selection: false,
+                    },
+                )
+                .unwrap()
+                .blocking_wait()
+                .unwrap();
+            String::from_utf8(sent.lock().unwrap().last().unwrap().clone()).unwrap()
+        };
+        let before = ask();
+        assert!(
+            before.contains("<key>OwnerPrims</key><integer>2</integer>"),
+            "{before}"
+        );
+        assert!(
+            before.contains("<key>SelectedPrims</key><integer />"),
+            "{before}"
+        );
+        frame
+            .sit_request(owner, child_uuid, [0.0, 0.0, 0.0])
+            .unwrap();
+        wait_frames(&frame, 5);
+        let after = ask();
+        assert!(
+            after.contains("<key>SelectedPrims</key><integer>2</integer>"),
+            "{after}"
+        );
+        assert!(
+            after.contains("<key>OwnerPrims</key><integer>2</integer>"),
+            "{after}"
+        );
+    }
+
+    /// The same runtime-linkset child seat through the NPC door's body seat:
+    /// `sitting_roots`' `sitting_on()` fallback feeds the same
+    /// `root_of_uuid`, so the NPC direction reddens on the same missing
+    /// `link_of` resolution; the first-pass review of Q656 asked for both
+    /// seat directions pinned. The NPC stands at the child's rezzed point,
+    /// inside the pin's direct-sit reach, and the rezzed prim carries the
+    /// `PhysShapeType.prim` shape the no-actor physics branch answers.
+    #[test]
+    fn an_npc_sitter_on_a_runtime_linkset_child_counts_the_group_as_selected() {
+        let owner = Uuid::from_u128(89);
+        let frame = link_test_frame(
+            crate::parcels::ParcelMap::test_cover(
+                owner,
+                1 | 2 | 8 | (1 << 13) | (1 << 27) | (1 << 29),
+            ),
+            vec![],
+        );
+        let (_id, _feed, _) = attach(&frame, owner);
+        login(&frame, owner, pose_at([128.0, 130.0, 25.0]));
+        frame.object_add(owner, rez::tests_request(0.5, 0)).unwrap();
+        frame.object_add(owner, rez::tests_request(0.5, 0)).unwrap();
+        wait_until(&frame, |frame| frame.objects.runtime_ids().len() == 2);
+        let ids = frame.objects.runtime_ids();
+        let (parent, child) = (ids[0], ids[1]);
+        let child_uuid = frame.objects.view(child).unwrap().part.uuid;
+        frame.object_link(owner, parent, vec![child]).unwrap();
+        wait_until(&frame, |frame| {
+            frame.objects.group_local_ids(child) == Some(vec![parent, child])
+        });
+        let sent = Arc::new(std::sync::Mutex::new(Vec::<Vec<u8>>::new()));
+        let sink = Arc::clone(&sent);
+        frame
+            .set_parcel_sender(Arc::new(move |_agent, bytes| {
+                sink.lock().unwrap().push(bytes.to_vec());
+            }))
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        let ask = || {
+            sent.lock().unwrap().clear();
+            frame
+                .parcel_request(
+                    owner,
+                    crate::parcels::PropertiesRequest {
+                        west: 128.0,
+                        south: 128.0,
+                        east: 132.0,
+                        north: 132.0,
+                        sequence_id: 1,
+                        snap_selection: false,
+                    },
+                )
+                .unwrap()
+                .blocking_wait()
+                .unwrap();
+            String::from_utf8(sent.lock().unwrap().last().unwrap().clone()).unwrap()
+        };
+        let before = ask();
+        assert!(
+            before.contains("<key>OwnerPrims</key><integer>2</integer>"),
+            "{before}"
+        );
+        assert!(
+            before.contains("<key>SelectedPrims</key><integer />"),
+            "{before}"
+        );
+        let npc = frame
+            .create_npc(npc_input(
+                Some(Uuid::from_u128(65602)),
+                "Sitter",
+                "Npc",
+                [128.0, 130.0, 22.25],
+            ))
+            .unwrap()
+            .blocking_wait()
+            .unwrap()
+            .expect("the npc's id");
+        assert!(
+            frame
+                .npc_sit(npc, child_uuid)
+                .unwrap()
+                .blocking_wait()
+                .unwrap(),
+            "the sit"
+        );
+        let after = ask();
+        assert!(
+            after.contains("<key>SelectedPrims</key><integer>2</integer>"),
+            "{after}"
+        );
+        assert!(
+            after.contains("<key>OwnerPrims</key><integer>2</integer>"),
             "{after}"
         );
     }

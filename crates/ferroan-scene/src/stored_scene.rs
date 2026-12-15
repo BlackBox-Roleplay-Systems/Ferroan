@@ -2381,17 +2381,22 @@ impl StoredScene {
         Some((position, part.name.clone(), part.owner_id))
     }
 
-    /// Root local id of a live part. A child and its root share that id.
+    /// Root local id of a live part. A child and its root share that id. A
+    /// runtime linkset member resolves through the runtime layer's `link_of`
+    /// as [`Self::describe`] does (Q71): the parcel tally and the removal
+    /// stand-up walks key every record by the linkset's root, so a member
+    /// answering its own local id would match no record (Q656).
     pub(crate) fn root_of_uuid(&self, uuid: Uuid) -> Option<u32> {
         if let Some(local_id) = self.by_uuid.get(&uuid).copied() {
             return self.describe(local_id).map(|facts| facts.root_local_id);
         }
         let runtime = self.runtime();
-        runtime
+        let local_id = runtime
             .parts
             .values()
             .find(|prim| prim.part.uuid == uuid)
-            .map(|prim| prim.part.local_id)
+            .map(|prim| prim.part.local_id)?;
+        Some(runtime.link_of.get(&local_id).copied().unwrap_or(local_id))
     }
 
     /// What the NPC sit paths read from the part a sit names (Q629), as
