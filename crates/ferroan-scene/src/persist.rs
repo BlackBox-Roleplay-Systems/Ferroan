@@ -2040,12 +2040,12 @@ mod tests {
                 .iter()
                 .flat_map(|call| call.tags.iter().cloned())
                 .collect();
-            let mut ferroan_tags: Vec<String> = leaving.iter().map(|object| object.tag.clone()).collect();
+            let mut ferroan_tags: Vec<String> =
+                leaving.iter().map(|object| object.tag.clone()).collect();
             recorded_tags.sort();
             ferroan_tags.sort();
             assert_eq!(
-                recorded_tags,
-                ferroan_tags,
+                recorded_tags, ferroan_tags,
                 "case {name}: the leaving set must be the recorded calls"
             );
             for call in &case.expected.derez {
@@ -2053,7 +2053,10 @@ mod tests {
                 assert_eq!(call.tags.len(), 1, "case {name}: one box per call");
                 assert_eq!(call.action, "Return", "case {name}: the action");
                 assert_eq!(call.group_id, zero, "case {name}: the zero group");
-                assert_eq!(call.destination_id, zero, "case {name}: the zero destination");
+                assert_eq!(
+                    call.destination_id, zero,
+                    "case {name}: the zero destination"
+                );
                 assert!(!call.add_to_returns, "case {name}: the returns flag");
             }
             // Each leaving box's target through the real planner: the
@@ -2069,7 +2072,8 @@ mod tests {
                 part.name = object.tag.clone();
                 part.owner_id = fixture_identity(&object.owner);
                 part.group_id = fixture_identity(object.group.as_deref().unwrap_or("zero"));
-                part.last_owner_id = fixture_identity(object.last_owner.as_deref().unwrap_or("zero"));
+                part.last_owner_id =
+                    fixture_identity(object.last_owner.as_deref().unwrap_or("zero"));
                 let bundles = crate::take::plan_bundles(
                     Uuid::nil(),
                     crate::take::DerezAction::Return,

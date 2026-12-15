@@ -5313,7 +5313,9 @@ impl StoredScene {
     /// DateTime.UtcNow` on the duplicate's copy (Q707). The wall clock, as the
     /// map's other writers read it (Q387).
     pub(crate) fn stamp_rezzed(&self, root: u32) {
-        self.runtime().rezzed.insert(root, viewer_cache::utc_ticks());
+        self.runtime()
+            .rezzed
+            .insert(root, viewer_cache::utc_ticks());
     }
 
     /// `RootPart.Rezzed` for the group `local_id` belongs to. Zero means the

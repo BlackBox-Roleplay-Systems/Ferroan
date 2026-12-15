@@ -20245,10 +20245,7 @@ impl Scene {
             eligible.push(candidate);
         }
         for candidate in eligible {
-            let uuid = self
-                .objects
-                .view(candidate.root)
-                .map(|view| view.part.uuid);
+            let uuid = self.objects.view(candidate.root).map(|view| view.part.uuid);
             // The pin's line (3278-3279) fires ahead of `DeRezObjects`, and
             // the pin's deleter queue is unbounded, so there the line is the
             // outcome. Ferroan's bound can refuse the job, so the line rides
@@ -47293,8 +47290,8 @@ mod tests {
     /// pass reads the box as old (Q707). The sweep reads the host clock, and
     /// so does the entry.
     fn age_box(frame: &TerrainFrame, root: u32, minutes: i64) {
-        let ticks =
-            crate::viewer_cache::utc_ticks() - minutes.saturating_mul(crate::persist::TICKS_PER_MINUTE);
+        let ticks = crate::viewer_cache::utc_ticks()
+            - minutes.saturating_mul(crate::persist::TICKS_PER_MINUTE);
         frame.objects.set_rezzed_for_test(root, ticks);
     }
 
@@ -47309,8 +47306,12 @@ mod tests {
     fn the_aged_stranger_box_leaves_on_the_backup_frame() {
         let owner = Uuid::from_u128(R_OWNER);
         let stranger = Uuid::from_u128(R_STRANGER);
-        let (frame, feed, mut inbox, _viewer, roots) =
-            autoreturn_scene(30, owner, Uuid::nil(), &[(0x7071, stranger, Uuid::nil(), stranger)]);
+        let (frame, feed, mut inbox, _viewer, roots) = autoreturn_scene(
+            30,
+            owner,
+            Uuid::nil(),
+            &[(0x7071, stranger, Uuid::nil(), stranger)],
+        );
         age_box(&frame, roots[0], 40);
         wait_frames(&frame, 3);
 
@@ -47341,8 +47342,12 @@ mod tests {
     fn the_young_box_stays() {
         let owner = Uuid::from_u128(R_OWNER);
         let stranger = Uuid::from_u128(R_STRANGER);
-        let (frame, feed, mut inbox, _viewer, roots) =
-            autoreturn_scene(30, owner, Uuid::nil(), &[(0x7071, stranger, Uuid::nil(), stranger)]);
+        let (frame, feed, mut inbox, _viewer, roots) = autoreturn_scene(
+            30,
+            owner,
+            Uuid::nil(),
+            &[(0x7071, stranger, Uuid::nil(), stranger)],
+        );
         age_box(&frame, roots[0], 29);
         wait_frames(&frame, 3);
 
@@ -47412,8 +47417,12 @@ mod tests {
     fn the_zero_clean_time_turns_the_sweep_off() {
         let owner = Uuid::from_u128(R_OWNER);
         let stranger = Uuid::from_u128(R_STRANGER);
-        let (frame, feed, mut inbox, _viewer, roots) =
-            autoreturn_scene(0, owner, Uuid::nil(), &[(0x7071, stranger, Uuid::nil(), stranger)]);
+        let (frame, feed, mut inbox, _viewer, roots) = autoreturn_scene(
+            0,
+            owner,
+            Uuid::nil(),
+            &[(0x7071, stranger, Uuid::nil(), stranger)],
+        );
         age_box(&frame, roots[0], 40);
         wait_frames(&frame, 3);
 
@@ -47431,8 +47440,12 @@ mod tests {
     fn the_attached_box_never_leaves_on_the_backup_frame() {
         let owner = Uuid::from_u128(R_OWNER);
         let stranger = Uuid::from_u128(R_STRANGER);
-        let (frame, feed, mut inbox, _viewer, roots) =
-            autoreturn_scene(30, owner, Uuid::nil(), &[(0x7071, stranger, Uuid::nil(), stranger)]);
+        let (frame, feed, mut inbox, _viewer, roots) = autoreturn_scene(
+            30,
+            owner,
+            Uuid::nil(),
+            &[(0x7071, stranger, Uuid::nil(), stranger)],
+        );
         frame.objects.set_attachment(roots[0], 4);
         assert!(frame.objects.describe(roots[0]).expect("facts").attachment);
         age_box(&frame, roots[0], 40);
@@ -47599,9 +47612,7 @@ mod tests {
         // them over while it fills.
         let mut boxes: Vec<(u128, Uuid, Uuid, Uuid)> =
             vec![(0x7078, stranger, Uuid::nil(), stranger)];
-        boxes.extend((0..TAKE_JOBS as u128).map(|i| {
-            (0x7080 + i, viewer, Uuid::nil(), viewer)
-        }));
+        boxes.extend((0..TAKE_JOBS as u128).map(|i| (0x7080 + i, viewer, Uuid::nil(), viewer)));
         let (frame, feed, mut inbox, _viewer, roots) =
             autoreturn_scene(30, owner, Uuid::nil(), &boxes);
         let target = roots[0];
@@ -47675,9 +47686,15 @@ mod tests {
         let owner = Uuid::from_u128(R_OWNER);
         let stranger = Uuid::from_u128(R_STRANGER);
         let box_uuid = Uuid::from_u128(0x7071);
-        let (frame, feed, mut inbox, viewer, roots) =
-            autoreturn_scene(30, owner, Uuid::nil(), &[(0x7071, stranger, Uuid::nil(), stranger)]);
-        frame.sit_request(viewer, box_uuid, [0.0, 0.0, 0.0]).unwrap();
+        let (frame, feed, mut inbox, viewer, roots) = autoreturn_scene(
+            30,
+            owner,
+            Uuid::nil(),
+            &[(0x7071, stranger, Uuid::nil(), stranger)],
+        );
+        frame
+            .sit_request(viewer, box_uuid, [0.0, 0.0, 0.0])
+            .unwrap();
         frame.agent_sit(viewer).unwrap();
         wait_frames(&frame, 1);
         age_box(&frame, roots[0], 40);
@@ -47698,8 +47715,12 @@ mod tests {
         let stranger = Uuid::from_u128(R_STRANGER);
         let npc = Uuid::from_u128(0x7075);
         let box_uuid = Uuid::from_u128(0x7071);
-        let (frame, feed, mut inbox, _viewer, roots) =
-            autoreturn_scene(30, owner, Uuid::nil(), &[(0x7071, stranger, Uuid::nil(), stranger)]);
+        let (frame, feed, mut inbox, _viewer, roots) = autoreturn_scene(
+            30,
+            owner,
+            Uuid::nil(),
+            &[(0x7071, stranger, Uuid::nil(), stranger)],
+        );
         frame
             .set_npc_config(crate::npc::NpcModuleConfig::default())
             .unwrap()
@@ -47716,7 +47737,13 @@ mod tests {
             .blocking_wait()
             .unwrap();
         assert_eq!(created, Some(npc));
-        assert!(frame.npc_sit(npc, box_uuid).unwrap().blocking_wait().unwrap());
+        assert!(
+            frame
+                .npc_sit(npc, box_uuid)
+                .unwrap()
+                .blocking_wait()
+                .unwrap()
+        );
         age_box(&frame, roots[0], 40);
         wait_frames(&frame, 3);
 
@@ -47738,8 +47765,12 @@ mod tests {
     fn the_startup_box_leaves_when_the_region_started_ago() {
         let owner = Uuid::from_u128(R_OWNER);
         let stranger = Uuid::from_u128(R_STRANGER);
-        let (frame, feed, mut inbox, _viewer, roots) =
-            autoreturn_scene(30, owner, Uuid::nil(), &[(0x7071, stranger, Uuid::nil(), stranger)]);
+        let (frame, feed, mut inbox, _viewer, roots) = autoreturn_scene(
+            30,
+            owner,
+            Uuid::nil(),
+            &[(0x7071, stranger, Uuid::nil(), stranger)],
+        );
         frame
             .age_region_start(3600)
             .unwrap()
@@ -47763,8 +47794,12 @@ mod tests {
     fn the_startup_box_stays_in_a_new_region() {
         let owner = Uuid::from_u128(R_OWNER);
         let stranger = Uuid::from_u128(R_STRANGER);
-        let (frame, feed, mut inbox, _viewer, roots) =
-            autoreturn_scene(30, owner, Uuid::nil(), &[(0x7071, stranger, Uuid::nil(), stranger)]);
+        let (frame, feed, mut inbox, _viewer, roots) = autoreturn_scene(
+            30,
+            owner,
+            Uuid::nil(),
+            &[(0x7071, stranger, Uuid::nil(), stranger)],
+        );
         wait_frames(&frame, 3);
 
         assert!(return_jobs(&mut inbox).is_empty());
@@ -47788,7 +47823,12 @@ mod tests {
             30,
             owner,
             Uuid::nil(),
-            &[(0x7071, Uuid::from_u128(R_ACTOR), Uuid::nil(), Uuid::from_u128(R_ACTOR))],
+            &[(
+                0x7071,
+                Uuid::from_u128(R_ACTOR),
+                Uuid::nil(),
+                Uuid::from_u128(R_ACTOR),
+            )],
         );
         // The duplicate and the rez land before the start is rewound: while
         // the region is young the sweep takes nothing, and the copy and the
