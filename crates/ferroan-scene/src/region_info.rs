@@ -308,6 +308,10 @@ impl RegionInfoSettings {
 pub struct EstateInfo {
     /// `EstateID` (45), default 0.
     pub estate_id: u32,
+    /// `EstateName` (52), default "My Estate" — the fresh settings' name,
+    /// which `llGetEnv`'s `estate_name` answers (LSLSystemAPI.cs 16926,
+    /// Q460). A stored row replaces it with the row's name.
+    pub estate_name: String,
     /// `ParentEstateID` (80), default 1.
     pub parent_estate_id: u32,
     /// `PricePerMeter` (94), default 1.
@@ -336,6 +340,7 @@ impl Default for EstateInfo {
     fn default() -> Self {
         Self {
             estate_id: 0,
+            estate_name: "My Estate".to_owned(),
             parent_estate_id: 1,
             price_per_meter: 1,
             redirect_grid_x: 0,
@@ -356,6 +361,7 @@ impl EstateInfo {
     fn from_stored(estate: &StoredEstate) -> Self {
         Self {
             estate_id: estate.estate_id,
+            estate_name: estate.name.clone(),
             parent_estate_id: estate.parent_estate_id,
             price_per_meter: estate.price_per_meter,
             redirect_grid_x: estate.redirect_grid_x,
