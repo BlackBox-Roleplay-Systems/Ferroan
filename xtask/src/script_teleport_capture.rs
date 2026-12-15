@@ -52,11 +52,25 @@ const LOCATION_ID: u32 = 2;
 /// and the Q18a landing. The default neighbour terrain peaks at 25 m, below
 /// the 30 m request, so the pin's ground clamp never moves the leg target.
 const HOME_LANDING: [f32; 3] = [128.0, 128.0, 30.0];
-/// The neighbour's default island ground under the seeded home: 25 m, the
-/// terrain the fixture README calls the default island's peak, and the floor
-/// the measured loaded-host rest (27.1) sits 2.1 m above with the child's
-/// capsule.
-const NEIGHBOUR_GROUND: f32 = 25.0;
+/// The neighbour's default island ground under the seeded home, derived from
+/// the C# terrain row rather than transcribed from prose:
+/// `fixtures/walk/terrain.bin` is the `terrain` row the pin stored for a
+/// fresh 256 m region — the default `pinhead-island` `Scene.MakeInitialTerrain`
+/// builds for a harness store with no terrain row (`Scene.cs` 2386-2395,
+/// `TerrainChannel.cs` 553-574), and the script-teleport neighbour runs that
+/// same generation: its register row sets no `neighbour_terrain`, so nothing
+/// seeds a floor over it. The stored cell under the seeded home (128, 128)
+/// is the floor the measured loaded-host rest (27.1) sits 2.1 m above with
+/// the child's capsule, and [docs/found/Q457.md](../../docs/found/Q457.md)
+/// records the generator's 25 at that cell.
+fn neighbour_ground() -> Result<f32, String> {
+    let path = crate::repo_root().join("fixtures/walk/terrain.bin");
+    let blob = fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+    let map = ferroan_scene::Heightmap::from_blob(23, &blob, 256, 256)
+        .map_err(|error| format!("the C# terrain row {}: {error}", path.display()))?;
+    // The stored row's index is `y * width + x` (`Heightmap`'s own rule).
+    Ok(map.cells()[128 * 256 + 128])
+}
 /// The slack under that ground the leg-1 arrival allows for sample jitter.
 const GROUND_SLACK: f32 = 0.1;
 /// The login spawn's landing: the committed home store's ground snap at
@@ -360,16 +374,17 @@ fn assert_legs(
     // the child's capsule rests at ground + 2.1 — measured 27.1 on the
     // unseeded island and 31.0 when the seeded floor pushed it up — so the
     // seed would move the arrival above the landing.
+    let ground = neighbour_ground()?;
     if away.position[0] != HOME_LANDING[0]
         || away.position[1] != HOME_LANDING[1]
         || away.position[2] > HOME_LANDING[2]
-        || away.position[2] < NEIGHBOUR_GROUND - GROUND_SLACK
+        || away.position[2] < ground - GROUND_SLACK
     {
         return Err(format!(
             "the home leg landed in the neighbour at {}, expected {} in X and Y, never above the landing and never below the {} m island ground",
             fmt_position(away.position),
             fmt_position(HOME_LANDING),
-            NEIGHBOUR_GROUND
+            ground
         ));
     }
     check_channel(&away.channel, true, "the neighbour arrival")?;
@@ -819,6 +834,18 @@ mod tests {
         };
         let error = verify("home capture", &[record]).unwrap_err();
         assert!(error.contains("does not re-encode"), "{error}");
+    }
+
+    /// The leg-1 floor is the C# terrain row's own cell, not a transcription:
+    /// the stored `pinhead-island` row under the seeded home (128, 128) is
+    /// the 25 the generator's recorded reading gives
+    /// ([docs/found/Q457.md](../../../docs/found/Q457.md): `max(25 *
+    /// SphericalFactor(d, 50), 10 * SphericalFactor(d, 100))` about the
+    /// centre is 25 at (128, 128)), and the scan's floor follows the row.
+    #[test]
+    fn the_leg_one_ground_is_the_csharp_terrain_rows_cell() {
+        let ground = neighbour_ground().unwrap();
+        assert_eq!(ground.to_bits(), 25.0f32.to_bits());
     }
 
     #[test]
