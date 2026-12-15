@@ -43489,4 +43489,404 @@ mod tests {
             "the landing is not on the ground"
         );
     }
+
+    /// A lone non-physical deck the keyframed seams drive: flat terrain and
+    /// the box the shuttle recordings place (`ShuttleScenarios.cs` 97–112's
+    /// `MakeDeck`, 9.9 × 9.9 × 0.3 m), no rider — these arms are read off the
+    /// deck's own body. `PhysicsStepRate` is 0, one step per heartbeat as the
+    /// recordings run, so `step_supports` judges a pose over the heartbeat's
+    /// own seconds (`JoltScene.cs` 3119's rate-0 path) and the jump limit is
+    /// `max(4.0, 40.0 * (1/11 + 0.1))` ≈ 7.6 m with the pin's
+    /// `KinematicSetSlack` (`JoltPrim.Kinematic.cs` 52–59) and the bare 4.0 m
+    /// without it. `jolt_keys` are extra `[Jolt]` lines for the config.
+    fn keyframed_seam_scene(jolt_keys: &str) -> (crate::Physics, u32, [f32; 3]) {
+        let dt = (1.0 / HEARTBEAT_HZ) as f32;
+        let config = ferroan_config::Config::parse(&format!(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n{jolt_keys}"
+        ))
+        .expect("config");
+        let physics = crate::Physics::start(&config, dt).expect("physics");
+        physics.set_scene_terrain(&level_map(0.0)).expect("terrain");
+        const DECK: u32 = 1000;
+        let at = [60.0, 128.0, 10.0];
+        let deck = ScenePrim {
+            local: DECK,
+            shape: ScenePrimShape::Analytic(crate::AnalyticShape::Box {
+                half: [9.9 * 0.5, 9.9 * 0.5, 0.3 * 0.5],
+            }),
+            position: at,
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            sensor: false,
+            phantom: false,
+            physical: false,
+            convex: false,
+            shape_none: false,
+            dynamics: None,
+            link_root: DECK,
+            friction: 0.6,
+            restitution: 0.5,
+        };
+        assert_eq!(
+            physics
+                .sync_scene_prims(Vec::new(), vec![deck])
+                .expect("sync"),
+            1
+        );
+        (physics, DECK, at)
+    }
+
+    /// Q195 first-pass review (check 4): `Act::EndNow` — the hint off with no
+    /// pose waiting (`JoltPrim.Kinematic.cs` 116–124's last arm:
+    /// `_keyframed = false; SyncKinematicBody()`) ends the move at once, the
+    /// body a fixed one at the object's place, the handle stepping a
+    /// generation. The shuttle recordings never reach this arm — their hint
+    /// always goes off with a pose waiting — so this drives the seam directly
+    /// and reads the body before and after: a setter that marked the move
+    /// ending instead, or one that left the move behind, turns the motion,
+    /// the handle, the pose refusal and the re-enable red here.
+    #[test]
+    fn keyframed_hint_off_without_a_pose_parks_the_body_now() {
+        let _hold = hold_jolt();
+        let (physics, deck, at) = keyframed_seam_scene("");
+        let dt = (1.0 / HEARTBEAT_HZ) as f32;
+        let body = || {
+            physics
+                .scene_prim_body_state(deck)
+                .expect("body read")
+                .expect("the deck is placed")
+        };
+        let placed = body();
+        assert_eq!(placed.motion, 0, "the placed deck is not a static body");
+        assert_eq!(
+            placed.layer, LAYER_STATIC,
+            "the placed deck is not on the static layer"
+        );
+
+        // The hint on: `SyncKinematicBody` (147–169) makes the body kinematic
+        // where the object is, the handle stepping a generation.
+        assert!(
+            physics.scene_prim_keyframed(deck, true).expect("hint on"),
+            "the hint on was refused"
+        );
+        let moving = body();
+        assert_eq!(moving.motion, 1, "the hint did not make the body kinematic");
+        assert_eq!(moving.layer, LAYER_MOVING_STATIC);
+        assert_ne!(
+            moving.handle, placed.handle,
+            "the hint did not recreate the body"
+        );
+
+        // The hint off with no pose waiting: the move ends at once — the body
+        // a fixed one at the object's place, not a heartbeat later.
+        assert!(
+            physics.scene_prim_keyframed(deck, false).expect("hint off"),
+            "the hint off was refused"
+        );
+        let parked = body();
+        assert_eq!(
+            parked.motion, 0,
+            "the hint off without a pose did not park the body at once"
+        );
+        assert_eq!(
+            parked.layer, LAYER_STATIC,
+            "the parked body is not on the static layer"
+        );
+        assert_ne!(
+            parked.handle, moving.handle,
+            "the park did not recreate the body"
+        );
+        for axis in 0..3 {
+            assert!(
+                (parked.position[axis] - at[axis]).abs() < 1e-3,
+                "the parked body is not at the object's place: {parked:?}"
+            );
+        }
+
+        // The move is over: a heartbeat leaves the parked body alone, a pose
+        // set is refused — the part is no longer a moving support, the pin's
+        // Position dispatch repositioning a static body in place
+        // (`JoltPrim.cs` 1101–1124) and this scene re-placing it through
+        // `sync_scene_prims` — and a second hint off is refused as a hint
+        // state already the one asked for (116–117).
+        physics.heartbeat(f64::from(dt)).expect("heartbeat");
+        let still = body();
+        assert_eq!(still.motion, 0, "the parked body moved on the heartbeat");
+        assert_eq!(
+            still.handle, parked.handle,
+            "the parked body was recreated on the heartbeat"
+        );
+        assert!(
+            !physics
+                .scene_prim_keyframed_pose(deck, [at[0] + 1.0, at[1], at[2]])
+                .expect("pose set"),
+            "a pose was taken on a part the park left behind"
+        );
+        assert!(
+            !physics
+                .scene_prim_keyframed(deck, false)
+                .expect("hint off again"),
+            "the second hint off was not refused"
+        );
+
+        // The hint on again is the `MakeKinematic` arm, not `ClearEnding`: the
+        // park left no move behind (108–113).
+        assert!(
+            physics
+                .scene_prim_keyframed(deck, true)
+                .expect("hint on again"),
+            "the hint on after the park was refused"
+        );
+        let again = body();
+        assert_eq!(
+            again.motion, 1,
+            "the hint on after the park did not make the body kinematic"
+        );
+        assert_ne!(
+            again.handle, parked.handle,
+            "the hint on after the park did not recreate the body"
+        );
+    }
+
+    /// Q195 first-pass review (check 4): `Act::SetEnding` and
+    /// `Act::ClearEnding` — the hint off while a pose waits marks the move
+    /// ending and leaves the body kinematic (`JoltPrim.Kinematic.cs`
+    /// 118–121), and the hint turned back on before the next heartbeat clears
+    /// the ending and, already keyframed, returns with the body and the
+    /// waiting pose untouched (108–110). The waiting pose is then carried out
+    /// by the next heartbeat as a motion (386–400's track arm), and the move
+    /// goes on: the body stays kinematic across two heartbeats and the handle
+    /// never steps. The recordings never reach either arm. A `SetEnding` that
+    /// ended at once turns the first body read red; a `ClearEnding` that left
+    /// the ending set ends the move at the second heartbeat (`EndHint`,
+    /// 438–446) — the motion, the handle and the pose refusal turn red there.
+    #[test]
+    fn keyframed_hint_back_on_before_the_beat_keeps_the_move() {
+        let _hold = hold_jolt();
+        let (physics, deck, at) = keyframed_seam_scene("");
+        let dt = (1.0 / HEARTBEAT_HZ) as f32;
+        let body = || {
+            physics
+                .scene_prim_body_state(deck)
+                .expect("body read")
+                .expect("the deck is placed")
+        };
+        // A pose 0.15 m out: within the follow band the pin's own cruise sets
+        // cover (`JoltPrim.Kinematic.cs` 48's comment), a motion and not a jump.
+        let pose = [at[0] + 0.15, at[1], at[2]];
+
+        assert!(
+            physics.scene_prim_keyframed(deck, true).expect("hint on"),
+            "the hint on was refused"
+        );
+        let moving = body();
+        assert_eq!(moving.motion, 1, "the hint did not make the body kinematic");
+        let handle = moving.handle;
+
+        // The waiting pose: recorded for the next heartbeat
+        // (`NoteKinematicPose`, 172–189), the body untouched until then.
+        assert!(
+            physics
+                .scene_prim_keyframed_pose(deck, pose)
+                .expect("pose set"),
+            "the pose was refused on a moving support"
+        );
+
+        // The hint off while the pose waits: the move is marked ending, the
+        // body stays kinematic — `SyncKinematicBody` does not run.
+        assert!(
+            physics.scene_prim_keyframed(deck, false).expect("hint off"),
+            "the hint off was refused"
+        );
+        let ending = body();
+        assert_eq!(
+            ending.motion, 1,
+            "the hint off with a pose waiting ended the move at once"
+        );
+        assert_eq!(
+            ending.handle, handle,
+            "the hint off with a pose waiting recreated the body"
+        );
+
+        // The hint turned back on before the next heartbeat: the ending is
+        // cleared and, already keyframed, the setter returns — body and
+        // waiting pose untouched.
+        assert!(
+            physics
+                .scene_prim_keyframed(deck, true)
+                .expect("hint on again"),
+            "the hint back on was refused"
+        );
+        let cleared = body();
+        assert_eq!(
+            cleared.motion, 1,
+            "the hint back on did not leave the body kinematic"
+        );
+        assert_eq!(
+            cleared.handle, handle,
+            "the hint back on recreated the body"
+        );
+
+        // The heartbeat carries the waiting pose out as a motion: the body
+        // moves towards the pose and stays kinematic — no `EndHint`, no
+        // recreation.
+        physics.heartbeat(f64::from(dt)).expect("heartbeat");
+        let carried = body();
+        assert_eq!(
+            carried.motion, 1,
+            "the carried pose's heartbeat ended the move"
+        );
+        assert_eq!(
+            carried.handle, handle,
+            "the carried pose's heartbeat recreated the body"
+        );
+        assert!(
+            carried.position[0] > at[0] + 0.05,
+            "the waiting pose was not carried out: {carried:?}"
+        );
+
+        // The second heartbeat: nothing waits and the ending is cleared, so
+        // the body coasts (`CoastTracked`, 336–348) and stays kinematic, and
+        // a new pose is still taken — the support is alive. A `ClearEnding`
+        // that left the ending set would have ended the move here: motion 0,
+        // a new handle, the pose refused.
+        physics.heartbeat(f64::from(dt)).expect("heartbeat");
+        let coasting = body();
+        assert_eq!(coasting.motion, 1, "the move ended on the second heartbeat");
+        assert_eq!(
+            coasting.handle, handle,
+            "the second heartbeat recreated the body"
+        );
+        assert!(
+            physics
+                .scene_prim_keyframed_pose(deck, [at[0] + 0.3, at[1], at[2]])
+                .expect("pose set after"),
+            "the support did not survive the second heartbeat"
+        );
+    }
+
+    /// Q195 first-pass review (check 4): the jump arm of `StepKinematic` — a
+    /// pose past `max(KinematicJumpDistance, KinematicJumpSpeed * (seconds +
+    /// KinematicSetSlack))` (`JoltPrim.Kinematic.cs` 391–400) puts the body at
+    /// the pose with no velocity and wakes what rested on it; the body is not
+    /// recreated, so the handle does not step. A pose 50 m out is past the
+    /// limit with the slack (≈ 7.6 m at this heartbeat) and past the bare
+    /// 4.0 m without it, so this arm pins the landing itself: the body at the
+    /// pose, velocity zero, still kinematic. The shuttle's own sets
+    /// (~0.15–0.27 m per beat) never come close to the limit, and the
+    /// recording cannot reach this arm; an inflated slack turns the zero
+    /// velocity red here and the test below turns a zeroed one red.
+    #[test]
+    fn keyframed_pose_past_the_jump_limit_lands_the_body_stopped() {
+        let _hold = hold_jolt();
+        let (physics, deck, at) = keyframed_seam_scene("");
+        let dt = (1.0 / HEARTBEAT_HZ) as f32;
+        let body = || {
+            physics
+                .scene_prim_body_state(deck)
+                .expect("body read")
+                .expect("the deck is placed")
+        };
+        let target = [at[0] + 50.0, at[1], at[2]];
+
+        assert!(
+            physics.scene_prim_keyframed(deck, true).expect("hint on"),
+            "the hint on was refused"
+        );
+        let moving = body();
+        assert_eq!(moving.motion, 1, "the hint did not make the body kinematic");
+        let handle = moving.handle;
+        assert!(
+            physics
+                .scene_prim_keyframed_pose(deck, target)
+                .expect("pose set"),
+            "the pose was refused on a moving support"
+        );
+
+        // The heartbeat: the jump arm — the body is put at the pose with no
+        // velocity (`SetBodyPoseAndVelocity` at zero, 395), `WakeWhatRestsOn`
+        // runs (399, nothing rests on a deck alone) and the body is not
+        // recreated.
+        physics.heartbeat(f64::from(dt)).expect("heartbeat");
+        let landed = body();
+        assert_eq!(
+            landed.motion, 1,
+            "the jump's landing made the body non-kinematic"
+        );
+        assert_eq!(landed.layer, LAYER_MOVING_STATIC);
+        assert_eq!(
+            landed.handle, handle,
+            "the jump's landing recreated the body"
+        );
+        for axis in 0..3 {
+            assert!(
+                (landed.position[axis] - target[axis]).abs() < 1e-3,
+                "the jump did not land the body at the pose: {landed:?}"
+            );
+        }
+        for component in landed.velocity {
+            assert!(
+                component.abs() < 1e-3,
+                "the jump's landing left the body moving: {landed:?}"
+            );
+        }
+    }
+
+    /// Q195 first-pass review (check 4): the slack's own window. The jump
+    /// limit at this heartbeat is `max(4.0, 40.0 * (1/11 + 0.1))` ≈ 7.6 m
+    /// with the pin's `KinematicSetSlack` (0.1,
+    /// `JoltPrim.Kinematic.cs` 59, read at 391) and `max(4.0, 40.0 * 1/11)` =
+    /// 4.0 m without it; a pose 6 m out sits between the two. Under the pin's
+    /// slack it is a motion, followed (`StepTracked`, 319–332 and 410–414):
+    /// the body takes the velocity that carries it to the pose within the
+    /// heartbeat (`MoveKinematicBody`, `JoltPhysicsBackend.cs` 2354–2366) and
+    /// keeps it. A zeroed slack would judge it a jump and land it stopped
+    /// (395). The velocity read after the heartbeat is the difference, so
+    /// this test turns `KinematicSetSlack = 0` red where the landing test
+    /// turns an inflated one red.
+    #[test]
+    fn keyframed_pose_inside_the_slack_limit_is_followed_not_landed() {
+        let _hold = hold_jolt();
+        let (physics, deck, at) = keyframed_seam_scene("");
+        let dt = (1.0 / HEARTBEAT_HZ) as f32;
+        let body = || {
+            physics
+                .scene_prim_body_state(deck)
+                .expect("body read")
+                .expect("the deck is placed")
+        };
+        let target = [at[0] + 6.0, at[1], at[2]];
+
+        assert!(
+            physics.scene_prim_keyframed(deck, true).expect("hint on"),
+            "the hint on was refused"
+        );
+        let moving = body();
+        assert_eq!(moving.motion, 1, "the hint did not make the body kinematic");
+        let handle = moving.handle;
+        assert!(
+            physics
+                .scene_prim_keyframed_pose(deck, target)
+                .expect("pose set"),
+            "the pose was refused on a moving support"
+        );
+
+        physics.heartbeat(f64::from(dt)).expect("heartbeat");
+        let followed = body();
+        assert_eq!(
+            followed.motion, 1,
+            "the followed pose's heartbeat made the body non-kinematic"
+        );
+        assert_eq!(
+            followed.handle, handle,
+            "the followed pose's heartbeat recreated the body"
+        );
+        assert!(
+            followed.velocity[0].abs() > 1.0,
+            "the pose was landed with no velocity instead of followed: {followed:?}"
+        );
+        assert!(
+            followed.position[0] > at[0] + 3.0,
+            "the body did not move towards the pose: {followed:?}"
+        );
+    }
 }
