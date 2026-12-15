@@ -121,12 +121,16 @@
 //! is `region.npc-chat-bytes`, 4,096 bytes
 //! ([LIMITS.md](../../../docs/LIMITS.md)), charged in the door on the caller's
 //! thread before the text is copied into the request. It sits above the longest
-//! line the pin can deliver — the module reads no cap and the chat module's own
-//! cut keeps the first 1000 UTF-16 code units past 1100
-//! (`ChatModule.cs` 260–261), at most 2000 UTF-8 bytes, an astral pair being
-//! two units for four — so the bound never shortens a line it admits. A line
-//! past it is one the pin would have cut and delivered, and refusing it is the
-//! divergence [`NpcChatRaised::PastBound`] records.
+//! line the pin can deliver. The module reads no cap and its cut keeps the
+//! first 1000 UTF-16 code units past 1100 (`ChatModule.cs` 260–261), and the
+//! cut only runs past 1100, so what it emits is at most 1100 code units — a
+//! line of 1100 or fewer arrives whole — and one code unit carries at most
+//! three UTF-8 bytes (U+0800–U+D7FF; an astral pair is two units for four), so
+//! at most 3300. The viewer's packet writer truncates further still, to 1024
+//! bytes (`LLClientView.cs` 1137). 4096 sits above all of it, so the bound
+//! never shortens a line it admits. A line past it is one the pin would have
+//! cut and delivered, and refusing it is the divergence
+//! [`NpcChatRaised::PastBound`] records.
 
 use ferroan_diag::{Kind, NPC_CAP};
 use uuid::Uuid;
@@ -562,13 +566,16 @@ pub enum NpcChatRaised {
     EmptyChannelZero,
     /// The line is past `CHAT_BYTES` (Q630, `region.npc-chat-bytes`), so the
     /// door refused it on the caller's thread before the text was copied and
-    /// the frame thread never ran. The pin reads no cap: it would cut the line
-    /// to its first 1000 UTF-16 code units (`ChatModule.cs` 260–261) and
-    /// deliver that, so refusing is a divergence, and the bound sits above the
-    /// 2000 UTF-8 bytes those 1000 units can carry, so a line the bound admits
-    /// is never shortened by it. The refusal happens before the record is read,
-    /// so this carries neither the module's `true` nor its `false`. Recorded,
-    /// not reproduced ([docs/found/Q630.md](../../../docs/found/Q630.md)).
+    /// the frame thread never ran. The pin reads no cap: past 1100 UTF-16 code
+    /// units it cuts the line to its first 1000 (`ChatModule.cs` 260–261) and
+    /// delivers that, so refusing is a divergence — and a line past 4096 bytes
+    /// is past 1100 code units too, so the cut always runs here. The bound sits
+    /// above what the cut can leave: 1100 code units arrive uncut at most, one
+    /// code unit carries at most three UTF-8 bytes, so at most 3300 — a line
+    /// the bound admits is never shortened by it. The refusal happens before
+    /// the record is read, so this carries neither the module's `true` nor its
+    /// `false`. Recorded, not reproduced
+    /// ([docs/found/Q630.md](../../../docs/found/Q630.md)).
     PastBound,
     /// 242–246 with 270: `Position` reads `m_scene.Entities[m_uuid]`, and
     /// Ferroan holds no entity for an id whose presence the frame has already
@@ -839,11 +846,13 @@ mod tests {
     }
 
     /// `region.npc-chat-bytes`: the bound is charged before the text is trimmed,
-    /// copied or kept, at 4096 bytes — above the 2000 UTF-8 bytes the pin's own
-    /// 1000-code-unit cut (`ChatModule.cs` 260–261) can carry, so the two agree
-    /// on every line the pin can deliver — and it reports the size that breached
-    /// it. The counter is process-global, so the readings hold the lock every
-    /// counter-reading test takes (`crate::parcels::limits_lock`).
+    /// copied or kept, at 4096 bytes — above the 3300 UTF-8 bytes the pin's own
+    /// cut can leave (`ChatModule.cs` 260–261 cuts past 1100 UTF-16 code units
+    /// to 1000, a line of 1100 or fewer arrives whole, and one code unit
+    /// carries at most three UTF-8 bytes), so the two agree on every line the
+    /// pin can deliver — and it reports the size that breached it. The counter
+    /// is process-global, so the readings hold the lock every counter-reading
+    /// test takes (`crate::parcels::limits_lock`).
     #[test]
     fn the_chat_bound_refuses_past_4096_bytes_and_reports_it() {
         let _lock = crate::parcels::limits_lock();

@@ -813,8 +813,9 @@ mod tests {
     /// is — `ChatModule.DeliverChatToAvatars` keeps the first 1000 UTF-16 code
     /// units past 1100 (260–261), and `publish_agent` reaches the same
     /// `cut_message` — and no listen can ever see such a line. A message past
-    /// 1100 UTF-16 code units is necessarily past 1024 UTF-8 bytes, one byte per
-    /// code unit at most, and `ListenManager::deliver_chat` drops a longer line
+    /// 1100 UTF-16 code units is necessarily past 1024 UTF-8 bytes, since no
+    /// code unit encodes to fewer than one byte — ASCII is one byte a unit and
+    /// nothing is fewer — and `ListenManager::deliver_chat` drops a longer line
     /// at `script.listen-text-bytes` before its filters (`PhloxListenManager`
     /// itself cuts nothing, 485–583, so the drop is Ferroan's bound and not the
     /// pin's). The two bounds interlock and this is the seam: a port that
