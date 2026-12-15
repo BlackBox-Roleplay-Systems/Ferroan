@@ -1,0 +1,11 @@
+# Hypergrid arrival oracle
+
+Records the Hypergrid groups connector's arrival decision table (P5.23j, Q756) into [fixtures/hg-arrival](../../fixtures/hg-arrival/README.md).
+
+The row names `Addons/OpenSim.Addons.Groups/Hypergrid/GroupsServiceHGConnectorModule.cs` 86–88 and 162–179 and `Addons/OpenSim.Addons.OfflineIM/Service/OfflineIMService.cs` `GetMessages` 99–117 at OpenSim-NGC/OpenSim-Tranquillity `7dbaf74dd6d4c520d31875b7e37a31fade29323a` (Pin10).
+
+The module class is **not executed**: `OnCompleteMovementToRegion` reads a `ScenePresence` off a live client's `SceneAgent`, the scene's `AuthenticateHandler` and two module handles, so running it needs a whole region. `Program.cs` transcribes the handler at 165–179 in the pin's order and short-circuit — the `if` at 172–173 wraps the `GetMessages` call at 175, so a closed gate never fetches and never consumes the stored set — and records, per case, whether the fetch ran, whether the set was consumed, and every message forwarded with its identity and order. This is the stance `tools/instant-message-oracle` takes for `MessageTransferModule`, whose class is likewise not executed. The two constants it transcribes are cited, not read: `Constants.TeleportFlags.ViaHGLogin` is `1 << 30` (`Source/OpenSim.Framework/Constants.cs` 152) and the connector's `Name` is `"Groups HG Service Connector"` (86–88).
+
+The fetch's own behaviour is not transcribed here: it is the pin's real code, recorded by [tools/offlineim-oracle](../offlineim-oracle/README.md) against the compiled `OfflineIMService` and the three `im_offline` stores. The oracle reads no database and references no pin project; it runs on .NET 10.0.14 alone and refuses any other runtime.
+
+There is no `xtask` command and no CI job; the fixture README names the regenerate command. `crates/ferroan-region/tests/hg_arrival_fixtures.rs` replays the recording against the region's real handler, and the three mutations the row's conditions turn on — the `ViaHGLogin` bit, the forward order and the messaging gate — each break the digest.
