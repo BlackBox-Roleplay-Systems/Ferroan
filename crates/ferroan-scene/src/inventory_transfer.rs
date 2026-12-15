@@ -1069,9 +1069,11 @@ pub struct ResponsePacket {
     pub position: [f32; 3],
     /// `MessageBlock.FromGroup`.
     pub from_group: bool,
-    /// `MessageBlock.Offline != 0` (`GridInstantMessage.cs` 96-99): the byte
-    /// the forwarded message carries as it came, where the offer's rewrite
-    /// forces 0 (256, 262).
+    /// `MessageBlock.Offline != 0` (`LLClientView.cs` 9143), the pin's handler
+    /// reading the byte as the `bool` its constructor takes and that constructor
+    /// writing 1 or 0 (`GridInstantMessage.cs` 88-91) — so this is 0 or 1 and
+    /// never the viewer's raw byte, which the encoder's `im.offline` write
+    /// (1193) would then carry. The offer's rewrite forces 0 (256, 262).
     pub offline: u8,
     /// `MessageBlock.ID` — the session id, which the offer's message set to
     /// the copy's id (243) and the viewer echoes back.

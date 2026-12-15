@@ -2717,9 +2717,14 @@ impl State {
                 {
                     // Q665: the acceptor answers an offer. `MessageBlock.ID` is
                     // the session id the offer's message set to the copy's id
-                    // (243) and the viewer echoes back; the offline byte is the
-                    // viewer's own, which the forward carries unchanged where
-                    // the offer's rewrite forces 0 (256, 262).
+                    // (243) and the viewer echoes back. The offline byte is
+                    // read the way the pin's handler reads it —
+                    // `MessageBlock.Offline != 0` at `LLClientView.cs` 9143,
+                    // handed to the constructor's `bool` and written 1 or 0
+                    // (`GridInstantMessage.cs` 88-91) — so a viewer byte above
+                    // 1 forwards as 1 and the raw byte never reaches the wire,
+                    // which writes `im.offline` unchanged at 1193. The offer's
+                    // rewrite forces 0 regardless (256, 262).
                     self.post_scene(
                         expect.agent_id,
                         SceneCall::InventoryResponse(
@@ -2732,7 +2737,7 @@ impl State {
                                 message: message_str(&block.message),
                                 position: block.position.to_array(),
                                 from_group: block.from_group,
-                                offline: block.offline,
+                                offline: u8::from(block.offline != 0),
                                 session: block.id,
                                 bucket: block.binary_bucket.clone(),
                             },

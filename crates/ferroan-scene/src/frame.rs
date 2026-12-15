@@ -50443,7 +50443,7 @@ mod tests {
         );
         assert_eq!(
             accepted.message_block.offline, 1,
-            "the viewer's byte passes through where the offer's rewrite forces 0"
+            "the packet's offline byte passes through where the offer's rewrite forces 0"
         );
         assert_eq!(
             accepted.message_block.binary_bucket, plain_bucket,

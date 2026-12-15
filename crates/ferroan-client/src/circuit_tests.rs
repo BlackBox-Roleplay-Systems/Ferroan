@@ -8196,10 +8196,12 @@ async fn an_inventory_offer_packet_posts_the_scene_call() {
 /// the packet's own fields. Each of the four dialogs the client-level switch
 /// answers (161's neighbours: 274, 294, 344-345) posts one, addressed back to
 /// the packet's `ToAgentID` — the offer's giver — with the session id from
-/// `MessageBlock.ID`, the offline byte the viewer sent (the offer's rewrite
-/// forces 0 at 256/262; the answers carry theirs unchanged), and the bucket
-/// whole. The name and the message take the two inbound reads the offer test
-/// above pins.
+/// `MessageBlock.ID`, the offline byte the pin's handler normalises (9143's
+/// `!= 0` into the constructor's bool, `GridInstantMessage.cs` 88-91 — checked
+/// below over a zero, a 1 and two bytes above it, where the offer's rewrite
+/// forces 0 at 256/262 and the answers carry theirs), and the bucket whole.
+/// The name and the message take the two inbound reads the offer test above
+/// pins.
 #[tokio::test]
 async fn an_inventory_response_packet_posts_the_scene_call() {
     let expect = identity(Uuid::from_u128(1));
@@ -8229,7 +8231,7 @@ async fn an_inventory_response_packet_posts_the_scene_call() {
     // Each packet carries its own sequence: a reliable packet whose sequence
     // the circuit has already noted is dropped as a resend (circuit.rs 2149).
     let mut sequence = 1;
-    let mut response_packet = |dialog: u8| {
+    let mut response_packet = |dialog: u8, offline: u8| {
         let mut packet = ferroan_protocol::msgs::ImprovedInstantMessage::default();
         packet.agent_data.agent_id = expect.agent_id;
         packet.agent_data.session_id = expect.session_id;
@@ -8239,7 +8241,7 @@ async fn an_inventory_response_packet_posts_the_scene_call() {
         packet.message_block.dialog = dialog;
         packet.message_block.from_agent_name = b"Acceptor\0".to_vec();
         packet.message_block.message = b"thanks\0".to_vec();
-        packet.message_block.offline = 1;
+        packet.message_block.offline = offline;
         packet.message_block.id = copy;
         packet.message_block.binary_bucket = bucket.clone();
         let bytes = wire(&packet, sequence, &[]);
@@ -8252,7 +8254,7 @@ async fn an_inventory_response_packet_posts_the_scene_call() {
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
             .clear();
-        handle_packet(&mut state, &io, &expect, &response_packet(dialog)).await;
+        handle_packet(&mut state, &io, &expect, &response_packet(dialog, 1)).await;
         let responses = responses
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
@@ -8275,13 +8277,41 @@ async fn an_inventory_response_packet_posts_the_scene_call() {
         assert!(!posted.from_group);
         assert_eq!(
             posted.offline, 1,
-            "dialog {dialog}: the viewer's offline byte passes through"
+            "dialog {dialog}: the viewer's offline byte 1 forwards as the pin's 1"
         );
         assert_eq!(posted.session, copy, "dialog {dialog}: the session id");
         assert_eq!(
             posted.bucket, bucket,
             "dialog {dialog}: the bucket passes through whole"
         );
+    }
+
+    // `LLClientView.cs` 9143's `MessageBlock.Offline != 0`, the bool the
+    // constructor writes as 1 or 0 (`GridInstantMessage.cs` 88-91), so a
+    // viewer byte above 1 forwards as 1 and the raw byte never reaches the
+    // wire's `im.offline` write (1193). The loop above carries 1 and every
+    // recorded response case carries `false`, so nothing else here could tell
+    // the raw byte from the normalised one.
+    for dialog in [5u8, 6, 10, 11] {
+        for (sent, expected) in [(0u8, 0u8), (2, 1), (0xFF, 1)] {
+            responses
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .clear();
+            handle_packet(&mut state, &io, &expect, &response_packet(dialog, sent)).await;
+            let posted = responses
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
+            assert_eq!(
+                posted.len(),
+                1,
+                "dialog {dialog}: the offline byte {sent} posts one response"
+            );
+            assert_eq!(
+                posted[0].offline, expected,
+                "dialog {dialog}: the viewer's offline byte {sent} forwards as the pin's {expected}"
+            );
+        }
     }
 }
 
