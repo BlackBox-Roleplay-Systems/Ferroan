@@ -6,7 +6,7 @@ Ferroan is licensed under the MIT License; see [LICENSE](LICENSE). It is provide
 
 Code ported or copied from other projects keeps the copyright and licence notices of its source, as listed below and in the header of each such file. All of those licences are permissive (BSD-3-Clause, MIT, Apache-2.0) or file-level (MPL-2.0), so their code can form part of Ferroan's MIT-licensed work while each such file keeps its own licence. No GPL, LGPL or AGPL code is copied into Ferroan; `cargo xtask check` refuses a GPL-family SPDX header and a copyleft-only dependency ([D162](docs/DECISIONS.md)).
 
-Every record of the sections below — the porting sources, the native libraries, the sources not used, the compatibility follow-ups and the names — is one file under [notice/](notice/), one file per entry; `cargo xtask docs notices` prints them all. A new record adds its own file there and edits no other entry or this file.
+Every attribution record of the sections below — the porting sources, the native libraries, the sources not used, the compatibility follow-ups and the names — is one file under [notice/](notice/), one file per entry; `cargo xtask docs notices` prints them all. The porting-sources and native-libraries tables are the licence listing, not records: they stay in this file, as the paragraph above says. A new record adds its own file there and edits no other entry or this file.
 ## Porting sources
 
 | Source | Licence | Text | How Ferroan uses it |
