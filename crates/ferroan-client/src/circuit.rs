@@ -4546,6 +4546,13 @@ impl CircuitServer {
             .store(registered, Ordering::Release);
     }
 
+    /// Read the armed flag back. The region's startup test reads it from the
+    /// very server `dispatch_circuits` armed from the parsed config; the read
+    /// is the same `Acquire` the serve path takes and changes nothing.
+    pub fn groups_module(&self) -> bool {
+        self.inner.groups_module.load(Ordering::Acquire)
+    }
+
     /// Record inbound and outbound datagrams. The region keeps running when this fails.
     pub fn open_datagram_log(&self, path: &std::path::Path) -> io::Result<()> {
         let log = DatagramLog::create(path)?;
