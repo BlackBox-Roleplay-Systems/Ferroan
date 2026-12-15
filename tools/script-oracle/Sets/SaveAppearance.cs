@@ -356,96 +356,112 @@ internal static partial class Program
         h.Prim.OwnerID = SaveAppearanceOwner;
 
         BotManagerModule module = null;
-        if (botManager)
+        try
         {
-            module = RegisterBotManager(h, section);
-        }
-        else
-        {
+            if (botManager)
+            {
+                module = RegisterBotManager(h, section);
+            }
+            else
+            {
+                Require(
+                    h.Scene.RequestModuleInterface<OpenSim.Region.Framework.Interfaces.IBotManager>() == null,
+                    "the no-module section resolves an IBotManager");
+            }
+
+            foreach (UUID id in seated)
+            {
+                var presence = SceneHelpers.AddScenePresence(h.Scene, id);
+                Require(
+                    presence != null && !presence.IsChildAgent,
+                    "the section seated " + id + " and it is not a root presence");
+            }
+
+            Line(sb, "section " + section);
+            Line(sb, "engine " + h.Engine.Name);
+            foreach (string line in osslLines)
+                Line(sb, "ossl " + line);
+            Line(sb, "bot-manager " + (module != null ? "yes" : "no"));
+            Line(sb, "prim-owner " + h.Prim.OwnerID);
+            Line(sb, "seated " + (seated.Length == 0
+                ? "none"
+                : string.Join(",", seated.Select(id => id.ToString()))));
+
+            UUID item = h.RezScript(script, asset);
+            var tap = new EventTap(h, item);
+            bool settled = expectStop
+                ? tap.PumpUntil(() => h.RunStateOf(item) == "Killed", Cap)
+                : tap.PumpUntil(() => h.SaidOn.Count >= 1 && h.RunStateOf(item) == "Waiting", Cap);
             Require(
-                h.Scene.RequestModuleInterface<OpenSim.Region.Framework.Interfaces.IBotManager>() == null,
-                "the no-module section resolves an IBotManager");
-        }
+                settled,
+                expectStop
+                    ? "the script was not stopped by the gate: " + h.Diagnose(item)
+                    : "the save-appearance script did not settle: " + h.Diagnose(item));
+            // A fixed window after it, so a line that comes later is recorded too.
+            tap.PumpFor(TimeSpan.FromMilliseconds(500));
+            string status = h.StatusOf(item);
+            if (expectStop)
+            {
+                Require(
+                    status.Contains("RunState=Killed") && status.Contains("GeneralEnable=False"),
+                    "the stopped script's status is " + status);
+                Require(!h.IsOnRunQueue(item), "the stopped script is still on the run queue");
+                Require(
+                    !h.SaidOn.Any(s => s.Channel == 0 && s.Message == "done"),
+                    "the refused section reached its done line");
+            }
+            else
+            {
+                Require(
+                    h.RunStateOf(item) == "Waiting",
+                    "the save-appearance script is " + h.RunStateOf(item) + ", not Waiting");
+            }
 
-        foreach (UUID id in seated)
+            Line(sb, "script " + Hex(SHA256.HashData(Encoding.UTF8.GetBytes(script))));
+            UUID carried = h.Prim.Inventory.GetInventoryItem(item)?.AssetID ?? UUID.Zero;
+            Require(carried == asset, $"the item's asset is {carried}, not this section's {asset}");
+            Line(sb, "asset " + carried.ToString());
+            foreach (var (channel, message) in h.SaidOn)
+                Line(sb, "said " + channel + " " + Hex(Encoding.UTF8.GetBytes(message)));
+            Line(sb, "state " + h.RunStateOf(item));
+            Line(sb, "status " + status);
+            Line(sb, "on-run-queue " + (h.IsOnRunQueue(item) ? "true" : "false"));
+            Line(sb, "queue " + tap.Queue().Count);
+
+            // The store's own contents, which are the write's evidence: the key the
+            // script answered could come from a call that stored nothing.
+            foreach (UUID owner in outfits)
+            {
+                Require(module != null, "the section asks about an outfit store it never registered");
+                List<string> names = module.GetBotOutfitsByOwner(owner) ?? new List<string>();
+                names.Sort(StringComparer.Ordinal);
+                Line(sb, "outfits " + owner + " " + (names.Count == 0 ? "none" : string.Join(",", names)));
+            }
+
+        }
+        finally
         {
-            var presence = SceneHelpers.AddScenePresence(h.Scene, id);
-            Require(
-                presence != null && !presence.IsChildAgent,
-                "the section seated " + id + " and it is not a root presence");
+            // The poll is stopped here and not in `RegisterBotManager`, because
+            // `Close` (BotManager.cs 253-261) only stops and disposes that timer
+            // and leaves the outfit maps alone — but the store is read above and
+            // the switch below reads it again, so closing any earlier would close
+            // it before the recording took its contents. `RegionLoaded` is
+            // deliberately not called: it resolves `INPCModule`, finds none in the
+            // harness and sets `m_enabled = false` (206-215), which turns
+            // `AddRegion`'s own guard (199-204) off. `SaveOutfitToDatabase`
+            // (1594-1625) needs neither the NPC module nor persistence.
+            //
+            // The `finally` and not the body is where it runs because the body is
+            // a run of `Require`s that throw (`Program.cs` 238-241) after
+            // `Initialise` has started that poll — a 500 ms `System.Timers.Timer`
+            // on a thread-pool thread (195), which outlives the harness's
+            // disposal by way of the `using var` above and fires against a dead
+            // scene into every later section of the same generate run. `Close` is
+            // null-safe and idempotent, so the success path closes here and a
+            // section that throws closes on the way out; the switch below runs
+            // after this and holds no module the finally could miss.
+            module?.Close();
         }
-
-        Line(sb, "section " + section);
-        Line(sb, "engine " + h.Engine.Name);
-        foreach (string line in osslLines)
-            Line(sb, "ossl " + line);
-        Line(sb, "bot-manager " + (module != null ? "yes" : "no"));
-        Line(sb, "prim-owner " + h.Prim.OwnerID);
-        Line(sb, "seated " + (seated.Length == 0
-            ? "none"
-            : string.Join(",", seated.Select(id => id.ToString()))));
-
-        UUID item = h.RezScript(script, asset);
-        var tap = new EventTap(h, item);
-        bool settled = expectStop
-            ? tap.PumpUntil(() => h.RunStateOf(item) == "Killed", Cap)
-            : tap.PumpUntil(() => h.SaidOn.Count >= 1 && h.RunStateOf(item) == "Waiting", Cap);
-        Require(
-            settled,
-            expectStop
-                ? "the script was not stopped by the gate: " + h.Diagnose(item)
-                : "the save-appearance script did not settle: " + h.Diagnose(item));
-        // A fixed window after it, so a line that comes later is recorded too.
-        tap.PumpFor(TimeSpan.FromMilliseconds(500));
-        string status = h.StatusOf(item);
-        if (expectStop)
-        {
-            Require(
-                status.Contains("RunState=Killed") && status.Contains("GeneralEnable=False"),
-                "the stopped script's status is " + status);
-            Require(!h.IsOnRunQueue(item), "the stopped script is still on the run queue");
-            Require(
-                !h.SaidOn.Any(s => s.Channel == 0 && s.Message == "done"),
-                "the refused section reached its done line");
-        }
-        else
-        {
-            Require(
-                h.RunStateOf(item) == "Waiting",
-                "the save-appearance script is " + h.RunStateOf(item) + ", not Waiting");
-        }
-
-        Line(sb, "script " + Hex(SHA256.HashData(Encoding.UTF8.GetBytes(script))));
-        UUID carried = h.Prim.Inventory.GetInventoryItem(item)?.AssetID ?? UUID.Zero;
-        Require(carried == asset, $"the item's asset is {carried}, not this section's {asset}");
-        Line(sb, "asset " + carried.ToString());
-        foreach (var (channel, message) in h.SaidOn)
-            Line(sb, "said " + channel + " " + Hex(Encoding.UTF8.GetBytes(message)));
-        Line(sb, "state " + h.RunStateOf(item));
-        Line(sb, "status " + status);
-        Line(sb, "on-run-queue " + (h.IsOnRunQueue(item) ? "true" : "false"));
-        Line(sb, "queue " + tap.Queue().Count);
-
-        // The store's own contents, which are the write's evidence: the key the
-        // script answered could come from a call that stored nothing.
-        foreach (UUID owner in outfits)
-        {
-            Require(module != null, "the section asks about an outfit store it never registered");
-            List<string> names = module.GetBotOutfitsByOwner(owner) ?? new List<string>();
-            names.Sort(StringComparer.Ordinal);
-            Line(sb, "outfits " + owner + " " + (names.Count == 0 ? "none" : string.Join(",", names)));
-        }
-
-        // The module's navigation poll is stopped here and not in
-        // `RegisterBotManager`, because `Close` (BotManager.cs 253-260) only
-        // stops and disposes that timer and leaves the outfit maps alone — but
-        // the store is read above, so closing any earlier would close it before
-        // the recording took its contents. `RegionLoaded` is deliberately not
-        // called: it resolves `INPCModule`, finds none in the harness and sets
-        // `m_enabled = false` (206-215), which turns `AddRegion`'s own guard
-        // (199-204) off. `SaveOutfitToDatabase` (1594-1625) needs neither the
-        // NPC module nor persistence.
-        module?.Close();
 
         if (expectStop)
             return;
@@ -572,25 +588,38 @@ internal static partial class Program
     /// `IBotManager` (199-204). `RegionLoaded` never runs: it would ask for an
     /// `INPCModule` the test scene has none of and disable the module again
     /// (206-215). The navigation poll `Initialise` starts (193-195) is stopped by
-    /// `Close` (253-260), which the section calls once the store has been read
-    /// and before the harness disposes — the harness's own `Dispose` does not
-    /// reach the module, so without that call a 500 ms timer would outlive every
-    /// section that registered one.
+    /// `Close` (253-261), which the section's `finally` calls once the store has
+    /// been read and before the harness disposes, and which this method's own
+    /// `catch` calls when one of its `Require`s throws after `Initialise` has
+    /// started the poll — the harness's own `Dispose` does not reach the module,
+    /// so without those two a 500 ms timer would outlive every section that
+    /// registered one, firing against a scene the run has already left.
     /// </summary>
     private static BotManagerModule RegisterBotManager(SchedulerHarness h, string section)
     {
         var config = new IniConfigSource();
         config.AddConfig("NPC");
         var module = new BotManagerModule();
-        module.Initialise(config);
-        module.AddRegion(h.Scene);
-        Require(
-            h.Scene.RequestModuleInterface<OpenSim.Region.Framework.Interfaces.IBotManager>() != null,
-            "the scene does not resolve the IBotManager the module registered");
-        Require(
-            h.Scene.RequestModuleInterface<OpenSim.Region.Framework.Interfaces.IBotManager>()
-                .GetAllBots().Count == 0,
-            "the " + section + " section's module holds bots before the run");
+        try
+        {
+            module.Initialise(config);
+            module.AddRegion(h.Scene);
+            Require(
+                h.Scene.RequestModuleInterface<OpenSim.Region.Framework.Interfaces.IBotManager>() != null,
+                "the scene does not resolve the IBotManager the module registered");
+            Require(
+                h.Scene.RequestModuleInterface<OpenSim.Region.Framework.Interfaces.IBotManager>()
+                    .GetAllBots().Count == 0,
+                "the " + section + " section's module holds bots before the run");
+        }
+        catch
+        {
+            // `Initialise` has started the navigation poll by the time either
+            // `Require` below can throw, and the caller holds no module to close
+            // on that path, so the poll is stopped here and the throw rides on.
+            module.Close();
+            throw;
+        }
         return module;
     }
 
