@@ -109,16 +109,15 @@ use ferroan_scripting::scene_ids::{
     SCENE_LOADED_CREATION_TIME, SCENE_MAKE_NOTECARD, SCENE_MAKE_NOTECARD_LIST,
     SCENE_OPEN_REMOTE_DATA_CHANNEL, SCENE_PARTICLE_SYSTEM, SCENE_REMOTE_DATA_REPLY,
     SCENE_REMOTE_DATA_SET_REGION, SCENE_RENDER_MATERIAL, SCENE_RESET_ANIMATION_OVERRIDE,
-    SCENE_RESET_TIME, SCENE_SCRIPT_DANGER, SCENE_SEND_REMOTE_DATA,
-    SCENE_SET_ANIMATION_OVERRIDE, SCENE_SET_CLICK_ACTION, SCENE_SET_INERTIA,
-    SCENE_SET_INERTIA_AS_BOX, SCENE_SET_INERTIA_AS_CYLINDER, SCENE_SET_INERTIA_AS_SPHERE,
-    SCENE_SET_KEYFRAMED_MOTION, SCENE_SET_LINK_GLTF_OVERRIDES, SCENE_SET_LINK_RENDER_MATERIAL,
-    SCENE_SET_LINK_SIT_FLAGS, SCENE_SET_LOCAL_ROT, SCENE_SET_OBJECT_PERM_MASK,
-    SCENE_SET_OWNER_SPEED, SCENE_SET_POS, SCENE_SET_PRIM_FLOAT_ON_WATER, SCENE_SET_REGION_POS,
-    SCENE_SET_RENDER_MATERIAL, SCENE_SET_ROT, SCENE_SET_SCALE, SCENE_SET_SIT_TEXT,
-    SCENE_SET_SPEED, SCENE_SET_TEXT, SCENE_SET_TOUCH_TEXT, SCENE_START_ANIMATION,
-    SCENE_START_OBJECT_ANIMATION, SCENE_STOP_ANIMATION, SCENE_STOP_OBJECT_ANIMATION,
-    SCENE_VOLUME_DETECT, SCENE_WATER,
+    SCENE_RESET_TIME, SCENE_SCRIPT_DANGER, SCENE_SEND_REMOTE_DATA, SCENE_SET_ANIMATION_OVERRIDE,
+    SCENE_SET_CLICK_ACTION, SCENE_SET_INERTIA, SCENE_SET_INERTIA_AS_BOX,
+    SCENE_SET_INERTIA_AS_CYLINDER, SCENE_SET_INERTIA_AS_SPHERE, SCENE_SET_KEYFRAMED_MOTION,
+    SCENE_SET_LINK_GLTF_OVERRIDES, SCENE_SET_LINK_RENDER_MATERIAL, SCENE_SET_LINK_SIT_FLAGS,
+    SCENE_SET_LOCAL_ROT, SCENE_SET_OBJECT_PERM_MASK, SCENE_SET_OWNER_SPEED, SCENE_SET_POS,
+    SCENE_SET_PRIM_FLOAT_ON_WATER, SCENE_SET_REGION_POS, SCENE_SET_RENDER_MATERIAL, SCENE_SET_ROT,
+    SCENE_SET_SCALE, SCENE_SET_SIT_TEXT, SCENE_SET_SPEED, SCENE_SET_TEXT, SCENE_SET_TOUCH_TEXT,
+    SCENE_START_ANIMATION, SCENE_START_OBJECT_ANIMATION, SCENE_STOP_ANIMATION,
+    SCENE_STOP_OBJECT_ANIMATION, SCENE_VOLUME_DETECT, SCENE_WATER,
 };
 use ferroan_scripting::{
     CallContext, DataserverPost, EngineLayout, EngineThrottles, ExecError, HostSay, ItemFacts,
@@ -15486,9 +15485,16 @@ impl Scene {
     /// `AbsolutePosition` setter's crossing, which this `&self` path does not
     /// start — the object stays and the viewers get the snap-back, the gap
     /// docs/found/Q497.md records; the row's recording keeps every move inside
-    /// the region. The attachment root's write target (`AttachedPos`, not the
-    /// group position) belongs to the attach rows (P2.13c); production holds no
-    /// attachments, the attach writer being test-only.
+    /// the region. An attachment's root takes no move either, until the attach
+    /// rows (P2.13c) land: the pin's `UpdateGroupPosition`
+    /// (`SceneObjectGroup.cs` 5861-5863) writes that capped vector to the
+    /// root's `AttachedPos` and not to the group position, and the
+    /// `AttachedPos` write target is the attach row's — applying it through
+    /// the group-position change would write an attach-point offset as the
+    /// group's region position. Production holds no attachments, the attach
+    /// writer being test-only, and a child of an attachment still takes its
+    /// move: the pin routes a child through `UpdateOffSet` whatever the group
+    /// is (7594-7597), the offset write this handler already makes.
     fn scene_set_pos(&self, call: &SceneCall) -> SceneAnswer {
         let gone = SceneAnswer::Value(SceneValue::Void);
         let Some(local_id) = self.scene_owner_local(&call.owner) else {
@@ -15506,14 +15512,19 @@ impl Scene {
         if self.objects.in_transit(local_id) {
             return gone;
         }
+        // The attachment root's write target is the root's `AttachedPos`
+        // (`SceneObjectGroup.cs` 5861-5863), which the attach rows (P2.13c)
+        // own and the change path does not carry: the call answers the pin's
+        // void and writes nothing here (docs/found/Q497.md).
+        if pose.is_root && pose.attachment {
+            return gone;
+        }
         // The anchor and the cap (7588-7590): an unattached root moves from
-        // where it is at most 10 m, an attachment's root from the attach point
-        // at most 3.5 m, a child from the root at most 256 m (54 m on an
-        // attachment); a longer move stops at the cap along the same line.
-        let (anchor, limit) = if pose.is_root && !pose.attachment {
+        // where it is at most 10 m, a child from the root at most 256 m (54 m
+        // on an attachment); a longer move stops at the cap along the same
+        // line.
+        let (anchor, limit) = if pose.is_root {
             (pose.world_position, 10.0)
-        } else if pose.is_root {
-            ([0.0; 3], 3.5)
         } else if pose.attachment {
             ([0.0; 3], 54.0)
         } else {

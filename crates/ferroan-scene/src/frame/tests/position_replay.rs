@@ -791,6 +791,148 @@ fn the_region_pos_ceiling_and_nan_guards_refuse_and_do_not_move() {
     );
 }
 
+/// The attachment root's no-move, a rule no recording can carry: every
+/// section of the recording rezzes into an unattached part
+/// (docs/found/Q497.md), so the scene-call channel drives the worn root
+/// beside the replay, through the writer P2.13c's attach path will drive
+/// (Q571a). The pin's `UpdateGroupPosition` (`SceneObjectGroup.cs`
+/// 5861-5863) writes the capped vector to the root's `AttachedPos` and not
+/// to the group position, and the `AttachedPos` write target is the attach
+/// row's (P2.13c): the handler answers the pin's void and writes nothing.
+/// The move here sits inside the pin's 3.5 m cap on purpose — a handler
+/// that applied it through the group-position change would replace the
+/// group's region position with an attach-point offset, and the
+/// `world_position` read below is what refuses that write.
+#[test]
+fn an_attached_root_takes_no_move_until_the_attach_row_lands() {
+    let live = Uuid::from_u128(POSITION_ROOT_UUID);
+    let frame = position_frame(vec![position_part(
+        live,
+        POSITION_ROOT_AT,
+        POSITION_IDENTITY,
+        [0.0; 3],
+        0,
+        None,
+    )]);
+    let local = frame
+        .objects
+        .local_id_of_uuid(live)
+        .expect("the live part has a local id");
+    frame.objects.set_attachment(local, 4);
+    assert!(
+        frame.objects.describe(local).expect("facts").attachment,
+        "the part is not marked an attachment"
+    );
+
+    let answer = scene_call_answer(
+        &frame,
+        SceneCall {
+            func: SCENE_SET_POS,
+            session: SessionId::Item(Uuid::nil()),
+            owner: SceneOwner::Part(live),
+            item: None,
+            args: SceneArgs {
+                vectors: vec![[2.0, 0.5, 0.0]],
+                ..SceneArgs::default()
+            },
+        },
+    );
+    assert_eq!(
+        answer,
+        SceneAnswer::Value(SceneValue::Void),
+        "the worn root's move is not the pin's void"
+    );
+    let pose = read_pose(&frame, live);
+    assert_eq!(
+        pose.world_position, POSITION_ROOT_AT,
+        "the worn root's move wrote the group position"
+    );
+    assert_eq!(
+        pose.attached_pos, [0.0; 3],
+        "the worn root's move wrote the attach point"
+    );
+    assert!(pose.attachment, "the no-move lifted the attachment fact");
+}
+
+/// The child of an attachment still takes its move: the pin routes a child
+/// through `UpdateOffSet` whatever the group is (`LSLSystemAPI.cs`
+/// 7594-7597), capped to 54 m on an attachment, and the handler's offset
+/// write is that call's target. This is the mutation guard on the root's
+/// no-move above — a handler that refused every move of an attachment,
+/// root or child, fails here.
+#[test]
+fn a_child_of_an_attachment_still_takes_its_offset_move() {
+    let root_uuid = Uuid::from_u128(POSITION_ROOT_UUID);
+    let child_uuid = Uuid::from_u128(POSITION_CHILD_UUID);
+    let mut root = position_part(
+        root_uuid,
+        POSITION_ROOT_AT,
+        POSITION_IDENTITY,
+        [0.0; 3],
+        0,
+        None,
+    );
+    root.link_num = 1;
+    let mut child = position_part(
+        child_uuid,
+        POSITION_ROOT_AT,
+        POSITION_IDENTITY,
+        POSITION_CHILD_OFFSET,
+        0,
+        None,
+    );
+    child.link_num = 2;
+    let frame = position_frame(vec![root, child]);
+    let root_local = frame
+        .objects
+        .local_id_of_uuid(root_uuid)
+        .expect("the root has a local id");
+    frame.objects.set_attachment(root_local, 4);
+    assert!(
+        read_pose(&frame, child_uuid).attachment,
+        "the child does not read its group's attachment fact"
+    );
+
+    let answer = scene_call_answer(
+        &frame,
+        SceneCall {
+            func: SCENE_SET_POS,
+            session: SessionId::Item(Uuid::nil()),
+            owner: SceneOwner::Part(child_uuid),
+            item: None,
+            args: SceneArgs {
+                vectors: vec![[2.0, 0.0, 0.0]],
+                ..SceneArgs::default()
+            },
+        },
+    );
+    assert_eq!(
+        answer,
+        SceneAnswer::Value(SceneValue::Void),
+        "the attached child's move is not the pin's void"
+    );
+    let child_pose = read_pose(&frame, child_uuid);
+    assert_eq!(
+        child_pose.local_position,
+        [2.0, 0.0, 0.0],
+        "the attached child's move did not write its offset"
+    );
+    assert_eq!(
+        child_pose.world_position,
+        [
+            POSITION_ROOT_AT[0] + 2.0,
+            POSITION_ROOT_AT[1],
+            POSITION_ROOT_AT[2]
+        ],
+        "the attached child's move did not turn through the root's frame"
+    );
+    assert_eq!(
+        read_pose(&frame, root_uuid).world_position,
+        POSITION_ROOT_AT,
+        "the attached child's move touched the root"
+    );
+}
+
 /// One rotation as the recording's R text names it, for a failure message.
 fn rot_text(rot: [f32; 4]) -> String {
     format!("({}, {}, {}, {})", rot[0], rot[1], rot[2], rot[3])
