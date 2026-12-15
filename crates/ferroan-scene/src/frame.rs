@@ -6823,12 +6823,8 @@ fn apply(post: Inbound, scene: &mut Scene) {
             owner_ids,
             task_ids,
         } => scene.return_objects_in_parcel(agent, local_id, return_type, &owner_ids, &task_ids),
-        Inbound::ParcelRelease { agent, local_id } => {
-            scene.apply_parcel_release(agent, local_id)
-        }
-        Inbound::ParcelReclaim { agent, local_id } => {
-            scene.apply_parcel_reclaim(agent, local_id)
-        }
+        Inbound::ParcelRelease { agent, local_id } => scene.apply_parcel_release(agent, local_id),
+        Inbound::ParcelReclaim { agent, local_id } => scene.apply_parcel_reclaim(agent, local_id),
         Inbound::ParcelDeedToGroup {
             agent,
             local_id,
@@ -42165,10 +42161,7 @@ mod tests {
         // The stored change rides the wire: the estate owner, the zero group
         // and the cleared sale fields.
         assert!(
-            owner_elements[0]
-                .contains(&format!(
-                    "<key>OwnerID</key><uuid>{estate}</uuid>"
-                )),
+            owner_elements[0].contains(&format!("<key>OwnerID</key><uuid>{estate}</uuid>")),
             "{}",
             owner_elements[0]
         );
@@ -42185,8 +42178,7 @@ mod tests {
             let heard = elements(listener);
             assert_eq!(heard.len(), 1, "{listener} hears one send");
             assert!(
-                heard[0]
-                    .contains("<key>SequenceID</key><integer>-10000</integer>")
+                heard[0].contains("<key>SequenceID</key><integer>-10000</integer>")
                     && heard[0].contains("<key>SnapSelection</key><boolean>0</boolean>"),
                 "{listener}: {}",
                 heard[0]
@@ -42272,7 +42264,10 @@ mod tests {
             .by_local_id(local_id)
             .cloned()
             .unwrap();
-        assert!(!before.see_avs && !before.group_av_sounds, "the fixture's avatar fields");
+        assert!(
+            !before.see_avs && !before.group_av_sounds,
+            "the fixture's avatar fields"
+        );
         let start = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
@@ -42311,7 +42306,11 @@ mod tests {
         assert!(stored.see_avs, "SeeAVs comes back");
         assert!(stored.any_av_sounds, "AnyAVSounds comes back");
         assert!(stored.group_av_sounds, "GroupAVSounds comes back");
-        assert_eq!(stored.flags & ownership_sale_mask(), 0, "the four bits come off");
+        assert_eq!(
+            stored.flags & ownership_sale_mask(),
+            0,
+            "the four bits come off"
+        );
 
         let queued = sent.lock().unwrap();
         let heard = |agent: Uuid| -> Vec<String> {
@@ -42332,10 +42331,13 @@ mod tests {
             owner_elements[0]
         );
         let ghost_elements = heard(ghost);
-        assert_eq!(ghost_elements.len(), 1, "the root over no parcel hears one send");
+        assert_eq!(
+            ghost_elements.len(),
+            1,
+            "the root over no parcel hears one send"
+        );
         assert!(
-            ghost_elements[0]
-                .contains("<key>SequenceID</key><integer>-10000</integer>"),
+            ghost_elements[0].contains("<key>SequenceID</key><integer>-10000</integer>"),
             "{}",
             ghost_elements[0]
         );
@@ -42362,11 +42364,11 @@ mod tests {
         let mut scene = scene_with(&parcels);
         let sent = record_parcels_by_agent(&mut scene);
         let manager = Uuid::from_u128(56);
-        scene
-            .parcels
-            .as_ref()
-            .unwrap()
-            .set_estate(Some(default_parcel_owner()), vec![manager], false);
+        scene.parcels.as_ref().unwrap().set_estate(
+            Some(default_parcel_owner()),
+            vec![manager],
+            false,
+        );
         let _ = open_viewer(&mut scene, manager, true);
         arrive_in(&mut scene, manager, [6.0, 2.0, 30.0]);
         let local_id = parcels.at_metres(6.0, 2.0).unwrap().local_id;
@@ -42410,7 +42412,11 @@ mod tests {
             .cloned()
             .unwrap();
         assert_eq!(stored.owner, default_parcel_owner(), "the reclaim stores");
-        assert_eq!(sent.lock().unwrap().len(), 1, "and the acting root hears it");
+        assert_eq!(
+            sent.lock().unwrap().len(),
+            1,
+            "and the acting root hears it"
+        );
     }
 
     /// The deed (1894-1898 into `LandObject.DeedToGroup` 772-784): a zero or
@@ -42430,10 +42436,14 @@ mod tests {
         arrive_in(&mut scene, owner, [6.0, 2.0, 30.0]);
         // The deeding agent's own group powers (`LLClientView.GetGroupPowers`
         // 8474-8481), the viewer's rights carrying them: `LandDeed`.
-        scene.viewers.get_mut(&owner).unwrap().link.rights.groups.insert(
-            group,
-            crate::parcels::ownership::powers::LAND_DEED,
-        );
+        scene
+            .viewers
+            .get_mut(&owner)
+            .unwrap()
+            .link
+            .rights
+            .groups
+            .insert(group, crate::parcels::ownership::powers::LAND_DEED);
         let local_id = parcels.at_metres(6.0, 2.0).unwrap().local_id;
         let before = scene
             .parcels
@@ -42509,10 +42519,7 @@ mod tests {
             west_auth_buyer(),
             "the authorised buyer stays"
         );
-        assert_eq!(
-            stored.claim_date, before.claim_date,
-            "the claim date stays"
-        );
+        assert_eq!(stored.claim_date, before.claim_date, "the claim date stays");
         assert_eq!(
             stored.flags & ownership_sale_mask(),
             0,
@@ -42527,8 +42534,7 @@ mod tests {
             .collect();
         assert_eq!(owner_elements.len(), 1, "the acting root hears one send");
         assert!(
-            owner_elements[0]
-                .contains(&format!("<key>OwnerID</key><uuid>{group}</uuid>"))
+            owner_elements[0].contains(&format!("<key>OwnerID</key><uuid>{group}</uuid>"))
                 && owner_elements[0].contains("<key>SalePrice</key><integer>41</integer>"),
             "{}",
             owner_elements[0]
@@ -42557,10 +42563,14 @@ mod tests {
         let _ = open_viewer(&mut scene, admin, true);
         arrive_in(&mut scene, member, [6.0, 2.0, 30.0]);
         arrive_in(&mut scene, admin, [16.0, 2.0, 30.0]);
-        scene.viewers.get_mut(&member).unwrap().link.rights.groups.insert(
-            group,
-            crate::parcels::ownership::powers::LAND_DEED,
-        );
+        scene
+            .viewers
+            .get_mut(&member)
+            .unwrap()
+            .link
+            .rights
+            .groups
+            .insert(group, crate::parcels::ownership::powers::LAND_DEED);
         let local_id = parcels.at_metres(6.0, 2.0).unwrap().local_id;
         let before = scene
             .parcels
@@ -42635,10 +42645,13 @@ mod tests {
         arrive_in(&mut scene, agent, [6.0, 2.0, 30.0]);
         let count = scene.parcels.as_ref().unwrap().parcels().len();
 
-        apply(Inbound::ParcelRelease {
-            agent,
-            local_id: 999,
-        }, &mut scene);
+        apply(
+            Inbound::ParcelRelease {
+                agent,
+                local_id: 999,
+            },
+            &mut scene,
+        );
         apply(
             Inbound::ParcelReclaim {
                 agent,
@@ -42791,8 +42804,7 @@ mod tests {
         let owner_elements = elements(owner);
         assert_eq!(owner_elements.len(), 1, "the acting root hears one send");
         assert!(
-            owner_elements[0]
-                .contains("<key>SequenceID</key><integer>8</integer>")
+            owner_elements[0].contains("<key>SequenceID</key><integer>8</integer>")
                 && owner_elements[0].contains("<key>SnapSelection</key><boolean>1</boolean>"),
             "{}",
             owner_elements[0]
@@ -42802,8 +42814,7 @@ mod tests {
         let child_elements = elements(child);
         assert_eq!(child_elements.len(), 1, "the child hears one send");
         assert!(
-            child_elements[0]
-                .contains("<key>SequenceID</key><integer>-10000</integer>")
+            child_elements[0].contains("<key>SequenceID</key><integer>-10000</integer>")
                 && child_elements[0].contains("<key>SnapSelection</key><boolean>0</boolean>"),
             "{}",
             child_elements[0]
@@ -42811,14 +42822,9 @@ mod tests {
         // The witness root over the parcel, walked last, reuses the stored
         // clock: -10000 with the snap selection true (509-519).
         let witness_elements = elements(witness);
-        assert_eq!(
-            witness_elements.len(),
-            1,
-            "the witness root hears one send"
-        );
+        assert_eq!(witness_elements.len(), 1, "the witness root hears one send");
         assert!(
-            witness_elements[0]
-                .contains("<key>SequenceID</key><integer>-10000</integer>")
+            witness_elements[0].contains("<key>SequenceID</key><integer>-10000</integer>")
                 && witness_elements[0].contains("<key>SnapSelection</key><boolean>1</boolean>"),
             "{}",
             witness_elements[0]

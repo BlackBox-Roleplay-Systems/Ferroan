@@ -93,10 +93,11 @@ pub mod powers {
 /// price, the authorised buyer and the claim date are separate fields the
 /// handlers write or leave; only abandon and reclaim zero the first two.
 fn sale_bits_off(flags: u32) -> u32 {
-    flags & !(flags::FOR_SALE
-        | flags::FOR_SALE_OBJECTS
-        | flags::SELL_PARCEL_OBJECTS
-        | flags::SHOW_DIRECTORY)
+    flags
+        & !(flags::FOR_SALE
+            | flags::FOR_SALE_OBJECTS
+            | flags::SELL_PARCEL_OBJECTS
+            | flags::SHOW_DIRECTORY)
 }
 
 /// The region's answers to the pin's permission, estate and presence
@@ -397,7 +398,10 @@ mod tests {
         assert_sale_bits_off(&next, "abandon");
         assert_eq!(next.name, current.name, "the rest of the parcel stays");
         assert_eq!(next.id, current.id, "the rest of the parcel stays");
-        assert_eq!(next.claim_date, current.claim_date, "abandon keeps the claim date");
+        assert_eq!(
+            next.claim_date, current.claim_date,
+            "abandon keeps the claim date"
+        );
     }
 
     /// A stranger is refused (the owner rule fails), and so is an estate
@@ -449,7 +453,10 @@ mod tests {
         lesser.insert(group(), 2);
         let lookup = |group: Uuid| lesser.get(&group).copied();
         let ctx = context_for(member, &lookup, false, false, true);
-        assert!(abandon(&current, &ctx).is_none(), "a lesser holding is refused");
+        assert!(
+            abandon(&current, &ctx).is_none(),
+            "a lesser holding is refused"
+        );
 
         let empty = HashMap::<Uuid, u64>::new();
         let lookup = |group: Uuid| empty.get(&group).copied();
@@ -548,10 +555,7 @@ mod tests {
             Uuid::from_u128(6),
             "the authorised buyer stays"
         );
-        assert_eq!(
-            next.claim_date, 1_700_000_000,
-            "the claim date stays"
-        );
+        assert_eq!(next.claim_date, 1_700_000_000, "the claim date stays");
         assert_sale_bits_off(&next, "deed");
     }
 
@@ -571,7 +575,10 @@ mod tests {
             deed(&current, &ctx, other).is_none(),
             "another group is refused, administrator included"
         );
-        assert!(deed(&current, &ctx, Uuid::nil()).is_none(), "the zero group is refused");
+        assert!(
+            deed(&current, &ctx, Uuid::nil()).is_none(),
+            "the zero group is refused"
+        );
     }
 
     /// Only the owner can deed (1184-1185): a group member holding `LandDeed`
@@ -588,21 +595,33 @@ mod tests {
 
         let member = Uuid::from_u128(20);
         let ctx = context_for(member, &lookup, false, false, true);
-        assert!(deed(&current, &ctx, group()).is_none(), "a member is not the owner");
+        assert!(
+            deed(&current, &ctx, group()).is_none(),
+            "a member is not the owner"
+        );
 
         let manager = Uuid::from_u128(21);
         let ctx = context_for(manager, &lookup, false, true, true);
-        assert!(deed(&current, &ctx, group()).is_none(), "a manager is not the owner");
+        assert!(
+            deed(&current, &ctx, group()).is_none(),
+            "a manager is not the owner"
+        );
 
         let owner = parcel_owner();
         let absent = context_for(owner, &lookup, false, false, false);
-        assert!(deed(&current, &absent, group()).is_none(), "no presence, no deed");
+        assert!(
+            deed(&current, &absent, group()).is_none(),
+            "no presence, no deed"
+        );
 
         let mut lesser = HashMap::new();
         lesser.insert(group(), 2);
         let lookup = |group: Uuid| lesser.get(&group).copied();
         let ctx = context_for(owner, &lookup, false, false, true);
-        assert!(deed(&current, &ctx, group()).is_none(), "no LandDeed power, no deed");
+        assert!(
+            deed(&current, &ctx, group()).is_none(),
+            "no LandDeed power, no deed"
+        );
 
         let empty = HashMap::<Uuid, u64>::new();
         let lookup = |group: Uuid| empty.get(&group).copied();
@@ -616,11 +635,17 @@ mod tests {
         held.insert(group(), powers::LAND_DEED);
         let lookup = |group: Uuid| held.get(&group).copied();
         let ctx = context_for(owner, &lookup, false, false, true);
-        assert!(deed(&current, &ctx, group()).is_some(), "the owner with the power deeds");
+        assert!(
+            deed(&current, &ctx, group()).is_some(),
+            "the owner with the power deeds"
+        );
 
         let admin = Uuid::from_u128(22);
         let ctx = context_for(admin, &lookup, true, false, true);
-        assert!(deed(&current, &ctx, group()).is_some(), "an administrator deeds");
+        assert!(
+            deed(&current, &ctx, group()).is_some(),
+            "an administrator deeds"
+        );
     }
 
     /// A parcel with no group never deeds (1178-1179): the packet's group can
@@ -634,7 +659,10 @@ mod tests {
         let empty = HashMap::<Uuid, u64>::new();
         let lookup = |group: Uuid| empty.get(&group).copied();
         let ctx = context_for(admin, &lookup, true, false, true);
-        assert!(deed(&current, &ctx, group()).is_none(), "a group is not the parcel's");
+        assert!(
+            deed(&current, &ctx, group()).is_none(),
+            "a group is not the parcel's"
+        );
         assert!(
             deed(&current, &ctx, Uuid::nil()).is_none(),
             "the zero group is refused before the gate"
@@ -656,7 +684,10 @@ mod tests {
         for mode in [PermissionMode::Bypass, PermissionMode::NoModule] {
             let mut ctx = context_for(stranger, &lookup, false, false, true);
             ctx.permissions = mode;
-            assert!(abandon(&current, &ctx).is_some(), "{mode:?}: a stranger abandons");
+            assert!(
+                abandon(&current, &ctx).is_some(),
+                "{mode:?}: a stranger abandons"
+            );
             let mut ctx = context_for(stranger, &lookup, false, false, false);
             ctx.permissions = mode;
             assert!(
@@ -665,7 +696,10 @@ mod tests {
             );
             let mut ctx = context_for(stranger, &lookup, false, false, false);
             ctx.permissions = mode;
-            assert!(deed(&current, &ctx, group()).is_some(), "{mode:?}: a stranger deeds");
+            assert!(
+                deed(&current, &ctx, group()).is_some(),
+                "{mode:?}: a stranger deeds"
+            );
         }
     }
 
@@ -681,7 +715,8 @@ mod tests {
 
     /// `fixtures/parcel-ownership/observations.json`, relative to this crate.
     fn fixture_path() -> std::path::PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/parcel-ownership/observations.json")
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/parcel-ownership/observations.json")
     }
 
     fn fixture() -> Fixture {
@@ -947,7 +982,11 @@ mod tests {
         }
     }
 
-    fn ownership_context<'a>(derived: &'a CaseContext, actor: Uuid, estate_owner: Uuid) -> OwnershipContext<'a> {
+    fn ownership_context<'a>(
+        derived: &'a CaseContext,
+        actor: Uuid,
+        estate_owner: Uuid,
+    ) -> OwnershipContext<'a> {
         OwnershipContext {
             agent: actor,
             memberships: derived.memberships.as_ref(),
@@ -1009,7 +1048,11 @@ mod tests {
         let outcome = match row.input.op.as_str() {
             "abandon" => abandon(&current, &ctx),
             "reclaim" => reclaim(&current, &ctx, NOW),
-            "deed" => deed(&current, &ctx, deed_group_of(users, &row.input, &row.observed.before)),
+            "deed" => deed(
+                &current,
+                &ctx,
+                deed_group_of(users, &row.input, &row.observed.before),
+            ),
             other => panic!("{case}: unknown op {other}"),
         };
 

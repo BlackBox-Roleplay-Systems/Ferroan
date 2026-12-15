@@ -43,8 +43,8 @@
 pub mod edit;
 pub mod info;
 pub mod oar;
-pub mod ownership;
 mod overlay;
+pub mod ownership;
 mod properties;
 pub mod returning;
 pub(crate) mod vector_text;
