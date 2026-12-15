@@ -1,10 +1,19 @@
 name: Live harness
 
 on:
+  # Every landing on main produces a push event, so the full harness runs
+  # after the merge too: a landing that bypassed the merge queue (an admin
+  # merge, a direct push, or the queue switched off) cannot reach main with
+  # no live run at all. A queued batch produces this run next to the batch
+  # run that gated it; ci.yml's ordinary checks already run this way, once
+  # on the batch and once on the push after it.
+  push:
+    branches: [main]
   # Every pull request: main requires this check before a merge. A pull
   # request runs only the scope job and the gate's quick path; the full
-  # harness runs on merge-queue batches, the nightly schedule and manual
-  # runs. A draft starts no job; marking it ready re-runs the workflow.
+  # harness runs on merge-queue batches, on every push to main, on the
+  # nightly schedule and on manual runs. A draft starts no job; marking it
+  # ready re-runs the workflow.
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
   # A queued batch runs the same required check on its merge commit; the
@@ -23,7 +32,9 @@ permissions:
 concurrency:
   # The batch's head sha makes its group unique to it, so no push and no
   # later batch can cancel a running batch before its required check reports,
-  # which would stall the queue. The sha is empty on every other event.
+  # which would stall the queue. The sha is empty on every other event, so a
+  # push to main, the nightly schedule and a manual run share one group and
+  # cancel each other as in ci.yml.
   group: live-${{ github.workflow }}-${{ github.ref }}-${{ github.event.merge_group.head_sha }}
   cancel-in-progress: true
 
@@ -572,12 +583,13 @@ jobs:
           if-no-files-found: ignore
           include-hidden-files: true
 
-  # The required live check. On a merge-queue batch, a schedule or a manual
-  # run it fails unless every live job succeeded. On a pull request the seven
-  # work jobs are skipped by design and the gate takes a quick path: it
-  # succeeds when the scope job succeeded and every work job was skipped, and
-  # its summary says the full live harness runs in the merge queue. A draft
-  # starts nothing here; marking it ready re-runs the workflow.
+  # The required live check. On a merge-queue batch, a push to main, a
+  # schedule or a manual run it fails unless every live job succeeded. On a
+  # pull request the seven work jobs are skipped by design and the gate takes
+  # a quick path: it succeeds when the scope job succeeded and every work job
+  # was skipped, and its summary says the full live harness runs in the merge
+  # queue, on pushes to main, nightly and by hand. A draft starts nothing
+  # here; marking it ready re-runs the workflow.
   live:
     name: live (ubuntu-latest)
     needs: [scope, scenarios, ferrobot, memory, services_region, services_grid, services_assets, images]

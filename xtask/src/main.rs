@@ -1257,6 +1257,16 @@ mod tests {
             assert!(workflow.contains("merge_group:"));
             assert!(workflow.contains("types: [checks_requested]"));
         }
+        // Every landing on main produces a push event, so the full live
+        // harness also runs after the merge: a landing that bypassed the
+        // merge queue (an admin merge, a direct push, or the queue switched
+        // off) cannot reach main with no live run at all. ci.yml has carried
+        // this trigger all along; live.yml gains it in the second review
+        // round of Q793. Both workflows keep exactly one push trigger,
+        // filtered to main, and it adds no load to a pull request.
+        for workflow in [&live, &ci] {
+            assert_eq!(workflow.matches("push:\n    branches: [main]").count(), 1);
+        }
         // Q793: a draft pull request starts no job, and marking it ready
         // re-runs the workflow through ready_for_review, so the required
         // names report for real before a merge. Both workflows list that
@@ -1268,7 +1278,8 @@ mod tests {
         // excludes drafts. In live.yml it guards scope and the gate; the
         // seven work jobs instead carry `github.event_name != 'pull_request'
         // &&`, so a pull request never starts them and the full harness runs
-        // only in the merge queue, nightly or by hand.
+        // only in the merge queue, on the push a landing produces, nightly or
+        // by hand.
         let draft_guard = "github.event_name != 'pull_request' || !github.event.pull_request.draft";
         for workflow in [&live, &ci] {
             assert!(workflow.contains("types: [opened, synchronize, reopened, ready_for_review]"));

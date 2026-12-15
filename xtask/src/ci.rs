@@ -11,12 +11,13 @@
 //! still runs.
 //!
 //! `cargo xtask ci gate` is the required check `live (ubuntu-latest)`. On a
-//! `merge_group` batch, a schedule and a manual run it fails unless every
-//! parallel live job succeeded, and a documentation-only run succeeds only
-//! when those jobs were skipped. On a `pull_request` the seven work jobs are
-//! skipped by design and the full harness runs in the merge queue, so the
-//! gate takes a quick path: it succeeds when the scope job succeeded and
-//! every work job was skipped, and prints the note the job summary carries.
+//! `merge_group` batch, a push to `main`, a schedule and a manual run it
+//! fails unless every parallel live job succeeded, and a documentation-only
+//! run succeeds only when those jobs were skipped. On a `pull_request` the
+//! seven work jobs are skipped by design and the full harness runs in the
+//! merge queue and after the landing, so the gate takes a quick path: it
+//! succeeds when the scope job succeeded and every work job was skipped, and
+//! prints the note the job summary carries.
 //!
 //! `cargo xtask ci ensure-sqlite` installs the `sqlite3` command when it is
 //! missing and `apt-get` is on `PATH`. When `sqlite3` is already present it
@@ -157,11 +158,11 @@ fn evaluate(scope: &str, docs_only: &str, jobs: &[(&str, String)]) -> Result<(),
 }
 
 /// The note the pull-request quick path prints and puts in the job summary.
-const QUICK_PATH_NOTE: &str = "Pull request: the full live harness runs on the merge queue, the nightly schedule and a manual run; the seven live jobs were skipped here.";
+const QUICK_PATH_NOTE: &str = "Pull request: the full live harness runs on the merge queue, on every push to main, on the nightly schedule and on a manual run; the seven live jobs were skipped here.";
 
 /// The quick path on a `pull_request`: the scope job must have succeeded and
-/// every work job must have been skipped, because the full harness runs only
-/// in the merge queue. Any other result means a work job ran where it should
+/// every work job must have been skipped, because a pull request never runs
+/// the full harness. Any other result means a work job ran where it should
 /// not have, or the gate misread its inputs.
 fn evaluate_pull_request(scope: &str, jobs: &[(&str, String)]) -> Result<(), String> {
     if scope != "success" {
@@ -469,7 +470,7 @@ mod tests {
         // The empty string is what a missing EVENT_NAME arrives as: the
         // strict path, so a hand run fails closed instead of guessing the
         // quick path. The quick path would have failed on the running jobs.
-        for event in ["merge_group", "schedule", "workflow_dispatch", ""] {
+        for event in ["merge_group", "push", "schedule", "workflow_dispatch", ""] {
             assert!(
                 evaluate_for_event(event, "success", "false", &jobs).is_ok(),
                 "{event}"
