@@ -11630,6 +11630,43 @@ seen = 1
         );
     }
 
+    /// Q432d's widened pure grammar on the two-list shape the scene path
+    /// already carries: `osDrawPolygon`'s x list walks into its registered
+    /// arena, the y list's walk crosses the depth cap, and the refusal
+    /// drains the registry before it raises — freeing the first argument's
+    /// built arena with the second's (D181's first surface on the pure
+    /// path), and the fault names the pure path through the shared walk's
+    /// own `what`. The mutation that proves this test is the path name
+    /// `pure_list` passes to the walk: with the scene path's name the fault
+    /// does not carry "pure function", and the arena baseline is what the
+    /// refusal's drain holds for both arguments.
+    #[test]
+    fn a_depth_refused_pure_list_drains_the_arenas() {
+        let mut source = String::from("ossl.osDrawPolygon(\"k\", {1,2,3}, ");
+        source.push_str(&"{".repeat(18));
+        source.push_str(&"}".repeat(18));
+        source.push(')');
+        let baseline = scene_arenas_in_flight();
+        let run = run_script_says(source.as_bytes(), false, crate::RegionClock::default());
+        let run = match run {
+            Ok(run) => run,
+            // A compile refusal here would fail the test: the refusal this
+            // test proves is the walk's budget, and a compile refusal never
+            // reaches it.
+            Err(error) => panic!("the pure depth-nested list did not compile: {error:?}"),
+        };
+        let fault = run.fault.expect("the depth refusal stopped the run");
+        assert!(
+            fault.contains("pure function: the list argument is past its budget"),
+            "the fault is not the pure path's budget refusal: {fault}"
+        );
+        assert_eq!(
+            scene_arenas_in_flight(),
+            baseline,
+            "the refused pure call left its walks' arenas registered"
+        );
+    }
+
     /// The success path's bridge: records the func id of every call and
     /// answers void, the kind both particle markers name (`result=void`).
     /// The recording keeps the arena test honest about which call it
