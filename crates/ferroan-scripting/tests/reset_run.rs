@@ -1269,3 +1269,89 @@ fn a_reset_and_a_state_change_renumber_the_listens_from_one() {
         run.said
     );
 }
+
+// ── The posted half of the queue clear ──────────────────────────────────────
+//
+// The recording's globals-reset section posts its two touches behind the busy
+// handler's sleep and the reset drops both, but those ride the minimum event
+// delay's window. The pin keeps one `EventQueue` per script and its `Reset`
+// signals every `PostedEvent` in that one queue and clears it whatever its
+// kind (`RuntimeState.cs` 60, 420-423), the queue-full log naming DATASERVER
+// and TOUCH_START together as kinds of it (`PhloxExecutionScheduler.cs` 1981)
+// and `Dataserver.cs` 255 posting a dataserver answer through the same
+// `PostObjectEvent` path as every other kind. No recording drives a reset with
+// a timer, listen, remote-data, object or dataserver event queued — the
+// recording's own `timers dropped 0` is the one place it speaks to the posted
+// queue and it says nothing left there — so this test drives that half through
+// the production path the section uses: a listen posted behind the same sleep
+// leaves with the clear under its own ran code and never runs, the window's
+// touch leaves with it too, and the window still drains first.
+
+/// A listen posted behind a busy handler's sleep leaves with the reset that
+/// wakes it as `LISTEN dropped`, and the window's touch leaves ahead of it.
+#[test]
+fn a_reset_drops_the_posted_listen_queued_behind_the_sleep() {
+    let mut run = Run::start(&script("globals-reset"), 0x0245_000a);
+    run.pump();
+
+    // The busy handler says it is busy and sleeps 1 s into the reset, exactly
+    // as the recording's section drives it.
+    run.drive("d:go");
+    run.pump();
+    let state = run.pump();
+    assert_eq!(
+        state.runstate,
+        RunState::Sleeping,
+        "the busy handler did not sleep, so nothing can queue behind it"
+    );
+
+    // A touch and a listen post behind the sleep: the first rides the window,
+    // the second the posted queue, and neither is delivered while the handler
+    // sleeps. The script's listener answers neither word, so a delivery would
+    // say nothing and the trace is the only place the difference shows.
+    run.touch();
+    run.drive("d:queued");
+    let state = run.pump();
+    let queued: Vec<&str> = run.held().iter().map(event_name).collect();
+    assert_eq!(
+        queued,
+        vec!["TOUCH_START"],
+        "the touch did not queue in the window behind the sleep"
+    );
+    assert_eq!(
+        state.queue,
+        vec!["LISTEN"],
+        "the listen did not queue in the posted queue behind the sleep"
+    );
+
+    // The 1 s sleep wakes into the reset, which clears both queues.
+    run.step_to(1000);
+    run.pump();
+    let state = run.pump();
+
+    assert!(
+        run.events.contains(&"LISTEN dropped".to_string()),
+        "the posted listen did not leave with the clear as a dropped completion: {:?}",
+        run.events
+    );
+    // Nothing in this run delivers a listen, so a `LISTEN ran` would be the
+    // posted one arriving instead of leaving with the clear.
+    assert!(
+        !run.events.iter().any(|event| event == "LISTEN ran"),
+        "the posted listen ran instead of being dropped: {:?}",
+        run.events
+    );
+    let touch_at = run.events.iter().position(|e| e == "TOUCH_START dropped");
+    let listen_at = run.events.iter().position(|e| e == "LISTEN dropped");
+    assert!(
+        matches!(touch_at, Some(t) if matches!(listen_at, Some(l) if t < l)),
+        "the clear did not drain the window ahead of the posted queue, or the \
+         touch did not leave with it: {:?}",
+        run.events
+    );
+    assert!(
+        state.queue.is_empty(),
+        "the posted queue still holds {:?} after the clear",
+        state.queue
+    );
+}
