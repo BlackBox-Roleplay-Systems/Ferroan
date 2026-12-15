@@ -4974,9 +4974,14 @@ impl StoredScene {
     /// `UUID.Random()`, the part's uuid as parent and parent-part, the
     /// notecard type codes, the description the call passes, the part's owner
     /// as owner and creator and the part's group, and `All|Export` for base
-    /// and current with `All` for next. `None` is the gone or hidden part,
-    /// which the pin's null-host return (`LSLSystemAPI.cs` 12237) covers, and
-    /// the full name scan.
+    /// and current with `All` for next. `running: true` is the pin's
+    /// constructor's, not a Ferroan default: `TaskInventoryItem`'s
+    /// parameterless constructor (`TaskInventoryItem.cs` 172-176) sets
+    /// `ScriptRunning = true` and the initializer never touches `Running` or
+    /// `ScriptRunning` — no mention of either occurs in `OSSL_Api.cs` — so
+    /// the pin's notecard items carry `ScriptRunning = true` too. `None` is
+    /// the gone or hidden part, which the pin's null-host return
+    /// (`LSLSystemAPI.cs` 12237) covers, and the full name scan.
     pub(crate) fn add_notecard_item(
         &self,
         local_id: u32,

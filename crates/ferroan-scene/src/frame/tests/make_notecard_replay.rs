@@ -1375,6 +1375,15 @@ fn a_notecard_write_schedules_no_full_update() {
         .expect("no notecard landed on the part");
     let job = inbox.try_recv().expect("no asset job was queued");
     assert_eq!(job.id, item.asset_id, "the queued asset is not the item's");
+    // The pin's parameterless `TaskInventoryItem` constructor sets
+    // `ScriptRunning = true` (`TaskInventoryItem.cs` 172-176) and
+    // `SaveNotecard`'s initializer touches neither `Running` nor
+    // `ScriptRunning`, so the pin's notecard items carry it true; a change
+    // flipping this to false would diverge from the constructor.
+    assert!(
+        item.running,
+        "a landed notecard item does not carry the pin's constructor's ScriptRunning"
+    );
 }
 
 /// One direct `SCENE_MAKE_NOTECARD` call through the frame's request loop,
@@ -1576,5 +1585,88 @@ fn an_empty_name_lands_no_item_while_the_asset_job_still_queues() {
     assert_eq!(
         job.name, "",
         "the queued asset does not carry the requested name"
+    );
+}
+
+/// A frame whose part already sits at the task-inventory bound: the replay's
+/// part plus enough items to reach [`crate::objects::MAX_TASK_ITEMS`], the
+/// number a store load refuses past (`object.task-items`, docs/LIMITS.md).
+/// The pin grows a part's task inventory without bound; Ferroan's bound is
+/// checked at notecard admission, so the frame opens with the part full.
+fn make_notecard_full_frame(ini: &str) -> TerrainFrame {
+    let mut part = make_notecard_part();
+    for _ in 1..crate::objects::MAX_TASK_ITEMS {
+        part.items.push(crate::xml::blank_item(1));
+    }
+    assert_eq!(
+        part.items.len() as u64,
+        crate::objects::MAX_TASK_ITEMS,
+        "the full frame's part does not sit at the bound"
+    );
+    TerrainFrame::with_object_settings(
+        None,
+        None,
+        Arc::new(vec![ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        }]),
+        None,
+        crate::PhysicsScaleLimits::default(),
+        true,
+        true,
+        String::new(),
+        Config::parse(ini).expect("the region ini parses"),
+    )
+    .expect("the frame opens")
+}
+
+/// The pin has no cap: `SaveNotecard` adds a task-inventory item on every
+/// call and a script can grow one part without bound (`OSSL_Api.cs`
+/// 2286-2317; `SceneObjectPartInventory.cs`'s add has no count check).
+/// Ferroan's bound is `object.task-items` — 10,000 items a part, the same
+/// number a store load refuses past — checked here at admission, before the
+/// asset job queues, so a call against a full part leaves neither the item
+/// nor an orphaned asset and answers the same void. The mutation that
+/// dropped the check grows the part past the bound and queues the asset
+/// silently; the mutation that checked after the queue reddens on the empty
+/// inbox.
+#[test]
+fn a_part_at_the_item_cap_refuses_the_notecard_and_reports_the_bound() {
+    let _limits = crate::parcels::limits_lock();
+    let frame = make_notecard_full_frame(MAKE_NOTECARD_HIGH_INI);
+    let mut inbox = frame
+        .notecard_inbox()
+        .expect("the frame holds the notecard asset queue");
+    let before = crate::parcels::limit_hits("object.task-items", "refuse");
+    assert_eq!(
+        drive_make_notecard_call(&frame, b"made", b"hello"),
+        SceneAnswer::Value(SceneValue::Void),
+        "the capped call did not answer void"
+    );
+    assert!(
+        crate::parcels::limit_hits("object.task-items", "refuse") > before,
+        "the capped call did not report the bound"
+    );
+    let local = frame
+        .objects
+        .local_id_of_uuid(Uuid::from_u128(MAKE_NOTECARD_PART))
+        .expect("no live part carries the replay's part");
+    let part = frame
+        .objects
+        .script_part(local)
+        .expect("the replay's part is live");
+    assert_eq!(
+        part.items.len() as u64,
+        crate::objects::MAX_TASK_ITEMS,
+        "the capped call landed an item past the bound"
+    );
+    assert_eq!(
+        part.inventory_serial, None,
+        "the refused call stepped the inventory serial"
+    );
+    assert!(
+        inbox.try_recv().is_err(),
+        "the refused call queued an asset job past the bound"
     );
 }

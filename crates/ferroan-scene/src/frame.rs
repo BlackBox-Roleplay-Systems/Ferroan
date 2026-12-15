@@ -76,10 +76,11 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ferroan_config::Config;
 use ferroan_diag::{
-    Action, Hit, Kind, PHYSICS_REQUEST_QUEUE, REGION_APPEARANCE_SAVES, REGION_BUY_JOBS,
-    REGION_CHILD_NOTICES, REGION_CROSS_JOBS, REGION_GIVE_JOBS, REGION_INVENTORY_REZ_JOBS,
-    REGION_NOTECARD_ASSETS, REGION_SCENE_INBOUND, REGION_TAKE_JOBS, REGION_TERRAIN_FRAMES,
-    REGION_TERRAIN_SAVES, SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME, SCRIPT_REZ_REQUESTS, hit, refuse,
+    Action, Hit, Kind, OBJECT_TASK_ITEMS, PHYSICS_REQUEST_QUEUE, REGION_APPEARANCE_SAVES,
+    REGION_BUY_JOBS, REGION_CHILD_NOTICES, REGION_CROSS_JOBS, REGION_GIVE_JOBS,
+    REGION_INVENTORY_REZ_JOBS, REGION_NOTECARD_ASSETS, REGION_SCENE_INBOUND, REGION_TAKE_JOBS,
+    REGION_TERRAIN_FRAMES, REGION_TERRAIN_SAVES, SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME,
+    SCRIPT_REZ_REQUESTS, hit, refuse,
 };
 use ferroan_llsd::{Llsd, format_real};
 use ferroan_physics::{
@@ -15953,7 +15954,12 @@ impl Scene {
     /// and the call answers void — the script sees a success — even when the
     /// requested name is empty or the name scan is full and the pin's
     /// `AddInventoryItem` adds nothing (`SceneObjectPartInventory.cs`
-    /// 1074-1076, the one `name.Length == 0` check behind both).
+    /// 1074-1076, the one `name.Length == 0` check behind both). The pin has
+    /// no cap on a part's task-inventory items and grows one here without
+    /// bound; Ferroan checks its own `object.task-items` bound at admission,
+    /// before the asset job queues, and a part already at the cap answers the
+    /// same void storing nothing and adding nothing — neither an item nor an
+    /// orphaned asset (docs/LIMITS.md records the divergence).
     ///
     /// The asset's store is the region's worker's job, not the frame's (D6):
     /// the pin's `World.AssetService.Store` runs synchronously inside the
@@ -15994,6 +16000,21 @@ impl Scene {
         let Some(part) = self.objects.script_part(local_id) else {
             return nothing;
         };
+        // The pin's `AddInventoryItem` grows a part's task inventory without
+        // bound; Ferroan's bound is `object.task-items` (docs/LIMITS.md), the
+        // same number a store load refuses past. Checked here at admission —
+        // before the asset job queues — so a call against a full part leaves
+        // neither the item nor an orphaned asset, and reports the bound.
+        if part.items.len() as u64 >= crate::objects::MAX_TASK_ITEMS {
+            refuse(
+                OBJECT_TASK_ITEMS,
+                Kind::Hard,
+                crate::objects::MAX_TASK_ITEMS,
+                part.items.len() as u64 + 1,
+                "notecard-items",
+            );
+            return nothing;
+        }
         let name = String::from_utf8_lossy(name).into_owned();
         let asset_id = Uuid::new_v4();
         let spec = crate::notecard::NotecardSpec {
