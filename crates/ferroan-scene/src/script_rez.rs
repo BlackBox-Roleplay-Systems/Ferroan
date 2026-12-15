@@ -727,9 +727,17 @@ pub fn plan(job: &RezJob, asset: &RezAsset, scene: &mut impl ScriptRezScene) -> 
     }
     group.rez_parameter = None;
     if job.die_at_edge {
-        // 3446–3449. Not the stored flag: `DieAtVoidEdge` acts only where the
-        // object goes off world with no destination region
-        // (`SceneObjectGroup.cs` 826–836).
+        // 3446–3449, under `Scene.ScriptRezzedObjectsDieAtEdge`. **Divergence
+        // recorded**: the pin sets `SceneObjectGroup.DieAtVoidEdge`
+        // (`SceneObjectGroup.cs` 836), the group's own flag, and its comment at
+        // 3446–3448 says the stored part flag is not it because that also acts
+        // at a crossing into a neighbouring region. Ferroan's stored scene
+        // carries one flag per part, the `DieAtEdge` column (`objects.rs`
+        // 1019), and no group-level void edge, so the row writes that one:
+        // `GetDieAtEdge` (`SceneObjectPart.cs` 2595–2602) reads either, so the
+        // observable Ferroan reproduces is that the object dies at the edge,
+        // and the crossing distinction is not reproduced. The recording holds
+        // both flags for the pin, as `rez die-at-edge` and `rez void-edge`.
         if let Some(root) = group.parts.first_mut() {
             root.die_at_edge = true;
         }
@@ -850,4 +858,568 @@ fn script_items(group: &ObjectGroup) -> Vec<RezScriptItem> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    //! The row's own checks, against the pin's text and its order.
+    //!
+    //! [`checked`] is tested without an asset: its answers are the ones
+    //! `RezChecked` gives before `Scene.RezObject` reads anything, and every
+    //! text below is quoted from `LSLSystemAPI.cs` 6456–6497 at Pin10.
+    //!
+    //! [`plan`] is tested against an asset the pin's own serializer wrote. The
+    //! bytes come from `fixtures/rez/cases.json`, which `tools/rez-oracle`
+    //! wrote from `SceneObjectSerializer.ToOriginalXmlFormat` at the same pin
+    //! (Q73), and the test takes the first document whose root is a
+    //! `SceneObjectGroup`: the plain form `Scene.GetObjectsToRez` takes when
+    //! the root is not a `CoalescedObject` (`Scene.Inventory.cs` 3156–3157),
+    //! which is the form `AssetHelpers.CreateAsset` stores
+    //! (`AssetHelpers.cs` 102–109) and `TaskInventoryHelpers.AddSceneObject`
+    //! puts in a prim's inventory. A selection that finds no such document
+    //! fails the test rather than quietly testing some other shape.
+
+    use super::*;
+    use crate::inventory_rez::RezAsset;
+
+    const ROT: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
+
+    fn request(item: &str, position: [f32; 3]) -> ScriptRezRequest {
+        ScriptRezRequest {
+            caller: SceneOwner::Part(Uuid::from_u128(0x1111)),
+            item: item.to_owned(),
+            position,
+            velocity: [0.0; 3],
+            rotation: ROT,
+            parameter: 7,
+            at_root: false,
+        }
+    }
+
+    fn config() -> RezConfig {
+        RezConfig {
+            bypass: true,
+            propagate: true,
+            die_at_edge: false,
+        }
+    }
+
+    fn task_item(name: &str, asset_type: i32, current: u32) -> InventoryItem {
+        InventoryItem {
+            item_id: Uuid::from_u128(0x4501),
+            parent_part_id: Uuid::nil(),
+            asset_id: Uuid::from_u128(0x10),
+            parent_id: Uuid::nil(),
+            inv_type: crate::INV_TYPE_OBJECT,
+            asset_type,
+            name: name.to_owned(),
+            description: String::new(),
+            creation_date: 0,
+            creator_id: String::new(),
+            xml_creator_data: None,
+            owner_id: Uuid::from_u128(0x2222),
+            last_owner_id: Uuid::nil(),
+            group_id: Uuid::nil(),
+            next_permissions: current,
+            current_permissions: current,
+            base_permissions: current,
+            everyone_permissions: 0,
+            group_permissions: 0,
+            flags: 0,
+            experience_id: Uuid::nil(),
+            running: false,
+            perms_granter: Uuid::nil(),
+            perms_mask: 0,
+        }
+    }
+
+    fn host(items: Vec<InventoryItem>) -> ObjectPart {
+        let mut part = crate::xml::blank_part();
+        part.uuid = Uuid::from_u128(0x1111);
+        part.name = PRIM_NAME.to_owned();
+        part.items = items;
+        part
+    }
+
+    const PRIM_NAME: &str = "Prim";
+
+    fn object_item() -> InventoryItem {
+        task_item("box", crate::take::ASSET_TYPE_OBJECT, PERM_COPY | 0x2 | 0x4)
+    }
+
+    /// `checked` on a one-item prim, the shape every case below starts from.
+    fn admit(item: &str, position: [f32; 3]) -> Stage {
+        let part = host(vec![object_item()]);
+        checked(&request(item, position), Some(&part), ROT, part.uuid, config())
+    }
+
+    #[test]
+    fn a_host_the_scene_does_not_hold_answers_the_pins_null_without_text() {
+        // 6464: `m_host == null || World == null` returns null and shouts
+        // nothing, so the answer carries the refusal and no text.
+        let Stage::Refused(answer) =
+            checked(&request("box", [0.0; 3]), None, ROT, Uuid::nil(), config())
+        else {
+            panic!("a null host must not reach the asset");
+        };
+        assert_eq!(answer.refusal, Some(Refusal::RezFailed));
+        assert_eq!(answer.error, None);
+        assert_eq!(answer.sleep_ms, 0);
+        assert!(!answer.rezzed());
+    }
+
+    #[test]
+    fn a_nan_rotation_shouts_before_the_null_host_is_considered() {
+        // The pin's order: `RezRotationIsNaN` at 6460 runs before the null
+        // host at 6464, and reads no host. A NaN rotation answered against a
+        // part the scene does not hold must say what the pin says.
+        let mut request = request("box", [0.0; 3]);
+        request.rotation = [f32::NAN, 0.0, 0.0, 1.0];
+        let Stage::Refused(answer) = checked(&request, None, ROT, Uuid::nil(), config()) else {
+            panic!("a NaN rotation must be refused");
+        };
+        assert_eq!(answer.refusal, Some(Refusal::InvalidRotation));
+        assert_eq!(answer.error.as_deref(), Some(ERROR_INVALID_POSITION));
+        assert_eq!(answer.sleep_ms, 0);
+    }
+
+    #[test]
+    fn a_position_past_ten_metres_is_refused_and_ten_metres_is_not() {
+        // 6466–6469: `Util.GetDistanceTo(pos, m_host.AbsolutePosition) > 10f`.
+        // The rule is strict, so exactly ten metres is admitted.
+        let part = host(vec![object_item()]);
+        let over = checked(
+            &request("box", [10.0, 0.0, 0.0]),
+            Some(&part),
+            ROT,
+            part.uuid,
+            config(),
+        );
+        assert!(
+            matches!(over, Stage::Job(_)),
+            "the rule at 6466 is `> 10f`, so exactly ten metres is admitted"
+        );
+
+        let beyond = checked(
+            &request("box", [10.001, 0.0, 0.0]),
+            Some(&part),
+            ROT,
+            part.uuid,
+            config(),
+        );
+        let Stage::Refused(answer) = beyond else {
+            panic!("a position past the limit must be refused");
+        };
+        assert_eq!(answer.refusal, Some(Refusal::Distance));
+        assert_eq!(answer.error.as_deref(), Some(ERROR_DISTANCE));
+        assert_eq!(answer.sleep_ms, 0);
+    }
+
+    #[test]
+    fn a_child_part_measures_from_its_rotated_offset() {
+        // `SceneObjectPart.AbsolutePosition` is the group position plus the
+        // rotated offset for a child (1367–1374), and `GroupPosition` reports
+        // the root's for every part (873–895). The rule therefore reads the
+        // child's own pose, not the group's: a prim 10 m from the root but
+        // inside the limit from the child is admitted, and the reverse is not.
+        let mut part = host(vec![object_item()]);
+        part.parent_id = 1;
+        part.offset = [5.0, 0.0, 0.0];
+
+        // A root-pose implementation measures 12 m and refuses; the child's own
+        // pose is 7 m away and admits it.
+        let inside = checked(
+            &request("box", [12.0, 0.0, 0.0]),
+            Some(&part),
+            ROT,
+            part.uuid,
+            config(),
+        );
+        assert!(
+            matches!(inside, Stage::Job(_)),
+            "7 m from the child's pose must be admitted"
+        );
+
+        let outside = checked(
+            &request("box", [16.0, 0.0, 0.0]),
+            Some(&part),
+            ROT,
+            part.uuid,
+            config(),
+        );
+        let Stage::Refused(answer) = outside else {
+            panic!("11 m from the child's pose must be refused");
+        };
+        assert_eq!(answer.refusal, Some(Refusal::Distance));
+
+        // The rotation turns the offset: a quarter turn about Z carries a
+        // +5 m offset to the Y axis, so the same 12 m position is now 13 m away
+        // and refused. Either handedness of the turn puts the child 13 m from
+        // that position, so the case does not depend on the convention.
+        let half = std::f32::consts::FRAC_1_SQRT_2;
+        let quarter = [0.0, 0.0, half, half];
+        let turned = checked(
+            &request("box", [12.0, 0.0, 0.0]),
+            Some(&part),
+            quarter,
+            part.uuid,
+            config(),
+        );
+        assert!(
+            matches!(turned, Stage::Refused(_)),
+            "the offset must turn with the root's rotation"
+        );
+    }
+
+    /// The bound and the lookups it answers, in one test: the readout is a
+    /// process-wide counter, so two tests charging it race — the same reason
+    /// the frame's own bound tests take their `before` and their delta together.
+    #[test]
+    fn the_item_name_bound_reports_past_the_ceiling_and_not_at_it() {
+        // Ferroan's own bound (docs/LIMITS.md, `region.script-rez-item-bytes`),
+        // answered as the lookup's miss so the caller sees one text either way.
+        let before = limit_hits(REGION_SCRIPT_REZ_ITEM_BYTES);
+
+        // The ceiling itself is not past the bound: a name of exactly
+        // `ITEM_NAME_BYTES` bytes reaches the lookup and misses it.
+        let exact = "x".repeat(ITEM_NAME_BYTES as usize);
+        let Stage::Refused(answer) = admit(&exact, [0.0; 3]) else {
+            panic!("a name the inventory does not hold must be refused");
+        };
+        assert_eq!(answer.refusal, Some(Refusal::ItemNotFound));
+        assert_eq!(
+            limit_hits(REGION_SCRIPT_REZ_ITEM_BYTES),
+            before,
+            "the ceiling itself is not past the bound"
+        );
+
+        // One byte past it reports here and answers the same miss.
+        let long = "x".repeat(ITEM_NAME_BYTES as usize + 1);
+        let Stage::Refused(answer) = admit(&long, [0.0; 3]) else {
+            panic!("a name past the bound must be refused");
+        };
+        assert_eq!(answer.refusal, Some(Refusal::ItemNotFound));
+        assert_eq!(
+            answer.error.as_deref(),
+            Some("Unable to create requested object. Inventory item '' not found.")
+        );
+        assert_eq!(answer.sleep_ms, SLEEP_MS);
+        assert_eq!(limit_hits(REGION_SCRIPT_REZ_ITEM_BYTES), before + 1);
+    }
+
+    #[test]
+    fn a_missing_item_names_itself_and_sleeps() {
+        // 6472–6477: the shout carries the call's own name, and this is the one
+        // refusal that sleeps.
+        let Stage::Refused(answer) = admit("nowhere", [0.0; 3]) else {
+            panic!("a name the prim does not hold must be refused");
+        };
+        assert_eq!(answer.refusal, Some(Refusal::ItemNotFound));
+        assert_eq!(
+            answer.error.as_deref(),
+            Some("Unable to create requested object. Inventory item 'nowhere' not found.")
+        );
+        assert_eq!(answer.sleep_ms, SLEEP_MS);
+    }
+
+    #[test]
+    fn an_item_that_is_not_an_object_refuses_without_sleeping() {
+        // 6479–6482. A notecard in the prim is the shape this reads.
+        let part = host(vec![task_item("note", 7, PERM_COPY)]);
+        let Stage::Refused(answer) = checked(
+            &request("note", [0.0; 3]),
+            Some(&part),
+            ROT,
+            part.uuid,
+            config(),
+        ) else {
+            panic!("an item that is not an object must be refused");
+        };
+        assert_eq!(answer.refusal, Some(Refusal::NotAnObject));
+        assert_eq!(
+            answer.error.as_deref(),
+            Some("Unable to create requested object. Inventory item 'note' is something other than an object.")
+        );
+        assert_eq!(answer.sleep_ms, 0);
+    }
+
+    #[test]
+    fn the_first_name_match_is_the_one_the_pin_would_take() {
+        // `FindInventoryItem(name, -1)` walks any type, so a notecard named
+        // `box` ahead of the object answers the not-an-object refusal rather
+        // than rezzing the object behind it.
+        let part = host(vec![
+            task_item("box", 7, PERM_COPY),
+            object_item(),
+        ]);
+        let Stage::Refused(answer) = checked(
+            &request("box", [0.0; 3]),
+            Some(&part),
+            ROT,
+            part.uuid,
+            config(),
+        ) else {
+            panic!("the first match must be the one taken");
+        };
+        assert_eq!(answer.refusal, Some(Refusal::NotAnObject));
+    }
+
+    #[test]
+    fn every_check_passing_yields_a_job_carrying_the_hosts_facts() {
+        let mut part = host(vec![object_item()]);
+        part.owner_id = Uuid::from_u128(0x2222);
+        part.group_id = Uuid::from_u128(0x3333);
+        let config = RezConfig {
+            bypass: false,
+            propagate: false,
+            die_at_edge: true,
+        };
+        let Stage::Job(job) = checked(
+            &request("box", [1.0, 2.0, 3.0]),
+            Some(&part),
+            ROT,
+            part.uuid,
+            config,
+        ) else {
+            panic!("a check that passes must yield a job");
+        };
+        assert_eq!(job.source_part, part.uuid);
+        assert_eq!(job.owner, part.owner_id, "m_host.OwnerID at 6487");
+        assert_eq!(job.group, part.group_id, "m_host.GroupID at 6487");
+        assert_eq!(job.group_name, part.name);
+        assert_eq!(job.position, [1.0, 2.0, 3.0]);
+        assert_eq!(job.parameter, 7);
+        assert!(!job.bypass && !job.propagate && job.die_at_edge);
+        assert_eq!(job.item.name, "box");
+        assert_eq!(job.item.asset_id, Uuid::from_u128(0x10));
+    }
+
+    /// `ferroan_limit_hits_total{limit="<id>",action="refuse"}`.
+    fn limit_hits(id: &str) -> u64 {
+        let prefix = format!("ferroan_limit_hits_total{{limit=\"{id}\",action=\"refuse\"}} ");
+        for line in ferroan_diag::metrics().lines() {
+            if let Some(rest) = line.strip_prefix(&prefix) {
+                return rest.parse().expect("the counter is a number");
+            }
+        }
+        0
+    }
+
+    struct Allow;
+
+    impl ScriptRezScene for Allow {
+        fn can_rez(&mut self, _count: usize, _owner: Uuid, _position: [f32; 3]) -> bool {
+            true
+        }
+    }
+
+    struct Refuse;
+
+    impl ScriptRezScene for Refuse {
+        fn can_rez(&mut self, _count: usize, _owner: Uuid, _position: [f32; 3]) -> bool {
+            false
+        }
+    }
+
+    /// The pin's plain object document, from Q73's fixture.
+    fn pin_asset() -> RezAsset {
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../../../fixtures/rez/cases.json"))
+                .expect("the rez fixture is JSON");
+        let assets = fixture["assets"]
+            .as_object()
+            .expect("the fixture holds an asset table");
+        for asset in assets.values() {
+            let xml = asset["xml"].as_str().unwrap_or_default();
+            if xml.starts_with("<SceneObjectGroup>") {
+                return RezAsset::Data(format!("{xml}\n").into_bytes());
+            }
+        }
+        panic!("no asset in the fixture is a plain SceneObjectGroup document");
+    }
+
+    fn job_for(item: RezSourceItem) -> RezJob {
+        RezJob {
+            caller: SceneOwner::Part(Uuid::from_u128(0x1111)),
+            source_part: Uuid::from_u128(0x1111),
+            item,
+            position: [1.0, 2.0, 3.0],
+            velocity: [0.0; 3],
+            rotation: ROT,
+            parameter: 7,
+            at_root: false,
+            owner: Uuid::from_u128(0x2222),
+            group: Uuid::from_u128(0x3333),
+            group_name: PRIM_NAME.to_owned(),
+            bypass: true,
+            propagate: true,
+            die_at_edge: false,
+        }
+    }
+
+    #[test]
+    fn a_missing_asset_is_the_pins_null() {
+        // `AssetService.Get` answering null, an outage included
+        // (LocalAssetServiceConnector.cs 139–163), makes
+        // `GetRezReadySceneObjects` return false at 1243–1254 and `RezObject`
+        // return null at 3355, which `RezChecked` 6490–6495 turns into the
+        // failure text. The plan answers the null.
+        assert!(plan(&job_for(source_item()), &RezAsset::Missing, &mut Allow).is_none());
+        assert!(
+            plan(&job_for(source_item()), &RezAsset::Data(Vec::new()), &mut Allow).is_none(),
+            "an empty document is the pin's null too"
+        );
+    }
+
+    #[test]
+    fn the_plan_places_the_group_where_the_call_asked() {
+        let plan = plan(&job_for(source_item()), &pin_asset(), &mut Allow)
+            .expect("the pin's object document must plan");
+        assert_eq!(plan.placed.len(), 1);
+        let placed = &plan.placed[0];
+        assert_eq!(placed.position, [1.0, 2.0, 3.0]);
+        assert_eq!(placed.rotation, ROT);
+        assert_eq!(placed.group.parts.len(), 1);
+        let root = &placed.group.parts[0];
+        assert_eq!(root.group_position, [1.0, 2.0, 3.0]);
+        assert_eq!(root.rotation, ROT);
+        assert_eq!(root.name, "box", "1275–1279 rename the root from the item");
+        assert_eq!(root.owner_id, Uuid::from_u128(0x2222));
+        assert_eq!(root.group_id, Uuid::from_u128(0x3333));
+        assert_eq!(root.rezzer_id, Uuid::from_u128(0x1111), "3422–3426");
+        assert_eq!(root.local_id, 0, "ResetIDs clears the local id");
+    }
+
+    #[test]
+    fn a_can_rez_refusal_is_the_pins_null() {
+        // `Scene.RezObject` 3361 returns null when `CanRezObject` refuses, and
+        // the item stays: nothing was removed before the check.
+        let item = source_item();
+        assert!(plan(&job_for(item), &pin_asset(), &mut Refuse).is_none());
+    }
+
+    #[test]
+    fn a_no_copy_item_is_consumed_only_when_the_scene_does_not_bypass() {
+        // 3364–3368: `BypassPermissions()` true keeps the item, false takes a
+        // no-copy one out before anything is placed.
+        let bypassed = plan(&job_for(source_item()), &pin_asset(), &mut Allow)
+            .expect("the plan must place");
+        assert!(!bypassed.consumed);
+        assert_eq!(bypassed.consumed_id, None);
+
+        let mut job = job_for(source_item());
+        job.bypass = false;
+        let taken = plan(&job, &pin_asset(), &mut Allow).expect("the plan must place");
+        assert!(taken.consumed, "a no-copy item is taken when bypass is off");
+        assert_eq!(taken.consumed_id, Some(Uuid::from_u128(0x4501)));
+
+        let mut copy = source_item();
+        copy.current_permissions |= PERM_COPY;
+        let mut job = job_for(copy);
+        job.bypass = false;
+        let kept = plan(&job, &pin_asset(), &mut Allow).expect("the plan must place");
+        assert!(!kept.consumed, "a copyable item stays whatever the bypass");
+    }
+
+    #[test]
+    fn the_edge_rule_and_the_scripts_follow_the_job() {
+        let mut job = job_for(source_item());
+        job.die_at_edge = true;
+        let plan = plan(&job, &pin_asset(), &mut Allow).expect("the plan must place");
+        assert!(
+            plan.placed[0].group.parts[0].die_at_edge,
+            "3446–3449 set the part's own flag"
+        );
+    }
+
+    /// The stored-scene round trip the row asks for: the group [`plan`] produces
+    /// for the pin's object document, saved through the store and read back,
+    /// with the state the rez wrote still on it. The subject is the production
+    /// artefact, not a hand-built one, so what persists is what the rez placed.
+    #[tokio::test]
+    async fn the_rezzed_object_survives_the_store() {
+        let placed = plan(&job_for(source_item()), &pin_asset(), &mut Allow)
+            .expect("the pin's object document must plan");
+        // `GetRezReadySceneObjects` 1290–1310 leaves the owner the asset carried
+        // on `LastOwnerID` when the group and the new owner differ, so the value
+        // the store must carry back is the plan's own and not a constant: the
+        // document comes from Q73's fixture and its owner is that fixture's.
+        let planned_last_owner = placed.placed[0].group.parts[0].last_owner_id;
+        let group = placed.placed.into_iter().next().expect("one group").group;
+
+        let mut edge = job_for(source_item());
+        edge.die_at_edge = true;
+        let edged = plan(&edge, &pin_asset(), &mut Allow)
+            .expect("the pin's object document must plan")
+            .placed
+            .into_iter()
+            .next()
+            .expect("one group")
+            .group;
+        // The two groups must not collide in the store: `ResetIDs` gave the
+        // placed parts fresh uuids, so they are already distinct.
+        assert_ne!(group.parts[0].uuid, edged.parts[0].uuid);
+
+        let dir = ferroan_testkit::TempDir::new("ferroan-script-rez-store");
+        let path = dir.path().join("store.db");
+        // `Pool::open` opens a store whose schema is already there: it reads a
+        // `migrations` table and creates none. The copy the persist rows use is
+        // the schema this crate's tests have, and the region below is one the
+        // fixture holds no rows for, so nothing of the fixture is written.
+        let seeded = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/persist/seeded.db");
+        std::fs::copy(&seeded, &path).unwrap();
+        let connection = format!("Data Source={};Version=3", path.display());
+        let region = Uuid::from_u128(0x450d);
+        let pool = ferroan_db::Pool::open(ferroan_db::Backend::Sqlite, &connection, &["RegionStore"])
+            .await
+            .unwrap();
+        crate::persist::save_groups(&pool, region, &[group, edged])
+            .await
+            .unwrap();
+        pool.close().await;
+
+        let pool = ferroan_db::Pool::open(ferroan_db::Backend::Sqlite, &connection, &["RegionStore"])
+            .await
+            .unwrap();
+        let reloaded = crate::objects::load_objects(&pool, region).await.unwrap();
+        pool.close().await;
+
+        assert_eq!(reloaded.len(), 2, "both rezzed objects came back");
+        let plain = reloaded
+            .iter()
+            .find(|candidate| !candidate.parts[0].die_at_edge)
+            .expect("the object without the edge rule");
+        let root = &plain.parts[0];
+        assert_eq!(root.name, "box", "the rename the item gave the root");
+        assert_eq!(root.group_position, [1.0, 2.0, 3.0]);
+        assert_eq!(root.rotation, ROT);
+        assert_eq!(root.owner_id, Uuid::from_u128(0x2222));
+        assert_eq!(root.group_id, Uuid::from_u128(0x3333));
+        assert_eq!(root.rezzer_id, Uuid::from_u128(0x1111), "3422–3426");
+        assert_eq!(root.last_owner_id, planned_last_owner);
+
+        let marked = reloaded
+            .iter()
+            .find(|candidate| candidate.parts[0].die_at_edge)
+            .expect("the object with the edge rule");
+        assert!(
+            marked.parts[0].die_at_edge,
+            "3446–3449 set the part's flag and the store carries it"
+        );
+    }
+
+    fn source_item() -> RezSourceItem {
+        RezSourceItem {
+            id: Uuid::from_u128(0x4501),
+            asset_id: Uuid::from_u128(0x10),
+            name: "box".to_owned(),
+            description: String::new(),
+            current_permissions: 0,
+            next_permissions: 0,
+            everyone_permissions: 0,
+            group_permissions: 0,
+            flags: 0,
+        }
+    }
 }

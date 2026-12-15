@@ -1150,16 +1150,14 @@ fn cross_channel() -> (
     tokio::sync::mpsc::channel(crate::crossing::CROSS_JOBS)
 }
 
-fn script_rez_channel() -> (
-    tokio::sync::mpsc::Sender<(
-        script_rez::RezJob,
-        oneshot::Sender<script_rez::ScriptRezAnswer>,
-    )>,
-    tokio::sync::mpsc::Receiver<(
-        script_rez::RezJob,
-        oneshot::Sender<script_rez::ScriptRezAnswer>,
-    )>,
-) {
+/// One admitted script rez and the answer it is owed (Q450d). The reply rides
+/// inside the job, so no second table keys an in-flight rez by an id.
+pub(crate) type ScriptRezSlot = (script_rez::RezJob, oneshot::Sender<script_rez::ScriptRezAnswer>);
+
+/// The queue the region's script-rez worker drains.
+pub(crate) type ScriptRezQueue = tokio::sync::mpsc::Receiver<ScriptRezSlot>;
+
+fn script_rez_channel() -> (tokio::sync::mpsc::Sender<ScriptRezSlot>, ScriptRezQueue) {
     // The queue the region's script-rez worker drains, bounded by
     // [`SCRIPT_REZ_JOBS`]. Each entry carries the caller's reply, so no second
     // table keys an in-flight job (Q450d).
@@ -2774,10 +2772,7 @@ struct Scene {
     /// A clone of the handle [`TerrainFrame::script_rez`] sends on: the frame
     /// thread admits a script rez job into the region's script-rez queue from
     /// here, because the checks that decide whether to admit it run here (Q450d).
-    script_rez_tx: tokio::sync::mpsc::Sender<(
-        script_rez::RezJob,
-        oneshot::Sender<script_rez::ScriptRezAnswer>,
-    )>,
+    script_rez_tx: tokio::sync::mpsc::Sender<ScriptRezSlot>,
     /// Installed by the region. Off until then, so a bare scene does not back up.
     backup: crate::persist::BackupPolicy,
     backup_tx: tokio::sync::mpsc::Sender<crate::persist::QueuedBackup>,
@@ -3169,14 +3164,7 @@ pub struct TerrainFrame {
     /// lives on [`Scene`], because the checks that decide whether to admit a
     /// job run on the frame thread; the handle keeps only the receiver, to
     /// hand the worker once (Q450d).
-    script_rez_rx: Mutex<
-        Option<
-            tokio::sync::mpsc::Receiver<(
-                script_rez::RezJob,
-                oneshot::Sender<script_rez::ScriptRezAnswer>,
-            )>,
-        >,
-    >,
+    script_rez_rx: Mutex<Option<ScriptRezQueue>>,
     /// Inventory offers the frame has admitted and the region's give worker
     /// has not taken yet, bounded by [`GIVE_JOBS`].
     give_tx: tokio::sync::mpsc::Sender<inventory_transfer::GiveJob>,
@@ -4746,14 +4734,7 @@ impl TerrainFrame {
     }
 
     /// The region's script-rez worker takes this once.
-    pub fn script_rez_inbox(
-        &self,
-    ) -> Option<
-        tokio::sync::mpsc::Receiver<(
-            crate::script_rez::RezJob,
-            oneshot::Sender<crate::script_rez::ScriptRezAnswer>,
-        )>,
-    > {
+    pub fn script_rez_inbox(&self) -> Option<ScriptRezQueue> {
         self.script_rez_rx
             .lock()
             .unwrap_or_else(|poison| poison.into_inner())
@@ -13243,7 +13224,11 @@ impl Scene {
         if roots.is_empty() {
             return refused(script_rez::Refusal::RezFailed);
         }
-        // The three seams this row leaves, each named in docs/found/Q450d.md.
+        // Two of the three seams this row leaves are logged here and named in
+        // docs/found/Q450d.md. The third is Q450c's `object_rez`: the answer's
+        // `roots` carries the rezzed root keys the pin posts to the calling
+        // prim (`LSLSystemAPI.cs` 6413-6420), and no frame log marks it because
+        // the row that owns it has not merged.
         if !placed.scripts.is_empty() {
             log::debug!(
                 "ferroan-scene: {} script item(s) of a rezzed object are not started (Q450b); start parameter {}",
