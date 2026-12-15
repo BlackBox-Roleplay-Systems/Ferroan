@@ -1,0 +1,5 @@
+## Update packets
+
+At dequeue the separate budget update `24 + 20 * count` when the queued animation flag, viewer support and a non-null part animation collection are present. The animation packet also requires the root's current mesh-flags entry. A root that lost the entry still sends the full update, keeps that reservation and skips the animation packet. A compressed part reserves the same bytes, because Pin9 charges them before it chooses compressed or full output, and a cachable root never has the entry, so its animation packet is always skipped. Each Task queue-empty callback charges Pin8's per-list and per-part estimates. Reliable full packets precede terse packets, split at zero-encoder position 900 and charge the bucket for their actual wire size.
+
+The [store handoff](../../../fixtures/store-handoff/README.md) compares viewer blocks after C# persists a changed linkset and Ferroan opens that SQLite file. The [500-part handoff](../../../fixtures/prim-load/README.md) measures first delivery on both circuits at the same Task rate.

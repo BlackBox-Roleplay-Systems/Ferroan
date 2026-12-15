@@ -1,0 +1,5 @@
+# TB269
+
+| # | Found | C# file (revision) | What goes wrong | Who depends on it | Ferroan does | Upstream |
+| --- | --- | --- | --- | --- | --- | --- |
+| TB269 | 9 Dec 2026, Q29a | Pin10 `7dbaf74dd6`, `Source/OpenSim.Data.MySQL/MySQLRegionData.cs` `Store` (335–337) | The insert joins the caller's field names into both its column list and its value list, so a row whose field map is empty after the nine reserved keys are removed (293–301) produces a trailing comma in each: ``(`uuid`, …, `regionName`, `)`` and `values ( …, ?regionName, ?)`. The statement is a syntax error, `MySQLFramework.ExecuteNonQueryWithConnection` catches every exception and returns 0, and `Store` answers false with no reason | Not independently observable. The same row also lacks `regionHandle` and `Token`, which are `NOT NULL` with no default, so the insert fails either way; a row that carries those two fields has a non-empty list | Match the pin. The cross-read stores a row with an empty field list, checks that `Store` answers false and that nothing was written, and records that the trailing comma is not separately reachable | Not filed. |
