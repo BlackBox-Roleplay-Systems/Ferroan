@@ -681,7 +681,7 @@ public static class Program
         };
         return Case(
             "abort_mid_walk",
-            "AbortXfer (302-314) ends the transfer: done() nulls the data and the table loses it, so the ack that would have sent packet 1 finds no transfer (290-298).",
+            "AbortXfer (302-312) ends the transfer: done() nulls the data and the table loses it, so the ack that would have sent packet 1 finds no transfer (290-298).",
             world,
             steps);
     }
@@ -700,7 +700,7 @@ public static class Program
         };
         return Case(
             "duplicate_id",
-            "AddNewFile under a held name increments refs and replaces the data (160-165); the first request starts the transfer and decrements (281, RemoveOrDecrementFile 219-232 removes at 1), the repeat request for the same id finds the transfer already there and does nothing (264-266), the second request starts and removes the file at refs 1, and a third request finds no name and warns (284-287).",
+            "AddNewFile under a held name increments refs and replaces the data (160-165); the first request starts the transfer and decrements (281, RemoveOrDecrementFile 213-224 removes at 1), the repeat request for the same id finds the transfer already there and does nothing (264-266), the second request starts and removes the file at refs 1, and a third request finds no name and warns (284-287).",
             world,
             steps);
     }
@@ -754,7 +754,7 @@ public static class Program
         };
         return Case(
             "ack_past_last_stalls",
-            "An ack above LastPacket sets lastAckPacket past the last packet, so the == LastPacket completion (444) never matches and the walk stalls: the third ack sends nothing past the end and the fourth sends nothing at all. Only AbortXfer (302-314) ends it — a viewer bug the port reproduces, recorded in docs/found/Q735.md.",
+            "An ack above LastPacket sets lastAckPacket past the last packet, so the == LastPacket completion (444) never matches and the walk stalls: the third ack sends nothing past the end and the fourth sends nothing at all. Only AbortXfer (302-312) ends it — a viewer bug the port reproduces, recorded in docs/found/Q735.md.",
             world,
             steps);
     }
@@ -809,7 +809,7 @@ public static class Program
         };
         return Case(
             "expiry_sweep_refs_survive",
-            "expireFiles (184-207) removes only files whose refsCount is 0 and whose age passes 120 s. A live file with refs 2 survives a four-hundred-second sweep, and the request that follows leaves refs 1 — refs never reach 0 through the module's own API, because RemoveOrDecrementFile removes at 1 (219-232), so the refs-0 branch is unreachable from the caller's side; the unit tests carry the gate arithmetic.",
+            "expireFiles (179-197) removes only files whose refsCount is 0 and whose age passes 120 s. A live file with refs 2 survives a four-hundred-second sweep, and the request that follows leaves refs 1 — refs never reach 0 through the module's own API, because RemoveOrDecrementFile removes at 1 (213-224), so the refs-0 branch is unreachable from the caller's side; the unit tests carry the gate arithmetic.",
             world,
             steps);
     }

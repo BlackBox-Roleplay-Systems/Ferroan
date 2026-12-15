@@ -768,16 +768,18 @@ impl XferModule {
     /// clock itself.
     #[must_use]
     pub fn transfer_readout(&self, xfer_id: u64) -> Option<TransferReadout> {
-        self.transfers.get(&xfer_id).map(|transfer| TransferReadout {
-            file_name: transfer.file_name.clone(),
-            is_deleted: transfer.is_deleted,
-            last_packet: transfer.last_packet,
-            last_bytes: transfer.last_bytes,
-            last_sent_packet: transfer.last_sent_packet,
-            last_ack_packet: transfer.last_ack_packet,
-            burst_size: transfer.burst_size,
-            retries: transfer.retries,
-        })
+        self.transfers
+            .get(&xfer_id)
+            .map(|transfer| TransferReadout {
+                file_name: transfer.file_name.clone(),
+                is_deleted: transfer.is_deleted,
+                last_packet: transfer.last_packet,
+                last_bytes: transfer.last_bytes,
+                last_sent_packet: transfer.last_sent_packet,
+                last_ack_packet: transfer.last_ack_packet,
+                burst_size: transfer.burst_size,
+                retries: transfer.retries,
+            })
     }
 }
 
