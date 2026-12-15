@@ -1374,13 +1374,18 @@ fn omega_call(owner: Uuid, axis: [f32; 3], spinrate: f32, gain: f32) -> SceneCal
 /// (`tools/lookat-oracle`, which runs the library's own
 /// `Vector3.ClampedToShortsBytes`), not a computation over `terse.rs`'s port.
 /// The attachment's write offers the full word, and the revised block's
-/// motion carries the spin's float bits exactly at 12..15 — the order
-/// `CreatePrimUpdateBlock`'s objectdata block writes (`LLClientView.cs`
+/// motion carries the spin's float bits exactly at 12..15. The order is
+/// `CreatePrimUpdateBlock`'s objectdata block's (`LLClientView.cs`
 /// 7724-7729: position, velocity, acceleration, the normalized quaternion,
-/// then the angular velocity) across the 60 bytes it declares — because
-/// `ApplyAngularVelocity`'s schedule revises the held block, and the dequeue
-/// builds from the revision. A write that landed nowhere, a block built from
-/// the pre-write part, or an offer on the wrong word fails here.
+/// then the angular velocity) across the 60 bytes it declares, and the
+/// quaternion in it is three floats and not four: `AddNormQuat` writes 12
+/// bytes (`LLUDPZeroEncoder.cs` 745-750, a `stackalloc byte[12]` around
+/// `Quaternion.ToBytes`), 60 bytes are fifteen floats, so four three-float
+/// words precede the omega and it starts at index 12. The spin lands in the
+/// offered block because `ApplyAngularVelocity`'s schedule revises the held
+/// block, and the dequeue builds from the revision. A write that landed
+/// nowhere, a block built from the pre-write part, or an offer on the wrong
+/// word fails here.
 #[test]
 fn the_offered_update_blocks_carry_the_stored_spin() {
     // The f0 block, past the recording's parts and the frame tests' ids: the
