@@ -178,6 +178,14 @@ struct Drawn {
 /// than the region it sits in, so both are carried rather than one standing
 /// in for the other.
 ///
+/// `map` must be the terrain's own bitmap: the pin builds its surface over
+/// the terrain bitmap itself, so there the two are one object and cannot
+/// disagree, and a map whose sides are not `terrain.width` and
+/// `terrain.height` is refused with `TileFailure::Dimensions` carrying the
+/// map's grid — the faces would otherwise be projected on the terrain grid
+/// and clipped silently at the map's pixmap edge, a wrong tile with no
+/// error.
+///
 /// The result is a new bitmap: the pin builds an `SKSurface` over the terrain
 /// bitmap, draws it at the origin, paints the sorted faces over it and copies
 /// the snapshot (593–619). The terrain pixels are treated as premultiplied,
@@ -202,6 +210,19 @@ pub fn draw_object_volume(
         return Err(TileFailure::Dimensions {
             width: terrain.width,
             height: terrain.height,
+        });
+    }
+    // The two arguments that are one object at the pin: `DrawObjectVolume`
+    // builds its surface over the terrain bitmap itself, so there the
+    // heightmap and the map cannot disagree, and here they are two arguments
+    // a direct caller can mismatch. A `map` of another size would answer a
+    // tile of the map's size whose faces — projected on the terrain grid —
+    // the pixmap clips silently at its edge: a wrong answer with no error.
+    // Refuse the mismatch before a pixel moves, carrying the grid refused.
+    if map.width() != terrain.width || map.height() != terrain.height {
+        return Err(TileFailure::Dimensions {
+            width: map.width(),
+            height: map.height(),
         });
     }
     // 297: the pin walks the scene's entities as they come and caps nothing.
@@ -886,6 +907,34 @@ mod tests {
             Some(TileFailure::Dimensions {
                 width: 16,
                 height: 16
+            })
+        );
+    }
+
+    #[test]
+    fn a_map_of_another_grid_fails_the_tile() {
+        // The pin builds its surface over the terrain bitmap itself, so the
+        // two arguments cannot disagree there; a direct caller with a map of
+        // another size must get the refusal, not a tile whose faces —
+        // projected on the terrain grid — the map's pixmap clips silently.
+        // Both arms of the guard answer: the wider map fails on width alone
+        // and the taller one on height alone.
+        let cells = vec![20.0f32; 256];
+        let land = terrain(&cells, 16, 16);
+        let wide = Bitmap::new(32, 16).unwrap();
+        assert_eq!(
+            draw_object_volume(&land, &wide, &[prim(1, [8.0, 8.0, 25.0])], [16, 16]).err(),
+            Some(TileFailure::Dimensions {
+                width: 32,
+                height: 16
+            })
+        );
+        let tall = Bitmap::new(16, 32).unwrap();
+        assert_eq!(
+            draw_object_volume(&land, &tall, &[prim(1, [8.0, 8.0, 25.0])], [16, 16]).err(),
+            Some(TileFailure::Dimensions {
+                width: 16,
+                height: 32
             })
         );
     }

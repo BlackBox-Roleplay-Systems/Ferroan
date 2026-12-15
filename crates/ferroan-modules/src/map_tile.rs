@@ -198,8 +198,11 @@ pub enum TileFailure {
     /// The heightmap cannot size a bitmap: a side that is not positive or is
     /// past `MAX_EDGE`, a one-cell map where the textured renderer's
     /// `x / (hm.Width - 1)` would divide by zero
-    /// (`TexturedMapTileRenderer.cs` 338 and 341), or a `Terrain` whose buffer
-    /// does not hold the grid its dimensions name.
+    /// (`TexturedMapTileRenderer.cs` 338 and 341), a `Terrain` whose buffer
+    /// does not hold the grid its dimensions name, or a `map` handed to
+    /// `prim_pass::draw_object_volume` whose sides are not the terrain's —
+    /// the pin's surface is the terrain bitmap itself, so there the two
+    /// cannot disagree.
     Dimensions { width: i32, height: i32 },
     /// `m_scene.AssetService` threw. That call sits outside `fetchTexture`'s try
     /// (`TexturedMapTileRenderer.cs` 199), so the throw leaves the renderer.
