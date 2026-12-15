@@ -21,10 +21,20 @@ use std::fs::OpenOptions;
 use std::io::Write;
 use std::process::{Command, ExitCode};
 
-/// Markdown a program reads. A search of `xtask/src` on 20 November 2026
-/// found these and no others: the pin and the Tranquillity cache key, the
-/// limit-id check (and `crates/ferroan-diag`), and the root readme.
-const PROGRAM_READ: &[&str] = &["README.md", "docs/REFERENCES.md", "docs/LIMITS.md"];
+/// Markdown a program reads. A search of `xtask/src` and the crates' test code
+/// on 15 December 2026 (D-Q790 moved the shared lists into entry folders)
+/// found these and no others: the pin and the Tranquillity cache key, the root
+/// readme, and the five entry folders — the limit-id gate and the crates that
+/// pin bounds to rows read `docs/limits/<id>.md`, and `cargo xtask docs` prints
+/// all five (its real-tree test parses the limits and decisions tables).
+const PROGRAM_READ: &[&str] = &["README.md", "docs/REFERENCES.md"];
+const PROGRAM_READ_FOLDERS: &[&str] = &[
+    "docs/limits/",
+    "docs/decisions/",
+    "docs/tranquillity-bugs/",
+    "docs/testing/oracles/",
+    "notice/",
+];
 
 /// True when every path is Markdown and none is a file a program reads.
 /// An empty list is false.
@@ -36,7 +46,12 @@ pub(crate) fn paths_are_docs_only(paths: &str) -> bool {
             continue;
         }
         found = true;
-        if !path.ends_with(".md") || PROGRAM_READ.contains(&path) {
+        if !path.ends_with(".md")
+            || PROGRAM_READ.contains(&path)
+            || PROGRAM_READ_FOLDERS
+                .iter()
+                .any(|folder| path.starts_with(folder))
+        {
             return false;
         }
     }
@@ -299,7 +314,12 @@ mod tests {
         assert!(!paths_are_docs_only(""));
         assert!(!paths_are_docs_only("README.md\n"));
         assert!(!paths_are_docs_only("docs/REFERENCES.md\n"));
-        assert!(!paths_are_docs_only("docs/LIMITS.md\n"));
+        assert!(paths_are_docs_only("docs/LIMITS.md\n"));
+        assert!(!paths_are_docs_only("docs/limits/avatar.rows.md\n"));
+        assert!(!paths_are_docs_only("notice/q256-tools-script-oracle.md\n"));
+        assert!(!paths_are_docs_only(
+            "docs/decisions/D-Q790-docs-one-file-per-entry.md\n"
+        ));
         assert!(!paths_are_docs_only("docs/TESTING.md\nxtask/src/main.rs\n"));
         assert!(!paths_are_docs_only(
             "docs/TESTING.md\n.github/workflows/live.yml\n"
