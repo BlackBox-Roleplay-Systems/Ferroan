@@ -1899,11 +1899,14 @@ mod tests {
     /// [`the_text_fields_are_cut_like_stringtobytes`] still pins the cut's rule
     /// on its own; this test no longer rests on it.
     ///
-    /// The bijection is the guard against a vacuous run. Every row the fixture
-    /// records must be in [`seeded_model`]'s table, and every row in that table
-    /// must be in the fixture, so a row that vanished cannot leave this test
-    /// passing on fewer cases and a row the table does not seed cannot slip
-    /// past unasserted.
+    /// The bijection is the guard against a vacuous run, and it is enforced by
+    /// name rather than by length: the recorded names must be unique, every row
+    /// in [`seeded_model`]'s table must be recorded, and every recorded row
+    /// must be in that table. Counting the two lists would not do it.
+    /// `recorded_request_args` drops a line it cannot parse, and a fixture
+    /// could carry two rows under one name, so equal counts could let a
+    /// duplicated row stand in for a table entry that is never asserted while
+    /// the test still reported a full run.
     #[test]
     fn the_packet_carries_the_args_the_pin_hands_the_client() {
         let recorded = recorded_request_args();
@@ -1960,11 +1963,30 @@ mod tests {
             "every_field_distinct",
         ]
         .to_vec();
+        // The bijection by name, not by length. `recorded_request_args` drops
+        // any line it cannot parse, and a fixture could carry two rows under
+        // one name, so equal counts alone would let a duplicated row stand in
+        // for a table entry that is never asserted: the two counts could agree
+        // while a seeded row went completely unasserted. Three assertions
+        // close it, and together they force the two lists to hold the same
+        // names once each — the recorded names are unique, every seeded name
+        // is recorded, and the loop below panics on a recorded name the table
+        // omits.
+        let mut names: Vec<&str> = recorded.iter().map(|(name, _)| name.as_str()).collect();
+        let unique = names.len();
+        names.sort_unstable();
+        names.dedup();
         assert_eq!(
-            seeded.len(),
-            recorded.len(),
-            "the table and the fixture disagree on the row count"
+            names.len(),
+            unique,
+            "the fixture records one row name twice, so a count alone proves nothing"
         );
+        for name in &seeded {
+            assert!(
+                recorded.iter().any(|(recorded, _)| recorded == name),
+                "the table seeds {name}, which the fixture does not record"
+            );
+        }
 
         for (name, args) in &recorded {
             let row = seeded
