@@ -5763,8 +5763,10 @@ mod tests {
         // Both ids and nothing else, and deliberately not in this order: which of
         // the two threads wins the identities lock first decides the order the
         // commits land in, so an exact comparison here reports a race the
-        // documentation above says this test is not: measured over 200 runs
-        // it reddens 21 times and this form reddens none.
+        // documentation above says this test is not. The rate is the host's
+        // load, not the test's: two batteries of 200 runs each reddened the
+        // exact-order form 3 times in one and 21 in the other, the second at
+        // loadavg 50-66, and this form 0 of 200 in both.
         // What the length carries is the lost update this row fixed — two
         // circuits that both read the empty list leave one id behind, not two —
         // and the two `contains` carry which ids.
