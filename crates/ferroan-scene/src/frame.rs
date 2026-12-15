@@ -2434,7 +2434,8 @@ enum Inbound {
     /// packet. `packet` still carries the high bit when the ack was for the
     /// last one, as `AckPacket` (441) masks it. The chunks the ack sent ride
     /// the feed of the transfer's own agent, not the acker's: the pin's
-    /// handler ignores which client acked (TB236).
+    /// handler ignores which client acked ([docs/found/Q735.md](../../../docs/found/Q735.md)
+    /// records it).
     XferConfirm {
         xfer_id: u64,
         packet: u32,
@@ -12265,7 +12266,8 @@ impl Scene {
     /// The feed half of the Xfer machine (Q735): every chunk the module
     /// produced rides the feed of the agent the transfer belongs to — the
     /// request's agent for an ack's chunks too, because the pin's
-    /// `AckPacket` (290-300) ignores which client acked (TB236). A viewer
+    /// `AckPacket` (290-300) ignores which client acked
+    /// ([docs/found/Q735.md](../../../docs/found/Q735.md)). A viewer
     /// whose circuit is gone leaves its chunks with the feed, as the pin's
     /// sends to a closed client leave them: the transfer lives on its resend
     /// until the expiry drops it (`checkTime` 457-486).

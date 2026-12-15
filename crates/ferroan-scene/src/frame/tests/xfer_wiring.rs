@@ -10,7 +10,8 @@
 //! oracle recording under `fixtures/xfer`; what is added here is the wiring
 //! they cannot see: that the request's chunks and the ack's chunks ride the
 //! transfer owner's feed even when another viewer acks (`AckPacket` ignores
-//! the client, TB236), and that the frame tick itself drives the resend the
+//! the client; docs/found/Q735.md records it), and that the frame tick
+//! itself drives the resend the
 //! way the pin's heartbeat subscription does (`XferModule.cs` 79, 111-144).
 //! The last test re-seeds the module's clocks through the test-only gate
 //! seam, because the pin's first tick waits 30.75 s on the wall clock (70).
@@ -350,7 +351,7 @@ fn the_ack_of_one_viewer_feeds_the_transfer_owner_not_the_acker() {
     // `AckPacket` (290-300) takes the xfer id and the packet number and no
     // client at all: the ack of any viewer advances the transfer, and the
     // chunks ride the transfer's own `remoteClient` (318) — the owner's
-    // feed, never the acker's (TB236).
+    // feed, never the acker's.
     frame.xfer_confirm(140, 0).unwrap();
     settle(&frame);
     let chunks = xfer_chunks(&owner);

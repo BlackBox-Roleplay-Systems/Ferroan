@@ -92,8 +92,8 @@
 //!   never check that the xfer id belongs to the client that sent the packet:
 //!   `AckPacket` and `AbortXfer` take the `remoteClient` argument and ignore
 //!   it. This port keeps that, because a viewer depends on the ack path and an
-//!   ownership check would change which client can end a transfer. The pin's
-//!   own bug record for it is TB236.
+//!   ownership check would change which client can end a transfer. The found
+//!   entry records it: [docs/found/Q735.md](../../../docs/found/Q735.md).
 //! * The pin has no bound on the size of a registered file, on how many files
 //!   or transfers a region holds, or on a name. Ferroan refuses past the five
 //!   bounds in [docs/LIMITS.md](../../../docs/LIMITS.md) — `xfer.files`,
