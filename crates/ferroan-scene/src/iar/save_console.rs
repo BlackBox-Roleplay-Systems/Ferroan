@@ -39,9 +39,11 @@
 //!
 //! The table is the handler's whole table, as the OAR save's is
 //! (`crate::oar::save_console`): every registration at 439–458 is read into
-//! [`IarSaveOptions`], and this row's writer reads `home`, `no_assets` and
-//! `verbose` alone. `skip_bad_assets`, `creators`, `exclude`, `exclude_folders`
-//! and `check_permissions` arrive parsed and unread; P5.68a (Q685) reads them.
+//! [`IarSaveOptions`], and this row's writer reads `home`, `no_assets`,
+//! `skip_bad_assets` and `verbose`. `skip_bad_assets` combines into `SaveAssets`
+//! at `InventoryArchiveWriteRequest` 352–359, for `assets_included` and the
+//! "Not saving" branch; `creators`, `exclude`, `exclude_folders` and
+//! `check_permissions` arrive parsed and unread; P5.68a (Q685) reads them.
 //!
 //! The two boolean options are not flags in the dictionary's eyes: the delegates
 //! store `v != null`, so the recorded value is a bool and a form that hands the
@@ -122,10 +124,15 @@ pub struct IarSaveOptions {
     /// `options["creators"]`'s presence, from `-c` or `--creators`. P5.68a reads
     /// it, for the `CreatorData` element `Serialize` 280–281 writes.
     pub creators: bool,
-    /// `options["noassets"]`, the delegate's `v != null`. This row reads it for
-    /// `assets_included`; the `assets/` members are P5.68a's.
+    /// `options["noassets"]`, the delegate's `v != null`. This row reads it,
+    /// combined with `skip_bad_assets`, for `SaveAssets` at 352–359 and so for
+    /// `assets_included` and the "Not saving" branch; the `assets/` members are
+    /// P5.68a's.
     pub no_assets: bool,
-    /// `options["skipbadassets"]`, likewise. P5.68a reads it.
+    /// `options["skipbadassets"]`, the delegate's `v != null`. This row reads it
+    /// only to combine into `SaveAssets` — 352–359 sets it back after `noassets`
+    /// cleared it — for `assets_included` and the "Not saving" branch; the
+    /// gatherer's `SkipBadAssets` half is P5.68a's.
     pub skip_bad_assets: bool,
     /// `options["exclude"]`, one entry per `-e` or `--exclude`. P5.68a reads it.
     /// The pin's delegate at `InventoryArchiverModule.cs` 446–451 appends

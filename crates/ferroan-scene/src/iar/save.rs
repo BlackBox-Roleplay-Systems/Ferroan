@@ -59,20 +59,24 @@
 //! pin's file constructor wraps it in.
 //!
 //! The version depends on one option: `--home` writes 1.2 and its absence 0.3
-//! (`CreateControlFile` 587–600). `--noassets` clears `SaveAssets`, which
-//! `assets_included` follows; the `assets/` members the gatherer would write are
-//! P5.68a's, and this row writes none either way. `SaveUsers` stays commented out
-//! at 463–464, so the archive carries no `userprofiles/` member and
-//! [`IarSaveReport`] never lists one.
+//! (`CreateControlFile` 587–600). `SaveAssets` is set in two steps at 352–359 —
+//! `--noassets` clears it, `--skipbadassets` sets it back — so `assets_included`
+//! and the "Not saving" branch follow `skip_bad_assets || !no_assets`, not
+//! `no_assets` alone; the `assets/` members the gatherer would write are P5.68a's,
+//! and this row writes none either way. `SaveUsers` stays commented out at
+//! 463–464, so the archive carries no `userprofiles/` member and [`IarSaveReport`]
+//! never lists one.
 //!
 //! The option table is the handler's whole table, as the OAR save's is
 //! (`crates/ferroan-scene/src/oar/save_console.rs`): `parse_save_iar` fills every
-//! key the delegates fill and this row's writer reads `home`, `no_assets` and
-//! `verbose` alone. `skip_bad_assets`, `creators`, `exclude`, `exclude_folders`
-//! and `check_permissions` arrive parsed and unread; P5.68a (Q685) reads them,
-//! with the `--exclude` and `--excludefolders` skips at 170–186 and 278–291, the
-//! permission filter at 324–345, `--skipbadassets` and `--creators` in the item
-//! body, and the gatherer's members. The assignment is the rows' own, not this
+//! key the delegates fill and this row's writer reads `home`, `no_assets`,
+//! `skip_bad_assets` and `verbose`. `skip_bad_assets` is read only to combine into
+//! `SaveAssets` at 352–359, for `assets_included` and the "Not saving" branch;
+//! `creators`, `exclude`, `exclude_folders` and `check_permissions` arrive parsed
+//! and unread, and P5.68a (Q685) reads them, with the `--exclude` and
+//! `--excludefolders` skips at 170–186 and 278–291, the permission filter at
+//! 324–345, `--skipbadassets`'s gatherer half and `--creators` in the item body,
+//! and the gatherer's members. The assignment is the rows' own, not this
 //! comment's: P5.68a's row names `--creators` among the six options its row
 //! reproduces, and `Serialize` 280–281's `creators` branch — the item's own
 //! `CreatorData` when the key is present, ahead of the `--home` tail this row
@@ -346,7 +350,13 @@ pub fn save_iar<W: Write>(
     inventory: &mut impl IarSaveInventory,
 ) -> Result<IarSaveReport, IarSaveError> {
     let mut notices = Vec::new();
-    let save_assets = !options.no_assets;
+    // `Execute` 352–359 sets `SaveAssets` in two steps: `noassets` clears it,
+    // then `skipbadassets` sets it back and raises `SkipBadAssets`. So a line
+    // carrying both leaves `SaveAssets` true, and `assets_included` and the
+    // "Not saving" branch below follow the combined value, not `no_assets`
+    // alone. The gatherer the `SkipBadAssets` half steers is P5.68a's; this row
+    // writes no assets either way.
+    let save_assets = options.skip_bad_assets || !options.no_assets;
 
     // 373–402: the root folder, the path's components, the trailing wildcard and
     // the rebuilt path.
@@ -477,7 +487,8 @@ pub fn save_iar<W: Write>(
     // save_replay.rs` names them as the one family this row does not reproduce;
     // reproducing them needs the `AssetType` names, the gatherer's skip table and
     // an asset service, none of which this row has. The only line the branch
-    // leaves is the one the `--noassets` half logs.
+    // leaves is the `SaveAssets`-false one, which 352–359 makes `--noassets`
+    // without `--skipbadassets`.
     if !save_assets {
         writer.notices.push(Notice::debug(
             "[INVENTORY ARCHIVER]: Not saving assets since --noassets was specified",
@@ -1128,7 +1139,7 @@ mod tests {
     use super::super::IarSaveInventory;
     use super::super::save_console::SaveIarCommand;
     use super::super::save_replay::{argv, fixture, seed};
-    use super::super::testrig::{LIMIT_TEST, MemoryInventory, limit_hits};
+    use super::super::testrig::{LIMIT_TEST, MemoryInventory, TestAccounts, limit_hits};
     use super::*;
     use flate2::read::GzDecoder;
     use sha2::{Digest, Sha256};
@@ -1636,5 +1647,99 @@ mod tests {
             before + 1,
             "the refusal left no readout under its id"
         );
+    }
+
+    /// `Execute` 352–359 sets `SaveAssets` in two steps — `noassets` clears it,
+    /// `skipbadassets` sets it back — so the combined value, not `no_assets`
+    /// alone, decides `assets_included` and the "Not saving" line. The fixture
+    /// records `--noassets` on its own, so the replay cannot see the combination;
+    /// this drives `save_iar` over all four flag pairs and reads both observables
+    /// back. The expected values are the pin's own truth table: the constructor
+    /// sets `SaveAssets = true` at 134, 352–353 clears it on `noassets` and
+    /// 355–359 sets it back on `skipbadassets`, so both flags together leave it
+    /// true and the `else` at 485–490 logs the "Not saving" line only when it is
+    /// false — that is, `--noassets` without `--skipbadassets`.
+    #[test]
+    fn the_two_asset_flags_combine_the_way_the_pin_orders_them() {
+        let user = test_user();
+        // (no_assets, skip_bad_assets, assets_included, "Not saving" line logged)
+        let table = [
+            (false, false, true, false),
+            (true, false, false, true),
+            (false, true, true, false),
+            (true, true, true, false),
+        ];
+        for (no_assets, skip_bad_assets, want_assets, want_line) in table {
+            let mut inventory = MemoryInventory::new();
+            inventory.seed_folder(root_of(&user));
+            let options = IarSaveOptions {
+                no_assets,
+                skip_bad_assets,
+                ..Default::default()
+            };
+            let mut out = Vec::new();
+            let report = save_iar(&mut out, &options, &user, "/", &mut inventory)
+                .unwrap_or_else(|error| panic!("the save failed with {error}"));
+            let included = report
+                .control_file
+                .contains("<assets_included>True</assets_included>");
+            assert_eq!(
+                included, want_assets,
+                "no_assets={no_assets} skip_bad_assets={skip_bad_assets}: assets_included is {} and the pin writes {}",
+                if included { "True" } else { "False" },
+                if want_assets { "True" } else { "False" }
+            );
+            let line = report.notices.iter().any(|notice| {
+                notice.message
+                    == "[INVENTORY ARCHIVER]: Not saving assets since --noassets was specified"
+            });
+            assert_eq!(
+                line, want_line,
+                "no_assets={no_assets} skip_bad_assets={skip_bad_assets}: the port {} the Not-saving line and the pin {}",
+                if line { "logs" } else { "does not log" },
+                if want_line { "logs" } else { "does not log" }
+            );
+        }
+    }
+
+    /// The `SaveIarParse::Option` arm maps a raised `OptionException` into the
+    /// report's `option_exception`, and no fixture case drives it — the grammar
+    /// lines run `parse_save_iar` directly, so the mapping from parse exception to
+    /// report never runs through one. This drives the whole command over a line the
+    /// fixture records the pin raising on and reads the mapping back, so the path
+    /// from a raised exception to the report is exercised. The expected text is the
+    /// fixture's own, recorded from the pin's `NDesk.Options` parse; the report
+    /// carries the bare message and the recording the `NDesk.Options.OptionException: `
+    /// prefix beside it.
+    #[test]
+    fn a_raised_option_exception_reaches_the_report() {
+        let document = fixture();
+        let grammar = document["grammar"]
+            .as_array()
+            .unwrap_or_else(|| panic!("the fixture lists no grammar lines"));
+        let (command, recorded) = grammar
+            .iter()
+            .find_map(|line| {
+                let exception = line["parse"]["exception"].as_str()?;
+                Some((argv(line, "option-exception"), exception.to_owned()))
+            })
+            .expect("the fixture records no raising grammar line");
+        let args: Vec<&str> = command.iter().map(String::as_str).collect();
+        let mut inventory = MemoryInventory::new();
+        let mut accounts = TestAccounts::new(Vec::new(), Vec::new());
+        let mut out = Vec::new();
+        let report = save_iar_command(&args, &mut out, &mut inventory, &mut accounts)
+            .expect("the option exception leaves the handler as an Ok report");
+        let want = recorded
+            .strip_prefix("NDesk.Options.OptionException: ")
+            .unwrap_or_else(|| panic!("the recorded exception has no NDesk prefix: {recorded}"));
+        assert_eq!(
+            report.option_exception.as_deref(),
+            Some(want),
+            "the report's option exception differs from the pin's"
+        );
+        assert!(report.members.is_empty(), "the raised line wrote members");
+        assert!(report.outcome.is_none(), "the raised line fired an event");
+        assert!(out.is_empty(), "the raised line wrote to the stream");
     }
 }
