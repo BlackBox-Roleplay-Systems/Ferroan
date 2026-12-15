@@ -1881,7 +1881,10 @@ mod tests {
         // 611, 624 and 636 compare `count >= cap` with no `> 0` gate, unlike
         // the NPC cap's (`NPCModule.cs` 162–166), where a configured 0 and a
         // negative value are both unlimited. Here both refuse the first bot.
-        // The oracle's `caps-configured` scenario records both from the pin.
+        // The oracle records the boundary pairs at the defaults and at a
+        // configured 2, but configures no cap of 0 or a negative value, so the
+        // refusal below rests on this reading of the source, not on a recorded
+        // verdict.
         for cap in [0, -1, i32::MIN] {
             let mut config = enabled();
             config.max_per_region = cap;
