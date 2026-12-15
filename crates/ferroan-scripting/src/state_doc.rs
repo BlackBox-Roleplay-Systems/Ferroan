@@ -1956,8 +1956,15 @@ fn escape_attr(text: &str, out: &mut String) {
 
 /// The document under construction: the text, the bytes charged against
 /// [`STATE_DOC_BYTES`] and the typed values charged against [`STATE_VALUES`].
-/// Every push is charged before it grows the string, the way the codec charges
-/// before it writes, so a refusal allocates nothing past the bound.
+/// Every push is charged with the exact length it appends, so a document the
+/// writer returns is one the bound accepts. The charge follows the text
+/// instead of reserving for it: `attribute` and the value's text build their
+/// escaped copy and charge what they built, so a refusal can leave one
+/// escaped copy of the overflowing text allocated. That copy is bounded by
+/// the input it came from — the writer's own bounds reach every string that
+/// enters it — and not by [`STATE_DOC_BYTES`], which is why the claim here is
+/// that a returned document fits the bound, not that nothing is allocated
+/// along the way.
 struct Doc {
     out: String,
     bytes: u64,
@@ -2100,6 +2107,20 @@ fn write_value(
     doc.charge_value()?;
     doc.open(tag)?;
     doc.attribute("type", value.type_name())?;
+    if let StateValue::List(items) = value
+        && items.is_empty()
+    {
+        // `GetXMLObject` (`XMRInstCapture.cs` 321-339) creates the element,
+        // sets `type="list"` and appends no child for an empty list, so
+        // `OuterXml` answers the self-closing form the recording's
+        // `Permissions` and `DetectParams` rows prove — not
+        // `<param type="list"></param>`, which a writer that opens children
+        // unconditionally produces. Both readers accept the shape the writer
+        // emits: the pin's iterates the `<item>` children and finds none
+        // (`ExtractXMLObjectValue`, `XMRInstCtor.cs` 1336-1339), and so does
+        // this crate's.
+        return doc.close_empty();
+    }
     doc.open_children()?;
     if let StateValue::List(items) = value {
         for item in items {
@@ -4660,6 +4681,12 @@ mod write_tests {
         );
         let (snapshot, tail) = rest.split_once("</Snapshot>").expect("the closing tag");
         // The blob the writer assembled, base64-encoded the standard way.
+        // What this pins is the encoder and the blob `write_xml_state` handed
+        // it: both sides come from `write_migrate_out_blob`, so a wrong blob
+        // moves them together and the assertion would still pass. The blob's
+        // own content has its outside authority in
+        // `tests/state_write_oracle.rs`, which compares the whole document
+        // against the pin's capture byte for byte.
         let blob = write_migrate_out_blob(None, false, 0, -1, [None; 11], -1).unwrap();
         assert_eq!(snapshot, STANDARD.encode(&blob), "the Snapshot text");
         assert!(tail.starts_with("<Running>True</Running>"));
@@ -4884,6 +4911,76 @@ mod write_tests {
         let parsed = parse(doc.as_bytes()).unwrap();
         assert!(parsed.detect.is_empty());
         assert_eq!(parsed.detect_skipped, 0);
+    }
+
+    /// An empty list writes the self-closing element the pin's `GetXMLObject`
+    /// answers for it — `XMRInstCapture.cs` 321-339 creates the element, sets
+    /// `type="list"` and appends no child for an empty list, so `OuterXml`
+    /// gives `<param type="list" />` — and not `<param type="list"></param>`,
+    /// which a writer that opens children unconditionally produces. A plugin
+    /// entry carries the same value under the same rule, a list with one item
+    /// still opens children, and both shapes read back as an empty list or an
+    /// item rather than a refusal.
+    #[test]
+    fn an_empty_list_writes_the_self_closing_element() {
+        let params = vec![StateValue::List(Vec::new())];
+        let queue = vec![WriteEvent {
+            name: "touch_start",
+            params: &params,
+            detect: &[],
+        }];
+        let state = XmlState {
+            queue: &queue,
+            ..minimal()
+        };
+        let doc = write_xml_state(&state).unwrap();
+        assert!(doc.contains(r#"<param type="list" />"#), "{doc}");
+        assert!(!doc.contains(r#"<param type="list">"#), "{doc}");
+
+        // The shape reads back as the empty list the pin's own reader answers
+        // for it (`ExtractXMLObjectValue`, `XMRInstCtor.cs` 1336-1339).
+        let parsed = parse(doc.as_bytes()).unwrap();
+        assert_eq!(parsed.queue.len(), 1);
+        assert_eq!(parsed.queue[0].params.len(), 1);
+        assert!(
+            matches!(&parsed.queue[0].params[0], ParamValue::List(items) if items.is_empty()),
+            "{:?}",
+            parsed.queue[0].params[0]
+        );
+
+        // A plugin entry is the same element under a different tag.
+        let plugins = vec![StateValue::List(Vec::new())];
+        let state = XmlState {
+            plugins: &plugins,
+            ..minimal()
+        };
+        let doc = write_xml_state(&state).unwrap();
+        assert!(doc.contains(r#"<plugin type="list" />"#), "{doc}");
+        assert!(!doc.contains(r#"<plugin type="list">"#), "{doc}");
+
+        // The branch is for the empty list alone: one item opens children.
+        let params = vec![StateValue::List(vec![StateValue::Int(7)])];
+        let queue = vec![WriteEvent {
+            name: "touch_start",
+            params: &params,
+            detect: &[],
+        }];
+        let state = XmlState {
+            queue: &queue,
+            ..minimal()
+        };
+        let doc = write_xml_state(&state).unwrap();
+        assert!(doc.contains(r#"<param type="list">"#), "{doc}");
+        assert!(
+            doc.contains(r#"<item type="System.Int32">7</item>"#),
+            "{doc}"
+        );
+        let parsed = parse(doc.as_bytes()).unwrap();
+        assert!(
+            matches!(&parsed.queue[0].params[0], ParamValue::List(items) if items.len() == 1),
+            "{:?}",
+            parsed.queue[0].params[0]
+        );
     }
 
     /// The optional elements sit where `GetExecutionState` puts them
