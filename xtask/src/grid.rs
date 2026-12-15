@@ -2808,7 +2808,6 @@ fn copy_sqlite_fixture(name: &str, dest: &Path) -> Result<(), String> {
     })
 }
 
-#[cfg(target_os = "linux")]
 /// The grid-service probe of a `--rust grid` run (Q29f), taken while both
 /// regions are still up.
 ///
@@ -3026,6 +3025,7 @@ fn xml_int(body: &str, tag: &str) -> Option<i32> {
     body[start..end].parse().ok()
 }
 
+#[cfg(target_os = "linux")]
 fn griduser_snapshot(
     scenario: &str,
     rust_griduser: bool,
