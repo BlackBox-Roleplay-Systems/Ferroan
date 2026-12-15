@@ -1,8 +1,8 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 //
-// iwGetLinkInventoryKey (P4.G16.1's worked example for Q557, via Q432d
-// need 4): the caller's own item id rides the scene call's owner and item
+// iwGetLinkInventoryKey (Q432d's worked example for need 4 — Q557,
+// P4.G27.1): the caller's own item id rides the scene call's owner and item
 // (the pin's `m_host` and `m_itemID`), and the answer is the asset key
 // text — a zero key when the selection has no match, silently. The pin
 // declares the call at two layers that disagree: its grammar names

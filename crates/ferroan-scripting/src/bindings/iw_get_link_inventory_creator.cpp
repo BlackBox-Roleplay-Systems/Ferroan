@@ -1,8 +1,8 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 //
-// iwGetLinkInventoryCreator (P4.G16.1's worked example for Q558, via Q432d
-// need 4): the answer that carries a shout. The pin's body (LSLSystemAPI.cs
+// iwGetLinkInventoryCreator (Q432d's worked example for need 4 — Q558,
+// P4.G27.2): the answer that carries a shout. The pin's body (LSLSystemAPI.cs
 // 6031-6042 at Pin10 7dbaf74dd6) lists `GetLinkParts(linknumber)` and
 // answers empty silently when the selection holds no prim; else the first
 // item named `item` answers its `CreatorID`, and a miss answers the empty
