@@ -9875,6 +9875,86 @@ print(ll.UnescapeURL(\"%FF%41\"))
         assert_quiet(&notes);
     }
 
+    /// A drive with no head in hand leaves the previous array standing
+    /// (Q494). The pin sets `RunningEvent` when a handler starts and clears
+    /// it nowhere but a reset and a restore, so a script that parks inside a
+    /// touch handler and is resumed off the sleep heap still reads the event
+    /// it parked on — `GetDetect` reads `RunningEvent?.DetectVars`
+    /// (`LSLSystemAPI.cs` 5196-5199) and nothing between the park and the
+    /// resume replaces the event. The touch's record is therefore still what
+    /// the session answers after the resume drive runs, and an arm that
+    /// published the empty array on a headless drive would lose it. Every
+    /// other test this row adds reads during an object head's drive, after a
+    /// non-object head, or before any publication at all, so all of them
+    /// would stay green.
+    #[test]
+    fn a_parked_handler_keeps_the_array_its_event_published() {
+        let mut thread = ScriptThread::start().unwrap();
+        let item_id = item(779);
+        let source = b"default {\
+            state_entry() { }\
+            touch_start(integer count) {\
+                llSay(0, \"touched\");\
+                llSleep(0.2);\
+                llSay(0, \"woke\");\
+            }\
+        }";
+        let (sink, notes) = channel_sink();
+        let t0 = 5_000u64;
+        thread.set_region_clock(Some(t0)).unwrap();
+        thread
+            .region_start(
+                item_id,
+                asset(779),
+                source,
+                executor::CHANGED_REGION_START,
+                true,
+                sink,
+                test_routing(),
+                None,
+            )
+            .unwrap();
+        thread
+            .post_object(
+                item_id,
+                ObjectPost {
+                    event: ObjectEvent::TouchStart,
+                    grab_update: false,
+                    pos: [30.25, 61.5, 44.75],
+                    detect: DetectVars::one(DetectRecord {
+                        key: "00000000-0000-0000-0000-000000000494".to_owned(),
+                        ..DetectRecord::default()
+                    }),
+                },
+            )
+            .unwrap();
+        let runtime = thread.shared_runtime();
+        // The touch's own drive: it publishes the post's record, says, and
+        // parks on the sleep with the posted queue empty behind it.
+        thread.set_region_clock(Some(t0)).unwrap();
+        assert_eq!(collect_says(&notes, 1), vec![say(0, b"touched")]);
+        let parked = runtime
+            .detect(SessionId::Item(item_id))
+            .expect("the touch's drive published one");
+        assert_eq!(parked.len(), 1, "the touch's record is not published");
+        // The resume drive, which has no head: the queue is empty behind the
+        // parked handler, so the arm publishes nothing and the record above
+        // is still what the session answers.
+        thread.set_region_clock(Some(t0 + 1000)).unwrap();
+        assert_eq!(collect_says(&notes, 1), vec![say(0, b"woke")]);
+        let resumed = runtime
+            .detect(SessionId::Item(item_id))
+            .expect("the resume drive published nothing and the touch's array stands");
+        assert_eq!(resumed.len(), 1, "the park lost the touch's record");
+        assert_eq!(
+            resumed.key(0),
+            "00000000-0000-0000-0000-000000000494",
+            "the resume drive answered a different record"
+        );
+        assert_quiet(&notes);
+        thread.stop().unwrap();
+    }
+
     /// A resumed drive that says and then faults hands the say on first,
     /// once, then the fault: the pin's `llSay` publishes the message inside
     /// the call (`LSLSystemAPI.cs` 1542), so the later fault does not take
