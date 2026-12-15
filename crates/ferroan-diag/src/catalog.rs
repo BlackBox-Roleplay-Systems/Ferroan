@@ -183,6 +183,14 @@ pub const NPC_NAME_BYTES: &str = "region.npc-name-bytes";
 /// there, `Util.cs` 2880-2883). Charged before the name is folded, hashed or
 /// kept, under the route `bot.create`.
 pub const BOT_OUTFIT_NAME_BYTES: &str = "region.bot-outfit-name-bytes";
+/// Waypoints one `SetBotNavigationPoints` call may carry (Q634). The pin reads
+/// no cap: `BotManager.cs` 628 keeps the list as given and the nav poll walks
+/// it (749–837). The parallel travel-mode list (629, read per index at
+/// 706–708) rides the same script input and is charged against the same bound;
+/// Ferroan refuses either list past the cap before any of it is kept. 1024 is
+/// far past any patrolled route and bounds the teleport chain's recursion
+/// (713–720) at the same number. Charged under the route `bot.navigation`.
+pub const BOT_NAV_POINTS: &str = "region.bot-nav-points";
 pub const REGION_PENDING_UPLOADS: &str = "region.pending-uploads";
 pub const REGION_AGENT_UPLOADS: &str = "region.agent-uploads";
 pub const REGION_CAP_BODY_BYTES: &str = "region.cap-body-bytes";
@@ -358,6 +366,13 @@ pub const GRID_NAME_BYTES: &str = "grid.name-bytes";
 /// refuses past the rows one regions lookup can return, because a larger value
 /// cannot answer more rows than `regions.results` allows.
 pub const GRID_SEARCH_MAX: &str = "grid.search-max";
+
+/// The area of the snapped `get_region_range` box, in 256 m region cells. C#
+/// reads any four `Int32` world coordinates; Ferroan refuses a box spanning
+/// more than 1,048,576 cells (1024 x 1024, a 256 km x 256 km area), because
+/// the store answers at most `regions.results` rows from any box and no map or
+/// grid client asks for a world-sized one.
+pub const GRID_RANGE_AREA: &str = "grid.range-area";
 
 /// Rows one `Friends` read may return. C#'s plugins return every row the query
 /// finds; Ferroan refuses past this, because the reply copies every row.
