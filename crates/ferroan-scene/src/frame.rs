@@ -14411,10 +14411,25 @@ impl Scene {
     /// the prim is not the root prim it is offset by the root's rotation" —
     /// sets the root's rotation (`UpdateGroupRotationR`) or, on a child, the
     /// root's rotation times the one given; `ScriptSleep(200)` follows either
-    /// way (docs/found/Q497.md). What the `RotationOffset` setter stores is the
-    /// normalised rotation (`pin_normalize`): a no-op on the root's
-    /// `NormalizedRot`, a real step on the child's product. The frame applies
-    /// it through the stored scene's own change path (D39).
+    /// way (docs/found/Q497.md).
+    ///
+    /// What a part's `RotationOffset` reads back is not what the setter's
+    /// `Normalize` leaves in `m_rotationOffset` on a root. The recording
+    /// (`fixtures/script-oracle/position.txt`, the pin's own engine) settles it:
+    /// the root section's `root-rot after` for `llSetRot(<0, 0, 2, 2>)` is
+    /// `NormalizedRot`'s output `0 0 0.70710677 0.70710677` (0x3F3504F3), while
+    /// the linkset child's `child-rot after` is the normalised product
+    /// `0 0 0.7071068 -0.7071068` (0x3F3504F4). The root's `RotationOffset`
+    /// getter (`SceneObjectPart.cs` 1000-1011) returns the physics actor's
+    /// `Orientation` for a root (`_parentID == 0`) with an actor, and the
+    /// setter (1012-1043) assigns that actor the written `value` while it
+    /// normalises the separate `m_rotationOffset` field — so a root reads back
+    /// the value written, `NormalizedRot`'s output, without the setter's second
+    /// normalise, and a child reads back the normalised `m_rotationOffset`. A
+    /// drive against the real `SceneObjectPart` outside a scene (no actor)
+    /// normalises the root too; the recording is the in-scene observable, and
+    /// it is what the frame stores (docs/found/Q497.md). The frame applies it
+    /// through the stored scene's own change path (D39).
     fn scene_set_rot(&self, call: &SceneCall) -> SceneAnswer {
         let gone = SceneAnswer::Value(SceneValue::Void);
         let Some(local_id) = self.scene_owner_local(&call.owner) else {
@@ -14433,15 +14448,14 @@ impl Scene {
         }
         let rot = normalized_rot([x, y, z, w]);
         let (kind, rotation) = if pose.is_root {
-            // `UpdateGroupRotationR`: the root's rotation, the children's local
-            // rotations unchanged (their world rotations follow the root).
-            (
-                object_change::GROUP | object_change::ROTATION,
-                pin_normalize(rot),
-            )
+            // `UpdateGroupRotationR`: the root reads back the value written,
+            // `NormalizedRot`'s output, not the setter's re-normalised field
+            // (the recording's `root-rot after`), the children's local rotations
+            // unchanged (their world rotations follow the root).
+            (object_change::GROUP | object_change::ROTATION, rot)
         } else {
             // The root's rotation times the one given, then the setter's
-            // normalise.
+            // normalise the child reads back.
             (
                 object_change::ROTATION,
                 pin_normalize(crate::obb::quat_mul(pose.root_rotation, rot)),
@@ -14471,7 +14485,17 @@ impl Scene {
     /// (docs/found/Q497.md). It carries no in-transit gate of its own —
     /// `UpdateRotation` runs on any part — and on a child sets the
     /// `RotationOffset` directly, where `llSetRot` offsets it by the root's; on
-    /// the root it is the same write `llSetRot` makes. The frame applies it
+    /// the root it is the *identical* write `llSetRot` makes
+    /// (`UpdateRotation(NormalizedRot(input))` on the root part, `m_host` being
+    /// the root), so it reads back the same value the recording fixes for the
+    /// root (`scene_set_rot`'s comment): `NormalizedRot`'s output, not the
+    /// setter's re-normalised field. A child reads back the setter's normalise
+    /// of what was written. The recording does not distinguish this root case
+    /// on its own — case 14's read is the engine's five-fractional-digit
+    /// `(string)` cast, which cannot tell the two forms apart, and the root's
+    /// stored value is overwritten by case 15's `llSetRot` before the
+    /// bit-exact after-read — so the consistency rests on the two handlers
+    /// sharing one write path (docs/found/Q497.md). The frame applies it
     /// through the stored scene's own change path (D39).
     fn scene_set_local_rot(&self, call: &SceneCall) -> SceneAnswer {
         let gone = SceneAnswer::Value(SceneValue::Void);
@@ -14484,7 +14508,12 @@ impl Scene {
         let Some([x, y, z, w]) = call.args.rotations.first().copied() else {
             return SceneAnswer::Failed("llSetLocalRot arrived without its rotation".into());
         };
-        let rotation = pin_normalize(normalized_rot([x, y, z, w]));
+        let normalized = normalized_rot([x, y, z, w]);
+        let rotation = if pose.is_root {
+            normalized
+        } else {
+            pin_normalize(normalized)
+        };
         let kind = if pose.is_root {
             object_change::GROUP | object_change::ROTATION
         } else {
@@ -19348,6 +19377,7 @@ mod tests {
     mod object_animation_replay;
     mod object_details_replay;
     mod ossl_info_replay;
+    mod position_replay;
     mod probes;
     mod region_identity_replay;
     mod scale_replay;

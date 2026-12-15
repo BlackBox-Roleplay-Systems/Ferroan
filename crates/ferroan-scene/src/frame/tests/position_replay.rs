@@ -1,0 +1,762 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
+//! Q497's ten pose calls against the pin:
+//! `fixtures/script-oracle/position.txt`, written by `tools/script-oracle`
+//! from a real Phlox engine on the Tranquillity pin, replayed here on the
+//! Ferroan frame through the region-start path — the entry the production
+//! region start runs and the entry the bridge's part owner serves (D39: the
+//! frame owns the scene state, and the script thread blocks for the answer
+//! while this frame thread answers its own request loop).
+//!
+//! The recording holds three sections, one per part state: the root prim's
+//! own pose read and written, the physical prim's `llSetRegionPos` no-op
+//! beside its `llSetPos` move, and the linkset child's own pose with the
+//! root's turn and the root-rotation product. Every position case's answer
+//! is the pin's exact text (the script's own F and V functions), said with
+//! `llSay` on channel 0, so an answer one ulp off, a clamp taken to a
+//! different bound, a write that landed on the wrong part or nowhere, all
+//! fail the compare byte for byte. The three rotation reads ride the
+//! engine's `(string)` cast in the said text; the two rotation writes ride
+//! the bit-exact `root-rot`/`child-rot` direct reads the recording carries
+//! around each run, compared with `to_bits()` — LSL exposes no exact
+//! rotation text, so the writes cannot ride the say channel.
+//!
+//! `position.lsl` is the script the recording is of and `position-cases.txt`
+//! the name and expression of every case; the recording's own `script` line
+//! ties the two to the said lines, and `position.sha256` covers the
+//! recording.
+//!
+//! The rules the recording cannot carry are tested beside the replay — the
+//! gone part's null-host answer (D181), which a recording cannot drive
+//! because a part derezzed before its script rezzes never runs it at all.
+
+use super::*;
+use ferroan_scripting::{RegionNote, SceneArgs, SessionId};
+
+/// The pin the recording is of (REFERENCES.md, `OpenSim-Tranquillity`).
+const POSITION_PIN: &str = "7dbaf74dd6d4c520d31875b7e37a31fade29323a";
+
+/// The longest the replay waits for the frame's say note. The start answer
+/// itself is the region start's own wait; the note rides the same channel.
+const POSITION_WAIT: Duration = Duration::from_secs(30);
+
+/// The recorded part ids and item ids of the replay, distinct per section.
+const POSITION_ROOT_UUID: u128 = 0x4970_0001;
+const POSITION_CHILD_UUID: u128 = 0x4970_0002;
+const POSITION_ITEM_ROOT: u128 = 0x4970_0011;
+const POSITION_ITEM_PHYSICAL: u128 = 0x4970_0012;
+const POSITION_ITEM_CHILD: u128 = 0x4970_0013;
+
+/// The prim's placement (Position.cs `PositionRootAt`), the linkset root's
+/// turn (Position.cs `PositionRootRot`, 180 degrees about Z — exact, and its
+/// product with the child's normalised rotation stays axis-aligned) and the
+/// child's offset (Position.cs `PositionChildOffset`).
+const POSITION_ROOT_AT: [f32; 3] = [128.0, 128.0, 30.0];
+const POSITION_ROOT_ROT: [f32; 4] = [0.0, 0.0, 1.0, 0.0];
+const POSITION_CHILD_OFFSET: [f32; 3] = [4.0, 0.0, 0.0];
+
+/// The flat ground under every section (Position.cs `PositionGround`): the
+/// height `llSetRegionPos` clamps to, and the height the just-below case
+/// (19.95) is measured against.
+const POSITION_GROUND: f32 = 20.0;
+
+/// `PrimFlags.Physics` — the bit the physical section's part carries and
+/// `llSetRegionPos`'s no-op reads (stored_scene's own `PHYSICS`).
+const POSITION_PHYSICS: u32 = 1;
+
+/// Identity: the rotation every section's part starts at.
+const POSITION_IDENTITY: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
+
+/// The section the parse is filling: every line but `pin` belongs to the
+/// section above it, and a line before any section fails the test.
+fn current_section(sections: &mut [PositionSection]) -> &mut PositionSection {
+    sections
+        .last_mut()
+        .expect("a position.txt line before any section")
+}
+
+/// One recorded section: its name, its said bytes in case order, the part
+/// rotations it records around its run, and the queue the run left.
+struct PositionSection {
+    name: String,
+    says: Vec<Vec<u8>>,
+    root_before: Option<[f32; 4]>,
+    root_after: Option<[f32; 4]>,
+    child_before: Option<[f32; 4]>,
+    child_after: Option<[f32; 4]>,
+    queue: Option<usize>,
+}
+
+/// The recording and its two input files, every tie checked: the digest over
+/// the recording, the pin, the engine, the script hash per section, and the
+/// shape — three sections in the order the oracle runs them, one said line
+/// per case per section, an empty queue, the root's rotation around every
+/// run and the child's around the linkset's.
+struct PositionRecording {
+    script: &'static str,
+    cases: Vec<(String, String)>,
+    sections: Vec<PositionSection>,
+}
+
+impl PositionRecording {
+    fn section(&self, name: &str) -> &PositionSection {
+        self.sections
+            .iter()
+            .find(|section| section.name == name)
+            .unwrap_or_else(|| panic!("the recording holds no {name} section"))
+    }
+}
+
+fn position_recording() -> PositionRecording {
+    let text = include_str!("../../../../../fixtures/script-oracle/position.txt");
+    let digest = include_str!("../../../../../fixtures/script-oracle/position.sha256");
+    assert_eq!(
+        position_sha256(text.as_bytes()),
+        digest.trim(),
+        "the digest does not cover the recording"
+    );
+    let script = include_str!("../../../../../fixtures/script-oracle/position.lsl");
+    let script_hash = position_sha256(script.as_bytes());
+    let cases_text = include_str!("../../../../../fixtures/script-oracle/position-cases.txt");
+    let cases: Vec<(String, String)> = cases_text
+        .lines()
+        .map(|line| {
+            let (name, expr) = line
+                .split_once('\t')
+                .unwrap_or_else(|| panic!("a case line has no tab: {line}"));
+            (name.to_owned(), expr.to_owned())
+        })
+        .collect();
+    assert!(!cases.is_empty(), "the case list is empty");
+
+    let mut sections: Vec<PositionSection> = Vec::new();
+    for line in text.lines() {
+        let mut words = line.split(' ');
+        match words.next() {
+            Some("pin") => {
+                assert_eq!(
+                    words.next(),
+                    Some(POSITION_PIN),
+                    "position.txt is not the recording at the pin"
+                );
+                assert!(words.next().is_none(), "a pin line has extra words");
+            }
+            Some("section") => {
+                let name = words
+                    .next()
+                    .unwrap_or_else(|| panic!("a section line has no name"));
+                assert!(words.next().is_none(), "a section line has extra words");
+                sections.push(PositionSection {
+                    name: name.to_owned(),
+                    says: Vec::new(),
+                    root_before: None,
+                    root_after: None,
+                    child_before: None,
+                    child_after: None,
+                    queue: None,
+                });
+            }
+            Some("engine") => {
+                assert_eq!(
+                    words.next(),
+                    Some("InWorldz.Phlox"),
+                    "position.txt was not recorded on the pinned Phlox engine"
+                );
+                assert!(words.next().is_none(), "an engine line has extra words");
+            }
+            Some("script") => {
+                let hash = words
+                    .next()
+                    .unwrap_or_else(|| panic!("a script line has no hash"));
+                assert_eq!(
+                    hash, script_hash,
+                    "a position.txt section is not the recording of position.lsl"
+                );
+                assert!(words.next().is_none(), "a script line has extra words");
+            }
+            Some("said") => {
+                let channel: i32 = words
+                    .next()
+                    .expect("a said line has no channel")
+                    .parse()
+                    .expect("the said channel is a number");
+                let bytes = hex_decode(words.next().expect("a said line has no hex"));
+                assert!(words.next().is_none(), "a said line has extra words");
+                assert_eq!(channel, 0, "the recording holds a say on channel {channel}");
+                current_section(&mut sections).says.push(bytes);
+            }
+            Some("root-rot") => {
+                let when = words
+                    .next()
+                    .expect("a root-rot line has no before or after");
+                let value = rot_quad(&mut words, "root-rot");
+                let section = current_section(&mut sections);
+                match when {
+                    "before" => section.root_before = Some(value),
+                    "after" => section.root_after = Some(value),
+                    other => panic!("unknown root-rot {other} in position.txt"),
+                }
+            }
+            Some("child-rot") => {
+                let when = words
+                    .next()
+                    .expect("a child-rot line has no before or after");
+                let value = rot_quad(&mut words, "child-rot");
+                let section = current_section(&mut sections);
+                match when {
+                    "before" => section.child_before = Some(value),
+                    "after" => section.child_after = Some(value),
+                    other => panic!("unknown child-rot {other} in position.txt"),
+                }
+            }
+            Some("queue") => {
+                let count: usize = words
+                    .next()
+                    .expect("a queue line has no count")
+                    .parse()
+                    .expect("the queue count is a number");
+                assert!(words.next().is_none(), "a queue line has extra words");
+                current_section(&mut sections).queue = Some(count);
+            }
+            _ => panic!("unknown line in position.txt: {line}"),
+        }
+    }
+
+    assert_eq!(
+        sections.len(),
+        3,
+        "the recording holds {} sections",
+        sections.len()
+    );
+    let names: Vec<&str> = sections.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(
+        names,
+        ["root", "physical", "linkset"],
+        "the recording's sections are not the three part states"
+    );
+    for (index, section) in sections.iter().enumerate() {
+        assert_eq!(
+            section.says.len(),
+            cases.len(),
+            "the {} section recorded {} says for {} cases",
+            section.name,
+            section.says.len(),
+            cases.len()
+        );
+        assert_eq!(
+            section.queue,
+            Some(0),
+            "the {} section left events in the queue",
+            section.name
+        );
+        assert!(
+            section.root_before.is_some() && section.root_after.is_some(),
+            "the {} section does not record the root's rotation around its run",
+            section.name
+        );
+        if index != 2 {
+            assert!(
+                section.child_before.is_none() && section.child_after.is_none(),
+                "the {} section records a child rotation outside the linkset",
+                section.name
+            );
+        }
+    }
+    let linkset = &sections[2];
+    assert!(
+        linkset.child_before.is_some() && linkset.child_after.is_some(),
+        "the linkset section does not record the child's rotation around its run"
+    );
+    PositionRecording {
+        script,
+        cases,
+        sections,
+    }
+}
+
+/// One stored part for the replay: a blank part with the given uuid at the
+/// given group position and rotation, the child's offset, and one running LSL
+/// item when it names one.
+fn position_part(
+    uuid: Uuid,
+    at: [f32; 3],
+    rotation: [f32; 4],
+    offset: [f32; 3],
+    flags: u32,
+    item: Option<u128>,
+) -> ObjectPart {
+    let mut part = crate::xml::blank_part();
+    part.uuid = uuid;
+    part.group_position = at;
+    part.rotation = rotation;
+    part.offset = offset;
+    part.flags = flags;
+    if let Some(item) = item {
+        let mut row = crate::xml::blank_item(1);
+        row.item_id = Uuid::from_u128(item);
+        row.inv_type = INV_TYPE_LSL;
+        row.running = true;
+        part.items.push(row);
+    }
+    part
+}
+
+/// A frame holding one group with the given parts over the flat 20.0 terrain
+/// and the one-parcel land. The parcel is what the pin's harness allows the
+/// in-region moves under from the other side: its `CanObjectEntry` facade has
+/// no permissions module registered (`Scene.Permissions.cs` 551-563 returns
+/// true with no handler), and the cover parcel carries the same grant on the
+/// frame's own path — `PermissionsModule.CanObjectEntry`'s same-parcel grant
+/// (`frame.rs`'s `can_object_entry`), which a frame without land would refuse.
+fn position_frame(parts: Vec<ObjectPart>) -> TerrainFrame {
+    let map = Heightmap::from_cells(256, 256, vec![POSITION_GROUND; 256 * 256]);
+    let parcels = crate::parcels::ParcelMap::test_cover(Uuid::nil(), 0);
+    TerrainFrame::with_object_settings(
+        Some(map),
+        Some(parcels),
+        Arc::new(vec![ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts,
+        }]),
+        None,
+        PhysicsScaleLimits::default(),
+        true,
+        true,
+        String::new(),
+        default_jolt_config().unwrap(),
+    )
+    .unwrap()
+}
+
+/// The region start of one stored item through the frame: the answer's says
+/// and the sink's notes. The start is the production path's — the frame's
+/// `StartRegionScript` handler, the script thread's region-start command with
+/// the part's owner as the scene context, and the scene calls answered here,
+/// on the frame thread, in frame order (D39).
+fn start_position_script(
+    frame: &TerrainFrame,
+    part: Uuid,
+    item: u128,
+    source: &str,
+) -> (Vec<HostSay>, Vec<HostSay>) {
+    let item = RegionScriptItem {
+        item_id: Uuid::from_u128(item),
+        part_id: part,
+        asset_id: Uuid::nil(),
+    };
+    let (tx, rx) = mpsc::channel();
+    let sink: RegionSink = Box::new(move |note| {
+        let _ = tx.send(note);
+    });
+    let outcome = frame
+        .start_region_script(item, source.as_bytes(), true, sink, shipped_layout())
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
+    let says = match outcome {
+        RegionScriptOutcome::Started {
+            says,
+            ran_state_entry,
+            finished,
+            ..
+        } => {
+            assert!(ran_state_entry, "state_entry did not run");
+            assert!(finished, "the region start did not finish");
+            says
+        }
+        other => panic!("the section did not start: {other:?}"),
+    };
+    let notes = match rx.recv_timeout(POSITION_WAIT) {
+        Ok(RegionNote::Says(says)) => says,
+        Ok(other) => panic!("the sink got {other:?}"),
+        Err(error) => panic!("no say note arrived: {error}"),
+    };
+    (says, notes)
+}
+
+/// The replay's read of one part's pose, through the stored scene's own read:
+/// the same layers the scene calls resolve through — runtime, then the posed
+/// overlay, then the admitted snapshot — so a pose the run's writes landed
+/// reads back. This is the read `scene_set_region_pos`'s own landing check
+/// makes; the frame carries no pose request, and the test is in the crate.
+fn read_pose(frame: &TerrainFrame, uuid: Uuid) -> crate::stored_scene::PartPose {
+    let local = frame
+        .objects
+        .local_id_of_uuid(uuid)
+        .unwrap_or_else(|| panic!("no live part carries {uuid}"));
+    frame
+        .objects
+        .part_pose(local)
+        .unwrap_or_else(|| panic!("the part {uuid} is not live"))
+}
+
+/// Every said line against the recording, byte for byte, each one named by
+/// its case: the answer, the channel and the order are all the pin's.
+fn assert_says(what: &str, cases: &[(String, String)], got: &[HostSay], recorded: &[Vec<u8>]) {
+    assert_eq!(
+        got.len(),
+        recorded.len(),
+        "the {what} section said {} lines, the pin recorded {}",
+        got.len(),
+        recorded.len()
+    );
+    assert_eq!(
+        got.len(),
+        cases.len(),
+        "the {what} section's says do not line up with the case list"
+    );
+    for (((name, _expr), say), want) in cases.iter().zip(got).zip(recorded) {
+        assert_eq!(say.channel, 0, "the case {name} did not say on channel 0");
+        assert_eq!(
+            &say.message,
+            want,
+            "case {name}: Ferroan says {:?}, the pin recorded {:?}",
+            String::from_utf8_lossy(&say.message),
+            String::from_utf8_lossy(want)
+        );
+    }
+}
+
+/// The root section: the prim's own pose — read, moved, region-moved and
+/// rotated — over the flat ground. The section's answers carry the pin's cap
+/// chain (the 10 m the unattached root's move stops at), the region-position
+/// answers (inside TRUE, off-region and past-the-edge FALSE without a move,
+/// well-below FALSE moved to ground, just-below TRUE moved to ground), all in
+/// the script's exact text; the two rotation writes ride the bit-exact
+/// after-read, `llSetRot`'s non-unit input being the last state-changing case.
+#[test]
+fn the_root_section_matches_the_phlox_recording() {
+    let recording = position_recording();
+    let section = recording.section("root");
+    let uuid = Uuid::from_u128(POSITION_ROOT_UUID);
+    let frame = position_frame(vec![position_part(
+        uuid,
+        POSITION_ROOT_AT,
+        POSITION_IDENTITY,
+        [0.0; 3],
+        0,
+        Some(POSITION_ITEM_ROOT),
+    )]);
+    let want_before = section
+        .root_before
+        .expect("the root section records the rotation before the run");
+    let before = read_pose(&frame, uuid);
+    assert!(
+        same_rot(before.local_rotation, want_before),
+        "the root's rotation before the run is {}, the recording's is {}",
+        rot_text(before.local_rotation),
+        rot_text(want_before)
+    );
+    let (says, notes) = start_position_script(&frame, uuid, POSITION_ITEM_ROOT, recording.script);
+    assert_says("root", &recording.cases, &says, &section.says);
+    assert_says("root sink", &recording.cases, &notes, &section.says);
+    let want_after = section
+        .root_after
+        .expect("the root section records the rotation after the run");
+    let after = read_pose(&frame, uuid);
+    assert!(
+        same_rot(after.local_rotation, want_after),
+        "the root's rotation after the run is {}, the recording's is {}",
+        rot_text(after.local_rotation),
+        rot_text(want_after)
+    );
+}
+
+/// The physical section: the pin's `llSetRegionPos` no-op (`group.UsesPhysics`
+/// answers FALSE, 2216) beside `llSetPos`, which carries no physics gate
+/// (7583-7601) and still moves the root. Every region case answers 0 and
+/// leaves the prim where llSetPos put it, so a Ferroan handler that gates
+/// llSetPos on physics, or that takes the root section's region answers as the
+/// physical ones, fails here and in the root section, by name.
+#[test]
+fn the_physical_section_matches_the_phlox_recording() {
+    let recording = position_recording();
+    let section = recording.section("physical");
+    let uuid = Uuid::from_u128(POSITION_ROOT_UUID);
+    let frame = position_frame(vec![position_part(
+        uuid,
+        POSITION_ROOT_AT,
+        POSITION_IDENTITY,
+        [0.0; 3],
+        POSITION_PHYSICS,
+        Some(POSITION_ITEM_PHYSICAL),
+    )]);
+    let want_before = section
+        .root_before
+        .expect("the physical section records the rotation before the run");
+    let before = read_pose(&frame, uuid);
+    assert!(
+        same_rot(before.local_rotation, want_before),
+        "the physical part's rotation before the run is {}, the recording's is {}",
+        rot_text(before.local_rotation),
+        rot_text(want_before)
+    );
+    let (says, notes) =
+        start_position_script(&frame, uuid, POSITION_ITEM_PHYSICAL, recording.script);
+    assert_says("physical", &recording.cases, &says, &section.says);
+    assert_says("physical sink", &recording.cases, &notes, &section.says);
+    let want_after = section
+        .root_after
+        .expect("the physical section records the rotation after the run");
+    let after = read_pose(&frame, uuid);
+    assert!(
+        same_rot(after.local_rotation, want_after),
+        "the physical part's rotation after the run is {}, the recording's is {}",
+        rot_text(after.local_rotation),
+        rot_text(want_after)
+    );
+}
+
+/// The linkset section: the script's part is the child, and the pin's `m_host`
+/// is the part itself. The child answers its own local position and rotation
+/// and the root's; its world position is the root's group position plus its
+/// offset turned by the root's 180-degree rotation (AbsolutePosition 1367,
+/// the matrix form `obb::rotate_vec` transcribes); `llSetPos` on the child
+/// moves its offset within the 256 m cap; `llSetRegionPos` moves the group;
+/// `llSetRot` stores the root's rotation times the one given and
+/// `llSetLocalRot` the normalised one directly. The recording's root reads
+/// before and after and the child's around its run are the replay's four
+/// part-rotation compares; an owner that resolved to the root, a write that
+/// hit the group instead of the part, or a turn taken in the rewrite form that
+/// rounds differently, fails here.
+#[test]
+fn the_linkset_section_matches_the_phlox_recording() {
+    let recording = position_recording();
+    let section = recording.section("linkset");
+    let root_uuid = Uuid::from_u128(POSITION_ROOT_UUID);
+    let child_uuid = Uuid::from_u128(POSITION_CHILD_UUID);
+    let mut root = position_part(
+        root_uuid,
+        POSITION_ROOT_AT,
+        POSITION_ROOT_ROT,
+        [0.0; 3],
+        0,
+        None,
+    );
+    root.link_num = 1;
+    let mut child = position_part(
+        child_uuid,
+        POSITION_ROOT_AT,
+        POSITION_IDENTITY,
+        POSITION_CHILD_OFFSET,
+        0,
+        Some(POSITION_ITEM_CHILD),
+    );
+    child.link_num = 2;
+    let frame = position_frame(vec![root, child]);
+
+    let want_root_before = section
+        .root_before
+        .expect("the linkset section records the root's rotation before the run");
+    let want_child_before = section
+        .child_before
+        .expect("the linkset section records the child's rotation before the run");
+    let before_root = read_pose(&frame, root_uuid);
+    let before_child = read_pose(&frame, child_uuid);
+    assert!(
+        same_rot(before_root.local_rotation, want_root_before),
+        "the root's rotation before the run is {}, the recording's is {}",
+        rot_text(before_root.local_rotation),
+        rot_text(want_root_before)
+    );
+    assert!(
+        same_rot(before_child.local_rotation, want_child_before),
+        "the child's rotation before the run is {}, the recording's is {}",
+        rot_text(before_child.local_rotation),
+        rot_text(want_child_before)
+    );
+
+    let (says, notes) =
+        start_position_script(&frame, child_uuid, POSITION_ITEM_CHILD, recording.script);
+    assert_says("linkset", &recording.cases, &says, &section.says);
+    assert_says("linkset sink", &recording.cases, &notes, &section.says);
+
+    let want_root_after = section
+        .root_after
+        .expect("the linkset section records the root's rotation after the run");
+    let want_child_after = section
+        .child_after
+        .expect("the linkset section records the child's rotation after the run");
+    let after_root = read_pose(&frame, root_uuid);
+    let after_child = read_pose(&frame, child_uuid);
+    assert!(
+        same_rot(after_root.local_rotation, want_root_after),
+        "the root's rotation after the run is {}, the recording's is {}",
+        rot_text(after_root.local_rotation),
+        rot_text(want_root_after)
+    );
+    assert!(
+        same_rot(after_child.local_rotation, want_child_after),
+        "the child's rotation after the run is {}, the recording's is {}",
+        rot_text(after_child.local_rotation),
+        rot_text(want_child_after)
+    );
+}
+
+/// One scene call on the frame's request channel — the bridge's own shape
+/// (`FrameBridge::deliver`) — and the answer the frame's loop gave.
+fn scene_call_answer(frame: &TerrainFrame, call: SceneCall) -> SceneAnswer {
+    let (tx, rx) = mpsc::channel();
+    frame
+        .request(Request::ScriptScene { call, reply: tx })
+        .expect("the frame is running");
+    rx.recv_timeout(POSITION_WAIT)
+        .expect("the frame did not answer")
+}
+
+/// The pin's null-host rule (D181, Q432c) that no recording can carry: a
+/// scene call whose part is gone — the owner names no live part, in either
+/// owner shape — answers what the pin's null host answers. The position reads
+/// give `<0, 0, 0>` (`m_host == null ? Vector3.Zero`, `LSLSystemAPI.cs`
+/// 1983-1984), the rotation reads identity (1995-1996), the move and the two
+/// rotation writes give nothing, and `llSetRegionPos` gives FALSE (2213),
+/// with a live part beside them whose own pose the writes must leave
+/// untouched. The harness cannot drive it from a recording: a part derezzed
+/// before its script rezzes never runs the script at all.
+#[test]
+fn a_gone_part_answers_the_pins_null_host() {
+    let live = Uuid::from_u128(POSITION_ROOT_UUID);
+    let gone = Uuid::from_u128(POSITION_CHILD_UUID);
+    let frame = position_frame(vec![position_part(
+        live,
+        POSITION_ROOT_AT,
+        POSITION_IDENTITY,
+        [0.0; 3],
+        0,
+        None,
+    )]);
+
+    // The position read on a UUID no part carries: the null host's zero.
+    let answer = scene_call_answer(
+        &frame,
+        SceneCall {
+            func: SCENE_GET_POS,
+            session: SessionId::Item(Uuid::nil()),
+            owner: SceneOwner::Part(gone),
+            item: None,
+            args: SceneArgs::default(),
+        },
+    );
+    assert_eq!(
+        answer,
+        SceneAnswer::Value(SceneValue::Vector([0.0; 3])),
+        "the gone part's position read is not the pin's null host"
+    );
+
+    // The rotation read on a local id no live part carries: the identity,
+    // through the other owner shape's resolution.
+    let answer = scene_call_answer(
+        &frame,
+        SceneCall {
+            func: SCENE_GET_ROT,
+            session: SessionId::Item(Uuid::nil()),
+            owner: SceneOwner::Local(4970),
+            item: None,
+            args: SceneArgs::default(),
+        },
+    );
+    assert_eq!(
+        answer,
+        SceneAnswer::Value(SceneValue::Rotation(POSITION_IDENTITY)),
+        "the gone local id's rotation read is not the pin's null host"
+    );
+
+    // The move on the gone part: nothing, and the live part's pose untouched.
+    let answer = scene_call_answer(
+        &frame,
+        SceneCall {
+            func: SCENE_SET_POS,
+            session: SessionId::Item(Uuid::nil()),
+            owner: SceneOwner::Part(gone),
+            item: None,
+            args: SceneArgs {
+                vectors: vec![[9.0, 9.0, 9.0]],
+                ..SceneArgs::default()
+            },
+        },
+    );
+    assert_eq!(
+        answer,
+        SceneAnswer::Value(SceneValue::Void),
+        "the gone part's move is not the pin's null host"
+    );
+    assert_eq!(
+        read_pose(&frame, live).world_position,
+        POSITION_ROOT_AT,
+        "the gone part's move touched the live part"
+    );
+
+    // The region move on the gone part: FALSE, the pin's deleted-group answer.
+    let answer = scene_call_answer(
+        &frame,
+        SceneCall {
+            func: SCENE_SET_REGION_POS,
+            session: SessionId::Item(Uuid::nil()),
+            owner: SceneOwner::Part(gone),
+            item: None,
+            args: SceneArgs {
+                vectors: vec![[100.0, 100.0, 25.0]],
+                ..SceneArgs::default()
+            },
+        },
+    );
+    assert_eq!(
+        answer,
+        SceneAnswer::Value(SceneValue::Int(0)),
+        "the gone part's region move is not the pin's"
+    );
+}
+
+/// One rotation as the recording's R text names it, for a failure message.
+fn rot_text(rot: [f32; 4]) -> String {
+    format!("({}, {}, {}, {})", rot[0], rot[1], rot[2], rot[3])
+}
+
+/// Bit equality of two rotations, every NaN equal to every NaN: the
+/// recording's text cannot tell one NaN from another.
+fn same_rot(got: [f32; 4], want: [f32; 4]) -> bool {
+    got.into_iter().zip(want).all(|(g, w)| same_float(g, w))
+}
+
+fn same_float(left: f32, right: f32) -> bool {
+    (left.is_nan() && right.is_nan()) || left.to_bits() == right.to_bits()
+}
+
+/// The four values of one `root-rot` or `child-rot` line. The tool writes them
+/// with its `F` — the harness's .NET round-trip text, as scale.txt's
+/// root-scale lines carry — and every one of those texts parses back to the
+/// exact float it names: .NET's `R` format is round-trippable and Rust's
+/// parser is correctly rounded.
+fn rot_quad<'a>(words: &mut impl Iterator<Item = &'a str>, what: &str) -> [f32; 4] {
+    let mut rot = [0f32; 4];
+    for (index, slot) in rot.iter_mut().enumerate() {
+        let word = words
+            .next()
+            .unwrap_or_else(|| panic!("a {what} line has no value {index}"));
+        *slot = word
+            .parse()
+            .unwrap_or_else(|error| panic!("a {what} value is not a number: {word}: {error}"));
+    }
+    assert!(words.next().is_none(), "a {what} line has extra words");
+    rot
+}
+
+fn hex_decode(text: &str) -> Vec<u8> {
+    assert!(
+        text.len().is_multiple_of(2),
+        "the hex in the recording has a half byte"
+    );
+    (0..text.len() / 2)
+        .map(|i| u8::from_str_radix(&text[2 * i..2 * i + 2], 16).unwrap())
+        .collect()
+}
+
+fn position_sha256(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
