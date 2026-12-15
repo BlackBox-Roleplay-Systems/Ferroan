@@ -31,7 +31,7 @@ resolver = "3"
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
-repository = "https://github.com/KanikaBreed/Ferroan"
+repository = "https://github.com/BlackBox-Roleplay-Systems/Ferroan"
 publish = false
 
 [workspace.lints.rust]

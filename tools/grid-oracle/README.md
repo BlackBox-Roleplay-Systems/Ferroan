@@ -161,7 +161,7 @@ the Null provider and over MySQL, and write or check
 `fixtures/grid/service.json` and `service-mysql.json`.
 `crates/ferroan-services/tests/grid_service.rs` replays both.
 
-The recording carries four step kinds. A `seed` step stores a row the register
+The recording carries five step kinds. A `seed` step stores a row the register
 flow cannot write and records what the pin's `Store` answered, including the
 exception name where it threw. A `sql` step exists only on the MySQL provider
 and records one setup statement with no reply beside it: the realm table is
@@ -175,7 +175,34 @@ lower-case hex. A `uri` step parses one `NAME` form with the pinned
 `RegionURI` and records `IsValid`, the `URIFlags` word, `Schema`, `Host`,
 `Port`, `RegionName`, `Username`, `X`, `Y`, `Z`, `HostUrl`,
 `RegionHostPortSpaceName` and `IsLocalGrid`, or the exception the constructor
-threw.
+threw. A `console` step invokes one of the six commands the pin's constructor
+registered on the capturing console and records the `Output` lines it wrote —
+each formatted as `string.Format` would — and, where the pin's handler threw,
+the exception's type name beside the lines written before the throw: the
+dispatcher carries no catch around a handler (`CommandConsole.cs` 487–494,
+`RemoteConsole.cs` 317), so the escape is the pin's shape and Ferroan's
+closure logs and answers the pre-throw rows
+([docs/found/Q29e.md](../../docs/found/Q29e.md)).
+
+The six commands register onto `CaptureConsole.cs`, which mirrors
+`ICommandConsole` and `ICommands` in the shape `MockConsole` gives the pin's
+unit tests and invokes the registered delegates the way `CommandConsole.Resolve`
+does for an exactly-spelled command: the same array, the same module, the same
+escape-to-the-caller failure. The run installs it as `MainConsole.Instance`
+before the first `GridService` construction, because the constructor registers
+only when no root instance exists yet, a console exists and
+`SuppressConsoleCommands` is off. Both service fixtures carry the six
+registrations beside the steps as `consoleCommands` — the words, the module,
+the shared flag and the three help strings, in registration order — and the
+replay compares the build's command table against them entry by entry,
+rebuilding each help XML fragment from the recorded fields the way
+`CommandConsole.ProcessTreeLevel` renders it, so the words and the help text
+are pinned by the capture rather than typed twice. The steps walk the
+set-flags mutation path
+over a seeded row and read it back, take the deregister branches — usage,
+junk, unknown, persistent, hyperlink, two ids, already-deregistered — and
+print both display tables before and after the mutations, so a port that
+answers a different line or a different order fails.
 
 The `uri` steps exist because the wire cannot tell two answers apart: a `NAME`
 the parser refuses and one it accepts with no matching row both answer
@@ -187,11 +214,31 @@ carries a password: `HasUserPass` is a bit of the flags word, so the parse is
 recorded from the user-only and empty-password forms and a credential's text
 stays out of a committed fixture (AGENTS.md section 4).
 
-The eight methods this build serves are the only ones recorded. The name
+The sixteen methods this build serves are the only ones recorded. The name
 lookups cover the two read styles the handlers differ in — `GetRegionByName`
 and `GetLocalRegionByName` type-test `NAME`, `GetRegionsByName` calls
 `ToString()` on it — and the three answers a host-bearing URI gets while
-hypergrid map search stays off (D201).
+hypergrid map search stays off (D201). The list steps cover every filter and
+sort the pin runs: the range box's snap corners, negative and inverted forms,
+the default, hypergrid-default, fallback, online and hyperlink lists with the
+rows each filter keeps and drops, the online cut at its positive, zero,
+negative and junk counts, the flags scalar's present, absent and malformed
+rows, and the extra-features pairs both providers build — including the dead
+`"Const, Startup"` section name and the trailing comma when the last alias
+entry is refused (TB359, TB352).
+
+The same run records the grid info connector's surface into
+`fixtures/grid/gridinfo.json`: the three REST routes on both methods and seven
+root XML-RPC calls, exchanged over a raw socket so the fixture carries the
+wire's own header values — a .NET client re-renders the content type with a
+space the pin's server never sends (`OSHttpServer/HttpResponse.cs` 261–262,
+and the oracle's first recording through `HttpClient` carried that rendered
+value until the exchange went raw). The 200 XML-RPC replies are canonicalized
+to ordinal key order through the pin's own serializer, because the handler's
+`Hashtable` member order changes every process, and the step's `normalized`
+flag says which a reply carries. The surface reads config only, so both
+providers record the same steps and either run's generation writes the file.
+`crates/ferroan-robust/tests/grid_info.rs` replays it.
 
 The three wire steps that carry a host use `http://0.0.0.0/Ferroan`. The pin
 resolves the host before it asks the hypergrid linker (`GridService.cs` 543,

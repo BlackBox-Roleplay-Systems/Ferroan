@@ -49,6 +49,7 @@ using OpenSim.Framework;
 using OpenSim.Region.Framework.Interfaces;
 using OpenSim.Region.Framework.Scenes;
 using OpenSim.Region.OptionalModules.World.NPC;
+using OpenSim.Region.PhysicsModules.SharedBase;
 using OpenSim.Services.Interfaces;
 
 static class NpcOracle
@@ -61,6 +62,8 @@ static class NpcOracle
     const string MoveSitStandDigestFile = "move-sit-stand-digest.txt";
     const string SessionFile = "session.txt";
     const string SessionDigestFile = "session-digest.txt";
+    const string NavigationFile = "navigation.txt";
+    const string NavigationDigestFile = "navigation-digest.txt";
 
     static int Main(string[] args)
     {
@@ -98,18 +101,20 @@ static class NpcOracle
         string create = RenderCreate(revision);
         string moveSitStand = RenderMoveSitStand(revision);
         string session = RenderSession(revision);
+        string navigation = RenderNavigation(revision);
         string scratch = directory + ".partial";
         if (Directory.Exists(scratch))
             Directory.Delete(scratch, true);
         Directory.CreateDirectory(scratch);
-        WriteAll(scratch, config, create, moveSitStand, session);
+        WriteAll(scratch, config, create, moveSitStand, session, navigation);
         Publish(scratch, directory);
         Directory.Delete(scratch, true);
         Console.WriteLine(
             "generate: " + Variants().Count + " NPC configuration variants, "
             + CreateScenarios().Count + " create and delete scenarios, "
             + MoveSitStandScenarios().Count + " move, sit and stand scenarios, "
-            + SessionScenarios().Count + " bot session scenarios");
+            + SessionScenarios().Count + " bot session scenarios and "
+            + NavigationScenarios().Count + " navigation and follow scenarios");
     }
 
     static void Verify(string directory, string revision)
@@ -123,11 +128,18 @@ static class NpcOracle
             ReadMoveSitStand(directory),
             RenderMoveSitStand(revision));
         Compare(directory, SessionFile, SessionDigestFile, ReadSession(directory), RenderSession(revision));
+        Compare(
+            directory,
+            NavigationFile,
+            NavigationDigestFile,
+            ReadNavigation(directory),
+            RenderNavigation(revision));
         Console.WriteLine(
             "verify: " + Variants().Count + " NPC configuration variants, "
             + CreateScenarios().Count + " create and delete scenarios, "
-            + MoveSitStandScenarios().Count + " move, sit and stand scenarios and "
-            + SessionScenarios().Count + " bot session scenarios match the pin");
+            + MoveSitStandScenarios().Count + " move, sit and stand scenarios, "
+            + SessionScenarios().Count + " bot session scenarios and "
+            + NavigationScenarios().Count + " navigation and follow scenarios match the pin");
     }
 
     /// <summary>
@@ -155,7 +167,13 @@ static class NpcOracle
             throw new InvalidOperationException($"{digestFile} does not match {file}");
     }
 
-    static void WriteAll(string directory, string config, string create, string moveSitStand, string session)
+    static void WriteAll(
+        string directory,
+        string config,
+        string create,
+        string moveSitStand,
+        string session,
+        string navigation)
     {
         File.WriteAllText(Path.Combine(directory, ConfigFile), config);
         File.WriteAllText(Path.Combine(directory, DigestFile), Sha256Line(config));
@@ -165,6 +183,8 @@ static class NpcOracle
         File.WriteAllText(Path.Combine(directory, MoveSitStandDigestFile), Sha256Line(moveSitStand));
         File.WriteAllText(Path.Combine(directory, SessionFile), session);
         File.WriteAllText(Path.Combine(directory, SessionDigestFile), Sha256Line(session));
+        File.WriteAllText(Path.Combine(directory, NavigationFile), navigation);
+        File.WriteAllText(Path.Combine(directory, NavigationDigestFile), Sha256Line(navigation));
     }
 
     static string Sha256Line(string text)
@@ -193,6 +213,11 @@ static class NpcOracle
         return File.ReadAllText(Path.Combine(directory, SessionFile));
     }
 
+    static string ReadNavigation(string directory)
+    {
+        return File.ReadAllText(Path.Combine(directory, NavigationFile));
+    }
+
     static void Publish(string scratch, string directory)
     {
         Directory.CreateDirectory(directory);
@@ -207,6 +232,8 @@ static class NpcOracle
                 MoveSitStandDigestFile,
                 SessionFile,
                 SessionDigestFile,
+                NavigationFile,
+                NavigationDigestFile,
             }
         )
         {
@@ -339,6 +366,10 @@ static class NpcOracle
         public void Flag(string key, bool value) => Lines.Add(key + (value ? " true" : " false"));
 
         public void Num(string key, int value) => Lines.Add(key + " " + value);
+
+        /// <summary>A long recorded whole — the option cast's past-int32
+        /// answers included, which the (int) truncation hid.</summary>
+        public void Long(string key, long value) => Lines.Add(key + " " + value);
     }
 
     static readonly Vector3 ScenarioPosition = new(128, 128, 25);
@@ -2263,6 +2294,1436 @@ static class NpcOracle
         text.Append("sender BotManager.CreateBot BotManager.RemoveBot BotManager.OutfitKey BotManager.IsBot BotManager.GetBotOwner BotManager.GetBotName BotManager.SaveOutfitToDatabase BotManager.RemoveRegion NPCModule.CreateNPC NPCModule.DeleteNPC\n");
         text.Append("module-section [NPC]\n");
         foreach ((string id, Action<CreateRun> run) in SessionScenarios())
+        {
+            var verdicts = new CreateRun();
+            run(verdicts);
+            text.Append("scenario ").Append(id).Append('\n');
+            foreach (string line in verdicts.Lines)
+                text.Append(line).Append('\n');
+        }
+        return text.ToString();
+    }
+
+    // --- Q634 (P5.46): navigation points and follow ---------------------------
+
+    /// <summary>
+    /// One tick of the pinned navigation loop: the timer's own handler
+    /// (`NavPollTick`, BotManager.cs 749-837) driven by hand. `Initialise`
+    /// (190-195) starts a real 500 ms `System.Timers.Timer`, so a navigation
+    /// scenario stops it with `StopNavPoll` first and then calls this on the
+    /// scenario's own thread: the recording sees exactly the ticks it counts,
+    /// and no background fire races one.
+    /// </summary>
+    static void NavPoll(BotWorld world)
+    {
+        MethodInfo tick = typeof(BotManager).GetMethod(
+            "NavPollTick", BindingFlags.Instance | BindingFlags.NonPublic);
+        if (tick is null)
+            throw new InvalidOperationException("the pin's NavPollTick moved or was renamed");
+        tick.Invoke(world.Bots, new object[]
+        {
+            null, new System.Timers.ElapsedEventArgs(DateTime.UtcNow),
+        });
+    }
+
+    /// <summary>
+    /// Stops the navigation poll timer the pinned `Initialise` (190-195)
+    /// started, so only the hand-driven `NavPoll` runs. The manager's `Close`
+    /// (255-257) stops it again; a double stop is the timer's own no-op. A
+    /// field that moved or changed type throws — the way `NavPoll` throws
+    /// when `NavPollTick` moves — rather than leaving the real 500 ms timer
+    /// racing the hand-driven polls, which would make every recorded count
+    /// and stage order nondeterministic.
+    /// </summary>
+    static void StopNavPoll(BotWorld world)
+    {
+        if (PrivateField(world.Bots, "m_navPollTimer") is System.Timers.Timer timer)
+        {
+            timer.Stop();
+            return;
+        }
+        throw new InvalidOperationException("the pin's m_navPollTimer field moved or was renamed");
+    }
+
+    /// <summary>A waypoint list from literals.</summary>
+    static List<Vector3> Points(params (float X, float Y, float Z)[] entries)
+    {
+        var points = new List<Vector3>();
+        foreach ((float x, float y, float z) in entries)
+            points.Add(new Vector3(x, y, z));
+        return points;
+    }
+
+    /// <summary>
+    /// A travel-mode list. The pin reads modes positionally and answers `Walk`
+    /// past the list's end (706-708); an empty list walks every node. A null
+    /// list is not an input here: the pin's 706 would dereference it, and
+    /// Ferroan's door carries the list in a typed struct that cannot be null.
+    /// </summary>
+    static List<TravelMode> Modes(params TravelMode[] entries) => new(entries);
+
+    /// <summary>An options dictionary from key/value pairs.</summary>
+    static Dictionary<int, object> Opts(params (int Key, object Value)[] entries)
+    {
+        var options = new Dictionary<int, object>();
+        foreach ((int key, object value) in entries)
+            options[key] = value;
+        return options;
+    }
+
+    /// <summary>
+    /// A `Vector3` as three invariant component lines — the Q628 move fixture's
+    /// own shape (1056-1058), so a swapped pair of components cannot match.
+    /// </summary>
+    static void Vec3(CreateRun run, string key, Vector3 value)
+    {
+        run.Set(key + "_x", value.X.ToString(CultureInfo.InvariantCulture));
+        run.Set(key + "_y", value.Y.ToString(CultureInfo.InvariantCulture));
+        run.Set(key + "_z", value.Z.ToString(CultureInfo.InvariantCulture));
+    }
+
+    /// <summary>A metre count or an impulse, invariant, as one line.</summary>
+    static void Metres(CreateRun run, string key, float value)
+        => run.Set(key, value.ToString(CultureInfo.InvariantCulture));
+
+    /// <summary>
+    /// The pinned record's navigation state under a prefix, so one scenario
+    /// records it per stage. A `-1` count is the pin's null list (628-629).
+    /// The wall-clock fields (`NavWaitUntil`, `NavElapsedMs`, `NavLastPoll`,
+    /// P5.46a's) are never recorded as values: the fixture carries their
+    /// behaviour as flags and relations, which is what a port can compare.
+    /// </summary>
+    static void NavState(CreateRun run, BotWorld world, UUID bot, string prefix)
+    {
+        object data = BotDataOf(world.Bots, bot);
+        run.Flag(prefix + "record_present", data != null);
+        if (data is null)
+            return;
+        var points = BotDataField(data, "NavPoints") as List<Vector3>;
+        var modes = BotDataField(data, "NavModes") as List<TravelMode>;
+        run.Flag(prefix + "points_null", points is null);
+        run.Num(prefix + "points", points?.Count ?? -1);
+        run.Num(prefix + "modes", modes?.Count ?? -1);
+        run.Num(prefix + "index", (int)BotDataField(data, "NavIndex"));
+        run.Flag(prefix + "in_flight", (bool)BotDataField(data, "NavInFlight"));
+        run.Flag(prefix + "waiting", (bool)BotDataField(data, "NavWaiting"));
+        run.Flag(prefix + "follow_indefinitely", (bool)BotDataField(data, "NavFollowIndefinitely"));
+        run.Long(prefix + "teleport_after_ms", (long)BotDataField(data, "NavTeleportAfterMs"));
+        Vec3(run, prefix + "current_target", (Vector3)BotDataField(data, "CurrentNavTarget"));
+        run.Flag(prefix + "nav_no_fly", (bool)BotDataField(data, "NavNoFly"));
+        run.Flag(prefix + "nav_running", (bool)BotDataField(data, "NavRunning"));
+    }
+
+    /// <summary>
+    /// What the doubled module's move recorder saw, under a prefix: the call
+    /// count, the stop count and the last call's four arguments, each read on
+    /// its own so a swapped pair cannot match (NPCModule.cs 246-266 passes all
+    /// three flags through; the Q628 fixture's shape, 1054-1061).
+    /// </summary>
+    static void MoveState(CreateRun run, ScenePresence botSp, string prefix)
+    {
+        run.Num(prefix + "move_calls", botSp.MoveToTargetCalls);
+        run.Num(prefix + "reset_move_calls", botSp.ResetMoveCalls);
+        Vec3(run, prefix + "move_pos", botSp.LastMoveTarget);
+        run.Flag(prefix + "move_no_fly", botSp.LastMoveNoFly);
+        run.Flag(prefix + "move_land_at_target", botSp.LastMoveLandAtTarget);
+        run.Flag(prefix + "move_running", botSp.LastMoveRunning);
+    }
+
+    /// <summary>
+    /// The pinned record's follow state under a prefix: the door's flags and
+    /// the option read (1096-1101, 1116-1141) and the step's three mutated
+    /// fields (1165-1207). The target id is drawn per run, so the recording
+    /// carries a relation to it, never the value.
+    /// </summary>
+    static void FollowState(
+        CreateRun run, BotWorld world, UUID bot, string prefix, UUID expectedTarget)
+    {
+        object data = BotDataOf(world.Bots, bot);
+        run.Flag(prefix + "is_following", (bool)BotDataField(data, "IsFollowing"));
+        run.Flag(prefix + "target_zero", BotDataUuid(data, "FollowTarget") == UUID.Zero);
+        run.Flag(prefix + "target_matches", BotDataUuid(data, "FollowTarget") == expectedTarget);
+        run.Flag(prefix + "lost", (bool)BotDataField(data, "FollowLost"));
+        run.Flag(prefix + "at_avatar", (bool)BotDataField(data, "FollowAtAvatar"));
+        run.Num(prefix + "jump_attempts", (int)BotDataField(data, "FollowJumpAttempts"));
+        run.Flag(prefix + "allow_running", (bool)BotDataField(data, "FollowAllowRunning"));
+        run.Flag(prefix + "allow_flying", (bool)BotDataField(data, "FollowAllowFlying"));
+        run.Flag(prefix + "allow_jumping", (bool)BotDataField(data, "FollowAllowJumping"));
+        run.Flag(prefix + "needs_sight", (bool)BotDataField(data, "FollowNeedsSight"));
+        Vec3(run, prefix + "offset", (Vector3)BotDataField(data, "FollowOffset"));
+        Metres(run, prefix + "start_distance", (float)BotDataField(data, "FollowStartDistance"));
+        Metres(run, prefix + "stop_distance", (float)BotDataField(data, "FollowStopDistance"));
+        Metres(run, prefix + "lost_distance", (float)BotDataField(data, "FollowLostDistance"));
+    }
+
+    /// <summary>The jump the doubled physics actor was given (1240-1241).</summary>
+    static void JumpState(CreateRun run, ScenePresence botSp, string prefix)
+    {
+        var actor = botSp.PhysicsActor as StubPhysicsActor;
+        run.Num(prefix + "jump_impulses", actor?.JumpImpulses ?? -1);
+        if (actor is not null)
+            Metres(run, prefix + "jump_impulse", actor.LastJumpImpulse);
+    }
+
+    /// <summary>
+    /// A seated target at a position, the follow scenarios' avatar. The seat is
+    /// the login-shaped one `SeatOwner` builds; the position is set after.
+    /// </summary>
+    static ScenePresence SeatTarget(BotWorld world, UUID targetId, Vector3 position)
+    {
+        ScenePresence target = SeatOwner(world.Scene, targetId, "target-look");
+        target.AbsolutePosition = position;
+        return target;
+    }
+
+    /// <summary>
+    /// The Q634 scenarios. Each runs the pinned manager's real navigation and
+    /// follow over the doubled region — `SetBotNavigationPoints` (620-647),
+    /// `StartFollowingAvatar` (1082-1105), the 500 ms poll's two passes
+    /// (749-837) hand-driven through `NavPoll`, and the module's move and stop
+    /// doors (NPCModule.cs 246-292) under them — and records what they decided.
+    /// The agent ids are drawn per run, so every recorded value is a literal
+    /// the pin derives or a relation; the wall clock's fields are recorded as
+    /// behaviour, never as values.
+    /// </summary>
+    static List<(string Id, Action<CreateRun> Run)> NavigationScenarios() => new()
+    {
+        // The set over a plain walk path: the stop ran (626), the two lists and
+        // the options stored (628-630), the index at zero (631), the teleport
+        // default restored (636), and the first node started at the door
+        // (645-646) with Walk's flags (710-711) and `landAtTarget` true (732).
+        // An empty mode list answers Walk for every node (706-708).
+        ("nav-set-walk", run =>
+        {
+            var world = NewBotWorld();
+            StopNavPoll(world);
+            try
+            {
+                UUID owner = UUID.Random();
+                SeatOwner(world.Scene, owner, "owner-look");
+                UUID bot = CreateOne(world, owner);
+                ScenePresence botSp = world.Scene.GetScenePresence(bot);
+                List<Vector3> points = Points((130, 128, 25), (140, 128, 25), (150, 128, 25));
+                Probe(() => world.Bots.SetBotNavigationPoints(bot, points, Modes(), null, owner));
+                MoveState(run, botSp, "start_");
+                NavState(run, world, bot, "start_");
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The empty list (645): nothing starts, but the stop still ran (626)
+        // and the options still reset (636-637) — the record holds an empty
+        // path at index zero, out of flight, at the default teleport-after.
+        ("nav-set-empty", run =>
+        {
+            var world = NewBotWorld();
+            StopNavPoll(world);
+            try
+            {
+                UUID owner = UUID.Random();
+                SeatOwner(world.Scene, owner, "owner-look");
+                UUID bot = CreateOne(world, owner);
+                ScenePresence botSp = world.Scene.GetScenePresence(bot);
+                Probe(() => world.Bots.SetBotNavigationPoints(bot, new List<Vector3>(), Modes(), null, owner));
+                MoveState(run, botSp, "empty_");
+                NavState(run, world, bot, "empty_");
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The mode list is parallel and shorter than the points (628-629): node
+        // 0 walks, node 1 runs (710-711), node 2 falls back to Walk (706-708).
+        // Arrival advances one node per poll (778-780, 788-791), and the
+        // exhausted list ends the path without another move (675-697; 695's
+        // completion is P5.47b's event, and the bot has no registered script,
+        // 369-371).
+        ("nav-modes", run =>
+        {
+            var world = NewBotWorld();
+            StopNavPoll(world);
+            try
+            {
+                UUID owner = UUID.Random();
+                SeatOwner(world.Scene, owner, "owner-look");
+                UUID bot = CreateOne(world, owner);
+                ScenePresence botSp = world.Scene.GetScenePresence(bot);
+                List<Vector3> points = Points((130, 128, 25), (140, 128, 25), (150, 128, 25));
+                Probe(() => world.Bots.SetBotNavigationPoints(
+                    bot, points, Modes(TravelMode.Walk, TravelMode.Run), null, owner));
+                MoveState(run, botSp, "walk_");
+                botSp.AbsolutePosition = points[0];
+                NavPoll(world);
+                MoveState(run, botSp, "run_");
+                botSp.AbsolutePosition = points[1];
+                NavPoll(world);
+                MoveState(run, botSp, "fallback_");
+                botSp.AbsolutePosition = points[2];
+                NavPoll(world);
+                MoveState(run, botSp, "done_");
+                NavState(run, world, bot, "done_");
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // A Teleport node (713-720): `TeleportBot` (650-659) puts the bot at
+        // the point at once — stop, velocity zero, pose written — the index
+        // moves on (716) and the next node starts in the same call (719's
+        // recursion). The scenario's velocity is set before the set so the
+        // zeroing is observable rather than a zero that proves nothing.
+        ("nav-teleport", run =>
+        {
+            var world = NewBotWorld();
+            StopNavPoll(world);
+            try
+            {
+                UUID owner = UUID.Random();
+                SeatOwner(world.Scene, owner, "owner-look");
+                UUID bot = CreateOne(world, owner);
+                ScenePresence botSp = world.Scene.GetScenePresence(bot);
+                botSp.Velocity = new Vector3(3, 0, 0);
+                List<Vector3> points = Points((130, 128, 25), (140, 128, 25));
+                Probe(() => world.Bots.SetBotNavigationPoints(
+                    bot, points, Modes(TravelMode.Teleport, TravelMode.Walk), null, owner));
+                run.Flag("velocity_zeroed", botSp.Velocity == Vector3.Zero);
+                run.Flag("pose_is_the_teleport_point", botSp.AbsolutePosition == points[0]);
+                MoveState(run, botSp, "tele_");
+                NavState(run, world, bot, "tele_");
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // Two teleports and a walk (713-720's recursion): one call puts the bot
+        // at the second point and starts the third, the index past both.
+        ("nav-teleport-chain", run =>
+        {
+            var world = NewBotWorld();
+            StopNavPoll(world);
+            try
+            {
+                UUID owner = UUID.Random();
+                SeatOwner(world.Scene, owner, "owner-look");
+                UUID bot = CreateOne(world, owner);
+                ScenePresence botSp = world.Scene.GetScenePresence(bot);
+                List<Vector3> points =
+                    Points((130, 128, 25), (140, 128, 25), (150, 128, 25));
+                Probe(() => world.Bots.SetBotNavigationPoints(
+                    bot, points, Modes(TravelMode.Teleport, TravelMode.Teleport, TravelMode.Walk),
+                    null, owner));
+                run.Flag("pose_is_the_second_point", botSp.AbsolutePosition == points[1]);
+                MoveState(run, botSp, "chain_");
+                NavState(run, world, bot, "chain_");
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // A Wait node (721-729): the move in flight stops (726), the record
+        // holds for the point's X seconds — `(long)(Math.Max(0f, X) * 1000f)`
+        // (727) — and the index moves on with no move call. The poll leaves a
+        // running hold alone (763-765); the wait's deadline is the wall clock's
+        // and is recorded as the relation below, never as a value.
+        ("nav-set-wait", run =>
+        {
+            var world = NewBotWorld();
+            StopNavPoll(world);
+            try
+            {
+                UUID owner = UUID.Random();
+                SeatOwner(world.Scene, owner, "owner-look");
+                UUID bot = CreateOne(world, owner);
+                ScenePresence botSp = world.Scene.GetScenePresence(bot);
+                List<Vector3> points = Points((30, 0, 0), (140, 128, 25));
+                Probe(() => world.Bots.SetBotNavigationPoints(
+                    bot, points, Modes(TravelMode.Wait, TravelMode.Walk), null, owner));
+                MoveState(run, botSp, "hold_");
+                NavState(run, world, bot, "hold_");
+                run.Flag("hold_wait_in_future", Environment.TickCount64
+                    < (long)BotDataField(BotDataOf(world.Bots, bot), "NavWaitUntil"));
+                NavPoll(world);
+                MoveState(run, botSp, "poll_");
+                NavState(run, world, bot, "poll_");
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The zero hold (727: `Math.Max(0f, 0f)`): the wait is already due at
+        // the next poll, which ends it (765-767) and starts the node after it.
+        ("nav-wait-zero", run =>
+        {
+            var world = NewBotWorld();
+            StopNavPoll(world);
+            try
+            {
+                UUID owner = UUID.Random();
+                SeatOwner(world.Scene, owner, "owner-look");
+                UUID bot = CreateOne(world, owner);
+                ScenePresence botSp = world.Scene.GetScenePresence(bot);
+                List<Vector3> points = Points((0, 0, 0), (140, 128, 25));
+                Probe(() => world.Bots.SetBotNavigationPoints(
+                    bot, points, Modes(TravelMode.Wait, TravelMode.Walk), null, owner));
+                NavState(run, world, bot, "hold_");
+                NavPoll(world);
+                MoveState(run, botSp, "next_");
+                NavState(run, world, bot, "next_");
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The negative hold (727's `Math.Max(0f, X)`): a point below zero holds
+        // for zero, as the zero point does — the clamp keeps the deadline from
+        // running into the past.
+        ("nav-wait-negative", run =>
+        {
+            var world = NewBotWorld();
+            StopNavPoll(world);
+            try
+            {
+                UUID owner = UUID.Random();
+                SeatOwner(world.Scene, owner, "owner-look");
+                UUID bot = CreateOne(world, owner);
+                ScenePresence botSp = world.Scene.GetScenePresence(bot);
+                List<Vector3> points = Points((-5, 0, 0), (140, 128, 25));
+                Probe(() => world.Bots.SetBotNavigationPoints(
+                    bot, points, Modes(TravelMode.Wait, TravelMode.Walk), null, owner));
+                NavPoll(world);
+                MoveState(run, botSp, "next_");
+                NavState(run, world, bot, "next_");
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // An extreme hold (727's cast): X of 1e18 seconds pushes the product
+        // past the range of long, and the conversion is what C#'s out-of-range
+        // float-to-long answers. The deadline is the door's TickCount64 plus
+        // that count (664, unchecked), so the hold is not in the future and
+        // the next poll ends it (765-767) as the zero hold does. The two flag
+        // relations record the deadline's side of the door's own tick; the
+        // value itself stays a relation, never a number. Ferroan's port
+        // reproduces the conversion's answer and sums with wrapping_add
+        // (frame.rs's Wait arm); docs/found/Q634.md records this observation
+        // with the platform and date.
+        ("nav-wait-extreme", run =>
+        {
+            var world = NewBotWorld();
+            StopNavPoll(world);
+            try
+            {
+                UUID owner = UUID.Random();
+                SeatOwner(world.Scene, owner, "owner-look");
+                UUID bot = CreateOne(world, owner);
+                ScenePresence botSp = world.Scene.GetScenePresence(bot);
+                List<Vector3> points = Points((1e18f, 0, 0), (140, 128, 25));
+                long before = Environment.TickCount64;
+                Probe(() => world.Bots.SetBotNavigationPoints(
+                    bot, points, Modes(TravelMode.Wait, TravelMode.Walk), null, owner));
+                long deadline = (long)BotDataField(BotDataOf(world.Bots, bot), "NavWaitUntil");
+                MoveState(run, botSp, "hold_");
+                NavState(run, world, bot, "hold_");
+                run.Flag("hold_wait_in_future", Environment.TickCount64 < deadline);
+                // The deadline sits more than a second below the door's own
+                // reading: the conversion's far-past answer, not a saturated
+                // maximum, which a zero clock would read as a future hold.
+                run.Flag("hold_deadline_past", deadline < before - 1000);
+                NavPoll(world);
+                MoveState(run, botSp, "poll_");
+                NavState(run, world, bot, "poll_");
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // A NaN hold (727's `Math.Max(0f, X)` and the `(long)` cast of a NaN
+        // product): the two relations record, as a pair, which way the pin's
+        // NaN went — a deadline at the door's own tick (a zero millisecond
+        // count) or one far in the past (the conversion's far-past answer).
+        // Either way the hold is not in the future and the next poll ends it
+        // (765-767); docs/found/Q634.md records the observed answer beside
+        // Ferroan's guard, which maps a NaN X to zero seconds.
+        ("nav-wait-nan", run =>
+        {
+            var world = NewBotWorld();
+            StopNavPoll(world);
+            try
+            {
+                UUID owner = UUID.Random();
+                SeatOwner(world.Scene, owner, "owner-look");
+                UUID bot = CreateOne(world, owner);
+                ScenePresence botSp = world.Scene.GetScenePresence(bot);
+                List<Vector3> points = Points((float.NaN, 0, 0), (140, 128, 25));
+                long before = Environment.TickCount64;
+                Probe(() => world.Bots.SetBotNavigationPoints(
+                    bot, points, Modes(TravelMode.Wait, TravelMode.Walk), null, owner));
+                long deadline = (long)BotDataField(BotDataOf(world.Bots, bot), "NavWaitUntil");
+                long after = Environment.TickCount64;
+                NavState(run, world, bot, "hold_");
+                run.Flag("hold_wait_in_future", Environment.TickCount64 < deadline);
+                run.Flag("hold_deadline_at_the_door", deadline >= before && deadline <= after);
+                run.Flag("hold_deadline_past", deadline < before - 1000);
+                NavPoll(world);
+                MoveState(run, botSp, "next_");
+                NavState(run, world, bot, "next_");
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The options dictionary (633-643): key 0 is the follow-indefinitely
+        // flag and only an `int` 1 sets it (639-640); key 1 is the
+        // teleport-after seconds and only an `int` or `float` reads, through
+        // `Convert.ToSingle(...) * 1000f` (641-642). Every set restarts the
+        // record — 626's stop clears the flag and 636 restores the default —
+        // so seven sets on one bot record seven parses: the admitted pair, an
+        // int 2 and int 10, a float 1 against a string (both type tests fail,
+        // 639 and 641), an out-of-range float, a negative out-of-range float
+        // and a NaN float at the cast (642), and the null dictionary (637's
+        // guard).
+        ("nav-options", run =>
+        {
+            var world = NewBotWorld();
+            StopNavPoll(world);
+            try
+            {
+                UUID owner = UUID.Random();
+                SeatOwner(world.Scene, owner, "owner-look");
+                UUID bot = CreateOne(world, owner);
+                List<Vector3> points = Points((130, 128, 25), (140, 128, 25));
+                Probe(() => world.Bots.SetBotNavigationPoints(
+                    bot, points, Modes(), Opts((0, 1), (1, 5.5f)), owner));
+                NavState(run, world, bot, "int_flag_float_seconds_");
+                Probe(() => world.Bots.SetBotNavigationPoints(
+                    bot, points, Modes(), Opts((0, 2), (1, 10)), owner));
+                NavState(run, world, bot, "two_and_int_seconds_");
+                Probe(() => world.Bots.SetBotNavigationPoints(
+                    bot, points, Modes(), Opts((0, 1.0f), (1, "text")), owner));
+                NavState(run, world, bot, "float_flag_string_seconds_");
+                // The cast's edges (642's `(long)`): the three floats pass
+                // the type test, and the conversion's answer lands in the
+                // stored field — recorded whole, because the past-int32
+                // answers are the point (docs/found/Q634.md holds the
+                // observation's platform and date).
+                Probe(() => world.Bots.SetBotNavigationPoints(
+                    bot, points, Modes(), Opts((1, 1e18f)), owner));
+                NavState(run, world, bot, "extreme_seconds_");
+                Probe(() => world.Bots.SetBotNavigationPoints(
+                    bot, points, Modes(), Opts((1, -1e18f)), owner));
+                NavState(run, world, bot, "negative_seconds_");
+                Probe(() => world.Bots.SetBotNavigationPoints(
+                    bot, points, Modes(), Opts((1, float.NaN)), owner));
+                NavState(run, world, bot, "nan_seconds_");
+                Probe(() => world.Bots.SetBotNavigationPoints(bot, points, Modes(), null, owner));
+                NavState(run, world, bot, "null_options_");
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The follow-indefinitely loop (685-694): at the list's end with the
+        // flag set, the index goes back to zero and the first point holds to
+        // the next poll (690-692) — the loop does not start inside this tick.
+        // The next poll's expired hold starts node 0 (765-767).
+        ("nav-follow-indefinitely", run =>
+        {
+            var world = NewBotWorld();
+            StopNavPoll(world);
+            try
+            {
+                UUID owner = UUID.Random();
+                SeatOwner(world.Scene, owner, "owner-look");
+                UUID bot = CreateOne(world, owner);
+                ScenePresence botSp = world.Scene.GetScenePresence(bot);
+                List<Vector3> points = Points((130, 128, 25), (140, 128, 25));
+                Probe(() => world.Bots.SetBotNavigationPoints(
+                    bot, points, Modes(), Opts((0, 1)), owner));
+                MoveState(run, botSp, "first_");
+                botSp.AbsolutePosition = points[0];
+                NavPoll(world);
+                MoveState(run, botSp, "second_");
+                botSp.AbsolutePosition = points[1];
+                NavPoll(world);
+                // The poll that found the list ended: the loop reset the index
+                // and held, and no move ran in that tick.
+                MoveState(run, botSp, "loop_");
+                NavState(run, world, bot, "loop_");
+                NavPoll(world);
+                MoveState(run, botSp, "relaunched_");
+                NavState(run, world, bot, "relaunched_");
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The arrival test (778-780): horizontal distance squared against the
+        // tolerance squared, inclusive. Three bots at the three relations to
+        // node 0 — exactly 1.5 m across, 1.51 m across, and 50 m up with no
+        // horizontal span — and one poll each: the first and the third advance,
+        // the second holds.
+        ("nav-arrive-advance", run =>
+        {
+            var world = NewBotWorld();
+            StopNavPoll(world);
+            try
+            {
+                UUID owner = UUID.Random();
+                SeatOwner(world.Scene, owner, "owner-look");
+                List<Vector3> points = Points((130, 128, 25), (140, 128, 25));
+                UUID onTheBound = CreateOne(world, owner);
+                UUID pastTheBound = CreateOne(world, owner);
+                UUID above = CreateOne(world, owner);
+                Probe(() => world.Bots.SetBotNavigationPoints(onTheBound, points, Modes(), null, owner));
+                Probe(() => world.Bots.SetBotNavigationPoints(pastTheBound, points, Modes(), null, owner));
+                Probe(() => world.Bots.SetBotNavigationPoints(above, points, Modes(), null, owner));
+                ScenePresence onSp = world.Scene.GetScenePresence(onTheBound);
+                ScenePresence pastSp = world.Scene.GetScenePresence(pastTheBound);
+                ScenePresence aboveSp = world.Scene.GetScenePresence(above);
+                // The sets leave the bots at the create position, 2 m west of
+                // node 0; place them and poll once.
+                onSp.AbsolutePosition = new Vector3(131.5f, 128, 25);
+                pastSp.AbsolutePosition = new Vector3(131.51f, 128, 25);
+                aboveSp.AbsolutePosition = new Vector3(130, 128, 75);
+                NavPoll(world);
+                MoveState(run, onSp, "on_the_bound_");
+                NavState(run, world, onTheBound, "on_the_bound_");
+                MoveState(run, pastSp, "past_the_bound_");
+                NavState(run, world, pastTheBound, "past_the_bound_");
+                MoveState(run, aboveSp, "above_");
+                NavState(run, world, above, "above_");
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The last node's arrival (788-791 into 675-697): the path ends, the
+        // record leaves flight and no further move runs. A second poll finds
+        // the bot out of both passes (756, 813) and does nothing at all.
+        ("nav-arrive-last", run =>
+        {
+            var world = NewBotWorld();
+            StopNavPoll(world);
+            try
+            {
+                UUID owner = UUID.Random();
+                SeatOwner(world.Scene, owner, "owner-look");
+                UUID bot = CreateOne(world, owner);
+                ScenePresence botSp = world.Scene.GetScenePresence(bot);
+                List<Vector3> points = Points((130, 128, 25));
+                Probe(() => world.Bots.SetBotNavigationPoints(bot, points, Modes(), null, owner));
+                botSp.AbsolutePosition = points[0];
+                NavPoll(world);
+                MoveState(run, botSp, "arrived_");
+                NavState(run, world, bot, "arrived_");
+                NavPoll(world);
+                MoveState(run, botSp, "again_");
+                NavState(run, world, bot, "again_");
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The poll's missing seat (775-776): a bot whose presence is gone while
+        // the record still holds — the state Q628's delete door leaves — drops
+        // out of flight without a move. The delete closes the presence and
+        // leaves `m_bots` (NPCModule.cs 417-449), so the record's in-flight
+        // flag is all the poll reads.
+        ("nav-missing-seat", run =>
+        {
+            var world = NewBotWorld();
+            StopNavPoll(world);
+            try
+            {
+                UUID owner = UUID.Random();
+                SeatOwner(world.Scene, owner, "owner-look");
+                UUID bot = CreateOne(world, owner);
+                ScenePresence botSp = world.Scene.GetScenePresence(bot);
+                List<Vector3> points = Points((130, 128, 25), (140, 128, 25));
+                Probe(() => world.Bots.SetBotNavigationPoints(bot, points, Modes(), null, owner));
+                MoveState(run, botSp, "before_");
+                Probe(() => world.Npc.DeleteNPC(bot, world.Scene));
+                NavPoll(world);
+                NavState(run, world, bot, "after_");
+                run.Num("after_move_calls", botSp.MoveToTargetCalls);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The permission gate (623-624): a caller the pin's predicate refuses
+        // (276-282) answers null and nothing runs — no stop, no lists, no
+        // move. The owner's own set then runs the whole path.
+        ("nav-permission", run =>
+        {
+            var world = NewBotWorld();
+            StopNavPoll(world);
+            try
+            {
+                UUID owner = UUID.Random();
+                SeatOwner(world.Scene, owner, "owner-look");
+                UUID bot = CreateOne(world, owner);
+                ScenePresence botSp = world.Scene.GetScenePresence(bot);
+                UUID stranger = UUID.Random();
+                List<Vector3> points = Points((130, 128, 25), (140, 128, 25));
+                Probe(() => world.Bots.SetBotNavigationPoints(bot, points, Modes(), null, stranger));
+                MoveState(run, botSp, "refused_");
+                NavState(run, world, bot, "refused_");
+                Probe(() => world.Bots.SetBotNavigationPoints(bot, points, Modes(), null, owner));
+                MoveState(run, botSp, "admitted_");
+                NavState(run, world, bot, "admitted_");
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // Both doors stop everything that ran before (626, 1094): a set on a
+        // following bot clears the follow state and the move in flight, and a
+        // follow start on a navigating bot clears the waypoint state. The two
+        // bots below record each direction.
+        ("nav-stops-prior", run =>
+        {
+            var world = NewBotWorld();
+            StopNavPoll(world);
+            try
+            {
+                UUID owner = UUID.Random();
+                SeatOwner(world.Scene, owner, "owner-look");
+                UUID targetId = UUID.Random();
+                SeatTarget(world, targetId, new Vector3(140, 128, 25));
+                List<Vector3> points = Points((130, 128, 25), (140, 128, 25));
+
+                // Follow first, then the set.
+                UUID follower = CreateOne(world, owner);
+                ScenePresence followerSp = world.Scene.GetScenePresence(follower);
+                Probe(() => world.Bots.StartFollowingAvatar(follower, targetId, null, owner));
+                FollowState(run, world, follower, "follow_then_set_", targetId);
+                MoveState(run, followerSp, "follow_then_set_");
+                Probe(() => world.Bots.SetBotNavigationPoints(follower, points, Modes(), null, owner));
+                MoveState(run, followerSp, "set_over_follow_");
+                FollowState(run, world, follower, "set_over_follow_", targetId);
+                NavState(run, world, follower, "set_over_follow_");
+
+                // The path first, then the follow start. Two stages, two
+                // prefixes: the set's own record and the follow's.
+                UUID walker = CreateOne(world, owner);
+                ScenePresence walkerSp = world.Scene.GetScenePresence(walker);
+                Probe(() => world.Bots.SetBotNavigationPoints(walker, points, Modes(), null, owner));
+                NavState(run, world, walker, "set_only_");
+                MoveState(run, walkerSp, "set_only_");
+                Probe(() => world.Bots.StartFollowingAvatar(walker, targetId, null, owner));
+                NavState(run, world, walker, "follow_over_");
+                MoveState(run, walkerSp, "follow_over_");
+                FollowState(run, world, walker, "follow_over_", targetId);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // `StartFollowingAvatar` (1082-1105) admitted: the result is the pin's
+        // enum's zero, the stop ran (1094), the follow state and the default
+        // option read stand (1096-1101, 1118-1123), and the first step (1103)
+        // already sent the bot toward the avatar — 12 m away, past the 2 m stop
+        // distance (1179-1180) — with the target's own flags (1209: not flying;
+        // 1238: not running). The flat step also drops the attempts counter
+        // once (1232-1235's else).
+        ("follow-start", run =>
+        {
+            var world = NewBotWorld();
+            StopNavPoll(world);
+            try
+            {
+                UUID owner = UUID.Random();
+                SeatOwner(world.Scene, owner, "owner-look");
+                UUID bot = CreateOne(world, owner);
+                ScenePresence botSp = world.Scene.GetScenePresence(bot);
+                UUID targetId = UUID.Random();
+                SeatTarget(world, targetId, new Vector3(140, 128, 25));
+                BotMovementResult result = BotMovementResult.Error;
+                Probe(() => result = world.Bots.StartFollowingAvatar(bot, targetId, null, owner));
+                run.Num("result", (int)result);
+                FollowState(run, world, bot, "start_", targetId);
+                MoveState(run, botSp, "start_");
+                NavState(run, world, bot, "start_");
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The gate's answers (1085-1092): an id the session does not hold is
+        // `BotNotFound`, a target the region does not seat is `UserNotFound`,
+        // and a refused caller is `BotNotFound` too (623-624's null) — with the
+        // record untouched in all three.
+        ("follow-gate", run =>
+        {
+            var world = NewBotWorld();
+            StopNavPoll(world);
+            try
+            {
+                UUID owner = UUID.Random();
+                SeatOwner(world.Scene, owner, "owner-look");
+                UUID bot = CreateOne(world, owner);
+                ScenePresence botSp = world.Scene.GetScenePresence(bot);
+                UUID targetId = UUID.Random();
+                SeatTarget(world, targetId, new Vector3(140, 128, 25));
+                UUID stranger = UUID.Random();
+                BotMovementResult result = BotMovementResult.Error;
+                Probe(() => result = world.Bots.StartFollowingAvatar(UUID.Random(), targetId, null, owner));
+                run.Num("unknown_bot", (int)result);
+                Probe(() => result = world.Bots.StartFollowingAvatar(bot, UUID.Random(), null, owner));
+                run.Num("unknown_target", (int)result);
+                Probe(() => result = world.Bots.StartFollowingAvatar(bot, targetId, null, stranger));
+                run.Num("stranger", (int)result);
+                FollowState(run, world, bot, "untouched_", targetId);
+                MoveState(run, botSp, "untouched_");
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The stop/start hysteresis (1179-1192): the bot stops beside the
+        // avatar strictly inside the stop distance, and once stopped it keeps
+        // following strictly outside the start distance. Four polls walk the
+        // bot through the band: exactly at 2 m (not inside the strict test),
+        // at 1.5 m (inside: the stop branch), at 2.5 m (still inside the start
+        // distance) and at 3.5 m (outside both: following again).
+        ("follow-stop-hysteresis", run =>
+        {
+            var world = NewBotWorld();
+            StopNavPoll(world);
+            try
+            {
+                UUID owner = UUID.Random();
+                SeatOwner(world.Scene, owner, "owner-look");
+                UUID bot = CreateOne(world, owner);
+                ScenePresence botSp = world.Scene.GetScenePresence(bot);
+                UUID targetId = UUID.Random();
+                SeatTarget(world, targetId, new Vector3(140, 128, 25));
+                Probe(() => world.Bots.StartFollowingAvatar(bot, targetId, null, owner));
+                MoveState(run, botSp, "start_");
+                botSp.AbsolutePosition = new Vector3(138, 128, 25);
+                NavPoll(world);
+                MoveState(run, botSp, "at_stop_");
+                FollowState(run, world, bot, "at_stop_", targetId);
+                botSp.AbsolutePosition = new Vector3(138.5f, 128, 25);
+                NavPoll(world);
+                MoveState(run, botSp, "inside_stop_");
+                FollowState(run, world, bot, "inside_stop_", targetId);
+                botSp.AbsolutePosition = new Vector3(137.5f, 128, 25);
+                NavPoll(world);
+                MoveState(run, botSp, "in_band_");
+                FollowState(run, world, bot, "in_band_", targetId);
+                botSp.AbsolutePosition = new Vector3(136.5f, 128, 25);
+                NavPoll(world);
+                MoveState(run, botSp, "outside_");
+                FollowState(run, world, bot, "outside_", targetId);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The offset and its clamp (1174-1176): the offset is added to the
+        // avatar's position and X and Y clamp into the region while Z passes
+        // through. Three bots: an offset past the east edge, one past the west
+        // edge, and a lift of 0.2 m — too flat to reach the climb logic
+        // (1212), so the Z the move carries is the offset's, not the bot's own
+        // height plus a step (1222).
+        ("follow-offset-clamp", run =>
+        {
+            var world = NewBotWorld();
+            StopNavPoll(world);
+            try
+            {
+                UUID owner = UUID.Random();
+                SeatOwner(world.Scene, owner, "owner-look");
+                UUID east = CreateOne(world, owner);
+                UUID west = CreateOne(world, owner);
+                UUID lift = CreateOne(world, owner);
+                // Three targets, three positions; the ids are drawn, so the
+                // recording carries relations to them, never the values.
+                UUID eastTarget = UUID.Random();
+                UUID westTarget = UUID.Random();
+                UUID liftTarget = UUID.Random();
+                SeatTarget(world, eastTarget, new Vector3(250, 128, 25));
+                SeatTarget(world, westTarget, new Vector3(5, 128, 25));
+                SeatTarget(world, liftTarget, new Vector3(140, 128, 25));
+                Probe(() => world.Bots.StartFollowingAvatar(
+                    east, eastTarget, Opts((4, new Vector3(10, 0, 0))), owner));
+                MoveState(run, world.Scene.GetScenePresence(east), "east_");
+                FollowState(run, world, east, "east_", eastTarget);
+                Probe(() => world.Bots.StartFollowingAvatar(
+                    west, westTarget, Opts((4, new Vector3(-10, 0, 0))), owner));
+                MoveState(run, world.Scene.GetScenePresence(west), "west_");
+                Probe(() => world.Bots.StartFollowingAvatar(
+                    lift, liftTarget, Opts((4, new Vector3(5, 0, 0.2f))), owner));
+                MoveState(run, world.Scene.GetScenePresence(lift), "lift_");
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The lost avatar (1162-1171): a target gone from the region, or a
+        // child agent standing in another, raises the lost flag once and sends
+        // no move; the avatar found again re-arms the step (1193's clear sits
+        // in the followed path). Three stages on one bot: gone, re-seated,
+        // child.
+        ("follow-lost", run =>
+        {
+            var world = NewBotWorld();
+            StopNavPoll(world);
+            try
+            {
+                UUID owner = UUID.Random();
+                SeatOwner(world.Scene, owner, "owner-look");
+                UUID bot = CreateOne(world, owner);
+                ScenePresence botSp = world.Scene.GetScenePresence(bot);
+                UUID targetId = UUID.Random();
+                SeatTarget(world, targetId, new Vector3(140, 128, 25));
+                Probe(() => world.Bots.StartFollowingAvatar(bot, targetId, null, owner));
+                MoveState(run, botSp, "start_");
+                // Gone: the presence leaves the seated map while the record
+                // keeps the target id.
+                world.Scene.Presences.Remove(targetId);
+                NavPoll(world);
+                FollowState(run, world, bot, "gone_", targetId);
+                MoveState(run, botSp, "gone_");
+                // Re-seated: the step runs again and the lost flag clears.
+                SeatTarget(world, targetId, new Vector3(140, 128, 25));
+                NavPoll(world);
+                FollowState(run, world, bot, "back_", targetId);
+                MoveState(run, botSp, "back_");
+                // A child agent: the pin's test (1163) reads it as lost.
+                world.Scene.GetScenePresence(targetId).IsChildAgent = true;
+                NavPoll(world);
+                FollowState(run, world, bot, "child_", targetId);
+                MoveState(run, botSp, "child_");
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The lost distance (1196, 1202): farther than the option's lost
+        // distance raises the flag once, and — unlike the blocked sight — the
+        // bot keeps following (1204 answers only for `outOfSight`). The second
+        // bot's default 1000 m leaves the same 12 m well inside.
+        ("follow-lost-distance", run =>
+        {
+            var world = NewBotWorld();
+            StopNavPoll(world);
+            try
+            {
+                UUID owner = UUID.Random();
+                SeatOwner(world.Scene, owner, "owner-look");
+                UUID nearBot = CreateOne(world, owner);
+                ScenePresence nearSp = world.Scene.GetScenePresence(nearBot);
+                UUID targetId = UUID.Random();
+                SeatTarget(world, targetId, new Vector3(140, 128, 25));
+                Probe(() => world.Bots.StartFollowingAvatar(nearBot, targetId, Opts((8, 5f)), owner));
+                FollowState(run, world, nearBot, "five_metres_", targetId);
+                MoveState(run, nearSp, "five_metres_");
+                NavPoll(world);
+                FollowState(run, world, nearBot, "poll_", targetId);
+                MoveState(run, nearSp, "poll_");
+                UUID defaultBot = CreateOne(world, owner);
+                Probe(() => world.Bots.StartFollowingAvatar(defaultBot, targetId, null, owner));
+                FollowState(run, world, defaultBot, "default_", targetId);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // Line of sight (1195, 1247-1261): with the option set, an object the
+        // line crosses and taller than the minimum answers lost and no move at
+        // all (1204's return); the same geometry with a zero-height object is
+        // not in the way (1257's strict `Scale.Z > minHeight` against the 0 m
+        // minimum 1195 passes); and clearing the crossing re-arms the step.
+        // The doubled group answers the preset intersection whatever the ray
+        // (BotStubs.cs), so the scenario sets the hit, the distance and the
+        // scale the pin's test reads.
+        ("follow-sight", run =>
+        {
+            var world = NewBotWorld();
+            StopNavPoll(world);
+            try
+            {
+                UUID owner = UUID.Random();
+                SeatOwner(world.Scene, owner, "owner-look");
+                UUID targetId = UUID.Random();
+                SeatTarget(world, targetId, new Vector3(140, 128, 25));
+                var blocked = new SceneObjectGroup
+                {
+                    Intersection = new EntityIntersection
+                    {
+                        HitTF = true,
+                        distance = 5,
+                        obj = new SceneObjectPart { Scale = new Vector3(1, 1, 3) },
+                    },
+                };
+                world.Scene.ObjectGroups.Add(blocked);
+                UUID sightBot = CreateOne(world, owner);
+                ScenePresence sightSp = world.Scene.GetScenePresence(sightBot);
+                Probe(() => world.Bots.StartFollowingAvatar(
+                    sightBot, targetId, Opts((5, 1)), owner));
+                FollowState(run, world, sightBot, "blocked_", targetId);
+                MoveState(run, sightSp, "blocked_");
+                NavPoll(world);
+                MoveState(run, sightSp, "blocked_poll_");
+                FollowState(run, world, sightBot, "blocked_poll_", targetId);
+                // Cleared: the empty intersection the doubled group answers
+                // when the scenario set none.
+                blocked.Intersection = null;
+                NavPoll(world);
+                FollowState(run, world, sightBot, "clear_", targetId);
+                MoveState(run, sightSp, "clear_");
+                // The too-short object still stands on the line.
+                world.Scene.ObjectGroups.Add(new SceneObjectGroup
+                {
+                    Intersection = new EntityIntersection
+                    {
+                        HitTF = true,
+                        distance = 5,
+                        obj = new SceneObjectPart { Scale = Vector3.Zero },
+                    },
+                });
+                UUID shortBot = CreateOne(world, owner);
+                ScenePresence shortSp = world.Scene.GetScenePresence(shortBot);
+                Probe(() => world.Bots.StartFollowingAvatar(
+                    shortBot, targetId, Opts((5, 1)), owner));
+                FollowState(run, world, shortBot, "too_short_", targetId);
+                MoveState(run, shortSp, "too_short_");
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The jump branch (1219-1230): with jumping allowed and something
+        // taller than the bot in the way, the attempts counter climbs (1226-
+        // 1227), the jump gate (1229) reads the horizontal span and the rise,
+        // and the impulse (1240-1241) reaches the physics actor only while the
+        // bot is colliding. The move still goes to the avatar's own position —
+        // lowering it to the bot's height plus a step is the unblocked
+        // branch's (1221-1222).
+        ("follow-jump", run =>
+        {
+            var world = NewBotWorld();
+            StopNavPoll(world);
+            try
+            {
+                UUID owner = UUID.Random();
+                SeatOwner(world.Scene, owner, "owner-look");
+                UUID bot = CreateOne(world, owner);
+                ScenePresence botSp = world.Scene.GetScenePresence(bot);
+                botSp.Appearance.AvatarHeight = 1.9f;
+                botSp.IsColliding = true;
+                botSp.PhysicsActor = new StubPhysicsActor();
+                UUID targetId = UUID.Random();
+                SeatTarget(world, targetId, new Vector3(129, 128, 27.5f));
+                world.Scene.ObjectGroups.Add(new SceneObjectGroup
+                {
+                    Intersection = new EntityIntersection
+                    {
+                        HitTF = true,
+                        distance = 1,
+                        obj = new SceneObjectPart { Scale = new Vector3(1, 1, 3) },
+                    },
+                });
+                Probe(() => world.Bots.StartFollowingAvatar(bot, targetId, null, owner));
+                FollowState(run, world, bot, "rising_", targetId);
+                MoveState(run, botSp, "rising_");
+                JumpState(run, botSp, "rising_");
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The unblocked branch (1219-1223): with nothing taller in the way the
+        // bot does not jump — the counter drops (1221) and the target point
+        // comes down to the bot's own height plus a step (1222), which is what
+        // "at its own height" means in the method's note (1152-1154).
+        ("follow-jump-unblocked", run =>
+        {
+            var world = NewBotWorld();
+            StopNavPoll(world);
+            try
+            {
+                UUID owner = UUID.Random();
+                SeatOwner(world.Scene, owner, "owner-look");
+                UUID bot = CreateOne(world, owner);
+                ScenePresence botSp = world.Scene.GetScenePresence(bot);
+                botSp.Appearance.AvatarHeight = 1.9f;
+                botSp.IsColliding = true;
+                botSp.PhysicsActor = new StubPhysicsActor();
+                UUID targetId = UUID.Random();
+                SeatTarget(world, targetId, new Vector3(129, 128, 27.5f));
+                Probe(() => world.Bots.StartFollowingAvatar(bot, targetId, null, owner));
+                FollowState(run, world, bot, "flat_", targetId);
+                MoveState(run, botSp, "flat_");
+                JumpState(run, botSp, "flat_");
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The jump gate's three refusals (1229, 1240): a rise of 1.4 m is not
+        // over 1.5, a horizontal span of 2.5 m is not under 2, and a bot that
+        // is not colliding gets no impulse however the gate answers. The
+        // counter still climbs on all three (1226-1227).
+        ("follow-jump-gate", run =>
+        {
+            var world = NewBotWorld();
+            StopNavPoll(world);
+            try
+            {
+                UUID owner = UUID.Random();
+                SeatOwner(world.Scene, owner, "owner-look");
+                world.Scene.ObjectGroups.Add(new SceneObjectGroup
+                {
+                    Intersection = new EntityIntersection
+                    {
+                        HitTF = true,
+                        distance = 1,
+                        obj = new SceneObjectPart { Scale = new Vector3(1, 1, 3) },
+                    },
+                });
+                UUID lowRise = CreateOne(world, owner);
+                UUID wideSpan = CreateOne(world, owner);
+                UUID notColliding = CreateOne(world, owner);
+                ScenePresence lowSp = world.Scene.GetScenePresence(lowRise);
+                ScenePresence wideSp = world.Scene.GetScenePresence(wideSpan);
+                ScenePresence stillSp = world.Scene.GetScenePresence(notColliding);
+                lowSp.Appearance.AvatarHeight = 1.9f;
+                wideSp.Appearance.AvatarHeight = 1.9f;
+                stillSp.Appearance.AvatarHeight = 1.9f;
+                stillSp.IsColliding = false;
+                lowSp.PhysicsActor = new StubPhysicsActor();
+                wideSp.PhysicsActor = new StubPhysicsActor();
+                stillSp.PhysicsActor = new StubPhysicsActor();
+                UUID lowTarget = UUID.Random();
+                UUID wideTarget = UUID.Random();
+                UUID stillTarget = UUID.Random();
+                // 1.8 m across so the 2.28 m distance stays outside the stop
+                // branch (1180) and the gate below is the only refusal.
+                SeatTarget(world, lowTarget, new Vector3(129.8f, 128, 26.4f));
+                SeatTarget(world, wideTarget, new Vector3(130.5f, 128, 27.5f));
+                SeatTarget(world, stillTarget, new Vector3(129, 128, 27.5f));
+                Probe(() => world.Bots.StartFollowingAvatar(lowRise, lowTarget, null, owner));
+                Probe(() => world.Bots.StartFollowingAvatar(wideSpan, wideTarget, null, owner));
+                Probe(() => world.Bots.StartFollowingAvatar(notColliding, stillTarget, null, owner));
+                FollowState(run, world, lowRise, "low_rise_", lowTarget);
+                JumpState(run, lowSp, "low_rise_");
+                FollowState(run, world, wideSpan, "wide_span_", wideTarget);
+                JumpState(run, wideSp, "wide_span_");
+                FollowState(run, world, notColliding, "not_colliding_", stillTarget);
+                JumpState(run, stillSp, "not_colliding_");
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The counter's climb to the cap (1212-1217): an obstructed bot a
+        // little above the avatar climbs one attempt per step (1226-1227 — the
+        // gate below 1.5 m answers no jump, so the impulses stay at zero)
+        // until the attempts pass 5, and the step past the cap flies instead
+        // (1214-1217): the move goes out not-no-fly and the counter stands at
+        // 6. The target sits 1.8 m across so the 2.16 m distance stays outside
+        // the stop branch (1180).
+        ("follow-attempts-cap", run =>
+        {
+            var world = NewBotWorld();
+            StopNavPoll(world);
+            try
+            {
+                UUID owner = UUID.Random();
+                SeatOwner(world.Scene, owner, "owner-look");
+                UUID bot = CreateOne(world, owner);
+                ScenePresence botSp = world.Scene.GetScenePresence(bot);
+                botSp.Appearance.AvatarHeight = 1.9f;
+                botSp.IsColliding = true;
+                botSp.PhysicsActor = new StubPhysicsActor();
+                UUID targetId = UUID.Random();
+                SeatTarget(world, targetId, new Vector3(129.8f, 128, 26.2f));
+                world.Scene.ObjectGroups.Add(new SceneObjectGroup
+                {
+                    Intersection = new EntityIntersection
+                    {
+                        HitTF = true,
+                        distance = 1,
+                        obj = new SceneObjectPart { Scale = new Vector3(1, 1, 3) },
+                    },
+                });
+                Probe(() => world.Bots.StartFollowingAvatar(bot, targetId, null, owner));
+                for (int poll = 0; poll < 5; poll++)
+                    NavPoll(world);
+                FollowState(run, world, bot, "after_five_polls_", targetId);
+                JumpState(run, botSp, "after_five_polls_");
+                // The sixth poll: the cap is past, and the step flies.
+                NavPoll(world);
+                MoveState(run, botSp, "cap_");
+                FollowState(run, world, bot, "cap_", targetId);
+                JumpState(run, botSp, "cap_");
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The fly sources (1209, 1232-1236): the avatar flying sends the bot
+        // out not-no-fly and leaves the counter alone (both dz branches sit
+        // behind `!fly`); a descent steeper than 3 m does the same when flying
+        // is allowed (1234), after the counter drops (1235); and the option's
+        // refusal keeps a flying avatar's follower on the ground, counter and
+        // all (1235's else runs, 1209's guard refuses).
+        ("follow-fly", run =>
+        {
+            var world = NewBotWorld();
+            StopNavPoll(world);
+            try
+            {
+                UUID owner = UUID.Random();
+                SeatOwner(world.Scene, owner, "owner-look");
+                UUID avatarFlyer = CreateOne(world, owner);
+                UUID diver = CreateOne(world, owner);
+                UUID grounded = CreateOne(world, owner);
+                UUID avatarTarget = UUID.Random();
+                UUID diveTarget = UUID.Random();
+                UUID groundTarget = UUID.Random();
+                ScenePresence avatarSp = world.Scene.GetScenePresence(avatarFlyer);
+                ScenePresence avatarTargetSp = SeatTarget(
+                    world, avatarTarget, new Vector3(140, 128, 25));
+                avatarTargetSp.Flying = true;
+                SeatTarget(world, diveTarget, new Vector3(140, 128, 25));
+                ScenePresence groundTargetSp = SeatTarget(
+                    world, groundTarget, new Vector3(140, 128, 25));
+                groundTargetSp.Flying = true;
+                Probe(() => world.Bots.StartFollowingAvatar(avatarFlyer, avatarTarget, null, owner));
+                MoveState(run, avatarSp, "avatar_flying_");
+                FollowState(run, world, avatarFlyer, "avatar_flying_", avatarTarget);
+                // The diver starts 5 m above its target.
+                ScenePresence diverSp = world.Scene.GetScenePresence(diver);
+                diverSp.AbsolutePosition = new Vector3(128, 128, 30);
+                Probe(() => world.Bots.StartFollowingAvatar(diver, diveTarget, null, owner));
+                MoveState(run, diverSp, "diving_");
+                FollowState(run, world, diver, "diving_", diveTarget);
+                Probe(() => world.Bots.StartFollowingAvatar(grounded, groundTarget, Opts((2, 0)), owner));
+                MoveState(run, world.Scene.GetScenePresence(grounded), "grounded_");
+                FollowState(run, world, grounded, "grounded_", groundTarget);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The steep rise (1214-1217): more than 3 m above the bot, the step
+        // does not climb one jump at a time — the counter jumps to 6 and, with
+        // flying allowed, the bot flies at once. Without the allowance the
+        // counter still stands at 6 and the move stays on the ground. The
+        // targets stand one metre off the bot's axis on purpose: directly
+        // overhead, the real ScenePresence.MoveToTarget's first update ends the
+        // move on its XY tolerance test (3090-3100) and snaps the pose onto the
+        // target, and the doubled presence — a pure recorder of the module's
+        // argument — has no update to end it, so the off-axis target is the
+        // state both sides keep the move in.
+        ("follow-great-height", run =>
+        {
+            var world = NewBotWorld();
+            StopNavPoll(world);
+            try
+            {
+                UUID owner = UUID.Random();
+                SeatOwner(world.Scene, owner, "owner-look");
+                UUID climber = CreateOne(world, owner);
+                UUID grounded = CreateOne(world, owner);
+                UUID climbTarget = UUID.Random();
+                UUID groundTarget = UUID.Random();
+                SeatTarget(world, climbTarget, new Vector3(129, 128, 30));
+                SeatTarget(world, groundTarget, new Vector3(129, 128, 30));
+                Probe(() => world.Bots.StartFollowingAvatar(climber, climbTarget, null, owner));
+                MoveState(run, world.Scene.GetScenePresence(climber), "flying_");
+                FollowState(run, world, climber, "flying_", climbTarget);
+                Probe(() => world.Bots.StartFollowingAvatar(grounded, groundTarget, Opts((2, 0)), owner));
+                MoveState(run, world.Scene.GetScenePresence(grounded), "grounded_");
+                FollowState(run, world, grounded, "grounded_", groundTarget);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The landing (1185-1188): a bot whose counter climbed past zero lands
+        // — its flying flag clears — when it reaches the avatar and the avatar
+        // is not flying any more; the counter goes to zero with it. The bot
+        // whose counter never climbed keeps its flag: the guard reads the
+        // counter, not the altitude.
+        ("follow-land", run =>
+        {
+            var world = NewBotWorld();
+            StopNavPoll(world);
+            try
+            {
+                UUID owner = UUID.Random();
+                SeatOwner(world.Scene, owner, "owner-look");
+                // The climber: obstructed, a little above, six polls to the cap
+                // (the follow-attempts-cap shape), then the avatar within
+                // reach and no longer the reason to be up.
+                UUID climber = CreateOne(world, owner);
+                ScenePresence climberSp = world.Scene.GetScenePresence(climber);
+                climberSp.Appearance.AvatarHeight = 1.9f;
+                climberSp.IsColliding = true;
+                climberSp.PhysicsActor = new StubPhysicsActor();
+                UUID climbTarget = UUID.Random();
+                ScenePresence climbTargetSp = SeatTarget(
+                    world, climbTarget, new Vector3(129.8f, 128, 26.2f));
+                world.Scene.ObjectGroups.Add(new SceneObjectGroup
+                {
+                    Intersection = new EntityIntersection
+                    {
+                        HitTF = true,
+                        distance = 1,
+                        obj = new SceneObjectPart { Scale = new Vector3(1, 1, 3) },
+                    },
+                });
+                Probe(() => world.Bots.StartFollowingAvatar(climber, climbTarget, null, owner));
+                for (int poll = 0; poll < 6; poll++)
+                    NavPoll(world);
+                // The bot is up (the cap step flew it) and the target is now
+                // within the stop distance.
+                climberSp.Flying = true;
+                climberSp.AbsolutePosition = new Vector3(129, 128, 26.2f);
+                NavPoll(world);
+                run.Flag("flying_cleared", !climberSp.Flying);
+                FollowState(run, world, climber, "landed_", climbTarget);
+                MoveState(run, climberSp, "landed_");
+                // The never-climbed bot: same stop branch, counter at minus
+                // one, flag kept.
+                UUID stander = CreateOne(world, owner);
+                ScenePresence standerSp = world.Scene.GetScenePresence(stander);
+                standerSp.Flying = true;
+                UUID standTarget = UUID.Random();
+                SeatTarget(world, standTarget, new Vector3(140, 128, 25));
+                Probe(() => world.Bots.StartFollowingAvatar(stander, standTarget, null, owner));
+                standerSp.AbsolutePosition = new Vector3(138.5f, 128, 25);
+                NavPoll(world);
+                run.Flag("flying_kept", standerSp.Flying);
+                FollowState(run, world, stander, "kept_", standTarget);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
+        // The run flag (1238): the avatar running sends the bot running when
+        // the allowance holds, and the option's refusal (1132) keeps the walk.
+        ("follow-run", run =>
+        {
+            var world = NewBotWorld();
+            StopNavPoll(world);
+            try
+            {
+                UUID owner = UUID.Random();
+                SeatOwner(world.Scene, owner, "owner-look");
+                UUID runner = CreateOne(world, owner);
+                UUID walker = CreateOne(world, owner);
+                UUID runTarget = UUID.Random();
+                UUID walkTarget = UUID.Random();
+                ScenePresence runTargetSp = SeatTarget(world, runTarget, new Vector3(140, 128, 25));
+                SeatTarget(world, walkTarget, new Vector3(140, 128, 25));
+                runTargetSp.SetAlwaysRun = true;
+                world.Scene.GetScenePresence(walkTarget).SetAlwaysRun = true;
+                Probe(() => world.Bots.StartFollowingAvatar(runner, runTarget, null, owner));
+                MoveState(run, world.Scene.GetScenePresence(runner), "running_");
+                FollowState(run, world, runner, "running_", runTarget);
+                Probe(() => world.Bots.StartFollowingAvatar(
+                    walker, walkTarget, Opts((1, 0)), owner));
+                MoveState(run, world.Scene.GetScenePresence(walker), "refused_");
+                FollowState(run, world, walker, "refused_", walkTarget);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+    };
+
+    /// <summary>
+    /// The Q634 fixture text: the stack, the doubled world, the senders, and
+    /// one block per scenario. The waits and the elapsed clocks are the wall
+    /// clock's, so the recording carries their behaviour — flags, counts and
+    /// relations — and never a timestamp.
+    /// </summary>
+    static string RenderNavigation(string revision)
+    {
+        var text = new StringBuilder();
+        text.Append("pin ").Append(revision).Append('\n');
+        text.Append("nini 0.9.2.16\n");
+        text.Append("openmetaverse 1.2.9\n");
+        text.Append("source Source/OpenSim.Region.OptionalModules/World/NPC/BotManager.cs\n");
+        text.Append("source Source/OpenSim.Region.Framework/Interfaces/IBotManager.cs\n");
+        text.Append("source Source/OpenSim.Region.OptionalModules/World/NPC/NPCModule.cs\n");
+        text.Append("source Source/OpenSim.Region.Framework/Interfaces/INPCModule.cs\n");
+        text.Append("doubles Scene ScenePresence NPCAvatar AuthenticateHandler AvatarAppearance IAttachmentsModule IAvatarFactoryModule KillObserver CallLog PhysicsActor StubPhysicsActor SceneObjectPart SceneObjectGroup EntityIntersection scriptEvents EventManager MainConsole ICommandConsole BotPersistenceManager IScriptModule IAvatarService AvatarData StubAvatarService StubConsole\n");
+        text.Append("sender BotManager.SetBotNavigationPoints BotManager.StartFollowingAvatar BotManager.NavPollTick NPCModule.MoveToTarget NPCModule.StopMoveToTarget NPCModule.DeleteNPC\n");
+        text.Append("module-section [NPC]\n");
+        foreach ((string id, Action<CreateRun> run) in NavigationScenarios())
         {
             var verdicts = new CreateRun();
             run(verdicts);
