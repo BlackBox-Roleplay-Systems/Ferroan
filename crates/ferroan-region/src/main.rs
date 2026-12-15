@@ -3935,6 +3935,101 @@ mod tests {
         harness.finish().await.unwrap();
     }
 
+    /// The same (260) `setregiondebug` request on a region whose config refuses
+    /// the commands module (Q741): `[Modules]
+    /// Setup_SceneCommandsModule=disabled`, the one word
+    /// `RegionModulesControllerPlugin.cs` 352-356 skips a non-shared module
+    /// on, so the pin's `Scene.RequestModuleInterface<ISceneCommandsModule>()`
+    /// answers null and `HandleEstateDebugRegionRequest`'s `if (scm != null)`
+    /// (`EstateManagementModule.cs` 1646) does not run. The stored half is
+    /// unconditional — the pin's own comment at 1643 says it "pauses or resumes
+    /// the scripts whether or not the scene commands module is loaded" — so the
+    /// three flags and `Scene.ScriptsEnabled` still land, and the physics
+    /// worker keeps stepping.
+    ///
+    /// This is the fixture's `debug all-on commands-absent` row driven through
+    /// the real packet instead of reflection: that row records
+    /// `disable_physics=True disable_scripts=True disable_collisions=True
+    /// scripts_before=True scripts_after=False physics_before=True
+    /// physics_after=True`, and its `commands-present` twin records
+    /// `physics_after=False`. The test above is that twin.
+    ///
+    /// Hardcoding `true` for `commands_present` at the call site leaves this
+    /// red while every other test stays green: the worker's flag would move to
+    /// disabled by the `(!disablePhysics).ToString()` key. Hardcoding `false`
+    /// leaves the test above red. The configured value therefore reaches
+    /// `estate_debug` from the config and not from a literal.
+    #[tokio::test]
+    async fn a_260_setregiondebug_packet_with_the_module_disabled_keeps_the_worker_stepping() {
+        use ferroan_protocol::msgs::{EstateOwnerMessage, estate_owner_message::ParamList};
+
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness = Harness::with_commands_module_disabled(Some(Arc::clone(&frame))).await;
+        let owner = harness.admit(false, false).await;
+        let socket = open(&harness, owner).await;
+        movement(&socket, owner, 2).await;
+        wait_arrival(&socket).await;
+
+        // The row's `physics_before` and the fresh model's two values. The
+        // read is `estate_debug` with the module absent, which changes nothing.
+        assert!(
+            frame
+                .estate_debug(false, false)
+                .unwrap()
+                .wait()
+                .await
+                .unwrap(),
+            "the worker starts stepping"
+        );
+        let (model, scripts) = frame.region_info_state().unwrap().wait().await.unwrap();
+        assert!(scripts, "a fresh model leaves scripts on");
+        assert!(!model.settings.disable_physics);
+        assert!(!model.settings.disable_scripts);
+        assert!(!model.settings.disable_collisions);
+
+        let mut message = EstateOwnerMessage::default();
+        message.method_data.method = b"setregiondebug".to_vec();
+        // All three on, the fixture's `all-on` input: parameter 0 is
+        // `scripted`, 1 `collisionEvents` and 2 `physics`
+        // (`LLClientView.cs` 11207-11209), and `"1"` is true in
+        // `convertParamStringToBool`'s table (6491-6500).
+        for parameter in ["1", "1", "1"] {
+            message.param_list.push(ParamList {
+                parameter: parameter.as_bytes().to_vec(),
+            });
+        }
+        message.agent_data.agent_id = owner.agent_id;
+        message.agent_data.session_id = owner.session_id;
+        send(&socket, &message, 3).await;
+
+        let (model, scripts) = landed(&frame).await;
+        assert!(model.settings.disable_scripts, "parameter 0 stored");
+        assert!(model.settings.disable_collisions, "parameter 1 stored");
+        assert!(model.settings.disable_physics, "parameter 2 stored");
+        assert!(
+            !scripts,
+            "Scene.ScriptsEnabled moves with the module absent, as 1644 does"
+        );
+        let flags = model.region_flags();
+        assert_eq!(flags & (1 << 12), 1 << 12, "collisions are disabled");
+        assert_eq!(flags & (1 << 13), 1 << 13, "scripts are disabled");
+        assert_eq!(flags & (1 << 14), 1 << 14, "physics is disabled");
+
+        // The row's `physics_after`, and the assertion the review asked for:
+        // the configured value reached `estate_debug`, so the worker never
+        // moved. A literal `true` at the call site fails here.
+        assert!(
+            frame
+                .estate_debug(false, false)
+                .unwrap()
+                .wait()
+                .await
+                .unwrap(),
+            "the commands module is absent, so the worker kept stepping"
+        );
+        harness.finish().await.unwrap();
+    }
+
     /// The frame's model and scripts value once the routed request has landed:
     /// polled, because the closure answers on the circuit's own task and the
     /// write runs on the frame thread.
@@ -6524,6 +6619,54 @@ mod tests {
             scene: Option<Arc<TerrainFrame>>,
             god_account: bool,
         ) -> Self {
+            Self::with_scene_options(
+                short_timeout,
+                fail_grid_user,
+                fail_arrival,
+                report_gate,
+                login_wait,
+                scene,
+                god_account,
+                "",
+            )
+            .await
+        }
+
+        /// The commands-module-absent harness (Q741): the region config names
+        /// `[Modules] Setup_SceneCommandsModule=disabled`, the one word
+        /// `RegionModulesControllerPlugin.cs` 352-356 skips a non-shared
+        /// module on, so `RegionConfig::scene_commands_module` is false and the
+        /// login-scene closure hands `set_region_debug` a false
+        /// `commands_present`. A stock region names no key and loads the
+        /// module, which is what every other harness here runs.
+        async fn with_commands_module_disabled(scene: Option<Arc<TerrainFrame>>) -> Self {
+            Self::with_scene_options(
+                false,
+                false,
+                false,
+                None,
+                Duration::from_secs(120),
+                scene,
+                false,
+                "[Modules]\nSetup_SceneCommandsModule=disabled\n",
+            )
+            .await
+        }
+
+        /// The harness every other constructor above delegates to.
+        /// `modules_section` is appended to the server config after
+        /// `god_settings`, empty for every caller but the commands-module one,
+        /// so a test can refuse one module the way a shipped config would.
+        async fn with_scene_options(
+            short_timeout: bool,
+            fail_grid_user: bool,
+            fail_arrival: bool,
+            report_gate: Option<Arc<tokio::sync::Semaphore>>,
+            login_wait: Duration,
+            scene: Option<Arc<TerrainFrame>>,
+            god_account: bool,
+            modules_section: &str,
+        ) -> Self {
             let requests = Arc::new(Mutex::new(Vec::new()));
             let seen = requests.clone();
             let presence_missing = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -6593,7 +6736,7 @@ mod tests {
                 String::new()
             };
             let config = Config::parse(&format!(
-                "[Network]\nhttp_listener_port=9000\nbind_ip_address=127.0.0.1\n[GridService]\nGridServerURI={service}\n[PresenceService]\nPresenceServerURI={service}\n[GridUserService]\nGridUserServerURI={service}\n[Map]\nGenerateMaptiles=false\n[Estates]\nDefaultEstateOwnerUUID=00000000-0000-4000-8000-000000000001\n{god_settings}"
+                "[Network]\nhttp_listener_port=9000\nbind_ip_address=127.0.0.1\n[GridService]\nGridServerURI={service}\n[PresenceService]\nPresenceServerURI={service}\n[GridUserService]\nGridUserServerURI={service}\n[Map]\nGenerateMaptiles=false\n[Estates]\nDefaultEstateOwnerUUID=00000000-0000-4000-8000-000000000001\n{god_settings}{modules_section}"
             )).unwrap();
             let regions = Config::parse("[Fixture Region]\nRegionUUID=00000000-0000-4000-8000-000000000002\nLocation=1000,1000\nInternalAddress=127.0.0.1\nInternalPort=9000\nExternalHostName=127.0.0.1\n").unwrap();
             let mut config = RegionConfig::from_configs(&config, &regions).unwrap();
