@@ -47244,6 +47244,144 @@ mod tests {
         );
     }
 
+    /// The removal stand-up side of the same resolution: the pin's
+    /// `DeleteGroupFromScene` stands every presence a part of the group holds
+    /// (`SceneObjectGroup.cs` 3024-3032), and both stand-up walks read
+    /// [`StoredScene::root_of_uuid`] — so before the fix a sitter on a child
+    /// of a runtime linkset kept its seat reference to a part that had left,
+    /// while the admitted-part stand-up tests resolve through the stored
+    /// branch. The premise and the assertions mirror
+    /// `an_engine_branch_sitter_stands_up_when_its_part_is_deleted`: an
+    /// engine-branch sit (no sit target, so no claim), a plain delete without
+    /// trash, and the presence released. The two prims are rezzed since
+    /// startup — the store never carried their uuids — which is what sends
+    /// `root_of_uuid` to its runtime fallback.
+    #[test]
+    fn a_sitter_on_a_runtime_linkset_child_stands_up_when_the_linkset_is_deleted() {
+        let agent = Uuid::from_u128(7306);
+        let mut scene = object_scene(vec![], crate::culling::settings(false, false, 5000.0, 32.0));
+        let feed = open_stored_viewer(&mut scene, agent);
+        let root_uuid = Uuid::from_u128(0x7198_0027);
+        let child_uuid = Uuid::from_u128(0x7198_0028);
+        let mut root = crate::xml::blank_part();
+        root.uuid = root_uuid;
+        root.local_id = 5001;
+        root.group_position = [128.0, 128.0, 25.0];
+        root.owner_id = agent;
+        root.last_owner_id = agent;
+        let mut child = crate::xml::blank_part();
+        child.uuid = child_uuid;
+        child.local_id = 5002;
+        child.group_position = [128.0, 128.0, 25.0];
+        child.owner_id = agent;
+        child.last_owner_id = agent;
+        // No sit target on either part, so the sit takes the engine branch,
+        // whose `PhysicsSit` has no Ferroan host and answers false — as the
+        // pin's BasicPhysics run does, the base `PhysicsScene.SitAvatar`
+        // returning 0 (380-383).
+        let linkset = LinksetPermissions::from_parts(&root, &[]);
+        let update = StoredPrimUpdate::from_rez(&root, &linkset, root.local_id, false);
+        let flags = crate::stored_scene::rezzed_update_flags(&root);
+        scene.objects.insert_runtime(root, update, flags, false);
+        let linkset = LinksetPermissions::from_parts(&child, &[]);
+        let update = StoredPrimUpdate::from_rez(&child, &linkset, child.local_id, false);
+        let flags = crate::stored_scene::rezzed_update_flags(&child);
+        scene.objects.insert_runtime(child, update, flags, false);
+        let member = |id: u32| {
+            let view = scene.objects.view(id).expect("the rezzed part");
+            LinkMember {
+                part: (*view.part).clone(),
+                update: Arc::clone(&view.update),
+                flags: FULL_UPDATE,
+            }
+        };
+        assert!(
+            scene
+                .objects
+                .commit_link(vec![member(5001), member(5002)], (Uuid::nil(), None))
+        );
+        let (reply, _stored) = pending();
+        assert!(answer(
+            Request::Arrive {
+                agent,
+                pose: pose_at([128.0, 128.0, 25.0]),
+                look_at: [1.0, 0.0, 0.0],
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        let _ = feed.take_avatar_packets(usize::MAX);
+        apply(
+            Inbound::SitRequest {
+                agent,
+                target: child_uuid,
+                offset: [0.0, 0.0, 0.0],
+            },
+            &mut scene,
+        );
+        // The premise, asserted rather than assumed: the presence is seated on
+        // the child and the claim map does not know it.
+        let seated = scene.presences.get(&agent).unwrap();
+        assert!(
+            seated.seat.is_some(),
+            "the engine branch seated the avatar on the linkset's child"
+        );
+        assert_eq!(seated.seat.as_ref().unwrap().part, child_uuid);
+        assert!(
+            !scene.sit_claims.contains_key(&child_uuid),
+            "a part with no sit target records no claim, as seat_avatar's `if explicit` says"
+        );
+
+        // A plain delete — the trash setting off, as the no-trash path needs —
+        // rides `delete_without_trash`, whose stand-up walk reads
+        // `root_of_uuid`.
+        scene.use_trash_on_delete = false;
+        apply(
+            Inbound::DeRezDelete {
+                agent,
+                destination_id: Uuid::nil(),
+                local_ids: vec![5001],
+            },
+            &mut scene,
+        );
+        assert!(scene.objects.view(5001).is_none(), "the linkset left");
+        let presence = &scene.presences[&agent];
+        assert!(
+            presence.seat.is_none(),
+            "the seat reference left with the child part although no claim named it"
+        );
+        assert!(
+            !presence.body.is_sitting(),
+            "the sitter on the runtime linkset's child stands up with the group, as the pin stands every sitter up"
+        );
+        // The pin's `StandUp` ends its sat-on-object branch with
+        // `SendAvatarDataToAllAgents()` (`ScenePresence.cs` 3426): the seated
+        // block names the group the sitter sits in, and the stand-up's
+        // corrected block releases the parent.
+        let packets = feed.take_avatar_packets(usize::MAX);
+        let parents: Vec<u32> = packets
+            .iter()
+            .filter_map(|packet| match packet {
+                AvatarPacket::Full(full) => Some(full.parent),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            parents.contains(&5001),
+            "the seated block names the seat group's root: {parents:?}"
+        );
+        assert_eq!(
+            parents.last().copied(),
+            Some(0),
+            "the stand-up's corrected block releases the parent"
+        );
+    }
+
     /// An attachment is not counted (`AddObject` 169–170 skips `IsAttachment`).
     /// The attachment registry is the flag's writer (Q571a); a rezzed prim the
     /// registry carries leaves the parcel tally until it is cleared.
