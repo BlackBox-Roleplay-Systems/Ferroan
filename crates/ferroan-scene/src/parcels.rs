@@ -45,6 +45,7 @@ pub mod info;
 pub mod oar;
 mod overlay;
 mod properties;
+pub mod returning;
 pub(crate) mod vector_text;
 
 pub use oar::{OarParcel, OarParcelError, ParcelLoad, ParcelOptions, load_parcels};
