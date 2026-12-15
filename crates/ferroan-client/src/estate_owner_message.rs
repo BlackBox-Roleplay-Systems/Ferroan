@@ -1116,7 +1116,7 @@ mod tests {
 
     /// Uppercase hex, the fixture's spelling, back to bytes.
     fn unhex(hex: &str) -> Vec<u8> {
-        assert!(hex.len() % 2 == 0, "{hex} is not byte-aligned");
+        assert!(hex.len().is_multiple_of(2), "{hex} is not byte-aligned");
         (0..hex.len() / 2)
             .map(|index| {
                 u8::from_str_radix(&hex[2 * index..2 * index + 2], 16)
