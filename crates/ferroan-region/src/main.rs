@@ -4131,6 +4131,24 @@ mod tests {
         assert_eq!(frame.reprioritize_settings(), (7500.0, 48.0));
     }
 
+    /// The dwell oracle's own recording of the fixture region's handle — the
+    /// top-level `handle` field of `fixtures/dwell/observations.json`, what
+    /// the pin's `RegionInfo` carried for `Location=256,256`
+    /// (`Util.UIntsToLong`, `RegionInfo.cs` 427-429). The round-10
+    /// self-review's ask: the two config assertions below read this recording
+    /// instead of a literal recomputed from the formula under test, so a
+    /// `handle()` that disagrees with the pin's output reddens both.
+    fn fixture_recorded_handle() -> u64 {
+        let text = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../fixtures/dwell/observations.json"),
+        )
+        .expect("the dwell fixture reads");
+        let fixture: serde_json::Value =
+            serde_json::from_str(&text).expect("the dwell fixture parses");
+        fixture["handle"].as_u64().expect("the fixture's handle")
+    }
+
     /// `load_terrain` installs the resolved `[Dwell]` flag and the region's
     /// own handle on the frame before the first login (Q654) — `serve` calls
     /// it before anything listens: the pin's `DefaultDwellModule.Initialise`
@@ -4192,8 +4210,8 @@ mod tests {
         );
         assert_eq!(
             config.handle(),
-            281_474_976_776_192,
-            "world location 256, 256 packs the fixture's handle"
+            fixture_recorded_handle(),
+            "world location 256, 256 packs the fixture's recorded handle"
         );
     }
 
@@ -4263,7 +4281,11 @@ mod tests {
             config.dwell_module,
             "the shipped section turns the module on"
         );
-        assert_eq!(config.handle(), 281_474_976_776_192);
+        assert_eq!(
+            config.handle(),
+            fixture_recorded_handle(),
+            "the config's handle is the oracle's recording for 256, 256"
+        );
 
         // The production load itself — not a hand-built frame.
         let frame = load_terrain(&config)
