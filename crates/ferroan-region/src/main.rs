@@ -5408,6 +5408,104 @@ mod tests {
         }
     }
 
+    /// The installed mode reaches 1731's gate end to end (first-pass review
+    /// FIX), the same chain [`the_installed_mode_admits_the_stranger_s_stored_edit`]
+    /// drives for the edit: the ini's `serverside_object_permissions` folds into
+    /// `StaffPermissions`, `install_region_values` posts it into the scene and
+    /// `install_agent_rules` puts the region's own folded rule on the map, in
+    /// `serve`'s order. Under bypass a stranger that map's rule refuses still
+    /// force-owners the parcel, because `IsGridAdministrator` answers
+    /// `m_bypassPermissionsValue` — true from its initializer,
+    /// `PermissionsModule.cs` 81-82 — for every non-nil user (640-643), and
+    /// `serverside_object_permissions = false` is what sets `m_bypassPermissions`
+    /// (158); enforcement keeps the folded rule and 1731-1732 stores nothing.
+    /// The observable is the arrival overlay the frame builds from its live map
+    /// — `TerrainFrame::parcels` is the load-time handle, so it still reads the
+    /// startup copy after a post — with the parcel's new owner as the requester:
+    /// cell byte 1 (someone else's) before and 3 (the requester's) after, as
+    /// [`a_region_post_reaches_the_frame_s_store`] reads it. NoModule is not
+    /// asserted here:
+    /// its handler-less arm is the recorded deferral at
+    /// [docs/found/Q386.md](../../../docs/found/Q386.md) and keeps the folded
+    /// rule, and `the_god_force_owner_gate_reads_the_installed_permissions_mode`
+    /// in the scene drives the gate itself over both asserted modes.
+    #[tokio::test]
+    async fn the_installed_mode_admits_the_stranger_s_god_force_owner() {
+        let owner = Uuid::from_u128(7);
+        let stranger = Uuid::from_u128(62);
+        let forced = Uuid::from_u128(0xa2);
+        // (extra server sections, the stranger's force owner stores)
+        for (section, admitted) in [
+            ("", false),
+            ("[Permissions]\nserverside_object_permissions=false\n", true),
+        ] {
+            let server = ferroan_config::Config::parse(&format!(
+                "[Network]\nhttp_listener_port=9100\nbind_ip_address=127.0.0.2\n\
+                 [GridService]\nGridServerURI=http://127.0.0.1:8003\n\
+                 [PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n\
+                 [GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n\
+                 [Map]\nGenerateMaptiles=false\n{section}"
+            ))
+            .unwrap();
+            let regions = ferroan_config::Config::parse(
+                "[Ferroan Test]\nRegionUUID=11111111-1111-1111-1111-111111111111\n\
+                 Location=1000,1001\nInternalAddress=127.0.0.1\nInternalPort=9100\n\
+                 ExternalHostName=127.0.0.1\n",
+            )
+            .unwrap();
+            let config = RegionConfig::from_configs(&server, &regions).unwrap();
+            let context = format!("section {section:?}");
+            assert_eq!(
+                config.staff_permissions,
+                if admitted {
+                    StaffPermissions::Bypass
+                } else {
+                    StaffPermissions::Enforce
+                },
+                "{context}: the config folds the section into one mode"
+            );
+            let frame = TerrainFrame::start_region(
+                None,
+                Some(ferroan_scene::parcels::test_parcel_cover(owner, 0)),
+            )
+            .unwrap();
+            install_agent_rules(frame.parcels().unwrap(), &StaffGate::from_config(&config));
+            install_region_values(&frame, &config, None, None).await;
+            let local_id = frame.parcels().unwrap().by_local_id(1).unwrap().local_id;
+            let none = std::collections::BTreeSet::new();
+            // The parcel is the estate owner's, so the packet's owner reads it
+            // as somebody else's before the post.
+            let before = owners(&frame, forced, &none).await;
+            assert_eq!(
+                before,
+                vec![1; 4096],
+                "{context}: the parcel is the estate owner's"
+            );
+            post_and_round_trip(
+                &frame,
+                stranger,
+                SceneCall::ParcelGodForceOwner {
+                    local_id,
+                    owner: forced,
+                },
+            )
+            .await;
+            let after = owners(&frame, forced, &none).await;
+            if admitted {
+                assert_eq!(
+                    after,
+                    vec![3; 4096],
+                    "{context}: 640-643 admits the stranger and 1741 moved the parcel"
+                );
+            } else {
+                assert_eq!(
+                    after, before,
+                    "{context}: enforcement refuses the stranger, 1731-1732 stored nothing"
+                );
+            }
+        }
+    }
+
     /// The arrival overlay is built from the frame's current map (Q647): a
     /// `SoundLocal` edit stored through the production inbound door — the one
     /// the circuit's `ParcelPropertiesUpdate` dispatch posts — shows in the
