@@ -56,8 +56,9 @@ from a `>=`.
 `digest.txt` is the lowercase hex SHA-256 of `config.txt`'s text plus a
 newline, `create-digest.txt` the same of `create.txt`,
 `move-sit-stand-digest.txt` the same of `move-sit-stand.txt`,
-`session-digest.txt` the same of `session.txt` and `navigation-digest.txt` the
-same of `navigation.txt`. The fixtures record
+`session-digest.txt` the same of `session.txt`, `navigation-digest.txt` the same
+of `navigation.txt` and `movement-digest.txt` the same of `movement.txt`. The
+fixtures record
 no runtime line on purpose: neither a Nini read nor the module's field
 assignment nor a create verdict consults a runtime table, so a .NET 10 patch
 change alters no byte and `verify` stays green across one. The run is
@@ -162,6 +163,35 @@ part neither side's storage can hold: Ferroan's admission clamps it to the
 skips that stage and `the_sight_height_test_is_strict` covers the strict
 comparison at the height the oracle sets.
 
+`movement.txt` is Q635's: twenty-one scenarios that run the pinned
+`BotManager`'s wander, pause, resume, speed and rotation doors — `WanderWithin`
+(1311–1337), `PauseBotMovement` (1270–1278), `ResumeBotMovement` (1280–1298),
+`SetBotSpeed` (1300–1309) and `SetBotRotation` (1397–1405) — with the private
+`NewWanderPath` (1341–1373) and the 500 ms poll's pause skip, elapsed stamps and
+teleport fallback (761, 781–802) under them, over the Q634 doubles extended with
+a reflection write of `NavLastPoll` — the pin's own stamp, which no door sets
+from outside — and a doubled `ITerrainChannel` whose indexer answers the
+scenario's height. Each stage records the record's Q635 fields — the pause flag,
+the speed multiplier and the presence's own modifier, the wander flag with its
+resolved mode and wait, the origin and the box — beside the navigation state
+Q634's fixture records, the move and stop calls the module received, and, for the
+drawn point, its relation to the box it came from: within on each axis, clamped
+inside the region, and lifted onto the terrain only where the stage's ground is
+above it. The zero-distance stages carry the origin's own answer as literals,
+two zeros leaving nothing to relate, and the teleport stages record the pose
+written onto the bot and the velocity the stop zeroed. Three shapes work around
+the doubled presence, which has no move update and keeps the last argument across
+a stop: the terrain stage's origins stand two metres off the bot's axis, the
+new-path stage's bot stands one metre off the drawn point — inside the 1.5 m
+arrival window (778–780), outside the 0.5 m move window — and the lifted stage
+records counts and flags only, the double's raw argument being the module's
+pre-lift target while Ferroan's move door applies the presence's own lift
+(`ScenePresence.cs` 3253–3260) on top. The mode stage's fly scenario runs last
+for the same family of reasons: the fly rule keeps a bot already flying flying
+(3266–3272). The wall-clock stamps are pushed into the past on both sides and
+never recorded as values, so the 60 s default and the option's own bound are
+reached without waiting for them.
+
 The Rust side compares against these files, never a Ferroan round trip:
 `npc_verdicts_match_the_npc_oracle` in `crates/ferroan-region/src/config.rs`
 runs every resolvable section through the `[NPC]` resolver and compares
@@ -203,9 +233,15 @@ the raw flight arguments, the impulses, the deadlines, the dictionaries and the
 one stage the clamp removes; six dedicated tests beside it cover the waypoint
 bound at the door, the frame tick's poll hook, the strict sight height, the
 runtime layer the sight walk reads, the extreme hold's wrapped deadline and
-the follow step's map extent. The
+the follow step's map extent.
+`movement_verdicts_match_the_movement_oracle` in `crates/ferroan-scene/src/frame.rs`
+does the same for `movement.txt`, its doc comment naming the three statements
+the doubles cannot record — the module's raw move argument kept across a stop,
+the `Rotation` setter's usability guard and the move's speed product — and two
+dedicated tests beside it cover the two guards the fixture cannot reach. The
 findings
 these rows recorded are [docs/found/Q627.md](../../docs/found/Q627.md),
 [docs/found/Q628.md](../../docs/found/Q628.md), [docs/found/Q629.md](../../docs/found/Q629.md),
-[docs/found/Q631.md](../../docs/found/Q631.md) and
-[docs/found/Q634.md](../../docs/found/Q634.md).
+[docs/found/Q631.md](../../docs/found/Q631.md),
+[docs/found/Q634.md](../../docs/found/Q634.md) and
+[docs/found/Q635.md](../../docs/found/Q635.md).
