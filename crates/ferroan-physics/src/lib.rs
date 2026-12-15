@@ -100,6 +100,16 @@
 //! body: a move, a cancel that restores gravity, hover and repel at two
 //! heights, a grab that suppresses hover, and a switch to the Second Life
 //! spring. This is not vehicle hover.
+//! P3.43 replays two airborne drags through the core grab handler and its
+//! release bit for bit (`fixtures/jolt-record/grab.txt`): the release leaves
+//! the velocity alone and gravity acts again from the release step.
+//! P3.48 steps the rotation look-at from the same pose: the Second Life
+//! critically damped spring and the InWorldz Halcyon law over one body, the
+//! quaternion a request carries, refused when it is not finite or is shorter
+//! than the minimum length, and the cancellation that ends the spin. A
+//! strength under the 0.0445 minimum acts nothing and keeps the request, and a
+//! spin a script wrote is given back when the target is switched off. This is
+//! not a vehicle's steering.
 //! Unsafe is allowed in `native`, and in `ferroan-scripting` once that crate
 //! exists. The workspace forbids it everywhere else.
 
@@ -107,6 +117,7 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
 mod analytic;
+mod angular_spring;
 mod avatar_status;
 mod body_flags;
 #[cfg(all(test, target_os = "linux"))]
@@ -120,6 +131,8 @@ mod crossing;
 mod dilation;
 mod engine_identity;
 mod falling;
+#[cfg(test)]
+mod grab;
 mod gravity;
 mod hull_cells;
 mod jolt_config;
@@ -182,8 +195,9 @@ pub use character::{
     store_buoyancy, store_target, try_compute_unbury,
 };
 pub use collision::{
-    Actor, ActorSets, ContactPhase, ContactReport, Delivery, FrameInput, FrameOutput, KeptContact,
-    MIN_REPEAT_EPSILON, MIN_REPEAT_SECONDS, collision_sound,
+    AVATAR_FEET_NORMAL_Z, Actor, ActorSets, ContactPhase, ContactReport, Delivery, FrameInput,
+    FrameOutput, KeptContact, MIN_REPEAT_EPSILON, MIN_REPEAT_SECONDS, TOP_COLLIDER_CAP, UNIT_W,
+    collision_plane, collision_sound, top_colliders,
 };
 pub use console_cmds::{
     JoltConsole, MAX_METRICS_REGIONS, MetricInterval, MetricSnapshot, READ_ONLY_COMMANDS,

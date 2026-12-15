@@ -47,7 +47,7 @@
 use std::collections::{BTreeSet, HashMap};
 use std::env;
 use std::future::Future;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -64,6 +64,7 @@ use ferroan_region::fetch_caps::FetchCaps;
 use ferroan_region::grid::{GridClient, GridError, GridUserClient, PresenceClient};
 use ferroan_region::groups::GroupsClient;
 use ferroan_region::inventory::InventoryClient;
+use ferroan_region::remote_admin::{BindPolicy, RemoteAdmin};
 use ferroan_region::remote_asset::AssetClient;
 use ferroan_region::simulation::{
     AcceptedAgent, DISPATCH_CAPACITY, SimulationState, release_callback,
@@ -85,6 +86,12 @@ enum RunError {
     Arguments(&'static str),
     #[error(transparent)]
     Config(#[from] RegionConfigError),
+    /// `[RemoteAdmin] enabled_methods` names a method the plugin does not
+    /// register (TB242). The pin throws `KeyNotFoundException` out of
+    /// `Initialise`, because its catch is `NullReferenceException` only, so
+    /// startup stops here too.
+    #[error(transparent)]
+    RemoteAdmin(#[from] ferroan_region::remote_admin::UnknownMethod),
     #[error(transparent)]
     Log(#[from] ferroan_log::LogError),
     #[error(transparent)]
@@ -204,7 +211,7 @@ fn im_region_id_of(
 /// parameters, so a call site that swaps them compiles, and every viewer would
 /// then be told `HardMaxAgents` is the object bound and `HardMaxObjects` the
 /// agent bound with nothing red. `RegionType` is the region section's own key,
-/// which the handshake already carries as its product name (`config.rs` 489),
+/// which the handshake already carries as its product name (`config.rs` 592, 631),
 /// and `RegionName` is the section name.
 fn region_info_model_for(
     config: &RegionConfig,
@@ -221,11 +228,12 @@ fn region_info_model_for(
     )
 }
 
-/// The region values the frame's parcel elements and `SimStats` report
-/// read: the parcel element's D108 flags and `RegionInfo.ObjectCapacity`, the
-/// `EstateManagementModule.GetRegionFlags` word the report writes at offset
-/// 18 (`SimStatsReporter.cs` 185, 260–266 and 405–409), and `RegionLocX` and
-/// `RegionLocY`.
+/// The region values the frame's parcel elements, `SimStats` report and
+/// region-identity script calls read: the parcel element's D108 flags and
+/// `RegionInfo.ObjectCapacity`, the `EstateManagementModule.GetRegionFlags`
+/// word the report writes at offset 18 (`SimStatsReporter.cs` 185, 260–266
+/// and 405–409), `RegionLocX` and `RegionLocY`, and `RegionInfo.ExternalHostName`
+/// for `llGetSimulatorHostname` (Q459).
 async fn install_region_values(
     frame: &TerrainFrame,
     config: &RegionConfig,
@@ -267,6 +275,21 @@ async fn install_region_values(
         }
         Err(error) => {
             tracing::warn!("ferroan-region: region location was not installed: {error}");
+        }
+    }
+    // `RegionInfo.ExternalHostName` (`RegionInfo.cs` 197–206, 374–379), the
+    // host name `llGetSimulatorHostname` answers (`LSLSystemAPI.cs` 1882;
+    // Q459). The config key is already bounded where it is read
+    // (`config.rs` 537–549: no `SYSTEMIP`, at most 253 bytes), so this
+    // installs the value as parsed and adds no second bound.
+    match frame.set_simulator_hostname(config.external_host.clone()) {
+        Ok(pending) => {
+            if let Err(error) = pending.wait().await {
+                tracing::warn!("ferroan-region: simulator hostname was not installed: {error}");
+            }
+        }
+        Err(error) => {
+            tracing::warn!("ferroan-region: simulator hostname was not installed: {error}");
         }
     }
     // `RegionInfo.RegionSettings.RegionUUID`, which the pin's
@@ -360,6 +383,83 @@ async fn install_region_values(
     }
 }
 
+/// The region's HTTP app mounted the way `serve` mounts it: the remote-admin
+/// middleware in front when the bind policy is `Shared`, the request counters
+/// behind it, and the connect-info carry the middleware's address check reads.
+///
+/// `serve` and this file's `the_shared_mount_dispatches_the_root` both go
+/// through here, the test over a real socket, so the two cannot drift apart:
+/// a removed layer or a dropped carry fails the test and not only production
+/// (Q688's first-pass review). The middleware answers the root for every
+/// method but OPTIONS and passes everything else on, so the caps fallback
+/// keeps answering `/` for OPTIONS as it does when remote admin is off.
+fn shared_http_service(
+    app: axum::Router,
+    admin: Option<Arc<RemoteAdmin>>,
+    meters: Arc<RegionMeters>,
+) -> axum::extract::connect_info::IntoMakeServiceWithConnectInfo<axum::Router, SocketAddr> {
+    let mut app = app;
+    if let Some(admin) = admin {
+        app = app.layer(axum::middleware::from_fn_with_state(
+            admin,
+            RemoteAdmin::middleware,
+        ));
+    }
+    with_request_counts(app, meters).into_make_service_with_connect_info::<SocketAddr>()
+}
+
+/// The dedicated remote-admin listener's whole mount (P5.74): the
+/// `BindPolicy::Listen` address and port resolved to the socket the policy
+/// chose — an empty `bind_ip_address` binds where `[Network] bind_ip_address`
+/// says, which is what `MainServer.DefaultListenIPAddress` holds
+/// (`MainServer.cs` 394) — bound, and the router served with the connect-info
+/// carry the dispatch reads the caller from. `serve` and this file's
+/// `the_dedicated_listener_mount_dispatches_the_root` both go through here,
+/// the test over a real socket, so the two cannot drift apart: a dropped
+/// carry, a swapped fallback address or a router no longer wrapped in the
+/// carry fails the test and not only production — the dedicated half of the
+/// gap Q688's first-pass review closed for the shared mount.
+async fn dedicated_admin_mount(
+    admin: Arc<RemoteAdmin>,
+    address: Option<IpAddr>,
+    port: u16,
+    http_ip: IpAddr,
+) -> Result<
+    (
+        TcpListener,
+        axum::extract::connect_info::IntoMakeServiceWithConnectInfo<axum::Router, SocketAddr>,
+    ),
+    RunError,
+> {
+    let socket = SocketAddr::new(address.unwrap_or(http_ip), port);
+    tracing::info!("ferroan-region: remote admin listening on {socket}");
+    let listener = TcpListener::bind(socket).await?;
+    Ok((
+        listener,
+        RemoteAdmin::router(admin).into_make_service_with_connect_info::<SocketAddr>(),
+    ))
+}
+
+/// The `SimulatorGeo` the region installs for `llGetEnv` and
+/// `llRequestSimulatorData` (Q460), composed from the region config: the world
+/// location is the config's location scaled by `Constants.RegionSize` (256),
+/// the size and external host and scope id the config's own fields, and the
+/// version texts the geometry's defaults (Q435's answer 5). Factored out of
+/// `serve` so the composition is tested against a configured location rather
+/// than only through the replay's hand-written geometry.
+fn simulator_geo(config: &RegionConfig) -> ferroan_scene::simulator_data::SimulatorGeo {
+    ferroan_scene::simulator_data::SimulatorGeo {
+        world_loc: (
+            config.location[0].wrapping_mul(256),
+            config.location[1].wrapping_mul(256),
+        ),
+        size: (config.size[0], config.size[1]),
+        external_host: config.external_host.clone(),
+        scope_id: config.scope_id,
+        ..Default::default()
+    }
+}
+
 async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     let log_guard = ferroan_log::install(&config.logs)?;
     if ferroan_region::config::prioritization_scheme_differs(
@@ -389,6 +489,46 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     // answer. The load also overlays the handshake, which the walk does
     // not read.
     let region_settings = load_stored_settings(&mut config).await?;
+    // Q460: the simulator geometry and the neighbour grid the two
+    // environment functions read, installed before the script walk starts
+    // an item — the pin's region holds its `RegionInfo` and its
+    // `GridService` before `CreateScriptInstances` runs, and a script's
+    // first `llRequestSimulatorData` reads both. The world location is the
+    // config's location scaled by `Constants.RegionSize` — the composition
+    // `handle()` applies (config.rs 757) and the registration's `locX` and
+    // `locY` fields carry — and the version texts are the geometry's own
+    // defaults ("Ferroan <workspace version>", Q435's answer 5). An install
+    // failure warns, as the region info model's does: the functions then
+    // answer the fresh-region state and the default neighbour reply.
+    if let Some(frame) = &terrain {
+        let geo = simulator_geo(&config);
+        match frame.set_simulator_geo(geo) {
+            Ok(pending) => {
+                if let Err(error) = pending.wait().await {
+                    tracing::warn!(
+                        "ferroan-region: the simulator geometry was not installed: {error}"
+                    );
+                }
+            }
+            Err(error) => {
+                tracing::warn!("ferroan-region: the simulator geometry was not installed: {error}");
+            }
+        }
+        let grid = Arc::new(ferroan_region::grid::LaneSimulatorGrid::new(
+            ferroan_region::grid::GridClient::new(&config),
+            tokio::runtime::Handle::current(),
+        ));
+        match frame.set_simulator_grid(grid) {
+            Ok(pending) => {
+                if let Err(error) = pending.wait().await {
+                    tracing::warn!("ferroan-region: the simulator grid was not installed: {error}");
+                }
+            }
+            Err(error) => {
+                tracing::warn!("ferroan-region: the simulator grid was not installed: {error}");
+            }
+        }
+    }
     // `Scene.cs` 1105–1118 would install `MaptileStaticUUID` on
     // `RegionSettings.TerrainImageID` here when `GenerateMaptiles` is false.
     // `RegionConfig::from_configs` reads the two ini keys and refuses a region
@@ -468,6 +608,41 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         Some(listen) => Some(TcpListener::bind(listen).await?),
         None => None,
     };
+    // [RemoteAdmin] (P5.74, Q688). `enabled` false binds nothing, and section 5
+    // item 4 of the Phase 5 region plan refuses to bind while the password is
+    // empty or still the shipped word. A whitelist name that is not a method
+    // stops startup on the binds this build makes, as the pin's does (TB242).
+    // The refused branch below reads no table: where the pin would have died
+    // on the name there — an empty or shipped password — Ferroan instead
+    // starts the region without a listener, which is the divergence
+    // docs/found/Q688.md records.
+    let remote_admin_policy =
+        RemoteAdmin::bind_policy(&config.remote_admin, config.http_bind.port());
+    let remote_admin_shared = match &remote_admin_policy {
+        // Port 0: the plugin gets the region's own HTTP server, so the dispatch
+        // goes on that server's root and no socket of its own is bound.
+        BindPolicy::Shared => Some(Arc::new(RemoteAdmin::new(&config.remote_admin)?)),
+        BindPolicy::Refused(refusal) => {
+            tracing::error!(
+                "ferroan-region: [RemoteAdmin] is enabled but {}; refusing to bind a remote-admin listener",
+                refusal.reason()
+            );
+            None
+        }
+        BindPolicy::Off | BindPolicy::Listen { .. } => None,
+    };
+    let remote_admin_listener = match &remote_admin_policy {
+        BindPolicy::Listen { address, port } => Some(
+            dedicated_admin_mount(
+                Arc::new(RemoteAdmin::new(&config.remote_admin)?),
+                *address,
+                *port,
+                config.http_bind.ip(),
+            )
+            .await?,
+        ),
+        BindPolicy::Off | BindPolicy::Refused(_) | BindPolicy::Shared => None,
+    };
     // PresenceDetector.AddRegion and ActivityDetector.AddRegion clear users
     // stranded by a previous process. Finish before exposing admission: stale
     // Robust registration may still address this listener. A refusal is
@@ -504,6 +679,20 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         region_info_jobs.clone(),
         Arc::clone(&region_info_gate),
     ));
+    // EstateAccessCapModule.RegisterCaps (EstateAccess.cs 127-135) registers
+    // the cap on every accepted agent of a region whose Initialise (54-68)
+    // found Cap_EstateAccess enabled; the shipped defaults enable it
+    // (RegionServerDefaults.ini 924), and caps_policy grants it there. Its
+    // four lists come from the estate row startup loads below and its gate is
+    // the region's staff gate; both bind into one context after that load,
+    // and the cap fails closed to 401 until it does, as the listener does not
+    // serve until after that.
+    let estate_access_context: Arc<OnceLock<ferroan_region::estate_access::EstateContext>> =
+        Arc::new(OnceLock::new());
+    let estate_access_caps = Arc::new(ferroan_region::estate_access::EstateAccessCaps::new(
+        terrain.clone(),
+        Arc::clone(&estate_access_context),
+    ));
     let inventory_caps = ferroan_region::viewer_bakes::compose(bakes.service(), fetch.service());
     // The media capability reads the scene, so it is tried last: its two names
     // are disjoint from the inventory, asset and upload names above.
@@ -514,8 +703,11 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         Some(ferroan_region::viewer_bakes::compose(
             ferroan_region::viewer_bakes::compose(
                 ferroan_region::viewer_bakes::compose(
-                    parcel_caps.service(),
-                    region_info_caps.service(),
+                    ferroan_region::viewer_bakes::compose(
+                        parcel_caps.service(),
+                        region_info_caps.service(),
+                    ),
+                    estate_access_caps.service(),
                 ),
                 inventory_caps,
             ),
@@ -538,6 +730,7 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     let mut take_drive = None;
     let mut buy_drive = None;
     let mut appearance_save = None;
+    let mut terrain_save = None;
     let mut cross_drive = None;
     let mut rez_drive = None;
     let mut give_drive = None;
@@ -662,6 +855,24 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
             }
             None => {
                 tracing::warn!("ferroan-region: the appearance save queue was already taken");
+            }
+        }
+        // The terrain store worker (Q382). The frame's terrain tick hands a
+        // tainted map over every `UpdateTerrainEveryNFrames` frames; a region
+        // without an object store has no map and never fills the channel. The
+        // receiver is taken either way: with no worker it is dropped, which
+        // closes the queue, so the frame takes the abandoning closed path
+        // instead of filling the channel and reporting a full-queue refusal
+        // for a write nothing would perform.
+        match (frame.terrain_inbox(), config.object_store.clone()) {
+            (Some(inbox), Some(store)) => {
+                terrain_save = Some(ferroan_region::terrain_save::spawn(inbox, store, config.id));
+            }
+            (Some(_inbox), None) => {
+                // No object store: dropping the receiver closes the queue.
+            }
+            (None, _) => {
+                tracing::warn!("ferroan-region: the terrain save queue was already taken");
             }
         }
         // The object crossing worker (Q77). A missing worker leaves the
@@ -869,6 +1080,15 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
             }
         }
     }
+    // The EstateAccess cap's context (Q718): the staff gate and the estate
+    // lists snapshot from the row loaded above — a store that gave nothing
+    // snapshots to the fresh EstateSettings shape, the empty lists the pin's
+    // cap answers on a region without an estate row. Binding happens after
+    // the estate load and before the listener serves, as the gate above is.
+    let _ = estate_access_context.set(ferroan_region::estate_access::EstateContext {
+        gate: simulation.staff_gate(),
+        lists: ferroan_region::estate_access::EstateLists::from_stored(stored_full_estate.as_ref()),
+    });
     if let Some(frame) = &terrain {
         if let Some(map) = frame.parcels() {
             if let Some(access) = stored_estate.as_ref() {
@@ -935,12 +1155,19 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         config.name.clone(),
         &config.monitoring,
         meters.clone(),
+        terrain.clone(),
     );
     let mut app = simulation
         .clone()
         .router()
         .merge(caps.router())
         .merge(region_router(status));
+    // `MonitorModule.AddRegion` registers `monitor report` on the scene
+    // (`MonitorModule.cs` 91–94 at Pin10 `7dbaf74dd6`); the remote console is
+    // this server's console, so the command goes there. The pin registers it
+    // unconditionally, so a region that loaded no scene keeps the command and
+    // prints the zeros the monitor page falls back to.
+    ferroan_region::status::register_monitor_report(&log_guard, &config.name, terrain.as_ref());
     // `SampleMoneyModule.AddRegion` (130–171) puts `/currency.php` and
     // `/landtool.php` on the default server inside its `if (m_enabled)` guard,
     // so a region whose `[Economy]` section names another module serves neither
@@ -951,17 +1178,14 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     if let Some(console) = log_guard.console_router() {
         app = app.merge(console);
     }
-    let app = with_request_counts(app, meters.clone());
+    let service = shared_http_service(app, remote_admin_shared.clone(), meters.clone());
     let (stop_http, stopped) = oneshot::channel();
     let mut http = tokio::spawn(async move {
-        axum::serve(
-            ferroan_http::accepted_nodelay(listener),
-            app.into_make_service_with_connect_info::<SocketAddr>(),
-        )
-        .with_graceful_shutdown(async {
-            let _ = stopped.await;
-        })
-        .await
+        axum::serve(ferroan_http::accepted_nodelay(listener), service)
+            .with_graceful_shutdown(async {
+                let _ = stopped.await;
+            })
+            .await
     });
     let (stop_metrics, mut metrics_task) = if let Some(listener) = metrics_listener {
         let metrics = metrics_router(meters.clone());
@@ -977,6 +1201,20 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     } else {
         (None, None)
     };
+    let (stop_remote_admin, mut remote_admin_task) =
+        if let Some((listener, service)) = remote_admin_listener {
+            let (stop_remote_admin, stopped_remote_admin) = oneshot::channel();
+            let task = tokio::spawn(async move {
+                axum::serve(ferroan_http::accepted_nodelay(listener), service)
+                    .with_graceful_shutdown(async {
+                        let _ = stopped_remote_admin.await;
+                    })
+                    .await
+            });
+            (Some(stop_remote_admin), Some(task))
+        } else {
+            (None, None)
+        };
     let grid = GridClient::new(&config);
     if let Err(error) = grid.register(&config).await {
         if let Some(task) = child_drive.as_mut() {
@@ -994,6 +1232,13 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
             let _ = task.await;
         }
         if let Some(task) = appearance_save.as_mut() {
+            task.abort();
+            let _ = task.await;
+        }
+        // The terrain store worker goes with it. The pin has no shutdown
+        // terrain save — the tick is the only writer — so a region that
+        // stops between ticks loses the change there too.
+        if let Some(task) = terrain_save.as_mut() {
             task.abort();
             let _ = task.await;
         }
@@ -1022,6 +1267,13 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
             let _ = stop.send(());
         }
         if let Some(task) = metrics_task.as_mut() {
+            task.abort();
+            let _ = task.await;
+        }
+        if let Some(stop) = stop_remote_admin {
+            let _ = stop.send(());
+        }
+        if let Some(task) = remote_admin_task.as_mut() {
             task.abort();
             let _ = task.await;
         }
@@ -1107,8 +1359,14 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         let _ = task.await;
     }
     // The appearance save worker goes with it: a row write in flight is
-    // abandoned the same way.
+    // abandoned the same way. The terrain store worker too, and the pin has
+    // no shutdown terrain save at all — the tick is the only writer, so a
+    // region that stops between ticks loses the change there as well.
     if let Some(task) = appearance_save.as_mut() {
+        task.abort();
+        let _ = task.await;
+    }
+    if let Some(task) = terrain_save.as_mut() {
         task.abort();
         let _ = task.await;
     }
@@ -1138,6 +1396,18 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         let _ = stop.send(());
     }
     if let Some(task) = metrics_task.as_mut()
+        && !task.is_finished()
+        && tokio::time::timeout(Duration::from_secs(5), &mut *task)
+            .await
+            .is_err()
+    {
+        task.abort();
+        let _ = task.await;
+    }
+    if let Some(stop) = stop_remote_admin {
+        let _ = stop.send(());
+    }
+    if let Some(task) = remote_admin_task.as_mut()
         && !task.is_finished()
         && tokio::time::timeout(Duration::from_secs(5), &mut *task)
             .await
@@ -1547,6 +1817,14 @@ async fn load_terrain(config: &RegionConfig) -> Result<Option<Arc<TerrainFrame>>
             config.reprioritization_interval_ms,
             config.root_reprioritization_distance,
         )
+        .map_err(|error| RunError::Terrain(error.to_string()))?
+        .wait()
+        .await
+        .map_err(|error| RunError::Terrain(error.to_string()))?;
+    // `[Sounds] MaxDistance` and `RegionInfo.RegionHandle`, the two
+    // `SoundModule` values the frame does not own.
+    frame
+        .set_sound(config.sound_max_distance, config.handle())
         .map_err(|error| RunError::Terrain(error.to_string()))?
         .wait()
         .await
@@ -2041,6 +2319,12 @@ fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> SceneAnswer
         SceneCall::ParcelSetOtherCleanTime { local_id, seconds } => {
             queued(frame.parcel_clean_time(agent, local_id, seconds))
         }
+        SceneCall::ParcelReturnObjects {
+            local_id,
+            return_type,
+            owner_ids,
+            task_ids,
+        } => queued(frame.parcel_return_objects(agent, local_id, return_type, owner_ids, task_ids)),
         SceneCall::ObjectDeselect(local_ids) => queued(frame.object_deselect(local_ids)),
         SceneCall::EconomyDataRequest => queued(frame.economy_data_request(agent)),
         SceneCall::MoneyBalance {
@@ -2098,6 +2382,24 @@ fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> SceneAnswer
             // is no queue to hand the write to.
             SceneAnswer::Ready(Err(SceneRefused))
         }
+        // `HandleSoundTrigger` (`LLClientView.cs` 9516–9525) invokes
+        // `OnSoundTrigger` with the circuit's agent id as the owner, the
+        // object and the parent, so all three are this agent. The packet's own
+        // three ids are never read.
+        SceneCall::SoundTrigger {
+            sound_id,
+            gain,
+            position,
+            handle,
+        } => queued(frame.trigger_sound(ferroan_scene::sound::TriggerSound {
+            sound_id,
+            owner_id: agent,
+            object_id: agent,
+            parent_id: agent,
+            gain: f64::from(gain),
+            position,
+            handle,
+        })),
     }
 }
 
@@ -3069,6 +3371,11 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                         data: data.to_vec(),
                     });
                 }
+                ferroan_scene::AvatarPacket::TriggeredSound(sound) => {
+                    out.push(ferroan_client::AvatarPacket::TriggeredSound(
+                        ferroan_client::triggered_sound(&sound),
+                    ));
+                }
             }
         }
         out
@@ -3320,6 +3627,39 @@ mod tests {
         )
         .unwrap();
         StaffGate::from_config(&RegionConfig::from_configs(&server, &regions).unwrap())
+    }
+
+    /// The production `SimulatorGeo` composition (Q460): the world location is
+    /// the configured location scaled by 256, and the size, external host and
+    /// scope id are the config's own fields. The replay installs a hand-written
+    /// geometry, so this is the check that `serve` reads the right fields and
+    /// scales them the way the pin's harness does — its region at (1000, 1000)
+    /// answers `DATA_SIM_POS` `<256000, 256000, 0>`.
+    #[test]
+    fn the_simulator_geo_composition_scales_the_configured_location() {
+        let server = Config::parse(
+            "[Network]\nbind_ip_address=127.0.0.1\nhttp_listener_port=9000\n\
+             [GridService]\nGridServerURI=http://127.0.0.1:8003\n\
+             [PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n\
+             [GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n\
+             [Map]\nGenerateMaptiles=false\n\
+             [Estates]\nDefaultEstateOwnerUUID=00000000-0000-0000-0000-000000000001\n",
+        )
+        .unwrap();
+        let regions = Config::parse(
+            "[Ferroan Test]\nRegionUUID=00000000-0000-0000-0000-000000000074\n\
+             Location=1000,1001\nInternalAddress=127.0.0.1\nInternalPort=9100\n\
+             ExternalHostName=grid.example.test\n",
+        )
+        .unwrap();
+        let config = RegionConfig::from_configs(&server, &regions).unwrap();
+        let geo = simulator_geo(&config);
+        // The location scaled by Constants.RegionSize (256): 1000 -> 256000,
+        // 1001 -> 256256, the two components distinct so a swap fails.
+        assert_eq!(geo.world_loc, (256000, 256256));
+        assert_eq!(geo.external_host, "grid.example.test");
+        assert_eq!(geo.size, (config.size[0], config.size[1]));
+        assert_eq!(geo.scope_id, config.scope_id);
     }
 
     /// The (260) write helper: the gate's silent return, the conversion, and
@@ -3916,6 +4256,175 @@ mod tests {
         }
     }
 
+    /// The shared mount driven the way `serve` drives it (Q688's first-pass
+    /// review): the same `shared_http_service` `serve` calls, over a real
+    /// socket, with an XML-RPC body posted to `/`. The body is one the dispatch
+    /// answers 200 for if it ever sees one with an address — the wrong-password
+    /// `admin_broadcast` `fixtures/remote-admin/http.json` records — so the 200
+    /// below can only come from the middleware and the connect-info carry
+    /// together: a removed layer answers the fallback's 404, and a dropped
+    /// carry answers the refusal's 404. The non-root path shows the layer
+    /// passes the region on, with no dispatch CORS header on the fallback's
+    /// reply.
+    #[tokio::test]
+    async fn the_shared_mount_dispatches_the_root() {
+        let settings = ferroan_region::config::RemoteAdminSettings {
+            enabled: true,
+            port: 0,
+            bind_ip_address: String::new(),
+            access_password: "s3cret-pass".to_owned(),
+            access_ip_addresses: Vec::new(),
+            enabled_methods: "all".to_owned(),
+        };
+        let admin = Arc::new(RemoteAdmin::new(&settings).expect("a listener"));
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let address = socket.local_addr().expect("the address");
+        // A stand-in for the region's own routers: the fallback answers 404
+        // with no body for a path the region does not serve, as the caps
+        // fallback does.
+        let base = axum::Router::new().fallback(region_fallback);
+        let service = shared_http_service(base, Some(admin), Arc::new(RegionMeters::new()));
+        tokio::spawn(async move {
+            axum::serve(socket, service)
+                .await
+                .expect("the listener serves");
+        });
+        let client = reqwest::Client::new();
+        // An empty or unparsable body answers 404 from the dispatch too, so
+        // only a body that would answer 200 tells the mount from no mount.
+        let dispatchable = "<methodCall><methodName>admin_broadcast</methodName><params><param><value><struct>\
+                            <member><name>password</name><value><string>nope</string></value></member>\
+                            </struct></value></param></params></methodCall>";
+
+        let wrong = client
+            .post(format!("http://{address}/"))
+            .header(reqwest::header::CONTENT_TYPE, "text/xml")
+            .body(dispatchable.to_owned())
+            .send()
+            .await
+            .expect("the root answers");
+        assert_eq!(
+            wrong.status().as_u16(),
+            200,
+            "the mount carried the root to the dispatch: a removed layer or a \
+             dropped connect-info carry answers 404 here"
+        );
+        let reply = wrong.bytes().await.expect("the reply");
+        assert!(
+            String::from_utf8_lossy(&reply).contains("wrong password"),
+            "the root reached the auth: {}",
+            String::from_utf8_lossy(&reply)
+        );
+
+        let elsewhere = client
+            .post(format!("http://{address}/simstatus"))
+            .header(reqwest::header::CONTENT_TYPE, "text/xml")
+            .body(dispatchable.to_owned())
+            .send()
+            .await
+            .expect("another path answers");
+        assert_eq!(
+            elsewhere.status().as_u16(),
+            404,
+            "a path that is not the root is passed on to the region (HandleRequest 639)"
+        );
+        assert!(
+            elsewhere
+                .headers()
+                .get(reqwest::header::ACCESS_CONTROL_ALLOW_ORIGIN)
+                .is_none(),
+            "the dispatch's CORS header is not on a reply the middleware passed on"
+        );
+    }
+
+    /// The stand-in fallback the mount test serves: 404 with no body, as the
+    /// caps fallback answers for a path the region does not serve.
+    async fn region_fallback() -> (axum::http::StatusCode, String) {
+        (axum::http::StatusCode::NOT_FOUND, String::new())
+    }
+
+    /// The dedicated listener's mount driven the way `serve` drives it (Q688's
+    /// self-review): the same `dedicated_admin_mount` `serve` calls, over a
+    /// real socket, in both directions of the address rule. The policy's
+    /// address wins over the region's own bind address, and an empty policy
+    /// address falls back to it; the decoy is TEST-NET-1, not a local address,
+    /// so a mount that swapped the two inputs fails to bind rather than
+    /// answering, and one that ignored the policy address binds the decoy. The
+    /// posted body then proves the carry: a root request with no connect-info
+    /// is refused 404 — `a_root_request_with_no_connect_info_is_refused`
+    /// records the pin's answer for it — so the 200 wrong-password fault below
+    /// can only come from the listener serving the router with the carry.
+    #[tokio::test]
+    async fn the_dedicated_listener_mount_dispatches_the_root() {
+        let decoy: IpAddr = "192.0.2.7".parse().expect("a TEST-NET-1 address");
+        let loopback: IpAddr = "127.0.0.1".parse().expect("a loopback address");
+        let settings = ferroan_region::config::RemoteAdminSettings {
+            enabled: true,
+            port: 0,
+            bind_ip_address: String::new(),
+            access_password: "s3cret-pass".to_owned(),
+            access_ip_addresses: Vec::new(),
+            enabled_methods: "all".to_owned(),
+        };
+        let admin = Arc::new(RemoteAdmin::new(&settings).expect("a listener"));
+
+        // The policy's address wins: with the decoy as the region's own
+        // address, a swapped pair binds an interface this host does not have.
+        let (listener, service) =
+            dedicated_admin_mount(Arc::clone(&admin), Some(loopback), 0, decoy)
+                .await
+                .expect("the policy address binds");
+        let bound = listener.local_addr().expect("the bound address");
+        assert_eq!(bound.ip(), loopback, "the policy's address wins the bind");
+        let serving = tokio::spawn(async move {
+            axum::serve(listener, service)
+                .await
+                .expect("the listener serves");
+        });
+
+        let client = reqwest::Client::new();
+        // The body `fixtures/remote-admin/http.json` records the dispatch
+        // answering 200 for with the pin's wrong-password fault.
+        let dispatchable = "<methodCall><methodName>admin_broadcast</methodName><params><param><value><struct>\
+                            <member><name>password</name><value><string>nope</string></value></member>\
+                            </struct></value></param></params></methodCall>";
+        let wrong = client
+            .post(format!("http://{bound}/"))
+            .header(reqwest::header::CONTENT_TYPE, "text/xml")
+            .body(dispatchable.to_owned())
+            .send()
+            .await
+            .expect("the root answers");
+        assert_eq!(
+            wrong.status().as_u16(),
+            200,
+            "the mount carried the root to the dispatch: a dropped carry \
+             answers the refusal's 404 here"
+        );
+        let reply = wrong.bytes().await.expect("the reply");
+        assert!(
+            String::from_utf8_lossy(&reply).contains("wrong password"),
+            "the root reached the auth: {}",
+            String::from_utf8_lossy(&reply)
+        );
+        serving.abort();
+
+        // The fallback direction: an empty policy address binds where the
+        // region's own bind address says, which is what
+        // `MainServer.DefaultListenIPAddress` holds.
+        let (listener, _service) = dedicated_admin_mount(Arc::clone(&admin), None, 0, loopback)
+            .await
+            .expect("the fallback address binds");
+        let bound = listener.local_addr().expect("the bound address");
+        assert_eq!(
+            bound.ip(),
+            loopback,
+            "an empty policy address falls back to the region's own"
+        );
+    }
+
     /// The stored `AllowDamage` reaches the scene through the startup path the
     /// region runs (Q572), in both directions: a row that stores the flag on is read
     /// back by the frame's own request, the one the script rows will make, and a row
@@ -4083,6 +4592,172 @@ mod tests {
         assert_eq!(installed & (1 << 18), 1 << 18, "BlockDwell");
         assert_eq!(installed & (1 << 28), 0, "AllowVoice");
         assert_ne!(installed, 0x1400_0006, "not the fresh-default word");
+    }
+
+    /// One frame holding one part with the two running LSL items the identity
+    /// test starts: `45901` before the install and `45903` after it, so the
+    /// second start is a fresh item and not a re-start of the held one.
+    fn identity_frame() -> Arc<TerrainFrame> {
+        let item = |id: u128| ferroan_scene::InventoryItem {
+            item_id: Uuid::from_u128(id),
+            parent_part_id: Uuid::nil(),
+            asset_id: Uuid::from_u128(id),
+            parent_id: Uuid::nil(),
+            inv_type: ferroan_scene::INV_TYPE_LSL,
+            asset_type: 7,
+            name: "script".to_owned(),
+            description: String::new(),
+            creation_date: 0,
+            creator_id: Uuid::nil().to_string(),
+            xml_creator_data: None,
+            owner_id: Uuid::nil(),
+            last_owner_id: Uuid::nil(),
+            group_id: Uuid::nil(),
+            next_permissions: 0,
+            current_permissions: 0,
+            base_permissions: 0,
+            everyone_permissions: 0,
+            group_permissions: 0,
+            flags: 0,
+            experience_id: Uuid::nil(),
+            running: true,
+            perms_granter: Uuid::nil(),
+            perms_mask: 0,
+        };
+        let mut part = ferroan_scene::blank_part();
+        part.uuid = Uuid::from_u128(45900);
+        part.owner_id = Uuid::from_u128(45900);
+        part.items.push(item(45901));
+        part.items.push(item(45903));
+        Arc::new(
+            TerrainFrame::with_objects(
+                None,
+                Arc::new(vec![ferroan_scene::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![part],
+                }]),
+                None,
+            )
+            .unwrap(),
+        )
+    }
+
+    /// What one running item's region start says: `llGetSimulatorHostname` on
+    /// channel 0 and `llGetRegionName` on channel 1. This is the path a live
+    /// region runs — the frame's `StartRegionScript` handler, the script
+    /// thread's region-start command and the scene bridge — and not a call
+    /// into either handler.
+    async fn identity_answers(frame: &TerrainFrame, item: u128, source: &[u8]) -> [Vec<u8>; 2] {
+        let outcome = frame
+            .start_region_script(
+                ferroan_scene::RegionScriptItem {
+                    item_id: Uuid::from_u128(item),
+                    part_id: Uuid::from_u128(45900),
+                    asset_id: Uuid::from_u128(item),
+                },
+                source,
+                true,
+                Box::new(|_| {}),
+                ferroan_scene::EngineLayout::from_region("InWorldz.Phlox", true, true),
+            )
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        let says = match outcome {
+            ferroan_scene::RegionScriptOutcome::Started { says, .. } => says,
+            other => panic!("the region start did not run: {other:?}"),
+        };
+        assert_eq!(
+            says.len(),
+            2,
+            "the script said {} lines, not two",
+            says.len()
+        );
+        assert_eq!(says[0].channel, 0, "the host name is not on channel 0");
+        assert_eq!(says[1].channel, 1, "the region name is not on channel 1");
+        [says[0].message.clone(), says[1].message.clone()]
+    }
+
+    /// The two text answers this row installs are the config's own values, read
+    /// back through the real script path. `install_region_values` sends
+    /// `RegionConfig.external_host` to `set_simulator_hostname` (278) and
+    /// `region_info_model_for` fills `RegionInfoModel.sim_name` from
+    /// `RegionConfig.name`, and no other test in the row drives either one:
+    /// the replay in `ferroan-scene` installs both straight onto the frame, so
+    /// a wrong field, an empty string or a dropped install here would leave
+    /// every other test green while a live region answered the empty text for
+    /// `llGetSimulatorHostname` forever. The two config values differ, so a
+    /// swap between them reads wrong too.
+    #[tokio::test]
+    async fn the_installed_identity_is_what_the_scripts_answer() {
+        let server = ferroan_config::Config::parse(
+            "[Network]\nhttp_listener_port=9100\nbind_ip_address=127.0.0.2\n\
+             [GridService]\nGridServerURI=http://127.0.0.1:8003\n\
+             [PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n\
+             [GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n\
+             [Map]\nGenerateMaptiles=false\n\
+             [DatabaseService]\nStorageProvider=OpenSim.Data.SQLite.dll\n\
+             ConnectionString=\"Data Source=q459-identity.db;Version=3\"\n",
+        )
+        .unwrap();
+        let regions = ferroan_config::Config::parse(
+            "[Ferroan Identity]\nRegionUUID=22222222-2222-2222-2222-222222222222\n\
+             Location=1000,1001\nInternalAddress=127.0.0.1\nInternalPort=9100\n\
+             ExternalHostName=192.0.2.11\n",
+        )
+        .unwrap();
+        let config = RegionConfig::from_configs(&server, &regions).unwrap();
+        assert_eq!(
+            config.name, "Ferroan Identity",
+            "the region section names the region, as `config.rs` 416-422 reads it"
+        );
+        assert_eq!(config.external_host, "192.0.2.11");
+        assert_ne!(
+            config.name, config.external_host,
+            "the two answers must differ or a swap reads right"
+        );
+
+        let source = b"default { state_entry() { llSay(0, \"host \" + llGetSimulatorHostname()); llSay(1, \"name \" + llGetRegionName()); } }";
+        let frame = identity_frame();
+
+        // Nothing is installed yet, so both answers are the frame's own empty
+        // text — the pin's `?? string.Empty` form, and the only absent case
+        // that reaches the frame: the section name and `ExternalHostName` are
+        // both required (`config.rs` 421-422, 537), so a region ini missing
+        // one fails to parse rather than arriving here empty.
+        let before = identity_answers(&frame, 45901, source).await;
+        assert_eq!(
+            before[0], b"host ",
+            "a frame nothing was installed on already answers a host name"
+        );
+        assert_eq!(
+            before[1], b"name ",
+            "a frame nothing was installed on already answers a region name"
+        );
+
+        install_region_values(&frame, &config, None, None).await;
+        frame
+            .set_region_info_model(region_info_model_for(&config, None, None))
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+
+        let after = identity_answers(&frame, 45903, source).await;
+        assert_eq!(
+            after[0],
+            format!("host {}", config.external_host).into_bytes(),
+            "llGetSimulatorHostname answers the config's own host name, not the internal address and not the empty text"
+        );
+        assert_eq!(
+            after[1],
+            format!("name {}", config.name).into_bytes(),
+            "llGetRegionName answers the config's own section name"
+        );
+        assert_ne!(after[0], before[0], "the install changed the host answer");
+        assert_ne!(after[1], before[1], "the install changed the name answer");
     }
 
     /// The region's estate install, from the stored rows to the doors the
@@ -10044,5 +10719,268 @@ mod tests {
         let packet = model.packet(Uuid::nil(), Uuid::nil());
         assert_eq!(packet.region_info2.hard_max_agents, 44);
         assert_eq!(packet.region_info2.hard_max_objects, 15_000);
+    }
+
+    /// `[Sounds] MaxDistance` and `RegionInfo.RegionHandle` reach the frame only
+    /// through `load_terrain`, and every frame test installs both by calling
+    /// `TerrainFrame::set_sound` itself, so dropping that call would leave the
+    /// suite green while the distance fell back to the 100 m default and the
+    /// handle to 0. This drives `load_terrain` over the seeded store and reads
+    /// both back out of one `TriggerSoundLimited`: the cut-off is the configured
+    /// 42.5 m and not 100, and the packet carries the configured handle.
+    /// `TriggerSoundLimited` reads no `SoundRadius`, so the stored part's 0 is
+    /// not in the way.
+    #[tokio::test]
+    async fn load_terrain_installs_the_sounds_distance_and_the_region_handle() {
+        let dir = ferroan_testkit::TempDir::new("ferroan-region-sound");
+        let path = dir.path().join("store.db");
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/persist/seeded.db");
+        std::fs::copy(fixture, &path).unwrap();
+        let connection = format!("Data Source={};Version=3", path.display());
+
+        let mut server = Config::parse(
+            "[Network]\nhttp_listener_port=9100\nbind_ip_address=127.0.0.2\n[GridService]\nGridServerURI=http://127.0.0.1:8003\n[PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n[GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n[Map]\nGenerateMaptiles=false\n",
+        )
+        .unwrap();
+        server.set("DatabaseService", "StorageProvider", "SQLite");
+        server.set("DatabaseService", "ConnectionString", &connection);
+        server.set("Sounds", "MaxDistance", "42.5");
+        let regions = Config::parse(
+            "[Ferroan Test]\nRegionUUID=00000000-0000-0000-0000-000000000074\nLocation=1000,1001\nInternalAddress=127.0.0.1\nInternalPort=9100\nExternalHostName=127.0.0.1\n",
+        )
+        .unwrap();
+
+        let config = RegionConfig::from_configs(&server, &regions).unwrap();
+        assert_eq!(
+            config.sound_max_distance, 42.5,
+            "the ini reached the config"
+        );
+        let handle = config.handle();
+        assert_ne!(handle, 0, "Location gives a non-zero handle");
+        assert!(
+            config.object_store.is_some(),
+            "the store reached the config"
+        );
+
+        let frame = load_terrain(&config)
+            .await
+            .unwrap()
+            .expect("load_terrain builds a frame");
+        let part = &frame.stored_groups()[0].parts[0];
+        let at = part.group_position;
+        let prim = part.uuid;
+
+        // One viewer inside the configured distance and one past it. `arrive` is
+        // what gives a posted pose the actor that makes it a root.
+        let agents = [
+            (Uuid::from_u128(0x710), at[0] + 20.0),
+            (Uuid::from_u128(0x711), at[0] + 45.0),
+        ];
+        let mut feeds = Vec::new();
+        for (agent, x) in agents {
+            let feed = frame.new_feed();
+            frame
+                .attach(
+                    agent,
+                    ferroan_scene::ViewerLink {
+                        feed: Arc::clone(&feed),
+                        seeds_sent: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                        circuit_open: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+                        look: Arc::new(ferroan_scene::AvatarLook {
+                            first_name: "Sound".to_owned(),
+                            last_name: "Resident".to_owned(),
+                            title: String::new(),
+                            visual_params: vec![1],
+                            texture: vec![4],
+                            height: 1.9,
+                            hover: 0.0,
+                        }),
+                        teleport_flags: 1 << 7,
+                        rights: ferroan_scene::DeleteRights::default(),
+                        viewer_god: false,
+                    },
+                )
+                .unwrap()
+                .wait()
+                .await
+                .unwrap();
+            let pose = ferroan_scene::Presence {
+                position: [x, at[1], at[2]],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                velocity: [0.0, 0.0, 0.0],
+                control_flags: 0,
+                draw_distance: 255.0,
+            };
+            frame
+                .post_login(agent, pose, Uuid::nil())
+                .unwrap()
+                .wait()
+                .await
+                .unwrap();
+            frame
+                .arrive(agent, pose, [1.0, 0.0, 0.0])
+                .unwrap()
+                .wait()
+                .await
+                .unwrap();
+            feeds.push((agent, feed));
+        }
+
+        frame
+            .trigger_sound_limited(ferroan_scene::sound::TriggerSoundLimited {
+                object_id: prim,
+                sound: Uuid::from_u128(0x610),
+                volume: 0.8,
+                min: [at[0] - 200.0, at[1] - 200.0, at[2] - 200.0],
+                max: [at[0] + 200.0, at[1] + 200.0, at[2] + 200.0],
+            })
+            .unwrap();
+        // A round trip through the frame thread, so the trigger above has been
+        // served by the time it answers.
+        let placed = frame
+            .chat_positions(&agents.iter().map(|(agent, _)| *agent).collect::<Vec<_>>())
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        for (agent, x) in agents {
+            let found = *placed
+                .get(&agent)
+                .unwrap_or_else(|| panic!("{agent}: not a logged-in presence"));
+            assert_eq!(found, [x, at[1], at[2]], "{agent}: the pose moved");
+        }
+
+        let mut heard = Vec::new();
+        for (agent, feed) in &feeds {
+            for packet in feed.take_avatar_packets(usize::MAX) {
+                if let ferroan_scene::AvatarPacket::TriggeredSound(sound) = packet {
+                    heard.push((*agent, sound));
+                }
+            }
+        }
+        assert_eq!(
+            heard.len(),
+            1,
+            "only the presence inside the configured 42.5 m is served, got {heard:?}"
+        );
+        let (served, packet) = &heard[0];
+        assert_eq!(*served, agents[0].0, "the farther presence was served");
+        assert_eq!(packet.sound_id, Uuid::from_u128(0x610));
+        assert_eq!(
+            packet.handle, handle,
+            "the frame carries RegionInfo.RegionHandle, not 0"
+        );
+        assert_eq!(packet.position, part.group_position);
+    }
+
+    /// `HandleSoundTrigger` (`LLClientView.cs` 9516–9525) invokes
+    /// `OnSoundTrigger` with the circuit's agent id as the owner, the object and
+    /// the parent, and the packet's own three ids are never read. Nothing else
+    /// in the crate reaches that substitution: the frame tests call
+    /// `TerrainFrame::trigger_sound` directly with the ids they choose, and
+    /// `a_recorded_sound_trigger_packet_decodes_to_the_frame_post` stops at the
+    /// post. So an arm that read `sound_id` for all three, or that dropped the
+    /// substitution altogether, would leave the suite green. This drives
+    /// `SceneCall::SoundTrigger` through `scene_call` and reads the three ids
+    /// back out of the delivered packet.
+    #[tokio::test]
+    async fn a_viewer_sound_trigger_through_scene_call_carries_the_agents_three_ids() {
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let agent = Uuid::from_u128(0x61d);
+        let feed = frame.new_feed();
+        frame
+            .attach(
+                agent,
+                ferroan_scene::ViewerLink {
+                    feed: Arc::clone(&feed),
+                    seeds_sent: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                    circuit_open: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+                    look: Arc::new(ferroan_scene::AvatarLook {
+                        first_name: "Sound".to_owned(),
+                        last_name: "Trigger".to_owned(),
+                        title: String::new(),
+                        visual_params: vec![1],
+                        texture: vec![4],
+                        height: 1.9,
+                        hover: 0.0,
+                    }),
+                    teleport_flags: 1 << 7,
+                    rights: ferroan_scene::DeleteRights::default(),
+                    viewer_god: false,
+                },
+            )
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        let pose = ferroan_scene::Presence {
+            position: [128.0, 128.0, 25.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            velocity: [0.0, 0.0, 0.0],
+            control_flags: 0,
+            draw_distance: 255.0,
+        };
+        frame
+            .post_login(agent, pose, Uuid::nil())
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        // `arrive` is what gives a posted pose the actor that makes it a root,
+        // and only a root is served.
+        frame
+            .arrive(agent, pose, [1.0, 0.0, 0.0])
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+
+        let sound = Uuid::from_u128(0x610);
+        let position = [130.0, 128.0, 25.0];
+        let handle = 0x202_0000_0007u64;
+        let gain = 0.75f32;
+        scene_call(
+            &frame,
+            agent,
+            SceneCall::SoundTrigger {
+                sound_id: sound,
+                gain,
+                position,
+                handle,
+            },
+        )
+        .reply()
+        .await
+        .unwrap();
+        // A round trip through the frame thread, so the post above has been
+        // served by the time it answers.
+        frame
+            .chat_positions(&[agent])
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+
+        let heard: Vec<_> = feed
+            .take_avatar_packets(usize::MAX)
+            .into_iter()
+            .filter_map(|packet| match packet {
+                ferroan_scene::AvatarPacket::TriggeredSound(sound) => Some(sound),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(heard.len(), 1, "the triggering agent hears its own sound");
+        let packet = &heard[0];
+        assert_eq!(packet.sound_id, sound);
+        assert_eq!(
+            packet.owner_id, agent,
+            "HandleSoundTrigger passes the agent for the owner"
+        );
+        assert_eq!(packet.object_id, agent, "and for the object");
+        assert_eq!(packet.parent_id, agent, "and for the parent");
+        assert_eq!(packet.handle, handle);
+        assert_eq!(packet.position, position);
+        assert_eq!(packet.gain, gain);
     }
 }

@@ -15,11 +15,13 @@ body-flags
 scene-rays
 scene-settings
 targets
+angular-target
 hover-ground
 hover-ground-east
 toggle
 resize
 pose
+grab
 keyframed
 camera-cast
 camera-shapes
@@ -74,3 +76,5 @@ inertia
 fast-body
 shape-type
 push-box
+push-scale
+avatar-marker

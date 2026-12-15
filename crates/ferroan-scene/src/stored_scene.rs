@@ -64,6 +64,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use uuid::Uuid;
 
 use ferroan_diag::{Kind, OBJECT_MEDIA_LLSD, REGION_OBJECTS, refuse};
+use ferroan_scripting::ItemFacts;
 
 use crate::PhysicsInertia;
 use crate::entity_queue::{FULL_UPDATE, FULL_UPDATE_WITH_ANIM, MATERIAL_OVR};
@@ -98,6 +99,29 @@ fn script_item_grant(items: &[InventoryItem], item_id: Uuid) -> Option<(Uuid, i3
         .iter()
         .find(|item| item.item_id == item_id && item.asset_type == ASSET_TYPE_LSL_TEXT)
         .map(|item| (item.perms_granter, item.perms_mask))
+}
+
+/// The OSSL gate's item facts off the row the given item id names (Q533's
+/// review round): the four `TaskInventoryItem` fields the pin's
+/// `OsslGate.Test` reads — `OwnerID`, `CreatorID`, `GroupID` and
+/// `CurrentPermissions` (`OsslGate.cs` 216, 224-245 at Pin10) — the creator
+/// read as the pin's `TaskInventoryItem.CreatorID` carries it, the
+/// `CreatorIdentification` text through
+/// [`crate::object_properties::creator_uuid`]. Unlike [`script_item_grant`]'s
+/// read this makes no asset-type check: the `Type == 10` test belongs to the
+/// pin's `GetInventorySelf` — the permission path, Q476 — and the gate's own
+/// resolution, `OsslItem => m_host?.Inventory?.GetInventoryItem(m_itemID)`
+/// (`LSLSystemAPI.cs` 11746 at Pin10), has no counterpart of it.
+fn gate_item_facts(items: &[InventoryItem], item_id: Uuid) -> Option<ItemFacts> {
+    items
+        .iter()
+        .find(|item| item.item_id == item_id)
+        .map(|item| ItemFacts {
+            owner_id: item.owner_id,
+            creator_id: crate::object_properties::creator_uuid(&item.creator_id),
+            group_id: item.group_id,
+            current_permissions: item.current_permissions,
+        })
 }
 
 /// `region.object-media-llsd`, the reply cap `ObjectMedia::handle` enforces
@@ -175,6 +199,14 @@ fn rotate_offset(rotation: [f32; 4], offset: [f32; 3]) -> [f32; 3] {
 /// World position, name and owner of a live part against its linkset root:
 /// the root's group position for the root itself, the root position plus the
 /// root-turned offset for a member (Q71).
+/// `SceneObjectPart.AbsolutePosition`: the root's group position for a root
+/// (`_parentID == 0`), and the root's group position plus the turned offset
+/// for a child. [`StoredScene::speaker`] reads it for a chat speaker; a sound
+/// reads it for the position it sends.
+pub(crate) fn absolute_position(part: &ObjectPart, root: &ObjectPart) -> [f32; 3] {
+    world_speaker(part, root).0
+}
+
 fn world_speaker(part: &ObjectPart, root: &ObjectPart) -> ([f32; 3], String, Uuid) {
     let position = if part.local_id == root.local_id {
         root.group_position
@@ -615,6 +647,11 @@ struct RuntimeObjects {
     /// retired with it at every site that drops a part's runtime state,
     /// because local ids come from one region-wide allocator.
     anims: HashMap<u32, AnimationSet>,
+    /// `SoundRadius` written onto an admitted part by `SoundModule.TriggerSound`
+    /// when the part held 0 (`SoundModule.cs` 192–196). No column carries it,
+    /// so a restored part is 0 again, and XML2 and the compressed sound block
+    /// read what a trigger left here.
+    sound_radius: HashMap<u32, f64>,
     /// `timeLastChanged` for a root. Absent means the group has not been edited.
     changed: HashMap<u32, i64>,
     /// `RootPart.Rezzed` after a non-root shape edit. Absent means startup.
@@ -1222,6 +1259,29 @@ pub struct MediaFacts {
     pub flags: Vec<bool>,
     /// `part.MediaUrl` (`MoapModule.cs` 330). Empty when the stored cell is null.
     pub media_url: String,
+}
+
+/// What `SoundModule.TriggerSound` and `TriggerSoundLimited` read off
+/// `Scene.TryGetSceneObjectPart`'s result. [`StoredScene::sound_target`]
+/// builds it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct SoundTarget {
+    /// The addressed part's own local id. A radius write-back names this, not
+    /// the root, because `SceneObjectPart.SoundRadius` is a field of the part.
+    pub local_id: u32,
+    /// `SceneObjectPart.OwnerID`, which `TriggerSoundLimited` sends.
+    pub owner_id: Uuid,
+    /// `SceneObjectPart.UUID`, the `objectID` `TriggerSoundLimited` sends.
+    pub uuid: Uuid,
+    /// `SceneObjectPart.ParentGroup.UUID`, the `parentID` it sends.
+    pub parent_id: Uuid,
+    /// `SceneObjectPart.AbsolutePosition`: the position the distance tests use
+    /// and the packet carries.
+    pub position: [f32; 3],
+    /// `SceneObjectPart.SoundRadius`.
+    pub sound_radius: f64,
+    /// `SceneObjectGroup.IsAttachment`.
+    pub attachment: bool,
 }
 
 /// A live linkset's root and the rest of it, children in link order. Owned
@@ -2764,6 +2824,39 @@ impl StoredScene {
         script_item_grant(&entry.snapshot.items, item_id)
     }
 
+    /// The OSSL gate's item facts for one inventory row of the addressed
+    /// part (Q533's review round): the row the pin's `OsslItem` names —
+    /// `m_host?.Inventory?.GetInventoryItem(m_itemID)` (`LSLSystemAPI.cs`
+    /// 11746 at Pin10), the host's inventory row under the item id the
+    /// drive's context carries (Q476) — resolved with
+    /// [`Self::script_part`]'s order: runtime first, then the posed overlay
+    /// over the admitted snapshot, then the snapshot. The four fields are
+    /// [`gate_item_facts`]'s, and as there the read makes no asset-type
+    /// check — the pin's gate path goes through `GetInventoryItem`, whose
+    /// only refusal is a row the part does not hold. `None` when the part is
+    /// hidden or unknown or holds no such row: the pin's null item, whose
+    /// branches the gate refuses.
+    pub(crate) fn script_item_facts(&self, local_id: u32, item_id: Uuid) -> Option<ItemFacts> {
+        if self.hidden(local_id) {
+            return None;
+        }
+        {
+            let runtime = self.runtime();
+            if let Some(prim) = runtime.parts.get(&local_id) {
+                return gate_item_facts(&prim.part.items, item_id);
+            }
+        }
+        let &index = self.by_local_id.get(&local_id)?;
+        let entry = self.parts.get(index)?;
+        {
+            let runtime = self.runtime();
+            if let Some(posed) = runtime.posed.get(&local_id) {
+                return gate_item_facts(&posed.part.items, item_id);
+            }
+        }
+        gate_item_facts(&entry.snapshot.items, item_id)
+    }
+
     /// The root's `PrimFlags.Physics` bit for the addressed part, as
     /// `ParentGroup.UsesPhysics` reads it (`SceneObjectGroup.cs`
     /// 510-514, cited by `llSetScale`'s physical-prim no-op,
@@ -3017,6 +3110,29 @@ impl StoredScene {
             .find(|prim| prim.part.uuid == uuid)
             .map(|prim| prim.part.local_id)
     }
+    /// `Scene.TryGetSceneObjectPart(objectID)` with the seven things the two
+    /// sound methods read off the result: the part's own local id, owner, uuid
+    /// and `AbsolutePosition`, its root's uuid (`ParentGroup.UUID`), its
+    /// `SoundRadius`, and `SceneObjectGroup.IsAttachment`. The uuid resolution
+    /// is [`Self::local_of_uuid`]'s — the stored map first, the runtime layer
+    /// second, because a prim rezzed in this session is live for the pin's
+    /// lookup and exists only there — and the overlays [`Self::with_edits`]
+    /// applies are already in the part, so a radius a trigger wrote back
+    /// reads as the pin reads it.
+    pub(crate) fn sound_target(&self, uuid: Uuid) -> Option<SoundTarget> {
+        let local_id = self.local_of_uuid(uuid)?;
+        let (part, root) = self.parts_of(local_id)?;
+        let facts = self.describe(local_id)?;
+        Some(SoundTarget {
+            local_id,
+            owner_id: part.owner_id,
+            uuid: part.uuid,
+            parent_id: root.uuid,
+            position: absolute_position(&part, &root),
+            sound_radius: part.sound_radius,
+            attachment: facts.attachment,
+        })
+    }
 
     pub(crate) fn insert_runtime(
         &self,
@@ -3107,6 +3223,7 @@ impl StoredScene {
             runtime.text.remove(id);
             runtime.sale.remove(id);
             runtime.keyframe.remove(id);
+            runtime.sound_radius.remove(id);
             runtime.selected.remove(id);
             runtime.posed.remove(id);
             runtime.anims.remove(id);
@@ -3162,6 +3279,7 @@ impl StoredScene {
         runtime.text.remove(&id);
         runtime.sale.remove(&id);
         runtime.keyframe.remove(&id);
+        runtime.sound_radius.remove(&id);
         runtime.selected.remove(&id);
         runtime.posed.remove(&id);
         runtime.anims.remove(&id);
@@ -3882,6 +4000,28 @@ impl StoredScene {
         } else {
             runtime.selected.remove(&local_id);
         }
+        true
+    }
+
+    /// `part.SoundRadius = value` (`SoundModule.cs` 195), the write-back a
+    /// zero radius gets. A runtime part takes it directly; an admitted part
+    /// keeps it in the overlay [`Self::with_edits`] applies, because its
+    /// group is immutable. A removed or hidden part refuses, as
+    /// `TryGetSceneObjectPart` would not have found it.
+    pub(crate) fn set_sound_radius(&self, local_id: u32, radius: f64) -> bool {
+        if self.hidden(local_id) {
+            return false;
+        }
+        let stored = self.by_local_id.contains_key(&local_id);
+        let mut runtime = self.runtime();
+        if let Some(prim) = runtime.parts.get_mut(&local_id) {
+            prim.part.sound_radius = radius;
+            return true;
+        }
+        if !stored {
+            return false;
+        }
+        runtime.sound_radius.insert(local_id, radius);
         true
     }
 
@@ -5199,6 +5339,7 @@ impl StoredScene {
                     runtime.text.remove(id);
                     runtime.sale.remove(id);
                     runtime.keyframe.remove(id);
+                    runtime.sound_radius.remove(id);
                     runtime.selected.remove(id);
                     runtime.posed.remove(id);
                     runtime.anims.remove(id);
@@ -5835,6 +5976,110 @@ impl StoredScene {
         (selected, live, shadowed)
     }
 
+    /// The roots the return selection reads (Q657): the `SceneObjectGroup`
+    /// fields `ReturnLandObjects` (`LandObject.cs` 1913-1980) and
+    /// `CanReturnObjects` (`PermissionsModule.cs` 1684-1787) read, for the
+    /// stored groups and the runtime roots alike. The enumeration mirrors
+    /// [`Self::count_inputs`]: a shadowed stored root counts through its live
+    /// record, a link member stays with its root, and a hidden root is gone.
+    /// A position reads the posed override the way the parcel tally reads it.
+    ///
+    /// The pin answers the same set from `LandObject.primsOverMe`, the list
+    /// its land module maintains from the scene's own events; Ferroan holds no
+    /// table and reads the steady state here, as
+    /// [docs/found/Q657.md](../../../docs/found/Q657.md) records. Unlike the
+    /// prim tally, a temporary-on-rez root stays in: the pin's rebuild
+    /// (`LandManagementModule.cs` 1195-1207) drops only the deleted and the
+    /// attached, and `PrimCountModule`'s temporary skip has no counterpart in
+    /// `primsOverMe`.
+    pub(crate) fn return_candidates(&self) -> Vec<crate::parcels::returning::ReturnCandidate> {
+        use crate::parcels::returning::ReturnCandidate;
+        let runtime = self.runtime();
+        let mut candidates = Vec::new();
+        for group in self.groups.iter() {
+            let Some(root) = group.parts.first() else {
+                continue;
+            };
+            if runtime.parts.contains_key(&root.local_id) {
+                // Shadowed: the live record carries this group.
+                continue;
+            }
+            if self.hidden(root.local_id) {
+                continue;
+            }
+            let position = runtime
+                .posed
+                .get(&root.local_id)
+                .map(|posed| posed.part.group_position)
+                .unwrap_or(root.group_position);
+            candidates.push(ReturnCandidate {
+                root: root.local_id,
+                owner: root.owner_id,
+                group: root.group_id,
+                position,
+                attachment: runtime.attachments.contains_key(&root.local_id),
+            });
+        }
+        let mut ids: Vec<u32> = runtime
+            .parts
+            .keys()
+            .copied()
+            .filter(|id| !runtime.link_of.get(id).is_some_and(|root| *root != *id))
+            .collect();
+        ids.sort_unstable();
+        for id in ids {
+            if self.hidden(id) {
+                continue;
+            }
+            let Some(prim) = runtime.parts.get(&id) else {
+                continue;
+            };
+            candidates.push(ReturnCandidate {
+                root: id,
+                owner: prim.part.owner_id,
+                group: prim.part.group_id,
+                position: prim.part.group_position,
+                attachment: runtime.attachments.contains_key(&id),
+            });
+        }
+        candidates
+    }
+
+    /// One root by its uuid, for the `LocalID == -1` branch's task ids
+    /// (Q657): `Scene.GetSceneObjectGroup` (`Scene.cs` 5823) reads the
+    /// graph's entity map, which holds groups and presences and no parts —
+    /// `SceneGraph.GetSceneObjectGroup` (`SceneGraph.cs` 1228-1233) answers
+    /// the uuid's entity only when that entity *is* the `SceneObjectGroup`,
+    /// and a group enters the map under its root's uuid (501-508) — so a
+    /// link child's uuid answers `None` exactly as an unknown uuid does,
+    /// and the handler logs an unknown object and skips the id
+    /// (`LandManagementModule.cs` 2019-2035, the log at 2033). A hidden
+    /// part answers `None` the same way. The facts are the root's, as
+    /// [`Self::return_candidates`] reads them.
+    pub(crate) fn return_candidate_of_uuid(
+        &self,
+        full_id: Uuid,
+    ) -> Option<crate::parcels::returning::ReturnCandidate> {
+        // The addressed part's own id, as `local_of_uuid` resolves it across
+        // both layers: the pin's lookup is a test on the entity the uuid
+        // names, and a child part is not the group its root would answer —
+        // the task ids are packet input, so the assumption that only group
+        // uuids ever arrive is not one the pin makes either.
+        let local_id = self.local_of_uuid(full_id)?;
+        let facts = self.describe(local_id)?;
+        if !facts.is_root {
+            return None;
+        }
+        let view = self.view(local_id)?;
+        Some(crate::parcels::returning::ReturnCandidate {
+            root: local_id,
+            owner: view.part.owner_id,
+            group: view.part.group_id,
+            position: view.part.group_position,
+            attachment: facts.attachment,
+        })
+    }
+
     /// `SceneObjectGroup.inTransit` for the group that holds `local_id`.
     pub(crate) fn in_transit(&self, local_id: u32) -> bool {
         self.transit
@@ -6288,14 +6533,16 @@ impl StoredScene {
             .unwrap_or_else(|poison| poison.into_inner())
     }
 
-    /// The part with the name, description and sale overlays applied. A link
-    /// commit bakes the overlays into the live part and drops the entries
+    /// The part with the admitted-part overlays applied: the name, the
+    /// description and the sale, and a `SoundRadius` a trigger wrote back. A
+    /// link commit bakes the overlays into the live part and drops the entries
     /// (Q71, Q710).
     pub(crate) fn with_edits(&self, part: Arc<ObjectPart>) -> Arc<ObjectPart> {
         let runtime = self.runtime();
         let text = runtime.text.get(&part.local_id);
         let sale = runtime.sale.get(&part.local_id);
-        if text.is_none() && sale.is_none() {
+        let radius = runtime.sound_radius.get(&part.local_id).copied();
+        if text.is_none() && sale.is_none() && radius.is_none() {
             return part;
         }
         let mut owned = (*part).clone();
@@ -6310,6 +6557,9 @@ impl StoredScene {
         if let Some((sale_type, sale_price)) = sale {
             owned.sale_type = *sale_type;
             owned.sale_price = *sale_price;
+        }
+        if let Some(radius) = radius {
+            owned.sound_radius = radius;
         }
         Arc::new(owned)
     }
@@ -9949,5 +10199,171 @@ mod animation_tests {
             id_names(view.part.animations.as_ref()),
             vec![(0xB2, "sit".to_owned())]
         );
+    }
+}
+#[cfg(test)]
+mod sound_tests {
+    use super::*;
+
+    /// A two-part group and a solo, admitted with local ids from 10: the group
+    /// owns 10 and 11, the solo owns 12. The child sits four metres east of its
+    /// root, so the two absolute positions differ and the root's uuid is the
+    /// only `parentID` either answer can carry.
+    fn admitted() -> (StoredScene, u32, u32, u32) {
+        let mut root = crate::xml::blank_part();
+        root.uuid = Uuid::from_u128(1);
+        root.owner_id = Uuid::from_u128(0xA1);
+        root.group_position = [128.0, 128.0, 30.0];
+        let mut child = crate::xml::blank_part();
+        child.uuid = Uuid::from_u128(2);
+        child.offset = [4.0, 0.0, 0.0];
+        child.link_num = 2;
+        let mut solo = crate::xml::blank_part();
+        solo.uuid = Uuid::from_u128(3);
+        solo.owner_id = Uuid::from_u128(0xB2);
+        solo.group_position = [10.0, 20.0, 30.0];
+        let mut next = 10u32;
+        let scene = StoredScene::admit(
+            Arc::new(vec![
+                ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![root, child],
+                },
+                ObjectGroup {
+                    from_item_id: Uuid::from_u128(0xF1),
+                    rez_parameter: Some("rez param".to_owned()),
+                    parts: vec![solo],
+                },
+            ]),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            || {
+                let id = next;
+                next += 1;
+                id
+            },
+        );
+        let root_id = scene.groups[0].parts[0].local_id;
+        let child_id = scene.groups[0].parts[1].local_id;
+        let solo_id = scene.groups[1].parts[0].local_id;
+        (scene, root_id, child_id, solo_id)
+    }
+
+    /// `Scene.TryGetSceneObjectPart`'s seven sound reads, for a root, a child
+    /// and a solo. The child's position is its root's turned offset and its
+    /// `parentID` is the root's uuid, not its own; an unknown uuid answers
+    /// nothing, which is the branch `TriggerSound` takes for an agent.
+    #[test]
+    fn sound_target_reads_the_part_and_its_root() {
+        let (scene, root_id, child_id, solo_id) = admitted();
+        let root = scene.sound_target(Uuid::from_u128(1)).expect("the root");
+        assert_eq!(root.local_id, root_id);
+        assert_eq!(root.uuid, Uuid::from_u128(1));
+        assert_eq!(root.owner_id, Uuid::from_u128(0xA1));
+        assert_eq!(
+            root.parent_id,
+            Uuid::from_u128(1),
+            "a root is its own group"
+        );
+        assert_eq!(root.position, [128.0, 128.0, 30.0]);
+        assert_eq!(root.sound_radius, 0.0, "every loader leaves it 0");
+        assert!(!root.attachment);
+
+        let child = scene.sound_target(Uuid::from_u128(2)).expect("the child");
+        assert_eq!(child.local_id, child_id);
+        assert_eq!(child.parent_id, Uuid::from_u128(1), "the root's uuid");
+        assert_eq!(
+            child.owner_id,
+            Uuid::nil(),
+            "a blank child part has no owner of its own"
+        );
+        assert_eq!(child.position, [132.0, 128.0, 30.0], "the turned offset");
+
+        let solo = scene.sound_target(Uuid::from_u128(3)).expect("the solo");
+        assert_eq!(solo.local_id, solo_id);
+        assert_eq!(solo.owner_id, Uuid::from_u128(0xB2));
+        assert_eq!(solo.parent_id, Uuid::from_u128(3));
+        assert_eq!(solo.position, [10.0, 20.0, 30.0]);
+
+        assert!(scene.sound_target(Uuid::from_u128(99)).is_none());
+        assert!(scene.sound_target(Uuid::nil()).is_none());
+    }
+
+    /// `part.SoundRadius = value` on an admitted part, whose group is
+    /// immutable: the radius lands in the overlay [`StoredScene::with_edits`]
+    /// applies, and every sound read sees it. An unknown id and a removed group
+    /// both refuse, as `TryGetSceneObjectPart` would not have found them.
+    #[test]
+    fn the_radius_overlay_is_applied_and_a_removed_group_refuses() {
+        let (scene, root_id, child_id, _solo_id) = admitted();
+        assert!(scene.set_sound_radius(root_id, 12.5));
+        assert!(scene.set_sound_radius(child_id, 3.25));
+        assert_eq!(
+            scene
+                .sound_target(Uuid::from_u128(1))
+                .expect("the root")
+                .sound_radius,
+            12.5
+        );
+        assert_eq!(
+            scene
+                .sound_target(Uuid::from_u128(2))
+                .expect("the child")
+                .sound_radius,
+            3.25,
+            "the overlay is per part, not per group"
+        );
+        // The admitted snapshot itself is unchanged: the overlay is the only
+        // writer, so a restore reads 0 again and no column carries it.
+        assert_eq!(scene.groups[0].parts[0].sound_radius, 0.0);
+        assert_eq!(scene.groups[0].parts[1].sound_radius, 0.0);
+        // Overwriting the same part replaces the overlay rather than adding.
+        assert!(scene.set_sound_radius(root_id, 40.0));
+        assert_eq!(
+            scene
+                .sound_target(Uuid::from_u128(1))
+                .expect("the root")
+                .sound_radius,
+            40.0
+        );
+        assert!(!scene.set_sound_radius(999, 1.0), "an unknown id");
+        assert!(scene.remove_group(root_id));
+        assert!(!scene.set_sound_radius(root_id, 1.0), "a removed group");
+        assert!(scene.sound_target(Uuid::from_u128(1)).is_none());
+        // The removal took the child's overlay with it, as it takes the name.
+        assert!(scene.sound_target(Uuid::from_u128(2)).is_none());
+    }
+
+    /// A runtime part takes the radius in place, because its `ObjectPart` is
+    /// mutable and there is no immutable group behind it. The admitted snapshot
+    /// it shadows keeps its own 0.
+    #[test]
+    fn a_runtime_part_takes_the_radius_in_place() {
+        let (scene, root_id, _child_id, _solo_id) = admitted();
+        let part = scene.view(root_id).expect("the admitted root").part;
+        let mut live = (*part).clone();
+        live.group_position = [200.0, 100.0, 40.0];
+        let update = StoredPrimUpdate::from_store(
+            &live,
+            &LinksetUpdateFlags::from_parts(&live, &[]),
+            root_id,
+            root_id,
+            false,
+            false,
+        );
+        scene.insert_runtime(live, update, FULL_UPDATE, false);
+        assert!(scene.set_sound_radius(root_id, 7.5));
+        let target = scene
+            .sound_target(Uuid::from_u128(1))
+            .expect("the runtime root");
+        assert_eq!(target.sound_radius, 7.5);
+        assert_eq!(target.position, [200.0, 100.0, 40.0]);
+        assert_eq!(target.local_id, root_id);
+        // The shadowed admitted entry is untouched, and so is the overlay,
+        // which a runtime part never reads.
+        assert_eq!(scene.groups[0].parts[0].sound_radius, 0.0);
     }
 }
