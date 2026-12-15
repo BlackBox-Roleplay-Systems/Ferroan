@@ -44024,9 +44024,10 @@ mod tests {
             "the waiting pose was not carried out: {carried:?}"
         );
 
-        // The arm's refusal, counted: a re-place with the pose the cache
-        // already holds is not taken (`note_prim_pose`'s early return, the
-        // pin's setter's own), and the batch counts nothing for it.
+        // The arm's refusal, counted: a re-place with the pose the waiting
+        // target already holds is not taken (`note_prim_pose`'s early return
+        // against the target, the pin's setter comparing its own `_position`
+        // at 1055), and the batch counts nothing for it.
         let mut same = deck_prim;
         same.position = pose;
         assert_eq!(
