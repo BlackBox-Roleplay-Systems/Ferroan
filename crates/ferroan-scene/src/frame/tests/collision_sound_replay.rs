@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
 //! Q611 (P5.72a): the recorded `case collision-sound` probes replayed through
 //! the ported chain, from `Scene::collision_sound` (the dispatcher half of
 //! `SceneObjectPart.PhysicsCollision`, 2982-3129) through

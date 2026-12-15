@@ -1,3 +1,6 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
 //! Q611 (P5.72a): the collision-sound behaviors the recording cannot reach.
 //! The replay (`collision_sound_replay`) proves the recorded chain; these
 //! tests drive the paths around it through the same entry point — the mute
