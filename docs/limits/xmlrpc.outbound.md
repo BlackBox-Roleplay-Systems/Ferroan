@@ -1,0 +1,5 @@
+# `xmlrpc.outbound`
+
+| id | value | where | soft or hard | configurable | C# at the pin |
+| --- | --- | --- | --- | --- | --- |
+| `xmlrpc.outbound` | 4,096 pending sends | `crates/ferroan-region/src/xmlrpc.rs` | hard | no | `m_pendingSRDResponses` has no cap. Ferroan refuses the 4,097th `llSendRemoteData` request. Each retained entry holds the charged texts and the reply fields and nothing else: the assembled `methodCall` body goes to the transport and is not kept, because the writer's `&#xN;` references expand a charged text up to sixfold and the copy it replaces — the body with its raw `method` and `dest` — is up to 114,994 derived bytes an entry, where the three charged texts are 24,576; the pin's entry likewise retains no serialized document. Worst-case retention is therefore about 24.6 KB per entry and about 100 MB at this cap; `docs/found/Q568.md` carries the arithmetic for both shapes. The pin caps neither the count nor the bytes. No limit id covers the emitted body, because the body is not retained: a cap below the pin's own worst-case output would refuse a body the pin sends, and a cap above it can never fire. |
