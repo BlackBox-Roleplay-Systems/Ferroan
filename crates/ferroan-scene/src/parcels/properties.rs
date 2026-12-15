@@ -1561,6 +1561,30 @@ mod tests {
         assert!(!fixture.cases.is_empty(), "the fixture carries cases");
         for case in &fixture.cases {
             assert!(!case.objects.is_empty(), "{} records objects", case.id);
+            assert!(!case.counts.is_empty(), "{} records counts", case.id);
+            assert_eq!(
+                case.counts.len(),
+                case.parcels.len(),
+                "{} records a count for every parcel it seeds",
+                case.id
+            );
+            let mut recorded_sides: Vec<&str> = case
+                .counts
+                .iter()
+                .map(|recorded| recorded.side.as_str())
+                .collect();
+            let mut parcel_sides: Vec<&str> = case
+                .parcels
+                .iter()
+                .map(|parcel| parcel.side.as_str())
+                .collect();
+            recorded_sides.sort_unstable();
+            parcel_sides.sort_unstable();
+            assert_eq!(
+                recorded_sides, parcel_sides,
+                "{} records counts for exactly its parcels",
+                case.id
+            );
             let map = replay_map(case);
             let (groups, selected, sitting, attached) = replay_groups(case);
             let counts = prim_counts(
