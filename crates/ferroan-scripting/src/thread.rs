@@ -120,23 +120,27 @@ use std::time::{Duration, Instant};
 
 use ferroan_diag::{
     Action, Hit, Kind, SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME, SCRIPT_CHUNK_BYTES,
-    SCRIPT_COMMAND_QUEUE, SCRIPT_MIN_DELAY_EVENTS, SCRIPT_PERMS_SESSIONS, SCRIPT_REGION_HELD,
-    SCRIPT_REGION_PUMP_DRIVES, SCRIPT_REGION_PUMP_PASSES, SCRIPT_REGION_START_SLICES,
-    SCRIPT_REMOTE_DATA_POST, SCRIPT_REZZED, SCRIPT_RUN_QUEUE, SCRIPT_SLEEP_HEAP,
-    SCRIPT_SNAPSHOT_BYTES, SCRIPT_THREAD_MAILBOX, drop_bound, hit, refuse,
+    SCRIPT_COMMAND_QUEUE, SCRIPT_MIN_DELAY_EVENTS, SCRIPT_OBJECT_POST_DETECT,
+    SCRIPT_PERMS_SESSIONS, SCRIPT_POSTED_EVENTS, SCRIPT_REGION_HELD, SCRIPT_REGION_PUMP_DRIVES,
+    SCRIPT_REGION_PUMP_PASSES, SCRIPT_REGION_START_SLICES, SCRIPT_REMOTE_DATA_POST, SCRIPT_REZZED,
+    SCRIPT_RUN_QUEUE, SCRIPT_SLEEP_HEAP, SCRIPT_SNAPSHOT_BYTES, SCRIPT_THREAD_MAILBOX, drop_bound,
+    hit, refuse,
 };
 use uuid::Uuid;
 
+use crate::detect::DetectVars;
 use crate::events::{
-    EVENT_QUEUE_DEPTH, EventQueue, ListenPost, POST_DATA_BYTES, POST_KEY_BYTES, POST_MESSAGE_BYTES,
-    POST_NAME_BYTES, PostRef, Posted, PostedEvent, PostedQueue, RemoteDataPost, SessionPost,
+    EVENT_QUEUE_DEPTH, EventQueue, ListenPost, ObjectEvent, ObjectPost, POST_DATA_BYTES,
+    POST_DETECT_KEY_BYTES, POST_DETECT_NAME_BYTES, POST_DETECT_RECORDS, POST_KEY_BYTES,
+    POST_MESSAGE_BYTES, POST_NAME_BYTES, PostRef, Posted, PostedEvent, PostedQueue, RemoteDataPost,
+    SessionPost,
 };
 use crate::executor::{
     self, CHUNK_BYTES, ExecError, Executor, HeadOutcome, HostSay, HostScriptRun, MemoryFault,
     MemoryGrow, MemoryHost, MemoryPair, PermsRun, QuantaRun, QuantaSlice, RAN_CHANGED,
     RAN_TOUCH_START, REGION_START_SLICES, RanEvent, RegionDrive, RegionSession, RegionStart,
     admit_memory_grow, admit_source_len, admit_state_len, memory_fault, memory_grow, memory_host,
-    memory_pair, run_script, run_script_says, run_snapshot_script,
+    memory_pair, run_script, run_script_says, run_snapshot_script, session_handles_touch,
 };
 #[cfg(feature = "conformance")]
 use crate::executor::{ConformanceCase, ConformanceRun, admit_conformance_name, run_conformance};
@@ -520,7 +524,11 @@ pub enum Wake {
     /// A timer wake. The region sessions post the fired script's `timer`
     /// event when the scheduler fires the wake (P4.6).
     Timer,
-    /// A touch repeat. This row does not post `touch`.
+    /// A touch repeat. A region session's fired touch wake posts the
+    /// session's `touch` event when its touch sequence is active and makes
+    /// the session runnable (Q272), as `CheckSleepingScripts` posts when
+    /// `TouchActive` (`PhloxExecutionScheduler.cs` 1609-1620); the fire
+    /// consumes the wake, as the pin consumes the touch handle with it.
     Touch,
     /// The minimum event delay. On the injected-clock lists, expiry does
     /// not run the script: an event queued afterwards, or a later plain
@@ -765,6 +773,27 @@ enum Command {
     PostRemoteData {
         item: Uuid,
         post: RemoteDataPost,
+    },
+    /// Post one touch or collision object event to the held region-start
+    /// session `item` (Q272's stimulus seam): the command runs the pin's
+    /// `ProcessEventQueue` rules for the post — the grab update's fold onto
+    /// the touch repeat already waiting, the touch sequence's hooks — then
+    /// queues the event under the queue's own depth rules
+    /// (`PhloxExecutionScheduler.cs` 1809-1813). The post is owned: its
+    /// bounds were checked and its data copied before the queue admitted
+    /// this command.
+    PostObject {
+        item: Uuid,
+        post: ObjectPost,
+        reply: Sender<Result<(), ScheduleError>>,
+    },
+    /// The posted-object-event log of the held region-start session `item`,
+    /// if it is held (Q272's observation seam): what each touch or collision
+    /// event became, with the detect records it carried, since the last
+    /// readout. The readout drains the log and the cut count.
+    PostedEvents {
+        item: Uuid,
+        reply: Sender<Option<PostedEvents>>,
     },
     /// The timer state of the held region-start session `item`, if it is
     /// held (P4.6's observation seam: the recording's engine read-backs).
@@ -1229,14 +1258,17 @@ impl Host {
     }
 
     /// Wake every sleep whose ready time is at or before `now`, and report
-    /// the timer wakes that fired: their ids, in the order the heap gave
-    /// them up. A fired entry is consumed whatever the run queue did with
-    /// the script — the handle is gone with it, as
-    /// `CheckSleepingScripts` removes it when the wake falls due
-    /// (`PhloxExecutionScheduler.cs` 1577) — except the entry the run
-    /// queue's cap pushed back, which fires again next tick.
-    fn tick(&mut self, now: u64) -> (Schedule, Vec<u64>, Option<ScheduleError>) {
+    /// the wakes that fired: the timer wakes' ids, then the touch-repeat
+    /// wakes' ids, each in the order the heap gave it up (Q272). The
+    /// collecting host also takes the due minimum-delay wakes' ids into
+    /// [`Self::fired_min_delay`] for the pass's delivery (P4.10). A fired
+    /// entry is consumed whatever the run queue did with the script — the
+    /// handle is gone with it, as `CheckSleepingScripts` removes it when
+    /// the wake falls due (`PhloxExecutionScheduler.cs` 1577) — except the
+    /// entry the run queue's cap pushed back, which fires again next tick.
+    fn tick(&mut self, now: u64) -> (Schedule, Vec<u64>, Vec<u64>, Option<ScheduleError>) {
         let mut fired = Vec::new();
+        let mut fired_touch = Vec::new();
         while let Some(index) = earliest(&self.sleeping) {
             if now < self.sleeping[index].ready_on {
                 break;
@@ -1255,6 +1287,9 @@ impl Host {
             if entry.wake == Wake::Timer {
                 fired.push(entry.id);
             }
+            if entry.wake == Wake::Touch {
+                fired_touch.push(entry.id);
+            }
             if entry.wake != Wake::None && !entry.pending_event {
                 self.waiting.push(entry.id);
                 continue;
@@ -1265,11 +1300,17 @@ impl Host {
             }
             if self.running.len() >= RUN_QUEUE {
                 let was_timer = entry.wake == Wake::Timer;
+                let was_touch = entry.wake == Wake::Touch;
                 self.sleeping.push(entry);
-                if was_timer {
+                if was_timer || was_touch {
                     // The entry went back on the heap; its fire is not
                     // consumed either.
-                    fired.pop();
+                    if was_timer {
+                        fired.pop();
+                    }
+                    if was_touch {
+                        fired_touch.pop();
+                    }
                 }
                 refuse(
                     SCRIPT_RUN_QUEUE,
@@ -1278,11 +1319,16 @@ impl Host {
                     count(self.running.len()).saturating_add(1),
                     "script run",
                 );
-                return (self.snapshot(), fired, Some(ScheduleError::Run));
+                return (
+                    self.snapshot(),
+                    fired,
+                    fired_touch,
+                    Some(ScheduleError::Run),
+                );
             }
             self.running.push(entry.id);
         }
-        (self.snapshot(), fired, None)
+        (self.snapshot(), fired, fired_touch, None)
     }
 
     fn asleep(&self, id: u64) -> bool {
@@ -1340,6 +1386,26 @@ impl Host {
         self.sleeping
             .retain(|entry| !(entry.id == id && entry.wake == Wake::Timer));
         self.sleeping.len() != before
+    }
+
+    /// Take a script's touch-repeat wake off the heap, if one is armed
+    /// (`touch_end`'s `RemoveWake`, `PhloxExecutionScheduler.cs`
+    /// 1648-1655). True when one was removed.
+    fn remove_touch(&mut self, id: u64) -> bool {
+        let before = self.sleeping.len();
+        self.sleeping
+            .retain(|entry| !(entry.id == id && entry.wake == Wake::Touch));
+        self.sleeping.len() != before
+    }
+
+    /// Drop a fired wake's waiting slot without making the script runnable.
+    /// A touch repeat's fire posts nothing when the touch sequence has ended
+    /// (`CheckSleepingScripts`' `TouchActive` guard,
+    /// `PhloxExecutionScheduler.cs` 1609-1619), and the script stays waiting
+    /// with no event queued, so the slot the tick reserved for the fire has
+    /// nothing riding it (Q272).
+    fn unwait(&mut self, id: u64) {
+        self.waiting.retain(|waiting| *waiting != id);
     }
 
     /// Drop a finished or failed script from the scheduler lists.
@@ -1423,6 +1489,18 @@ struct RegionHeld {
     /// state: the payload carries no queue, and the next drive's report
     /// mirrors the engine's floor back.
     delay: DelayState,
+    /// The session's touch sequence state (Q272): whether a `touch_start`
+    /// opened the repeat, the detect variables the repeats carry and whether
+    /// the repeat's wake is armed.
+    touch: TouchState,
+    /// The session's posted-object-event log (Q272): what each touch or
+    /// collision event became, for the recording's readback.
+    posted_log: PostedLog,
+    /// The observation entry of a head event the last drive delivered and
+    /// the drive did not run to completion: a sliced handler's entry waits
+    /// here until a later drive's ran list carries its event, because the
+    /// queue has already moved on and the head payload would be lost.
+    pending_post: Option<PostedObjectEvent>,
 }
 
 /// One held session's timer state (P4.6), as the pin carries it: the
@@ -1436,6 +1514,130 @@ struct TimerState {
     interval_ms: i64,
     armed: bool,
     armed_at: Option<u64>,
+}
+
+/// One held session's touch state (Q272), as the pin carries it: whether a
+/// `touch_start` opened the repeat (`RuntimeState.TouchActive`,
+/// `PhloxExecutionScheduler.cs` 1641), the detect variables every repeat of
+/// the touch carries (`RuntimeState.CurrentTouchDetectVars`, set at 1641 and
+/// replaced by a folded grab update at 1691-1699), and whether the repeat's
+/// wake is armed (`m_TouchHandles`: the handle `ResetTouchInterval` adds at
+/// 1671-1684, `CheckSleepingScripts` consumes when the wake falls due at
+/// 1577, and `touch_end` removes at 1653).
+#[derive(Debug, Clone, Default)]
+struct TouchState {
+    /// A `touch_start` was posted for a script whose state handles `touch`
+    /// (`HandlesTouch`, 1630-1631), and no `touch_end` has closed the
+    /// sequence.
+    active: bool,
+    /// The detect variables the repeats carry, while the sequence is open.
+    detect: Option<DetectVars>,
+    /// The repeat's wake is on the sleep heap.
+    armed: bool,
+}
+
+/// The touch repeat's interval in milliseconds: Phlox `TOUCH_INTERVAL`
+/// (`PhloxExecutionScheduler.cs` 73), the period `ResetTouchInterval` re-arms
+/// the repeat's wake at — `Clock.Now + TOUCH_INTERVAL`, 1671-1684 (Q272).
+pub const TOUCH_INTERVAL_MS: u64 = 100;
+
+/// The entries one held session's posted-object-event log keeps (Q272):
+/// the number the crate's per-event bounds ride, and above every count the
+/// P4.19m recording and one prim's posts produce. A completion past the cap
+/// still completes; the log cuts the entry and the readout reports the count
+/// since the last readout (`script.posted-events`).
+pub const POSTED_EVENTS: usize = 64;
+
+/// What became of one posted object event (Q272), as the recording's tap
+/// reads it: the handler ran, the event was dropped, or a grab update was
+/// folded onto the touch repeat already waiting
+/// (`FoldGrabUpdate`, `PhloxExecutionScheduler.cs` 1691-1699) and completed
+/// without becoming an event of its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PostedOutcome {
+    /// The handler ran to completion.
+    Ran,
+    /// The event was dropped: the current state has no handler for it (the
+    /// delivery's `FindEventHandler` null,
+    /// `PhloxExecutionScheduler.cs` 1811), or the queue's bound refused it.
+    Dropped,
+    /// A grab update was folded onto the repeat already waiting: its detect
+    /// data is the next repeat's, and it completed without an event of its
+    /// own.
+    Folded,
+}
+
+/// One object event a session completed (Q272): the event, what became of
+/// it, the detect records it carried when it completed — a `touch` delivered
+/// while its sequence is open carries the sequence's records
+/// (`CheckAndResetTouchWait`, 1656-1667) — and the arguments the post
+/// carried: the record count for the six kinds that post one
+/// (`PhloxEngine.cs` 1189-1196, 1233-1247) and the ground position for the
+/// three land kinds (1295-1310).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PostedObjectEvent {
+    /// The event the post carried.
+    pub event: ObjectEvent,
+    /// What became of it.
+    pub outcome: PostedOutcome,
+    /// The detect records at completion.
+    pub detect: DetectVars,
+    /// The integer argument the engine posted with the event: the detect
+    /// record count, zero for the three land kinds, which post the position.
+    pub count: i32,
+    /// The ground position the three land kinds posted; zero for the other
+    /// six.
+    pub pos: [f32; 3],
+}
+
+/// One held session's posted-object-event log at a readout (Q272): the
+/// entries since the last readout, in completion order, and the entries the
+/// bound cut since then.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PostedEvents {
+    /// The logged entries, oldest first.
+    pub events: Vec<PostedObjectEvent>,
+    /// The entries the bound cut since the last readout.
+    pub dropped: u64,
+    /// The bound the log keeps (`POSTED_EVENTS`).
+    pub bound: u64,
+}
+
+/// One session's posted-object-event log (Q272): the bounded entries and the
+/// cut count, in the shape the permission sessions' observation log takes
+/// (`PERMS_EVENTS`): the bound cuts new entries and counts them, and the
+/// readout drains both.
+#[derive(Debug, Default)]
+struct PostedLog {
+    entries: VecDeque<PostedObjectEvent>,
+    dropped: u64,
+}
+
+impl PostedLog {
+    /// Log one completion. The `script.posted-events` readout reports a cut.
+    fn push(&mut self, entry: PostedObjectEvent) {
+        if self.entries.len() >= POSTED_EVENTS {
+            self.dropped = self.dropped.saturating_add(1);
+            drop_bound(
+                SCRIPT_POSTED_EVENTS,
+                Kind::Hard,
+                count(POSTED_EVENTS),
+                count(POSTED_EVENTS).saturating_add(1),
+                "posted object event",
+            );
+            return;
+        }
+        self.entries.push_back(entry);
+    }
+
+    /// Take the log for a readout: the entries and the cut count, both reset.
+    fn take(&mut self) -> PostedEvents {
+        PostedEvents {
+            events: self.entries.drain(..).collect(),
+            dropped: core::mem::take(&mut self.dropped),
+            bound: count(POSTED_EVENTS),
+        }
+    }
 }
 
 /// The resets the pin tolerates per script per engine-clock second before
@@ -1627,6 +1829,149 @@ fn apply_timer_request(
     }
 }
 
+/// Arm the session's touch-repeat wake at `now`, as `ResetTouchInterval`
+/// does (`PhloxExecutionScheduler.cs` 1671-1684): one wake per script, and
+/// none while a handle is armed or a `touch` already waits in the script's
+/// queue — a busy script gets its next repeat when it takes the waiting one,
+/// not a backlog. The taking is the delivery: [`drive_held`] runs this arm
+/// after a delivered `Touch` head, when the event is out of the queue and
+/// the guard reads the rest of it, as the pin's dequeue hook does
+/// (`TransitionToWait`, 1526-1530). A refused arm leaves the repeat unarmed
+/// and is reported by the heap's own bound (Q272).
+fn reset_touch_interval(
+    host: &mut Host,
+    held_id: u64,
+    touch: &mut TouchState,
+    posted: &mut PostedQueue,
+    now: u64,
+) {
+    if touch.armed || posted.queued_touch() {
+        return;
+    }
+    let ready_on = now.saturating_add(TOUCH_INTERVAL_MS);
+    if host.sleep(held_id, ready_on, Wake::Touch).is_err() {
+        return;
+    }
+    touch.armed = true;
+}
+
+/// Close the touch sequence's wake, as `touch_end` does
+/// (`CheckAndResetTouchWait`, `PhloxExecutionScheduler.cs` 1646-1650): the
+/// handle comes off the heap, so nothing repeats. The flag always clears —
+/// it mirrors the handle map, and `RemoveWake` is the operation (Q272).
+fn clear_touch_wake(host: &mut Host, held_id: u64, touch: &mut TouchState) {
+    host.remove_touch(held_id);
+    touch.armed = false;
+}
+
+/// One posted object event through the pin's `ProcessEventQueue` rules
+/// (Q272). A grab update for a script whose touch is active folds onto the
+/// repeat already waiting (`FoldGrabUpdate`,
+/// `PhloxExecutionScheduler.cs` 1691-1699, reached from 1809): its detect
+/// data is the next repeat's, its wake stays as the armed handle keeps it,
+/// and the event completes without becoming one of its own — the log entry
+/// is the drop the recording reads. Every other post runs
+/// `CheckAndResetTouchWait`'s touch hook (1634-1668) before the queue, as
+/// the pin runs it at 1811-1813: `touch_start` opens the sequence for a
+/// script whose state handles `touch` and arms the repeat, `touch_end`
+/// closes the sequence and takes the wake off the heap, and a `touch` rides
+/// the sequence's records and re-arms. The event then joins the queue under
+/// its own depth rules and makes the session runnable, unless the lane
+/// holds it (the timer fire's admission makes the same check,
+/// `region_work`). A queue refusal leaves the log's dropped entry, as the
+/// pin's depth drop completes the event with its own readout (1828-1833).
+fn object_post(
+    held: &mut RegionHeld,
+    host: &mut Host,
+    now: u64,
+    mut post: ObjectPost,
+) -> Result<(), ScheduleError> {
+    if post.grab_update
+        && post.event == ObjectEvent::Touch
+        && held.touch.active
+        && session_handles_touch(&held.session)
+    {
+        held.touch.detect = Some(post.detect.clone());
+        reset_touch_interval(host, held.held_id, &mut held.touch, &mut held.posted, now);
+        let count = post.count();
+        let pos = post.pos;
+        held.posted_log.push(PostedObjectEvent {
+            event: post.event,
+            outcome: PostedOutcome::Folded,
+            detect: post.detect,
+            count,
+            pos,
+        });
+        return Ok(());
+    }
+    match post.event {
+        ObjectEvent::TouchStart => {
+            // The pin's activation gate is the `touch` handler, not this
+            // event's: a state that advertises `touch()` and not
+            // `touch_start()` still opens the sequence (the region asks for
+            // both flags — `PhloxEngine.cs` 1130-1134's comment), and the
+            // handler-less `touch_start` post drops at its delivery.
+            if session_handles_touch(&held.session) {
+                held.touch.active = true;
+                held.touch.detect = Some(post.detect.clone());
+                reset_touch_interval(host, held.held_id, &mut held.touch, &mut held.posted, now);
+            }
+        }
+        ObjectEvent::TouchEnd => {
+            if held.touch.active {
+                held.touch.active = false;
+                held.touch.detect = None;
+                clear_touch_wake(host, held.held_id, &mut held.touch);
+            }
+        }
+        ObjectEvent::Touch => {
+            if held.touch.active {
+                if session_handles_touch(&held.session) {
+                    // The posted repeat rides the sequence's records and
+                    // re-arms the next one (1651-1662).
+                    post.detect = held.touch.detect.clone().unwrap_or_default();
+                    reset_touch_interval(
+                        host,
+                        held.held_id,
+                        &mut held.touch,
+                        &mut held.posted,
+                        now,
+                    );
+                } else {
+                    // A state change took the handler away: nothing is
+                    // left to repeat (1653-1658).
+                    held.touch.active = false;
+                    held.touch.detect = None;
+                }
+            }
+            // An inactive sequence's `touch` keeps its own records: the
+            // hook does nothing (1652), and a grab update lands as the
+            // event it is.
+        }
+        ObjectEvent::CollisionStart
+        | ObjectEvent::Collision
+        | ObjectEvent::CollisionEnd
+        | ObjectEvent::LandCollisionStart
+        | ObjectEvent::LandCollision
+        | ObjectEvent::LandCollisionEnd => {}
+    }
+    let drop = PostedObjectEvent {
+        event: post.event,
+        outcome: PostedOutcome::Dropped,
+        detect: post.detect.clone(),
+        count: post.count(),
+        pos: post.pos,
+    };
+    if !held.posted.push(SessionPost::Object(post)) {
+        held.posted_log.push(drop);
+        return Ok(());
+    }
+    if !held.state.lane_parked {
+        let _ = host.enqueue(held.held_id);
+    }
+    Ok(())
+}
+
 /// Empty the session's two queues the way the pin's `DropPendingEventsLocked`
 /// and `StateChangePrep` do (Q245, P4.11): the window's held touch/changed
 /// events and the posted queue's timer/listen/remote-data events all leave
@@ -1653,6 +1998,22 @@ fn clear_session_queues(held: &mut RegionHeld) -> Vec<(RanEvent, bool)> {
             SessionPost::Timer => RanEvent::Timer,
             SessionPost::Listen(_) => RanEvent::Listen,
             SessionPost::RemoteData(_) => RanEvent::RemoteData,
+            // A reset or a state change drops the object posts the same way
+            // the pin's `Reset` signals every queued `PostedEvent` and
+            // clears the queue (RuntimeState.cs), so each one is a dropped
+            // completion the trace carries under its own ran code (Q272's
+            // nine object events).
+            SessionPost::Object(object) => match object.event {
+                ObjectEvent::TouchStart => RanEvent::TouchStart,
+                ObjectEvent::Touch => RanEvent::Touch,
+                ObjectEvent::TouchEnd => RanEvent::TouchEnd,
+                ObjectEvent::CollisionStart => RanEvent::CollisionStart,
+                ObjectEvent::Collision => RanEvent::Collision,
+                ObjectEvent::CollisionEnd => RanEvent::CollisionEnd,
+                ObjectEvent::LandCollisionStart => RanEvent::LandCollisionStart,
+                ObjectEvent::LandCollision => RanEvent::LandCollision,
+                ObjectEvent::LandCollisionEnd => RanEvent::LandCollisionEnd,
+            },
         };
         dropped.push((event, false));
     }
@@ -1922,6 +2283,15 @@ fn drive_held(
     // The posted head: the front of the session's queue, which the drive
     // delivers at its delivery point and reports the outcome of.
     let head_timer = matches!(held.posted.front(), Some(PostRef::Timer));
+    // The head's object payload, for the observation log (Q272): the queue
+    // moves on the reported outcome, and the entry the log carries is the
+    // event's own — its detect records, the count or ground position the
+    // post carried. The copy is bounded: the post admitted at most
+    // `POST_DETECT_RECORDS` records.
+    let head_object = match held.posted.front() {
+        Some(PostRef::Object(object)) => Some(object.clone()),
+        _ => None,
+    };
     // The drive runs under the session's scene-call context (Q432c): a
     // scene call the drive's script makes is answered by the bridge the
     // region frame installed, for the part the session belongs to and the
@@ -1953,7 +2323,88 @@ fn drive_held(
             // The says went out while the handlers ran and the ran list
             // fills as events complete, so the says hand over first.
             hand_says(&mut held.sink, &state);
+            // The clock reading this drive's hooks and schedules take: the
+            // delivery's touch re-arm dates the next repeat from it, as the
+            // pin's `ResetTouchInterval` reads `Clock.Now` at the dequeue
+            // (PhloxExecutionScheduler.cs 1680).
             let now = runtime.now_ms();
+            // The observation log's entries for this drive (Q272). The
+            // pending entry comes first: an earlier drive delivered it and
+            // its handler finished in this one, before this drive's head
+            // could be delivered at all. A head that completed runs now; a
+            // sliced one waits in `pending_post`, because the queue has
+            // already moved on and its payload would be lost.
+            let mut ran_from = 0usize;
+            if let Some(pending) = held.pending_post.take() {
+                if let Some(pos) = state
+                    .ran
+                    .iter()
+                    .position(|ran| ran.0.object_event() == Some(pending.event))
+                {
+                    ran_from = pos + 1;
+                    let mut entry = pending;
+                    entry.outcome = PostedOutcome::Ran;
+                    held.posted_log.push(entry);
+                } else {
+                    held.pending_post = Some(pending);
+                }
+            }
+            if let Some(head) = &head_object {
+                let mut entry = PostedObjectEvent {
+                    event: head.event,
+                    outcome: PostedOutcome::Dropped,
+                    detect: head.detect.clone(),
+                    count: head.count(),
+                    pos: head.pos,
+                };
+                match state.head_outcome {
+                    HeadOutcome::Delivered => {
+                        if head.event == ObjectEvent::Touch && held.touch.active {
+                            // The delivery's touch hook, re-arm half (Q272):
+                            // the pin runs `CheckAndResetTouchWait` when a
+                            // queued event is dequeued (`TransitionToWait`,
+                            // PhloxExecutionScheduler.cs 1526-1530), and for
+                            // a `touch` whose sequence is open it re-arms the
+                            // next repeat — the dequeued event is out of the
+                            // queue by then, so `ResetTouchInterval`'s
+                            // `IsEventQueued` guard reads the rest of it
+                            // (1651-1662, 1671-1684). The post-side hook's
+                            // arm is refused while a repeat waits, and this
+                            // is the arm a busy script's next repeat rides
+                            // once the queue drains.
+                            reset_touch_interval(
+                                host,
+                                held.held_id,
+                                &mut held.touch,
+                                &mut held.posted,
+                                now,
+                            );
+                        }
+                        if state.ran[ran_from..]
+                            .iter()
+                            .any(|ran| ran.0.object_event() == Some(head.event))
+                        {
+                            entry.outcome = PostedOutcome::Ran;
+                            held.posted_log.push(entry);
+                        } else {
+                            held.pending_post = Some(entry);
+                        }
+                    }
+                    HeadOutcome::Dropped => {
+                        held.posted_log.push(entry);
+                        if head.event == ObjectEvent::Touch {
+                            // The delivery's touch hook: a `touch` the
+                            // state lost its handler for clears the
+                            // sequence, as the pin's dequeue hook does
+                            // (`CheckAndResetTouchWait`'s TOUCH case,
+                            // PhloxExecutionScheduler.cs 1653-1658).
+                            held.touch.active = false;
+                            held.touch.detect = None;
+                        }
+                    }
+                    HeadOutcome::Stays | HeadOutcome::Replaced => {}
+                }
+            }
             // The pin's OnStateChange clears the queues while the handler
             // runs (Q245): the cleared events' completions fire before the
             // triggering event's own, so the clear's drops hand over before
@@ -2609,12 +3060,13 @@ fn region_delay_state(
 }
 
 /// The region sessions' share of the pin's `DoWork`: wake the sleepers due
-/// at `now` (`CheckSleepingScripts`), post the fired timer wakes' events
-/// and make their sessions runnable (P4.6), deliver the fired
-/// minimum-delay wakes' held events (P4.10), then give every session that
-/// was runnable one drive, in run-queue order (`DoTimeslices`). A session
-/// its drive left runnable joins the back of the queue for the next pass.
-/// The wake check reads the clock once at the pass's start, as
+/// at `now` (`CheckSleepingScripts`), post the fired timer wakes' events and
+/// make their sessions runnable (P4.6), deliver the fired minimum-delay
+/// wakes' held events (P4.10), then post the fired touch repeats' events and
+/// make their sessions runnable (Q272), and give every session that was
+/// runnable one drive, in run-queue order (`DoTimeslices`). A session its
+/// drive left runnable joins the back of the queue for the next pass. The
+/// wake check reads the clock once at the pass's start, as
 /// `CheckSleepingScripts` does; each drive reads it again for its own
 /// sleep's deadline and its timer's arm.
 ///
@@ -2631,7 +3083,7 @@ fn region_work(
 ) -> usize {
     // The lists hold at most `REGION_HELD`, so a full run queue is not
     // reachable; a refusal is reported by the list and retried next pass.
-    let (_, fired, _) = host.tick(runtime.now_ms());
+    let (_, fired, fired_touch, _) = host.tick(runtime.now_ms());
     // A fired timer wake posts its TIMER event and makes the session
     // runnable, as CheckSleepingScripts posts when the script is enabled
     // (PhloxExecutionScheduler.cs 1577-1596); the handle is consumed with
@@ -2654,9 +3106,63 @@ fn region_work(
     // queue's drives: the pin's CheckSleepingScripts runs its switch over
     // the consumed entry before DoTimeslices takes the pass's scripts
     // (1577-1608 at Pin10 `7dbaf74dd6`), and TB258's exempt start belongs
-    // to that delivery, not to a later drive's.
+    // to that delivery, not to a later drive's. The held events are the
+    // older posts, and the touch loop below posts this pass's repeats after
+    // them, so the queue keeps the pin's order; the pin's own switch takes
+    // its MinDelay case before its Touch case (1599-1620).
     for fired_id in host.take_fired_min_delay() {
         min_delay_wake(lane, started, host, account, bridge, fired_id, runtime);
+    }
+    // A fired touch-repeat wake posts the session's `touch` with the
+    // sequence's detect variables and makes the session runnable, as
+    // CheckSleepingScripts posts when `TouchActive`
+    // (PhloxExecutionScheduler.cs 1609-1620); the handle is consumed with
+    // the wake. The repeat's next arm happens here, at the fire's reading —
+    // the pin's ProcessEventQueue re-arms when it processes the post, one
+    // pass later, and under the frozen clock the two readings are the same
+    // (Q272).
+    let now = runtime.now_ms();
+    for fired_id in fired_touch {
+        let Some(held) = started.values_mut().find(|held| held.held_id == fired_id) else {
+            continue;
+        };
+        held.touch.armed = false;
+        if !held.touch.active {
+            // The sequence ended before the fire (a `touch_end` closed it
+            // or a delivery took the handler away): the pin posts nothing,
+            // and the waiting slot the tick reserved has nothing riding it.
+            host.unwait(fired_id);
+            continue;
+        }
+        let post = ObjectPost {
+            event: ObjectEvent::Touch,
+            grab_update: false,
+            pos: [0.0; 3],
+            detect: held.touch.detect.clone().unwrap_or_default(),
+        };
+        // The event's own processing hooks, before it enters the queue, as
+        // ProcessEventQueue runs them on the post: the fold does not apply
+        // (not a grab update), and the touch hook re-arms the next repeat
+        // while a `touch` does not already wait — the post being processed
+        // is not in the queue yet, as the pin's `IsEventQueued` does not
+        // see it either (PhloxExecutionScheduler.cs 1651-1662, 1671-1684).
+        if session_handles_touch(&held.session) {
+            reset_touch_interval(host, fired_id, &mut held.touch, &mut held.posted, now);
+        }
+        if !held.posted.push(SessionPost::Object(post)) {
+            // The queue's bound refused the repeat: the pin drops it with
+            // its own readout, and the tap reads the drop
+            // (PhloxExecutionScheduler.cs 1828-1833).
+            held.posted_log.push(PostedObjectEvent {
+                event: ObjectEvent::Touch,
+                outcome: PostedOutcome::Dropped,
+                detect: held.touch.detect.clone().unwrap_or_default(),
+                count: 1,
+                pos: [0.0; 3],
+            });
+        } else if !held.state.lane_parked {
+            let _ = host.enqueue(fired_id);
+        }
     }
     let runnable = std::mem::take(&mut host.running);
     let drives = runnable.len();
@@ -3916,6 +4422,100 @@ impl ScriptThread {
         self.submit(Command::PostRemoteData { item, post })
     }
 
+    /// Post one touch or collision object event to the held region-start
+    /// session `item` (Q272's stimulus seam): the region's grab path posts
+    /// the three touch kinds — a grab update as `touch` with
+    /// `grab_update: true` — and the scene's collision triggers post the six
+    /// collision and land kinds, once the wiring rows land. The command
+    /// runs the pin's `ProcessEventQueue` rules for the post
+    /// (`PhloxExecutionScheduler.cs` 1809-1813): a grab update folds onto
+    /// the touch repeat already waiting and never becomes a second event,
+    /// the touch sequence's hooks run before the queue, and the event joins
+    /// the queue under its depth rules and makes the session runnable.
+    ///
+    /// The caps are Ferroan's own bounds on outside input, not the pin's:
+    /// the detect record count at most [`POST_DETECT_RECORDS`] and each
+    /// record's key, owner and group at [`POST_DETECT_KEY_BYTES`] and its
+    /// name at [`POST_DETECT_NAME_BYTES`], refused before the command
+    /// queues and reported under `script.object-post-detect`; the readout's
+    /// observed value is the quantity that tripped the bound: the record
+    /// count, or the length of the first field past its cap, walked in key,
+    /// owner, group and name order. Every post's ground position must be
+    /// finite — the head carries the post's vector for all nine kinds, and
+    /// the floats cross the boundary into the engine's vector push — and a
+    /// `grab_update` flag on any event but `touch` is a caller fault; both
+    /// refusals carry no readout, the shape the `remote_data` kind check
+    /// takes. An item the thread does not hold is refused: the caller is
+    /// the region's own wiring, unlike the pump's posts the pin drops
+    /// silently.
+    pub fn post_object(&self, item: Uuid, post: ObjectPost) -> Result<(), ScheduleError> {
+        let records = post.detect.len();
+        if records > POST_DETECT_RECORDS {
+            refuse(
+                SCRIPT_OBJECT_POST_DETECT,
+                Kind::Hard,
+                count(POST_DETECT_RECORDS),
+                count(records),
+                "object-post",
+            );
+            return Err(ScheduleError::Engine(
+                "the post's detect records exceed the cap".to_owned(),
+            ));
+        }
+        // The count check above bounded the array; the walk visits exactly
+        // the records it carries, with no index to bound and nothing to
+        // unwrap — the workspace's clippy refuses `expect` on an outside
+        // input whatever the proof beside it.
+        for record in post.detect.records() {
+            for (text, cap) in [
+                (record.key.as_str(), POST_DETECT_KEY_BYTES),
+                (record.owner.as_str(), POST_DETECT_KEY_BYTES),
+                (record.group.as_str(), POST_DETECT_KEY_BYTES),
+                (record.name.as_str(), POST_DETECT_NAME_BYTES),
+            ] {
+                let len = u64::try_from(text.len()).unwrap_or(u64::MAX);
+                if len > count(cap) {
+                    refuse(
+                        SCRIPT_OBJECT_POST_DETECT,
+                        Kind::Hard,
+                        count(cap),
+                        len,
+                        "object-post",
+                    );
+                    return Err(ScheduleError::Engine(
+                        "a detect record's text exceeds the cap".to_owned(),
+                    ));
+                }
+            }
+        }
+        if !post.pos.iter().all(|component| component.is_finite()) {
+            return Err(ScheduleError::Engine(
+                "the post's ground position is not finite".to_owned(),
+            ));
+        }
+        if post.grab_update && post.event != ObjectEvent::Touch {
+            return Err(ScheduleError::Engine(
+                "a grab update is a touch event".to_owned(),
+            ));
+        }
+        let (reply, rx) = mpsc::channel();
+        self.submit(Command::PostObject { item, post, reply })?;
+        rx.recv().map_err(|_| ScheduleError::Closed)?
+    }
+
+    /// The posted-object-event log of the held region-start session `item`,
+    /// or `None` when the item is not held (Q272's observation seam): what
+    /// each touch or collision event became — ran, dropped or folded — with
+    /// the detect records it carried and the arguments its post carried, in
+    /// completion order, since the last readout. The readout drains the log
+    /// and the cut count, as the permission sessions' run readback drains
+    /// theirs.
+    pub fn posted_events(&self, item: Uuid) -> Result<Option<PostedEvents>, ScheduleError> {
+        let (reply, rx) = mpsc::channel();
+        self.submit(Command::PostedEvents { item, reply })?;
+        rx.recv().map_err(|_| ScheduleError::Closed)
+    }
+
     /// Save every held script's thread, the region stop's save half.
     ///
     /// The command runs on the script thread's command loop, and that loop
@@ -4764,6 +5364,9 @@ fn script_main(
                                             timer,
                                             delay,
                                             throttle: ResetThrottle::default(),
+                                            touch: TouchState::default(),
+                                            posted_log: PostedLog::default(),
+                                            pending_post: None,
                                         };
                                         if state.reset {
                                             // A reset in the first drive
@@ -4994,6 +5597,18 @@ fn script_main(
                                             // next drive's report mirrors
                                             // the engine's floor back.
                                             delay: DelayState::new(),
+                                            // A restored session carries no
+                                            // touch sequence: the pin's save
+                                            // payload holds the engine state,
+                                            // not the scheduler's
+                                            // `TouchActive` / `CurrentTouchDetectVars`
+                                            // / `m_TouchHandles` (Q272), so a
+                                            // restored script's next
+                                            // `touch_start` opens a fresh
+                                            // sequence.
+                                            touch: TouchState::default(),
+                                            posted_log: PostedLog::default(),
+                                            pending_post: None,
                                             // The reset throttle starts
                                             // fresh (Q245): the pin's
                                             // `m_resetSecond`/`m_resetCount`/
@@ -5098,6 +5713,23 @@ fn script_main(
                         let _ = region_host.enqueue(held.held_id);
                     }
                 }
+            }
+            Command::PostObject { item, post, reply } => {
+                // The item's own wiring posts to a session the region holds:
+                // an item the thread does not hold is refused, as the listen
+                // post's is, and the post runs the pin's queue rules for it
+                // (Q272).
+                let result = match started.get_mut(&item) {
+                    None => Err(ScheduleError::Engine(
+                        "the item is not held on the script thread".to_owned(),
+                    )),
+                    Some(held) => object_post(held, &mut region_host, runtime.now_ms(), post),
+                };
+                let _ = reply.send(result);
+            }
+            Command::PostedEvents { item, reply } => {
+                let events = started.get_mut(&item).map(|held| held.posted_log.take());
+                let _ = reply.send(events);
             }
             Command::SessionState { item, reply } => {
                 let state = started.get(&item).map(|held| SessionState {
@@ -5401,7 +6033,7 @@ fn script_main(
                 let _ = reply.send(host.sleep(id, ready_on, wake));
             }
             Command::Tick { now, reply } => {
-                let (schedule, _fired, error) = host.tick(now);
+                let (schedule, _fired, _fired_touch, error) = host.tick(now);
                 let _ = reply.send(match error {
                     Some(error) => Err(error),
                     None => Ok(schedule),
@@ -8061,6 +8693,73 @@ print(ll.UnescapeURL(\"%FF%41\"))
         thread.stop().unwrap();
     }
 
+    /// A land post carries its ground position to the handler (Q272): the
+    /// pin posts each of the three land kinds with the prim's position as
+    /// its only argument and an empty detect record (`PhloxEngine.cs`
+    /// 1292-1310 at Pin10 7dbaf74dd6: `PostObjectEvent`, `new object[] {
+    /// detobj.posVector }` and `s_emptyDetectParams`), and the shim's head
+    /// pushes that vector into the handler. The P4.19m recording's land
+    /// script ignores its argument, so the recording compare cannot kill a
+    /// broken push; this test reads the vector back. The handler floors
+    /// each component times ten and says the three integers, so a zeroed,
+    /// doubled, sign-flipped or swapped vector answers something else:
+    /// `[1.5, -2.5, 3.5]` says `15/-25/35` and nothing near it. The
+    /// stringification is the int recording's (`int.txt`'s third say,
+    /// `llFloor(-2.5)` recorded as `-3`): the floor pushes a native
+    /// integer and `(string)` renders it plainly.
+    #[test]
+    fn a_land_collision_carries_its_ground_position_to_its_handler() {
+        let mut thread = ScriptThread::start().unwrap();
+        let source = b"default {\
+            state_entry() { llSay(0, \"entered\"); }\
+            land_collision(vector pos) {\
+                llSay(0, (string)(llFloor(pos.x * 10.0)) + \"/\" + (string)(llFloor(pos.y * 10.0)) + \"/\" + (string)(llFloor(pos.z * 10.0)));\
+            }\
+        }";
+        let (sink, notes) = channel_sink();
+        let start = thread
+            .region_start(
+                item(27207),
+                asset(27207),
+                source,
+                executor::CHANGED_REGION_START,
+                true,
+                sink,
+                test_routing(),
+                None,
+            )
+            .unwrap();
+        assert!(start.finished);
+        assert_eq!(collect_says(&notes, 1), vec![say(0, b"entered")]);
+        thread
+            .post_object(
+                item(27207),
+                ObjectPost {
+                    event: ObjectEvent::LandCollision,
+                    grab_update: false,
+                    pos: [1.5, -2.5, 3.5],
+                    detect: DetectVars::empty(),
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            collect_says(&notes, 1),
+            vec![say(0, b"15/-25/35")],
+            "the land post's position did not reach its handler"
+        );
+        assert_quiet(&notes);
+        let state = thread
+            .session_state(item(27207))
+            .unwrap()
+            .expect("the session is held");
+        assert!(
+            state.queue.is_empty(),
+            "the delivered event stayed in the posted queue"
+        );
+        assert_eq!(state.runstate, RunState::Waiting);
+        thread.stop().unwrap();
+    }
+
     /// The started instance stays held by item id after its start
     /// finishes, as the pin keeps the interpreter in `m_AllScripts`
     /// (PhloxExecutionScheduler.cs:372). A second fresh start of the same
@@ -8708,6 +9407,9 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 posted: PostedQueue::new(),
                 timer: TimerState::default(),
                 delay: DelayState::new(),
+                touch: TouchState::default(),
+                posted_log: PostedLog::default(),
+                pending_post: None,
                 throttle: ResetThrottle::default(),
             },
         );
@@ -8725,6 +9427,9 @@ print(ll.UnescapeURL(\"%FF%41\"))
                 posted: PostedQueue::new(),
                 timer: TimerState::default(),
                 delay: DelayState::new(),
+                touch: TouchState::default(),
+                posted_log: PostedLog::default(),
+                pending_post: None,
                 throttle: ResetThrottle::default(),
             },
         );
@@ -8804,7 +9509,7 @@ print(ll.UnescapeURL(\"%FF%41\"))
         // The pass at 50: script 1's timer wake and script 2's minimum
         // delay both expire; both ids go on the waiting list, as a fired
         // non-plain wake does.
-        let (_, fired, error) = host.tick(50);
+        let (_, fired, _fired_touch, error) = host.tick(50);
         assert_eq!(fired, vec![1]);
         assert!(error.is_none());
         assert!(host.waiting(1));
