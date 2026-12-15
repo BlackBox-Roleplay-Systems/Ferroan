@@ -78,8 +78,9 @@ use ferroan_config::Config;
 use ferroan_diag::{
     Action, Hit, Kind, PHYSICS_REQUEST_QUEUE, REGION_APPEARANCE_SAVES, REGION_BUY_JOBS,
     REGION_CHILD_NOTICES, REGION_CROSS_JOBS, REGION_GIVE_JOBS, REGION_INVENTORY_REZ_JOBS,
-    REGION_SCENE_INBOUND, REGION_TAKE_JOBS, REGION_TERRAIN_FRAMES, REGION_TERRAIN_SAVES,
-    SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME, SCRIPT_REZ_REQUESTS, hit, refuse,
+    REGION_NOTECARD_FETCH_JOBS, REGION_SCENE_INBOUND, REGION_TAKE_JOBS, REGION_TERRAIN_FRAMES,
+    REGION_TERRAIN_SAVES, SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME, SCRIPT_DATASERVER_POST,
+    SCRIPT_REZ_REQUESTS, hit, refuse,
 };
 use ferroan_llsd::{Llsd, format_real};
 use ferroan_physics::{
@@ -90,9 +91,11 @@ use ferroan_protocol::msgs::ChatFromSimulator;
 use ferroan_scripting::scene_ids::{
     SCENE_CHECK_ODE, SCENE_CLEAR_INERTIA, SCENE_CLOSE_REMOTE_DATA_CHANNEL,
     SCENE_GET_AND_RESET_TIME, SCENE_GET_ANIMATION, SCENE_GET_ANIMATION_LIST,
-    SCENE_GET_ANIMATION_OVERRIDE, SCENE_GET_BOUNDING_BOX, SCENE_GET_DATE,
+    SCENE_GET_ANIMATION_OVERRIDE, SCENE_GET_BOUNDING_BOX, SCENE_GET_DATE, SCENE_GET_ENV,
     SCENE_GET_GEOMETRIC_CENTER, SCENE_GET_GMT_CLOCK, SCENE_GET_INERTIA_DATA,
-    SCENE_GET_LINK_GLTF_OVERRIDES, SCENE_GET_LINK_SIT_FLAGS, SCENE_GET_MATERIAL_OVERRIDE,
+    SCENE_GET_LINK_GLTF_OVERRIDES, SCENE_GET_LINK_NOTECARD_LINE, SCENE_GET_LINK_NOTECARD_SEGMENT,
+    SCENE_GET_LINK_NUMBER_OF_NOTECARD_LINES, SCENE_GET_LINK_SIT_FLAGS, SCENE_GET_MATERIAL_OVERRIDE,
+    SCENE_GET_NOTECARD_LINE, SCENE_GET_NOTECARD_SEGMENT, SCENE_GET_NUMBER_OF_NOTECARD_LINES,
     SCENE_GET_OBJECT_ANIMATION_NAMES, SCENE_GET_OBJECT_DETAILS, SCENE_GET_OBJECT_PERM_MASK,
     SCENE_GET_PHYSICS_ENGINE_NAME, SCENE_GET_PHYSICS_ENGINE_TYPE, SCENE_GET_PST_WALLCLOCK,
     SCENE_GET_REGION_AGENT_COUNT, SCENE_GET_REGION_CORNER, SCENE_GET_REGION_FLAGS,
@@ -113,11 +116,11 @@ use ferroan_scripting::scene_ids::{
     SCENE_STOP_ANIMATION, SCENE_STOP_OBJECT_ANIMATION, SCENE_VOLUME_DETECT, SCENE_WATER,
 };
 use ferroan_scripting::{
-    CallContext, EngineLayout, EngineThrottles, ExecError, HostSay, ItemFacts, ListValue, NoWorld,
-    OsslError, OsslGate, RegionClock, RegionSink, RemoteDataPost, RezError, RezRouting,
-    SceneAnswer, SceneBridge, SceneCall, SceneOwner, SceneValue, ScriptThread, SharedRuntime,
-    ThreatLevel, WallNow, WallclockZone, ZoneLookup, date_text, gmt_seconds, lookup_zone,
-    timestamp_text, unix_seconds, wallclock_seconds,
+    CallContext, DataserverPost, EngineLayout, EngineThrottles, ExecError, HostSay, ItemFacts,
+    ListValue, NoWorld, OsslError, OsslGate, POST_DATASERVER_BYTES, RegionClock, RegionSink,
+    RemoteDataPost, RezError, RezRouting, SceneAnswer, SceneBridge, SceneCall, SceneOwner,
+    SceneValue, ScriptThread, SharedRuntime, ThreatLevel, WallNow, WallclockZone, ZoneLookup,
+    date_text, gmt_seconds, lookup_zone, timestamp_text, unix_seconds, wallclock_seconds,
 };
 use glam::Vec3;
 use tokio::sync::oneshot;
@@ -145,9 +148,16 @@ use crate::link;
 use crate::KeyframeMotion;
 use crate::money::{BuyAction, MoneyAction, PayPriceAction};
 use crate::motion::{Body, Motion, MotionUpdate, NORMAL_SPEED, ReturnData, clock_ms};
+use crate::notecard::{
+    ASSET_TYPE_LSL_TEXT, NotecardCache, NotecardConfig, NotecardFetch, NotecardInbox, NotecardJob,
+    NotecardRead, count_miss_sleep, line_miss_sleep, link_count_not_found_body,
+    link_line_not_found_body, link_miss_sleep, link_notecard_assets, link_segment_not_found_body,
+    notecard_asset_in, notecard_not_found_body, script_error_shout,
+};
 use crate::obb::{quat_mul, rotate_vec};
 use crate::object_change::{self, Offer, PrimEdit};
 use crate::object_permissions::{ActionPermissions, ActionTarget, ObjectAction, PresenceState};
+use crate::objects::{InventoryItem, omv_uuid};
 use crate::prim_appearance::number_of_sides;
 use crate::prim_flags::PHYS_NONE;
 use crate::prim_update::StoredPrimUpdate;
@@ -1169,7 +1179,7 @@ pub(crate) struct InertiaObservation {
     pub(crate) forwarded: Vec<(u32, ferroan_physics::InertiaData)>,
 }
 
-enum Request {
+pub(crate) enum Request {
     CameraReply {
         agent: Uuid,
         viewer: u32,
@@ -1504,6 +1514,15 @@ enum Request {
     GiveDone {
         job: inventory_transfer::GiveJob,
         outcome: inventory_transfer::GiveOutcome,
+    },
+    /// One notecard fetch job's answer, posted by the region's notecard
+    /// worker with the job it took (Q375). The frame caches the card and
+    /// fans the answer out to the asker's prim's scripts, or shouts the
+    /// fetch's failure. No answer: the worker does not wait on the delivery,
+    /// as [`Self::give_done`] does not.
+    NotecardFetched {
+        job: NotecardJob,
+        fetch: NotecardFetch,
     },
     /// Install the sink a given copy's bulk-update element is queued through,
     /// beside [`Request::ParcelOut`].
@@ -1851,6 +1870,27 @@ enum Request {
     ScriptScene {
         call: SceneCall,
         reply: Sender<SceneAnswer>,
+    },
+    /// The live region facts the `llRequestSimulatorData` lane body reads
+    /// (Q460): the body runs on a lane worker and must not hold the scene,
+    /// so the facts cross the frame's own request channel as owned data —
+    /// the pin's body reads `World.RegionInfo` on the service thread, and
+    /// this is the same read with the ownership the lane's body rule needs.
+    /// The answer is `None` only where the frame stopped mid-call; a live
+    /// frame always answers `Some`.
+    SimulatorFacts {
+        reply: Sender<Option<crate::simulator_data::SimulatorFacts>>,
+    },
+    /// The region's simulator geometry (Q460), installed by the region
+    /// before its scripts start.
+    SimulatorGeo {
+        geo: crate::simulator_data::SimulatorGeo,
+        reply: oneshot::Sender<()>,
+    },
+    /// The region's neighbour grid (Q460), installed beside the geometry.
+    SimulatorGrid {
+        grid: Arc<dyn crate::simulator_data::SimulatorGrid>,
+        reply: oneshot::Sender<()>,
     },
     /// The stored scale of one part, for the scene-call replay test
     /// (Q432c). Test-only.
@@ -2494,6 +2534,33 @@ struct Scene {
     /// (Q616a), which the `RegionInfo` packet reads. Installed before logins
     /// and replaced when a write lands.
     region_info: crate::region_info::RegionInfoModel,
+    /// The config-resolved environment strings `llGetEnv` answers
+    /// (Q460), read once at open because the region ini does not change
+    /// after it: the `[Chat]` distances and the `[GridInfoService]` and
+    /// grid-name texts. A `[Chat]` distance the pin's `GetInt` cannot
+    /// convert refused the open, as the pin's `PhloxEngine.Initialise`
+    /// throw refuses region startup.
+    sim_env: crate::simulator_data::SimulatorEnv,
+    /// The region's geometry and identity for the two environment functions
+    /// (Q460): the world location, the sizes, the external host, the scope
+    /// and the version texts. The region installs it through
+    /// [`TerrainFrame::set_simulator_geo`] before its scripts start; the
+    /// default is the fresh-`RegionInfo` state.
+    sim_geo: crate::simulator_data::SimulatorGeo,
+    /// The region's neighbour grid for `llRequestSimulatorData` (Q460),
+    /// installed through [`TerrainFrame::set_simulator_grid`]. `None` is
+    /// the pin's null `World.GridService`: the neighbour lookup answers the
+    /// body's default reply.
+    sim_grid: Option<Arc<dyn crate::simulator_data::SimulatorGrid>>,
+    /// The run loop's frame counter, mirrored for the `llGetEnv` handler
+    /// (Q460): `World.Frame` (Scene.cs 1755), which the loop increments
+    /// once per tick. The handler reads the mirror; the loop keeps its own
+    /// counter for `Request::Frames`.
+    frame_count: u64,
+    /// `Scene.m_unixStartTime` (Scene.cs 1657): the Unix seconds the region
+    /// started, read at the top of the run loop. `region_start_time` answers
+    /// it and `region_up_time` the difference from now (Q460).
+    unix_start: i64,
     /// The region's OSSL gate (Q418, D167), the one built from the region ini
     /// at the start and given to the script thread for its pure `os*` bodies.
     /// The frame's scene-call handler reads this same gate for the gated
@@ -2731,6 +2798,26 @@ struct Scene {
     /// snapshots anything; [`crate::buy::BuyInbox`] frees one as the worker
     /// takes the job.
     buy_waiting: Arc<AtomicUsize>,
+    /// Cache-missed notecard fetches bound for the region's notecard worker
+    /// (Q375).
+    notecard_tx: tokio::sync::mpsc::Sender<NotecardJob>,
+    /// Keeps the notecard channel open when no region task has taken the
+    /// receiver. The value is held for its drop, so nothing reads it.
+    _notecard_hold: Option<tokio::sync::mpsc::Receiver<NotecardJob>>,
+    /// Notecard fetch jobs accepted and not yet taken by the worker — the
+    /// `region.notecard-fetch-jobs` count. A [`NotecardSlot`] is reserved
+    /// before the frame queues the job; [`NotecardInbox`] frees one as the
+    /// worker takes it.
+    notecard_waiting: Arc<AtomicUsize>,
+    /// The four `[InWorldz.Phlox]` notecard knobs (Q375), resolved once at
+    /// the scene open as the pin's `PhloxEngine.Initialise` reads them.
+    notecard_cfg: NotecardConfig,
+    /// `[InWorldz.Phlox] ChatThrottle` (Q375): the 15 ms gate the miss
+    /// shouts' `ChatSleep` runs under, the engine throttles' own reading.
+    notecard_chat_throttle: bool,
+    /// The region's parsed-notecard cache (Q375): the pin's
+    /// `PhloxNotecardCache`, with Ferroan's entry and byte bounds.
+    notecard_cache: NotecardCache,
     /// `AvatarFactoryModule.m_sendqueue` and `m_savequeue`: one entry per agent
     /// with an `AgentSetAppearance` change still awaiting its deferred broadcast
     /// or row write. An entry leaves when both its instants have fired.
@@ -2824,9 +2911,21 @@ pub const INVENTORY_REZ_JOBS: usize = 16;
 /// frame thread does no I/O and the inventory service calls need a worker.
 pub const GIVE_JOBS: usize = 16;
 
+/// Notecard fetch jobs the frame has accepted and the region's notecard
+/// worker has not taken yet (`region.notecard-fetch-jobs`, Q375). One job is
+/// one cache-missed notecard read; the pin queues every miss on the
+/// process-wide thread pool with no bound
+/// (`AnswerNotecardRead`, `LSLSystemAPI.cs` 415 at Pin10), so this is a
+/// Ferroan bound: the frame thread does no I/O and the asset fetch needs a
+/// worker. A full queue answers the read the fetch-failure shape — the
+/// query key, the fetch's pause, the miss shout — and reports.
+pub const NOTECARD_JOBS: usize = 16;
+
 /// One `script.rez-requests` slot. Dropping it, when the frame has handled
-/// the request or the channel is gone, frees the slot.
-struct RezTicket(Arc<AtomicUsize>);
+/// the request or the channel is gone, frees the slot. `pub(crate)`: the
+/// `Request::RezScript` variant carries it, and the request enum is
+/// crate-visible for the simulator-data lane body's facts request (Q460).
+pub(crate) struct RezTicket(Arc<AtomicUsize>);
 
 impl RezTicket {
     /// Take a slot, or refuse and report when [`REZ_REQUESTS`] are waiting.
@@ -2929,6 +3028,48 @@ impl BuySlot {
 }
 
 impl Drop for BuySlot {
+    fn drop(&mut self) {
+        if let Some(waiting) = self.0.as_ref() {
+            waiting.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+}
+
+/// One `region.notecard-fetch-jobs` slot, the [`BuySlot`] pattern for the
+/// notecard queue (Q375). The frame reserves it before it queues the fetch
+/// job, so a refused read allocates nothing. Dropping it — the job sent
+/// nothing, or the queue dropped the job — frees the slot;
+/// [`NotecardSlot::keep`] hands it to the queued job, whose region-side
+/// notecard worker's inbox frees it on receipt.
+struct NotecardSlot(Option<Arc<AtomicUsize>>);
+
+impl NotecardSlot {
+    /// Take a slot, or refuse and report when [`NOTECARD_JOBS`] jobs are
+    /// already accepted and untaken.
+    fn take(waiting: &Arc<AtomicUsize>) -> Option<Self> {
+        let held = waiting.fetch_add(1, Ordering::AcqRel);
+        if held < NOTECARD_JOBS {
+            return Some(Self(Some(Arc::clone(waiting))));
+        }
+        waiting.fetch_sub(1, Ordering::AcqRel);
+        refuse(
+            REGION_NOTECARD_FETCH_JOBS,
+            Kind::Hard,
+            NOTECARD_JOBS as u64,
+            held as u64 + 1,
+            "notecard-fetch",
+        );
+        None
+    }
+
+    /// Hand the slot to the queued job: the notecard worker's inbox frees it
+    /// on receipt, so the frame keeps nothing.
+    fn keep(mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for NotecardSlot {
     fn drop(&mut self) {
         if let Some(waiting) = self.0.as_ref() {
             waiting.fetch_sub(1, Ordering::AcqRel);
@@ -3044,6 +3185,10 @@ pub struct TerrainFrame {
     backup_rx: Mutex<Option<tokio::sync::mpsc::Receiver<crate::persist::QueuedBackup>>>,
     take_rx: Mutex<Option<tokio::sync::mpsc::Receiver<crate::take::TakeJob>>>,
     buy_rx: Mutex<Option<tokio::sync::mpsc::Receiver<crate::buy::BuyJob>>>,
+    /// Cache-missed notecard fetches the frame has accepted and the region's
+    /// notecard worker has not taken yet, bounded by [`NOTECARD_JOBS`].
+    /// Handed out once by [`Self::notecard_inbox`].
+    notecard_rx: Mutex<Option<tokio::sync::mpsc::Receiver<NotecardJob>>>,
     /// Appearance save jobs the frame has made due and the region's save worker
     /// has not taken. Handed out once by [`Self::appearance_inbox`].
     appearance_rx: Mutex<Option<tokio::sync::mpsc::Receiver<AppearanceSave>>>,
@@ -3068,6 +3213,11 @@ pub struct TerrainFrame {
     /// — the `region.buy-jobs` count, shared with the frame's
     /// [`Scene::buy_waiting`] and handed to [`Self::buy_inbox`].
     buy_waiting: Arc<AtomicUsize>,
+    /// Notecard fetch jobs the frame has accepted and the notecard worker
+    /// has not taken yet — the `region.notecard-fetch-jobs` count, shared
+    /// with the frame's [`Scene::notecard_waiting`] and handed to
+    /// [`Self::notecard_inbox`].
+    notecard_waiting: Arc<AtomicUsize>,
     /// Rez requests sent and not yet handed to the script thread.
     rez_waiting: Arc<AtomicUsize>,
     /// The wall-clock verification cell (Q510) shared with the frame's
@@ -3220,11 +3370,27 @@ impl TerrainFrame {
         // the engine's two anti-abuse switches beside the gate, in the same
         // throw-on-a-bad-boolean shape (Q348).
         let throttles = EngineThrottles::from_config(&frame_physics.config)?;
+        // `PhloxEngine.Initialise` (`PhloxEngine.cs` 279-285) reads the
+        // `[Chat]` distances beside the gate and the throttles, and a
+        // `GetInt` throw there fails region startup the same way (Q460).
+        // The read resolves the environment strings `llGetEnv` answers; the
+        // grid name and the `[GridInfoService]` texts come with it.
+        let sim_env = crate::simulator_data::SimulatorEnv::from_config(&frame_physics.config)?;
         // `Scene.m_update_terrain` (`Scene.cs` 388, 1158): the terrain tick's
         // period, read from the region's config before the first frame, as
         // the scene constructor reads it. A value the frame test cannot divide
         // by stops the open, as the backup interval does (Q382).
         let update_terrain = terrain_interval(&frame_physics.config)?;
+        // The notecard knobs (Q375): `NotecardThrottle`, `NotecardPause` and
+        // `NotecardCache` beside the gate's, and the line cap the pin reads
+        // lazily on the first read (`LSLSystemAPI.cs` 466-485 at Pin10) —
+        // Ferroan resolves it here, once per scene open, as it resolves
+        // `GetWallclockTimeZone` below. A value the pin's Nini reads throw
+        // on stops the open instead of the first call.
+        let notecard_cfg = NotecardConfig::from_config(&frame_physics.config)?;
+        // The miss shouts' `ChatSleep` gate, the engine throttles' own
+        // reading of the same key the pin's `ChatSleep` checks.
+        let notecard_chat_throttle = throttles.chat_throttle;
         // `WallclockTimeZone` (`LSLSystemAPI.cs` 1895-1910 at Pin10):
         // `GetWallclockTimeZone` from `[InWorldz.Phlox]`, else the same key
         // from `[YEngine]`, else UTC — the pin reads it once per script API
@@ -3289,6 +3455,8 @@ impl TerrainFrame {
         let (terrain_tx, terrain_rx) = terrain_channel();
         let take_waiting = Arc::new(AtomicUsize::new(0));
         let buy_waiting = Arc::new(AtomicUsize::new(0));
+        let (notecard_tx, notecard_rx) = tokio::sync::mpsc::channel(NOTECARD_JOBS);
+        let notecard_waiting = Arc::new(AtomicUsize::new(0));
         let (cross_tx, cross_rx) = cross_channel();
         let scene = Scene {
             presences: HashMap::new(),
@@ -3306,6 +3474,11 @@ impl TerrainFrame {
             external_hostname: String::new(),
             money: crate::money::MoneyModule::default(),
             region_info: crate::region_info::RegionInfoModel::default(),
+            sim_env,
+            sim_geo: crate::simulator_data::SimulatorGeo::default(),
+            sim_grid: None,
+            frame_count: 0,
+            unix_start: 0,
             ossl: Arc::clone(&ossl),
             npc: crate::npc::NpcModule::default(),
             npcs: HashMap::new(),
@@ -3366,6 +3539,12 @@ impl TerrainFrame {
             buy_tx,
             _buy_hold: None,
             buy_waiting: Arc::clone(&buy_waiting),
+            notecard_tx: notecard_tx.clone(),
+            _notecard_hold: None,
+            notecard_waiting: Arc::clone(&notecard_waiting),
+            notecard_cfg,
+            notecard_chat_throttle,
+            notecard_cache: NotecardCache::new(),
             appearance: HashMap::new(),
             save_tx: Some(save_tx.clone()),
             cross_tx,
@@ -3423,6 +3602,7 @@ impl TerrainFrame {
             backup_rx: Mutex::new(Some(backup_rx)),
             take_rx: Mutex::new(Some(take_rx)),
             buy_rx: Mutex::new(Some(buy_rx)),
+            notecard_rx: Mutex::new(Some(notecard_rx)),
             appearance_rx: Mutex::new(Some(save_rx)),
             cross_rx: Mutex::new(Some(cross_rx)),
             terrain_rx: Mutex::new(Some(terrain_rx)),
@@ -3432,6 +3612,7 @@ impl TerrainFrame {
             give_rx: Mutex::new(Some(give_rx)),
             take_waiting,
             buy_waiting,
+            notecard_waiting,
             rez_waiting: Arc::new(AtomicUsize::new(0)),
             #[cfg(test)]
             wall_override,
@@ -3474,6 +3655,18 @@ impl TerrainFrame {
             .unwrap_or_else(|poison| poison.into_inner())
             .take()
             .map(|rx| crate::buy::BuyInbox::new(rx, Arc::clone(&self.buy_waiting)))
+    }
+
+    /// The region's notecard worker takes this once and fetches each admitted
+    /// job (Q375). Every job the inbox takes back its `region.notecard-fetch-jobs`
+    /// slot, so the frame's reservation keeps counting the jobs accepted and
+    /// untaken.
+    pub fn notecard_inbox(&self) -> Option<NotecardInbox> {
+        self.notecard_rx
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .take()
+            .map(|rx| NotecardInbox::new(rx, Arc::clone(&self.notecard_waiting)))
     }
 
     /// The region's save worker takes this once and drains the deferred
@@ -4076,6 +4269,35 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// The region's simulator geometry and identity (Q460): the world
+    /// location, the sizes, the external host name, the scope and the
+    /// version texts `llGetEnv` and `llRequestSimulatorData` read. The
+    /// region installs it after the terrain loads and before its scripts
+    /// start, as [`Self::set_region_info_model`] does; a frame that
+    /// installed nothing answers the fresh-`RegionInfo` state
+    /// ([`crate::simulator_data::SimulatorGeo::default`]).
+    pub fn set_simulator_geo(
+        &self,
+        geo: crate::simulator_data::SimulatorGeo,
+    ) -> Result<Pending<()>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::SimulatorGeo { geo, reply })?;
+        Ok(answer)
+    }
+
+    /// The region's neighbour grid (Q460), installed beside the geometry:
+    /// the pin's `World.GridService` for `llRequestSimulatorData`'s
+    /// neighbour lookup (LSLSystemAPI.cs 16875). A region that installs
+    /// none answers the pin's null service: the default reply.
+    pub fn set_simulator_grid(
+        &self,
+        grid: Arc<dyn crate::simulator_data::SimulatorGrid>,
+    ) -> Result<Pending<()>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::SimulatorGrid { grid, reply })?;
+        Ok(answer)
+    }
+
     /// `SendRegionInfoPacketToAll` (`EstateManagementModule.cs` 2202–2209)
     /// (Q616a): build the `RegionInfo` packet for every open client and queue
     /// it. `Scene.ForEachClient` (`Scene.cs` 5952–5960, documented "all
@@ -4497,6 +4719,19 @@ impl TerrainFrame {
         outcome: inventory_transfer::GiveOutcome,
     ) -> Result<(), TerrainError> {
         self.request(Request::GiveDone { job, outcome })
+    }
+
+    /// One fetch job's answer, posted by the region's notecard worker with the
+    /// job it took (Q375). The frame caches the card and answers the asker's
+    /// prim's scripts through the dataserver fan-out, or shouts the fetch's
+    /// failure on the asking script's DEBUG_CHANNEL; the worker does not wait.
+    /// A stopped frame refuses the post.
+    pub fn notecard_fetched(
+        &self,
+        job: NotecardJob,
+        fetch: NotecardFetch,
+    ) -> Result<(), TerrainError> {
+        self.request(Request::NotecardFetched { job, fetch })
     }
 
     /// Install the sink a given copy's bulk-update element is queued through.
@@ -6866,6 +7101,9 @@ fn answer(
         Request::GiveDone { job, outcome } => {
             scene.deliver_give(job, outcome);
         }
+        Request::NotecardFetched { job, fetch } => {
+            scene.notecard_fetched(job, fetch);
+        }
         Request::GiveOut { send, reply } => {
             scene.give_out = Some(send);
             let _ = reply.send(());
@@ -7060,6 +7298,29 @@ fn answer(
             // answers that read the way the worker-less requests above do.
             let answer = scene.scene_call(&call, map, physics);
             let _ = reply.send(answer);
+        }
+        Request::SimulatorFacts { reply } => {
+            // Q460: the live region facts the `llRequestSimulatorData` lane
+            // body reads — the pin's `World.RegionInfo` reads on the service
+            // thread (LSLSystemAPI.cs 16861-16878), answered here where the
+            // frame owns the scene state (D39). A live frame always answers
+            // `Some`; the body reads a dropped reply or a failed send as the
+            // pin's null-region guard.
+            let _ = reply.send(Some(crate::simulator_data::SimulatorFacts {
+                region_name: scene.region_info.sim_name.clone(),
+                maturity: scene.region_info.settings.maturity,
+                world_loc: scene.sim_geo.world_loc,
+                scope_id: scene.sim_geo.scope_id,
+                grid: scene.sim_grid.clone(),
+            }));
+        }
+        Request::SimulatorGeo { geo, reply } => {
+            scene.sim_geo = geo;
+            let _ = reply.send(());
+        }
+        Request::SimulatorGrid { grid, reply } => {
+            scene.sim_grid = Some(grid);
+            let _ = reply.send(());
         }
         #[cfg(test)]
         Request::PartScale { local_id, reply } => {
@@ -8408,6 +8669,12 @@ fn run(
     bridge_tx: Sender<Request>,
 ) {
     let layers = map.as_ref().map(compress::land_layers).unwrap_or_default();
+    // `Scene.Start()` (`Scene.cs` 1657) stamps `m_unixStartTime` before the
+    // first frame runs, and `llGetEnv`'s `region_start_time` and
+    // `region_up_time` read it (Q460). The top of the run loop is the same
+    // instant: the scripts start below, and the clock the getters read is
+    // the same one the difference comes from.
+    scene.unix_start = scene.wall_now().secs;
     // The frame's own period, not `[Startup] FrameTime`. The region's ini
     // supplies `[Jolt]` and `[Startup] physics`. Drop detaches this thread;
     // the frame does not join it. Ordinary startup leaves `stock_heartbeat`
@@ -8453,6 +8720,7 @@ fn run(
             // the frame's own request channel. Installed before the first
             // request, as the gate is: a thread without one refuses every
             // scene call with the entry's own text.
+            let facts_tx = bridge_tx.clone();
             let bridge = FrameBridge {
                 tx: bridge_tx,
                 in_flight: AtomicBool::new(false),
@@ -8460,6 +8728,18 @@ fn run(
             if let Err(error) = thread.set_scene_bridge(Arc::new(bridge)) {
                 log::error!(
                     "ferroan-scene: the scene-call bridge did not reach the script thread: {error}"
+                );
+            }
+            // The `llRequestSimulatorData` service body (Q460): the first
+            // production lane body, installed before the first request as
+            // the gate and the bridge are. The body runs on a lane worker
+            // and reads the region's live facts through the frame's own
+            // request channel — the clone above — because the frame thread
+            // owns the scene state (D39) and a worker must not hold it.
+            let lane = crate::simulator_data::registration(facts_tx);
+            if let Err(error) = thread.lane_register("llRequestSimulatorData", lane) {
+                log::error!(
+                    "ferroan-scene: the simulator-data lane body did not reach the script thread: {error}"
                 );
             }
             let thread = Arc::new(thread);
@@ -8524,6 +8804,11 @@ fn run(
             // is still a miss here, so no reply waits on a paused region.
             deliver_camera_replies(&mut scene);
             frames = tick(&mut scene, map.as_mut(), frames);
+            // The `llGetEnv` handler's mirror of the counter (Q460): the
+            // handler runs inside `answer`, which the request arms read the
+            // counter through, and the loop's own copy stays for
+            // `Request::Frames`.
+            scene.frame_count = frames;
             note_script_frame(&mut scene);
             pump_remote_data(&mut scene);
             next = next_tick(next, now);
@@ -13048,6 +13333,14 @@ impl Scene {
             SCENE_REMOTE_DATA_REPLY => self.scene_remote_data_reply(call),
             SCENE_CLOSE_REMOTE_DATA_CHANNEL => self.scene_close_remote_data_channel(call),
             SCENE_REMOTE_DATA_SET_REGION => self.scene_remote_data_set_region(call),
+            SCENE_GET_NOTECARD_LINE => self.scene_get_notecard_line(call),
+            SCENE_GET_NUMBER_OF_NOTECARD_LINES => self.scene_get_number_of_notecard_lines(call),
+            SCENE_GET_NOTECARD_SEGMENT => self.scene_get_notecard_segment(call),
+            SCENE_GET_LINK_NUMBER_OF_NOTECARD_LINES => {
+                self.scene_get_link_number_of_notecard_lines(call)
+            }
+            SCENE_GET_LINK_NOTECARD_LINE => self.scene_get_link_notecard_line(call),
+            SCENE_GET_LINK_NOTECARD_SEGMENT => self.scene_get_link_notecard_segment(call),
             SCENE_SET_KEYFRAMED_MOTION => self.scene_set_keyframed_motion(call),
             SCENE_GET_RENDER_MATERIAL => self.scene_get_render_material(call),
             SCENE_SET_RENDER_MATERIAL => self.scene_set_render_material(call),
@@ -13079,6 +13372,7 @@ impl Scene {
             SCENE_GET_TIMESTAMP => self.scene_get_timestamp(call),
             SCENE_GET_GMT_CLOCK => self.scene_get_gmt_clock(call),
             SCENE_GET_UNIX_TIME => self.scene_get_unix_time(call),
+            SCENE_GET_ENV => self.scene_get_env(call),
             SCENE_GET_PHYSICS_ENGINE_TYPE => self.scene_get_physics_engine_type(call),
             SCENE_GET_PHYSICS_ENGINE_NAME => self.scene_get_physics_engine_name(),
             SCENE_CHECK_ODE => self.scene_check_ode(),
@@ -13849,6 +14143,533 @@ impl Scene {
                 "ferroan-scene: the remote_data open event did not reach the script thread: {error}"
             );
         }
+    }
+
+    // ── The Q375 notecard readers ─────────────────────────────────────────
+    //
+    // The six bindings (`LSLSystemAPI.cs` 5792-5843 and 6324-6380 at Pin10)
+    // all run one shape: the pin resolves the notecard's asset, answers the
+    // call with the query key and the read's pause, and delivers the text
+    // through a `dataserver` event — inline from the region's notecard cache
+    // when the cache holds the card (`AnswerNotecardRead` 406-442), else
+    // after a thread-pool fetch whose answer fans out through
+    // `PostDataserverToPrim` (`PhloxEngine.cs` 2137-2163): every script item
+    // of the asker's prim — `m_host`, whatever prim held the notecard
+    // (`PostDataserverEvent`, `LSLSystemAPI.cs` 19538-19546) — sorted by
+    // Name in the pin's `CompareOrdinal` order (UTF-16 code units, not
+    // UTF-8 bytes) then ItemID, the asker's own copy unmarked and the
+    // others' marked
+    // `answersOtherScript`. The frame's half of the split (D39): the lookup,
+    // the cache and the queue run inside the call; the fetch runs on the
+    // region's notecard worker, and its answer comes back through
+    // [`Request::NotecardFetched`], which caches the card and runs the
+    // fan-out.
+    //
+    // Two divergences the pin does not have, both recorded in
+    // docs/found/Q375.md: the pending-query set (`m_PendingDataserver`,
+    // 846-850 — Ferroan has no `llResetScript`, so a fetch that completes
+    // after a state change still posts to its asker), and the fetch queue's
+    // bound (`region.notecard-fetch-jobs`; the pin's thread pool is
+    // unbounded, and a full queue answers the read the fetch-failure shape —
+    // the key, the fetch's pause and the miss shout — the pin's observables
+    // for a fetch that cannot deliver).
+    //
+    // The reads that name no notecard split two ways, as the pin's bodies
+    // do: the empty name is the miss and shouts on the two ll calls
+    // (`NotecardAssetIn` 5777-5785 reads empty as `UUID.Zero`, and 5799,
+    // 5821 shout it), while the segment and the three link calls answer
+    // NULL_KEY silently before any lookup (5833, 6327, 6345, 6364). A gone
+    // host answers NULL_KEY silently everywhere (5794, 5816, 5833, 6327,
+    // 6345, 6364 — the pin's `m_host == null`).
+
+    /// The pin's null-host and empty-name answer: NULL_KEY, with no shout and
+    /// no pause (`m_host == null` returns `UUID.Zero.ToString()` before any
+    /// read, and the segment and link calls' `IsNullOrEmpty` gate with it).
+    fn nil_key_answer() -> SceneAnswer {
+        SceneAnswer::Value(SceneValue::Key(Uuid::nil().to_string().into_bytes()))
+    }
+
+    /// `llGetNotecardLine` (`LSLSystemAPI.cs` 5814-5829 at Pin10): the
+    /// prim's notecard named `name`, the line at `line`. The empty name is
+    /// the miss (`NotecardAssetIn` reads it as `UUID.Zero`) and shouts; the
+    /// answer is the query key with the line read's pause, and the event
+    /// rides the cache or the fetch ([`Self::notecard_read`]).
+    fn scene_get_notecard_line(&mut self, call: &SceneCall) -> SceneAnswer {
+        let Some(item) = call.item else {
+            return SceneAnswer::Failed(
+                "llGetNotecardLine arrived without the script's item".into(),
+            );
+        };
+        let Some(owner_local) = self.scene_owner_local(&call.owner) else {
+            return Self::nil_key_answer();
+        };
+        let Some(part) = self.objects.script_part(owner_local) else {
+            return Self::nil_key_answer();
+        };
+        let Some(name) = call.args.texts.first() else {
+            return Self::nil_key_answer();
+        };
+        let name = String::from_utf8_lossy(name);
+        let line = call.args.ints.first().copied().unwrap_or(0);
+        let found = notecard_asset_in(&part.items, &name, omv_uuid(&name));
+        let asset = (found != Uuid::nil()).then_some(found);
+        let miss_sleep = line_miss_sleep(self.notecard_chat_throttle);
+        self.notecard_read(
+            item,
+            owner_local,
+            &name,
+            asset,
+            notecard_not_found_body(&name),
+            miss_sleep,
+            NotecardRead::Line(line),
+        )
+    }
+
+    /// `llGetNumberOfNotecardLines` (`LSLSystemAPI.cs` 5792-5807 at Pin10):
+    /// the prim's notecard named `name`, the event carrying its line count.
+    /// The miss's pause is the count miss's: `ScriptShoutError`'s 15 ms
+    /// replaced by the 100 ms under `NotecardThrottle` (5799-5800).
+    fn scene_get_number_of_notecard_lines(&mut self, call: &SceneCall) -> SceneAnswer {
+        let Some(item) = call.item else {
+            return SceneAnswer::Failed(
+                "llGetNumberOfNotecardLines arrived without the script's item".into(),
+            );
+        };
+        let Some(owner_local) = self.scene_owner_local(&call.owner) else {
+            return Self::nil_key_answer();
+        };
+        let Some(part) = self.objects.script_part(owner_local) else {
+            return Self::nil_key_answer();
+        };
+        let Some(name) = call.args.texts.first() else {
+            return Self::nil_key_answer();
+        };
+        let name = String::from_utf8_lossy(name);
+        let found = notecard_asset_in(&part.items, &name, omv_uuid(&name));
+        let asset = (found != Uuid::nil()).then_some(found);
+        let miss_sleep = count_miss_sleep(&self.notecard_cfg, self.notecard_chat_throttle, true);
+        self.notecard_read(
+            item,
+            owner_local,
+            &name,
+            asset,
+            notecard_not_found_body(&name),
+            miss_sleep,
+            NotecardRead::Count,
+        )
+    }
+
+    /// `iwGetNotecardSegment` (`LSLSystemAPI.cs` 5830-5843 at Pin10): a
+    /// segment of one line — `[startOffset, startOffset+maxLength)` in UTF-16
+    /// units, uncapped as the pin's is. The empty name answers NULL_KEY
+    /// silently before any lookup (5833); the miss shouts with the line
+    /// read's 15 ms (5835), and the found card's pause takes the segments'
+    /// cached-line rule whatever `NotecardPause` says.
+    fn scene_get_notecard_segment(&mut self, call: &SceneCall) -> SceneAnswer {
+        let Some(item) = call.item else {
+            return SceneAnswer::Failed(
+                "iwGetNotecardSegment arrived without the script's item".into(),
+            );
+        };
+        let Some(name) = call.args.texts.first() else {
+            return Self::nil_key_answer();
+        };
+        let name = String::from_utf8_lossy(name);
+        if name.is_empty() {
+            return Self::nil_key_answer();
+        }
+        let Some(owner_local) = self.scene_owner_local(&call.owner) else {
+            return Self::nil_key_answer();
+        };
+        let Some(part) = self.objects.script_part(owner_local) else {
+            return Self::nil_key_answer();
+        };
+        let (Some(line), Some(start_offset), Some(max_length)) = (
+            call.args.ints.first().copied(),
+            call.args.ints.get(1).copied(),
+            call.args.ints.get(2).copied(),
+        ) else {
+            return Self::nil_key_answer();
+        };
+        let found = notecard_asset_in(&part.items, &name, omv_uuid(&name));
+        let asset = (found != Uuid::nil()).then_some(found);
+        let miss_sleep = line_miss_sleep(self.notecard_chat_throttle);
+        self.notecard_read(
+            item,
+            owner_local,
+            &name,
+            asset,
+            notecard_not_found_body(&name),
+            miss_sleep,
+            NotecardRead::Segment {
+                line,
+                start_offset,
+                max_length,
+            },
+        )
+    }
+
+    /// `iwGetLinkNumberOfNotecardLines` (`LSLSystemAPI.cs` 6324-6341 at
+    /// Pin10): the notecard of `name` in the link `linknumber`'s prims —
+    /// the first named notecard of the first prim that holds one
+    /// (`LinkNotecardAssets` 6387-6399), else the name read as an asset key.
+    /// The empty name answers NULL_KEY silently (6327); the miss shouts with
+    /// the link's text (6336) and the 100 ms follows only when the selector
+    /// names exactly one prim (`GetLinkParts(linknumber).Take(2).Count() ==
+    /// 1`, 6339 — a link of several prims was refused before any read).
+    fn scene_get_link_number_of_notecard_lines(&mut self, call: &SceneCall) -> SceneAnswer {
+        let Some(item) = call.item else {
+            return SceneAnswer::Failed(
+                "iwGetLinkNumberOfNotecardLines arrived without the script's item".into(),
+            );
+        };
+        let Some(link) = call.args.ints.first().copied() else {
+            return Self::nil_key_answer();
+        };
+        let Some(name) = call.args.texts.first() else {
+            return Self::nil_key_answer();
+        };
+        let name = String::from_utf8_lossy(name);
+        if name.is_empty() {
+            return Self::nil_key_answer();
+        }
+        let Some(owner_local) = self.scene_owner_local(&call.owner) else {
+            return Self::nil_key_answer();
+        };
+        let parts = self.get_link_parts(owner_local, link);
+        let slices: Vec<&[InventoryItem]> =
+            parts.iter().map(|part| part.items.as_slice()).collect();
+        let asset = link_notecard_assets(&slices, &name, omv_uuid(&name));
+        let miss_sleep = count_miss_sleep(
+            &self.notecard_cfg,
+            self.notecard_chat_throttle,
+            parts.len() == 1,
+        );
+        self.notecard_read(
+            item,
+            owner_local,
+            &name,
+            asset,
+            link_count_not_found_body(link, &name),
+            miss_sleep,
+            NotecardRead::Count,
+        )
+    }
+
+    /// `iwGetLinkNotecardLine` (`LSLSystemAPI.cs` 6342-6360 at Pin10): one
+    /// line of the link's notecard. The miss shouts with the link's text
+    /// (6355) and the shout's 15 ms follows only when the selector names at
+    /// least one prim (`GetLinkParts(linknumber).Any()`, 6358 — a link
+    /// number with no prim returns without an error or a pause).
+    fn scene_get_link_notecard_line(&mut self, call: &SceneCall) -> SceneAnswer {
+        let Some(item) = call.item else {
+            return SceneAnswer::Failed(
+                "iwGetLinkNotecardLine arrived without the script's item".into(),
+            );
+        };
+        let Some(link) = call.args.ints.first().copied() else {
+            return Self::nil_key_answer();
+        };
+        let Some(name) = call.args.texts.first() else {
+            return Self::nil_key_answer();
+        };
+        let name = String::from_utf8_lossy(name);
+        if name.is_empty() {
+            return Self::nil_key_answer();
+        }
+        let Some(owner_local) = self.scene_owner_local(&call.owner) else {
+            return Self::nil_key_answer();
+        };
+        let parts = self.get_link_parts(owner_local, link);
+        let slices: Vec<&[InventoryItem]> =
+            parts.iter().map(|part| part.items.as_slice()).collect();
+        let asset = link_notecard_assets(&slices, &name, omv_uuid(&name));
+        let miss_sleep = link_miss_sleep(self.notecard_chat_throttle, !parts.is_empty());
+        let line = call.args.ints.get(1).copied().unwrap_or(0);
+        self.notecard_read(
+            item,
+            owner_local,
+            &name,
+            asset,
+            link_line_not_found_body(link, &name),
+            miss_sleep,
+            NotecardRead::Line(line),
+        )
+    }
+
+    /// `iwGetLinkNotecardSegment` (`LSLSystemAPI.cs` 6361-6380 at Pin10): a
+    /// segment of one line of the link's notecard. The miss shouts with the
+    /// link's text (6377) and the 15 ms follows only when the selector names
+    /// at least one prim (6378), as the line link variant's does.
+    fn scene_get_link_notecard_segment(&mut self, call: &SceneCall) -> SceneAnswer {
+        let Some(item) = call.item else {
+            return SceneAnswer::Failed(
+                "iwGetLinkNotecardSegment arrived without the script's item".into(),
+            );
+        };
+        let Some(link) = call.args.ints.first().copied() else {
+            return Self::nil_key_answer();
+        };
+        let Some(name) = call.args.texts.first() else {
+            return Self::nil_key_answer();
+        };
+        let name = String::from_utf8_lossy(name);
+        if name.is_empty() {
+            return Self::nil_key_answer();
+        }
+        let Some(owner_local) = self.scene_owner_local(&call.owner) else {
+            return Self::nil_key_answer();
+        };
+        let parts = self.get_link_parts(owner_local, link);
+        let slices: Vec<&[InventoryItem]> =
+            parts.iter().map(|part| part.items.as_slice()).collect();
+        let asset = link_notecard_assets(&slices, &name, omv_uuid(&name));
+        let miss_sleep = link_miss_sleep(self.notecard_chat_throttle, !parts.is_empty());
+        let (Some(line), Some(start_offset), Some(max_length)) = (
+            call.args.ints.get(1).copied(),
+            call.args.ints.get(2).copied(),
+            call.args.ints.get(3).copied(),
+        ) else {
+            return Self::nil_key_answer();
+        };
+        self.notecard_read(
+            item,
+            owner_local,
+            &name,
+            asset,
+            link_segment_not_found_body(link, &name),
+            miss_sleep,
+            NotecardRead::Segment {
+                line,
+                start_offset,
+                max_length,
+            },
+        )
+    }
+
+    /// The one path the six readers share — the pin's
+    /// `AnswerNotecardRead` (406-442 at Pin10) with the answer sleeps around
+    /// it: the miss shouts and answers NULL_KEY with the call's miss pause;
+    /// the card the cache holds answers now, the event posted inline before
+    /// the pause is left (410-413); the card the cache does not hold queues
+    /// the region's fetch and leaves the fetch's pause (415-439), the sweep
+    /// running as the pin's `CacheCheck` does after a miss.
+    ///
+    /// The query key is the pin's `NewDataserverQuery` (846-850): a random
+    /// key the call answers as its canonical text and the event carries
+    /// compact — the two intern to the one key, as Q443's send answer and
+    /// the dataserver push agree on. The fetch's refusal shapes — the queue
+    /// full or closed — answer the key with the fetch's own pause and the
+    /// miss shout spoken in the call: the pin's observables for a fetch that
+    /// cannot deliver (426, 437), the shout's timing moved inside the call
+    /// because Ferroan has no worker to shout later.
+    #[allow(clippy::too_many_arguments)]
+    fn notecard_read(
+        &mut self,
+        asker: Uuid,
+        asker_part: u32,
+        name: &str,
+        asset: Option<Uuid>,
+        miss_body: String,
+        miss_sleep: u32,
+        read: NotecardRead,
+    ) -> SceneAnswer {
+        let Some(asset) = asset else {
+            // The call-time miss: the shout and its pause, NULL_KEY, and no
+            // query and no event (5799-5800, 5821-5822, 5835, 6336-6339,
+            // 6355-6358, 6377-6378).
+            return SceneAnswer::ValueDelayed {
+                value: SceneValue::Key(Uuid::nil().to_string().into_bytes()),
+                sleep_ms: miss_sleep,
+                shout: Some(script_error_shout(&miss_body)),
+            };
+        };
+        let query = Uuid::new_v4();
+        let now_ms = u64::try_from(scene_now_ms()).unwrap_or(0);
+        if self.notecard_cfg.cache_enabled {
+            if let Some(card) = self.notecard_cache.try_get(asset, now_ms) {
+                let text = read.answer_text(&card, self.notecard_cfg.line_cap);
+                self.notecard_fanout(asker_part, asker, query.as_bytes(), &text);
+                return SceneAnswer::ValueDelayed {
+                    value: SceneValue::Key(query.to_string().into_bytes()),
+                    sleep_ms: read.answer_sleep(&self.notecard_cfg, true),
+                    shout: None,
+                };
+            }
+            // The pin sweeps after the miss (`cache?.CacheCheck()`, 440).
+            self.notecard_cache.cache_check(now_ms);
+        }
+        // The fetch's own pause and the miss shout: the shape every refusal
+        // below answers, the event never coming. The pause is computed here
+        // because the read moves into the job the refusals follow.
+        let fetch_sleep = read.answer_sleep(&self.notecard_cfg, false);
+        let fetch_answer = || SceneAnswer::ValueDelayed {
+            value: SceneValue::Key(query.to_string().into_bytes()),
+            sleep_ms: fetch_sleep,
+            shout: Some(script_error_shout(&notecard_not_found_body(name))),
+        };
+        let Some(slot) = NotecardSlot::take(&self.notecard_waiting) else {
+            return fetch_answer();
+        };
+        let job = NotecardJob {
+            asset,
+            asker,
+            asker_part,
+            query: *query.as_bytes(),
+            read,
+            name: name.to_owned(),
+        };
+        match self.notecard_tx.try_send(job) {
+            Ok(()) => {
+                // The job is queued; its inbox frees the slot when the
+                // notecard worker takes it, so the frame keeps nothing.
+                slot.keep();
+            }
+            Err(tokio::sync::mpsc::error::TrySendError::Full(_job)) => {
+                // The reservation makes this arm a fallback, as the take
+                // queue's is: the frame is the channel's one sender and the
+                // counter never trails the queue. Should that change, this
+                // stays the refusal that reports; the slot drops and frees
+                // on the return.
+                refuse(
+                    REGION_NOTECARD_FETCH_JOBS,
+                    Kind::Hard,
+                    NOTECARD_JOBS as u64,
+                    (NOTECARD_JOBS as u64).saturating_add(1),
+                    "notecard-fetch",
+                );
+                return fetch_answer();
+            }
+            Err(tokio::sync::mpsc::error::TrySendError::Closed(_job)) => {
+                // No notecard worker holds the receiver: a missing asset URI
+                // or an inbox already taken. That is not the queue bound and
+                // no queue depth was measured, so the read is dropped with
+                // its own line instead of borrowing `region.notecard-fetch-jobs`,
+                // as the take queue's is — and answered the fetch-failure
+                // shape, the event never coming.
+                log::warn!(
+                    "ferroan-scene: the notecard fetch for '{name}' was dropped; no notecard worker holds the queue"
+                );
+                return fetch_answer();
+            }
+        }
+        SceneAnswer::ValueDelayed {
+            value: SceneValue::Key(query.to_string().into_bytes()),
+            sleep_ms: fetch_sleep,
+            shout: None,
+        }
+    }
+
+    /// `PostDataserverToPrim` (`PhloxEngine.cs` 2137-2163 at Pin10) on the
+    /// asker's prim: every script item of it, in the pin's order — Name
+    /// under `string.CompareOrdinal`'s UTF-16 code-unit order (2148-2152),
+    /// then ItemID — each hearing the answer; the asker's own copy
+    /// unmarked and the others' marked `answersOtherScript` (2160), which
+    /// the thread's posted queue admits under the half-depth pre-check as
+    /// the pin's scheduler does (`PhloxExecutionScheduler.cs` 1787, 1822).
+    /// The pin's ItemID tie-break is libomv's `UUID.CompareTo` — the GUID's
+    /// first group as uint, then the second, then the third, then the
+    /// trailing eight bytes — which for a canonical key is the order the
+    /// whole key reads as, the u128. An item the thread does not hold drops
+    /// the post where the pin's `HasOrIsLoading` skips it (2157), and a gone
+    /// part posts nothing at all (2139).
+    fn notecard_fanout(&self, asker_part: u32, asker: Uuid, query: &[u8; 16], text: &str) {
+        let Some(thread) = self.script_clock.thread.as_ref() else {
+            return;
+        };
+        let Some(part) = self.objects.script_part(asker_part) else {
+            return;
+        };
+        let mut scripts: Vec<&InventoryItem> = part
+            .items
+            .iter()
+            .filter(|item| item.asset_type == ASSET_TYPE_LSL_TEXT)
+            .collect();
+        // The pin's comparator (`PhloxEngine.cs` 2148-2152): Name under
+        // `string.CompareOrdinal`, then ItemID. CompareOrdinal is the
+        // UTF-16 code-unit order, and `str`'s own order is its UTF-8
+        // bytes' — code-point order — and the two part company wherever an
+        // astral name meets a BMP name above U+E000: U+1F600 (UTF-16
+        // `D83D DE00`) sorts before U+F000 (UTF-16 `F000`) by code unit and
+        // after it by byte (`F0 9F 98 80` against `EF 80 80`). The UTF-16
+        // iterator's order is the pin's, code unit by code unit, the shorter
+        // name first when one is a prefix of the other.
+        scripts.sort_by(|a, b| {
+            a.name
+                .encode_utf16()
+                .cmp(b.name.encode_utf16())
+                .then_with(|| a.item_id.as_u128().cmp(&b.item_id.as_u128()))
+        });
+        // The cap lands before the copies, not after them: the thread's own
+        // check would refuse an over-bound answer once per script — the
+        // allocation it bounds made as many times as the prim holds scripts,
+        // and as many readouts — so the fan-out checks the same bound once
+        // here and posts nothing. The readout carries the thread's limit id,
+        // kind and route and the same observed byte length; the call still
+        // answers its query and no script hears an event, exactly as the
+        // per-script refusals left it. An empty prim posts nothing either
+        // way and reports nothing.
+        if !scripts.is_empty() && text.len() > POST_DATASERVER_BYTES {
+            refuse(
+                SCRIPT_DATASERVER_POST,
+                Kind::Hard,
+                POST_DATASERVER_BYTES as u64,
+                text.len() as u64,
+                "dataserver-post",
+            );
+            log::warn!(
+                "ferroan-scene: a notecard answer over the dataserver post cap was refused before the fan-out; no script of the prim hears it"
+            );
+            return;
+        }
+        for item in scripts {
+            let post = DataserverPost {
+                other_script: item.item_id != asker,
+                key: *query,
+                data: text.as_bytes().to_vec(),
+            };
+            if let Err(error) = thread.post_dataserver(item.item_id, post) {
+                log::warn!(
+                    "ferroan-scene: a notecard event did not reach the script thread: {error}"
+                );
+            }
+        }
+    }
+
+    /// The fetch's answer — the frame's half of `AnswerNotecardRead`'s
+    /// thread-pool body (415-439 at Pin10): the card is cached as the pin
+    /// caches it before the post (429-430), the answer's text is computed
+    /// where the card lands, and the fan-out runs on the asker's prim. The
+    /// failure logs as the pin's `LogNotecardFetchFailed` does (449-456) so
+    /// the loss is not silent, then shouts with no pause and no event
+    /// (426, 437 through `ShoutError` 658-663).
+    fn notecard_fetched(&mut self, job: NotecardJob, fetch: NotecardFetch) {
+        let NotecardFetch::Card(card) = fetch else {
+            log::warn!(
+                "ferroan-scene: notecard '{}' (asset {}) could not be read for script {}: no dataserver event is sent",
+                job.name,
+                job.asset,
+                job.asker
+            );
+            if let Some(thread) = self.script_clock.thread.as_ref()
+                && let Err(error) = thread.post_shout(
+                    job.asker,
+                    script_error_shout(&notecard_not_found_body(&job.name)),
+                )
+            {
+                log::warn!(
+                    "ferroan-scene: the notecard fetch-failure shout did not reach the script thread: {error}"
+                );
+            }
+            return;
+        };
+        if self.notecard_cfg.cache_enabled {
+            let now_ms = u64::try_from(scene_now_ms()).unwrap_or(0);
+            self.notecard_cache
+                .cache(job.asset, Arc::clone(&card), now_ms);
+        }
+        let text = job.read.answer_text(&card, self.notecard_cfg.line_cap);
+        self.notecard_fanout(job.asker_part, job.asker, &job.query, &text);
     }
 
     /// `llGround` (Q457): `if (World == null || m_host == null) return 0f;
@@ -14940,6 +15761,28 @@ impl Scene {
         }
     }
 
+    /// `llGetEnv` (Q460): the key table of `LSLSystemAPI.cs` 16912-16954
+    /// over the config-resolved environment strings, the installed geometry,
+    /// the live region model, and the frame's own counter and clock — the
+    /// reads the pin's body makes of `World`, its engine and its config. The
+    /// pin's null-region guard answers "", and a stopped frame refuses the
+    /// call before the handler, so the table is the whole answer space.
+    fn scene_get_env(&self, call: &SceneCall) -> SceneAnswer {
+        let Some(name) = call.args.texts.first() else {
+            return SceneAnswer::Failed("llGetEnv arrived without its name".into());
+        };
+        let text = crate::simulator_data::env_answer(
+            &self.sim_env,
+            &self.sim_geo,
+            &self.region_info,
+            self.frame_count,
+            self.unix_start,
+            self.wall_now().secs,
+            name,
+        );
+        SceneAnswer::Value(SceneValue::Text(text))
+    }
+
     /// `llGetWallclock` (Q510):
     /// `WallclockZone.SecondsSinceMidnight(WallclockUtcNow(), WallclockTimeZone)`
     /// (`LSLSystemAPI.cs` 1912): the truncated whole seconds since midnight
@@ -15081,7 +15924,12 @@ impl Scene {
             0 | LINK_ROOT => all.into_iter().filter(|p| p.local_id == root_id).collect(),
             n if n > 1 && usize::try_from(n).is_ok_and(|n| n <= all.len()) => {
                 // `GetLinkNumPart`: the part at the link position when its
-                // number matches, else the one whose number is n.
+                // number matches, else the one whose number is n. The pin's
+                // position check reads the raw parts array
+                // (`SceneObjectGroup.cs` 4201-4207) where this checks the
+                // sorted one; where the link numbers are unique the
+                // by-number scan under either position answers the one part
+                // the number names, and the two converge.
                 let at = (n - 1) as usize;
                 let found = if all[at].link_num == n {
                     Some(all[at].clone())
@@ -18677,12 +19525,15 @@ mod tests {
     mod health_damage;
     mod inertia_replay;
     mod keyframed_replay;
+    mod notecard_oracle_replay;
+    mod notecard_replay;
     mod object_animation_replay;
     mod object_details_replay;
     mod ossl_info_replay;
     mod probes;
     mod region_identity_replay;
     mod scale_replay;
+    mod simulator_data_replay;
     mod speed_replay;
     mod stored_arrival;
     mod text_replay;
@@ -18733,6 +19584,7 @@ mod tests {
         let (take_tx, take_rx) = take_channel();
         let (buy_tx, buy_rx) = buy_channel();
         let (terrain_tx, terrain_rx) = terrain_channel();
+        let (notecard_tx, notecard_rx) = tokio::sync::mpsc::channel(NOTECARD_JOBS);
         let (test_cross_tx, test_cross_rx) = cross_channel();
         Scene {
             presences: HashMap::new(),
@@ -18750,6 +19602,11 @@ mod tests {
             external_hostname: String::new(),
             money: crate::money::MoneyModule::default(),
             region_info: crate::region_info::RegionInfoModel::default(),
+            sim_env: test_sim_env(),
+            sim_geo: crate::simulator_data::SimulatorGeo::default(),
+            sim_grid: None,
+            frame_count: 0,
+            unix_start: 0,
             ossl: bare_gate(),
             npc: crate::npc::NpcModule::default(),
             npcs: HashMap::new(),
@@ -18811,6 +19668,12 @@ mod tests {
             buy_tx,
             _buy_hold: Some(buy_rx),
             buy_waiting: Arc::new(AtomicUsize::new(0)),
+            notecard_tx,
+            _notecard_hold: Some(notecard_rx),
+            notecard_waiting: Arc::new(AtomicUsize::new(0)),
+            notecard_cfg: NotecardConfig::default(),
+            notecard_chat_throttle: true,
+            notecard_cache: NotecardCache::new(),
             cross_tx: test_cross_tx,
             _cross_hold: Some(test_cross_rx),
             crossings: HashMap::new(),
@@ -34277,6 +35140,13 @@ mod tests {
         Arc::new(OsslGate::new(&Config::default()).expect("an empty config reads an OSSL gate"))
     }
 
+    /// The environment strings an empty config reads (Q460): the pin's
+    /// defaults, the state a hand-driven scene's fresh region holds.
+    fn test_sim_env() -> crate::simulator_data::SimulatorEnv {
+        crate::simulator_data::SimulatorEnv::from_config(&Config::default())
+            .expect("an empty config reads the simulator environment")
+    }
+
     /// A scene driven by hand, without the frame thread, so the frame count
     /// is exact.
     fn bare_scene() -> Scene {
@@ -34284,6 +35154,7 @@ mod tests {
         let (take_tx, take_rx) = take_channel();
         let (buy_tx, buy_rx) = buy_channel();
         let (terrain_tx, terrain_rx) = terrain_channel();
+        let (notecard_tx, notecard_rx) = tokio::sync::mpsc::channel(NOTECARD_JOBS);
         let (test_cross_tx, test_cross_rx) = cross_channel();
         Scene {
             presences: HashMap::new(),
@@ -34301,6 +35172,11 @@ mod tests {
             external_hostname: String::new(),
             money: crate::money::MoneyModule::default(),
             region_info: crate::region_info::RegionInfoModel::default(),
+            sim_env: test_sim_env(),
+            sim_geo: crate::simulator_data::SimulatorGeo::default(),
+            sim_grid: None,
+            frame_count: 0,
+            unix_start: 0,
             ossl: bare_gate(),
             npc: crate::npc::NpcModule::default(),
             npcs: HashMap::new(),
@@ -34369,6 +35245,12 @@ mod tests {
             buy_tx,
             _buy_hold: Some(buy_rx),
             buy_waiting: Arc::new(AtomicUsize::new(0)),
+            notecard_tx,
+            _notecard_hold: Some(notecard_rx),
+            notecard_waiting: Arc::new(AtomicUsize::new(0)),
+            notecard_cfg: NotecardConfig::default(),
+            notecard_chat_throttle: true,
+            notecard_cache: NotecardCache::new(),
             cross_tx: test_cross_tx,
             _cross_hold: Some(test_cross_rx),
             crossings: HashMap::new(),
