@@ -13328,6 +13328,19 @@ impl RegionScene {
         if let Some(attachment) = hosts[index].attachment {
             with_vehicle_provider(hub, attachment, |provider| provider.disarm());
         }
+        // The pin's 2581 guard returns on `!_isPhysical` as much as on the body
+        // and the selection below: the physical flag is what stops the drive, so
+        // the controller clock does not run and a gap of more than a second ends
+        // in CheckResetMotors clearing the motors. `set_prim_physical(local,
+        // false)` leaves this host registered with a static body — it leaves only
+        // in `remove_prim` — so without this guard the Update below drives it and
+        // a velocity write lands on the motion cache a toggle back to physical
+        // births the new dynamic body with: a heartbeat while the prim is static
+        // replaces the speed the pin kept from the moment physics was turned off.
+        if !self.prims.get(&local).is_some_and(|held| held.prim.physical) {
+            mark_vehicle_skipped(hosts, index);
+            return;
+        }
         // 2581-2582: no live body, or kept still, and nothing runs.
         let Some(body) = self.prim_body_id(local) else {
             mark_vehicle_skipped(hosts, index);
@@ -37549,6 +37562,95 @@ mod tests {
         let expected = [
             (6u64, VehicleBranch::Stepped),
             (0, VehicleBranch::Skip),
+            (0, VehicleBranch::Skip),
+            (6, VehicleBranch::Stepped),
+        ];
+        assert_eq!(watched, expected, "every heartbeat's own answer");
+    }
+
+    /// A prim that is not physical does not drive its vehicle: `JoltPrim.cs`
+    /// 2581's guard returns on `!_isPhysical` before the controller runs, the
+    /// same early return `_selected` and `GrabOverridesVehicle` are in, and the
+    /// controller clock not running is what lets `CheckResetMotors` clear the
+    /// motors after a second of physics off. `set_prim_physical(local, false)`
+    /// leaves this host registered with a static body — it leaves only in
+    /// `remove_prim` — so without the guard the next Update still drives it, and
+    /// a velocity write on that path (the ground lift `BeginUpdate` makes) lands
+    /// on the motion cache that `set_prim_physical(local, true)` births the new
+    /// dynamic body with (`JoltPrim.cs` 573-574, 717-721): a heartbeat while the
+    /// prim is static replaces the speed the pin kept from the moment physics
+    /// was turned off. Turn physics back on, the controller carries on with a
+    /// recreated body. Drop the physical guard and this test fails on the
+    /// suppressed heartbeat, while the grab and selection tests still pass.
+    #[test]
+    fn a_static_prim_suppresses_the_vehicle_controller() {
+        let _hold = hold_jolt();
+        let text =
+            std::fs::read_to_string(fixture("jolt-record/boat.txt")).expect("the boat recording");
+        let run = parse_boat(&text);
+        let local = 1u32;
+        let (_, watched) = boat_steps(
+            run,
+            local,
+            3,
+            SceneSettings::SHIPPED,
+            |_| {},
+            move |scene, index, _heartbeat| {
+                // The read drains the count, so each heartbeat answers its own.
+                let status = scene.vehicle_status(local).expect("the drive");
+                match index {
+                    0 => {
+                        assert_eq!(status.steps_run, 6, "it steps while physical");
+                        assert!(
+                            status.attached,
+                            "the provider is attached while physical"
+                        );
+                        assert_eq!(status.drive.branch, VehicleBranch::Stepped);
+                        // Turn physics off: the body becomes static, the host stays.
+                        let off = scene
+                            .set_prim_physical(local, false, None)
+                            .expect("the toggle off");
+                        assert!(off.applied, "the toggle off was refused");
+                    }
+                    1 => {
+                        // `boat_steps` stepped this heartbeat with the prim static —
+                        // index 1 is not a motor heartbeat — so the drive that
+                        // answered is the one after physics was turned off at index 0.
+                        assert_eq!(
+                            status.drive.branch,
+                            VehicleBranch::Skip,
+                            "the physical flag skips it"
+                        );
+                        assert!(
+                            !status.attached,
+                            "a static prim keeps no attachment"
+                        );
+                        assert_eq!(status.steps_run, 0, "the controller did not run");
+                        // Turn physics back on: it carries on with a recreated body.
+                        let on = scene
+                            .set_prim_physical(local, true, None)
+                            .expect("the toggle on");
+                        assert!(on.applied, "the toggle on was refused");
+                    }
+                    _ => {
+                        // Physical again: the drive attached the new body and steps it.
+                        assert!(
+                            status.attached,
+                            "the drive attached the recreated body's provider"
+                        );
+                        assert_eq!(status.steps_run, 6, "and the controller runs again");
+                        assert_eq!(
+                            status.drive.branch,
+                            VehicleBranch::Stepped,
+                            "it steps again"
+                        );
+                    }
+                }
+                (status.steps_run, status.drive.branch)
+            },
+        );
+        let expected = [
+            (6u64, VehicleBranch::Stepped),
             (0, VehicleBranch::Skip),
             (6, VehicleBranch::Stepped),
         ];
