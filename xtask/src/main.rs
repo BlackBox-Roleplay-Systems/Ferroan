@@ -460,6 +460,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask parcel-info generate|verify
        cargo xtask prim-count generate|verify
        cargo xtask return generate|verify
+       cargo xtask land-buy generate|verify
        cargo xtask oar-assets generate|verify
        cargo xtask oar-settings generate|verify
        cargo xtask environment-module generate|verify
@@ -604,6 +605,8 @@ fn main() -> ExitCode {
         ["prim-count", "verify"] => access_oracle::run("prim-count", "PrimCountOracle", false),
         ["return", "generate"] => access_oracle::run("return", "ReturnOracle", true),
         ["return", "verify"] => access_oracle::run("return", "ReturnOracle", false),
+        ["land-buy", "generate"] => access_oracle::run("land-buy", "LandBuyOracle", true),
+        ["land-buy", "verify"] => access_oracle::run("land-buy", "LandBuyOracle", false),
         ["oar-assets", "generate"] => access_oracle::run("oar-assets", "OarAssetsOracle", true),
         ["oar-assets", "verify"] => access_oracle::run("oar-assets", "OarAssetsOracle", false),
         ["oar-settings", "generate"] => {
