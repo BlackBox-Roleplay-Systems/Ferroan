@@ -1021,9 +1021,10 @@ public static class Program
             });
 
         // The settings the `cap full` row's write leaves (its snapshot: the
-        // ten fields after `SetRegionInfobyCap` on a fresh object). The
-        // direction-A reopen test writes that same map and reopens the store
-        // it left; this line is the pin's block for the result.
+        // ten fields after `SetRegionInfobyCap` on a fresh object). This line
+        // is the pin's block for that row's result; the direction-A reopen
+        // test writes the same ten keys with the agent limit moved off the
+        // fresh default and reads the `cap_write_alt` line below.
         Case(
             "cap_write",
             s =>
@@ -1033,6 +1034,27 @@ public static class Program
                 s.AllowDamage = true;
                 s.AllowLandResell = false;
                 s.AgentLimit = 40;
+                s.ObjectBonus = 1.5;
+                s.Maturity = 1;
+                s.RestrictPushing = true;
+                s.AllowLandJoinDivide = true;
+                s.BlockShowInSearch = true;
+            },
+            null);
+
+        // The direction-A reopen test's own write: the cap's full map's ten
+        // values with the agent limit at 55, off the fresh default's 40, so a
+        // save that drops the key reddens the test's dump and packet compares
+        // instead of matching the default row a dropped write leaves behind.
+        Case(
+            "cap_write_alt",
+            s =>
+            {
+                s.BlockTerraform = true;
+                s.BlockFly = true;
+                s.AllowDamage = true;
+                s.AllowLandResell = false;
+                s.AgentLimit = 55;
                 s.ObjectBonus = 1.5;
                 s.Maturity = 1;
                 s.RestrictPushing = true;
