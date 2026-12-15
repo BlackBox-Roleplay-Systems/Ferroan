@@ -2117,6 +2117,34 @@ fn drive_held(
         Some(PostRef::Object(object)) => Some(object.clone()),
         _ => None,
     };
+    // The running event's detect array, published for the frame to answer
+    // the ten `llDetected*` pose and touch-surface reads from (Q494). The
+    // pin reads it off the running event (`LSLSystemAPI.cs` 5198) and sets
+    // that event when a handler starts (`RuntimeState.DoEvent` 468), so the
+    // publication is made here — before the drive, where the head is still
+    // the queue's front and the handler has not run — and replaced per
+    // delivered head:
+    //
+    //   * an object head publishes the records the post carried, the array
+    //     the pin's `ConvertDetectParams` stored on the posted event;
+    //   * a head of another kind publishes the empty array, as the pin's
+    //     timer, listen, remote-data and dataserver posts carry no detect
+    //     data, so a read in those handlers answers the invalid record;
+    //   * no head publishes nothing. That is a drive resuming a handler the
+    //     queue holds no event for — a sleep's park, a slice — and the
+    //     pin's `RunningEvent` stands across the park, so the array the
+    //     parked event published is still what a read answers.
+    //
+    // The clone is bounded by the cap `post_object` checked before it
+    // admitted the post (`POST_DETECT_RECORDS`), and the entry retires with
+    // the session where `runtime.forget` runs.
+    match held.posted.front() {
+        Some(PostRef::Object(object)) => {
+            runtime.publish_detect(SessionId::Item(item), object.detect.clone());
+        }
+        Some(_) => runtime.publish_detect(SessionId::Item(item), DetectVars::empty()),
+        None => {}
+    }
     // The drive runs under the session's scene-call context (Q432c): a
     // scene call the drive's script makes is answered by the bridge the
     // region frame installed, for the part the session belongs to and the

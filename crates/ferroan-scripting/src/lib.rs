@@ -173,9 +173,9 @@ fn hold_replace_refusal_lock() -> std::sync::MutexGuard<'static, ()> {
 
 pub use codec::{MigrateArrays, MigrateReader, Value, Values, migrate_text, read_migrate_arrays};
 pub use detect::{
-    DETECT_TYPE_ACTIVE, DETECT_TYPE_AGENT, DETECT_TYPE_OS_NPC, DETECT_TYPE_PASSIVE,
-    DETECT_TYPE_SCRIPTED, DetectRecord, DetectVars, NIL_KEY, TOUCH_INVALID_FACE,
-    TOUCH_INVALID_TEXCOORD,
+    DETECT_TYPE_ACTIVE, DETECT_TYPE_AGENT, DETECT_TYPE_OS_NPC,
+    DETECT_TYPE_PASSIVE, DETECT_TYPE_SCRIPTED, DETECT_ZERO_ROTATION, DetectRecord, DetectVars,
+    NIL_KEY, TOUCH_INVALID_FACE, TOUCH_INVALID_TEXCOORD,
 };
 pub use executor::{
     ASSET_BYTES, CHANGED_REGION_START, CHUNK_BYTES, DEFAULT_MEMORY_LIMIT, ExecError, Executor,

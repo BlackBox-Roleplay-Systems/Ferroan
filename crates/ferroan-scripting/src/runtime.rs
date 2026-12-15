@@ -40,12 +40,31 @@
 //! same epoch the thread's monotonic readings use, so a frozen recording
 //! reads exactly and a live region reads the thread's own clock.
 //!
+//! Q494 (P4.G11.2, detected pose and touch geometry) publishes a second
+//! per-session map through the same door, and for the same reason: the ten
+//! `llDetected*` pose and touch-surface reads answer from the running
+//! event's detect array (`LSLSystemAPI.cs` 5198's
+//! `m_thisScript?.ScriptState?.RunningEvent?.DetectVars`), which lives on
+//! the script thread with the posted queue and not with the scene. The
+//! thread publishes the array where a drive hands an object event's head to
+//! its handler and the frame answers the ten reads from it. The two maps
+//! differ in one rule that matters: a mark's absence is the internal
+//! mismatch [`SharedRuntime::runtime_s`] documents and the frame refuses,
+//! while a detect array's absence is the pin's own `RunningEvent == null`
+//! and the frame answers the invalid record
+//! (`DetectVars`' out-of-range defaults, `detect.rs`).
+//!
 //! The map is bounded by the session bounds it mirrors: a mark goes in
 //! where a session is admitted and comes out where the session comes out,
 //! so it holds no more entries than the thread holds sessions, and those
 //! are what `script.region-held` and `script.rezzed` bound
 //! (docs/LIMITS.md). The map carries no bound of its own and adds no
-//! limit id.
+//! limit id. The detect map is bounded the same way and by the post's own
+//! record cap beside it: [`SharedRuntime::publish_detect`] runs only for a
+//! live session's drive, [`SharedRuntime::forget`] and
+//! [`SharedRuntime::clear`] retire its entries, and each entry holds at most
+//! the `POST_DETECT_RECORDS` records one post admitted, the cap
+//! `ScriptThread::post_object` checks before it copies.
 //!
 //! The retiring paths, named, because the claim above is only as good as
 //! the list and "the derez" is not on it. A held (`SessionId::Item`) mark
@@ -81,6 +100,7 @@ use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 use std::time::Instant;
 
+use crate::detect::DetectVars;
 use crate::scene::SessionId;
 
 /// The frozen clock's "not frozen" value. [`SharedClock::now_ms`] reads
@@ -164,6 +184,7 @@ impl SharedClock {
 pub struct SharedRuntime {
     clock: SharedClock,
     marks: Mutex<HashMap<SessionId, RuntimeMark>>,
+    detects: Mutex<HashMap<SessionId, Arc<DetectVars>>>,
 }
 
 impl SharedRuntime {
@@ -171,6 +192,7 @@ impl SharedRuntime {
         Arc::new(Self {
             clock: SharedClock::new(epoch),
             marks: Mutex::new(HashMap::new()),
+            detects: Mutex::new(HashMap::new()),
         })
     }
 
@@ -208,6 +230,44 @@ impl SharedRuntime {
     pub fn forget(&self, id: SessionId) {
         let mut marks = self.lock_marks();
         marks.remove(&id);
+        // Q494's published detect array goes with the mark: the two maps
+        // hold the same session ids and are retired by the same calls, so a
+        // frame reads no dead session's records however the thread ended
+        // (the entry above's list).
+        self.lock_detects().remove(&id);
+    }
+
+    /// Publish the detect array the session's running event carries (Q494):
+    /// the thread calls this where a drive hands an object event's head to
+    /// its handler, and the frame answers the ten `llDetected*` pose and
+    /// touch-surface reads from it.
+    ///
+    /// The pin's own read is `m_thisScript?.ScriptState?.RunningEvent
+    /// ?.DetectVars` (`LSLSystemAPI.cs` 5198), and `RunningEvent` is set
+    /// when a handler starts (`RuntimeState.DoEvent` 468) and cleared nowhere
+    /// else but a reset (429) and a restore (200): it is **not** dropped when
+    /// the handler finishes. So this publication replaces the previous one
+    /// per delivered object event and is left standing across everything
+    /// else — a sleep's park and resume, a slice, an event the state has no
+    /// handler for — exactly as the pin's read does. A session that has
+    /// published nothing answers the invalid record, which is what the pin
+    /// answers with `RunningEvent == null`.
+    ///
+    /// Bounded by the same session bounds the marks mirror: an entry goes in
+    /// where a live session's drive publishes one and comes out where
+    /// [`Self::forget`] retires it, and each entry holds at most the records
+    /// one post admitted (`POST_DETECT_RECORDS`, checked at the post before
+    /// the copy), so the map adds no bound and no limit id of its own.
+    pub fn publish_detect(&self, id: SessionId, detect: DetectVars) {
+        let mut detects = self.lock_detects();
+        detects.insert(id, Arc::new(detect));
+    }
+
+    /// The detect array the session's running event carries, or `None` when
+    /// it has published none — the pin's `RunningEvent == null`, which reads
+    /// as the invalid record and not as a refusal.
+    pub fn detect(&self, id: SessionId) -> Option<Arc<DetectVars>> {
+        self.lock_detects().get(&id).cloned()
     }
 
     /// Drop every mark. The thread runs it twice: on `Command::Stop`, and
@@ -219,6 +279,7 @@ impl SharedRuntime {
     pub fn clear(&self) {
         let mut marks = self.lock_marks();
         marks.clear();
+        self.lock_detects().clear();
     }
 
     /// The session's run time in seconds at the clock's reading now, or
@@ -268,6 +329,12 @@ impl SharedRuntime {
 
     fn lock_marks(&self) -> std::sync::MutexGuard<'_, HashMap<SessionId, RuntimeMark>> {
         self.marks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn lock_detects(&self) -> std::sync::MutexGuard<'_, HashMap<SessionId, Arc<DetectVars>>> {
+        self.detects
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
