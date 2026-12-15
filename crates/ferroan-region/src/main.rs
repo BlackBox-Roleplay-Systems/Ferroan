@@ -2281,6 +2281,12 @@ fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> SceneAnswer
             east,
             north,
         } => queued(frame.parcel_divide(agent, west, south, east, north)),
+        SceneCall::ParcelReturnObjects {
+            local_id,
+            return_type,
+            owner_ids,
+            task_ids,
+        } => queued(frame.parcel_return_objects(agent, local_id, return_type, owner_ids, task_ids)),
         SceneCall::ObjectDeselect(local_ids) => queued(frame.object_deselect(local_ids)),
         SceneCall::EconomyDataRequest => queued(frame.economy_data_request(agent)),
         SceneCall::MoneyBalance {
