@@ -606,9 +606,15 @@ mod tests {
     /// the worker made the calls and on what it posted back.
     #[derive(Clone)]
     struct MockResponse {
-        /// The `GETFOLDERFORTYPE` answer (the trash); empty answers
-        /// `RESULT False`, the null the arm alerts on (350-353).
+        /// The `GETFOLDERFORTYPE` answer (the trash); `None` answers
+        /// `RESULT False`, the refusal the connector folds into the null the
+        /// arm alerts on (350-353).
         trash: Arc<Mutex<Option<String>>>,
+        /// The status that answer carries: `200` on the refusal and the found
+        /// roads, and `500` in the test that drives the transport failure —
+        /// the decline's one read whose failure the pin's connector does not
+        /// catch (348, `docs/found/Q665.md`'s outage entry).
+        trash_status: Arc<Mutex<u16>>,
         /// The `GETITEM` answers by item id; an id the map lacks answers
         /// `RESULT False`, the connector's null (536-561).
         items: Arc<Mutex<HashMap<Uuid, String>>>,
@@ -629,6 +635,7 @@ mod tests {
         fn new() -> Self {
             Self {
                 trash: Arc::new(Mutex::new(None)),
+                trash_status: Arc::new(Mutex::new(200)),
                 items: Arc::new(Mutex::new(HashMap::new())),
                 folders: Arc::new(Mutex::new(HashMap::new())),
                 contents: Arc::new(Mutex::new(HashMap::new())),
@@ -653,6 +660,62 @@ mod tests {
 
     fn lock<T>(cell: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
         cell.lock().unwrap_or_else(|poison| poison.into_inner())
+    }
+
+    /// The lines a capturing subscriber wrote, as `terrain_save.rs`'s and the
+    /// scene frame's log tests read them. The decline's two trash roads answer
+    /// the same alert and make the same calls, so the worker's own log line is
+    /// the only thing that tells them apart from outside.
+    #[derive(Clone)]
+    struct CapturedLines(Arc<Mutex<Vec<u8>>>);
+
+    impl std::io::Write for CapturedLines {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for CapturedLines {
+        type Writer = CapturedLines;
+
+        fn make_writer(&'a self) -> CapturedLines {
+            self.clone()
+        }
+    }
+
+    /// Install a capturing subscriber as this thread's default and hand back
+    /// its buffer with the guard that keeps it installed. The runtime is
+    /// current-thread, so the awaited call is polled on this thread and its
+    /// events reach this subscriber; a global install would be process-wide
+    /// state shared with every other test in the binary, and one subscriber
+    /// per process is all there is.
+    fn capture() -> (Arc<Mutex<Vec<u8>>>, tracing::subscriber::DefaultGuard) {
+        let lines = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(CapturedLines(Arc::clone(&lines)))
+            .finish();
+        (
+            Arc::clone(&lines),
+            tracing::subscriber::set_default(subscriber),
+        )
+    }
+
+    fn captured(lines: &Arc<Mutex<Vec<u8>>>) -> String {
+        String::from_utf8(
+            lines
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .clone(),
+        )
+        .expect("the subscriber formats UTF-8")
     }
 
     fn result_reply(success: bool) -> String {
@@ -849,6 +912,12 @@ mod tests {
                         .unwrap();
                     let body = String::from_utf8_lossy(&bytes).into_owned();
                     lock(&mock.recorded).push(body.clone());
+                    // The status the `GETFOLDERFORTYPE` test asked for: 200 on
+                    // the refusal and the found roads, and 500 on the outage
+                    // road, which no body can drive — the XML reader folds a
+                    // bad document into the empty map `check_return` reads as
+                    // false, so an unparseable answer takes the null road too.
+                    let mut status = axum::http::StatusCode::OK;
                     let reply = if body.contains("METHOD=GETITEM") {
                         let id = form_uuid(&body, "ID");
                         lock(&mock.items)
@@ -856,7 +925,11 @@ mod tests {
                             .cloned()
                             .unwrap_or_else(|| result_reply(false))
                     } else if body.contains("METHOD=GETFOLDERFORTYPE") {
-                        lock(&mock.trash).clone().unwrap_or_default()
+                        status = axum::http::StatusCode::from_u16(*lock(&mock.trash_status))
+                            .unwrap_or(axum::http::StatusCode::INTERNAL_SERVER_ERROR);
+                        lock(&mock.trash)
+                            .clone()
+                            .unwrap_or_else(|| result_reply(false))
                     } else if body.contains("METHOD=GETFOLDERCONTENT") {
                         let folder = form_uuid(&body, "FOLDER");
                         if lock(&mock.refused).contains(&folder) {
@@ -878,7 +951,7 @@ mod tests {
                         // discards the answer, so this is always true.
                         result_reply(true)
                     };
-                    (axum::http::StatusCode::OK, reply)
+                    (status, reply)
                 }
             })
         };
@@ -1076,6 +1149,71 @@ mod tests {
         assert!(
             matches!(&outcome, ResponseOutcome::Alert(text) if text == TRASH_NOT_FOUND),
             "the missing trash is the first alert: {outcome:?}"
+        );
+    }
+
+    /// The missing trash is the connector's null and not an outage. The
+    /// service's `RESULT False` answer folds into `Ok(None)` — `check_return`
+    /// reads a refusal as the refusal it is — and the arm alerts on that road
+    /// (350-353) with nothing logged. The outage test below asserts the line
+    /// this one asserts is absent, so neither arm passes for the other's road;
+    /// the session id is a real one here because the read comes first and the
+    /// order test above already drives the zero session.
+    #[tokio::test]
+    async fn a_missing_trash_alerts_on_the_caught_null_road_and_logs_no_outage() {
+        let mock = MockResponse::new();
+        let (lines, _capture) = capture();
+        let (_base, client) = mock_service(mock.clone()).await;
+        let outcome = decline(&job(DIALOG_INVENTORY_DECLINED, COPY_ITEM, None), &client).await;
+        assert_eq!(
+            mock.methods(),
+            ["METHOD=GETFOLDERFORTYPE"],
+            "the null ends the arm before the copy read"
+        );
+        assert!(
+            matches!(&outcome, ResponseOutcome::Alert(text) if text == TRASH_NOT_FOUND),
+            "the caught null is the alert the pin raises at 351: {outcome:?}"
+        );
+        let out = captured(&lines);
+        assert!(
+            !out.contains("the trash-folder read failed"),
+            "a refused read is not a failed one, so the arm logs no outage; what it logged was: {out}"
+        );
+    }
+
+    /// The trash read is the decline's one read whose transport failure the
+    /// pin's connector does not catch: 348 reaches `MakeRequest` bare, unlike
+    /// `GetItem` (536-561) and `GetFolder` (630-650) beside it, so at the pin
+    /// an outage throws out of the module and the acceptor is told nothing,
+    /// while Ferroan's client answers `Err` and the arm folds it into the same
+    /// alert on its own logged road (`docs/found/Q665.md`'s outage entry). A
+    /// 500 drives that arm; an unparseable body does not, because the XML
+    /// reader folds a bad document into the empty map `check_return` reads as
+    /// false and the arm takes the null road above.
+    #[tokio::test]
+    async fn an_out_during_the_trash_read_alerts_on_the_logged_outage_road() {
+        let mock = MockResponse::new();
+        *lock(&mock.trash_status) = 500;
+        let (lines, _capture) = capture();
+        let (_base, client) = mock_service(mock.clone()).await;
+        let outcome = decline(&job(DIALOG_INVENTORY_DECLINED, COPY_ITEM, None), &client).await;
+        assert_eq!(
+            mock.methods(),
+            ["METHOD=GETFOLDERFORTYPE"],
+            "the outage ends the arm before the copy read"
+        );
+        assert!(
+            matches!(&outcome, ResponseOutcome::Alert(text) if text == TRASH_NOT_FOUND),
+            "the arm folds the outage into the missing trash's alert: {outcome:?}"
+        );
+        let out = captured(&lines);
+        assert!(
+            out.contains("the trash-folder read failed"),
+            "the outage road logs the failure the pin's throw leaves nobody to log: {out}"
+        );
+        assert!(
+            out.contains(&ACTOR.to_string()),
+            "the line names the acceptor whose read failed: {out}"
         );
     }
 
