@@ -1006,7 +1006,11 @@ mod tests {
             panic!("a NaN rotation must be refused");
         };
         assert_eq!(answer.refusal, Some(Refusal::InvalidRotation));
-        assert_eq!(answer.error.as_deref(), Some(ERROR_INVALID_POSITION));
+        // 6533: `RezRotationIsNaN` shouts this and no delay.
+        assert_eq!(
+            answer.error.as_deref(),
+            Some("Unable to create requested object. Position is invalid.")
+        );
         assert_eq!(answer.sleep_ms, 0);
     }
 
@@ -1040,7 +1044,11 @@ mod tests {
             panic!("a position past the limit must be refused");
         };
         assert_eq!(answer.refusal, Some(Refusal::Distance));
-        assert_eq!(answer.error.as_deref(), Some(ERROR_DISTANCE));
+        // 6468: the 10 m rule's own text.
+        assert_eq!(
+            answer.error.as_deref(),
+            Some("Unable to create requested object. Position exceeds 10m distance limit.")
+        );
         assert_eq!(answer.sleep_ms, 0);
     }
 
@@ -1376,6 +1384,79 @@ mod tests {
             plan.placed[0].group.parts[0].die_at_edge,
             "3446–3449 set the part's own flag"
         );
+        // The pin's stored object document carries no script at all, so the
+        // plan over it is empty: the recording's three success sections each
+        // hold `rez scripts 0`, counted from the group's parts' LSL inventory
+        // rows. The walk's positive case is the test below, which the fixture
+        // cannot supply.
+        assert!(
+            plan.scripts.is_empty(),
+            "the pin's document carries no LSL item"
+        );
+    }
+
+    /// `script_items`' three rules, which the pin's own document cannot show:
+    /// `AddInventoryItem` files a row under `m_scripts` only when its `InvType`
+    /// is LSL (`SceneObjectPartInventory.cs` 1088–1092), `CreateScriptInstances`
+    /// walks that set (369–387), and the walk the plan copies takes the parts in
+    /// group order and the rows in inventory order within each.
+    #[test]
+    fn the_script_walk_takes_only_lsl_items_in_part_order() {
+        let scripts = script_items(&two_part_group());
+        assert_eq!(
+            scripts
+                .iter()
+                .map(|item| (item.part, item.item, item.name.as_str(), item.running))
+                .collect::<Vec<_>>(),
+            vec![
+                (
+                    Uuid::from_u128(0x7001),
+                    Uuid::from_u128(0x8001),
+                    "root-script",
+                    true
+                ),
+                (
+                    Uuid::from_u128(0x7002),
+                    Uuid::from_u128(0x8002),
+                    "child-script",
+                    false
+                ),
+            ],
+            "the two notes are not scripts, and the order is the parts' order"
+        );
+    }
+
+    /// One root and one child, each holding one LSL row and one note.
+    fn two_part_group() -> crate::ObjectGroup {
+        let mut root = crate::xml::blank_part();
+        root.uuid = Uuid::from_u128(0x7001);
+        root.items = vec![script_row("root-script", 0x8001, true), note()];
+        let mut child = crate::xml::blank_part();
+        child.uuid = Uuid::from_u128(0x7002);
+        child.parent_id = 1;
+        child.items = vec![note(), script_row("child-script", 0x8002, false)];
+        crate::ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![root, child],
+        }
+    }
+
+    /// An LSL inventory row, the type `AddInventoryItem` files under `m_scripts`.
+    fn script_row(name: &str, item_id: u128, running: bool) -> InventoryItem {
+        let mut item = task_item(name, 0, PERM_COPY);
+        item.item_id = Uuid::from_u128(item_id);
+        item.asset_id = Uuid::from_u128(0x9000 + item_id);
+        item.inv_type = crate::INV_TYPE_LSL;
+        item.running = running;
+        item
+    }
+
+    /// A row that is not a script: `INV_TYPE_OBJECT`, which the walk skips
+    /// whatever its asset type, the filter being on the type and not on the
+    /// asset (`SceneObjectPartInventory.cs` 1088).
+    fn note() -> InventoryItem {
+        task_item("a-note", crate::take::ASSET_TYPE_OBJECT, PERM_COPY)
     }
 
     /// The stored-scene round trip the row asks for: the group [`plan`] produces
@@ -1494,11 +1575,17 @@ mod tests {
         );
         assert_eq!(
             Refusal::InvalidRotation.error("box", "Prim", [0.0; 3]),
-            Some(ERROR_INVALID_POSITION.to_owned())
+            // 6533, hardcoded: the constant is the implementation's and would
+            // stay green against a wrong port of it.
+            Some("Unable to create requested object. Position is invalid.".to_owned())
         );
         assert_eq!(
             Refusal::Distance.error("box", "Prim", [0.0; 3]),
-            Some(ERROR_DISTANCE.to_owned())
+            // 6468, likewise.
+            Some(
+                "Unable to create requested object. Position exceeds 10m distance limit."
+                    .to_owned()
+            )
         );
         assert_eq!(Refusal::JobQueue.error("box", "Prim", [0.0; 3]), None);
 
