@@ -6,12 +6,12 @@
 //! A separate test binary, and one test inside it, both on purpose, for the
 //! reason `crates/ferroan-http/tests/built_query_readout.rs` gives: `ferroan_diag`'s
 //! counters are process global and cargo runs the tests of one binary in parallel
-//! threads. `src/bot_persistence.rs`'s own test module holds six tests that drive
+//! threads. `src/bot_persistence.rs`'s own test module holds seven tests that drive
 //! a cap to its limit — the parcel, owner and region boundary pairs, the order
-//! case, the zero-and-negative case and the fixture comparison — so a delta
-//! measured inside that module counts their hits as well. That is not
-//! theoretical: the first parallel run of this measurement read two readouts for
-//! its one refusal and failed.
+//! case, the zero-and-negative case, the cap-slot release and the fixture
+//! comparison — so a delta measured inside that module counts their hits as
+//! well. That is not theoretical: the first parallel run of this measurement
+//! read two readouts for its one refusal and failed.
 //!
 //! One test measuring all three caps in sequence gives each delta exactly one.
 //! The three ids are raised in exactly one place, `capacity`'s refusal loop, so
