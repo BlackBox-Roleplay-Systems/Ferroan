@@ -809,24 +809,6 @@ mod tests {
         assert!(router.take(item).is_none(), "one line, one event");
     }
 
-    /// The count [`ferroan_diag`] carries for one limit and action, read off
-    /// `metrics()`. The counter is process-global and libtest runs sibling
-    /// tests in one process together, so a test that needs its own hit samples
-    /// it before and after and asserts the rise: an exact value races a sibling,
-    /// and an `any(starts_with)` cannot fail at all when the hit is the one the
-    /// test is about to cause.
-    fn limit_hits(limit: &str, action: &str) -> u64 {
-        let needle = format!(r#"ferroan_limit_hits_total{{limit="{limit}",action="{action}"}} "#);
-        for line in ferroan_diag::metrics().lines() {
-            if let Some(rest) = line.strip_prefix(&needle)
-                && let Ok(count) = rest.trim().parse::<u64>()
-            {
-                return count;
-            }
-        }
-        0
-    }
-
     /// Q630: an NPC's line is cut on the viewer's side exactly as a viewer's own
     /// is — `ChatModule.DeliverChatToAvatars` keeps the first 1000 UTF-16 code
     /// units past 1100 (260–261), and `publish_agent` reaches the same
@@ -838,6 +820,14 @@ mod tests {
     /// pin's). The two bounds interlock and this is the seam: a port that
     /// dropped the cut from `publish_agent`, or that let a long line through to
     /// the listens, fails here.
+    ///
+    /// The drop's readout is not counted here. `ferroan_diag`'s counters are
+    /// process-global and libtest runs this module's tests in one process
+    /// together, so a before/after delta counts a sibling's hits as well and a
+    /// rise proves no more than that some drop reported. The readout is pinned
+    /// in `tests/npc_chat_drop_readout.rs`, a separate test binary with one
+    /// test inside it, where the delta across the one call is exactly this
+    /// call's.
     #[test]
     fn an_npc_line_past_1100_utf16_units_is_cut_for_the_viewer_and_reaches_no_listen() {
         // The interlock is arithmetic, not luck, and the compile-time tie keeps
@@ -867,7 +857,6 @@ mod tests {
             [0.0; 3],
             &long,
         );
-        let before = limit_hits("script.listen-text-bytes", "drop");
         deliver_npc_chat(&hub.audience(), &here, &mut router, &chat);
 
         let bound = seat.rx.try_recv().expect("the viewer heard it");
@@ -883,11 +872,6 @@ mod tests {
         assert!(
             router.take(item).is_none(),
             "the line is past the listen's text bound and reaches no listen"
-        );
-        let after = limit_hits("script.listen-text-bytes", "drop");
-        assert!(
-            after > before,
-            "the drop left no readout: {before} -> {after}"
         );
     }
 
