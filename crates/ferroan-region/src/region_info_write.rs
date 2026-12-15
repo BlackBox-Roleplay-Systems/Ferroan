@@ -2721,17 +2721,33 @@ mod tests {
         drop(dir);
     }
 
-    /// The `RegionInfo` packets one feed holds, in queue order (Q622).
-    fn region_infos(
+    /// One take of a feed, split into the `RegionInfo` packets and the
+    /// `RegionHandshake` packets it holds, each in queue order (Q622).
+    ///
+    /// `take_avatar_packets` is destructive, so a test cannot read the two
+    /// kinds with two calls on one feed: the second sees the empty queue the
+    /// first left behind, and an assertion on it can never fail. A water write
+    /// that reused Q621's `sendRegionHandshakeToAll` tail — the one departure
+    /// the row's criterion forbids — would then pass a test that read the two
+    /// kinds one at a time. Taking the feed once and classifying the whole
+    /// batch is what makes "753-755 send no handshake on this path" a claim
+    /// this test can lose.
+    fn fan_out(
         feed: &ferroan_scene::terse::ViewerFeed,
-    ) -> Vec<ferroan_protocol::msgs::RegionInfo> {
-        feed.take_avatar_packets(usize::MAX)
-            .into_iter()
-            .filter_map(|packet| match packet {
-                AvatarPacket::RegionInfo(info) => Some(*info),
-                _ => None,
-            })
-            .collect()
+    ) -> (
+        Vec<ferroan_protocol::msgs::RegionInfo>,
+        Vec<ferroan_protocol::msgs::RegionHandshake>,
+    ) {
+        let mut infos = Vec::new();
+        let mut handshakes = Vec::new();
+        for packet in feed.take_avatar_packets(usize::MAX) {
+            match packet {
+                AvatarPacket::RegionInfo(info) => infos.push(*info),
+                AvatarPacket::RegionHandshake(handshake) => handshakes.push(*handshake),
+                _ => {}
+            }
+        }
+        (infos, handshakes)
     }
 
     /// The stored row once it satisfies `wanted`, read afresh on every pass.
@@ -2841,25 +2857,21 @@ mod tests {
         .unwrap();
         let mut seen_one = Vec::new();
         let mut seen_two = Vec::new();
+        let mut hand_one = 0_usize;
+        let mut hand_two = 0_usize;
+        // One take per feed per pass, classifying the whole batch: a second
+        // read of the same feed would see the empty queue the first left
+        // behind, and the handshake count would be a claim nothing could lose.
         wait_for(|| {
-            seen_one.extend(region_infos(&feed_one));
-            seen_two.extend(region_infos(&feed_two));
+            let (infos, sent) = fan_out(&feed_one);
+            seen_one.extend(infos);
+            hand_one += sent.len();
+            let (infos, sent) = fan_out(&feed_two);
+            seen_two.extend(infos);
+            hand_two += sent.len();
             (seen_one.len() == 1 && seen_two.len() == 1).then_some(())
         })
         .await;
-        for (seen, feed) in [(&seen_one, &feed_one), (&seen_two, &feed_two)] {
-            assert_eq!(seen.len(), 1, "one packet per open client");
-            assert_eq!(
-                seen[0].region_info.water_height, 100.0,
-                "730 clamps to the panel maximum, not the property's 8000"
-            );
-            assert_eq!(seen[0].region_info.terrain_raise_limit, 20.0);
-            assert_eq!(seen[0].region_info.terrain_lower_limit, -30.0);
-            assert!(
-                handshakes(feed).is_empty(),
-                "753-755 send no handshake on this path"
-            );
-        }
 
         // `Save()` (754) put all of it on the row, and the fields the write
         // does not name keep the row's values.
@@ -2877,6 +2889,29 @@ mod tests {
             row.terrain_start_heights, before.terrain_start_heights,
             "the water write leaves the elevations alone"
         );
+
+        // The packet claims, on the data one take per feed produced. 754 runs
+        // after 753 on the same job, so the row above is a barrier for the
+        // fan-out, and this last take closes the window a 5 ms poll leaves
+        // between `send_region_info_to_all`'s two sends: a handshake that
+        // landed one poll late is counted here rather than missed by both
+        // readers.
+        let (extra_one, late_one) = fan_out(&feed_one);
+        let (extra_two, late_two) = fan_out(&feed_two);
+        seen_one.extend(extra_one);
+        seen_two.extend(extra_two);
+        hand_one += late_one.len();
+        hand_two += late_two.len();
+        for (seen, hand) in [(&seen_one, hand_one), (&seen_two, hand_two)] {
+            assert_eq!(seen.len(), 1, "one packet per open client");
+            assert_eq!(
+                seen[0].region_info.water_height, 100.0,
+                "730 clamps to the panel maximum, not the property's 8000"
+            );
+            assert_eq!(seen[0].region_info.terrain_raise_limit, 20.0);
+            assert_eq!(seen[0].region_info.terrain_lower_limit, -30.0);
+            assert_eq!(hand, 0, "753-755 send no handshake on this path");
+        }
 
         // 728-729: a value that is not a number returns before the first
         // assignment, so it neither stores nor fans out. The job behind it is
@@ -2902,9 +2937,13 @@ mod tests {
             row.terrain_raise_limit, 20.0,
             "the refusal stored nothing and the write after it changed only the water"
         );
-        let refused = region_infos(&feed_one);
+        let (refused, refused_sent) = fan_out(&feed_one);
         assert_eq!(refused.len(), 1, "the refusal fanned out no packet");
         assert_eq!(refused[0].region_info.water_height, 10.0);
+        assert!(
+            refused_sent.is_empty(),
+            "the write after the refusal carries no handshake either"
+        );
         drop(dir);
     }
 
