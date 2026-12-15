@@ -107,10 +107,10 @@
 //! `OpenMetaverse.Types/UtilsConversions.cs` 2750-2758): `val <= 0` answers
 //! 0, `val >= 1.0f` answers 255, and otherwise the byte cast of `255 * val`
 //! — a float product truncated toward zero, so `0.5` answers `7F` and
-//! `0.3` the `4C` of 76.5, while a NaN — which both comparisons pass —
-//! answers the 0 the byte cast gives on both runtimes. The recording
-//! (`fixtures/script-oracle/pen-color.txt`) pins the truncation and the
-//! two clamps.
+//! `0.3` the `4C` of 76.5, while a NaN — which satisfies neither
+//! comparison — reaches the byte cast, which answers 0 on both runtimes.
+//! The recording (`fixtures/script-oracle/pen-color.txt`) pins the
+//! truncation and the two clamps.
 //!
 //! The recording is written by `tools/script-oracle` from the pin's engine,
 //! and `crates/ferroan-scripting/tests/pen_color_replay.rs` replays the
@@ -156,8 +156,9 @@ pub(crate) fn os_set_pen_color_alpha(draw_list: &[u8], color: [f32; 3], alpha: f
 
 /// `Utils.FloatZeroOneToByte` (`UtilsConversions.cs` 2750-2758): the clamp
 /// pair, then the byte cast of the float product. The cast truncates toward
-/// zero on both runtimes, and a NaN — which passes both comparisons —
-/// answers the byte cast's 0 on both, so no arm of its own is needed.
+/// zero on both runtimes, and a NaN — which satisfies neither comparison —
+/// reaches the cast and answers its 0 on both, so no arm of its own is
+/// needed.
 fn float_zero_one_to_byte(value: f32) -> u8 {
     if value <= 0.0 {
         return 0;
@@ -228,7 +229,7 @@ mod tests {
         }
     }
 
-    /// The NaN's byte: both comparisons pass it through and the cast answers
+    /// The NaN's byte: neither comparison catches it, so the cast answers
     /// 0 on both runtimes — the host probe and the saturating cast agree.
     #[test]
     fn the_nan_component_answers_the_casts_zero() {
