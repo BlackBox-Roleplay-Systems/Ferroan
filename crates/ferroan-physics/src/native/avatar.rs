@@ -2252,8 +2252,9 @@ impl RegionScene {
 
     /// `MoveOutOfCapsule` (3283-3296): hold the body back for this step by what
     /// it would gain on the avatar meanwhile, and left clear of the capsule.
-    /// The pin gives it nine parameters (3283); they are kept as they are, so
-    /// the port's signature answers the C# one line for line.
+    /// The pin gives it seven parameters, the record among them (3283); this
+    /// takes the record's two capsule fields as their own arguments, so eight
+    /// named ones, and the lint counts nine with `self`.
     #[allow(clippy::too_many_arguments)]
     fn move_out_of_capsule(
         &mut self,
@@ -2317,6 +2318,9 @@ impl RegionScene {
     /// `FinishCharacterContacts` describes. Changes the object's velocity and
     /// gives the avatar its push. Returns how far the object is to be held back
     /// for this step, since the avatar takes its share only on its next one.
+    /// The pin gives it nine parameters (3424) and this keeps all nine — the
+    /// record as its own slot's index, the other body as its mass — so the
+    /// lint counts ten with `self`.
     #[allow(clippy::too_many_arguments)]
     fn strike(
         &mut self,
@@ -2578,9 +2582,9 @@ impl RegionScene {
 
     /// `SomethingNearer` (3700-3715): whether a surface facing the body's motion
     /// lies in its way nearer than `reach` — then Jolt meets that first. What
-    /// the body only slides along is not in its way. The pin gives it eight
-    /// parameters (3700); they are kept as they are, so the port's signature
-    /// answers the C# one line for line.
+    /// the body only slides along is not in its way. The pin gives it seven
+    /// parameters, its `uint self` becoming `self_id` (3700), so the named
+    /// ones match and the lint counts eight with `self`.
     #[allow(clippy::too_many_arguments)]
     fn something_nearer(
         &mut self,
