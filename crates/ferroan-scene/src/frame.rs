@@ -35594,6 +35594,11 @@ mod tests {
         for selection in [
             (0, 0, 256, 256),
             (0, 0, 300, 256),
+            // The degenerate pair: North at or below South with East saturated
+            // at `i32::MAX`, which `divide_bound` answers for a +Inf field, and
+            // which the pre-walk bound refuses without counting the outer range
+            // (docs/found/Q649.md).
+            (0, 0, i32::MAX, 0),
             (1, 0, 3, 4),
             (8, 8, 9, 9),
         ] {

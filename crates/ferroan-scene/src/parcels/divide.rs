@@ -145,9 +145,12 @@ impl ParcelMap {
     /// (`ModifyLandBitmapSquare` 1391-1398).
     ///
     /// `None` is every return the pin makes before it stores anything: the
-    /// first gate, a parcel the caller may not edit, a selection that is not a
-    /// proper subset of one parcel, and a selection that holds no whole cell.
-    /// The pin sends no alert on any of them, and neither does this.
+    /// first gate, a parcel the caller may not edit, a selection not wholly
+    /// inside the region — the pin throws on a point past the edge (1031-1038)
+    /// and its `Area <= 0` guard (1288-1289) refuses the empty bitmap an empty
+    /// range yields — a selection that is not a proper subset of one parcel,
+    /// and a selection that holds no whole cell. The pin sends no alert on any
+    /// of them, and neither does this.
     pub fn subdivided(
         &self,
         west: i32,
@@ -193,14 +196,39 @@ impl ParcelMap {
         // 1245-1262: every point of the selection has to be in the same parcel.
         // The count is in square metres and the walk sits inside a catch, so a
         // point past the region edge — where GetLandObject throws — returns.
-        // The bounds check inside the walk is what bounds it: x and y each stop
-        // at the region edge, so one packet walks at most the region's square
-        // metres — 16,777,216 points at the 4096 m `terrain.edge` allows and
-        // 65,536 at the 256 m the fixture uses. That is sixteen times a region's
-        // cells, the walk counting metres and the grid counting fours. No cap of
-        // Ferroan's sits on top of the region's side: a span cap would refuse
-        // divides the pin admits, and the pin walks the same selection at the
-        // same cost, so `terrain.edge` is the whole of the bound.
+        //
+        // The bound is established here, before the walk, and not inside it.
+        // The per-point check bounds the walk only while the inner range runs:
+        // a packet can send North <= South — `divide_bound` saturates +Inf to
+        // `i32::MAX`, so East alone reaches 2 147 483 647 — and the empty inner
+        // range would leave the outer loop counting with no region check at
+        // all. The debug codegen counts all of them; the release codegen
+        // happens to hoist the invariant emptiness test above the loop and skip
+        // it, which is the optimiser's choice and not a bound — docs/found/
+        // Q649.md carries both measurements and the mutation proof. The pin
+        // stores nothing for the class either way: the empty walk leaves area 0
+        // and the empty bitmap's `Area <= 0` guard (1288-1289) refuses it.
+        // Resolving the region's shape once and refusing a selection not wholly
+        // inside it is the same observable, and it bounds the walk by the
+        // region's square metres — 16,777,216 points at the 4096 m
+        // `terrain.edge` allows and 65,536 at the 256 m the fixture uses. That
+        // is sixteen times a region's cells, the walk counting metres and the
+        // grid counting fours. No cap of Ferroan's sits on top of the region's
+        // side: a span cap would refuse divides the pin admits, and the pin
+        // walks the same selection at the same cost, so `terrain.edge` is the
+        // whole of the bound.
+        //
+        // The start-point read above put west and south inside already; the
+        // four terms are the whole rectangle in one predicate.
+        let (size_x, size_y) = shape(self)?;
+        if i64::from(west) < 0
+            || i64::from(south) < 0
+            || i64::from(east) > size_x
+            || i64::from(north) > size_y
+        {
+            return None;
+        }
+
         let mut area: i64 = 0;
         for x in west..east {
             for y in south..north {
@@ -420,9 +448,10 @@ fn land_at(map: &ParcelMap, x: i32, y: i32) -> Option<&Parcel> {
 /// outer and y inner as the C# loops run them, because `UpdateGeometryValues`
 /// takes its last cell and its centre point in that order.
 ///
-/// `None` is a bound the selection walk cannot have reached: the walk refuses
-/// a point past the region edge first, so an east or north bound past the grid
-/// never gets here. The check bounds the write rather than trusting that.
+/// `None` is a bound the caller's pre-walk check cannot have passed:
+/// `subdivided` refuses a selection not wholly inside the region before it
+/// walks, so an east or north bound past the grid never gets here. The check
+/// bounds the write rather than trusting that.
 fn selection_cells(
     map: &ParcelMap,
     west: i32,
@@ -788,6 +817,73 @@ mod tests {
         assert!(divide(&map, OWNER, &OPEN, (8, 8, 9, 9)).is_none());
         assert!(divide(&map, OWNER, &OPEN, (64, 64, 32, 32)).is_none());
         assert_eq!(map.parcels().len(), 1, "nothing was stored");
+    }
+
+    /// The walk's bound is established before the walk, not inside it: the
+    /// per-point `land_at` refusal only bounds the outer loop while the inner
+    /// range runs, and `divide_bound` saturates a packet's +Inf East at
+    /// `i32::MAX`, so `North <= South` with that East would leave the outer
+    /// loop counting 2 147 483 647 times with no region check at all — the
+    /// debug codegen counts all of them, and the release codegen's hoisted
+    /// emptiness guard is no contract (docs/found/Q649.md measures both).
+    /// The pin stores nothing for the class — the empty walk leaves area 0 and
+    /// the `Area <= 0` guard at 1288-1289 refuses the empty bitmap — so the
+    /// pre-check's refusal is the same observable, and the elapsed bound is
+    /// what tells the two apart: two seconds against the fixed refusal's O(1)
+    /// and the walk-only codegen's tens of seconds in debug. Removing the
+    /// pre-check reddens the elapsed assertion in debug; the release codegen
+    /// masks that mutant — its hoisted emptiness guard makes the mutant's walk
+    /// cost µs there too — so two outcome assertions carry the release
+    /// profile: `(0, 0, 257, 4)`, east one metre past the edge, refuses where
+    /// a port that clipped only the walk to the region would divide it, its
+    /// `selection_cells` accepting east one cell over, and the pin refuses it
+    /// because the point at 256 throws (1031-1038); `(0, 0, 300, 4)` is the
+    /// non-degenerate member of the class, an inner range that runs with the
+    /// east bound past the edge. The positive case below is the other edge:
+    /// east exactly at the exclusive bound must still divide, which a `>=`
+    /// off-by-one refuses.
+    #[test]
+    fn a_selection_not_wholly_inside_the_region_refuses_without_walking() {
+        let map = cover();
+        for selection in [
+            // North equal to South: the inner range is empty and the outer
+            // count is the packet's alone.
+            (0, 0, i32::MAX, 0),
+            // North below South, both bounds inside the region.
+            (0, 100, i32::MAX, 50),
+            // The same with the start away from the corner.
+            (200, 200, i32::MAX, 0),
+            // The non-degenerate half: the inner range runs and the east
+            // bound is past the edge — 300 wide, and one metre past it.
+            (0, 0, 300, 4),
+            (0, 0, 257, 4),
+        ] {
+            let started = std::time::Instant::now();
+            assert!(
+                divide(&map, OWNER, &OPEN, selection).is_none(),
+                "{selection:?} stores nothing, as the pin does"
+            );
+            let elapsed = started.elapsed();
+            assert!(
+                elapsed < std::time::Duration::from_secs(2),
+                "{selection:?} refused in {elapsed:?} — the walk ran unbounded"
+            );
+        }
+        assert_eq!(map.parcels().len(), 1, "nothing was stored");
+        // East exactly at the region edge is inside: the exclusive end stops
+        // the walk one metre short, and the strip divides — 256 m by 4 m is
+        // 1024 square metres, 64 cells of sixteen, all in row 0.
+        let outcome =
+            divide(&map, OWNER, &OPEN, (0, 0, 256, 4)).expect("the edge strip subdivides");
+        assert_eq!(outcome.created.area, 1024);
+        assert!(
+            outcome.map.contains_point(2, 2, 2),
+            "the strip's cell is cut's"
+        );
+        assert!(
+            outcome.map.contains_point(1, 2, 250),
+            "the rest stays the parent's"
+        );
     }
 
     /// 1299-1311: a landing point the selection took is the parent's no more,
