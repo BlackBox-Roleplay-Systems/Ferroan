@@ -147,10 +147,13 @@ extern "C" {
  * 1 STATE_ENTRY, 2 STATE_EXIT, 3 CHANGED, 4 TIMER, 5 LISTEN, 6 REMOTE_DATA,
  * and the nine object events Q272 delivers: 7 TOUCH_START, 8 TOUCH,
  * 9 TOUCH_END, 10 COLLISION_START, 11 COLLISION, 12 COLLISION_END,
- * 13 LAND_COLLISION_START, 14 LAND_COLLISION, 15 LAND_COLLISION_END, and
+ * 13 LAND_COLLISION_START, 14 LAND_COLLISION, 15 LAND_COLLISION_END,
  * 16 DATASERVER (Q375; the lane's own dataserver events report it too, the
  * code having been 0 — unreported — until the row, and 8 having been Q272's
- * TOUCH by the time this merge landed). The minimum event delay's post entry
+ * TOUCH by the time this merge landed), and 17 ON_REZ (Q450b: the rez's own
+ * post, which the pin raises with the load — `PhloxExecutionScheduler.cs`
+ * 542-549 at Pin10 `7dbaf74dd6` — and which a region start never carries).
+ * The minimum event delay's post entry
  * (P4.10) takes the TOUCH_START and CHANGED codes as its two posted stimulus
  * kinds, and the drive report's handler starts name their events with the same
  * codes, so the Rust side never reads the engine's own event numbers. The pin
@@ -174,6 +177,7 @@ extern "C" {
 #define FERROAN_RAN_LAND_COLLISION 14
 #define FERROAN_RAN_LAND_COLLISION_END 15
 #define FERROAN_RAN_DATASERVER 16
+#define FERROAN_RAN_ON_REZ 17
 
 /* Bytes one saved thread payload may carry, saved out and restored in. Keep
  * these equal to STATE_BYTES in src/executor.rs. The pin caps the state an
@@ -270,10 +274,22 @@ typedef struct FerroanUrlBridge {
  * One fresh region start of one LSL script. Compiles the source, builds the
  * image and instantiates the script, and keeps them in the returned handle:
  * the queued events are the state_entry every fresh start posts plus changed
- * when the default state handles it. run != 0 also drives the start sequence
- * as far as it goes: the staged main, then the pending state bits (a state
- * change runs the departing state's state_exit when the engine pended it and
- * commits with the engine's nextState()), then the posted changed while no
+ * when the start brings an arrival change (a non-zero `change`) and the
+ * default state handles it. `start_parameter` and `post_on_rez` are the
+ * rez's two load facts (the pin's `PhloxLoadRequest.StartParam` and
+ * `PostOnRez`, `PhloxEngine.cs` OnRezScript at Pin10 `7dbaf74dd6`): the
+ * instance keeps `start_parameter` for its whole life — the pin's
+ * `ScriptState.StartParameter`, `PhloxExecutionScheduler.cs` 368, which
+ * `llGetStartParameter` (Q508) will read — and a non-zero `post_on_rez`
+ * posts the `on_rez` with it after `state_entry` and before the changed
+ * (542-549), whether or not the state handles it: the pin posts unconditionally
+ * and the delivery drops a post no handler takes, and a state change takes
+ * the pending post with it. A region start passes `post_on_rez` 0 and a
+ * zero `change`, and runs no `on_rez` and no changed. run != 0 also drives
+ * the start sequence as far as it goes: the staged main, then the pending
+ * state bits (a state change runs the departing state's state_exit when the
+ * engine pended it and commits with the engine's nextState()), then the
+ * posted on_rez while the load posted one, then the posted changed while no
  * state change dropped it. A script the engine holds asleep is parked:
  * *sleep reports the seconds and *finished is 0; the host serves the sleep
  * and calls ferroan_executor_region_continue. run == 0 leaves the script
@@ -326,12 +342,14 @@ typedef struct FerroanUrlBridge {
  * counter back drained.
  */
 FerroanRegion *ferroan_executor_region_open(const uint8_t *source, size_t len, int32_t change,
-                                            int run, float sim_fps, float time_dilation,
+                                            int32_t start_parameter, int post_on_rez, int run,
+                                            float sim_fps, float time_dilation,
                                             uint8_t *says, size_t says_cap, size_t *says_len,
                                             int *truncated, int *trunc_says, int *trunc_bytes,
                                             size_t *trunc_observed, int *queued_state_entry,
-                                            int *queued_changed, int *ran_state_entry,
-                                            int *ran_changed, float *sleep, int *finished,
+                                            int *queued_changed, int *queued_on_rez,
+                                            int *ran_state_entry, int *ran_changed,
+                                            int *ran_on_rez, float *sleep, int *finished,
                                             int *killed, int *min_delay_ms, int *start_count,
                                             int *start_events, int *start_floors,
                                             int *state_changed, int *timer_requested,
@@ -392,8 +410,9 @@ int ferroan_executor_region_continue(FerroanRegion *region, float sim_fps, float
                                      uint8_t *says, size_t says_cap, size_t *says_len,
                                      int *truncated, int *trunc_says, int *trunc_bytes,
                                      size_t *trunc_observed, int *queued_state_entry,
-                                     int *queued_changed, int *ran_state_entry,
-                                     int *ran_changed, float *sleep, int *finished,
+                                     int *queued_changed, int *queued_on_rez,
+                                     int *ran_state_entry, int *ran_changed,
+                                     int *ran_on_rez, float *sleep, int *finished,
                                      int *min_delay_ms, int *start_count,
                                      int *start_events, int *start_floors,
                                      int *state_changed, int *head_outcome,
@@ -428,8 +447,9 @@ int ferroan_executor_region_post(FerroanRegion *region, int32_t kind, int32_t ar
                                  uint8_t *says, size_t says_cap, size_t *says_len,
                                  int *truncated, int *trunc_says, int *trunc_bytes,
                                  size_t *trunc_observed, int *queued_state_entry,
-                                 int *queued_changed, int *ran_state_entry,
-                                 int *ran_changed, float *sleep, int *finished,
+                                 int *queued_changed, int *queued_on_rez,
+                                 int *ran_state_entry, int *ran_changed,
+                                 int *ran_on_rez, float *sleep, int *finished,
                                  int *min_delay_ms, int *start_count,
                                  int *start_events, int *start_floors,
                                  int *state_changed, int *timer_requested,

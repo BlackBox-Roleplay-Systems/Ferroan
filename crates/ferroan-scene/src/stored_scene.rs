@@ -2404,11 +2404,19 @@ impl StoredScene {
     /// position, including when that part stores a nonzero offset. A child is
     /// the group position plus the root rotation of its offset. A removed id
     /// is absent.
+    ///
+    /// The uuid resolves as [`Self::local_of_uuid`] does — the stored map
+    /// first, the runtime layer second — because the pin's object say reads
+    /// the speaker off the script's own host part as it says
+    /// (`LSLSystemAPI.cs` 670-677, `HostSimChat`: `m_host.AbsolutePosition`,
+    /// `m_host.Name`, `m_host.UUID`), and a prim rezzed in this session is a
+    /// live part whose script says under it, existing only in the runtime
+    /// layer until the next backup. Before Q450b no say could come from such
+    /// a part: region starts ran stored items only, and the rez worker's
+    /// first rezzed script say reached nobody through a lookup that answered
+    /// `None` for it.
     pub(crate) fn speaker(&self, uuid: Uuid) -> Option<([f32; 3], String, Uuid)> {
-        let local_id = *self.by_uuid.get(&uuid)?;
-        if self.hidden(local_id) {
-            return None;
-        }
+        let local_id = self.local_of_uuid(uuid)?;
         {
             // A runtime linkset member or solo reports its live state against
             // its live root (Q71).
@@ -2929,6 +2937,39 @@ impl StoredScene {
         }
         let entry = self.parts.get(*self.by_local_id.get(&local_id)?)?;
         self.groups.get(entry.group)?.parts.get(entry.part).cloned()
+    }
+
+    /// One task-inventory item, the part that holds it and the group's root,
+    /// as the live layers hold them now (Q450b): [`Self::live_part`]'s own
+    /// order — the runtime set first, a rezzed object's script among them,
+    /// then the posed overlay and the admitted groups the region start
+    /// walks. The root is the part itself when it is one (`parent_id` 0),
+    /// else the live part its `parent_id` names, and `None` when no layer
+    /// holds that root — a linkset member whose root is gone, which the
+    /// start's gate facts then answer with the nil host, as
+    /// `crate::region_start::gate_facts` answers for a rootless group.
+    /// `None` overall when no layer holds the part, a hidden one, or an item
+    /// the part no longer carries: the pin re-reads the item at the start
+    /// (`m_items.TryGetValue`, `SceneObjectPartInventory.cs` 500-513) and
+    /// the frame answers `Stopped` for what that finds nothing.
+    pub(crate) fn live_item(
+        &self,
+        part_id: Uuid,
+        item_id: Uuid,
+    ) -> Option<(ObjectPart, Option<ObjectPart>, InventoryItem)> {
+        let local_id = self.local_of_uuid(part_id)?;
+        let part = self.live_part(local_id)?;
+        let item = part
+            .items
+            .iter()
+            .find(|item| item.item_id == item_id)?
+            .clone();
+        let root = if part.parent_id == 0 {
+            Some(part.clone())
+        } else {
+            self.live_part(part.parent_id)
+        };
+        Some((part, root, item))
     }
 
     /// The stored media list length of one live part, read by reference so a
@@ -9003,6 +9044,103 @@ mod inertia_tests {
             "the cell text is the recorded ToXml2"
         );
     }
+
+    /// `live_item` (Q450b), the frame's start re-read: a part rezzed in this
+    /// session reads from the runtime set, with the live root carried beside
+    /// it — the part itself for a root, the layer's part for a child — and
+    /// `None` as its root for a child whose root no layer holds. A part no
+    /// layer holds, and an item the held part no longer carries, answer
+    /// `None`, as the pin's `TryGetValue` finds nothing
+    /// (`SceneObjectPartInventory.cs` 500-513).
+    #[test]
+    fn the_live_item_reads_the_rezzed_part_and_its_root() {
+        let mut root = case_part([128.0, 128.0, 26.0], [0.0, 0.0, 0.0, 1.0], 0);
+        root.uuid = Uuid::from_u128(0x5730_0101);
+        root.local_id = 0x5730_0101;
+        let mut item = crate::xml::blank_item(1);
+        item.item_id = Uuid::from_u128(0x5730_0102);
+        item.inv_type = crate::region_start::INV_TYPE_LSL;
+        root.items.push(item);
+        let linkset = LinksetUpdateFlags::from_parts(&root, &[]);
+        let update = StoredPrimUpdate::from_rez(&root, &linkset, root.local_id, false);
+        let mut next = 20u32;
+        let scene = StoredScene::admit(
+            Arc::new(Vec::new()),
+            None,
+            crate::PhysicsScaleLimits::default(),
+            true,
+            false,
+            || {
+                let id = next;
+                next += 1;
+                id
+            },
+        );
+        scene.insert_runtime(root, update, FULL_UPDATE, false);
+
+        // The root itself: the root is the part.
+        let (part, live_root, found) = scene
+            .live_item(Uuid::from_u128(0x5730_0101), Uuid::from_u128(0x5730_0102))
+            .expect("the rezzed part and its item are live");
+        assert_eq!(part.uuid, Uuid::from_u128(0x5730_0101));
+        assert_eq!(found.item_id, Uuid::from_u128(0x5730_0102));
+        assert_eq!(live_root.map(|root| root.uuid), Some(part.uuid));
+
+        // A child part resolves its root through the live layers.
+        let mut child = case_part([130.0, 128.0, 26.0], [0.0, 0.0, 0.0, 1.0], 0);
+        child.uuid = Uuid::from_u128(0x5730_0103);
+        child.local_id = 0x5730_0103;
+        child.parent_id = 0x5730_0101;
+        let mut child_item = crate::xml::blank_item(1);
+        child_item.item_id = Uuid::from_u128(0x5730_0104);
+        child_item.inv_type = crate::region_start::INV_TYPE_LSL;
+        child.items.push(child_item);
+        let child_linkset = LinksetUpdateFlags::from_parts(&child, &[]);
+        let child_update =
+            StoredPrimUpdate::from_rez(&child, &child_linkset, child.local_id, false);
+        scene.insert_runtime(child, child_update, FULL_UPDATE, false);
+        let (part, live_root, found) = scene
+            .live_item(Uuid::from_u128(0x5730_0103), Uuid::from_u128(0x5730_0104))
+            .expect("the rezzed child and its item are live");
+        assert_eq!(part.uuid, Uuid::from_u128(0x5730_0103));
+        assert_eq!(found.item_id, Uuid::from_u128(0x5730_0104));
+        assert_eq!(
+            live_root.map(|root| root.uuid),
+            Some(Uuid::from_u128(0x5730_0101)),
+            "the child's root comes from the live layer"
+        );
+
+        // A child whose root no layer holds: the part and the item still
+        // answer, the root answers `None` — the gate then drives the session
+        // with the nil host, as the pin's rootless group refuses.
+        let mut rootless = case_part([132.0, 128.0, 26.0], [0.0, 0.0, 0.0, 1.0], 0);
+        rootless.uuid = Uuid::from_u128(0x5730_0105);
+        rootless.local_id = 0x5730_0105;
+        rootless.parent_id = 0x5730_01FF;
+        let mut rootless_item = crate::xml::blank_item(1);
+        rootless_item.item_id = Uuid::from_u128(0x5730_0106);
+        rootless.items.push(rootless_item);
+        let rootless_linkset = LinksetUpdateFlags::from_parts(&rootless, &[]);
+        let rootless_update =
+            StoredPrimUpdate::from_rez(&rootless, &rootless_linkset, rootless.local_id, false);
+        scene.insert_runtime(rootless, rootless_update, FULL_UPDATE, false);
+        let (_, live_root, _) = scene
+            .live_item(Uuid::from_u128(0x5730_0105), Uuid::from_u128(0x5730_0106))
+            .expect("the rootless child answers its own part");
+        assert_eq!(live_root, None, "no layer holds the root");
+
+        // A part no layer holds, and an item the held part no longer carries.
+        assert!(
+            scene
+                .live_item(Uuid::from_u128(0x5730_01FF), Uuid::from_u128(0x5730_0102))
+                .is_none()
+        );
+        assert!(
+            scene
+                .live_item(Uuid::from_u128(0x5730_0101), Uuid::from_u128(0x5730_010F))
+                .is_none()
+        );
+    }
 }
 
 #[cfg(test)]
@@ -9628,6 +9766,50 @@ mod link_runtime_tests {
         assert_eq!(position, [80.0, 80.0, 43.0]);
         assert_eq!(name, "live solo");
         assert_eq!(owner, Uuid::from_u128(99));
+    }
+
+    /// A part only the runtime layer holds — one rezzed in this session, with
+    /// a fresh `ResetIDs` uuid the stored map never saw and `insert_runtime`
+    /// never registers — answers the speaker lookup with its live state
+    /// (Q450b). The rez worker's first rezzed script says ride
+    /// `object_say` → this lookup, and the stored map alone answered `None`
+    /// for such a part, so no say of a fresh rez ever built a packet.
+    #[test]
+    fn a_speaker_reads_a_part_only_the_runtime_layer_holds() {
+        let mut rezzed = crate::xml::blank_part();
+        rezzed.uuid = Uuid::from_u128(0x5730_0201);
+        rezzed.local_id = 0x5730_0201;
+        rezzed.group_position = [128.0, 128.0, 26.0];
+        rezzed.name = "fresh rez".to_owned();
+        rezzed.owner_id = Uuid::from_u128(77);
+        let mut next = 30u32;
+        let scene = StoredScene::admit(
+            Arc::new(Vec::new()),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            || {
+                let id = next;
+                next += 1;
+                id
+            },
+        );
+        let linkset = LinksetUpdateFlags::from_parts(&rezzed, &[]);
+        let update = StoredPrimUpdate::from_rez(&rezzed, &linkset, rezzed.local_id, false);
+        scene.insert_runtime(rezzed, update, FULL_UPDATE, false);
+
+        // The runtime-only part answers with its live group position, name
+        // and owner — the values the say packet carries.
+        let (position, name, owner) = scene
+            .speaker(Uuid::from_u128(0x5730_0201))
+            .expect("the rezzed part speaks");
+        assert_eq!(position, [128.0, 128.0, 26.0]);
+        assert_eq!(name, "fresh rez");
+        assert_eq!(owner, Uuid::from_u128(77));
+
+        // A uuid no layer holds still answers `None`.
+        assert!(scene.speaker(Uuid::from_u128(0x5730_02FF)).is_none());
     }
 }
 

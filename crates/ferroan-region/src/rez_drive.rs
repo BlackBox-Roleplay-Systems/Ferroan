@@ -39,8 +39,12 @@
 //! library (`InventoryAccessModule.cs` 908–914), fetches its asset
 //! (950–975), hands the item, the asset and the packet's ray to the frame's
 //! [`TerrainFrame::rez_from_inventory`], which runs the plan the rez oracle
-//! records, and deletes a consumed no-copy item
-//! (`DoPostRezWhenFromItem`, 1319–1330). C# runs each rez on the packet's own
+//! records, starts the rezzed object's scripts (Q450b: the pin's
+//! `CreateScriptInstances` at `InventoryAccessModule.cs` 1114 posts each
+//! LSL item's `on_rez` through the load, and the worker starts the seeds
+//! the frame's answer carries before it deletes), and deletes a consumed
+//! no-copy item (`DoPostRezWhenFromItem`, 1319–1330) only after the seeds
+//! are under way, the pin's order. C# runs each rez on the packet's own
 //! handler thread and unqueued; the queue is Ferroan's bound
 //! (`region.inventory-rez-jobs`), and a job the queue refuses or the worker
 //! drops leaves the item in the folder.
@@ -54,14 +58,17 @@
 //! worker: a rez in flight is abandoned the way the pin's handler thread dies
 //! with the process.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
-use ferroan_scene::TerrainFrame;
 use ferroan_scene::inventory_rez::{RezAsset, RezFromInventory, RezItem, RezObjectRequest};
+use ferroan_scene::{
+    EngineLayout, RegionScriptItem, RegionScriptOutcome, RegionSink, TerrainFrame,
+};
 use uuid::Uuid;
 
 use crate::inventory::{InvItem, InventoryClient};
 use crate::library::{Library, LibraryItem};
+use crate::region_scripts::StartChat;
 use crate::remote_asset::AssetClient;
 
 /// Spawn the one rez worker. The inbox comes from
@@ -69,6 +76,15 @@ use crate::remote_asset::AssetClient;
 /// region's `Permissions.PropagatePermissions()` and
 /// `Permissions.BypassPermissions()` answers, and `region_name` the scene
 /// name the per-object refusal alert quotes.
+///
+/// The script facts (Q450b): `engines` is the region's engine layout, as the
+/// region-start walk's is; `scripts_disabled` the stored
+/// `RegionSettings.DisableScripts` answer the pin's `CreateScriptInstance`
+/// gates on (`SceneObjectPartInventory.cs` 494); and `chat` the started
+/// items' chat route, which the rezzed object's `on_rez` says ride. The
+/// route is the region's, shared with the region-start walk under the
+/// region's mutex; `None` — a region without a frame, which has no rez
+/// queue either — starts the scripts with a sink that drops their notes.
 #[allow(clippy::too_many_arguments)]
 pub fn spawn(
     frame: Arc<TerrainFrame>,
@@ -79,6 +95,9 @@ pub fn spawn(
     propagate: bool,
     bypass: bool,
     region_name: String,
+    engines: EngineLayout,
+    scripts_disabled: bool,
+    chat: Option<Arc<Mutex<StartChat>>>,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         run(
@@ -90,6 +109,9 @@ pub fn spawn(
             propagate,
             bypass,
             region_name,
+            engines,
+            scripts_disabled,
+            chat,
         )
         .await;
     })
@@ -105,6 +127,9 @@ async fn run(
     propagate: bool,
     bypass: bool,
     region_name: String,
+    engines: EngineLayout,
+    scripts_disabled: bool,
+    chat: Option<Arc<Mutex<StartChat>>>,
 ) {
     while let Some(request) = inbox.recv().await {
         rez_job(
@@ -116,6 +141,9 @@ async fn run(
             propagate,
             bypass,
             &region_name,
+            &engines,
+            scripts_disabled,
+            chat.as_ref(),
         )
         .await;
     }
@@ -132,6 +160,9 @@ async fn rez_job(
     propagate: bool,
     bypass: bool,
     region_name: &str,
+    engines: &EngineLayout,
+    scripts_disabled: bool,
+    chat: Option<&Arc<Mutex<StartChat>>>,
 ) {
     let RezObjectRequest {
         agent,
@@ -204,22 +235,30 @@ async fn rez_job(
         bypass,
         region_name: region_name.to_owned(),
     };
-    let consumed = match frame.rez_from_inventory(agent, rez) {
+    let answer = match frame.rez_from_inventory(agent, rez) {
         Ok(pending) => match pending.wait().await {
-            Ok(consumed) => consumed,
+            Ok(answer) => answer,
             Err(error) => {
                 tracing::warn!(
                     "ferroan-region: the frame stopped before the rez of item {delete_id} finished: {error}"
                 );
-                false
+                return;
             }
         },
         Err(error) => {
             tracing::warn!("ferroan-region: the rez of item {delete_id} was not queued: {error}");
-            false
+            return;
         }
     };
-    if !consumed {
+    // The pin's order (`InventoryAccessModule.cs` 1114 before
+    // `DoPostRezWhenFromItem`'s delete at 1319–1330): the rezzed object's
+    // scripts start first — the door's `CreateScriptInstances` posts each
+    // LSL item's `on_rez` through the load with the start parameter 0 — and
+    // a consumed item is deleted only after its seeds are under way.
+    if !answer.seeds.is_empty() {
+        start_rez_scripts(frame, assets, engines, scripts_disabled, chat, answer.seeds).await;
+    }
+    if !answer.consumed {
         return;
     }
     // `DoPostRezWhenFromItem` (1319–1330): the no-copy item is deleted for
@@ -237,6 +276,159 @@ async fn rez_job(
             "ferroan-region: deleting the consumed item {delete_id} failed: {error}; it stays in the folder"
         ),
     }
+}
+
+/// Start the rezzed object's scripts through the frame's rez door
+/// ([`TerrainFrame::start_rez_script`], Q450b), one seed at a time in the
+/// object's inventory order — the pin's `m_scripts` order
+/// (`SceneObjectPartInventory.cs` 369-387). Each seed's asset is fetched
+/// here, as the region-start walk fetches each loaded item's
+/// (`region_scripts.rs`): a fetch failure skips the item with the walk's
+/// own text, and an absent asset with the pin's `StoreScriptError` shape
+/// ("asset ID {0} could not be found",
+/// `SceneObjectPartInventory.cs` 536-544). The door posts the load the
+/// agent-inventory rez posts: `state_entry`, then `on_rez` with the start
+/// parameter the door passes — 0, `InventoryAccessModule.cs` 1114 — and no
+/// arrival changed (`ArrivalChange`'s `NewRez` default,
+/// `PhloxExecutionScheduler.cs` 619-638). The parcel allows the script
+/// until Phase 5 supplies parcel script rules, as the walk's answer does.
+///
+/// `scripts_disabled` is the stored `RegionSettings.DisableScripts`: the
+/// pin's `CreateScriptInstance` returns before starting the item
+/// (`SceneObjectPartInventory.cs` 494), so the seeds are counted and passed
+/// over with one info line, as the walk's gate does — and the consumed
+/// delete still follows, the rez itself having happened.
+async fn start_rez_scripts(
+    frame: &TerrainFrame,
+    assets: &AssetClient,
+    engines: &EngineLayout,
+    scripts_disabled: bool,
+    chat: Option<&Arc<Mutex<StartChat>>>,
+    seeds: Vec<RegionScriptItem>,
+) {
+    if scripts_disabled {
+        tracing::info!(
+            "ferroan-region: rez: scripts disabled by region settings; {} LSL items not started",
+            seeds.len()
+        );
+        return;
+    }
+    let mut started = 0usize;
+    let mut paused = 0usize;
+    let mut stopped = 0usize;
+    let mut missing = 0usize;
+    let mut failed = 0usize;
+    let mut refused = 0usize;
+    let mut yengine_only = 0usize;
+    for seed in seeds {
+        let fetched = assets.get_asset(seed.asset_id).await;
+        let outcome = match fetched {
+            // The service failed: a transport failure, an oversized reply
+            // or a malformed document, kept apart from the absent asset so
+            // the operator can tell why the scripts did not start, as the
+            // walk's records are (`remote_asset.rs` distinguishes the two).
+            Err(_) => RegionScriptOutcome::FetchFailed,
+            // The service answered that the asset is absent, empty or nil:
+            // the pin's `StoreScriptError` skip.
+            Ok(None) => RegionScriptOutcome::MissingAsset,
+            Ok(Some(data)) => {
+                // The chat route is the region's, shared with the
+                // region-start walk; the lock is held only to build the
+                // sink, never across an await. A region without a route
+                // (which has no rez queue either) starts the scripts with
+                // a sink that drops their notes.
+                let sink: RegionSink = match chat {
+                    Some(chat) => chat
+                        .lock()
+                        .unwrap_or_else(|poison| poison.into_inner())
+                        .sink(seed.part_id, seed.item_id),
+                    None => Box::new(|_| {}),
+                };
+                match frame.start_rez_script(seed, &data, true, sink, engines.clone(), 0) {
+                    Ok(pending) => pending
+                        .wait()
+                        .await
+                        .unwrap_or_else(|error| RegionScriptOutcome::Refused(error.to_string())),
+                    Err(error) => RegionScriptOutcome::Refused(error.to_string()),
+                }
+            }
+        };
+        match &outcome {
+            RegionScriptOutcome::Started {
+                ran_state_entry,
+                ran_on_rez,
+                says,
+                says_truncated,
+                finished,
+                ..
+            } => {
+                started += 1;
+                tracing::debug!(
+                    "ferroan-region: rez: item {} state_entry={ran_state_entry} on_rez={ran_on_rez} says={}{}{}",
+                    seed.item_id,
+                    says.len(),
+                    if *says_truncated { " (truncated)" } else { "" },
+                    if *finished {
+                        String::new()
+                    } else {
+                        " (parked; engine holds the drive)".to_owned()
+                    },
+                );
+            }
+            RegionScriptOutcome::Paused {
+                queued_state_entry,
+                queued_changed,
+                queued_on_rez,
+            } => {
+                paused += 1;
+                tracing::info!(
+                    "ferroan-region: rez: item {} paused by the parcel, events queued (state_entry={queued_state_entry} changed={queued_changed} on_rez={queued_on_rez})",
+                    seed.item_id,
+                );
+            }
+            RegionScriptOutcome::Stopped => {
+                stopped += 1;
+            }
+            RegionScriptOutcome::MissingAsset => {
+                missing += 1;
+                tracing::warn!(
+                    "ferroan-region: rez: asset ID {} could not be found for item {}",
+                    seed.asset_id,
+                    seed.item_id,
+                );
+            }
+            RegionScriptOutcome::FetchFailed => {
+                failed += 1;
+                tracing::warn!(
+                    "ferroan-region: rez: asset service failed for asset ID {} item {}",
+                    seed.asset_id,
+                    seed.item_id,
+                );
+            }
+            RegionScriptOutcome::Refused(reason) => {
+                refused += 1;
+                tracing::warn!(
+                    "ferroan-region: rez: item {} refused: {reason}",
+                    seed.item_id,
+                );
+            }
+            // The script thread already reported it once under
+            // `script.yengine-only`; the summary only counts it.
+            RegionScriptOutcome::YEngineOnly(_) => {
+                yengine_only += 1;
+            }
+        }
+    }
+    tracing::info!(
+        "ferroan-region: rez: {} started, {} paused, {} stopped, {} missing assets, {} fetch failures, {} refused, {} only YEngine can compile",
+        started,
+        paused,
+        stopped,
+        missing,
+        failed,
+        refused,
+        yengine_only,
+    );
 }
 
 /// The item as the rez reads it, with the owner overwritten as
@@ -298,15 +490,19 @@ mod tests {
     use std::sync::Mutex;
     use std::time::Duration;
 
+    use ferroan_client::{ChatAudience, ChatListener};
     use ferroan_config::Config;
     use ferroan_scene::parcels::test_parcel_cover;
     use ferroan_scene::terse::{ViewerFeed, ViewerUpdate};
     use ferroan_scene::{
-        ASSET_TYPE_OBJECT, AvatarLook, DeleteRights, ObjectGroup, PhysicsScaleLimits, Presence,
-        ViewerLink, blank_part, to_original_xml,
+        ASSET_TYPE_OBJECT, AvatarLook, BackupPolicy, DefaultParcel, DeleteRights, ObjectGroup,
+        ObjectStoreKind, PhysicsScaleLimits, Presence, QueuedBackup, ViewerLink, blank_part,
+        open_objects, to_original_xml,
     };
     use ferroan_testkit::TempDir;
     use ferroan_types::{PERM_ALL_AND_EXPORT, PERM_MOVE, PERM_TRANSFER};
+
+    use crate::region_scripts::start_loaded_scripts;
 
     const AGENT: Uuid = Uuid::from_u128(1);
     const ITEM_ID: Uuid = Uuid::from_u128(0x51);
@@ -372,12 +568,23 @@ mod tests {
         Fails,
     }
 
+    /// The configured script asset's answer: `(id, LSL bytes)` for the id the
+    /// service holds (Q450b), as [`MockRez::script`].
+    type ScriptAnswer = Arc<Mutex<Option<(Uuid, Vec<u8>)>>>;
+
     #[derive(Clone)]
     struct MockRez {
         mode: Arc<Mutex<ItemMode>>,
         asset_missing: Arc<Mutex<bool>>,
         /// Every request path and body, in order.
         recorded: Arc<Mutex<Vec<(String, String)>>>,
+        /// The object asset's data override for `ASSET_ID` (Q450b's
+        /// scripted object); `None` serves `asset_data()`.
+        object: Arc<Mutex<Option<Vec<u8>>>>,
+        /// The configured script asset (id, LSL bytes) the service answers
+        /// for its id (Q450b's seed fetch); an id it does not hold is an
+        /// asset the service lacks.
+        script: ScriptAnswer,
     }
 
     impl MockRez {
@@ -464,6 +671,8 @@ mod tests {
             mode: Arc::new(Mutex::new(mode)),
             asset_missing: Arc::new(Mutex::new(false)),
             recorded: Arc::new(Mutex::new(Vec::new())),
+            object: Arc::new(Mutex::new(None)),
+            script: Arc::new(Mutex::new(None)),
         });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
@@ -482,16 +691,43 @@ mod tests {
                         {
                             return (axum::http::StatusCode::NOT_FOUND, Vec::new());
                         }
+                        // The object's own asset — its override when one is
+                        // configured — and the configured script asset for
+                        // its id (Q450b's seed fetch); any other id is an
+                        // asset the service lacks.
+                        let served = if path == ASSET_ID.to_string() {
+                            let data = services
+                                .object
+                                .lock()
+                                .unwrap_or_else(|poison| poison.into_inner())
+                                .clone();
+                            Some((
+                                ASSET_ID,
+                                "box".to_owned(),
+                                ASSET_TYPE_OBJECT as i8,
+                                data.unwrap_or_else(asset_data),
+                            ))
+                        } else {
+                            services
+                                .script
+                                .lock()
+                                .unwrap_or_else(|poison| poison.into_inner())
+                                .as_ref()
+                                .map(|(id, data)| (*id, "script".to_owned(), 10i8, data.clone()))
+                        };
+                        let Some((id, name, type_code, data)) = served else {
+                            return (axum::http::StatusCode::NOT_FOUND, Vec::new());
+                        };
                         let asset = ferroan_services::Asset {
-                            id: ASSET_ID,
-                            name: "box".into(),
+                            id,
+                            name,
                             description: String::new(),
-                            type_code: ASSET_TYPE_OBJECT as i8,
+                            type_code,
                             local: false,
                             temporary: false,
                             creator_id: AGENT.to_string(),
                             flags: 0,
-                            data: asset_data(),
+                            data,
                             upload_attempts: 0,
                         };
                         (
@@ -551,22 +787,25 @@ mod tests {
     }
 
     /// A frame with the owner's parcel cover, so `CanRezObject` answers as
-    /// it does for an owner on their own land.
-    fn rez_frame(owner: Uuid) -> TerrainFrame {
+    /// it does for an owner on their own land. The arc is what the chat
+    /// route's weak frame handle holds (Q450b).
+    fn rez_frame(owner: Uuid) -> Arc<TerrainFrame> {
         let parcels = test_parcel_cover(owner, 1 | 2 | 8 | (1 << 13) | (1 << 27) | (1 << 29));
         let config = Config::parse("[Startup]\nphysics = Jolt\n").unwrap();
-        TerrainFrame::with_object_settings(
-            None,
-            Some(parcels),
-            Arc::default(),
-            None,
-            PhysicsScaleLimits::default(),
-            true,
-            false,
-            String::new(),
-            config,
+        Arc::new(
+            TerrainFrame::with_object_settings(
+                None,
+                Some(parcels),
+                Arc::default(),
+                None,
+                PhysicsScaleLimits::default(),
+                true,
+                false,
+                String::new(),
+                config,
+            )
+            .unwrap(),
         )
-        .unwrap()
     }
 
     async fn attach_viewer(frame: &TerrainFrame, agent: Uuid) -> Arc<ViewerFeed> {
@@ -669,6 +908,9 @@ mod tests {
             true,
             false,
             "Fixture",
+            &shipped_engines(),
+            false,
+            None,
         )
         .await;
 
@@ -741,6 +983,9 @@ mod tests {
             true,
             false,
             "Fixture",
+            &shipped_engines(),
+            false,
+            None,
         )
         .await;
 
@@ -870,6 +1115,9 @@ mod tests {
             true,
             false,
             "Fixture",
+            &shipped_engines(),
+            false,
+            None,
         )
         .await;
 
@@ -908,6 +1156,9 @@ mod tests {
             true,
             false,
             "Fixture",
+            &shipped_engines(),
+            false,
+            None,
         )
         .await;
         assert!(
@@ -933,6 +1184,9 @@ mod tests {
             true,
             false,
             "Fixture",
+            &shipped_engines(),
+            false,
+            None,
         )
         .await;
         assert!(
@@ -958,6 +1212,9 @@ mod tests {
             true,
             false,
             "Fixture",
+            &shipped_engines(),
+            false,
+            None,
         )
         .await;
         assert!(rezzed_parts(&feed).is_empty());
@@ -978,6 +1235,9 @@ mod tests {
             true,
             false,
             "Fixture",
+            &shipped_engines(),
+            false,
+            None,
         )
         .await;
         assert!(rezzed_parts(&feed).is_empty());
@@ -1003,6 +1263,9 @@ mod tests {
             true,
             false,
             "Fixture",
+            &shipped_engines(),
+            false,
+            None,
         )
         .await;
         assert!(rezzed_parts(&feed).is_empty());
@@ -1020,5 +1283,531 @@ mod tests {
                 "Unable to rez: could not find asset {ASSET_ID} for item Inv Box"
             )]
         );
+    }
+
+    /// The rezzed object's script item (Q450b): the seed's ids.
+    const SCRIPT_ITEM_ID: Uuid = Uuid::from_u128(0x54);
+    const SCRIPT_ASSET_ID: Uuid = Uuid::from_u128(0x55);
+
+    /// The rezzed object's script: `state_entry`, then `on_rez` with the
+    /// load's parameter, and a `changed` that must stay silent — the rez's
+    /// arrival change is 0 (`ArrivalChange`'s `NewRez` default,
+    /// `PhloxExecutionScheduler.cs` 619-638), so the pin posts no changed
+    /// even with the handler, and a say from `changed` is a wrong
+    /// implementation's.
+    const SCRIPT_SOURCE: &[u8] = b"default { state_entry() { llSay(0, \"entered\"); } on_rez(integer param) { llSay(0, (string)param); } changed(integer change) { llSay(0, (string)change); } }";
+
+    /// The engine layout the region reads from the shipped ini, as
+    /// `region_scripts`' test reads it: the seeds route with it (Q450b).
+    fn shipped_engines() -> EngineLayout {
+        let server = ferroan_config::Config::parse(
+            "[Startup]\nDefaultScriptEngine = \"InWorldz.Phlox\"\n[YEngine]\nEnabled = true\n[InWorldz.Phlox]\nEnabled = true\n",
+        )
+        .unwrap();
+        let layout = crate::config::script_engines(&server).unwrap();
+        assert_eq!(layout.default_engine, "InWorldz.Phlox");
+        layout
+    }
+
+    /// One LSL task-inventory item, as `region_scripts`' test builds it:
+    /// the flag is never stored, so a parsed item is always running.
+    fn lsl_item(item_id: Uuid, asset_id: Uuid) -> ferroan_scene::InventoryItem {
+        ferroan_scene::InventoryItem {
+            item_id,
+            parent_part_id: Uuid::nil(),
+            asset_id,
+            parent_id: Uuid::nil(),
+            inv_type: ferroan_scene::INV_TYPE_LSL,
+            asset_type: 7,
+            name: "script".to_owned(),
+            description: String::new(),
+            creation_date: 0,
+            creator_id: Uuid::nil().to_string(),
+            xml_creator_data: None,
+            owner_id: Uuid::nil(),
+            last_owner_id: Uuid::nil(),
+            group_id: Uuid::nil(),
+            next_permissions: 0,
+            current_permissions: 0,
+            base_permissions: 0,
+            everyone_permissions: 0,
+            group_permissions: 0,
+            flags: 0,
+            experience_id: Uuid::nil(),
+            running: true,
+            perms_granter: Uuid::nil(),
+            perms_mask: 0,
+        }
+    }
+
+    /// `asset_data()` with one LSL script item in the part's task inventory,
+    /// as a stored object carrying a script is stored.
+    fn scripted_asset_data(script_item: Uuid, script_asset: Uuid) -> Vec<u8> {
+        let mut part = blank_part();
+        part.uuid = Uuid::from_u128(0x61);
+        part.name = "Stored Name".into();
+        part.owner_id = AGENT;
+        part.owner_mask = PERM_ALL_AND_EXPORT;
+        part.base_mask = PERM_ALL_AND_EXPORT;
+        part.next_owner_mask = PERM_MOVE | PERM_TRANSFER;
+        part.shape.pcode = 9;
+        part.shape.scale = [0.5; 3];
+        part.items.push(lsl_item(script_item, script_asset));
+        let group = ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        };
+        let mut data = to_original_xml(&group).into_bytes();
+        data.push(0);
+        data
+    }
+
+    /// Wait until the delivery thread has built `count` channel-0 packets,
+    /// then a short window that must add none (as `region_scripts`' waits):
+    /// a say delivered twice, or a `changed` the rez should not have posted,
+    /// fails the second assertion.
+    async fn wait_built(chat: &Arc<Mutex<StartChat>>, count: usize) {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while chat
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .built()
+            < count
+        {
+            assert!(
+                std::time::Instant::now() < until,
+                "only {} packets were built",
+                chat.lock()
+                    .unwrap_or_else(|poison| poison.into_inner())
+                    .built()
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert_eq!(
+            chat.lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .built(),
+            count,
+            "a say was delivered twice"
+        );
+    }
+
+    /// The worker's end to end (Q450b): the rezzed object's script starts
+    /// through the rez door — `state_entry`, then `on_rez` with the agent
+    /// door's start parameter 0, and no `changed`, the `NewRez` arrival
+    /// posting none — its says reach the seated viewer through the region's
+    /// chat route, and the pin's order holds on the wire: the script asset
+    /// is fetched, the scripts start, and only then is the consumed no-copy
+    /// item deleted (`InventoryAccessModule.cs` 1114 before
+    /// `DoPostRezWhenFromItem` 1319–1330).
+    #[tokio::test]
+    async fn the_worker_starts_the_rezzed_scripts_before_deleting_a_consumed_one() {
+        let (base, services) = mock_services(ItemMode::NoCopy).await;
+        *services
+            .script
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner()) =
+            Some((SCRIPT_ASSET_ID, SCRIPT_SOURCE.to_vec()));
+        *services
+            .object
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner()) =
+            Some(scripted_asset_data(SCRIPT_ITEM_ID, SCRIPT_ASSET_ID));
+        let (inventory, assets) = mock_clients(&base);
+        let frame = rez_frame(AGENT);
+        let feed = attach_viewer(&frame, AGENT).await;
+
+        // The region's chat route, seated for the rezzer: the rezzed
+        // object's says ride it, as the region-start walk's says do.
+        let seats: Arc<Mutex<Option<ChatListener>>> = Arc::new(Mutex::new(None));
+        let chat = Arc::new(Mutex::new(StartChat::new(&frame)));
+        {
+            let seats = Arc::clone(&seats);
+            chat.lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .set_audience(Arc::new(move || {
+                    seats
+                        .lock()
+                        .unwrap_or_else(|poison| poison.into_inner())
+                        .as_ref()
+                        .map_or_else(ChatAudience::empty, ChatListener::audience)
+                }));
+        }
+        *seats.lock().unwrap_or_else(|poison| poison.into_inner()) =
+            Some(ChatListener::seat(AGENT, "Rez"));
+
+        rez_job(
+            request(),
+            &frame,
+            &inventory,
+            &assets,
+            &Library::root_only("OpenSim Library"),
+            true,
+            false,
+            "Fixture",
+            &shipped_engines(),
+            false,
+            Some(&chat),
+        )
+        .await;
+
+        let parts = rezzed_parts(&feed);
+        assert_eq!(parts.len(), 1, "the prim lands");
+        // The post order and the parameter: `state_entry` says first, the
+        // `on_rez` says the load's parameter 0 next, and the `changed` the
+        // rez's arrival does not post never says.
+        wait_built(&chat, 2).await;
+        let heard = seats
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .as_mut()
+            .expect("the seat")
+            .take();
+        let messages: Vec<String> = heard
+            .iter()
+            .map(|packet| ferroan_protocol::field_str(&packet.chat_data.message))
+            .collect();
+        assert_eq!(
+            messages,
+            ["entered", "0"],
+            "the pin's post order and the agent door's parameter"
+        );
+
+        // The pin's order on the wire: the script asset fetch precedes the
+        // consumed item's delete, and the delete happened (no-copy).
+        let recorded = services
+            .recorded
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone();
+        let script_at = recorded
+            .iter()
+            .position(|(path, _)| path == &format!("/assets/{SCRIPT_ASSET_ID}"))
+            .expect("the script asset was fetched");
+        let delete_at = recorded
+            .iter()
+            .position(|(_, body)| body.contains("METHOD=DELETEITEMS"))
+            .expect("the consumed item is deleted");
+        assert!(
+            script_at < delete_at,
+            "the scripts start before the delete: {recorded:?}"
+        );
+    }
+
+    /// The stored `DisableScripts` setting gates the seeds (Q450b): the pin's
+    /// `CreateScriptInstance` returns before starting the item
+    /// (`SceneObjectPartInventory.cs` 494), so no script asset is fetched and
+    /// nothing is said — while the rez itself happens and the consumed item
+    /// is still deleted, the object having landed.
+    #[tokio::test]
+    async fn the_disabled_setting_passes_the_scripts_over_but_still_rezzes_and_deletes() {
+        let (base, services) = mock_services(ItemMode::NoCopy).await;
+        *services
+            .script
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner()) =
+            Some((SCRIPT_ASSET_ID, SCRIPT_SOURCE.to_vec()));
+        *services
+            .object
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner()) =
+            Some(scripted_asset_data(SCRIPT_ITEM_ID, SCRIPT_ASSET_ID));
+        let (inventory, assets) = mock_clients(&base);
+        let frame = rez_frame(AGENT);
+        let feed = attach_viewer(&frame, AGENT).await;
+        let chat = Arc::new(Mutex::new(StartChat::new(&frame)));
+
+        rez_job(
+            request(),
+            &frame,
+            &inventory,
+            &assets,
+            &Library::root_only("OpenSim Library"),
+            true,
+            false,
+            "Fixture",
+            &shipped_engines(),
+            true,
+            Some(&chat),
+        )
+        .await;
+
+        assert!(
+            !services
+                .paths()
+                .contains(&format!("/assets/{SCRIPT_ASSET_ID}")),
+            "a disabled region never fetches the script asset"
+        );
+        assert_eq!(rezzed_parts(&feed).len(), 1, "the prim still lands");
+        assert_eq!(
+            services.bodies("METHOD=DELETEITEMS").len(),
+            1,
+            "the consumed item is still deleted"
+        );
+        assert_eq!(
+            chat.lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .built(),
+            0,
+            "nothing was said"
+        );
+    }
+
+    /// The seed's asset the service lacks (Q450b): the item is skipped with
+    /// the pin's `StoreScriptError` text ("asset ID {0} could not be found",
+    /// `SceneObjectPartInventory.cs` 536-544), the object still lands, and
+    /// the consumed delete still follows.
+    #[tokio::test]
+    async fn a_missing_script_asset_skips_the_item_and_the_delete_follows() {
+        let (base, services) = mock_services(ItemMode::NoCopy).await;
+        // No script asset configured: the id the object names is one the
+        // service lacks.
+        *services
+            .object
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner()) =
+            Some(scripted_asset_data(SCRIPT_ITEM_ID, SCRIPT_ASSET_ID));
+        let (inventory, assets) = mock_clients(&base);
+        let frame = rez_frame(AGENT);
+        let feed = attach_viewer(&frame, AGENT).await;
+        let chat = Arc::new(Mutex::new(StartChat::new(&frame)));
+
+        rez_job(
+            request(),
+            &frame,
+            &inventory,
+            &assets,
+            &Library::root_only("OpenSim Library"),
+            true,
+            false,
+            "Fixture",
+            &shipped_engines(),
+            false,
+            Some(&chat),
+        )
+        .await;
+
+        assert!(
+            services
+                .paths()
+                .contains(&format!("/assets/{SCRIPT_ASSET_ID}")),
+            "the seed's asset was asked for"
+        );
+        assert_eq!(rezzed_parts(&feed).len(), 1, "the prim still lands");
+        assert_eq!(
+            services.bodies("METHOD=DELETEITEMS").len(),
+            1,
+            "the consumed item is still deleted"
+        );
+        assert_eq!(
+            chat.lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .built(),
+            0,
+            "the skipped item said nothing"
+        );
+    }
+
+    /// The stored-scene round trip (Q450b): the rezzed object's script
+    /// starts at its rez — the walk above runs it — and the object survives
+    /// the region's backup and reopen as a stored group whose scripts the
+    /// region start starts with the region start's own semantics:
+    /// `state_entry`, then `changed(0x400)`, and no `on_rez`. The reopen is
+    /// a region start (`Scene.Inventory.cs` 75), not a rez, and the pin does
+    /// not persist the start parameter across restarts (SVC-2251): the
+    /// instance keeps the rez's one in memory, and the store carries no
+    /// trace of it. The task inventory rides the part into the backup — the
+    /// item's row is what the reopen's walk offers — so the script comes
+    /// back and runs.
+    #[tokio::test]
+    async fn a_rezzed_scripts_object_reopens_as_a_region_start() {
+        // The store: the region fixture copied, and the test's own region —
+        // the fixture's seeded rows live in another one and stay out of
+        // every reading.
+        let dir = TempDir::new("ferroan-q450b-roundtrip");
+        let path = dir.path().join("objects.db");
+        std::fs::copy(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../fixtures/regionstore/objects.db"),
+            &path,
+        )
+        .unwrap();
+        let connection = format!("Data Source={};Version=3", path.display());
+        let region = Uuid::parse_str("00000000-0000-4000-8000-000000000450").unwrap();
+        let store = crate::config::ObjectStore {
+            connection: connection.clone(),
+            kind: ObjectStoreKind::Sqlite,
+        };
+
+        // The mock services: the scripted object, copyable so nothing is
+        // deleted and the folder keeps its shape.
+        let (base, services) = mock_services(ItemMode::Copyable).await;
+        *services
+            .script
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner()) =
+            Some((SCRIPT_ASSET_ID, SCRIPT_SOURCE.to_vec()));
+        *services
+            .object
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner()) =
+            Some(scripted_asset_data(SCRIPT_ITEM_ID, SCRIPT_ASSET_ID));
+        let (inventory, assets) = mock_clients(&base);
+        let frame = rez_frame(AGENT);
+
+        // The writer over the copied fixture, the way the region wires it
+        // (`main.rs` `start_object_backup`), and the backup policy the
+        // forced collection needs: `periodic` stays off, as the Q213
+        // test's comment says.
+        let inbox = frame
+            .take_backup_inbox()
+            .expect("the frame has a backup inbox");
+        let _writer = crate::objects::spawn_backup_writer(
+            inbox,
+            store,
+            region,
+            DefaultParcel {
+                id: Uuid::nil(),
+                owner: Uuid::nil(),
+                claim_date: 0,
+                local_id: 1,
+            },
+        );
+        frame
+            .install_backup(BackupPolicy {
+                use_backup: true,
+                periodic: false,
+                ..Default::default()
+            })
+            .expect("the frame takes the policy request")
+            .wait()
+            .await
+            .expect("the policy installs");
+
+        // The rez: the worker's own job, the object landing with its script
+        // started at the rez — the walk above is what asserts that half.
+        rez_job(
+            request(),
+            &frame,
+            &inventory,
+            &assets,
+            &Library::root_only("OpenSim Library"),
+            true,
+            false,
+            "Fixture",
+            &shipped_engines(),
+            false,
+            None,
+        )
+        .await;
+
+        // The shutdown backup: the frame's own collection over the writer,
+        // and the batch acknowledged before the store is read. The rezzed
+        // item's own id is read off the collected batch: the rez's
+        // `ResetIDs` gave every task item a random id
+        // (`SceneObjectGroup.ResetIDs` 3971–3983 — the pin's own new-id
+        // behavior `CarriedStateTests.cs` asserts with its
+        // `Assert.NotEqual(item, newItem)`), and the store carries that id,
+        // not the source item's, back.
+        let batch = frame
+            .force_backup()
+            .expect("the frame collects a backup")
+            .wait()
+            .await
+            .expect("the backup collects");
+        assert!(
+            !batch.save.is_empty(),
+            "the rezzed object is not in the backup"
+        );
+        let rezzed_item_id = batch
+            .save
+            .iter()
+            .flat_map(|group| group.parts.iter())
+            .flat_map(|part| part.items.iter())
+            .find(|item| {
+                item.asset_id == SCRIPT_ASSET_ID && item.inv_type == ferroan_scene::INV_TYPE_LSL
+            })
+            .map(|item| item.item_id)
+            .expect("the backup collected the rezzed script item");
+        assert_eq!(
+            rezzed_item_id.get_version_num(),
+            4,
+            "the rez did not give the task item the pin's random id"
+        );
+        assert_ne!(
+            rezzed_item_id, SCRIPT_ITEM_ID,
+            "the source item's id survived"
+        );
+        let (tx, ack) = tokio::sync::oneshot::channel();
+        frame
+            .backup_sender()
+            .send(QueuedBackup {
+                batch,
+                done: Some(tx),
+                finish: false,
+            })
+            .await
+            .unwrap();
+        ack.await.unwrap().expect("the batch wrote");
+
+        // The reopen: a fresh frame over the stored groups, and the
+        // region's own walk over them.
+        let stored = open_objects(&connection, region, ObjectStoreKind::Sqlite)
+            .await
+            .expect("the store opens");
+        let reopened = Arc::new(
+            TerrainFrame::with_objects(None, Arc::new(stored), None).expect("the frame opens"),
+        );
+        let mut chat = StartChat::new(&reopened);
+        let records = start_loaded_scripts(
+            &reopened,
+            Some(&assets),
+            false,
+            &shipped_engines(),
+            &mut chat,
+        )
+        .await;
+        chat.close();
+
+        // The walk offered the reopened item, and the region start ran it
+        // with its own semantics: `state_entry`, the arrival changed, and
+        // no `on_rez` — the rez's post and parameter do not survive the
+        // store.
+        assert_eq!(
+            records.len(),
+            1,
+            "the reopened store does not hold the one LSL item: {records:?}"
+        );
+        assert_eq!(
+            records[0].item_id, rezzed_item_id,
+            "the store did not carry the rezzed item's own id back"
+        );
+        assert_eq!(records[0].asset_id, SCRIPT_ASSET_ID);
+        match &records[0].outcome {
+            RegionScriptOutcome::Started {
+                ran_state_entry,
+                ran_changed,
+                ran_on_rez,
+                says,
+                ..
+            } => {
+                assert!(*ran_state_entry);
+                assert!(*ran_changed, "the region start's arrival change is posted");
+                assert!(
+                    !ran_on_rez,
+                    "the reopen is a region start, not a rez: no on_rez runs"
+                );
+                let messages: Vec<&[u8]> = says.iter().map(|say| say.message.as_slice()).collect();
+                assert_eq!(
+                    messages,
+                    vec![&b"entered"[..], &b"1024"[..]],
+                    "the region start's says: the entry, and the arrival change the script \
+                     says back (no `rez` line: the reopen is not a rez)"
+                );
+            }
+            other => panic!("the reopened script did not start: {other:?}"),
+        }
     }
 }

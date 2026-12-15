@@ -9206,6 +9206,17 @@ struct StartRecord : HostRecord {
     // run installs.
     float sim_fps = 0.0f;
     float time_dilation = 0.0f;
+    // The rez's start parameter (Q450b): the integer the load request
+    // carried, which the instance keeps for its whole life — the pin's
+    // `ScriptState.StartParameter` (`PhloxExecutionScheduler.cs` 368 at
+    // Pin10 `7dbaf74dd6`), set from `req.StartParam` when the start is fresh
+    // or posts on_rez, and read back by `llGetStartParameter`
+    // (`LSLSystemAPI.cs` 3128-3131), the Q508 row's getter. The pin does not
+    // persist it: a restored script's is 0 again ("does not survive region
+    // restarts (SVC-2251) or region change", the comment at 365-367), and
+    // neither does this one. The drive pushes it as the on_rez handler's one
+    // integer argument (542-549); a region start carries 0.
+    int32_t start_parameter = 0;
     int count = 0;
     size_t bytes = 0;
     std::vector<uint8_t> packed;
@@ -9351,6 +9362,10 @@ int ran_code(int event) {
     // Q375: the lane's own dataserver events report this code too — the
     // code having been 0, unreported, until the row.
     case Luau::LSLEvent::Dataserver: return FERROAN_RAN_DATASERVER;
+    // Q450b: the rez's own on_rez post (PhloxExecutionScheduler.cs
+    // 542-549 at Pin10), delivered by the start sequence between the
+    // state_entry and the arrival changed.
+    case Luau::LSLEvent::OnRez: return FERROAN_RAN_ON_REZ;
     default: return 0;
     }
 }
@@ -10213,12 +10228,30 @@ struct RegionSession {
     std::shared_ptr<Script> script;
     // The `changed()` argument the start posted.
     int32_t change = 0;
-    // The default state handles `changed()`: the start posted it.
+    // The default state handles `changed()` and the start brings an arrival
+    // change (`change != 0`): the start posted it. The pin posts the arrival
+    // changed only when `ArrivalChange(req)` is non-zero and the state has
+    // the handler (`PhloxExecutionScheduler.cs` 562-566, 619-638 at Pin10);
+    // a rez's arrival change is 0, so a rez posts none.
     bool has_changed = false;
     // The posted `changed` has not run and no state change dropped it.
     // `OnStateChange` clears the pending queue (PhloxExecutionScheduler.cs
     // 3082-3113), so a state change takes the post with it.
     bool changed_owed = false;
+    // The load posted `on_rez` (Q450b): the request's `PostOnRez`, which the
+    // pin posts unconditionally — whether or not the state handles it
+    // (`PhloxExecutionScheduler.cs` 542-549 at Pin10) — and the delivery
+    // drops a post no handler takes (ProcessEventQueue's FindEventHandler
+    // null, 1810-1812). Never re-set once delivered or dropped.
+    bool post_on_rez = false;
+    // The posted `on_rez` has not run and no state change dropped it. It
+    // sits between `state_entry` and the posted `changed`, the pin's post
+    // order (the comment at 536-541: state_entry, then on_rez, then attach,
+    // then the arrival changed).
+    bool on_rez_owed = false;
+    // `on_rez` ran to completion, as `ran_changed` does for the changed:
+    // the session-cumulative start-sequence readout.
+    bool ran_on_rez = false;
     // A posted event of the region (P4.10): the engine event and its one
     // integer argument (the touch's detected count, the changed mask), and
     // whether the delivery has not run and no state change dropped it. The
@@ -10496,6 +10529,21 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
                 event = Luau::LSLEvent::StateExit;
             } else if ((current & Luau::LSLEventBit::StateEntry) != 0) {
                 event = Luau::LSLEvent::StateEntry;
+            } else if (session.on_rez_owed) {
+                // The rez's own on_rez post (Q450b), in the pin's post order:
+                // after `state_entry`, before the arrival changed
+                // (`PhloxExecutionScheduler.cs` 536-549 at Pin10). The pin
+                // posted it with the load whether or not the state handles
+                // it; the delivery drops a post no handler takes
+                // (ProcessEventQueue's FindEventHandler null, 1810-1812),
+                // and this drive drops it the same way — the post leaves
+                // the session without a ran entry, as the pin's trace never
+                // runs a dropped event.
+                if ((script->getEventHandlers() & Luau::LSLEventBit::OnRez) == 0) {
+                    session.on_rez_owed = false;
+                    continue;
+                }
+                event = Luau::LSLEvent::OnRez;
             } else if (session.changed_owed && session.has_changed) {
                 event = Luau::LSLEvent::Changed;
             } else if (session.posted_owed) {
@@ -10622,6 +10670,14 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
             result = script->callEventHandler(event, push_start_change, &session.posted_arg);
         } else if (event == Luau::LSLEvent::Changed) {
             result = script->callEventHandler(event, push_start_change, &session.change);
+        } else if (event == Luau::LSLEvent::OnRez) {
+            // The rez's on_rez (Q450b): the handler reads the one integer
+            // the pin posts with it — the request's `StartParam`
+            // (`PhloxExecutionScheduler.cs` 542-549 at Pin10, the same value
+            // the instance keeps at 368 for `llGetStartParameter`, Q508's
+            // read). The push is the changed's: one LSL integer.
+            result =
+                script->callEventHandler(event, push_start_change, &session.record.start_parameter);
         } else if (event == Luau::LSLEvent::HttpRequest) {
             // The delivered event's bit is raised as the pin's dispatch
             // raises it, and the push carries the post's three arguments
@@ -10689,13 +10745,16 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
         if (result.status == HandlerRunStatus::StateChange) {
             // The handler ran to completion and requested the change. The
             // pin's OnStateChange already cleared the queue the start's
-            // events were posted to, so the posted changed is gone with it,
-            // the URL posts waiting on it go with it (StateChangePrep
+            // events were posted to, so the posted changed is gone with it
+            // and so is the rez's posted on_rez (Q450b — the pin posts both
+            // into that queue, `PhloxExecutionScheduler.cs` 542-549), the
+            // URL posts waiting on it go with it (StateChangePrep
             // clears the pending queue, PhloxExecutionScheduler.cs), and so
             // is a posted event of the region (P4.10). The scheduler
             // clears the window's held events on the same signal
             // (`StateChangePrep`).
             session.changed_owed = false;
+            session.on_rez_owed = false;
             session.record.url_events.clear();
             session.posted_owed = false;
             session.posted_event = Luau::LSLEvent::None;
@@ -10707,6 +10766,12 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
             } else if (session.last_event == Luau::LSLEvent::Changed) {
                 session.ran_changed = true;
                 session.changed_owed = false;
+            } else if (session.last_event == Luau::LSLEvent::OnRez) {
+                // The rez's on_rez ran (Q450b): the post leaves the session
+                // exactly as the changed's does, and the instance keeps its
+                // start parameter for llGetStartParameter to read (Q508).
+                session.ran_on_rez = true;
+                session.on_rez_owed = false;
             }
             // The completed event joins this drive's ran list, in order, as
             // the recording's event trace. A resumed handler keeps the event
@@ -10750,9 +10815,9 @@ int drive_region_start(RegionSession &session, const HeadEvent &head_in, DriveOu
     out.more = script->isHandlerActive() || script->isStateChangePending() ||
                (script->getCurrentEvents() &
                    (Luau::LSLEventBit::StateExit | Luau::LSLEventBit::StateEntry)) != 0 ||
-               (session.changed_owed && session.has_changed) || session.posted_owed ||
-               head.kind != FERROAN_HEAD_NONE || !session.record.lane_events.empty() ||
-               !session.record.url_events.empty();
+               session.on_rez_owed || (session.changed_owed && session.has_changed) ||
+               session.posted_owed || head.kind != FERROAN_HEAD_NONE ||
+               !session.record.lane_events.empty() || !session.record.url_events.empty();
     out.finished = !out.more;
     return 0;
 }
@@ -12076,12 +12141,14 @@ void populate_hashes(IEnvironment &, lua_State *L) {
 }
 
 extern "C" FerroanRegion *ferroan_executor_region_open(const uint8_t *source, size_t len, int32_t change,
+                                                       int32_t start_parameter, int post_on_rez,
                                                        int run, float sim_fps, float time_dilation,
                                                        uint8_t *says, size_t says_cap, size_t *says_len,
                                                        int *truncated, int *trunc_says, int *trunc_bytes,
                                                        size_t *trunc_observed, int *queued_state_entry,
-                                                       int *queued_changed, int *ran_state_entry,
-                                                       int *ran_changed, float *sleep, int *finished,
+                                                       int *queued_changed, int *queued_on_rez,
+                                                       int *ran_state_entry, int *ran_changed,
+                                                       int *ran_on_rez, float *sleep, int *finished,
                                                        int *killed, int *min_delay_ms,
                                                        int *start_count, int *start_events,
                                                        int *start_floors, int *state_changed,
@@ -12093,7 +12160,8 @@ extern "C" FerroanRegion *ferroan_executor_region_open(const uint8_t *source, si
                                                        uint64_t *url_dropped) {
     if (says_len == nullptr || truncated == nullptr || trunc_says == nullptr || trunc_bytes == nullptr ||
         trunc_observed == nullptr || queued_state_entry == nullptr || queued_changed == nullptr ||
-        ran_state_entry == nullptr || ran_changed == nullptr || sleep == nullptr || finished == nullptr ||
+        queued_on_rez == nullptr || ran_state_entry == nullptr || ran_changed == nullptr ||
+        ran_on_rez == nullptr || sleep == nullptr || finished == nullptr ||
         killed == nullptr || min_delay_ms == nullptr || start_count == nullptr ||
         start_events == nullptr || start_floors == nullptr || state_changed == nullptr ||
         timer_requested == nullptr || timer_seconds == nullptr ||
@@ -12111,8 +12179,10 @@ extern "C" FerroanRegion *ferroan_executor_region_open(const uint8_t *source, si
     *trunc_observed = 0;
     *queued_state_entry = 0;
     *queued_changed = 0;
+    *queued_on_rez = 0;
     *ran_state_entry = 0;
     *ran_changed = 0;
+    *ran_on_rez = 0;
     *sleep = 0.0f;
     *finished = 0;
     *killed = 0;
@@ -12134,6 +12204,10 @@ extern "C" FerroanRegion *ferroan_executor_region_open(const uint8_t *source, si
     }
     if (run != 0 && run != 1) {
         write_cstr(err, err_cap, "unknown run flag");
+        return nullptr;
+    }
+    if (post_on_rez != 0 && post_on_rez != 1) {
+        write_cstr(err, err_cap, "unknown post-on-rez flag");
         return nullptr;
     }
     if (bridge != nullptr &&
@@ -12167,6 +12241,15 @@ extern "C" FerroanRegion *ferroan_executor_region_open(const uint8_t *source, si
         // drive's outbox in order (LSLSystemAPI.cs 658-662).
         session->record.chat_sink = ChatSink::Outbox;
         session->change = change;
+        // The rez's two load facts (Q450b): the start parameter the instance
+        // keeps for its whole life — the pin's `ScriptState.StartParameter`
+        // (`PhloxExecutionScheduler.cs` 368 at Pin10), which the on_rez post
+        // carries (542-549) and `llGetStartParameter` will read (Q508) — and
+        // the flag that posted it. A region start passes both as the pin's
+        // region start does: no parameter, no post.
+        session->record.start_parameter = start_parameter;
+        session->post_on_rez = post_on_rez != 0;
+        session->on_rez_owed = post_on_rez != 0;
         if (bridge != nullptr) {
             // The struct is copied; `user` and the entries belong to the
             // bridge's owner, which keeps them alive for the session and
@@ -12207,13 +12290,24 @@ extern "C" FerroanRegion *ferroan_executor_region_open(const uint8_t *source, si
         }
         // The default state's handler set is known here: LSL takes it off
         // the asset header (Script.cpp loadDefaultState). The start posts
-        // state_entry always, and changed only when the state handles it,
-        // as the pin's scheduler posts them.
-        session->has_changed =
+        // state_entry always, changed only when the start brings an arrival
+        // change and the state handles it, and on_rez only when the load
+        // posted one — as the pin's scheduler posts them
+        // (`PhloxExecutionScheduler.cs` 407-412, 542-549, 562-566 at Pin10).
+        // `ArrivalChange` is 0 for a rez (619-638), so a rez's load posts no
+        // changed even when the state handles it; a region start's is
+        // CHANGED_REGION_START.
+        session->has_changed = change != 0 &&
             (session->script->getEventHandlers() & Luau::LSLEventBit::Changed) != 0;
         session->changed_owed = session->has_changed;
         *queued_state_entry = 1;
         *queued_changed = session->has_changed ? 1 : 0;
+        // The pin posts on_rez with the rez's load whenever PostOnRez holds,
+        // whether or not the state handles it (542-549); the delivery drops
+        // a post no handler takes (ProcessEventQueue's FindEventHandler null,
+        // 1810-1812), and the ran readout below says which of the two
+        // happened. A region start never posts one.
+        *queued_on_rez = session->post_on_rez ? 1 : 0;
         if (run != 0) {
             DriveOutcome out;
             session->record.begin_drive();
@@ -12257,6 +12351,7 @@ extern "C" FerroanRegion *ferroan_executor_region_open(const uint8_t *source, si
         }
         *ran_state_entry = session->ran_state_entry ? 1 : 0;
         *ran_changed = session->ran_changed ? 1 : 0;
+        *ran_on_rez = session->ran_on_rez ? 1 : 0;
         *timer_requested = session->record.timer_requested ? 1 : 0;
         *timer_seconds = session->record.timer_seconds;
         copy_ran(session->record.ran, ran_count, ran_kinds);
@@ -12299,8 +12394,9 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
                                                 uint8_t *says, size_t says_cap, size_t *says_len,
                                                 int *truncated, int *trunc_says, int *trunc_bytes,
                                                 size_t *trunc_observed, int *queued_state_entry,
-                                                int *queued_changed, int *ran_state_entry,
-                                                int *ran_changed, float *sleep, int *finished,
+                                                int *queued_changed, int *queued_on_rez,
+                                                int *ran_state_entry, int *ran_changed,
+                                                int *ran_on_rez, float *sleep, int *finished,
                                                 int *min_delay_ms, int *start_count,
                                                 int *start_events, int *start_floors,
                                                 int *state_changed, int *head_outcome,
@@ -12311,12 +12407,13 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
                                                 uint64_t *url_dropped) {
     if (handle == nullptr || says_len == nullptr || truncated == nullptr || trunc_says == nullptr ||
         trunc_bytes == nullptr || trunc_observed == nullptr || queued_state_entry == nullptr ||
-        queued_changed == nullptr || ran_state_entry == nullptr || ran_changed == nullptr ||
-        sleep == nullptr || finished == nullptr || min_delay_ms == nullptr ||
-        start_count == nullptr || start_events == nullptr || start_floors == nullptr ||
-        state_changed == nullptr || head_outcome == nullptr ||
-        timer_requested == nullptr || timer_seconds == nullptr || ran_count == nullptr ||
-        ran_kinds == nullptr || lane_parked == nullptr || url_dropped == nullptr) {
+        queued_changed == nullptr || queued_on_rez == nullptr || ran_state_entry == nullptr ||
+        ran_changed == nullptr || ran_on_rez == nullptr || sleep == nullptr ||
+        finished == nullptr || min_delay_ms == nullptr || start_count == nullptr ||
+        start_events == nullptr || start_floors == nullptr || state_changed == nullptr ||
+        head_outcome == nullptr || timer_requested == nullptr || timer_seconds == nullptr ||
+        ran_count == nullptr || ran_kinds == nullptr || lane_parked == nullptr ||
+        url_dropped == nullptr) {
         write_cstr(err, err_cap, "missing start record");
         return 1;
     }
@@ -12327,8 +12424,10 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
     *trunc_observed = 0;
     *queued_state_entry = 0;
     *queued_changed = 0;
+    *queued_on_rez = 0;
     *ran_state_entry = 0;
     *ran_changed = 0;
+    *ran_on_rez = 0;
     *sleep = 0.0f;
     *finished = 0;
     *min_delay_ms = 0;
@@ -12443,8 +12542,10 @@ extern "C" int ferroan_executor_region_continue(FerroanRegion *handle, float sim
         }
         *queued_state_entry = 1;
         *queued_changed = session->has_changed ? 1 : 0;
+        *queued_on_rez = session->post_on_rez ? 1 : 0;
         *ran_state_entry = session->ran_state_entry ? 1 : 0;
         *ran_changed = session->ran_changed ? 1 : 0;
+        *ran_on_rez = session->ran_on_rez ? 1 : 0;
         *timer_requested = session->record.timer_requested ? 1 : 0;
         *timer_seconds = session->record.timer_seconds;
         copy_ran(session->record.ran, ran_count, ran_kinds);
@@ -12469,8 +12570,9 @@ extern "C" int ferroan_executor_region_post(FerroanRegion *handle, int32_t kind,
                                             uint8_t *says, size_t says_cap, size_t *says_len,
                                             int *truncated, int *trunc_says, int *trunc_bytes,
                                             size_t *trunc_observed, int *queued_state_entry,
-                                            int *queued_changed, int *ran_state_entry,
-                                            int *ran_changed, float *sleep, int *finished,
+                                            int *queued_changed, int *queued_on_rez,
+                                            int *ran_state_entry, int *ran_changed,
+                                            int *ran_on_rez, float *sleep, int *finished,
                                             int *min_delay_ms, int *start_count,
                                             int *start_events, int *start_floors,
                                             int *state_changed, int *timer_requested,
@@ -12480,12 +12582,12 @@ extern "C" int ferroan_executor_region_post(FerroanRegion *handle, int32_t kind,
                                             uint64_t *url_dropped) {
     if (handle == nullptr || says_len == nullptr || truncated == nullptr || trunc_says == nullptr ||
         trunc_bytes == nullptr || trunc_observed == nullptr || queued_state_entry == nullptr ||
-        queued_changed == nullptr || ran_state_entry == nullptr || ran_changed == nullptr ||
-        sleep == nullptr || finished == nullptr || min_delay_ms == nullptr ||
-        start_count == nullptr || start_events == nullptr || start_floors == nullptr ||
-        state_changed == nullptr || timer_requested == nullptr || timer_seconds == nullptr ||
-        ran_count == nullptr || ran_kinds == nullptr || lane_parked == nullptr ||
-        url_dropped == nullptr) {
+        queued_changed == nullptr || queued_on_rez == nullptr || ran_state_entry == nullptr ||
+        ran_changed == nullptr || ran_on_rez == nullptr || sleep == nullptr ||
+        finished == nullptr || min_delay_ms == nullptr || start_count == nullptr ||
+        start_events == nullptr || start_floors == nullptr || state_changed == nullptr ||
+        timer_requested == nullptr || timer_seconds == nullptr || ran_count == nullptr ||
+        ran_kinds == nullptr || lane_parked == nullptr || url_dropped == nullptr) {
         write_cstr(err, err_cap, "missing post record");
         return 1;
     }
@@ -12496,8 +12598,10 @@ extern "C" int ferroan_executor_region_post(FerroanRegion *handle, int32_t kind,
     *trunc_observed = 0;
     *queued_state_entry = 0;
     *queued_changed = 0;
+    *queued_on_rez = 0;
     *ran_state_entry = 0;
     *ran_changed = 0;
+    *ran_on_rez = 0;
     *sleep = 0.0f;
     *finished = 0;
     *min_delay_ms = 0;
@@ -12558,8 +12662,10 @@ extern "C" int ferroan_executor_region_post(FerroanRegion *handle, int32_t kind,
         }
         *queued_state_entry = 1;
         *queued_changed = session->has_changed ? 1 : 0;
+        *queued_on_rez = session->post_on_rez ? 1 : 0;
         *ran_state_entry = session->ran_state_entry ? 1 : 0;
         *ran_changed = session->ran_changed ? 1 : 0;
+        *ran_on_rez = session->ran_on_rez ? 1 : 0;
         *timer_requested = session->record.timer_requested ? 1 : 0;
         *timer_seconds = session->record.timer_seconds;
         copy_ran(session->record.ran, ran_count, ran_kinds);

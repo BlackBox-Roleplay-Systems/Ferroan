@@ -557,7 +557,16 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     // the parcel allows the script. The started items' chat route stays
     // open while the region runs, for the says of their later drives, and
     // is closed on shutdown; on an early return its drop closes it.
-    let mut start_chat = None;
+    // The stored `DisableScripts` answer, read once: the region-start walk
+    // gates on it, and so does the rez worker, whose rezzed object's scripts
+    // the pin's `CreateScriptInstance` refuses under the same setting
+    // (`SceneObjectPartInventory.cs` 494, Q450b).
+    let scripts_disabled = region_settings
+        .as_deref()
+        .is_some_and(|settings| settings.disable_scripts);
+    // The chat route is shared under a mutex from here: the rez worker (Q450b)
+    // takes it for a rezzed object's `on_rez` says while the region runs.
+    let mut start_chat: Option<Arc<Mutex<ferroan_region::region_scripts::StartChat>>> = None;
     if let Some(frame) = &terrain {
         let http = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
@@ -565,9 +574,6 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
             .build()
             .ok();
         let assets = http.and_then(|http| AssetClient::new(&config.asset_server_uri, http));
-        let scripts_disabled = region_settings
-            .as_deref()
-            .is_some_and(|settings| settings.disable_scripts);
         let mut chat = ferroan_region::region_scripts::StartChat::new(frame);
         let records = ferroan_region::region_scripts::start_loaded_scripts(
             frame,
@@ -578,7 +584,7 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         )
         .await;
         ferroan_region::region_scripts::log_summary(&records);
-        start_chat = Some(chat);
+        start_chat = Some(Arc::new(Mutex::new(chat)));
     }
     let mut object_backup = start_object_backup(terrain.as_ref(), &config).await;
     let environment_module = load_environment_module(&config).await?;
@@ -614,7 +620,9 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     // the circuits seated for chat when each say is delivered, so a viewer
     // who arrives while a script sleeps hears it (ChatModule.cs 451-456).
     if let Some(chat) = &start_chat {
-        chat.set_audience(circuit.chat_audience_source());
+        chat.lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .set_audience(circuit.chat_audience_source());
     }
     let listener = TcpListener::bind(config.http_bind).await?;
     let metrics_listener = match config.monitoring.metrics_listen {
@@ -932,6 +940,15 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
                 match (inventory, assets) {
                     (Some(inventory), Some(assets)) => {
                         let bypass = config.staff_permissions != StaffPermissions::Enforce;
+                        // The script facts (Q450b): the region's engine
+                        // layout, the stored `DisableScripts` answer read
+                        // once above, and the chat route the region-start
+                        // walk opened — shared under the mutex, so a rezzed
+                        // object's `on_rez` says ride the same delivery
+                        // thread. A region that reached this block has a
+                        // frame, and a frame opened the route, so the clone
+                        // is always `Some`; `None` would start the scripts
+                        // with a sink that drops their notes.
                         rez_drive = Some(ferroan_region::rez_drive::spawn(
                             Arc::clone(frame),
                             inbox,
@@ -941,6 +958,9 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
                             config.propagate_permissions,
                             bypass,
                             config.name.clone(),
+                            config.script_engines.clone(),
+                            scripts_disabled,
+                            start_chat.clone(),
                         ));
                     }
                     _ => tracing::warn!(
@@ -1491,9 +1511,13 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     } else {
         tracing::info!("ferroan-region: deregistered");
     }
-    // No viewer is left to hear the started items' later says.
-    if let Some(mut chat) = start_chat.take() {
-        chat.close();
+    // No viewer is left to hear the started items' later says, nor a rezzed
+    // object's `on_rez` says (Q450b). The route is joined here, after the
+    // rez worker's abort above: no sink is built against a closed route.
+    if let Some(chat) = start_chat.take() {
+        chat.lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .close();
     }
     let saved = finish_object_backup(terrain_hold, &mut object_backup, &mut simulation).await;
     finish_region(outcome, deregistered, saved)
