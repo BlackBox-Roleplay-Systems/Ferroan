@@ -816,6 +816,21 @@ static class FlowOracle
                 rig.Region(nullRegion: true);
             });
 
+        // 511's test is `Online && !LastRegionID.IsZero()`, and every recorded
+        // record above answers a region, so this is the case that reaches the
+        // other half: online, a session present so 502's staleness test fails,
+        // and a nil LastRegionID so 511's fails too and the login goes on past
+        // the branch to the inventory gate.
+        yield return ("live-session-nil-last-region", "the record is online with a nil LastRegionID, so 511's test fails and the login goes past the duplicate-presence branch",
+            rig =>
+            {
+                rig.Account(0);
+                rig.Authenticate(Token.ToString(), RealId);
+                rig.GridUserInfo(online: true, nilRegion: true);
+                rig.PresenceAgents(1);
+                rig.Inventory(nullSkeleton: false);
+            });
+
         yield return ("allow-duplicate-presences", "the [PresenceService] key turns duplicate presences on, so the branch is skipped whole",
             rig =>
             {
@@ -1004,9 +1019,13 @@ static class FlowOracle
             return this;
         }
 
-        public Rig GridUserInfo(bool online)
+        public Rig GridUserInfo(bool online, bool nilRegion = false)
         {
             m_recorders.GridUser.Answer(online);
+            if (nilRegion)
+            {
+                m_recorders.GridUser.AnswerNilRegion();
+            }
             return this;
         }
 
@@ -1140,6 +1159,20 @@ static class FlowOracle
             builder.Append("        \"client_ip\": ").Append(JsonString(CallerAddress + ":50000")).Append("\n");
             builder.Append("      },\n");
             builder.Append("      \"reply\": ").Append(JsonString(Describe(reply))).Append(",\n");
+            if (SetLevelCall)
+            {
+                // 347: `m_MinLoginLevel = level` is the only thing SetLevel
+                // stores and the reply does not carry it, so the recording
+                // carries the stored value beside the reply. A drive the pin
+                // refuses leaves the configured value alone, which is the
+                // other half of the same reading: 450 admits or refuses the
+                // admission on this field, so what SetLevel leaves in it is
+                // observable behaviour and not an internal.
+                builder.Append("      \"min_login_level\": ")
+                    .Append(JsonString(Convert.ToString(
+                        Field(service, "m_MinLoginLevel"), CultureInfo.InvariantCulture)))
+                    .Append(",\n");
+            }
             builder.Append("      \"stubs\": {\n");
             builder.Append("        \"account\": ").Append(m_recorders.Account.Describe()).Append(",\n");
             builder.Append("        \"auth\": ").Append(m_recorders.Auth.Describe()).Append(",\n");
@@ -1480,15 +1513,27 @@ static class FlowOracle
     sealed class GridUserStub : Stub
     {
         bool m_online;
+        bool m_nilRegion;
 
         public GridUserStub(CallLog log) : base(log, "IGridUserService") { }
 
         public void Answer(bool online) => m_online = online;
 
+        /// <summary>
+        /// The record's <c>LastRegionID</c> is nil. 511's test is
+        /// <c>Online &amp;&amp; !LastRegionID.IsZero()</c>, so this is the half of
+        /// the duplicate-presence branch no recorded case reached until now:
+        /// every other record answers a region.
+        /// </summary>
+        public void AnswerNilRegion() => m_nilRegion = true;
+
+        /// <summary>The region the record answers, nil when the case asked for nil.</summary>
+        UUID LastRegion() => m_nilRegion ? UUID.Zero : RegionId;
+
         /// <summary>What the case configured this stub to answer.</summary>
         public string Describe() => JsonObj(
             ("online", m_online ? "true" : "false"),
-            ("last_region", JsonString(RegionId.ToString())),
+            ("last_region", JsonString(LastRegion().ToString())),
             ("last_position", "\"128.5, 130.25, 30\""),
             ("last_look_at", "\"0, 1, 0\""));
 
@@ -1501,7 +1546,7 @@ static class FlowOracle
             {
                 UserID = userID,
                 Online = m_online,
-                LastRegionID = RegionId,
+                LastRegionID = LastRegion(),
                 LastPosition = new Vector3(128.5f, 130.25f, 30f),
                 LastLookAt = new Vector3(0f, 1f, 0f),
             };

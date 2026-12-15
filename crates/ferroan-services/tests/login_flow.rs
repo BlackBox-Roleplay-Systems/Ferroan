@@ -1127,17 +1127,21 @@ async fn the_admission_matches_the_recording() {
             );
         }
     }
-    // Thirty-five cases: twenty-seven the admission answers, seven SetLevel and
-    // one console (both in their own tests below), and of the twenty-seven nine
+    // Thirty-six cases: twenty-eight the admission answers, seven SetLevel and
+    // one console (both in their own tests below), and of the twenty-eight ten
     // reach the inventory service the row does not port, leaving eighteen
     // compared whole. The two of those beyond the fifteen the recording had
     // before are `braced-token` and `urn-token`, which the pin refuses at 489
     // because OpenMetaverse's `UUID.TryParse` takes the dashed and the plain
     // 32-hex forms and not the braced or the `urn:uuid:` ones. The third beyond
     // them is `live-session-message-key-controls`, whose POST is compared here
-    // and byte for byte in `every_posted_god_kill_body_is_the_pin_s`.
+    // and byte for byte in `every_posted_god_kill_body_is_the_pin_s`. The
+    // tenth is `live-session-nil-last-region`, which reaches the inventory
+    // service because 511's `!LastRegionID.IsZero()` fails on a record whose
+    // region is nil and the login goes on past the branch: the pin answered
+    // `InventoryProblem` and made no `LoggedOut` call, and Ferroan admitted.
     assert_eq!(compared, 18, "the recording's refusal cases changed count");
-    assert_eq!(passed, 9, "the recording's past-522 cases changed count");
+    assert_eq!(passed, 10, "the recording's past-522 cases changed count");
 }
 
 #[test]
@@ -1492,6 +1496,22 @@ async fn set_level_matches_the_recording() {
                 "{id}: the pin's failure is the string \"false\" and Ferroan answered {value:?}"
             );
         }
+        // 347: `m_MinLoginLevel = level` is the only thing SetLevel stores and
+        // the reply does not carry it, so the recording carries the stored
+        // value beside the reply and this is the reading of it. A drive the pin
+        // refuses leaves the configured value alone, which the recording shows
+        // beside the refusal, and 450 admits or refuses on this field, so what
+        // SetLevel leaves in it is observable behaviour and not an internal.
+        // Without this the assignment has no mutation that kills it.
+        let stored = case
+            .get("min_login_level")
+            .and_then(|field| field.as_str())
+            .unwrap_or_else(|| panic!("{id}: the recording carries no stored level"));
+        assert_eq!(
+            service.min_login_level().to_string(),
+            stored,
+            "{id}: SetLevel left the stored level where the pin's 347 does not"
+        );
         checked += 1;
     }
     assert_eq!(checked, 7, "the recording's SetLevel cases changed count");

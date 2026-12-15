@@ -491,7 +491,11 @@ impl LLLoginService {
             .await
             .map_err(|_| ())?;
 
-        // 500–522: the duplicate-presence branch.
+        // 500–522: the duplicate-presence branch. 502–503 is the stale-session
+        // half, which clears the record and goes on; 511 is the refusal, and
+        // its test is `Online && !LastRegionID.IsZero()` — both halves of it,
+        // so a record online with a nil `LastRegionID` falls through to the
+        // inventory gate here exactly as it falls through at the pin.
         if !self.startup.allow_duplicate_presences
             && let Some(info) = grid_user
                 .as_ref()
@@ -695,9 +699,15 @@ impl LLLoginService {
             tracing::info!("[LLOGIN SERVICE]: SetLevel failed, reason: authentication failed");
             return refused();
         }
+        // 347: the pin's assignment, and the only thing `SetLevel` stores — the
+        // reply carries no member for it, so the recording carries the stored
+        // value beside the reply and `set_level_matches_the_recording` reads it
+        // back. 450 admits or refuses on this field, so what the drive leaves in
+        // it is observable behaviour and not an internal.
         if let Ok(mut current) = self.min_login_level.lock() {
             *current = level;
         }
+        // 348: the line the pin writes after the assignment.
         tracing::info!(
             "[LLOGIN SERVICE]: Login level set to {0} by {1} {2}",
             level,

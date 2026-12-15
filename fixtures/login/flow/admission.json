@@ -1022,6 +1022,49 @@
       ]
     },
     {
+      "id": "live-session-nil-last-region",
+      "rule": "the record is online with a nil LastRegionID, so 511's test fails and the login goes past the duplicate-presence branch",
+      "config": "[LoginService]\nUserAccountService = <oracle-assembly>\nAuthenticationService = <oracle-assembly>\n",
+      "request": {
+        "first_name": "Fixture",
+        "last_name": "Resident",
+        "passwd": "secret",
+        "start": "last",
+        "scope_id": "00000000-0000-0000-0000-000000000000",
+        "client_version": "Firestorm 7.2.0",
+        "channel": "login",
+        "mac": "02:00:00:00:00:aa",
+        "id0": "id0-01",
+        "client_ip": "192.0.2.10:50000"
+      },
+      "reply": "LLFailedLoginResponse.InventoryProblem",
+      "stubs": {
+        "account": {"found": true, "level": 0, "principal": "00000000-0000-4000-8000-0000000000aa", "scope": "00000000-0000-4000-8000-0000000000bb", "refuses": false},
+        "auth": {"token": "00000000-0000-4000-8000-0000000000dd", "real_id": "00000000-0000-4000-8000-0000000000ee"},
+        "grid_user": {"online": true, "last_region": "00000000-0000-0000-0000-000000000000", "last_position": "128.5, 130.25, 30", "last_look_at": "0, 1, 0"},
+        "region": {"answered": false},
+        "presence": {"sessions": 1},
+        "inventory": {"skeleton": "empty"}
+      },
+      "commands": [
+        "Users False login level login level <level> Set the minimum user level to log in -> HandleLoginCommand",
+        "Users False login reset login reset Reset the login level to allow all users -> HandleLoginCommand",
+        "Users False login text login text <text> Set the text users will see on login -> HandleLoginCommand"
+      ],
+      "calls": [
+        "IUserAccountService.GetUserAccount(00000000-0000-0000-0000-000000000000, \"Fixture\", \"Resident\")",
+        "IAuthenticationService.Authenticate(00000000-0000-4000-8000-0000000000aa, \"5ebe2294ecd0e0f08eab7690d2a6ee69\", 30, out realID=00000000-0000-4000-8000-0000000000ee)",
+        "IGridUserService.GetGridUserInfo(\"00000000-0000-4000-8000-0000000000aa\")",
+        "IInventoryService.GetInventorySkeleton(00000000-0000-4000-8000-0000000000aa)"
+      ],
+      "http": [
+
+      ],
+      "console": [
+
+      ]
+    },
+    {
       "id": "allow-duplicate-presences",
       "rule": "the [PresenceService] key turns duplicate presences on, so the branch is skipped whole",
       "config": "[LoginService]\nUserAccountService = <oracle-assembly>\nAuthenticationService = <oracle-assembly>\n[PresenceService]\nAllowDuplicatePresences = true\n",
@@ -1166,6 +1209,7 @@
         "client_ip": "192.0.2.10:50000"
       },
       "reply": "Hashtable{success=True}",
+      "min_login_level": "137",
       "stubs": {
         "account": {"found": true, "level": 200, "principal": "00000000-0000-4000-8000-0000000000aa", "scope": "00000000-0000-4000-8000-0000000000bb", "refuses": false},
         "auth": {"token": "00000000-0000-4000-8000-0000000000dd", "real_id": "00000000-0000-4000-8000-0000000000ee"},
@@ -1207,6 +1251,7 @@
         "client_ip": "192.0.2.10:50000"
       },
       "reply": "Hashtable{success=false}",
+      "min_login_level": "0",
       "stubs": {
         "account": {"found": true, "level": 200, "principal": "00000000-0000-4000-8000-0000000000aa", "scope": "00000000-0000-4000-8000-0000000000bb", "refuses": false},
         "auth": {"token": "", "real_id": "00000000-0000-0000-0000-000000000000"},
@@ -1247,6 +1292,7 @@
         "client_ip": "192.0.2.10:50000"
       },
       "reply": "Hashtable{success=false}",
+      "min_login_level": "0",
       "stubs": {
         "account": {"found": false, "level": 200, "principal": "00000000-0000-4000-8000-0000000000aa", "scope": "00000000-0000-4000-8000-0000000000bb", "refuses": false},
         "auth": {"token": "", "real_id": "00000000-0000-0000-0000-000000000000"},
@@ -1287,6 +1333,7 @@
         "client_ip": "192.0.2.10:50000"
       },
       "reply": "Hashtable{success=false}",
+      "min_login_level": "0",
       "stubs": {
         "account": {"found": true, "level": 3, "principal": "00000000-0000-4000-8000-0000000000aa", "scope": "00000000-0000-4000-8000-0000000000bb", "refuses": false},
         "auth": {"token": "", "real_id": "00000000-0000-0000-0000-000000000000"},
@@ -1327,6 +1374,7 @@
         "client_ip": "192.0.2.10:50000"
       },
       "reply": "Hashtable{success=false}",
+      "min_login_level": "0",
       "stubs": {
         "account": {"found": true, "level": 200, "principal": "00000000-0000-4000-8000-0000000000aa", "scope": "00000000-0000-4000-8000-0000000000bb", "refuses": false},
         "auth": {"token": "", "real_id": "00000000-0000-0000-0000-000000000000"},
@@ -1368,6 +1416,7 @@
         "client_ip": "192.0.2.10:50000"
       },
       "reply": "Hashtable{success=false}",
+      "min_login_level": "0",
       "stubs": {
         "account": {"found": true, "level": 200, "principal": "00000000-0000-4000-8000-0000000000aa", "scope": "00000000-0000-4000-8000-0000000000bb", "refuses": false},
         "auth": {"token": "{00000000-0000-4000-8000-0000000000dd}", "real_id": "00000000-0000-4000-8000-0000000000ee"},
@@ -1409,6 +1458,7 @@
         "client_ip": "192.0.2.10:50000"
       },
       "reply": "Hashtable{success=false}",
+      "min_login_level": "0",
       "stubs": {
         "account": {"found": true, "level": 200, "principal": "00000000-0000-4000-8000-0000000000aa", "scope": "00000000-0000-4000-8000-0000000000bb", "refuses": false},
         "auth": {"token": "urn:uuid:00000000-0000-4000-8000-0000000000dd", "real_id": "00000000-0000-4000-8000-0000000000ee"},
