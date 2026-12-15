@@ -781,6 +781,36 @@ mod tests {
     }
 
     #[test]
+    fn a_textured_prim_block_is_charged_the_block_plus_its_section() {
+        // The pin charges a textured prim its "aprox" 150
+        // (LLClientView.cs 5274-5277); Ferroan charges the exact bytes —
+        // 47 for the prim block plus the section behind it — and the
+        // callback's first terse packet carries the extra 18. The charge
+        // decides when a batch splits, so it is asserted byte for byte:
+        // reverting to the flat 47 reddens both the arithmetic and the
+        // room check below.
+        let mut batch = TaskBatch::new(7, 1000, 4, 1.0);
+        let block = vec![9; 44]; // the pin's prim block, PRIM_TERSE_LEN
+        let section = vec![5; 64];
+        batch.push_terse_with_texture(&block, &section);
+        assert_eq!(batch.terse, vec![(block, section)]);
+        assert_eq!(batch.budget(), 1000 - 47 - 64 - 18);
+        // A second block in the same callback carries no extra 18 and is
+        // charged its own section.
+        let second = vec![9; 44];
+        let second_section = vec![5; 8];
+        batch.push_terse_with_texture(&second, &second_section);
+        assert_eq!(batch.budget(), 1000 - 47 - 64 - 18 - 47 - 8);
+        assert_eq!(batch.slots, 2);
+        // A tight budget refuses what the exact charge leaves no room for:
+        // the first packet's 47 + 64 + 18 spend 129 of 128, while the
+        // flat-47 charge would leave 63 and admit the block.
+        let mut tight = TaskBatch::new(7, 128, 4, 1.0);
+        tight.push_terse_with_texture(&vec![9; 44], &vec![5; 64]);
+        assert!(!tight.has_room(), "the exact charge spent the budget");
+    }
+
+    #[test]
     fn both_pin8_circuits_full_prim_packets_keep_the_captured_coded_body() {
         for capture in [
             include_bytes!("../../../fixtures/prim-arrival/control.cap").as_slice(),
