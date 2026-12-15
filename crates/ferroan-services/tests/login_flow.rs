@@ -384,7 +384,7 @@ async fn the_startup_reads_match_the_recording() {
     for case in cases("startup.json") {
         let id = text_of(&case, "id");
         if case.get("threw").is_some() {
-            // The two refusal cases are checked beside them, below.
+            // The four refusing cases are checked beside them, below.
             continue;
         }
         let config_text = text_of(&case, "config");
