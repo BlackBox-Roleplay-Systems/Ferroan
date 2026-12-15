@@ -5136,12 +5136,12 @@ mod tests {
     #[test]
     fn the_grid_rewrite_list_carries_every_service_uri() {
         // The list `install_grid_common` walks, with Q29f's grid entry in
-        // its place after the auth one, and the rewrite function's refusals.
-        // This half reads no reference checkout: every byte it asserts on is
-        // text this test writes, so it runs on any host and witnesses the
-        // list and the refusals alone. The published example is the other
-        // test's witness, and that one names its skip when there is no
-        // checkout to read rather than standing in a typed literal.
+        // its place after the auth one, and the one rewrite refusal this
+        // half owns. It reads no reference checkout: every byte it asserts
+        // on is text this test writes, so it runs on any host and witnesses
+        // the list and that refusal alone. The published example is the
+        // other test's witness, and that one names its skip when there is
+        // no checkout to read rather than standing in a typed literal.
         let bare = RegionStart {
             ferroan: false,
             login_only: false,
@@ -5202,8 +5202,10 @@ mod tests {
                 "AvatarServerURI",
             ]
         );
-        // The comment in Grid.ini's section is not an assignment, and a
-        // doubled key is refused.
+        // A commented line is not an assignment, so this text carries no
+        // `GridServerURI` at all and the rewrite refuses it for want of the
+        // key. The doubled key's refusal is asserted beside the asset and
+        // avatar rewrites, which drive the same function.
         assert!(
             rewrite_named_server_uri(
                 "; GridServerURI = \"a\"\n",
@@ -5224,8 +5226,8 @@ mod tests {
     /// With no checkout the test names the skip and runs nothing. A literal
     /// typed here would witness this test's own input rather than the pin's
     /// file, and the run would stay green with the pin never read; the
-    /// rewrite list and the refusals are the other test's, and they need no
-    /// checkout, so nothing is lost on a host without one.
+    /// rewrite list and the commented-line refusal are the other test's, and
+    /// they need no checkout, so nothing is lost on a host without one.
     #[cfg(target_os = "linux")]
     #[test]
     fn the_published_example_carries_one_grid_server_uri_under_the_grid_service_section() {
