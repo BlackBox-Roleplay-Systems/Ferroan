@@ -563,15 +563,39 @@ fn vehicle_groups(groups: Vec<Vec<ObjectPart>>) -> TerrainFrame {
     .unwrap()
 }
 
-/// One case's run: the region start of its source into the part, the says it
-/// produced — the answer's and the sink's, which must agree — and the store
-/// the part carries after it.
+/// One case's run: the region start of its source into the part, the says the
+/// sink was handed, the says the answer carried, and the store the part
+/// carries after it.
+///
+/// The two lists are not the same list and must not be compared as equal. The
+/// contract (`crates/ferroan-scene/src/region_start.rs` 152-157) is that the
+/// answer carries the start's **first drive's** says, stopped after
+/// [`ferroan_scripting::START_SAYS`] of them, and that the sink is handed
+/// those *and every later drive's* — so the answer is a prefix of the sink's,
+/// and the sink is the whole of what the script said. The replay compares the
+/// sink against the recording for that reason, as `scale_replay.rs` 459 does,
+/// and asserts the prefix here.
+///
+/// Every case in this set says three lines inside one `state_entry`, so on an
+/// unloaded host the two lists read equal and the prefix is all of it. Under a
+/// loaded one the start's drives split and the answer comes up short — the
+/// main-side replay family that shape belongs to, and not a difference between
+/// these two lists. An earlier draft of this test compared them for equality
+/// and went red three runs in five at load average 78 on the same test binary
+/// hash, green on the retry (`.scratch/test-vehicle8.log`,
+/// `.scratch/retry1.log`, `.scratch/retry2.log`, `.scratch/retry3.log`).
 fn run_case(
     frame: &TerrainFrame,
     part: Uuid,
     item: u128,
     source: &str,
-) -> (bool, bool, Vec<HostSay>, Option<Option<crate::Vehicle>>) {
+) -> (
+    bool,
+    bool,
+    Vec<HostSay>,
+    Vec<HostSay>,
+    Option<Option<crate::Vehicle>>,
+) {
     let item = RegionScriptItem {
         item_id: Uuid::from_u128(item),
         part_id: part,
@@ -586,30 +610,44 @@ fn run_case(
         .unwrap()
         .blocking_wait()
         .unwrap();
-    let (ran_state_entry, finished, says) = match outcome {
+    let (ran_state_entry, finished, answered, truncated) = match outcome {
         RegionScriptOutcome::Started {
             says,
             ran_state_entry,
             finished,
+            says_truncated,
             ..
-        } => (ran_state_entry, finished, says),
+        } => (ran_state_entry, finished, says, says_truncated),
         other => panic!("the case did not start: {other:?}"),
     };
-    match rx.recv_timeout(VEHICLE_WAIT) {
-        Ok(ferroan_scripting::RegionNote::Says(notes)) => {
-            assert_says("the sink", &notes, &says);
-        }
+    let notes = match rx.recv_timeout(VEHICLE_WAIT) {
+        Ok(ferroan_scripting::RegionNote::Says(notes)) => notes,
         Ok(other) => panic!("the sink got {other:?}"),
         // A start that said nothing need not raise the note at all.
-        Err(_) if says.is_empty() => {}
-        Err(error) => panic!("no say note arrived: {error}"),
-    }
+        Err(_) => Vec::new(),
+    };
+    assert!(
+        !truncated,
+        "the start's says were cut at the cap, so the sink's are not the script's"
+    );
+    assert!(
+        notes.starts_with(&answered),
+        "the answer's says are not the sink's first: the answer said {:?}, the sink said {:?}",
+        answered
+            .iter()
+            .map(|say| String::from_utf8_lossy(&say.message).into_owned())
+            .collect::<Vec<_>>(),
+        notes
+            .iter()
+            .map(|say| String::from_utf8_lossy(&say.message).into_owned())
+            .collect::<Vec<_>>(),
+    );
     let local = frame
         .objects
         .local_id_of_uuid(part)
         .unwrap_or_else(|| panic!("no live part carries {part}"));
     let store = frame.part_vehicle(local).unwrap().blocking_wait().unwrap();
-    (ran_state_entry, finished, says, store)
+    (ran_state_entry, finished, notes, answered, store)
 }
 
 /// Every forward the frame's vehicle handlers made, read on the frame thread
@@ -634,11 +672,15 @@ fn replay_section(section: &RecordedSection, uuid: u128, flags: u32) {
         let part_uuid = Uuid::from_u128(uuid);
         let item = VEHICLE_ITEM_BASE + index as u128;
         let frame = vehicle_groups(vec![vec![vehicle_part(part_uuid, flags, item)]]);
-        let (ran_state_entry, finished, says, store) = run_case(&frame, part_uuid, item, source);
+        let (ran_state_entry, finished, notes, _answered, store) =
+            run_case(&frame, part_uuid, item, source);
         let what = format!("{} case {}", section.name, case.name);
         assert!(ran_state_entry, "{what}: state_entry did not run");
         assert!(finished, "{what}: the region start did not finish");
-        assert_says(&what, &says, &case.says);
+        // The sink's says are the whole of what the script said, which is what
+        // the recording holds; the answer's are the first drive's alone and the
+        // prefix check inside `run_case` ties the two together.
+        assert_says(&what, &notes, &case.says);
         assert_store(
             &section.name,
             &case.name,
@@ -732,11 +774,12 @@ fn the_linkset_section_matches_the_phlox_recording() {
         let mut child_part = vehicle_part(child, 0, item);
         child_part.link_num = 2;
         let frame = vehicle_groups(vec![vec![root_part, child_part]]);
-        let (ran_state_entry, finished, says, _unused) = run_case(&frame, child, item, source);
+        let (ran_state_entry, finished, notes, _answered, _unused) =
+            run_case(&frame, child, item, source);
         let what = format!("linkset case {}", case.name);
         assert!(ran_state_entry, "{what}: state_entry did not run");
         assert!(finished, "{what}: the region start did not finish");
-        assert_says(&what, &says, &case.says);
+        assert_says(&what, &notes, &case.says);
 
         // The child's own store, read back: the pin's `child-store none`.
         let child_local = frame
