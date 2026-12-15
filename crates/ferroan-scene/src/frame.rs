@@ -47459,6 +47459,115 @@ mod tests {
         assert!(frame.objects.describe(roots[0]).is_some());
     }
 
+    /// The in-transit preamble guard (3232): a crossing in flight marks the
+    /// group, and the sweep skips it. The viewer's own box is moved past the
+    /// east border through the real edit path — the `AbsolutePosition` setter
+    /// refuses the position and names the crossing target
+    /// (`SceneObjectGroup.cs` 931-957), and the frame starts the crossing,
+    /// `begin_crossing` marking the group in transit. No crossing worker
+    /// holds the channel in a frame test, so the job rides unanswered and the
+    /// mark stays: the state a cross in flight leaves the pin's group in. The
+    /// box is aged only once the mark holds, and then stays on the passes;
+    /// when the crossing ends and keeps it, the same aged box leaves on the
+    /// next due pass — the skip held the box, not the eligibility.
+    #[test]
+    fn the_in_transit_box_stays_until_its_crossing_ends() {
+        let owner = Uuid::from_u128(R_OWNER);
+        let viewer = Uuid::from_u128(R_ACTOR);
+        let (frame, feed, mut inbox, viewer_id, roots) = autoreturn_scene_with(
+            30,
+            owner,
+            Uuid::nil(),
+            &[(0x7076, viewer, Uuid::nil(), viewer)],
+            |_, _| {},
+        );
+        assert_eq!(viewer_id, viewer);
+        // `ObjectChangeType.Position`: the twelve bytes of `Vector3` a viewer
+        // sends, eight metres past the 256-metre east border.
+        let mut block = Vec::new();
+        for axis in [264.0f32, 128.0, 25.0] {
+            block.extend_from_slice(&axis.to_le_bytes());
+        }
+        frame
+            .object_change(
+                viewer,
+                vec![crate::object_change::PrimEdit {
+                    local_id: roots[0],
+                    kind: 1,
+                    data: block,
+                }],
+            )
+            .unwrap();
+        wait_frames(&frame, 1);
+        assert!(
+            frame.objects.in_transit(roots[0]),
+            "the refused position started the crossing and marked the root"
+        );
+
+        age_box(&frame, roots[0], 40);
+        wait_frames(&frame, 3);
+
+        assert!(return_jobs(&mut inbox).is_empty());
+        assert_eq!(take_kills(&feed, roots[0]), (0, 0));
+        assert!(frame.objects.describe(roots[0]).is_some());
+
+        // The crossing ends and keeps the group: the transit mark clears
+        // (`end_crossing_kept`), and the same aged box leaves on the next
+        // due pass.
+        frame.finish_crossing(roots[0], false).unwrap();
+        wait_frames(&frame, 2);
+        assert!(!frame.objects.in_transit(roots[0]));
+        wait_frames(&frame, 3);
+
+        let mut jobs = return_jobs(&mut inbox);
+        assert_eq!(jobs.len(), 1, "the kept box leaves once the crossing ends");
+        {
+            let job = &jobs[0];
+            assert_eq!(job.agent, Uuid::nil(), "the sweep is nobody");
+            assert_eq!(job.action, crate::take::DerezAction::Return);
+            assert_eq!(job.destination, Uuid::nil());
+            assert_eq!(job_roots(job), vec![roots[0]]);
+        }
+        assert_eq!(take_kills(&feed, roots[0]), (1, 1));
+        assert!(frame.objects.describe(roots[0]).is_none());
+    }
+
+    /// The parcel lookup guard (3250-3255): `GetLandObject` answers nothing
+    /// outside the region, so a box past the border stays — while the same
+    /// cover map under the login spot would carry the very same aged box
+    /// (test one). The premise asserts the miss is positional: the map
+    /// covers the region, the login spot reads the aged parcel, and the
+    /// box's own spot reads nothing.
+    #[test]
+    fn the_box_beyond_the_region_stays_on_the_backup_frame() {
+        let owner = Uuid::from_u128(R_OWNER);
+        let stranger = Uuid::from_u128(R_STRANGER);
+        let (frame, feed, mut inbox, _viewer, roots) = autoreturn_scene_with(
+            30,
+            owner,
+            Uuid::nil(),
+            &[(0x7077, stranger, Uuid::nil(), stranger)],
+            |_, part| {
+                part.group_position = [300.0, 128.0, 25.0];
+            },
+        );
+        let map = frame.parcels.clone().expect("the cover map");
+        let under = map
+            .at_metres(128.0, 128.0)
+            .expect("the login spot reads the parcel");
+        assert_eq!(under.other_clean_time, 30);
+        assert!(
+            map.at_metres(300.0, 128.0).is_none(),
+            "the box's spot reads nothing"
+        );
+        age_box(&frame, roots[0], 40);
+        wait_frames(&frame, 3);
+
+        assert!(return_jobs(&mut inbox).is_empty());
+        assert_eq!(take_kills(&feed, roots[0]), (0, 0));
+        assert!(frame.objects.describe(roots[0]).is_some());
+    }
+
     /// The sitter keeps the group (3265-3275): a live viewer avatar sitting on
     /// the box answers the pin's `!IsDeleted && !IsNPC && IsSatOnObject`, so
     /// the day-old stranger's box stays under it. The sit lands before the
