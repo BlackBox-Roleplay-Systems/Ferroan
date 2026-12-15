@@ -776,3 +776,16 @@ pub const PROFILES_RPC_DEPTH: &str = "profiles.rpc-depth";
 
 /// Bytes in one remote-admin XML-RPC request body.
 pub const REMOTE_ADMIN_REQUEST_BODY: &str = "remote-admin.request-body";
+
+/// The LSL script seeds one agent-inventory rez may start
+/// (`region.rez-script-seeds`, Q450b). The pin's door starts every LSL item
+/// the rezzed object's task inventory carries (`CreateScriptInstances`,
+/// `InventoryAccessModule.cs` 1114) and caps nothing: `object.task-items`
+/// allows 10,000 items per part and one rez can build a linkset, so one rez
+/// packet can otherwise drive one asset fetch and one script session per
+/// item on the region's single rez worker. Ferroan starts the seeds in the
+/// object's inventory order past 256 — the count `inventory.fetch-items`
+/// puts on one inventory answer's items — and refuses the rest under this
+/// id; the rez itself and the consumed item's delete are not the bound's to
+/// refuse. Charged before the first fetch, under the route `rez-seeds`.
+pub const REGION_REZ_SCRIPT_SEEDS: &str = "region.rez-script-seeds";

@@ -60,6 +60,7 @@
 
 use std::sync::{Arc, Mutex};
 
+use ferroan_diag::{Kind, REGION_REZ_SCRIPT_SEEDS};
 use ferroan_scene::inventory_rez::{RezAsset, RezFromInventory, RezItem, RezObjectRequest};
 use ferroan_scene::{
     EngineLayout, RegionScriptItem, RegionScriptOutcome, RegionSink, TerrainFrame,
@@ -70,6 +71,15 @@ use crate::inventory::{InvItem, InventoryClient};
 use crate::library::{Library, LibraryItem};
 use crate::region_scripts::StartChat;
 use crate::remote_asset::AssetClient;
+
+/// The LSL script seeds one rez may start (`region.rez-script-seeds`,
+/// Q450b): the count one inventory answer's items carry
+/// (`inventory.fetch-items`, `fetch_caps.rs`). The pin's door caps nothing
+/// — the catalog constant's doc carries the citations — and the bound is on
+/// the fan-out one rez packet drives on the region's single rez worker:
+/// fetch and start run in the loop's one step per seed, so bounding the
+/// seeds bounds both.
+const MAX_REZ_SCRIPT_SEEDS: usize = 256;
 
 /// Spawn the one rez worker. The inbox comes from
 /// [`TerrainFrame::inventory_rez_inbox`]; `propagate` and `bypass` are the
@@ -313,6 +323,26 @@ async fn start_rez_scripts(
         );
         return;
     }
+    // One rez packet's object can carry many LSL items and the pin's door
+    // starts every one (`CreateScriptInstances`, `InventoryAccessModule.cs`
+    // 1114) with no cap. The bound is on the fan-out one rez drives on this
+    // worker: the seeds start in the object's inventory order, and the ones
+    // past the bound stay unstarted and are reported under the limit id —
+    // the shape `iar.load-items` uses, the seeds before the refusal point
+    // starting. The rez itself and the consumed item's delete are not the
+    // bound's to refuse.
+    let seeds = if seeds.len() > MAX_REZ_SCRIPT_SEEDS {
+        ferroan_diag::refuse(
+            REGION_REZ_SCRIPT_SEEDS,
+            Kind::Hard,
+            MAX_REZ_SCRIPT_SEEDS as u64,
+            seeds.len() as u64,
+            "rez-seeds",
+        );
+        seeds.into_iter().take(MAX_REZ_SCRIPT_SEEDS).collect()
+    } else {
+        seeds
+    };
     let mut started = 0usize;
     let mut paused = 0usize;
     let mut stopped = 0usize;
@@ -1289,6 +1319,12 @@ mod tests {
     const SCRIPT_ITEM_ID: Uuid = Uuid::from_u128(0x54);
     const SCRIPT_ASSET_ID: Uuid = Uuid::from_u128(0x55);
 
+    /// The seed item and asset id bases of the bound test
+    /// (`region.rez-script-seeds`, Q450b): item `0x2000 + i`, asset
+    /// `0x1000 + i` — no seed id collides with any of the fixture ids.
+    const SEED_ITEM_BASE: u128 = 0x2000;
+    const SEED_ASSET_BASE: u128 = 0x1000;
+
     /// The rezzed object's script: `state_entry`, then `on_rez` with the
     /// load's parameter, and a `changed` that must stay silent — the rez's
     /// arrival change is 0 (`ArrivalChange`'s `NewRez` default,
@@ -1363,6 +1399,35 @@ mod tests {
         data
     }
 
+    /// `scripted_asset_data`'s object with `count` LSL items in the part's
+    /// task inventory, each with its own item and asset id in inventory
+    /// order — the fan-out one rez drives (Q450b's bound).
+    fn many_scripted_asset_data(count: usize) -> Vec<u8> {
+        let mut part = blank_part();
+        part.uuid = Uuid::from_u128(0x61);
+        part.name = "Stored Name".into();
+        part.owner_id = AGENT;
+        part.owner_mask = PERM_ALL_AND_EXPORT;
+        part.base_mask = PERM_ALL_AND_EXPORT;
+        part.next_owner_mask = PERM_MOVE | PERM_TRANSFER;
+        part.shape.pcode = 9;
+        part.shape.scale = [0.5; 3];
+        for index in 0..count {
+            part.items.push(lsl_item(
+                Uuid::from_u128(SEED_ITEM_BASE + index as u128),
+                Uuid::from_u128(SEED_ASSET_BASE + index as u128),
+            ));
+        }
+        let group = ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        };
+        let mut data = to_original_xml(&group).into_bytes();
+        data.push(0);
+        data
+    }
+
     /// Wait until the delivery thread has built `count` channel-0 packets,
     /// then a short window that must add none (as `region_scripts`' waits):
     /// a say delivered twice, or a `changed` the rez should not have posted,
@@ -1392,6 +1457,17 @@ mod tests {
             count,
             "a say was delivered twice"
         );
+    }
+
+    /// The bound's refusals so far, read off the diag counter — as
+    /// `grid.rs`' `neighbour_dns_refusals` reads its own id.
+    fn rez_script_seed_refusals() -> u64 {
+        let prefix =
+            "ferroan_limit_hits_total{limit=\"region.rez-script-seeds\",action=\"refuse\"} ";
+        ferroan_diag::metrics()
+            .lines()
+            .find_map(|line| line.strip_prefix(prefix)?.parse().ok())
+            .unwrap_or(0)
     }
 
     /// The worker's end to end (Q450b): the rezzed object's script starts
@@ -1552,6 +1628,90 @@ mod tests {
                 .built(),
             0,
             "nothing was said"
+        );
+    }
+
+    /// The fan-out bound (Q450b, `region.rez-script-seeds`): an object whose
+    /// task inventory carries one more LSL item than the bound still rezzes
+    /// and still deletes the consumed item, but only the bound's many seeds
+    /// fetch — in the object's inventory order — and the refusal reports
+    /// through ferroan-diag. The counts are literals and not the constant's:
+    /// without the bound every seed fetches (257), a bound that kept the
+    /// wrong end leaves the first seed's fetch missing, and a bound that
+    /// reports nothing leaves the counter where it was.
+    #[tokio::test]
+    async fn the_rez_bounds_its_script_seeds_and_reports_the_rest() {
+        let (base, services) = mock_services(ItemMode::NoCopy).await;
+        // No script answer is configured: every seed's fetch answers the
+        // service's absence, and the bound is measured on the wire, where
+        // every fetch is recorded whatever the outcome.
+        *services
+            .object
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner()) = Some(many_scripted_asset_data(257));
+        let (inventory, assets) = mock_clients(&base);
+        let frame = rez_frame(AGENT);
+        let feed = attach_viewer(&frame, AGENT).await;
+
+        let refusals_before = rez_script_seed_refusals();
+        rez_job(
+            request(),
+            &frame,
+            &inventory,
+            &assets,
+            &Library::root_only("OpenSim Library"),
+            true,
+            false,
+            "Fixture",
+            &shipped_engines(),
+            false,
+            None,
+        )
+        .await;
+
+        // The bound is the script fan-out's, not the rez's: the prim lands
+        // and the consumed no-copy item is still deleted.
+        let parts = rezzed_parts(&feed);
+        assert_eq!(parts.len(), 1, "the prim lands");
+        let recorded = services
+            .recorded
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone();
+        let seed_fetches: Vec<String> = recorded
+            .iter()
+            .filter(|(path, _)| {
+                (SEED_ASSET_BASE..SEED_ASSET_BASE + 257)
+                    .any(|id| path == &format!("/assets/{}", Uuid::from_u128(id)))
+            })
+            .map(|(path, _)| path.clone())
+            .collect();
+        assert_eq!(
+            seed_fetches.len(),
+            256,
+            "the bound starts at most its many seeds: {recorded:?}"
+        );
+        // Inventory order: the first seed fetched, the one past the bound not.
+        assert!(
+            seed_fetches.contains(&format!("/assets/{}", Uuid::from_u128(SEED_ASSET_BASE))),
+            "the first seed fetches"
+        );
+        assert!(
+            !seed_fetches.contains(&format!(
+                "/assets/{}",
+                Uuid::from_u128(SEED_ASSET_BASE + 256)
+            )),
+            "the seed past the bound stays unstarted"
+        );
+        assert!(
+            recorded
+                .iter()
+                .any(|(_, body)| body.contains("METHOD=DELETEITEMS")),
+            "the consumed item is still deleted"
+        );
+        assert!(
+            rez_script_seed_refusals() > refusals_before,
+            "the refusal reports through ferroan-diag"
         );
     }
 
