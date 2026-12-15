@@ -514,8 +514,10 @@ static class FlowOracle
     /// The god-kill bodies as the pin posted them, one row per
     /// <c>grid_instant_message</c> the recording made. Each carries the key the
     /// pin read, the two identifiers the body carries, the fixed timestamp, the
-    /// posted byte count and the folded body's own count and digest, so the
-    /// Rust side rebuilds the body from the recorded inputs and compares bytes.
+    /// posted byte count, the folded body's own count and digest, and the media
+    /// type the request head carried, so the Rust side rebuilds the body from
+    /// the recorded inputs, compares bytes, and compares the header its own
+    /// send writes with the one the pin posted.
     /// </summary>
     static string GodKillDocument(string revision, List<RawCall> raws)
         => Document(revision, "god-kill", raws.Select(GodKillRow).ToList());
@@ -543,6 +545,8 @@ static class FlowOracle
         builder.Append("    {\n");
         builder.Append("      \"id\": ").Append(JsonString(raw.Id)).Append(",\n");
         builder.Append("      \"method\": ").Append(JsonString(method)).Append(",\n");
+        builder.Append("      \"content_type\": ")
+            .Append(JsonString(raw.ContentType ?? string.Empty)).Append(",\n");
         builder.Append("      \"message_key\": ")
             .Append(raw.Key is null ? "null" : JsonString(raw.Key)).Append(",\n");
         builder.Append("      \"agent\": ").Append(JsonString(agent)).Append(",\n");
@@ -913,9 +917,11 @@ static class FlowOracle
     /// One <c>grid_instant_message</c> POST, as the writer emitted it. The body
     /// is the posted bytes and not a re-rendering, because the rendering reads
     /// every value through <c>InnerText</c>, which decodes a character
-    /// reference back to the character it names.
+    /// reference back to the character it names. <see cref="ContentType"/> is
+    /// the media type the listener received, which the Rust side compares
+    /// against the header its own send writes.
     /// </summary>
-    sealed record RawCall(string Id, string Key, byte[] Body);
+    sealed record RawCall(string Id, string Key, byte[] Body, string ContentType);
 
     // ------------------------------------------------------------------
     // the rig
@@ -1738,7 +1744,14 @@ static class FlowOracle
     /// </summary>
     sealed class Loopback
     {
-        public sealed record Received(string Method, string Target, byte[] Body);
+        /// <summary>
+        /// One request as the listener received it. <see cref="ContentType"/> is
+        /// the request's own <c>Content-Type</c>, or null when it carried none;
+        /// the writer that set it is the pinned <c>xmlrpc.dll</c>, which is a
+        /// binary in <c>Library/</c> and not source in the tree, so the header
+        /// is recorded rather than read.
+        /// </summary>
+        public sealed record Received(string Method, string Target, byte[] Body, string ContentType);
         public sealed record Reply(int Status, string ContentType, byte[] Body);
 
         static readonly List<Loopback> All = [];
@@ -1821,7 +1834,11 @@ static class FlowOracle
                     context.Request.InputStream.CopyTo(buffer);
                     body = buffer.ToArray();
                 }
-                var received = new Received(context.Request.HttpMethod, context.Request.Url?.ToString(), body);
+                var received = new Received(
+                    context.Request.HttpMethod,
+                    context.Request.Url?.ToString(),
+                    body,
+                    context.Request.ContentType);
                 lock (Requests)
                     Requests.Add(received);
                 var reply = Responder?.Invoke(received) ?? new Reply(200, "text/plain", Array.Empty<byte>());
@@ -2181,12 +2198,17 @@ static class FlowOracle
         builder.Append("carrying the key the pin read from [Messaging] MessageKey (233-235), the\n");
         builder.Append("body's own to_agent_id and region_id checked against the recorders' answers,\n");
         builder.Append("the fixed timestamp, the posted byte count, the folded body's byte count and\n");
-        builder.Append("digest, and the folded body itself. The fold is over the bytes and not over a\n");
-        builder.Append("parsed document, because a parsed value read through InnerText decodes a\n");
-        builder.Append("character reference back to the character it names and the rendering writes it\n");
-        builder.Append("raw, which is the one distinction this file exists to keep: god-kill-request.xml\n");
-        builder.Append("is written from the first POST whose bytes hold no reference and no byte the\n");
-        builder.Append("rendering would not reproduce.\n");
+        builder.Append("digest, and the folded body itself. Each row also carries the request\n");
+        builder.Append("head's Content-Type as the listener received it, because the writer that set\n");
+        builder.Append("it is XmlRpcRequest.Send inside the pinned Library/xmlrpc.dll, a binary and\n");
+        builder.Append("not source in the tree, so no reading of the connector settles it: the pin\n");
+        builder.Append("posts the bare media type and no charset parameter.\n");
+        builder.Append("The fold is over the bytes and not over a parsed document, because a parsed\n");
+        builder.Append("value read through InnerText decodes a character reference back to the\n");
+        builder.Append("character it names and the rendering writes it raw, which is the one\n");
+        builder.Append("distinction this file exists to keep: god-kill-request.xml is written from\n");
+        builder.Append("the first POST whose bytes hold no reference and no byte the rendering would\n");
+        builder.Append("not reproduce.\n");
         builder.Append("\n");
         builder.Append("The escaping case's [Messaging] MessageKey is installed on the loaded config\n");
         builder.Append("source through IniConfig.Set rather than parsed out of the ini text, and the\n");
@@ -2233,7 +2255,7 @@ static class FlowOracle
             // The posted bytes, beside the rendering: god-kill.json carries
             // every one of them and god-kill-request.xml carries the first
             // whose rendering the parser leaves alone.
-            raws.Add(new RawCall(id, key, received.Body));
+            raws.Add(new RawCall(id, key, received.Body, received.ContentType));
             if (RenderingSurvivesTheParser(received.Body) && !bodies.ContainsKey("god-kill-request.xml"))
                 bodies["god-kill-request.xml"] = Encoding.UTF8.GetBytes(normalized);
         }

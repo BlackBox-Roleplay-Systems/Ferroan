@@ -32,12 +32,17 @@ them and not as a document reads them: one row per grid_instant_message,
 carrying the key the pin read from [Messaging] MessageKey (233-235), the
 body's own to_agent_id and region_id checked against the recorders' answers,
 the fixed timestamp, the posted byte count, the folded body's byte count and
-digest, and the folded body itself. The fold is over the bytes and not over a
-parsed document, because a parsed value read through InnerText decodes a
-character reference back to the character it names and the rendering writes it
-raw, which is the one distinction this file exists to keep: god-kill-request.xml
-is written from the first POST whose bytes hold no reference and no byte the
-rendering would not reproduce.
+digest, and the folded body itself. Each row also carries the request
+head's Content-Type as the listener received it, because the writer that set
+it is XmlRpcRequest.Send inside the pinned Library/xmlrpc.dll, a binary and
+not source in the tree, so no reading of the connector settles it: the pin
+posts the bare media type and no charset parameter.
+The fold is over the bytes and not over a parsed document, because a parsed
+value read through InnerText decodes a character reference back to the
+character it names and the rendering writes it raw, which is the one
+distinction this file exists to keep: god-kill-request.xml is written from
+the first POST whose bytes hold no reference and no byte the rendering would
+not reproduce.
 
 The escaping case's [Messaging] MessageKey is installed on the loaded config
 source through IniConfig.Set rather than parsed out of the ini text, and the

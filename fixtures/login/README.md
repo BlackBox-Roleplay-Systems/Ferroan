@@ -107,7 +107,10 @@ cargo xtask login flow verify
   them and not as a document reads them: one row per `grid_instant_message`,
   carrying the key the pin read, the body's own `to_agent_id` and `region_id`
   checked against the recorders' answers, the fixed timestamp, the posted byte
-  count, the folded body's byte count and digest, and the folded body itself.
+  count, the folded body's byte count and digest, the folded body itself, and
+  the request head's `Content-Type` as the listener received it — the writer is
+  `XmlRpcRequest.Send` inside the pinned `Library/xmlrpc.dll`, a binary and not
+  source in the tree, and it posts the bare media type with no charset.
   This is the evidence for the **escaping**: the file above is re-rendered from
   a parsed document, and a parsed value read through `InnerText` decodes a
   character reference back to the character it names, so it cannot tell `&#xD;`

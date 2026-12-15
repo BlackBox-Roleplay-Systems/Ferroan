@@ -75,8 +75,12 @@ names, so that file cannot tell `&#xD;` from a carriage return. `flow/god-kill.j
 is the same POSTs as the writer emitted them, folded over the bytes and not over
 a document, one row per `grid_instant_message` with the key the pin read, the
 body's identifiers checked against the recorders' answers, the posted byte count,
-the folded body's count and digest and the body itself. Its
-`live-session-message-key-controls` case is the measurement behind the rule this
+the folded body's count and digest, the body itself and the request head's
+`Content-Type`. The header is recorded rather than read because the writer that
+sets it is `XmlRpcRequest.Send` inside the pinned `Library/xmlrpc.dll`, a binary
+and not source in the tree: the listener receives the bare media type and no
+charset, and the Rust side compares that with the header its own send writes. The
+recording's `live-session-message-key-controls` case is the measurement behind the rule this
 tool's wire layer already recorded for the response serializer: the pin posts the
 carriage return, the line feed and the tab raw, spells the vertical tab, the form
 feed and the NUL `&#xB;`, `&#xC;` and `&#x0;`, and leaves the DEL and the no-break

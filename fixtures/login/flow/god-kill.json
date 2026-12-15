@@ -5,6 +5,7 @@
     {
       "id": "live-session",
       "method": "grid_instant_message",
+      "content_type": "text/xml",
       "message_key": "grid-key",
       "agent": "00000000-0000-4000-8000-0000000000aa",
       "scope": "00000000-0000-4000-8000-0000000000bb",
@@ -17,6 +18,7 @@
     {
       "id": "live-session-no-message-key",
       "method": "grid_instant_message",
+      "content_type": "text/xml",
       "message_key": null,
       "agent": "00000000-0000-4000-8000-0000000000aa",
       "scope": "00000000-0000-4000-8000-0000000000bb",
@@ -29,6 +31,7 @@
     {
       "id": "live-session-message-key-controls",
       "method": "grid_instant_message",
+      "content_type": "text/xml",
       "message_key": "A\rB\nC\tD\u000bE\u000cF\u0000G\u007fH\u00a0I&J<K>L",
       "agent": "00000000-0000-4000-8000-0000000000aa",
       "scope": "00000000-0000-4000-8000-0000000000bb",

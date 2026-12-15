@@ -40,7 +40,7 @@ use ferroan_config::Config;
 use ferroan_services::login::{
     AccountRow, Admission, AuthToken, FailedLoginResponse, Failure, GodKillOutcome as Outcome,
     GodKillSender, GridUserInfoRow, LLLoginService, LoginFuture, LoginRequest, LoginStores,
-    RegionRow, Session, god_kill_body, god_kill_fields, startup,
+    RegionRow, Session, god_kill, god_kill_body, god_kill_fields, startup,
 };
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
@@ -580,7 +580,7 @@ async fn the_required_key_check_runs_where_the_pin_puts_it() {
     // names no service still makes the GET the pin made before it threw. The
     // recording cannot show this — a constructor that throws records no
     // welcome fields — so the listener counts what it answers.
-    let (port, handle, hits) = welcome_server().await;
+    let (port, handle, hits, _heads) = welcome_server().await;
     let downloading = format!(
         "[LoginService]\nAuthenticationService = <oracle-assembly>\nMessageUrl = http://127.0.0.1:{port}/greeting.txt\n"
     );
@@ -673,7 +673,7 @@ async fn the_download_runs_before_the_reads_that_follow_it() {
 
     // And Ferroan makes the GET too: the same config against a listener of this
     // test's own, which counts what it answers.
-    let (port, handle, hits) = welcome_server().await;
+    let (port, handle, hits, _heads) = welcome_server().await;
     let text = format!(
         "[LoginService]\nUserAccountService = <oracle-assembly>\nAuthenticationService = <oracle-assembly>\nMessageUrl = http://127.0.0.1:{port}/greeting.txt\n[Groups]\nMaxAgentGroups = not-a-number\n"
     );
@@ -752,8 +752,15 @@ async fn the_client_patterns_are_off_when_the_pin_could_not_compile_them() {
 
 /// A loopback server answering the bodies the recording describes, and the
 /// port it listens on. The handle is aborted when the test ends, so nothing
-/// is left running behind it.
-async fn welcome_server() -> (u16, tokio::task::JoinHandle<()>, Arc<AtomicUsize>) {
+/// is left running behind it. The fourth element is every request head the
+/// listener received, verbatim, for the test that compares a header the pin
+/// posted with the header Ferroan writes.
+async fn welcome_server() -> (
+    u16,
+    tokio::task::JoinHandle<()>,
+    Arc<AtomicUsize>,
+    Arc<Mutex<Vec<String>>>,
+) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("the loopback listener");
@@ -765,6 +772,9 @@ async fn welcome_server() -> (u16, tokio::task::JoinHandle<()>, Arc<AtomicUsize>
     // against the constructor's last read is checked rather than cited.
     let hits = Arc::new(AtomicUsize::new(0));
     let counted = Arc::clone(&hits);
+    // And the heads themselves, which the god-kill test reads back.
+    let heads = Arc::new(Mutex::new(Vec::new()));
+    let captured = Arc::clone(&heads);
     let handle = tokio::spawn(async move {
         loop {
             let Ok((mut socket, _)) = listener.accept().await else {
@@ -785,6 +795,10 @@ async fn welcome_server() -> (u16, tokio::task::JoinHandle<()>, Arc<AtomicUsize>
                 }
             }
             counted.fetch_add(1, Ordering::SeqCst);
+            captured
+                .lock()
+                .expect("the head list")
+                .push(String::from_utf8_lossy(&head).into_owned());
             let path = head
                 .split(|byte| *byte == b' ')
                 .nth(1)
@@ -812,7 +826,7 @@ async fn welcome_server() -> (u16, tokio::task::JoinHandle<()>, Arc<AtomicUsize>
             let _ = tokio::io::AsyncWriteExt::shutdown(&mut socket).await;
         }
     });
-    (port, handle, hits)
+    (port, handle, hits, heads)
 }
 
 /// A loopback port nothing listens on, for the download that cannot connect.
@@ -831,7 +845,7 @@ fn sha256_of(bytes: &[u8]) -> String {
 
 #[tokio::test]
 async fn the_welcome_download_matches_the_recording() {
-    let (port, handle, _hits) = welcome_server().await;
+    let (port, handle, _hits, _heads) = welcome_server().await;
     let dead = dead_port();
     download_cases(port, dead).await;
     handle.abort();
@@ -1225,25 +1239,12 @@ fn every_posted_god_kill_body_is_the_pin_s() {
     // real service, so the length this file names is checked there as well.
     for case in &rows {
         let id = text_of(case, "id");
-        // The key the pin read, as the input and not as its own output: the
-        // recording carries it from the service's field, so feeding it back is
-        // the port's job and not a round trip through the capture.
-        let key = match &case["message_key"] {
-            serde_json::Value::Null => String::new(),
-            serde_json::Value::String(text) => text.clone(),
-            other => panic!("{id}: message_key is recorded as {other}, which is not a key"),
-        };
-        let agent = uuid_of(case, "agent");
-        let scope = uuid_of(case, "scope");
-        let stamp: u32 = text_of(case, "timestamp").parse().unwrap_or_else(|error| {
-            panic!("{id}: the recorded timestamp is not a number: {error}")
-        });
         let want = case["body"]
             .as_str()
             .unwrap_or_else(|| panic!("{id}: the recording carries no body"))
             .as_bytes();
 
-        let wrote = god_kill_body(agent, scope, stamp, &key);
+        let wrote = recorded_request(case);
         assert_eq!(
             wrote.len() as u64,
             case["folded_bytes"]
@@ -1300,6 +1301,100 @@ fn every_posted_god_kill_body_is_the_pin_s() {
         assert!(
             body.contains(text),
             "the pin's body no longer holds {text:?} ({why})"
+        );
+    }
+}
+
+/// The key the pin read, as the input and not as its own output: the recording
+/// carries it from the service's field, so feeding it back is the port's job
+/// and not a round trip through the capture.
+fn recorded_key(case: &serde_json::Value) -> String {
+    let id = text_of(case, "id");
+    match &case["message_key"] {
+        serde_json::Value::Null => String::new(),
+        serde_json::Value::String(text) => text.clone(),
+        other => panic!("{id}: message_key is recorded as {other}, which is not a key"),
+    }
+}
+
+/// The body Ferroan writes for one recorded row, from the row's own inputs and
+/// not from the row's own body.
+fn recorded_request(case: &serde_json::Value) -> Vec<u8> {
+    let id = text_of(case, "id");
+    let stamp: u32 = text_of(case, "timestamp")
+        .parse()
+        .unwrap_or_else(|error| panic!("{id}: the recorded timestamp is not a number: {error}"));
+    god_kill_body(
+        uuid_of(case, "agent"),
+        uuid_of(case, "scope"),
+        stamp,
+        &recorded_key(case),
+    )
+}
+
+/// One header's value out of a request head, by name and case-insensitively.
+fn head_value(head: &str, name: &str) -> Option<String> {
+    head.lines()
+        .filter_map(|line| line.split_once(':'))
+        .find(|(key, _)| key.trim().eq_ignore_ascii_case(name))
+        .map(|(_, value)| value.trim().to_string())
+}
+
+/// The head the pin's POST carried and the head Ferroan's send writes. The
+/// writer is `XmlRpcRequest.Send` inside the pinned `Library/xmlrpc.dll`, a
+/// binary and not source in the tree, so no reading of the connector settles
+/// its media type: `god-kill.json` carries what the listener received and this
+/// drives Ferroan's own [`god_kill::send`] at a loopback and compares the two.
+/// The body is the one the test above compares byte for byte, so head and body
+/// are measured on one request and not on two.
+#[tokio::test]
+async fn the_god_kill_head_carries_the_media_type_the_pin_posted() {
+    let rows = cases("god-kill.json");
+    assert_eq!(
+        rows.len(),
+        3,
+        "the recording's god-kill cases changed count"
+    );
+    let (port, handle, _hits, heads) = welcome_server().await;
+    let client = reqwest::Client::new();
+    for case in &rows {
+        let id = text_of(case, "id");
+        assert!(
+            !text_of(case, "content_type").is_empty(),
+            "{id}: the recording carries no media type for the pin's POST"
+        );
+        let url = format!("http://127.0.0.1:{port}/grid_instant_message");
+        // The listener answers with an empty body, which parses as no answer;
+        // the request head is what this test is about, and the send's own
+        // outcome is the one the connector discards (LLLoginService.cs 1270).
+        let _ = god_kill::send(&client, &url, &recorded_request(case)).await;
+    }
+    handle.abort();
+    // The server pushes a head before it answers, so a send that returned has
+    // one already; the wait is for a task the runtime has not run yet, and it
+    // is bounded so a POST that never arrives fails the test rather than
+    // hanging it.
+    let mut seen = Vec::new();
+    for _ in 0..200 {
+        seen = heads.lock().expect("the captured heads").clone();
+        if seen.len() >= rows.len() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert_eq!(
+        seen.len(),
+        rows.len(),
+        "the loopback did not see one POST per recorded case"
+    );
+    for (head, case) in seen.iter().zip(rows.iter()) {
+        let id = text_of(case, "id");
+        let sent = head_value(head, "content-type")
+            .unwrap_or_else(|| panic!("{id}: Ferroan's request head carried no Content-Type"));
+        assert_eq!(
+            sent,
+            text_of(case, "content_type"),
+            "{id}: the media type Ferroan posts is not the one the pin posted"
         );
     }
 }
@@ -1539,7 +1634,7 @@ async fn the_ferroan_side_bounds_refuse_what_the_pin_stores_whole() {
     // megabyte-plus-one is stored (LLLoginService.cs 174–193). Ferroan
     // measures the body chunk by chunk and refuses it under
     // `login.welcome-bytes`, falling back to the configured text.
-    let (port, handle, _hits) = welcome_server().await;
+    let (port, handle, _hits, _heads) = welcome_server().await;
     let text = text_of(
         &cases("startup.json")
             .into_iter()
