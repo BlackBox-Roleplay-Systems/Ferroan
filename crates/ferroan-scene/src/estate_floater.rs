@@ -470,14 +470,30 @@ mod tests {
             .collect();
         assert_eq!(codes, ["8", "1", "2", "4"]);
         // One id each, so one packet per list, and the id is the list's own.
-        let ids: Vec<Vec<u8>> = packets[1..]
+        // The four expected blocks are the `floater many` capture's own `uuid=`
+        // rows for ids 1, 2, 4 and 5: the sixteen bytes the pin wrote, and not
+        // `Uuid::as_bytes`, which is the conversion the builder fills the
+        // parameter with and would answer a reversed order too.
+        let ids: Vec<String> = packets[1..]
             .iter()
-            .map(|packet| packet.param_list[6].parameter.clone())
+            .map(|packet| hex(&packet.param_list[6].parameter))
             .collect();
-        assert_eq!(ids[0], Uuid::from_u128(1).as_bytes());
-        assert_eq!(ids[1], Uuid::from_u128(2).as_bytes());
-        assert_eq!(ids[2], Uuid::from_u128(4).as_bytes());
-        assert_eq!(ids[3], Uuid::from_u128(5).as_bytes());
+        assert_eq!(
+            ids[0], "00000000000000000000000000000001",
+            "id 1, `many packet 1 param 7`"
+        );
+        assert_eq!(
+            ids[1], "00000000000000000000000000000002",
+            "id 2, `many packet 1 param 8`"
+        );
+        assert_eq!(
+            ids[2], "00000000000000000000000000000004",
+            "id 4, `many packet 1 param 10`"
+        );
+        assert_eq!(
+            ids[3], "00000000000000000000000000000005",
+            "id 5, `many packet 1 param 11`"
+        );
         // The managers packet is the only one whose fifth count is not "0".
         assert_eq!(text(&packets[1].param_list, 5), "1");
         assert_eq!(text(&packets[2].param_list, 2), "2");
@@ -520,14 +536,18 @@ mod tests {
         assert_eq!(text(&lists[0].param_list, 5), "63");
         assert_eq!(lists[1].param_list.len(), 6 + 1);
         assert_eq!(text(&lists[1].param_list, 5), "1");
-        // The order is the store's order, cut in two.
+        // The order is the store's order, cut in two, and the two blocks are
+        // the `floater many` capture's own `uuid=` rows for the first id and
+        // for the remainder's.
         assert_eq!(
-            lists[0].param_list[6].parameter,
-            Uuid::from_u128(0).as_bytes()
+            hex(&lists[0].param_list[6].parameter),
+            "00000000000000000000000000000000",
+            "the first id, `many packet 1 param 6`"
         );
         assert_eq!(
-            lists[1].param_list[6].parameter,
-            Uuid::from_u128(63).as_bytes()
+            hex(&lists[1].param_list[6].parameter),
+            "0000000000000000000000000000003f",
+            "the remainder's id, `many packet 2 param 6`"
         );
     }
 
@@ -551,8 +571,18 @@ mod tests {
             "the zero row is not counted"
         );
         assert_eq!(bans.param_list.len(), 8);
-        assert_eq!(bans.param_list[6].parameter, Uuid::from_u128(9).as_bytes());
-        assert_eq!(bans.param_list[7].parameter, Uuid::from_u128(7).as_bytes());
+        // The two kept rows in the store's order, the blocks the `floater many`
+        // capture's `uuid=` rows record for ids 9 and 7.
+        assert_eq!(
+            hex(&bans.param_list[6].parameter),
+            "00000000000000000000000000000009",
+            "id 9, `many packet 1 param 15`"
+        );
+        assert_eq!(
+            hex(&bans.param_list[7].parameter),
+            "00000000000000000000000000000007",
+            "id 7, `many packet 1 param 13`"
+        );
     }
 
     /// A text parameter wider than the one-byte length the template gives is
@@ -588,7 +618,9 @@ mod tests {
     /// initialisers, which is what [`RegionInfoModel::default`] mirrors. The
     /// rows are `floater owner` in `fixtures/region-write/cases.txt`, taken
     /// through the pin's own `getinfo` case (11024–11029), its own private
-    /// handler, its own scene and its own packet classes.
+    /// handler, its own scene and its own packet classes: the detail packet's
+    /// ten `hex=` parameter rows and the four lists' six count rows each, and
+    /// the eight `uuid=` rows the pin's decoder read off the id parameters.
     #[test]
     fn the_fixture_estate_replays_the_measured_rows() {
         let invoice =
@@ -631,26 +663,40 @@ mod tests {
         // carrying the agent and the session `SendEstateList` writes (6518–6519)
         // and the counts its own code selects (6533–6551). The session is the
         // circuit's here, so it stays nil in the frame and the circuit stamps it.
-        let lists: [(u32, [&str; 6], &[u128]); 4] = [
+        // The six count rows and the id blocks are the capture's own: each id
+        // is the `uuid=` row the pin's decoder read off that packet's parameter,
+        // the sixteen bytes it wrote and not `Uuid::as_bytes`, which is the
+        // conversion the builder fills the parameter with.
+        let lists: [(u32, [&str; 6], &[&str]); 4] = [
             (
                 8,
                 ["31323000", "3800", "3000", "3000", "3000", "3200"],
-                &[0xd3u128, 0xd4],
+                &[
+                    "000000000000000000000000000000d3",
+                    "000000000000000000000000000000d4",
+                ],
             ),
             (
                 1,
                 ["31323000", "3100", "3300", "3000", "3000", "3000"],
-                &[0xd5u128, 0xd6, 0xd7],
+                &[
+                    "000000000000000000000000000000d5",
+                    "000000000000000000000000000000d6",
+                    "000000000000000000000000000000d7",
+                ],
             ),
             (
                 2,
                 ["31323000", "3200", "3000", "3100", "3000", "3000"],
-                &[0xd8u128],
+                &["000000000000000000000000000000d8"],
             ),
             (
                 4,
                 ["31323000", "3400", "3000", "3000", "3200", "3000"],
-                &[0xd9u128, 0xda],
+                &[
+                    "000000000000000000000000000000d9",
+                    "000000000000000000000000000000da",
+                ],
             ),
         ];
         for (index, (code, counts, ids)) in lists.into_iter().enumerate() {
@@ -690,8 +736,8 @@ mod tests {
             }
             for (offset, expected) in ids.iter().copied().enumerate() {
                 assert_eq!(
-                    packet.param_list[6 + offset].parameter,
-                    id(expected).as_bytes(),
+                    hex(&packet.param_list[6 + offset].parameter),
+                    expected,
                     "packet {} id {}",
                     index + 1,
                     offset
@@ -750,13 +796,13 @@ mod tests {
             "the first chunk's count"
         );
         assert_eq!(
-            packets[1].param_list[6].parameter,
-            Uuid::from_u128(0).as_bytes(),
+            hex(&packets[1].param_list[6].parameter),
+            "00000000000000000000000000000000",
             "the first id, `many packet 1 param 6`"
         );
         assert_eq!(
-            packets[1].param_list[68].parameter,
-            Uuid::from_u128(62).as_bytes(),
+            hex(&packets[1].param_list[68].parameter),
+            "0000000000000000000000000000003e",
             "the last of the first chunk, `many packet 1 param 68`"
         );
         assert_eq!(packets[2].param_list.len(), 6 + 1, "the remainder");
@@ -766,8 +812,8 @@ mod tests {
             "the remainder's count"
         );
         assert_eq!(
-            packets[2].param_list[6].parameter,
-            Uuid::from_u128(63).as_bytes(),
+            hex(&packets[2].param_list[6].parameter),
+            "0000000000000000000000000000003f",
             "the remainder's id, `many packet 2 param 6`"
         );
         // The three empty lists still each send the one packet their
