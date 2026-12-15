@@ -3889,13 +3889,13 @@ mod tests {
         assert_eq!(flags & (1 << 12), 0, "collisions stay enabled");
         assert_eq!(flags & (1 << 13), 1 << 13, "scripts are disabled");
         assert_eq!(flags & (1 << 14), 1 << 14, "physics is disabled");
+        // The worker's stop is the routed request's *second* half and
+        // `landed` answers after the first, so the flag is waited for instead
+        // of read once: the circuit task issues `estate_debug` only after
+        // `write_region_debug`'s reply lands, and a test read queued ahead of
+        // that would see the flag before it moved.
         assert!(
-            !frame
-                .estate_debug(false, false)
-                .unwrap()
-                .wait()
-                .await
-                .unwrap(),
+            !physics_flag_reaches(&frame, false).await,
             "the commands module is present, so the worker stopped"
         );
 
@@ -4017,22 +4017,84 @@ mod tests {
 
         // The row's `physics_after`, and the assertion the review asked for:
         // the configured value reached `estate_debug`, so the worker never
-        // moved. A literal `true` at the call site fails here.
-        assert!(
-            frame
+        // moved. A literal `true` at the call site fails here. The flag is
+        // held across a window rather than read once, because there is no
+        // value to wait for: a wrong call site's `set_physics` would be in
+        // the frame's queue inside the window, and this test's own read can
+        // be the one queued ahead of it.
+        physics_flag_held(&frame, Duration::from_millis(500)).await;
+        harness.finish().await.unwrap();
+    }
+
+    /// The worker's physics flag, read until it reaches `want` or a deadline
+    /// passes.
+    ///
+    /// The routed request's second half is issued by the circuit task only
+    /// after the first half's reply lands, and [`TerrainFrame::request`] puts
+    /// both on one FIFO channel, so a test that reads the flag the moment the
+    /// model shows the stored write can have its read queued ahead of the
+    /// production one and see the value before it moves. Waiting for the
+    /// value removes that race and keeps both mutations: a call site
+    /// hardcoding `false` never reaches `false`, and one hardcoding `true`
+    /// reaches the wrong value and never the one a present module leaves.
+    async fn physics_flag_reaches(frame: &Arc<TerrainFrame>, want: bool) -> bool {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let flag = frame
                 .estate_debug(false, false)
                 .unwrap()
                 .wait()
                 .await
-                .unwrap(),
-            "the commands module is absent, so the worker kept stepping"
-        );
-        harness.finish().await.unwrap();
+                .unwrap();
+            if flag == want {
+                return flag;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the worker's physics flag never reached {want}"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// Assert the worker's physics flag stays `true` for `window`.
+    ///
+    /// The commands-module-absent request's second half changes nothing, so
+    /// unlike [`physics_flag_reaches`] there is no value to wait for and no
+    /// completion to observe. What proves the configured value reached
+    /// `estate_debug` is that the flag does not move, and a single read cannot
+    /// show that: a wrong call site's `set_physics` may already be behind this
+    /// test's read on the frame's queue. Every read inside the window has to
+    /// agree, so a literal `true` at the call site reddens the test on its
+    /// second read at the latest.
+    async fn physics_flag_held(frame: &Arc<TerrainFrame>, window: Duration) {
+        let deadline = tokio::time::Instant::now() + window;
+        loop {
+            assert!(
+                frame
+                    .estate_debug(false, false)
+                    .unwrap()
+                    .wait()
+                    .await
+                    .unwrap(),
+                "the commands module is absent, so the worker kept stepping"
+            );
+            if tokio::time::Instant::now() >= deadline {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
     }
 
     /// The frame's model and scripts value once the routed request has landed:
     /// polled, because the closure answers on the circuit's own task and the
     /// write runs on the frame thread.
+    ///
+    /// "Landed" here is the request's **first** half only — the stored write.
+    /// The circuit task issues the second (`estate_debug`) after this reply,
+    /// so a caller that needs the worker's state waits for it with
+    /// [`physics_flag_reaches`] or [`physics_flag_held`] rather than reading
+    /// the flag once from here.
     async fn landed(frame: &Arc<TerrainFrame>) -> (ferroan_scene::RegionInfoModel, bool) {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
         loop {
