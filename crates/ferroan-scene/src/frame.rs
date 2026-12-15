@@ -4731,8 +4731,12 @@ impl TerrainFrame {
     }
 
     /// `ParcelSelectObjects` (Q705). One inbound slot, no answer. The owner
-    /// list is bounded by the inbound datagram (`udp.datagram`) the circuit
-    /// already refused a larger packet on, so it needs no further cap here.
+    /// list is bounded twice before it is kept: the wire format counts the
+    /// `ReturnIDs` block in a u8 — at most 255 ids, the generated decoder's
+    /// own read — and the circuit refuses a datagram over `udp.datagram`
+    /// (4096 bytes, about 250 ids at 16 bytes each), so it needs no further
+    /// cap here. The LIST filter's linear membership test mirrors the pin's
+    /// `returnIDs.Contains` (`LandObject.cs` 1768) over the parcel's roots.
     pub fn parcel_select_objects(
         &self,
         agent: Uuid,
