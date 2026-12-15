@@ -688,11 +688,38 @@ impl ListenRouter {
         position: [f32; 3],
         positions: &dyn Fn(Uuid) -> Option<[f32; 3]>,
     ) {
+        self.deliver_chat(
+            CHAT_SAY, channel, name, source, message, position, positions,
+        );
+    }
+
+    /// Deliver one line of chat of any kind through the manager with this
+    /// router as the sink: the whisper, say, shout and region types, each with
+    /// the range [`Chat::kind`] carries.
+    ///
+    /// [`Self::deliver_object_say`] is this with [`CHAT_SAY`] fixed, the
+    /// channel-0 object say's kind. The NPC's four chat doors reach the same
+    /// method with the kind their `ChatTypeEnum` gives (Q630), and so does
+    /// every later chat builtin: `PhloxEngine.DeliverSceneChat`
+    /// (`PhloxEngine.cs` 1057–1072) passes `chat.Type`, `chat.Channel`, the
+    /// speaker name and key, the message and the position to the one
+    /// `DeliverChat`, whatever spoke.
+    #[allow(clippy::too_many_arguments)]
+    pub fn deliver_chat(
+        &mut self,
+        kind: u8,
+        channel: i32,
+        name: &str,
+        key: Uuid,
+        message: &str,
+        position: [f32; 3],
+        positions: &dyn Fn(Uuid) -> Option<[f32; 3]>,
+    ) {
         let chat = Chat {
-            kind: CHAT_SAY,
+            kind,
             channel,
             speaker_name: name,
-            speaker_key: source,
+            speaker_key: key,
             message,
             speaker_position: position,
         };

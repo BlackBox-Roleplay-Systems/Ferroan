@@ -43,7 +43,7 @@ pub use caps::{
     CapAnswer, CapExchange, CapGrantSet, CapService, CapTarget, CapsError, CapsRegistry,
     CapsServer, UploaderRoutes,
 };
-pub use chat::{AudienceSource, ChatAudience, ChatListener, deliver_script_say};
+pub use chat::{AudienceSource, ChatAudience, ChatListener, deliver_npc_chat, deliver_script_say};
 pub use circuit::{
     AddedPrim, AgentMotionUpdate, AppearanceUpdate, CircuitError, CircuitExpect, CircuitServer,
     CircuitStop, CircuitTiming, ExtraPhysicsUpdate, FlagUpdate, InventoryRez, LoginPose,

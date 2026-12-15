@@ -176,6 +176,22 @@ pub const NPC_APPEARANCE_BYTES: &str = "region.npc-appearance-bytes";
 /// NameValue is a two-byte length field (`LLClientView.cs` 7560–7561), so
 /// text with no bound would eventually wrap the block it lands in.
 pub const NPC_NAME_BYTES: &str = "region.npc-name-bytes";
+/// Bytes one NPC chat line may carry at a say, shout, whisper or broadcast
+/// door (Q630). The pin reads no cap: `SendOnChatFromClient`
+/// (`NPCAvatar.cs` 255–278) only trims and raises what it is given, and the
+/// chat module then cuts the line to its first 1000 UTF-16 code units past
+/// 1100 (`ChatModule.cs` 260–261), the cut Ferroan's viewer path applies too.
+/// So the longest line the pin can deliver is 1000 code units, at most 2000
+/// UTF-8 bytes, an astral pair being two units for four bytes, and 4096 sits
+/// above it: the bound never truncates or shortens a line it admits, which is
+/// either admitted whole or refused. A line past it is one the pin would have
+/// cut and delivered, so refusing it is a divergence and the shape every size
+/// from outside takes here; 4096 is the class the viewer's own chat arrives in
+/// (`udp.datagram`, 4096 bytes). An admitted line past 1100 UTF-16 code units
+/// is cut to 1000 for the viewer and is past `script.listen-text-bytes`'s 1024,
+/// so no listen sees it either. Charged before the text is trimmed, copied or
+/// kept, under the route `npc.chat`.
+pub const NPC_CHAT_BYTES: &str = "region.npc-chat-bytes";
 /// Bytes one outfit name may carry at the bot create door (Q631). The pin reads
 /// no cap: `BotManager.cs` 491-504 folds and hashes the name into the outfit
 /// key (326) and the writes P5.47c ports keep it as a map key. 255 is the class
