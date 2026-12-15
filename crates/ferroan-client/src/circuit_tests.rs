@@ -2790,6 +2790,44 @@ impl HomeSource for StubHome {
     }
 }
 
+/// A home source whose reads stay in flight until the test releases the
+/// gate: every read counts itself on arrival — synchronously, in the task
+/// the circuit spawned — then subscribes to the gate and waits. The count
+/// makes the circuit's concurrent-read bound observable; a closed gate ends
+/// the wait the way a finished serve ends the read.
+struct HeldHome {
+    calls: Arc<AtomicUsize>,
+    gate: tokio::sync::broadcast::Sender<()>,
+}
+
+/// One `ServerTeleport::Home` command through the door, the way the serve
+/// loop's seat arm delivers it.
+async fn send_home_command(state: &mut State, io: &FakeIo, expect: &CircuitExpect) {
+    state
+        .server_teleport_command(
+            io,
+            peer(),
+            expect,
+            ServerTeleportCommand::Request(ferroan_scene::ServerTeleport::Home),
+        )
+        .await
+        .unwrap();
+}
+
+impl HomeSource for HeldHome {
+    fn home(
+        &self,
+        _agent: Uuid,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = HomeOutcome> + Send + '_>> {
+        self.calls.fetch_add(1, Ordering::AcqRel);
+        let mut gate = self.gate.subscribe();
+        Box::pin(async move {
+            let _ = gate.recv().await;
+            HomeOutcome::Failed
+        })
+    }
+}
+
 /// The open seats the agent on the hub, the way the chat seat does: the
 /// pending hub becomes the seat when the circuit code opens, a delivered
 /// command comes back off the seat's queue, and a stranger's finds no seat.
@@ -3132,6 +3170,81 @@ async fn the_home_door_lands_its_found_with_the_pins_flags() {
     assert_eq!(local.info.teleport_flags, flags);
     assert_eq!(state.arrival.position, [40.0, 200.0, 30.0]);
     assert_eq!(*shared.lock().unwrap(), [40.0, 200.0, 30.0]);
+}
+
+/// The home door's concurrent-read bound (`client.server-teleport-home-
+/// reads`): a command drained into a read has left the seat queue, so the
+/// queue's 16 does not bound the reads — the circuit counts its in-flight
+/// reads and drops the command past the cap with a readout and no packet.
+/// Sixteen reads hold on the gate; the seventeenth command spawns none.
+#[tokio::test]
+async fn the_home_door_bounds_its_concurrent_reads() {
+    let region = crate::teleport::TeleportRegion::flat([128.0, 128.0, 25.0]);
+    let (mut state, expect, io) = seated_teleport(region);
+    let hub = ServerTeleportHub::new();
+    state.teleport_seat = Some(hub.seat(expect.agent_id));
+    let (gate, _receiver) = tokio::sync::broadcast::channel::<()>(16);
+    let home = Arc::new(HeldHome {
+        calls: Arc::new(AtomicUsize::new(0)),
+        gate: gate.clone(),
+    });
+    let calls = Arc::clone(&home.calls);
+    state.home_source = Some(home);
+    // Sixteen commands, each taking the loop's slot and spawning its read.
+    for _ in 0..MAX_HOME_READS {
+        send_home_command(&mut state, &io, &expect).await;
+    }
+    // The seventeenth is past the cap: dropped with a readout, no packet,
+    // and no read spawned for it.
+    send_home_command(&mut state, &io, &expect).await;
+    assert!(message_ids(&io).is_empty(), "the dropped command sends no packet");
+    // Every spawned read arrives and waits on the gate...
+    for _ in 0..1000 {
+        if calls.load(Ordering::Acquire) >= MAX_HOME_READS {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    for _ in 0..100 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        calls.load(Ordering::Acquire),
+        MAX_HOME_READS,
+        "the cap holds: no read spawned past it"
+    );
+    // ...and the gate releases them: the answers come back on the seat, and
+    // every read frees its slot.
+    gate.send(()).unwrap();
+    for _ in 0..MAX_HOME_READS {
+        let command = tokio::time::timeout(Duration::from_secs(5), async {
+            state
+                .teleport_seat
+                .as_mut()
+                .expect("the seat")
+                .rx
+                .recv()
+                .await
+        })
+        .await
+        .expect("the reads answer")
+        .expect("the seat is open");
+        assert!(matches!(
+            command,
+            ServerTeleportCommand::Resolved(HomeOutcome::Failed)
+        ));
+    }
+    for _ in 0..1000 {
+        if state.home_reads.load(Ordering::Acquire) == 0 {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        state.home_reads.load(Ordering::Acquire),
+        0,
+        "every read freed its slot"
+    );
 }
 
 /// The home door's two pre-reads refusals, both before the `GridUserInfo`

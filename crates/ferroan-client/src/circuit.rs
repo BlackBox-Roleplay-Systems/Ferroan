@@ -202,6 +202,17 @@ pub const MAX_NAME_REPLIES: usize = 1024;
 /// past that (`JobEngine.cs` 66, 182–215). Every Ferroan bridge holds two
 /// HTTP calls with 30 s timeouts, so the per-circuit cap is much tighter.
 const MAX_GROUP_UPDATES: usize = 8;
+/// Home reads one circuit may have in flight (Q482c). The seat queue bounds
+/// queued commands, but a drained command leaves the queue while its read
+/// runs, so the concurrent-read count needs its own bound — the
+/// [`MAX_GROUP_UPDATES`] shape. Sixteen is the seat queue's own number, far
+/// past the pin's shape: `TeleportHome` runs synchronously on the caller's
+/// thread, `llTeleportAgentHome` sleeps 5 s on every path
+/// (`LSLSystemAPI.cs` 4452-4473) and the sibling bodies carry
+/// `SlTeleportBurst = 4` (4383). A command past the cap is dropped with a
+/// readout and no packet, the shape a connector exception's dropped command
+/// already has (`EntityTransferModule.cs` 1722).
+const MAX_HOME_READS: usize = 16;
 
 /// `[ClientStack.LindenUDP]` timing values. RTO settings use milliseconds in
 /// Tranquillity configuration; inactivity settings use seconds. Zero RTO values
@@ -1032,6 +1043,10 @@ struct State {
     /// The region's home read for `ServerTeleport::Home` (Q482c). Absent in
     /// tests and on a circuit the region has not armed.
     home_source: Option<Arc<dyn HomeSource>>,
+    /// Home reads running now for this circuit, against [`MAX_HOME_READS`].
+    /// The loop takes the slot before it spawns the read; the read's task
+    /// frees it when the task ends, on every path.
+    home_reads: Arc<AtomicUsize>,
     /// Set before the source hop is spawned. Cleared when that task settles.
     in_transit: bool,
     /// A far hop asked this circuit to stop without a viewer kick.
@@ -1182,6 +1197,7 @@ impl State {
             pending_hub: None,
             teleport_seat: None,
             home_source: None,
+            home_reads: Arc::new(AtomicUsize::new(0)),
             in_transit: false,
             leave: false,
             hop_agent: Uuid::nil(),
@@ -3372,8 +3388,9 @@ impl State {
     /// whose answer returns on this seat. The pin runs them synchronously on
     /// the script thread; Ferroan's script thread must not block on HTTP, and
     /// the loop must not stall on it either, so the read leaves the loop and
-    /// comes back — one task per command, bounded by the seat queue and ended
-    /// by its answer, the shape `begin_hop`'s transfer task has.
+    /// comes back — one task per command, its concurrent count bounded by
+    /// [`MAX_HOME_READS`] and each task ended by its answer, the shape
+    /// `begin_hop`'s transfer task has.
     async fn teleport_home(
         &mut self,
         sock: &impl DatagramIo,
@@ -3406,8 +3423,37 @@ impl State {
             // way, and the frame's caller already carries its answer.
             return Ok(());
         };
+        // A command drained into a read has left the queue, so the queue's
+        // bound does not bound the reads: the in-flight count is its own,
+        // the `client.group-updates` shape. The slot goes up here, before the
+        // spawn, and the task frees it when it ends. A command past the cap
+        // is dropped with a readout and no packet, as the pin's connector
+        // exception drops its command (1722).
+        let home_reads = self.home_reads.clone();
+        let waiting = home_reads.fetch_add(1, Ordering::AcqRel);
+        if waiting >= MAX_HOME_READS {
+            home_reads.fetch_sub(1, Ordering::AcqRel);
+            ferroan_diag::drop_bound(
+                ferroan_diag::CLIENT_SERVER_TELEPORT_HOME_READS,
+                Kind::Hard,
+                MAX_HOME_READS as u64,
+                waiting as u64 + 1,
+                "server teleport",
+            );
+            return Ok(());
+        }
         let agent = expect.agent_id;
         tokio::spawn(async move {
+            // The slot frees when the task ends on any path: the answer sent,
+            // the seat closed under it, or the serve that ended while the read
+            // ran.
+            struct Slot(Arc<AtomicUsize>);
+            impl Drop for Slot {
+                fn drop(&mut self) {
+                    self.0.fetch_sub(1, Ordering::AcqRel);
+                }
+            }
+            let _slot = Slot(home_reads);
             let outcome = home.home(agent).await;
             if tx
                 .try_send(ServerTeleportCommand::Resolved(outcome))
