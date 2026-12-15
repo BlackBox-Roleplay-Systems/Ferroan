@@ -855,6 +855,72 @@ fn an_attached_root_takes_no_move_until_the_attach_row_lands() {
     assert!(pose.attachment, "the no-move lifted the attachment fact");
 }
 
+/// The pin's `llSetRegionPos` refuses an attachment with FALSE and no move —
+/// the `group.IsAttachment` half of 2215, the line whose `UsesPhysics` half
+/// the physical section replays — so a root marked an attachment answers
+/// Int(0) to an in-region move that every later guard passes, and its pose,
+/// the attachment fact included, is untouched. This is the mutation guard on
+/// the handler's `|| pose.attachment` term: the two `llSetPos` attachment
+/// tests drive the move call, the ceiling/NaN and crossing tests drive a
+/// plain root, and the recording cannot carry the case — the harness would
+/// have to mark the attach before the script runs, a `Position.cs` change and
+/// a re-verify — so the scene-call channel drives it beside the replay, as it
+/// drives the refusals the recording cannot carry.
+#[test]
+fn an_attached_root_takes_no_region_move() {
+    let live = Uuid::from_u128(POSITION_ROOT_UUID);
+    let frame = position_frame(vec![position_part(
+        live,
+        POSITION_ROOT_AT,
+        POSITION_IDENTITY,
+        [0.0; 3],
+        0,
+        None,
+    )]);
+    let local = frame
+        .objects
+        .local_id_of_uuid(live)
+        .expect("the live part has a local id");
+    frame.objects.set_attachment(local, 4);
+    assert!(
+        frame.objects.describe(local).expect("facts").attachment,
+        "the part is not marked an attachment"
+    );
+
+    // The recording's own in-region case geometry — `set_region_in`'s
+    // `<100, 100, 25>` against a root at (128, 128, 30): inside the region,
+    // above the flat 20 m ground, on the cover parcel, the one move the
+    // recording shows TRUE for — which the attachment refusal must answer
+    // FALSE to, so dropping the term fails here on the answer alone.
+    let answer = scene_call_answer(
+        &frame,
+        SceneCall {
+            func: SCENE_SET_REGION_POS,
+            session: SessionId::Item(Uuid::nil()),
+            owner: SceneOwner::Part(live),
+            item: None,
+            args: SceneArgs {
+                vectors: vec![[100.0, 100.0, 25.0]],
+                ..SceneArgs::default()
+            },
+        },
+    );
+    assert_eq!(
+        answer,
+        SceneAnswer::Value(SceneValue::Int(0)),
+        "the attachment's region move is not the pin's FALSE"
+    );
+    let pose = read_pose(&frame, live);
+    assert_eq!(
+        pose.world_position, POSITION_ROOT_AT,
+        "the refused region move moved the attachment"
+    );
+    assert!(
+        pose.attachment,
+        "the refused region move lifted the attachment fact"
+    );
+}
+
 /// The child of an attachment still takes its move: the pin routes a child
 /// through `UpdateOffSet` whatever the group is (`LSLSystemAPI.cs`
 /// 7594-7597), capped to 54 m on an attachment, and the handler's offset
