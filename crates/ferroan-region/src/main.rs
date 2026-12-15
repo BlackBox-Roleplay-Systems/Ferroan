@@ -1900,6 +1900,7 @@ async fn load_stored_objects(
 async fn load_terrain(config: &RegionConfig) -> Result<Option<Arc<TerrainFrame>>, RunError> {
     // `SimulationDataService` keeps terrain in the same store as prims and
     // settings: `[SimulationDataStore]` over `[DatabaseService]`.
+    let mut baked: Option<ferroan_scene::Heightmap> = None;
     let map = match config.object_store.as_ref() {
         Some(store) => {
             let width = i32::try_from(config.size[0]).unwrap_or(i32::MAX);
@@ -1915,6 +1916,7 @@ async fn load_terrain(config: &RegionConfig) -> Result<Option<Arc<TerrainFrame>>
             .await
             .map_err(|error| RunError::Terrain(error.to_string()))?;
             log_world_map(&loaded, config.initial_terrain);
+            baked = loaded.baked;
             Some(loaded.map)
         }
         None => None,
@@ -1967,6 +1969,20 @@ async fn load_terrain(config: &RegionConfig) -> Result<Option<Arc<TerrainFrame>>
     // (`Scene.Permissions.cs` 222–234). The buy's `SetOwner` fold gate and
     // the contents move's removal gate read it (Q711).
     frame.set_bypass_permissions(config.staff_permissions != StaffPermissions::Enforce);
+    // `TerrainModule.AddRegion`'s `m_baked` (`TerrainModule.cs` 243-250,
+    // Q624): the pin's `Scene.Bakedmap` row is the estate-limit baseline and
+    // the `Revert` brush's revert map. The store's row goes in before any
+    // login can brush; when the store had none, the frame thread holds its
+    // own copy of the startup map, as the pin's `UpdateBakedMap` (752-758)
+    // copies the channel when `Scene.Bakedmap` is null.
+    if let Some(baked) = baked {
+        frame
+            .set_baked_terrain(baked)
+            .map_err(|error| RunError::Terrain(error.to_string()))?
+            .wait()
+            .await
+            .map_err(|error| RunError::Terrain(error.to_string()))?;
+    }
     frame
         .set_fly_slow(config.fly_slow)
         .map_err(|error| RunError::Terrain(error.to_string()))?
@@ -2738,6 +2754,7 @@ fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> SceneAnswer
             owner_ids,
             task_ids,
         } => queued(frame.parcel_return_objects(agent, local_id, return_type, owner_ids, task_ids)),
+        SceneCall::ModifyTerrain(blocks) => queued(frame.modify_terrain(agent, blocks)),
         SceneCall::ObjectDeselect(local_ids) => queued(frame.object_deselect(local_ids)),
         SceneCall::EconomyDataRequest => queued(frame.economy_data_request(agent)),
         SceneCall::MoneyBalance {
@@ -3690,6 +3707,10 @@ impl ferroan_client::EntityUpdates for SceneFeed {
 
     fn take_wind(&self) -> Option<ferroan_scene::wind::WindPacket> {
         self.feed.take_wind()
+    }
+
+    fn take_terrain_patches(&self) -> Vec<ferroan_scene::TerrainLayer> {
+        self.feed.take_terrain_patches()
     }
 
     fn time_dilation(&self) -> f32 {
