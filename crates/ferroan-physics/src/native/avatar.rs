@@ -8,12 +8,30 @@
 //   Source/OpenSim.Region.PhysicsModules.Jolt.Backend/JoltPhysicsBackend.cs
 //   (CreateCharacter 3024-3138, IsFinite/IsUsable 2033-2041,
 //   SupportRadiusOf 3170, MakeCharacterSettings 3172-3183,
-//   LooseObjectInStep 3255-3281, BuildStandingCapsule 3744-3758,
-//   RemoveCharacter 3760-3793, SetCharacterMovement 3954-3966,
+//   WireCharacter 3143-3166, LooseObjectInStep 3255-3281,
+//   NoteCharacterBodyContact 3223-3250, MoveOutOfCapsule 3283-3296,
+//   WakeWhatNoLongerRests 3300-3311, PointVelocity 3314-3318,
+//   StrikeSpeed 3322, CharacterFeetNormalZ 3326,
+//   FinishCharacterContacts 3340-3413, Strikes 3418, Strike 3424-3446,
+//   StrikeAvatarsInTheWay 3630-3646, StrikeAvatarInTheWay 3652-3696,
+//   SomethingNearer 3700-3715, BuildStandingCapsule 3744-3758,
+//   RemoveCharacter 3760-3793, SetCharacterTransform 3795-3806,
+//   SetCharacterWantsContactEvents 3810-3818, SetCharacterMovement
+//   3954-3966, AddCharacterImpulse 3968-3987, SetCharacterCarry
+//   3989-3997, ArrivalCarryFadeSeconds 4004, RelaxArrivalCarry
+//   4008-4021, PushFadeOnGroundSeconds 4023, PushFadeFlyingSeconds 4024,
 //   ApplyPushes 4031-4062, StepCharacter 4102-4319, SetClear 4335-4343,
-//   SetCharacterBuoyancy 4428-4434, DefaultCollideSettings 4734-4745,
-//   OverlapBox 4776-4799, CollectUniqueBodies 4894-4912, the Step phase 1
-//   at 5131-5147 and the record at 5530-5589),
+//   CarriedSpeedSlack 4346, CarriedVelocity 4352-4369,
+//   SetCharacterBuoyancy 4428-4434, FadePush 4508-4522,
+//   DefaultCollideSettings 4734-4745, OverlapBox 4776-4799,
+//   CollectUniqueBodies 4894-4912, the Step phase 1 at 5131-5147, the
+//   Step's strike call at 5154-5156, the record at 5530-5589 and
+//   CharacterBodyContact at 5592),
+//   Source/OpenSim.Region.PhysicsModules.Jolt/JoltCharacter.cs
+//   (AllowOutsideRegion 97, ApplyCharacterState 183-212 with its
+//   KeepInRegion call at 187, EdgeMargin 219, KeepInRegion 221-234,
+//   SetMomentum 378-388 with its SetCharacterCarry call at 387, AddForce
+//   466-471),
 //   KanikaBreed/OpenSim-Tranquillity at
 //   41f18f983bb2bfc82e033fed410d361ba57d5aa4.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors.
@@ -114,54 +132,71 @@
 //! the box being pushed and moved out of the capsule — is the contact row's
 //! mechanism (P3.14c, Q149).
 //!
-//! Paths these recordings cannot reach are left to their own rows. Each
-//! is provably inert here because the state it reads has no writer in this
-//! port, and the scene holds no body that could produce it:
-//!   - the contact listener, `WireCharacter`, `NoteCharacterBodyContact`,
-//!     `FinishCharacterContacts`, `CarriedVelocity` and the loose-object
-//!     handling's push half (the contact row, P3.14c): the gate's sweep is
-//!     ported (Q148) and answers in a scene with dynamic bodies, but
-//!     `LooseAtSide` has no writer here, the controller's contact settings
-//!     stay Jolt's defaults, and no scenario recording places a dynamic body
-//!     an avatar meets, so the step-up stays on in every recorded step; the
-//!     loose object's own motion — the push, `MoveOutOfCapsule` and the
-//!     strike — is that row's mechanism;
+//! Q149 (P3.14c) landed the contact, strike, carry and push paths, and with
+//! them the four cases the row closes on, three of them by recording:
+//!   - `NoteCharacterBodyContact`'s note half (3223-3250) and the listener
+//!     `WireCharacter` (3143-3166) registers: every contact the controller's
+//!     update reports is noted with its body, sub-shape, point, normal, phase
+//!     and whether the body is loose, and a loose one writes the controller's
+//!     contact settings — `CanPushCharacter` from the phase, `StruckBy` and
+//!     `Placed` (3245), and `CanReceiveImpulses` false. The notes are the same
+//!     list `FinishCharacterContacts` (3340-3413) then deals with, with
+//!     `WakeWhatNoLongerRests` (3300-3311), `MoveOutOfCapsule` (3283-3296) and
+//!     `PointVelocity` (3314-3318) as its helpers.
+//!   - the arrival carry: `SetCharacterCarry` (3989-3997), the two
+//!     `StepCharacter` reads of it on the ground (4213-4214) and in flight
+//!     (4153-4159), `RelaxArrivalCarry` (4008-4021) and `CarriedVelocity`
+//!     (4352-4369), whose `CarriedSpeedSlack` (4346) is the clamp on a move the
+//!     carry outlives. Its pin-side writer is the arrival momentum,
+//!     `JoltCharacter.SetMomentum` (`JoltCharacter.cs` 378-388, the call at
+//!     387).
+//!   - the push: `AddCharacterImpulse` (3968-3987), which scales by the
+//!     largest component so a force past a float cannot overflow, spends
+//!     `min(size, PushAllowance)` and normalises the direction, and `FadePush`
+//!     (4508-4522), which takes back what the move blocked. `ApplyPushes`
+//!     (4031-4062) was already ported and `apply_pushes_matches_the_recording`
+//!     already closed its arithmetic against `avatar-pushes.txt` under three
+//!     caps; what was missing was its writer, and `avatar-push-up.txt` and
+//!     `avatar-push-flood.txt` are the harness's own two push scenarios.
+//!   - the strike: `StrikeAvatarsInTheWay` (3630-3646),
+//!     `StrikeAvatarInTheWay` (3652-3696), `SomethingNearer` (3700-3715),
+//!     `Strikes` (3418) and `Strike` (3424-3446), run from `RegionScene::update`
+//!     after the characters' own steps and before the system's update, as the
+//!     pin runs them at 5156.
+//!   - `SetCharacterWantsContactEvents` (3810-3818), the gate the pin's Persist
+//!     half reads, and `drain_characters`, the caller `KeepInRegion` never had:
+//!     `JoltCharacter.ApplyCharacterState` (187) clamps the avatar 0.01 m inside
+//!     the region (221-234) and writes a clamped pose back through
+//!     `SetCharacterTransform` (3795-3806), which also sets `Placed`. D188 left
+//!     that caller to this row and `avatar-run-mod-4.txt` is the channel that
+//!     reaches the edge.
+//!
+//! What is still left to its own row, and why it is inert here:
+//!   - `PushCharacterBodyContact` (3195-3216), `PushCharacterCharacterContact`
+//!     (3718-3739), the `_charVsChar` registration (1054, 3157-3160) and
+//!     `OnContactRemoved`'s `End` phase (the contact row, P3.18c): the scene's
+//!     contact ring carries a `body1`/`body2` scene-handle pair and only
+//!     `Begin` and `Persist` phases (`native.rs` 2041-2046, 2062-2066), and a
+//!     `CharacterVirtual` is not in the broad phase, so no avatar pair reaches
+//!     it; a report carrying `BodyId.Invalid` for the avatar has nowhere to
+//!     go. The listener registers only `OnContactAdded` and
+//!     `OnContactPersisted`, and its other nine procs are null, as
+//!     [`new_character_contact_listener`] records.
 //!   - `SweepCharacterAgainstSensors` (the sensor rows): the scene holds no
-//!     sensor;
-//!   - `StrikeAvatarsInTheWay` and `UpdateCastBySpeed` (the avatar rows):
-//!     nothing in the scene moves fast enough to strike and no second avatar
-//!     exists;
+//!     sensor.
 //!   - the hover spring and the constant force (`SetCharacterHover`,
 //!     `SetCharacterConstantForce`, `AdvanceForceCarry`, `CapLength`,
 //!     `FinishForceCarry`): `HoverAt` and `ForceAcceleration` have no writer
-//!     here, so `hovering` and `forced` are always false;
-//!   - the arrival carry, whole: the writer `SetCharacterCarry`
-//!     (3989-3997), `StepCharacter`'s reads of `Carry` on the ground
-//!     (4213-4214) and in flight (4154-4158) and `RelaxArrivalCarry`
-//!     (4008-4021) leave with the writer that brings them, the avatar push
-//!     row's: the pin's one caller is the arrival momentum,
-//!     `JoltCharacter.SetMomentum` (`JoltCharacter.cs` 378-389, the call at
-//!     387). Neither recording sets a carry and the pinned harness has no
-//!     carry scenario, so the fade's bits — including the
-//!     `MathF.Exp(-dt / 0.1)` ground branch — have no pin-side evidence
-//!     here, and a writerless fade would ship unreachable and unverified;
-//!   - `AddCharacterImpulse` and `FadePush` (the push row): nothing sets
-//!     `Push` or `PendingPush` in the scenario recordings, so `pushed` is
-//!     always false and `ApplyPushes` returns the velocity it was given
-//!     there. Its own arithmetic is not left unverified: the fourth
-//!     recording, `avatar-pushes.txt`, drives the pinned backend directly
-//!     and `apply_pushes_matches_the_recording` closes every vector's
-//!     returned velocity and written fields bit for bit, under three caps
-//!     (5, 0 and NaN). In the scenario recordings `ApplyPushes` still runs
-//!     in full: its `-0.0`-to-`+0.0` component adds are part of the
-//!     recorded bits, and its allowance refill runs every recorded step
-//!     exactly as the pin's does (4040) — though no recorded bit observes
-//!     the refill, because the pin's own bound is the cap (4047) and the
-//!     allowance's consumers (`AddCharacterImpulse` 3981-3984 and 3435)
-//!     are the push row's.
+//!     here, so `hovering` and `forced` are always false.
 //!
-//! `SetCharacterWantsContactEvents` waits for the contact row with the
-//! listener it gates.
+//! The listener's registration does not perturb a recording that never meets a
+//! loose body, and that is measured rather than argued: every avatar channel
+//! below was recorded and replayed before the listener existed, and every one
+//! of them still closes bit for bit after it. The reason is the gate's own
+//! shape — `loose` is false for terrain and for anything the avatar stands on
+//! (3231-3233), so a non-loose contact writes no setting and leaves Jolt's
+//! defaults alone. A loose body is the case that does write them, and no
+//! recording yet places one an avatar meets.
 
 use super::{
     INVALID_BODY, JOLT_COLLISION_TOLERANCE, JOLT_PENETRATION_TOLERANCE, LAYER_AVATAR,
@@ -196,7 +231,7 @@ const FLYING_CHARACTER_MASS: f32 = 0.001;
 /// is unusable.
 const MIN_QUATERNION_LENGTH_SQ: f32 = 1e-8;
 
-/// `StrikeSpeed` (3323): a loose object coming at the avatar faster than this
+/// `StrikeSpeed` (3322): a loose object coming at the avatar faster than this
 /// (m/s) strikes it; slower, it is only touching, which the avatar may be
 /// pushing. A resting object's own jitter is far below it.
 const STRIKE_SPEED: f32 = 0.1;
@@ -208,19 +243,19 @@ const STRIKE_SPEED: f32 = 0.1;
 /// constant off `JoltScene.cs` 3424).
 const CHARACTER_FEET_NORMAL_Z: f32 = 0.5;
 
-/// `ArrivalCarryFadeSeconds` (4006): how fast (s) the velocity an avatar
+/// `ArrivalCarryFadeSeconds` (4004): how fast (s) the velocity an avatar
 /// arrived with gives way, on the ground, to the velocity its controls ask
 /// for. Short: an avatar that lands from a jump with its key let go stops
 /// within a step.
 const ARRIVAL_CARRY_FADE_SECONDS: f32 = 0.1;
 
-/// `PushFadeOnGroundSeconds` (4025) and `PushFadeFlyingSeconds` (4026): how
+/// `PushFadeOnGroundSeconds` (4023) and `PushFadeFlyingSeconds` (4024): how
 /// fast an avatar's push speed fades, on ground it can walk on and flying. In
 /// the air it keeps it.
 const PUSH_FADE_ON_GROUND_SECONDS: f32 = 0.25;
 const PUSH_FADE_FLYING_SECONDS: f32 = 1.0;
 
-/// `CarriedSpeedSlack` (4350): how much faster (m/s) than the bodies that
+/// `CarriedSpeedSlack` (4346): how much faster (m/s) than the bodies that
 /// pushed it carry it an avatar may move before the rest counts as set out.
 const CARRIED_SPEED_SLACK: f32 = 0.01;
 
@@ -369,7 +404,7 @@ impl CharacterSlot {
 /// fills it belongs to a later row and nothing in this one reads it:
 ///   - `OnContactRemoved` (3153) pushes an `End` report into the scene's
 ///     contact ring. The ring carries no avatar side and no `End` phase
-///     (`native.rs` 2022, 2046): avatar contact reporting is P3.18c (Q152),
+///     (`native.rs` 2041-2046, 2062-2066): avatar contact reporting is P3.18c (Q152),
 ///     the row that owns the feet threshold, the two recipients and the wire
 ///     plane. `PushCharacterBodyContact` (3195) is therefore not ported, and
 ///     with it `SetCharacterWantsContactEvents`'s observable half (3810) —
@@ -460,7 +495,7 @@ unsafe extern "C" fn on_character_contact_persisted(
     unsafe { note_character_contact(user, character, contact, settings, ContactPhase::Persist) }
 }
 
-/// `NoteCharacterBodyContact` (3223-3253): decide whether what the avatar
+/// `NoteCharacterBodyContact` (3223-3250): decide whether what the avatar
 /// touched is a loose object, hand Jolt the push terms for it, and note the
 /// contact for `FinishCharacterContacts`.
 ///
@@ -1947,15 +1982,31 @@ impl RegionScene {
             );
             state.position = clamp.position;
             if clamp.wrote_transform {
+                // `SetCharacterTransform` (3795-3806) sets `Placed` with the
+                // pose, and `StepCharacter` (4288) reads it on the next step:
+                // an avatar just set out of the edge is held back for that one
+                // step's set-out gate, as one just re-grounded is. The state
+                // this function returns carries the bit too, because the pin's
+                // actor reads the record after `ApplyCharacterState` has run
+                // (`JoltCharacter.cs` 187) and the recorded `placed` is the
+                // post-clamp one: `avatar-run-mod-4.txt` holds it on states 47
+                // through 54 and `avatar-push-flood.txt` from state 40 on, the
+                // spans where the avatar is held at the margin.
+                state.placed = true;
                 // SAFETY:
                 // Ownership: `entry.character` is this scene's controller,
-                // alive until `remove_character` or `Drop`; the two writes set
-                // its pose.
-                // Lifetime: `vec3` and `quat` are temporaries Jolt copies from.
+                // alive until `remove_character` or `Drop`; `entry.slot` is
+                // this entry's own allocation, alive for the same span. The
+                // three writes set the controller's pose and the slot's flag.
+                // Lifetime: `vec3` and `quat` are temporaries Jolt copies from,
+                // and `rotation` outlives the call that reads it.
                 // Threading: the caller is the physics thread and holds
-                // `system_lock`, so no step runs during the writes.
-                // Bounds: one finite pose this function just clamped.
-                // SAFETY: as the read above; the caller holds `system_lock`.
+                // `system_lock`, so no step runs during the writes; the slot is
+                // only ever reached from the step thread and from this listener
+                // callback, which Jolt invokes on that same thread inside the
+                // step this lock excludes.
+                // Bounds: one finite pose this function just clamped, and the
+                // rotation the controller itself holds.
                 unsafe {
                     let mut rotation = identity_quat();
                     JPH_CharacterVirtual_GetRotation(entry.character, &mut rotation);
@@ -1964,13 +2015,14 @@ impl RegionScene {
                         &vec3(clamp.position),
                     );
                     JPH_CharacterVirtual_SetRotation(entry.character, &rotation);
+                    (*entry.slot).placed = true;
                 }
             }
         }
         Ok(states)
     }
 
-    /// `FinishCharacterContacts` (3340-3412): after the character's move, each
+    /// `FinishCharacterContacts` (3340-3413): after the character's move, each
     /// contact it noted is dealt with. The speeds are those before this: the
     /// avatar's step velocity, and the body's as the last physics step left it.
     ///
@@ -1983,7 +2035,7 @@ impl RegionScene {
     ///
     /// `PushCharacterBodyContact` (3195) is not ported: the report it pushes
     /// carries an avatar side and a relative speed the scene's ring does not
-    /// model (`native.rs` 2022, 2046), and that reporting is P3.18c (Q152).
+    /// model (`native.rs` 2041-2046, 2062-2066), and that reporting is P3.18c (Q152).
     fn finish_character_contacts(&mut self, index: usize, ch: *mut JPH_CharacterVirtual, dt: f32) {
         let push_per_momentum = self.settings.avatar_object_push_per_momentum;
         let push_max_force = self.settings.avatar_object_push_max_force;
@@ -2151,13 +2203,13 @@ impl RegionScene {
             }
             // `PushCharacterBodyContact` (3195) is P3.18c's: the report it
             // pushes carries an avatar side, a struck part and a relative speed
-            // the scene's ring does not model (`native.rs` 2022, 2046), so the
+            // the scene's ring does not model (`native.rs` 2041-2046, 2062-2066), so the
             // speed this contact would have reported is not computed here.
             let _ = handle;
         }
     }
 
-    /// `WakeWhatNoLongerRests` (3302-3313): a body let fall asleep on the
+    /// `WakeWhatNoLongerRests` (3300-3311): a body let fall asleep on the
     /// avatar is woken, and falls, once the avatar's update no longer touches
     /// it — it moved off, or the body was taken away.
     fn wake_what_no_longer_rests(&mut self, index: usize, contacts: &[CharacterBodyContact]) {
@@ -2187,7 +2239,7 @@ impl RegionScene {
         self.characters[index].resting = kept;
     }
 
-    /// `MoveOutOfCapsule` (3283-3298): hold the body back for this step by what
+    /// `MoveOutOfCapsule` (3283-3296): hold the body back for this step by what
     /// it would gain on the avatar meanwhile, and left clear of the capsule.
     fn move_out_of_capsule(
         &mut self,
@@ -2247,7 +2299,7 @@ impl RegionScene {
         }
     }
 
-    /// `Strike` (3425-3447): a loose object striking the avatar, by the rule
+    /// `Strike` (3424-3446): a loose object striking the avatar, by the rule
     /// `FinishCharacterContacts` describes. Changes the object's velocity and
     /// gives the avatar its push. Returns how far the object is to be held back
     /// for this step, since the avatar takes its share only on its next one.
@@ -2344,15 +2396,16 @@ impl RegionScene {
         if thinnest == f32::MAX {
             return;
         }
-        let active = self.active_rigid_ids();
-        let ids: Vec<u32> = self.active_ids.iter().copied().collect();
-        let _ = active;
+        let count = self.active_rigid_ids();
+        // Copied out first: `strike_avatar_in_the_way` takes `&mut self` and
+        // `active_rigid_ids` is the only writer of the scratch the ids come from.
+        let ids: Vec<u32> = self.active_ids[..count].iter().copied().collect();
         for id in ids {
             self.strike_avatar_in_the_way(id, delta_time, thinnest);
         }
     }
 
-    /// `StrikeAvatarInTheWay` (3648-3697): one body's strike, if it would cross
+    /// `StrikeAvatarInTheWay` (3652-3696): one body's strike, if it would cross
     /// an avatar within this update.
     fn strike_avatar_in_the_way(&mut self, jolt_id: u32, dt: f32, thinnest: f32) {
         let Some(held) = self.find_held(jolt_id) else {
@@ -2494,7 +2547,7 @@ impl RegionScene {
         }
     }
 
-    /// `SomethingNearer` (3704-3720): whether a surface facing the body's motion
+    /// `SomethingNearer` (3700-3715): whether a surface facing the body's motion
     /// lies in its way nearer than `reach` — then Jolt meets that first. What
     /// the body only slides along is not in its way.
     fn something_nearer(
@@ -2572,7 +2625,7 @@ fn held_mass(held: &super::HeldRef<'_>) -> f32 {
     }
 }
 
-/// `PointVelocity` (3316-3320): a body's velocity at a world point — its
+/// `PointVelocity` (3314-3318): a body's velocity at a world point — its
 /// centre of mass's, and its turning about it.
 ///
 /// # Safety
@@ -2597,7 +2650,7 @@ unsafe fn point_velocity(bodies: *mut JPH_BodyInterface, jid: u32, point: [f32; 
     [linear.x + cross[0], linear.y + cross[1], linear.z + cross[2]]
 }
 
-/// `Strikes` (3417): whether a loose object strikes the avatar. It comes at it
+/// `Strikes` (3418): whether a loose object strikes the avatar. It comes at it
 /// faster than [`STRIKE_SPEED`] and faster than the avatar moves that way, or it
 /// comes down on an avatar that holds it up. `a` and `b` are the avatar's and
 /// the object's speeds along the contact normal, from the avatar into the
@@ -2606,7 +2659,7 @@ fn strikes(a: f32, b: f32, held: bool) -> bool {
     (b < -STRIKE_SPEED && a > b) || (held && b < 0.0)
 }
 
-/// `CarriedVelocity` (4352-4372): the velocity the bodies Jolt let push the
+/// `CarriedVelocity` (4352-4369): the velocity the bodies Jolt let push the
 /// avatar in this update carry it at, starting from the velocity it moved with.
 /// Along each such contact's normal it moves away no slower than a body coming
 /// at it. `None` when no body pushed it. A body may push it on the terms
@@ -2679,7 +2732,7 @@ fn relax_arrival_carry(
     entry.carry
 }
 
-/// `FadePush` (4508-4523): after the move, what blocked the avatar takes the
+/// `FadePush` (4508-4522): after the move, what blocked the avatar takes the
 /// push speed it blocked (a wall stops it), then the push speed fades on
 /// walkable ground and when flying.
 ///

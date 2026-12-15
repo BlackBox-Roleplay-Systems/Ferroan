@@ -260,7 +260,39 @@ static partial class RecordOracle
         ("avatar-run-mod-2", "avatar-run", 2f),
         ("avatar-run-mod-0", "avatar-run", 0f),
         ("avatar-run-mod-neg", "avatar-run", -1f),
+        // Q149 (P3.14c): the run channel at the modifier-4 point D188 left to
+        // this row. The scenario asks 20.52 m/s east from x 170 for its 5 s on
+        // a 256 m course, so the pin holds the avatar at
+        // `RegionSizeX - EdgeMargin` from sample 46 (docs/found/Q574.md 194
+        // -206): the clamp `JoltCharacter.KeepInRegion` (221-234) applies from
+        // the drain (187), which is this row's.
+        ("avatar-run-mod-4", "avatar-run", 4f),
     };
+
+    /// <summary>
+    /// Q149 (P3.14c): the two push scenarios the pinned harness has for an
+    /// avatar, taken twice like every other channel here. <c>push-avatar</c>
+    /// (Harness.cs 1263-1281) stands an avatar on the level course and pushes
+    /// it straight up once at t = 1 s with the impulse that gives its own mass
+    /// 6 m/s (<c>PushAvatarSpeed</c> 786); <c>push-flood</c> (1282-1297) asks
+    /// 1e9 on two axes every heartbeat from t = 1 s to t = 7 s, which spends
+    /// the push allowance to nothing and holds the speed at the cap. Both reach
+    /// the actor as <c>JoltCharacter.AddForce</c> (466-472), which divides the
+    /// force by the avatar's mass and hands the backend
+    /// <c>AddCharacterImpulse</c> (JoltPhysicsBackend.cs 3968-3987) — the
+    /// allowance, the PendingPush and the cap <c>ApplyPushes</c> (4031-4062)
+    /// then spends, and the <c>FadePush</c> (4508-4523) that takes back what
+    /// the move blocked.
+    /// </summary>
+    static string AvatarPushText(string scenarioName)
+    {
+        string first = CaptureAvatar(scenarioName);
+        string second = CaptureAvatar(scenarioName);
+        if (!string.Equals(first, second, StringComparison.Ordinal))
+            throw new InvalidOperationException(
+                scenarioName + " recording differed between two reads");
+        return first;
+    }
 
     // Q574 (P3.87): the walk and run channels at the four non-default speed
     // modifiers the row names, each taken twice like every other channel here.

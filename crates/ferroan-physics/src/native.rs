@@ -26157,12 +26157,27 @@ mod tests {
         );
         assert_eq!(got.active, want.active, "{label} state {index} active");
         assert_eq!(got.placed, want.placed, "{label} state {index} placed");
-        // The marker is copied to the controller's pose every step.
-        assert_eq!(
-            got.marker.map(f32::to_bits),
-            got.position.map(f32::to_bits),
-            "{label} state {index} marker sync"
-        );
+        // The marker is copied to the controller's pose every step, and the
+        // drain's clamp moves the controller without it: `KeepInRegion`
+        // (`JoltCharacter.cs` 230-232) writes through `SetCharacterTransform`
+        // (`JoltPhysicsBackend.cs` 3795-3806), which sets the controller's
+        // position and `Placed` and leaves the query marker where the step put
+        // it. So the two agree on every state but the ones a clamp wrote, and
+        // `placed` is the pin's own mark of those. The recording shows the same
+        // split: `avatar-run-mod-4.txt` state 47 holds px 255.99000549316406
+        // against a marker of 257.6760559082031 with `placed 1`, and
+        // `avatar-push-flood.txt` from state 40 on, where the flood carries the
+        // avatar to the margin. Every state before a clamp has both equal and
+        // `placed 0`, which is the half this assert still closes; the clamped
+        // half is closed by the marker's own compare against the recording
+        // below, which is the stronger of the two.
+        if !got.placed {
+            assert_eq!(
+                got.marker.map(f32::to_bits),
+                got.position.map(f32::to_bits),
+                "{label} state {index} marker sync"
+            );
+        }
         near_floats(label, "position", got.position, want.position);
         near_floats(label, "velocity", got.linear_velocity, want.velocity);
         near_floats(label, "asked", got.asked_velocity, want.asked);
@@ -26483,8 +26498,54 @@ mod tests {
         /// Q146: the walk request the recording flips to at its `walk_at`
         /// beat, in ScenePresence's request units. `None` keeps the channel's
         /// own intent for the whole run.
+        /// Q149 (P3.14c): the push the scenario's Input applies, as
+        /// `JoltCharacter.AddForce` receives it (`JoltCharacter.cs` 466-472) —
+        /// the driver divides it by the descriptor's own mass, which is what
+        /// the backend does (`AddCharacterImpulse`, 3968-3987). `from` is the
+        /// scenario's `ReleaseAt` in seconds and `until` the last second it
+        /// keeps asking, `None` for a push the scenario makes once
+        /// (`Harness.cs` 1272-1279 and 1290-1294). The harness sets
+        /// `r.Now = k * r.Dt` before each Input (1908-1916), so the driver asks
+        /// on the same clock.
+        push: Option<AvatarPush>,
+
         walk_target: Option<[f32; 3]>,
     }
+
+    /// One avatar push channel's request (Q149).
+    #[derive(Clone, Copy)]
+    struct AvatarPush {
+        /// The scenario's `ReleaseAt`, in seconds.
+        from: f64,
+        /// The last second the scenario keeps asking, or `None` for once.
+        until: Option<f64>,
+        /// True when the scenario marks itself released and asks once
+        /// (`Harness.cs` 1272-1279); false when it asks every heartbeat in the
+        /// window (1290-1294).
+        once: bool,
+        /// What `AddForce` receives.
+        force: AvatarPushForce,
+    }
+
+    /// What one push channel hands `JoltCharacter.AddForce`
+    /// (`JoltCharacter.cs` 466-472), which divides it by the avatar's mass and
+    /// gives the backend `AddCharacterImpulse`
+    /// (`JoltPhysicsBackend.cs` 3968-3987).
+    #[derive(Clone, Copy)]
+    enum AvatarPushForce {
+        /// The speed the harness multiplies its actor's mass by before it asks
+        /// (`PushAvatarSpeed * r.Actor.Mass`, `Harness.cs` 786 and 1275), so the
+        /// driver hands the backend that product and `JoltCharacter.AddForce`
+        /// (470) divides by the actor's own mass. The two steps are not the
+        /// same float as the speed: at this descriptor's 1.9549219608306885 kg
+        /// `6.0 * mass / mass` is 6.000000476837158, one bit above 6.0, and the
+        /// launch step's asked velocity carries that bit.
+        Speed([f32; 3]),
+        /// The force in newtons, which the backend divides by the avatar's
+        /// mass (`Harness.cs` 1292).
+        Newtons([f32; 3]),
+    }
+
 
     /// What the replay measured on the Rust side.
     struct AvatarReplay {
@@ -26756,7 +26817,12 @@ mod tests {
                 .set_scene_character_movement(handle, desired, false, spec.flying)
                 .expect("movement");
         }
-        let states = physics.scene_character_states().expect("states");
+        // The actor's drain, not the bare readout: `KeepInRegion`
+        // (`JoltCharacter.cs` 187, 221-234) is the pin's clamp and this row
+        // owns its caller (D188). A channel that never reaches the edge is
+        // untouched by it, because the clamp writes nothing back when the
+        // position is already inside.
+        let states = physics.scene_character_drain().expect("drain");
         assert_eq!(states.len(), 1, "{name} character count");
         let marker_handle = states[0].marker_handle;
 
@@ -26780,6 +26846,9 @@ mod tests {
         // after heartbeat k.
         compare_avatar_state(name, 0, &states[0], &rec.states[0]);
         let mut positions = Vec::with_capacity(rec.frames);
+        // The scenario's own `Released` flag: a push it makes once is made once.
+        let mut pushed = false;
+
         let mut times = Vec::with_capacity(rec.frames);
         for beat in 0..rec.frames {
             if spec.intent_beat == Some(beat) {
@@ -26800,6 +26869,35 @@ mod tests {
                     .set_scene_character_movement(handle, desired, true, spec.flying)
                     .expect("jump movement");
             }
+            if let Some(push) = spec.push {
+                // The harness's Input asks on `r.Now = k * r.Dt` before each
+                // heartbeat (Harness.cs 1908-1916), and `AddForce` reaches the
+                // actor as an impulse the backend divides by the avatar's mass
+                // (`JoltCharacter.cs` 466-472, `JoltPhysicsBackend.cs`
+                // 3968-3987). The descriptor carries that mass.
+                let now = (beat as f64) * (1.0 / HEARTBEAT_HZ as f64);
+                let asking = now >= push.from && push.until.map_or(true, |until| now < until);
+                if asking && !(push.once && pushed) {
+                    let impulse = match push.force {
+                        AvatarPushForce::Speed(speed) => {
+                            let force = [
+                                speed[0] * desc.mass,
+                                speed[1] * desc.mass,
+                                speed[2] * desc.mass,
+                            ];
+                            [force[0] / desc.mass, force[1] / desc.mass, force[2] / desc.mass]
+                        }
+                        AvatarPushForce::Newtons(force) => {
+                            [force[0] / desc.mass, force[1] / desc.mass, force[2] / desc.mass]
+                        }
+                    };
+                    physics
+                        .add_scene_character_impulse(handle, impulse)
+                        .expect("push");
+                    pushed = true;
+                }
+            }
+
             if walk_at == Some(beat) {
                 // The fly-off, before the heartbeat the recording flipped
                 // at: the step below runs with the walk request and `Flying`
@@ -26819,7 +26917,7 @@ mod tests {
                 // from what the step handed the controller.
                 compare_avatar_extended_update(name, &rec, &physics, handle);
             }
-            let states = physics.scene_character_states().expect("states");
+            let states = physics.scene_character_drain().expect("drain");
             assert_eq!(states.len(), 1, "{name} character count");
             compare_avatar_sample(name, beat, &states[0], &rec.samples[beat]);
             if beat + 1 < rec.frames {
@@ -26832,14 +26930,23 @@ mod tests {
         }
 
         // The query marker is a query citizen: an avatar-filter ray from above
-        // sees it, and the terrain layer is filtered out.
-        let final_position = physics.scene_character_states().expect("states")[0].position;
+        // sees it, and the terrain layer is filtered out. The ray aims at the
+        // marker's own pose and not at the state's position, because the two
+        // are not the same pose once a clamp has written: the drain's
+        // `KeepInRegion` moves the controller and leaves the marker where the
+        // step put it (`JoltCharacter.cs` 230-232 through
+        // `SetCharacterTransform`, `JoltPhysicsBackend.cs` 3795-3806), so an
+        // avatar held at the margin has its marker up to 1.9 m outside the
+        // position it reports. Aiming at the marker is also the shorter path
+        // to what this check is for; on every channel that never reaches an
+        // edge the two poses are equal and the ray is the same ray.
+        let final_state = physics.scene_character_drain().expect("drain")[0];
         let hit = physics
             .scene_ray(
                 [
-                    final_position[0],
-                    final_position[1],
-                    final_position[2] + 2.0,
+                    final_state.marker[0],
+                    final_state.marker[1],
+                    final_state.marker[2] + 2.0,
                 ],
                 [0.0, 0.0, -1.0],
                 10.0,
@@ -26930,6 +27037,7 @@ mod tests {
             buoyancy: 0.0,
             intent_beat: None,
             jump_beat: None,
+            push: None,
             ledge: false,
             // The stand scenario sets no SteadyFromPath, so the pin's number
             // is the mean of the samples its Steady predicate accepts
@@ -26953,6 +27061,7 @@ mod tests {
             buoyancy: 0.0,
             intent_beat: None,
             jump_beat: None,
+            push: None,
             ledge: false,
             steady_path: true,
             vertical: false,
@@ -26973,6 +27082,7 @@ mod tests {
             buoyancy: 0.0,
             intent_beat: None,
             jump_beat: None,
+            push: None,
             ledge: false,
             steady_path: true,
             vertical: false,
@@ -27017,6 +27127,200 @@ mod tests {
             ..run_spec()
         }
     }
+
+    /// Q149 (P3.14c): the harness's `push-avatar` (Harness.cs 1263-1281) — an
+    /// avatar standing on the level course at (170, 60), pushed straight up once
+    /// at t = 1 s with the impulse that gives its own mass 6 m/s.
+    fn push_up_spec() -> AvatarSpec<'static> {
+        AvatarSpec {
+            name: "push-avatar",
+            fixture: include_str!("../../../fixtures/jolt-record/avatar-push-up.txt"),
+            spawn: None,
+            x: 170.0,
+            y: 60.0,
+            target: [0.0, 0.0, 0.0],
+            always_run: false,
+            flying: false,
+            buoyancy: 0.0,
+            intent_beat: None,
+            jump_beat: None,
+            push: Some(AvatarPush {
+                from: 1.0,
+                until: None,
+                once: true,
+                force: AvatarPushForce::Speed([0.0, 0.0, PUSH_AVATAR_SPEED]),
+            }),
+            ledge: false,
+            steady_path: false,
+            vertical: false,
+            walk_target: None,
+        }
+    }
+
+    /// Q149 (P3.14c): the harness's `push-flood` (Harness.cs 1282-1297) — an
+    /// avatar standing at (60, 128) asked 1e9 on two axes every heartbeat from
+    /// t = 1 s to t = 7 s. The allowance is spent to nothing on the first ask
+    /// and the cap holds the speed from the second.
+    fn push_flood_spec() -> AvatarSpec<'static> {
+        AvatarSpec {
+            name: "push-flood",
+            fixture: include_str!("../../../fixtures/jolt-record/avatar-push-flood.txt"),
+            spawn: None,
+            x: 60.0,
+            y: 128.0,
+            target: [0.0, 0.0, 0.0],
+            always_run: false,
+            flying: false,
+            buoyancy: 0.0,
+            intent_beat: None,
+            jump_beat: None,
+            push: Some(AvatarPush {
+                from: 1.0,
+                until: Some(7.0),
+                once: false,
+                force: AvatarPushForce::Newtons([1.0e9, 0.0, 1.0e9]),
+            }),
+            ledge: false,
+            steady_path: false,
+            vertical: false,
+            walk_target: None,
+        }
+    }
+
+    /// `PushAvatarSpeed` (Harness.cs 786): the speed the harness's one push
+    /// gives the avatar's own mass.
+    const PUSH_AVATAR_SPEED: f32 = 6.0;
+
+    /// Q149 (P3.14c): a pushed avatar. Every state line and every sample of the
+    /// harness's own `push-avatar` run — the launch, the rise, the fall back and
+    /// the landing — closes bit for bit, which is what proves the impulse
+    /// reached the record, the allowance was spent against it, `ApplyPushes`
+    /// folded it into the step's velocity and `FadePush` took back what the
+    /// move blocked. What the compare cannot show on its own is that the push
+    /// did anything at all, so the replay's own rise is asserted too: an
+    /// implementation that dropped the impulse, spent it twice, or never faded
+    /// it would still match a recording of a run with no push, and this is the
+    /// line that tells the two apart.
+    #[test]
+    fn avatar_push_up_matches_the_recording() {
+        let replay = run_avatar_channel(push_up_spec());
+        let ground = replay.positions[0][2];
+        let peak = replay
+            .positions
+            .iter()
+            .map(|position| position[2])
+            .fold(f32::MIN, f32::max);
+        assert!(
+            peak > ground + 1.0,
+            "the push lifted the avatar {peak} against its {ground} seat"
+        );
+        let last = replay.positions.len() - 1;
+        assert!(
+            replay.positions[last][2] < peak - 0.5,
+            "the avatar came back down: {} against its {peak} peak",
+            replay.positions[last][2]
+        );
+    }
+
+    /// Q149 (P3.14c): the flood. 1e9 newtons on two axes every heartbeat for six
+    /// seconds, against an allowance that starts at the cap (`PushAllowance`
+    /// 3077) and refills at `AvatarPushRecovery` per second (4040). `AddCharacter
+    /// Impulse` spends `min(size, allowance)` along the ask's direction
+    /// (3978-3987) and `ApplyPushes` never takes the speed past `max(|before|,
+    /// cap)` (4049-4050), so the pin's own numbers bound the run: the fastest
+    /// sample the recording holds is read off that run and held against the cap
+    /// the port ships from the same config the driver loads. An implementation
+    /// that let the force through would carry the avatar to about 7e8 m/s on the
+    /// first ask and this is the line that says so; the bit compare already says
+    /// every position, and this says the run is the bounded one it claims to be.
+    #[test]
+    fn avatar_push_flood_matches_the_recording() {
+        let replay = run_avatar_channel(push_flood_spec());
+        let rec = AvatarRecording::parse(push_flood_spec().fixture);
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+        )
+        .expect("ini");
+        let jolt = crate::jolt_config::load(&config, (1.0 / HEARTBEAT_HZ) as f32)
+            .config;
+        let speed = |sample: &AvatarSample| {
+            let v = [
+                f32::from_bits(sample.velocity[0]),
+                f32::from_bits(sample.velocity[1]),
+                f32::from_bits(sample.velocity[2]),
+            ];
+            (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt()
+        };
+        let fastest = rec.samples.iter().map(speed).fold(0.0f32, f32::max);
+        assert!(
+            fastest <= jolt.avatar_push_max_speed,
+            "the pin's own flood run reached {fastest} m/s against a cap of {}",
+            jolt.avatar_push_max_speed
+        );
+        let last = replay.positions.len() - 1;
+        let travel = replay.positions[last]
+            .iter()
+            .zip(replay.positions[0].iter())
+            .map(|(now, then)| (now - then).abs())
+            .fold(0.0f32, f32::max);
+        assert!(
+            travel > 1.0,
+            "the flood moved the avatar {travel} m, which is nothing"
+        );
+    }
+
+    /// Q149 (P3.14c): the run channel at the modifier-4 point D188 left to this
+    /// row. The scenario asks 20.52 m/s east from x 170 for its 5 s on a 256 m
+    /// course, so the avatar runs past the edge and the pin holds it at
+    /// `RegionSizeX - EdgeMargin` from sample 46 through 54 — nine consecutive
+    /// samples, all x 255.99000549316406, which is `256f - 0.01f` in float
+    /// (docs/found/Q574.md 194-206). The clamp is `JoltCharacter.KeepInRegion`
+    /// (221-234) called from the drain (187); this row owns its caller, and the
+    /// replay's own path measure over the clamped span is the pin's
+    /// 16.36751937866211 m/s to the last bit, which the driver's steady compare
+    /// already closes. What is added here is the clamp itself, named: the
+    /// avatar's x is held at the margin for those nine samples and the pin's own
+    /// sample velocity on every one of them is still asking east: the clamp
+    /// holds the position, it does not stop the intent.
+    #[test]
+    fn avatar_run_mod_4_is_held_at_the_region_margin() {
+        let spec = run_mod_spec(include_str!("../../../fixtures/jolt-record/avatar-run-mod-4.txt"));
+        let fixture = spec.fixture;
+        let replay = run_avatar_channel(spec);
+        let rec = AvatarRecording::parse(fixture);
+        let margin = super::REGION_METRES as f32 - crate::character::EDGE_MARGIN;
+        let held = (0..rec.samples.len())
+            .filter(|&at| replay.positions[at][0].to_bits() == margin.to_bits())
+            .collect::<Vec<usize>>();
+        assert!(
+            held.len() >= 9,
+            "the avatar is held at the margin on {} samples, not the nine Q574 records",
+            held.len()
+        );
+        // Consecutive: the avatar is held for a span, not touched by the margin
+        // once on the way in and once on the way out.
+        for pair in held.windows(2) {
+            assert_eq!(pair[1], pair[0] + 1, "the held span breaks at {}", pair[0]);
+        }
+        assert_eq!(held[0], 46, "the held span starts where Q574 records it");
+        // Still asking east on every held sample: `KeepInRegion` (221-234)
+        // clamps the position and writes it back, and never touches the intent.
+        for at in &held {
+            let east = f32::from_bits(rec.samples[*at].velocity[0]);
+            assert!(
+                east > 0.0,
+                "sample {at} is held at the margin but asks {east} m/s east"
+            );
+        }
+        // It got there by running: the span starts after the avatar crossed the
+        // course, not at the spawn.
+        assert!(
+            replay.positions[held[0]][0] - replay.positions[0][0] > 80.0,
+            "the avatar reached the margin in {} m, which is not a run",
+            replay.positions[held[0]][0] - replay.positions[0][0]
+        );
+    }
+
 
     /// Q574 (P3.87): the walk channel at the four non-default speed modifiers
     /// the row names, each one a full recording of the harness scenario of that
@@ -27395,6 +27699,7 @@ mod tests {
             buoyancy: 0.0,
             intent_beat: None,
             jump_beat: Some(JUMP_BEAT),
+            push: None,
             ledge: false,
             // The scenario sets neither Steady nor SteadyFromPath, so the
             // pin's steady numbers are NaN and there is nothing to measure
@@ -27551,6 +27856,7 @@ mod tests {
             buoyancy: 0.0,
             intent_beat: None,
             jump_beat: Some(JUMP_AIR_BEAT),
+            push: None,
             ledge: false,
             steady_path: false,
             vertical: false,
@@ -28195,6 +28501,7 @@ mod tests {
             buoyancy,
             intent_beat: Some(LEDGE_INTENT_BEAT),
             jump_beat: None,
+            push: None,
             ledge: true,
             // The ledge scenarios set neither Steady nor SteadyFromPath, so
             // the pin's steady numbers are NaN and there is nothing to
@@ -28294,6 +28601,7 @@ mod tests {
             buoyancy,
             intent_beat: None,
             jump_beat: None,
+            push: None,
             ledge: false,
             steady_path: true,
             vertical: false,
@@ -28379,6 +28687,7 @@ mod tests {
             buoyancy: 0.0,
             intent_beat: None,
             jump_beat: None,
+            push: None,
             ledge: false,
             steady_path: true,
             vertical: false,
@@ -28403,6 +28712,7 @@ mod tests {
             buoyancy: 0.0,
             intent_beat: None,
             jump_beat: None,
+            push: None,
             ledge: false,
             steady_path: false,
             vertical: true,
@@ -28427,6 +28737,7 @@ mod tests {
             buoyancy: 0.0,
             intent_beat: None,
             jump_beat: None,
+            push: None,
             ledge: false,
             steady_path: false,
             vertical: true,
@@ -28451,6 +28762,7 @@ mod tests {
             buoyancy: 0.0,
             intent_beat: None,
             jump_beat: None,
+            push: None,
             ledge: false,
             steady_path: true,
             vertical: false,
@@ -29861,6 +30173,7 @@ mod tests {
             buoyancy: 0.0,
             intent_beat: None,
             jump_beat: None,
+            push: None,
             ledge: false,
             // The platform scenario sets Steady T >= 1 and no SteadyFromPath,
             // so the pin's number is the mean of the accepted samples and the
@@ -29917,6 +30230,7 @@ mod tests {
             buoyancy: 0.0,
             intent_beat: None,
             jump_beat: None,
+            push: None,
             ledge: false,
             steady_path: false,
             vertical: false,
@@ -29983,6 +30297,7 @@ mod tests {
             buoyancy: 0.0,
             intent_beat: None,
             jump_beat: None,
+            push: None,
             ledge: false,
             // The stand scenario sets Steady T >= 1 and no SteadyFromPath, so
             // the pin's number is the mean of the accepted samples and the
@@ -30102,6 +30417,7 @@ mod tests {
             buoyancy: 0.0,
             intent_beat: None,
             jump_beat: None,
+            push: None,
             ledge: false,
             // The staircase scenario sets neither Steady nor SteadyFromPath —
             // the avatar is stopped against the wall for most of the run — so
