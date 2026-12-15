@@ -15808,11 +15808,11 @@ impl Scene {
     // (`llGetAgentSize`), 4287-4294 (`llIsFriend`), 5048-5066
     // (`llGetVisualParams`), 11657-11672 (`llGetAgentList`) and 11680-11704
     // (`AgentListScope`) at Pin10 7dbaf74dd6, the flag values at
-    // `SlConst.cs` 22-35 with the body's own three inline consts at 4214,
+    // `SlConst.cs` 22-35 with the body's own three inline consts at 4215,
     // and the list scopes at `SlConst.cs` 28-30.
     //
     // Two of the pin's control-flag tests are stale literals that disagree
-    // with the enum their own comments name (4207-4210): 0x00400000 beside a
+    // with the enum their own comments name (4208-4210): 0x00400000 beside a
     // comment claiming `AGENT_CONTROL_AWAY` and 0x00020000 beside one
     // claiming `AGENT_CONTROL_MOUSELOOK`. The measurement of the pin's own
     // OpenMetaverse package (UtopiaSkye.OpenMetaverse 1.2.9, its
@@ -15827,7 +15827,7 @@ impl Scene {
     //
     // Flags with no Ferroan source stay unraised, and the found-note records
     // each: `AGENT_SCRIPTED` (the pin's inner test is
-    // `HasScriptedAttachments`, 4201-4203, and Ferroan's attachment list
+    // `HasScriptedAttachments`, 4204-4205, and Ferroan's attachment list
     // carries no scripted flag), and `AGENT_AWAY` / `AGENT_MOUSELOOK` through
     // a viewer's real control word (0x00020000 is Ferroan's ground-sit bit —
     // the recording's ground-sit case reconciles at 24, sitting plus the
