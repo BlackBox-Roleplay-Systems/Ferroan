@@ -115,6 +115,7 @@ mod keyframe;
 pub mod land_id;
 mod link;
 pub mod linkset_store;
+pub mod map_refresh;
 pub mod media_write;
 mod merge;
 pub mod money;
