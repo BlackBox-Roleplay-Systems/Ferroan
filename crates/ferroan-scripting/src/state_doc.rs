@@ -1994,6 +1994,21 @@ impl Doc {
         Ok(())
     }
 
+    /// Append text a preceding [`Doc::charge`] already accounted for: the
+    /// Snapshot's base64 is charged for its exact length before the encoding
+    /// runs — standard base64 answers `(n + 2) / 3 * 4` characters for `n`
+    /// bytes — so a refusal allocates nothing past the bound and the document
+    /// carries the text once against `yengine.state-doc-bytes`. `charged` is
+    /// the length the caller charged for this text; it must be `text.len()`.
+    fn push_charged(&mut self, text: &str, charged: usize) {
+        debug_assert_eq!(
+            text.len(),
+            charged,
+            "the charge must be the encoded text's exact length"
+        );
+        self.out.push_str(text);
+    }
+
     /// One charge for one typed value, refusing past [`STATE_VALUES`] — the
     /// count the reader charges queue parameters with their list items and
     /// the plugin entries.
@@ -2314,7 +2329,8 @@ pub struct XmlState<'a> {
     pub permissions: StatePermissions,
     /// The top-level `<DetectArray>`: the active event's detect records,
     /// written when the capture had one (`XMRInstCapture.cs` 139-147) and
-    /// omitted for the null an idle script carries.
+    /// omitted for the null an idle script carries; an empty slice writes the
+    /// empty element, the shape a childless element answers.
     pub detect: Option<&'a [DetectParam]>,
     /// The `<EventQueue>` events, in queue order; an empty queue writes the
     /// empty element.
@@ -2417,9 +2433,13 @@ pub fn write_xml_state(state: &XmlState<'_>) -> Result<String, Failure> {
     let patterns = Patterns::new()?;
     let mut doc = Doc::new();
     // The base64 text, charged before it is produced: four bytes per three,
-    // padding included, the length `Convert.ToBase64String` answers.
-    let encoded = (blob.len().saturating_add(2)) / 3 * 4;
-    doc.charge(encoded)?;
+    // padding included, the length `Convert.ToBase64String` answers. The
+    // charge is the encoding's exact length, so the push below appends the
+    // text without charging it a second time: the document carries every
+    // byte once against the bound, and a blob just under the codec's own cap
+    // still fits the document's bytes.
+    let encoded_len = (blob.len().saturating_add(2)) / 3 * 4;
+    doc.charge(encoded_len)?;
 
     // The outer envelope, `GetXMLState`'s own order: Engine, UUID, Asset.
     doc.open("State")?;
@@ -2444,7 +2464,8 @@ pub fn write_xml_state(state: &XmlState<'_>) -> Result<String, Failure> {
 
     doc.open("Snapshot")?;
     doc.open_children()?;
-    doc.push(&STANDARD.encode(&blob))?;
+    let encoded = STANDARD.encode(&blob);
+    doc.push_charged(&encoded, encoded_len);
     doc.close("Snapshot")?;
 
     doc.text_element("Running", if state.running { "True" } else { "False" })?;
@@ -2464,11 +2485,19 @@ pub fn write_xml_state(state: &XmlState<'_>) -> Result<String, Failure> {
 
     if let Some(records) = state.detect {
         doc.open("DetectArray")?;
-        doc.open_children()?;
-        for record in records {
-            write_detect(&mut doc, record, &patterns)?;
+        if records.is_empty() {
+            // The pin creates the element and appends no children for an
+            // empty array, and `OuterXml` answers `<DetectArray />` for a
+            // childless element — the same branch the queue and the plugins
+            // take.
+            doc.close_empty()?;
+        } else {
+            doc.open_children()?;
+            for record in records {
+                write_detect(&mut doc, record, &patterns)?;
+            }
+            doc.close("DetectArray")?;
         }
-        doc.close("DetectArray")?;
     }
 
     doc.open("EventQueue")?;
@@ -3850,7 +3879,7 @@ mod write_tests {
         build_globals_signature, decode, parse, parse_i64, render_with, rotation_text, value_text,
         vector_text, write_detect, write_migrate_out_blob, write_xml_state,
     };
-    use crate::codec::Value as CodecValue;
+    use crate::codec::{MIGRATE_STRING, Value as CodecValue};
     use base64::Engine as _;
     use base64::engine::general_purpose::STANDARD;
     use ferroan_diag::{
@@ -4837,6 +4866,26 @@ mod write_tests {
         assert!(doc.contains("<EventQueue /><Plugins />"));
     }
 
+    /// An empty top-level detect array takes the empty-element branch, the
+    /// shape the pin's `doc.OuterXml` answers for a childless element
+    /// (`fixtures/xmlstate/escape.txt`, the shape section, and the
+    /// `AppendXMLDetectArray` call that appends nothing to it) — not the
+    /// `<DetectArray></DetectArray>` a writer without the branch produces —
+    /// and the reader reads the shape back as no records.
+    #[test]
+    fn the_empty_detect_array_writes_the_empty_element_shape() {
+        let state = XmlState {
+            detect: Some(&[]),
+            ..minimal()
+        };
+        let doc = write_xml_state(&state).unwrap();
+        assert!(doc.contains("<DetectArray />"), "{doc}");
+        assert!(!doc.contains("<DetectArray>"), "{doc}");
+        let parsed = parse(doc.as_bytes()).unwrap();
+        assert!(parsed.detect.is_empty());
+        assert_eq!(parsed.detect_skipped, 0);
+    }
+
     /// The optional elements sit where `GetExecutionState` puts them
     /// (XMRInstCapture.cs 110-191): scrpTime, mEvtDly, Permissions,
     /// DetectArray, EventQueue, Plugins, ExperienceKey, LHeapUse, each after
@@ -5142,6 +5191,63 @@ mod write_tests {
                 id: YENGINE_STATE_DOC_BYTES
             }
         );
+    }
+
+    /// The snapshot's base64 is charged once, not twice: a blob just under
+    /// the codec's own cap writes, though its encoded text alone is past
+    /// half the document's bound. The double charge this replaces refused
+    /// the write under `yengine.state-doc-bytes` at any blob past roughly
+    /// six million bytes, though the LIMITS row places the document's bound
+    /// above the codec's cap and the text it encodes to.
+    #[test]
+    fn the_snapshot_base64_is_charged_once() {
+        // The four strings sit under the codec's per-string cap and carry
+        // distinct content, so the reference table writes each as its own
+        // string; together they hold the blob just under `MIGRATE_BYTES`
+        // with room for the slots and the header.
+        let cap = MIGRATE_STRING as usize;
+        let strings = Rc::new(ArrayData {
+            code: "st",
+            items: vec![
+                Encode::Str(Rc::from("y".repeat(cap))),
+                Encode::Str(Rc::from("z".repeat(cap))),
+                Encode::Str(Rc::from("w".repeat(cap))),
+                Encode::Str(Rc::from("v".repeat(cap - 97_152))),
+            ],
+        });
+        let arrays: [Option<&Rc<ArrayData>>; 11] = [
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some(&strings),
+            None,
+            None,
+            None,
+        ];
+        let mut sizes = [0; 11];
+        sizes[7] = 4;
+        let state = XmlState {
+            globals_sizes: sizes,
+            globals_arrays: arrays,
+            ..minimal()
+        };
+        let doc = write_xml_state(&state).unwrap();
+
+        // The document carries the blob's own encoding, counted once.
+        let blob = write_migrate_out_blob(None, false, 0, -1, arrays, -1).unwrap();
+        let start = doc.find("<Snapshot>").unwrap() + "<Snapshot>".len();
+        let end = doc.rfind("</Snapshot>").unwrap();
+        let encoded = &doc[start..end];
+        assert_eq!(encoded.len(), (blob.len() + 2) / 3 * 4);
+        assert_eq!(encoded, STANDARD.encode(&blob).as_str());
+        // The encoded text alone is past half the bound — the point the
+        // double charge refused — and the whole document still fits under it.
+        assert!(encoded.len() > (STATE_DOC_BYTES / 2) as usize);
+        assert!((doc.len() as u64) < STATE_DOC_BYTES);
     }
 
     // ── The round trips ─────────────────────────────────────────────────────
