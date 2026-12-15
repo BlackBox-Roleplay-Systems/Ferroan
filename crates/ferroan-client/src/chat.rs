@@ -1067,7 +1067,7 @@ mod tests {
         let npc = Uuid::from_u128(63111);
         let far = Uuid::from_u128(63112);
         let mut far_seat = hub.seat(far, "Far User".to_string());
-        let (mut router, item, host) = listening_router(i32::MAX);
+        let (mut router, item, host) = listening_router(DEBUG_CHANNEL);
         // The viewer is far, outside every range; the listening prim sits
         // at the speaker, inside the whisper one.
         let here = places(&[(npc, [0.0; 3]), (far, [500.0, 0.0, 0.0]), (host, [0.0; 3])]);
@@ -1099,7 +1099,7 @@ mod tests {
         // The listen is on the debug channel too, and hears a whisper: the
         // spoken type, not the rewritten one, because the engines ran first.
         let event = router.take(item).expect("the listen heard it");
-        assert_eq!(event.channel, i32::MAX);
+        assert_eq!(event.channel, DEBUG_CHANNEL);
         assert_eq!(event.message, "debug");
     }
 
@@ -1108,7 +1108,7 @@ mod tests {
         let (hub, mut speaker, mut listener, from, to) = seat_pair();
         let far = places(&[(from, [0.0; 3]), (to, [250.0, 250.0, 0.0])]);
         hub.audience()
-            .publish(from, WHISPER, i32::MAX, "debug", &far);
+            .publish(from, WHISPER, DEBUG_CHANNEL, "debug", &far);
         for seat in [&mut speaker, &mut listener] {
             let ViewerBound::Chat(chat) = seat.rx.try_recv().unwrap() else {
                 panic!("expected chat")
