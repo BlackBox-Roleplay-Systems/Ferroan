@@ -428,7 +428,7 @@ const PARCEL_FLAG_ALLOW_GROUP_SCRIPTS: u32 = 0x8;
 /// `TeleportFlags.IsFlying`.
 pub const TELEPORT_IS_FLYING: u32 = 1 << 13;
 
-/// The pin's `NormalizedRot` (`LSLSystemAPI.cs` 2029-2033 at Pin10): the
+/// The pin's `NormalizedRot` (`LSLSystemAPI.cs` 2028-2032 at Pin10): the
 /// rotation as a unit quaternion, each component divided by the length, and
 /// a length under the pin's `1e-6f` — or a NaN one — reads as no rotation.
 /// The pin's own summary says "a zero one reads as no rotation"; its code
@@ -438,11 +438,16 @@ pub const TELEPORT_IS_FLYING: u32 = 1 << 13;
 /// function, the OpenMetaverse `Quaternion.Normalize` the `RotationOffset`
 /// setter runs, so the two thresholds are different quantities on purpose
 /// and a length between them answers differently in each. The length is the scalar
-/// `sqrt(X*X + Y*Y + Z*Z + W*W)` in that order, which the pin's OpenMetaverse
-/// 1.2.9 `Length()` reproduces bit for bit on the recorded rotations (the
-/// probe under `.scratch` compared the two over ten rotations with no
-/// mismatch); the components are divided, not multiplied by a reciprocal,
-/// which rounds the same way the pin's divide does.
+/// `sqrt(X*X + Y*Y + Z*Z + W*W)` in that order; the pin's `NormalizedRot` takes
+/// its length from the OpenMetaverse 1.2.9 `Quaternion.Length()` (2030) and
+/// divides each component by it (2031), and the tree's evidence for this
+/// transcription of both is the recording itself: its rotations' `root-rot` and
+/// `child-rot` lines, compared bit for bit by the replay, with
+/// docs/found/Q497.md working the ulp arithmetic in hex. A ten-rotation sweep
+/// that once compared this form against the package's `Length()` directly ran as
+/// an off-tree probe and is history, not a re-runnable claim; the components are
+/// divided, not multiplied by a reciprocal, which rounds the same way the pin's
+/// divide does.
 fn normalized_rot(rot: [f32; 4]) -> [f32; 4] {
     let len = (rot[0] * rot[0] + rot[1] * rot[1] + rot[2] * rot[2] + rot[3] * rot[3]).sqrt();
     if len < 1e-6 || len.is_nan() {
@@ -455,16 +460,19 @@ fn normalized_rot(rot: [f32; 4]) -> [f32; 4] {
 /// The pin's `Quaternion.Normalize` on the SSE4.1 path the harness runs
 /// (`OpenMetaverse.Types/Quaternion.cs` `Normalize`: `d = DotProduct(q, q);
 /// if (d > 1e-6) { d = Sqrt(d); q = Divide(q, d); }`, else the identity). The
-/// `RotationOffset` setter (`SceneObjectPart.cs` 1004-1006) runs it on every
+/// `RotationOffset` setter (`SceneObjectPart.cs` 1015-1016) runs it on every
 /// rotation it stores, so Q497's child writes store the normalised rotation
 /// the setter would; a root write does not — the root's getter reads the
 /// actor's `Orientation`, the value written, so `scene_set_rot`'s and
 /// `scene_set_local_rot`'s root branches store `normalized_rot`'s output
 /// un-re-normalised, the ulp the recording's `root-rot after` pins
 /// (docs/found/Q497.md). It divides by the square root rather than multiplying
-/// by a reciprocal — the two round differently, and the probe measured the
-/// pin's SSE path against the divide form as equal and the multiply form as
-/// not.
+/// by a reciprocal, because the pin's `Normalize` divides — the code quoted
+/// above — and the divide form is what the recording carries: its `child-rot
+/// after` line, compared bit for bit by the replay. A ten-rotation probe that
+/// once measured the divide form equal to the pin's SSE path and the multiply
+/// form not equal ran off-tree; it is history, not a re-runnable claim, and no
+/// claim here rests on it.
 fn pin_normalize(rot: [f32; 4]) -> [f32; 4] {
     let mag = rot[0] * rot[0] + rot[1] * rot[1] + rot[2] * rot[2] + rot[3] * rot[3];
     if mag > 1e-6 {
@@ -16741,7 +16749,7 @@ impl Scene {
 
     /// `llSetRot` (Q497): the pin's body (`LSLSystemAPI.cs` 2006-2018) returns
     /// on the null host or a deleted group, leaves an object in transit alone,
-    /// normalises the rotation (`NormalizedRot`, 2029-2033) and then — SL: "If
+    /// normalises the rotation (`NormalizedRot`, 2028-2032) and then — SL: "If
     /// the prim is not the root prim it is offset by the root's rotation" —
     /// sets the root's rotation (`UpdateGroupRotationR`) or, on a child, the
     /// root's rotation times the one given; `ScriptSleep(200)` follows either

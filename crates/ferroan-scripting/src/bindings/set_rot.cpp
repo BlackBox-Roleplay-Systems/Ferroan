@@ -4,7 +4,7 @@
 // llSetRot (Q497, the G12 Position and rotation row's write): one rotation
 // argument, no answer. The pin's body (LSLSystemAPI.cs 2006-2018 at Pin10
 // 7dbaf74dd6) returns on the null host or a deleted group, leaves an object in
-// transit alone, normalises the rotation (NormalizedRot, 2029-2033: a zero or
+// transit alone, normalises the rotation (NormalizedRot, 2028-2032: a zero or
 // NaN length reads as no rotation) and then — SL: "If the prim is not the root
 // prim it is offset by the root's rotation" — sets the root's rotation
 // (UpdateGroupRotationR) or, on a child, the root's rotation times the one

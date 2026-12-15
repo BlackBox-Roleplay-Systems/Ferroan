@@ -4,7 +4,7 @@
 // llSetLocalRot (Q497, the G12 Position and rotation row's write): one
 // rotation argument, no answer. The pin's body (LSLSystemAPI.cs 2020-2025 at
 // Pin10 7dbaf74dd6) returns on the null host, sets the part's local rotation
-// to the normalised one (NormalizedRot, 2029-2033 — Halcyon's llSetLocalRot:
+// to the normalised one (NormalizedRot, 2028-2032 — Halcyon's llSetLocalRot:
 // the normalised rotation, then SL's 0.2 s delay) and ScriptSleep(200)
 // follows. A child's local rotation is relative to the root, so this sets the
 // child's RotationOffset directly, where llSetRot offsets it by the root's.
