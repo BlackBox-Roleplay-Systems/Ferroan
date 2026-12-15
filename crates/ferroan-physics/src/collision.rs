@@ -136,7 +136,7 @@ pub struct KeptContact {
     pub feet: bool,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ContactPhase {
     Begin,
     Persist,

@@ -171,7 +171,8 @@ use oxijolt_sys::{
     JPH_RotatedTranslatedShapeSettings_CreateShape, JPH_Shape, JPH_Shape_Destroy,
     JPH_Shape_GetCenterOfMass, JPH_Shape_GetInnerRadius, JPH_Shape_GetVolume, JPH_ShapeCastResult,
     JPH_ShapeCastSettings, JPH_ShapeCastSettings_Init, JPH_ShapeSettings_Destroy,
-    JPH_SphereShape_Create, JPH_SubShapeIDPair, JPH_SubShapeIDPair_GetBody1ID,
+    JPH_CharacterContactListener_Destroy, JPH_SphereShape_Create, JPH_SubShapeIDPair,
+    JPH_SubShapeIDPair_GetBody1ID,
     JPH_SubShapeIDPair_GetBody2ID, JPH_TempAllocator, JPH_TempAllocator_Create,
     JPH_TempAllocator_Destroy, JPH_Vec3, JPH_Vec4, JobSystemThreadPoolConfig,
 };
@@ -637,6 +638,13 @@ pub(crate) struct SceneSettings {
     /// `[Jolt] AvatarPushRecovery`: the allowance refill per second
     /// (`JoltPhysicsBackend.cs` 4040).
     pub(crate) avatar_push_recovery: f32,
+    /// `[Jolt] AvatarObjectPushPerMomentum` (`JoltConfig.cs`): the force an
+    /// avatar moving into a loose object pushes it with, per kilogram per metre
+    /// per second of its speed into the object (`JoltPhysicsBackend.cs` 3395).
+    pub(crate) avatar_object_push_per_momentum: f32,
+    /// `[Jolt] AvatarObjectPushMaxForce` (`JoltConfig.cs`): the most newtons
+    /// one avatar pushes a loose object with (`JoltPhysicsBackend.cs` 3395).
+    pub(crate) avatar_object_push_max_force: f32,
     /// `[Jolt] BodyMaxAngularSpeed` (`JoltConfig.cs` 97–98): the spin cap
     /// `JoltPrim.LimitTorque` (`JoltPrim.cs` 1771) cuts an ordinary angular
     /// request to, as C# reads it off the module's config. The shipped value
@@ -658,6 +666,8 @@ impl SceneSettings {
         avatar_enhanced_edge_removal: false,
         avatar_push_max_speed: 100.0,
         avatar_push_recovery: 5.0,
+        avatar_object_push_per_momentum: 100.0,
+        avatar_object_push_max_force: 2000.0,
         body_max_angular_speed: max_angular_speed(),
     };
 
@@ -681,6 +691,8 @@ impl SceneSettings {
             avatar_enhanced_edge_removal: false,
             avatar_push_max_speed: 100.0,
             avatar_push_recovery: 5.0,
+            avatar_object_push_per_momentum: 100.0,
+            avatar_object_push_max_force: 2000.0,
             body_max_angular_speed: max_angular_speed(),
         })
     }
@@ -718,11 +730,15 @@ impl SceneSettings {
         edge_removal: bool,
         push_max_speed: f32,
         push_recovery: f32,
+        push_per_momentum: f32,
+        push_max_force: f32,
     ) -> Self {
         Self {
             avatar_enhanced_edge_removal: edge_removal,
             avatar_push_max_speed: push_max_speed,
             avatar_push_recovery: push_recovery,
+            avatar_object_push_per_momentum: push_per_momentum,
+            avatar_object_push_max_force: push_max_force,
             ..self
         }
     }
@@ -2767,6 +2783,15 @@ impl RegionScene {
         // Jolt entry point in this repo runs under this lock, so no two calls
         // ever share the global allocator.
         self.step_characters(delta_time);
+        // `StrikeAvatarsInTheWay` (`JoltPhysicsBackend.cs` 5155-5157, the
+        // pass at 3630-3646): before the update, each awake body that would
+        // go on more than the thinnest avatar's radius past where it first
+        // touches an avatar in this update strikes the avatar now. The pin runs
+        // it only while characters exist, and only on the step thread under the
+        // character gate, which this lock already is.
+        if !self.characters.is_empty() {
+            self.strike_avatars_in_the_way(delta_time);
+        }
         // The order `StepCore` keeps (`JoltPhysicsBackend.cs` 5148–5175,
         // Pin9): the cast-by-speed pass over the active bodies, the sensor
         // sweep's notes, the update itself, then the sweep's raises. All three
@@ -8813,6 +8838,21 @@ impl Drop for RegionScene {
                     JPH_CharacterBase_Destroy(entry.character.cast());
                     JPH_Shape_Destroy(entry.wrapper);
                     JPH_Shape_Destroy(entry.inner);
+                    // SAFETY:
+                    // Ownership: `entry.slot` is this character's own raw
+                    // allocation, created by `add_character` with
+                    // `Box::into_raw`; this is its one free, and the loop runs
+                    // once. Its listener was created from the same address and
+                    // is destroyed first, so no callback reads a freed slot.
+                    // Lifetime: nothing reads the slot after this.
+                    // Threading: `system_lock` is held and the controllers are
+                    // already destroyed, so no `ExtendedUpdate` is running.
+                    // Bounds: one allocation per character, at most
+                    // `REGION_MAX_CHARACTERS`.
+                    if !(*entry.slot).listener.is_null() {
+                        JPH_CharacterContactListener_Destroy((*entry.slot).listener);
+                    }
+                    drop(Box::from_raw(entry.slot));
                 }
                 // The sensor count falls with each held body whose layer is
                 // Sensor, as `note_sensor_destroyed` does; the loop borrows
@@ -26575,6 +26615,8 @@ mod tests {
                 jolt.avatar_enhanced_edge_removal,
                 jolt.avatar_push_max_speed,
                 jolt.avatar_push_recovery,
+                jolt.avatar_object_push_per_momentum,
+                jolt.avatar_object_push_max_force,
             );
 
         let stand_half = crate::stand_half_for(crate::DEFAULT_AVATAR_SIZE);
@@ -30453,6 +30495,8 @@ mod tests {
                 jolt.avatar_enhanced_edge_removal,
                 jolt.avatar_push_max_speed,
                 jolt.avatar_push_recovery,
+                jolt.avatar_object_push_per_momentum,
+                jolt.avatar_object_push_max_force,
             );
 
         // The fixed 2 m cube at the harness's first part id, the material a

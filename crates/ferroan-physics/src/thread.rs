@@ -1102,6 +1102,68 @@ impl Physics {
         self.with_scene(|scene| scene.character_states())
     }
 
+    /// The actor's per-frame drain, position half (`JoltCharacter.cs`
+    /// 183-212): the state readout with `KeepInRegion` (221-234) applied to it
+    /// and a clamped pose written back through the controller. An avatar allowed
+    /// outside the region is not clamped. Ferroan ports no actor object, so this
+    /// is the pass a host runs once per frame, after the heartbeat and before it
+    /// reads the state.
+    pub fn scene_character_drain(&self) -> Result<Vec<crate::SceneCharacterState>, NativeError> {
+        self.with_scene(|scene| scene.drain_characters())
+    }
+
+    /// `SetCharacterCarry` (3989-3997): the velocity an avatar arrived with,
+    /// which `StepCharacter` fades to its controls' intent (4213-4214 on the
+    /// ground, 4153-4159 in flight). `JoltCharacter.SetMomentum`
+    /// (`JoltCharacter.cs` 378-389) is the pin's one caller. A non-finite
+    /// velocity is counted and refused, as the pin's non-finite guard counts
+    /// it; the stored carry stays.
+    pub fn set_scene_character_carry(
+        &self,
+        handle: u32,
+        velocity: [f32; 3],
+    ) -> Result<(), NativeError> {
+        self.with_scene(move |scene| scene.set_character_carry(handle, velocity))
+    }
+
+    /// `AddCharacterImpulse` (3968-3987): a push as a velocity change, spent
+    /// against the avatar's push allowance and folded into its next step by
+    /// `ApplyPushes` (4031). `JoltCharacter.AddForce` (`JoltCharacter.cs`
+    /// 466-472) is the pin's caller, dividing the force by the avatar's mass
+    /// first. A non-finite change is counted and refused; a zero-length one and
+    /// no allowance left are no-ops, as they are there.
+    pub fn add_scene_character_impulse(
+        &self,
+        handle: u32,
+        velocity_change: [f32; 3],
+    ) -> Result<(), NativeError> {
+        self.with_scene(move |scene| scene.add_character_impulse(handle, velocity_change))
+    }
+
+    /// `SetCharacterWantsContactEvents` (3810-3818): the avatar's Persist gate.
+    /// Its reader, `PushCharacterBodyContact` (3195), is P3.18c's; the flag
+    /// rides the record until then.
+    pub fn set_scene_character_wants_contact_events(
+        &self,
+        handle: u32,
+        wants: bool,
+    ) -> Result<(), NativeError> {
+        self.with_scene(move |scene| {
+            scene.set_character_wants_contact_events(handle, wants)
+        })
+    }
+
+    /// `JoltCharacter.AllowOutsideRegion` (`JoltCharacter.cs` 97): an avatar
+    /// allowed outside the region is not clamped by the drain. An ordinary
+    /// avatar stays `0.01` m inside it.
+    pub fn set_scene_character_allow_outside(
+        &self,
+        handle: u32,
+        allow: bool,
+    ) -> Result<(), NativeError> {
+        self.with_scene(move |scene| scene.set_character_allow_outside(handle, allow))
+    }
+
     /// Test read-out: the `ExtendedUpdateSettings` the last step handed
     /// `CharacterVirtual.ExtendedUpdate` for this character (4250-4264), or
     /// `None` before its first step. The pin stores no copy of them, so the
@@ -1781,6 +1843,8 @@ impl Engine {
                             loaded.config.avatar_enhanced_edge_removal,
                             loaded.config.avatar_push_max_speed,
                             loaded.config.avatar_push_recovery,
+                            loaded.config.avatar_object_push_per_momentum,
+                            loaded.config.avatar_object_push_max_force,
                         )
                         // `[Jolt] BodyMaxAngularSpeed` (`JoltConfig.cs` 97–98):
                         // the spin cap `JoltPrim.LimitTorque` cuts an ordinary
