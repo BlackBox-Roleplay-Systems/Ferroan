@@ -61,8 +61,9 @@
 //! records `"3000000000"` answering `int.MaxValue` and `uint-string-arms`
 //! records `"-1"` answering 0 and `"5000000000"` answering `uint.MaxValue`),
 //! where a float cast answers the hardware's `int.MinValue` (the
-//! `landing-huge-coordinate` fixture Q647 records for that other shape) and
-//! Rust's `as` cast wraps, so the port clamps explicitly. A `NaN` floor
+//! `landing-huge-coordinate` fixture Q647 records for that other shape).
+//! Rust's float-to-int `as` saturates at the runtime's ends, so the port
+//! clamps explicitly rather than rely on the cast's saturation. A `NaN` floor
 //! saturates to 0 in both arms.
 //! `AsUUID` over a string takes the pin's two forms — the hyphenated 36 and
 //! the simple 32, leading and trailing spaces allowed, hex validated
@@ -346,8 +347,9 @@ fn as_vector3(value: &ferroan_llsd::Llsd, field: &'static str) -> Result<[f32; 3
 /// floor past the type's end takes the cast's saturated answer — the .NET 10
 /// runtime saturates a double cast at both ends, so `"3000000000"` answers
 /// `int.MaxValue` (the fixture's `int-string-arms` row) — where a float cast
-/// answers the hardware's `int.MinValue` and Rust's `as` cast wraps, so the
-/// bounds clamp explicitly. A `NaN` floor saturates to 0, as the fixture's
+/// answers the hardware's `int.MinValue`. Rust's float-to-int `as` saturates
+/// at the same ends, so the bounds clamp explicitly rather than rely on the
+/// cast's saturation. A `NaN` floor saturates to 0, as the fixture's
 /// `string-specials` row records.
 fn string_to_i32(text: &str) -> i32 {
     let Ok(parsed) = parse_en_us_double(text) else {
