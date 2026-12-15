@@ -729,6 +729,209 @@ static partial class RecordOracle
         text.Append("  rec_flying ").Append(AvatarCapture.Bit(recFlying)).Append('\n');
     }
 
+    // Q109b (P3.13a2), the marker after the bind. Like avatar-mass and
+    // avatar-pushes this drives the pinned backend directly — no scenario, no
+    // terrain, no stepping — and records what `CreateCharacter` leaves of its
+    // query marker (3084-3123) in the two table states the row names:
+    //
+    //   - the open table: the bind leaves the marker — a kinematic body on the
+    //     AvatarQuery layer (3091-3097) whose record carries the descriptor's
+    //     user data (3108-3123), whose own body state reads the same user data
+    //     and position back (`TryGetBodyState`, 2996-3018), and whose
+    //     visibility the two casts pin: found by exactly the filters that name
+    //     Avatar (`QueryFilterAllows`, 4931-4934 — "filter=Static/Dynamic/
+    //     Terrain do NOT return it"), by no other;
+    //   - the full table (`MaxBodies` reached): the bind still creates the
+    //     character and refuses only the marker — counted in
+    //     `BodyCreateFailures`, whose documentation names "avatar query
+    //     markers" (IPhysicsBackend.cs 534-539), nothing recorded against the
+    //     invalid id, `MarkerBodyId` left 0 and no marker record (3099-3105),
+    //     and the Avatar-filter cast finds no avatar.
+    //
+    // The fill is the terrain-refusal case's: static boxes through
+    // `CreateBody` (RecordOracle.cs `AppendTerrainCase`), because the scene's
+    // own box admission reserves the terrain slot and can never fill the table.
+    // The cast both cases run is straight down from two metres above the
+    // descriptor: the marker's top is the capsule's apex — the default
+    // half-height 0.45 plus radius 0.30 over the centre — and the ten-metre
+    // max reaches it with room. The descriptor's user data continues the
+    // backend-probe series (the pushes run 4242, the mass probe 4243). Two
+    // reads must match. The pinned checkout is not modified.
+    const uint MarkerProbeUserData = 4244u;
+    const float MarkerProbeRayUp = 2.0f;
+    const float MarkerProbeRayMax = 10.0f;
+    const int MarkerFilledMaxBodies = 16;
+
+    static string AvatarMarkerText()
+    {
+        string first = CaptureAvatarMarker();
+        string second = CaptureAvatarMarker();
+        if (!string.Equals(first, second, StringComparison.Ordinal))
+            throw new InvalidOperationException("avatar-marker recording differed between two reads");
+        return first;
+    }
+
+    static string CaptureAvatarMarker()
+    {
+        NativeIdentity native = RequireAnchor();
+        var text = new StringBuilder();
+        text.Append("format 1\n");
+        text.Append("channel backend\n");
+        text.Append("scenario avatar-marker\n");
+        text.Append("baseline ").Append(Baseline).Append('\n');
+        text.Append("source JoltPhysicsBackend.cs 3084-3123\n");
+        text.Append("source_refusal JoltPhysicsBackend.cs 3099-3105\n");
+        text.Append("source_query JoltPhysicsBackend.cs 4931-4934\n");
+        text.Append("source_state JoltPhysicsBackend.cs 2996-3018\n");
+        text.Append("source_stats IPhysicsBackend.cs 534-539\n");
+        text.Append("native_file ").Append(native.File).Append('\n');
+        text.Append("native_size ").Append(native.Bytes.ToString(CultureInfo.InvariantCulture)).Append('\n');
+        text.Append("native_sha256 ").Append(native.Sha256).Append('\n');
+        text.Append("native_rid ").Append(native.Rid).Append('\n');
+        text.Append("native_origin ").Append(native.Origin).Append('\n');
+        CharacterDesc desc = CharacterDesc.Default;
+        desc.Position = new Num.Vector3(128f, 128f, 30f);
+        desc.UserData = MarkerProbeUserData;
+        AppendPushDesc(text, desc);
+        Num.Vector3 origin = desc.Position + new Num.Vector3(0f, 0f, MarkerProbeRayUp);
+        Num.Vector3 direction = new Num.Vector3(0f, 0f, -1f);
+        text.Append("ray_origin ")
+            .Append(F(origin.X)).Append(' ').Append(F(origin.Y)).Append(' ').Append(F(origin.Z)).Append('\n');
+        text.Append("ray_dir ")
+            .Append(F(direction.X)).Append(' ').Append(F(direction.Y)).Append(' ').Append(F(direction.Z)).Append('\n');
+        text.Append("ray_max ").Append(F(MarkerProbeRayMax)).Append('\n');
+        AppendMarkerOpenCase(text, desc, origin, direction);
+        AppendMarkerFilledCase(text, desc, origin, direction);
+        ConfirmLoaded(native);
+        return text.ToString().Replace("\r\n", "\n");
+    }
+
+    static void AppendMarkerOpenCase(StringBuilder text, CharacterDesc desc, Num.Vector3 origin, Num.Vector3 direction)
+    {
+        var settings = PhysicsBackendSettings.Default;
+        var backend = new JoltPhysicsBackend();
+        try
+        {
+            backend.Initialize(settings);
+            CharacterId id = backend.CreateCharacter(desc);
+            if (!id.IsValid)
+                throw new InvalidOperationException("the open-case character was refused");
+            object rec = CharacterRecordOf(backend, id);
+            uint markerBodyId = (uint)Member(rec, "MarkerBodyId");
+            if (markerBodyId == 0)
+                throw new InvalidOperationException("the open-case bind left no marker");
+            object markerRecord = Member(rec, "MarkerRecord");
+            uint markerHandle = (uint)Member(markerRecord, "Handle");
+            if (!backend.TryGetBodyState(new BodyId(markerHandle), out BodyState marker))
+                throw new InvalidOperationException("the open-case marker body state is missing");
+            RayHit[] hits = new RayHit[4];
+            int avatarRays = backend.RayCastAll(origin, direction, MarkerProbeRayMax, QueryFilter.Avatar, hits);
+            RayHit[] plain = new RayHit[4];
+            int plainRays = backend.RayCastAll(
+                origin, direction, MarkerProbeRayMax,
+                QueryFilter.Static | QueryFilter.Dynamic | QueryFilter.Terrain, plain);
+            text.Append("case open\n");
+            LineCount(text, "  max_bodies", settings.MaxBodies);
+            text.Append("  character_valid 1\n");
+            text.Append("  marker_body ").Append(markerBodyId.ToString("X8")).Append('\n');
+            text.Append("  marker_handle ").Append(markerHandle.ToString(CultureInfo.InvariantCulture)).Append('\n');
+            text.Append("  marker_layer ").Append(Member(markerRecord, "Layer").ToString()).Append('\n');
+            text.Append("  marker_motion ").Append(Member(markerRecord, "MotionType").ToString()).Append('\n');
+            text.Append("  marker_user_data ")
+                .Append(((uint)Member(markerRecord, "UserData")).ToString(CultureInfo.InvariantCulture)).Append('\n');
+            text.Append("  marker_wants_contact_events ")
+                .Append(AvatarCapture.Bit((bool)Member(markerRecord, "WantsContactEvents"))).Append('\n');
+            text.Append("  marker_is_character ")
+                .Append(AvatarCapture.Bit((bool)Member(markerRecord, "IsCharacterMarker"))).Append('\n');
+            text.Append("  marker_state_user_data ")
+                .Append(marker.UserData.ToString(CultureInfo.InvariantCulture)).Append('\n');
+            text.Append("  marker_state_position ")
+                .Append(F(marker.Position.X)).Append(' ')
+                .Append(F(marker.Position.Y)).Append(' ')
+                .Append(F(marker.Position.Z)).Append('\n');
+            text.Append("  avatar_rays ").Append(avatarRays.ToString(CultureInfo.InvariantCulture)).Append('\n');
+            foreach (RayHit hit in hits.Take(avatarRays))
+            {
+                text.Append("  hit ")
+                    .Append(hit.Body.Value.ToString(CultureInfo.InvariantCulture)).Append(' ')
+                    .Append(hit.UserData.ToString(CultureInfo.InvariantCulture)).Append(' ')
+                    .Append(F(hit.Distance)).Append(' ')
+                    .Append(F(hit.Point.Z)).Append(' ')
+                    .Append(F(hit.Normal.Z)).Append('\n');
+            }
+            text.Append("  plain_rays ").Append(plainRays.ToString(CultureInfo.InvariantCulture)).Append('\n');
+        }
+        finally
+        {
+            backend.Dispose();
+        }
+    }
+
+    static void AppendMarkerFilledCase(StringBuilder text, CharacterDesc desc, Num.Vector3 origin, Num.Vector3 direction)
+    {
+        var settings = PhysicsBackendSettings.Default;
+        settings.MaxBodies = MarkerFilledMaxBodies;
+        var backend = new JoltPhysicsBackend();
+        try
+        {
+            backend.Initialize(settings);
+            ShapeId box = backend.CreateBoxShape(new Num.Vector3(0.5f));
+            for (int i = 0; i < MarkerFilledMaxBodies; i++)
+            {
+                BodyDesc fill = BodyDesc.Default;
+                fill.Shape = box;
+                fill.Position = new Num.Vector3(10f + i * 2f, 10f, 10f);
+                if (!backend.CreateBody(fill).IsValid)
+                    throw new InvalidOperationException("the filled case's fill was refused");
+            }
+            PhysicsCapacityStats before = backend.GetCapacityStats();
+            if (before.BodyCreateFailures != 0 || before.LiveBodyCount != MarkerFilledMaxBodies)
+                throw new InvalidOperationException("the filled case did not start full and clean");
+            // The policy under test (3099-3105): the full table refuses only
+            // the marker, so a character refused here is a discovery, not a
+            // recording, and the run must say so.
+            CharacterId id = backend.CreateCharacter(desc);
+            if (!id.IsValid)
+                throw new InvalidOperationException("the full table refused the character itself");
+            PhysicsCapacityStats after = backend.GetCapacityStats();
+            object rec = CharacterRecordOf(backend, id);
+            uint markerBodyId = (uint)Member(rec, "MarkerBodyId");
+            FieldInfo markerField = rec.GetType().GetField("MarkerRecord", Inst)
+                ?? throw new InvalidOperationException("MarkerRecord is missing");
+            bool hasRecord = markerField.GetValue(rec) != null;
+            RayHit[] hits = new RayHit[4];
+            int avatarRays = backend.RayCastAll(origin, direction, MarkerProbeRayMax, QueryFilter.Avatar, hits);
+            text.Append("case filled\n");
+            LineCount(text, "  max_bodies", settings.MaxBodies);
+            LineCount(text, "  filled", MarkerFilledMaxBodies);
+            text.Append("  character_valid 1\n");
+            text.Append("  marker_body ").Append(markerBodyId.ToString("X8")).Append('\n');
+            text.Append("  marker_record ").Append(hasRecord ? "1" : "0").Append('\n');
+            LineCount(text, "  failures_before", before.BodyCreateFailures);
+            LineCount(text, "  failures_after", after.BodyCreateFailures);
+            LineCount(text, "  live_before", before.LiveBodyCount);
+            LineCount(text, "  live_after", after.LiveBodyCount);
+            text.Append("  avatar_rays ").Append(avatarRays.ToString(CultureInfo.InvariantCulture)).Append('\n');
+        }
+        finally
+        {
+            backend.Dispose();
+        }
+    }
+
+    // The character record a create left behind, through the backend's own
+    // table — the reflection the mass and push probes inline.
+    static object CharacterRecordOf(JoltPhysicsBackend backend, CharacterId id)
+    {
+        object table = Member(backend, "_characters");
+        MethodInfo tryGet = table.GetType().GetMethod("TryGet", Inst)
+            ?? throw new InvalidOperationException("character TryGet is missing");
+        object[] args = { id.Value, null };
+        if (tryGet.Invoke(table, args) is not bool found || !found || args[1] == null)
+            throw new InvalidOperationException("the character record is missing");
+        return args[1];
+    }
+
     // The push knobs the probe runs under, set explicitly and written into the
     // header from the same values, so every header line describes the run that
     // produced it (the push-box rule). The pin's defaults are 100 m/s and 5

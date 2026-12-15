@@ -15,6 +15,7 @@ body-flags
 scene-rays
 scene-settings
 targets
+angular-target
 hover-ground
 hover-ground-east
 toggle
@@ -82,3 +83,4 @@ fast-body
 shape-type
 push-box
 push-scale
+avatar-marker
