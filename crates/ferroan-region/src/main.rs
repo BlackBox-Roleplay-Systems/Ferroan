@@ -744,6 +744,7 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     let mut buy_drive = None;
     let mut appearance_save = None;
     let mut terrain_save = None;
+    let mut notecard_store = None;
     let mut cross_drive = None;
     let mut rez_drive = None;
     let mut give_drive = None;
@@ -887,6 +888,35 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
             }
             (None, _) => {
                 tracing::warn!("ferroan-region: the terrain save queue was already taken");
+            }
+        }
+        // The notecard asset store worker (Q537). The frame queues one asset
+        // per admitted `osMakeNotecard`; a region without an asset service URI
+        // stores none. The receiver is taken either way: with no worker it is
+        // dropped, which closes the queue, so the frame takes the silent
+        // closed path instead of filling the channel and reporting a
+        // full-queue refusal for a store nothing would perform.
+        match frame.notecard_asset_inbox() {
+            Some(inbox) if !config.asset_server_uri.is_empty() => {
+                let http = reqwest::Client::builder()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .timeout(Duration::from_secs(30))
+                    .build()
+                    .ok();
+                match http.and_then(|http| AssetClient::new(&config.asset_server_uri, http)) {
+                    Some(assets) => {
+                        notecard_store = Some(ferroan_region::notecard_store::spawn(inbox, assets));
+                    }
+                    None => tracing::warn!(
+                        "ferroan-region: notecard assets will not be stored; the asset service request client could not be built"
+                    ),
+                }
+            }
+            Some(_inbox) => {
+                // No asset service: dropping the receiver closes the queue.
+            }
+            None => {
+                tracing::warn!("ferroan-region: the notecard asset queue was already taken");
             }
         }
         // The object crossing worker (Q77). A missing worker leaves the
@@ -1290,6 +1320,14 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
             task.abort();
             let _ = task.await;
         }
+        // The notecard asset store worker too: a store in flight is abandoned
+        // the same way, and the queued assets' items stay landed pointing at
+        // assets the service never took — the pin's own ignored store
+        // failure's outcome.
+        if let Some(task) = notecard_store.as_mut() {
+            task.abort();
+            let _ = task.await;
+        }
         if let Some(task) = cross_drive.as_mut() {
             task.abort();
             let _ = task.await;
@@ -1421,6 +1459,13 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         let _ = task.await;
     }
     if let Some(task) = terrain_save.as_mut() {
+        task.abort();
+        let _ = task.await;
+    }
+    // The notecard asset store worker goes with it, and the queued assets'
+    // items stay landed pointing at assets the service never took — the
+    // pin's ignored store failure's own outcome.
+    if let Some(task) = notecard_store.as_mut() {
         task.abort();
         let _ = task.await;
     }
