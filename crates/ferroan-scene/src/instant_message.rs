@@ -90,13 +90,18 @@ pub(crate) fn cap_message(message: &str) -> &str {
 /// `"{RegionName}/{(int)X}/{(int)Y}/{(int)Z}"` — the region's name and the part's
 /// absolute position, each coordinate truncated toward zero as C#'s `(int)`
 /// casts do. `StringToBytes256` (`Util.cs` 2880-2883 at Pin10) is
-/// `Utils.StringToBytes(str, 255)`, which lives in OpenMetaverse and so is not in
-/// the pin's source; the crate's port of that same conversion is the
-/// create-update text field ([`crate::create_update::text_field_with`], which
-/// cites `UtilsConversions.cs` 1990-2001): the UTF-8 bytes cut on a character
+/// `Utils.StringToBytes(str, 255)`, which lives in OpenMetaverse; the crate's
+/// port of that same conversion is the create-update text field
+/// ([`crate::create_update::text_field_with`], which cites
+/// `UtilsConversions.cs` 1990-2001): the UTF-8 bytes cut on a character
 /// boundary at 254, a U+0000 ending the text before it is encoded, one NUL
 /// appended, and nothing written for an empty field — the 255 counted with the
-/// terminator inside it. The conversion reports a truncate on
+/// terminator inside it. The port's cap edge and NUL rule are checked against
+/// the pinned conversion's own returned bytes, not against the port's
+/// arithmetic: `tools/object-say-oracle` calls `Util.StringToBytes256` at the
+/// pins and records what it returned in
+/// `fixtures/object-say/bucket-long.bin` and `bucket-nul.bin`, and the test
+/// below compares them. The conversion reports a truncate on
 /// `script.instant-message-bucket`, this call's own bound id; the pin's is
 /// silent.
 ///
@@ -275,7 +280,10 @@ mod tests {
     }
 
     /// The bucket is `Util.StringToBytes256` of the body's text: the name and
-    /// the three coordinates truncated toward zero, one NUL ending it.
+    /// the three coordinates truncated toward zero, one NUL ending it. The cap
+    /// edge and the NUL rule are the pinned conversion's own returned bytes,
+    /// recorded by `tools/object-say-oracle`'s call of `Util.StringToBytes256`
+    /// in `fixtures/object-say/bucket-long.bin` and `bucket-nul.bin`.
     #[test]
     fn the_bucket_is_the_pins_text_and_terminator() {
         let _limits = crate::parcels::limits_lock();
@@ -289,14 +297,46 @@ mod tests {
             "Region/-3/0/0\0".as_bytes(),
             "a negative coordinate truncates toward zero and not down"
         );
-        // A region name long enough to reach the conversion's own cap is cut on
-        // a character boundary and stays inside it, terminator included.
+        // The cap edge: the oracle called the pin's own `StringToBytes256` with
+        // the text `bucket` builds for a 300-byte region name and the position
+        // (1, 2, 3), and the fixture is the bytes the conversion returned — 254
+        // of text and the NUL, the cap counted with the terminator inside it.
+        let long_fixture: &[u8] = include_bytes!("../../../fixtures/object-say/bucket-long.bin");
         let long = bucket(&"R".repeat(300), [1.0, 2.0, 3.0]);
-        // 255 is the maximum `StringToBytes256` passes to `Utils.StringToBytes`
-        // (`Util.cs` 2880-2883), and the conversion counts the terminator inside
-        // it, so the text holds 254 and the NUL is the 255th.
-        assert_eq!(long.len(), 255, "the terminator is inside the cap");
-        assert_eq!(long[254], 0, "and it ends with the NUL");
+        assert_eq!(
+            long, long_fixture,
+            "the cap edge is the pinned conversion's, not the port's arithmetic"
+        );
+        // The NUL rule: the oracle called it with a U+0000 inside the text,
+        // which ends the text before it is encoded.
+        let nul_fixture: &[u8] = include_bytes!("../../../fixtures/object-say/bucket-nul.bin");
+        let nul = bucket("R\0egion", [1.0, 2.0, 3.0]);
+        assert_eq!(
+            nul, nul_fixture,
+            "a U+0000 ends the text before it is encoded"
+        );
+        // The fixture is the oracle's own run at the pins REFERENCES.md names.
+        let text = include_str!("../../../fixtures/object-say/bucket.txt");
+        let digest = include_str!("../../../fixtures/object-say/bucket.sha256");
+        assert_eq!(
+            sha256_bucket(text, &[long_fixture, nul_fixture]),
+            digest.trim(),
+            "the fixture files are the ones the oracle recorded"
+        );
+    }
+
+    fn sha256_bucket(text: &str, files: &[&[u8]]) -> String {
+        use sha2::{Digest, Sha256};
+        let mut hasher = Sha256::new();
+        hasher.update(text.as_bytes());
+        for file in files {
+            hasher.update(file);
+        }
+        hasher
+            .finalize()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
     }
 
     /// Both cuts report, each on its own id: a message at the cap is not a hit,
