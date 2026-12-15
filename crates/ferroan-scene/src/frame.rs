@@ -48739,6 +48739,97 @@ mod tests {
         }
     }
 
+    /// A duplicated linkset carries its own fresh clock the way a duplicated
+    /// solo does. `SceneGraph.DuplicateObject` 2202 stamps
+    /// `copy.RootPart.Rezzed = DateTime.UtcNow` before any solo-or-link
+    /// distinction — the copy is one group either way — and both commit paths
+    /// retire the entry under the fresh id first (`commit_solo` and
+    /// `commit_link` each `rezzed.remove`), so the stamp after `commit_link`
+    /// is the only thing standing between a duplicated linkset and the region
+    /// start. Without it an aged region reads the copy as old and returns it
+    /// the moment it lands, which the pin never does. The sibling test above
+    /// duplicates a single-part box and so reaches only the `commit_solo`
+    /// branch; this one drives the other.
+    #[test]
+    fn the_duplicated_linkset_carries_a_fresh_clock_too() {
+        let _limits = crate::parcels::limits_lock();
+        let owner = Uuid::from_u128(R_OWNER);
+        let viewer = Uuid::from_u128(R_ACTOR);
+        let parcel_map = crate::parcels::test_parcel_cover(
+            owner,
+            1 | 2 | 8 | (1 << 6) | (1 << 13) | (1 << 27) | (1 << 29),
+        );
+        let mut parcel = parcel_map.parcels()[0].clone();
+        parcel.other_clean_time = 30;
+        let parcel_map = parcel_map
+            .replaced(parcel.local_id, parcel)
+            .expect("the row swaps");
+        // One stored linkset, two prims: the sweep's own part with the link
+        // fields the pin's `Copy` carries over, so the duplicate plans a
+        // group of two and the frame takes its `commit_link` branch.
+        let mut root = autoreturn_part(0x7072, viewer, Uuid::nil(), viewer);
+        root.link_num = 1;
+        let mut child = autoreturn_part(0x7073, viewer, Uuid::nil(), viewer);
+        child.link_num = 2;
+        child.offset = [10.0, 0.0, 0.0];
+        let frame = link_test_frame(
+            parcel_map,
+            vec![crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![root, child],
+            }],
+        );
+        let feed = attach(&frame, viewer).1;
+        login(&frame, viewer, pose_at([128.0, 128.0, 25.0]));
+        frame
+            .install_backup(crate::persist::BackupPolicy {
+                use_backup: false,
+                periodic: true,
+                every_n_frames: 1,
+                ..crate::persist::BackupPolicy::default()
+            })
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        let mut inbox = frame.take_inbox().unwrap();
+        drain_feed(&feed);
+        let source = frame.stored_groups()[0].parts[0].local_id;
+        // The copy lands while the region is young, so the sweep takes nothing
+        // yet and both the stored linkset and its copy carry their stamps into
+        // the aged pass below — the sibling test's order, and the reason a
+        // missing stamp shows up as a returned copy rather than as nothing.
+        frame
+            .object_duplicate(viewer, Uuid::nil(), [3.0, 0.0, 0.0], 0, vec![source])
+            .unwrap();
+        wait_frames(&frame, 3);
+        let copies = frame.objects.runtime_ids();
+        assert_eq!(copies.len(), 2, "the duplicate is a two-prim linkset");
+        frame
+            .age_region_start(3600)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        wait_frames(&frame, 3);
+        let jobs = return_jobs(&mut inbox);
+        assert_eq!(
+            jobs.iter().map(job_roots).collect::<Vec<_>>(),
+            vec![vec![source]],
+            "only the stored linkset the aged region start reaches leaves"
+        );
+        assert!(
+            frame.objects.rezzed_for_test(copies[0]) > 0,
+            "the duplicated linkset's root carries its own stamp, not the region start's"
+        );
+        for runtime in copies {
+            assert!(
+                frame.objects.describe(runtime).is_some(),
+                "the fresh copy {runtime} stays under the aged start"
+            );
+        }
+        drain_feed(&feed);
+    }
+
     /// A stored scene of four boxes for the take tests: the owner's own default
     /// box, a stranger's copyable box, a stranger's locked box and a linked
     /// pair. Every feed is drained, and the take inbox is in hand.
