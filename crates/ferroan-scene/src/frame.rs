@@ -76,11 +76,11 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ferroan_config::Config;
 use ferroan_diag::{
-    Action, Hit, Kind, PHYSICS_REQUEST_QUEUE, REGION_APPEARANCE_SAVES, REGION_BUY_JOBS,
-    REGION_CHILD_NOTICES, REGION_CROSS_JOBS, REGION_GIVE_JOBS, REGION_INVENTORY_REZ_JOBS,
-    REGION_NOTECARD_FETCH_JOBS, REGION_SCENE_INBOUND, REGION_TAKE_JOBS, REGION_TERRAIN_FRAMES,
-    REGION_TERRAIN_SAVES, SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME, SCRIPT_DATASERVER_POST,
-    SCRIPT_REZ_REQUESTS, hit, refuse,
+    Action, Hit, Kind, OBJECT_TASK_ITEMS, PHYSICS_REQUEST_QUEUE, REGION_APPEARANCE_SAVES,
+    REGION_BUY_JOBS, REGION_CHILD_NOTICES, REGION_CROSS_JOBS, REGION_GIVE_JOBS,
+    REGION_INVENTORY_REZ_JOBS, REGION_NOTECARD_ASSETS, REGION_NOTECARD_FETCH_JOBS,
+    REGION_SCENE_INBOUND, REGION_TAKE_JOBS, REGION_TERRAIN_FRAMES, REGION_TERRAIN_SAVES,
+    SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME, SCRIPT_DATASERVER_POST, SCRIPT_REZ_REQUESTS, hit, refuse,
 };
 use ferroan_llsd::{Llsd, format_real};
 use ferroan_physics::{
@@ -104,16 +104,17 @@ use ferroan_scripting::scene_ids::{
     SCENE_GET_WALLCLOCK, SCENE_GROUND, SCENE_GROUND_CONTOUR, SCENE_GROUND_NORMAL,
     SCENE_GROUND_SLOPE, SCENE_IS_LINK_GLTF_MATERIAL, SCENE_LINK_PARTICLE_SYSTEM,
     SCENE_LOADED_CREATION_DATE, SCENE_LOADED_CREATION_ID, SCENE_LOADED_CREATION_TIME,
-    SCENE_OPEN_REMOTE_DATA_CHANNEL, SCENE_PARTICLE_SYSTEM, SCENE_REMOTE_DATA_REPLY,
-    SCENE_REMOTE_DATA_SET_REGION, SCENE_RENDER_MATERIAL, SCENE_RESET_ANIMATION_OVERRIDE,
-    SCENE_RESET_TIME, SCENE_SCRIPT_DANGER, SCENE_SEND_REMOTE_DATA, SCENE_SET_ANIMATION_OVERRIDE,
-    SCENE_SET_CLICK_ACTION, SCENE_SET_INERTIA, SCENE_SET_INERTIA_AS_BOX,
-    SCENE_SET_INERTIA_AS_CYLINDER, SCENE_SET_INERTIA_AS_SPHERE, SCENE_SET_KEYFRAMED_MOTION,
-    SCENE_SET_LINK_GLTF_OVERRIDES, SCENE_SET_LINK_RENDER_MATERIAL, SCENE_SET_LINK_SIT_FLAGS,
-    SCENE_SET_OBJECT_PERM_MASK, SCENE_SET_OWNER_SPEED, SCENE_SET_PRIM_FLOAT_ON_WATER,
-    SCENE_SET_RENDER_MATERIAL, SCENE_SET_SCALE, SCENE_SET_SIT_TEXT, SCENE_SET_SPEED,
-    SCENE_SET_TEXT, SCENE_SET_TOUCH_TEXT, SCENE_START_ANIMATION, SCENE_START_OBJECT_ANIMATION,
-    SCENE_STOP_ANIMATION, SCENE_STOP_OBJECT_ANIMATION, SCENE_VOLUME_DETECT, SCENE_WATER,
+    SCENE_MAKE_NOTECARD, SCENE_MAKE_NOTECARD_LIST, SCENE_OPEN_REMOTE_DATA_CHANNEL,
+    SCENE_PARTICLE_SYSTEM, SCENE_REMOTE_DATA_REPLY, SCENE_REMOTE_DATA_SET_REGION,
+    SCENE_RENDER_MATERIAL, SCENE_RESET_ANIMATION_OVERRIDE, SCENE_RESET_TIME, SCENE_SCRIPT_DANGER,
+    SCENE_SEND_REMOTE_DATA, SCENE_SET_ANIMATION_OVERRIDE, SCENE_SET_CLICK_ACTION,
+    SCENE_SET_INERTIA, SCENE_SET_INERTIA_AS_BOX, SCENE_SET_INERTIA_AS_CYLINDER,
+    SCENE_SET_INERTIA_AS_SPHERE, SCENE_SET_KEYFRAMED_MOTION, SCENE_SET_LINK_GLTF_OVERRIDES,
+    SCENE_SET_LINK_RENDER_MATERIAL, SCENE_SET_LINK_SIT_FLAGS, SCENE_SET_OBJECT_PERM_MASK,
+    SCENE_SET_OWNER_SPEED, SCENE_SET_PRIM_FLOAT_ON_WATER, SCENE_SET_RENDER_MATERIAL,
+    SCENE_SET_SCALE, SCENE_SET_SIT_TEXT, SCENE_SET_SPEED, SCENE_SET_TEXT, SCENE_SET_TOUCH_TEXT,
+    SCENE_START_ANIMATION, SCENE_START_OBJECT_ANIMATION, SCENE_STOP_ANIMATION,
+    SCENE_STOP_OBJECT_ANIMATION, SCENE_VOLUME_DETECT, SCENE_WATER,
 };
 use ferroan_scripting::{
     CallContext, DataserverPost, EngineLayout, EngineThrottles, ExecError, HostSay, ItemFacts,
@@ -2898,6 +2899,12 @@ struct Scene {
     /// The region's parsed-notecard cache (Q375): the pin's
     /// `PhloxNotecardCache`, with Ferroan's entry and byte bounds.
     notecard_cache: NotecardCache,
+    /// Admitted `osMakeNotecard` assets bound for the region's asset worker,
+    /// bounded by [`NOTECARD_ASSET_JOBS`].
+    notecard_asset_tx: tokio::sync::mpsc::Sender<crate::notecard::NotecardAsset>,
+    /// Keeps the notecard-asset channel open when no region task has taken
+    /// the receiver. The value is held for its drop, so nothing reads it.
+    _notecard_asset_hold: Option<tokio::sync::mpsc::Receiver<crate::notecard::NotecardAsset>>,
     /// `AvatarFactoryModule.m_sendqueue` and `m_savequeue`: one entry per agent
     /// with an `AgentSetAppearance` change still awaiting its deferred broadcast
     /// or row write. An entry leaves when both its instants have fired.
@@ -2988,6 +2995,14 @@ pub const TAKE_JOBS: usize = 16;
 /// this is a Ferroan bound. A full queue refuses the block before any
 /// snapshot and any service call, and the object stays.
 pub const BUY_JOBS: usize = 16;
+
+/// Notecard assets the frame has accepted and the region's asset worker has
+/// not taken yet (`region.notecard-assets`, Q537). One job is one admitted
+/// `osMakeNotecard` whose asset waits on the store; C#'s `SaveNotecard` runs
+/// the store synchronously inside the deferred call with no queue, so this is
+/// a Ferroan bound. A full queue refuses the hand-off and reports here, and
+/// the inventory item still lands.
+pub const NOTECARD_ASSET_JOBS: usize = 16;
 
 /// `region.inventory-rez-jobs`: `RezObject` requests waiting for the region's
 /// rez worker. C# runs each on the packet's own handler thread, unqueued.
@@ -3277,6 +3292,9 @@ pub struct TerrainFrame {
     /// notecard worker has not taken yet, bounded by [`NOTECARD_JOBS`].
     /// Handed out once by [`Self::notecard_inbox`].
     notecard_rx: Mutex<Option<tokio::sync::mpsc::Receiver<NotecardJob>>>,
+    /// Notecard assets the frame has accepted and the region's asset worker
+    /// has not taken. Handed out once by [`Self::notecard_asset_inbox`].
+    notecard_asset_rx: Mutex<Option<tokio::sync::mpsc::Receiver<crate::notecard::NotecardAsset>>>,
     /// Appearance save jobs the frame has made due and the region's save worker
     /// has not taken. Handed out once by [`Self::appearance_inbox`].
     appearance_rx: Mutex<Option<tokio::sync::mpsc::Receiver<AppearanceSave>>>,
@@ -3537,6 +3555,8 @@ impl TerrainFrame {
         let (backup_tx, backup_rx) = backup_channel();
         let (take_tx, take_rx) = take_channel();
         let (buy_tx, buy_rx) = buy_channel();
+        let (notecard_asset_tx, notecard_asset_rx) =
+            tokio::sync::mpsc::channel(NOTECARD_ASSET_JOBS);
         let (inventory_rez_tx, inventory_rez_rx) = tokio::sync::mpsc::channel(INVENTORY_REZ_JOBS);
         let (give_tx, give_rx) = tokio::sync::mpsc::channel(GIVE_JOBS);
         let (save_tx, save_rx) = appearance_channel();
@@ -3637,6 +3657,8 @@ impl TerrainFrame {
             notecard_cfg,
             notecard_chat_throttle,
             notecard_cache: NotecardCache::new(),
+            notecard_asset_tx,
+            _notecard_asset_hold: None,
             appearance: HashMap::new(),
             save_tx: Some(save_tx.clone()),
             cross_tx,
@@ -3695,6 +3717,7 @@ impl TerrainFrame {
             take_rx: Mutex::new(Some(take_rx)),
             buy_rx: Mutex::new(Some(buy_rx)),
             notecard_rx: Mutex::new(Some(notecard_rx)),
+            notecard_asset_rx: Mutex::new(Some(notecard_asset_rx)),
             appearance_rx: Mutex::new(Some(save_rx)),
             cross_rx: Mutex::new(Some(cross_rx)),
             terrain_rx: Mutex::new(Some(terrain_rx)),
@@ -3759,6 +3782,19 @@ impl TerrainFrame {
             .unwrap_or_else(|poison| poison.into_inner())
             .take()
             .map(|rx| NotecardInbox::new(rx, Arc::clone(&self.notecard_waiting)))
+    }
+
+    /// The region's asset worker takes this once and stores each admitted
+    /// `osMakeNotecard` asset the way the pin's deferred call does
+    /// (`World.AssetService.Store`, `OSSL_Api.cs` 2286 at Pin10). `None` when
+    /// it was already taken.
+    pub fn notecard_asset_inbox(
+        &self,
+    ) -> Option<tokio::sync::mpsc::Receiver<crate::notecard::NotecardAsset>> {
+        self.notecard_asset_rx
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .take()
     }
 
     /// The region's save worker takes this once and drains the deferred
@@ -13856,6 +13892,19 @@ impl Scene {
             SCENE_SET_SPEED => self.scene_set_speed(call),
             SCENE_SET_OWNER_SPEED => self.scene_set_owner_speed(call),
             SCENE_SET_PRIM_FLOAT_ON_WATER => self.scene_set_prim_float_on_water(call, physics),
+            // The two `osMakeNotecard` forms share the pin's one gate name
+            // and threat level — `OsslCheck(TlHigh, "osMakeNotecard")` at
+            // `LSLSystemAPI.cs` 12215 and 12222, `CheckThreatLevel(ThreatLevel.High,
+            // ...)` at `OSSL_Api.cs` 2241 and 2247 — and one body that takes
+            // the contents text or the list as its second argument.
+            SCENE_MAKE_NOTECARD => self.scene_gated(ThreatLevel::High, "osMakeNotecard", || {
+                self.scene_make_notecard(call, false)
+            }),
+            SCENE_MAKE_NOTECARD_LIST => {
+                self.scene_gated(ThreatLevel::High, "osMakeNotecard", || {
+                    self.scene_make_notecard(call, true)
+                })
+            }
             SCENE_GROUND => self.scene_ground(call, map),
             SCENE_WATER => self.scene_water(),
             SCENE_GROUND_SLOPE => self.scene_ground_slope(call, map),
@@ -17254,6 +17303,132 @@ impl Scene {
         SceneAnswer::Value(SceneValue::Void)
     }
 
+    /// `osMakeNotecard` (Q537): `LSLSystemAPI.cs` 12213-12227 with
+    /// `OsslSaveNotecard` 12235-12281 and `OSSL_Api.cs` 2239-2255 with
+    /// `SaveNotecard` 2268-2317 at Pin10 — the text form's contents plus a
+    /// newline, or every list item's LSL string and a newline, cut to 65,536
+    /// bytes as the asset's Linden text and stored as a notecard asset, with
+    /// a task-inventory item named [`crate::notecard::find_available_name`]'s
+    /// next free name added to the calling part. The gate ran in the arm
+    /// above, as the pin's `OsslCheck` runs before the body; the pin's
+    /// `m_host == null` return (`LSLSystemAPI.cs` 12237) is the gone host,
+    /// and the call answers void — the script sees a success — even when the
+    /// requested name is empty or the name scan is full and the pin's
+    /// `AddInventoryItem` adds nothing (`SceneObjectPartInventory.cs`
+    /// 1074-1076, the one `name.Length == 0` check behind both). The pin has
+    /// no cap on a part's task-inventory items and grows one here without
+    /// bound; Ferroan checks its own `object.task-items` bound at admission,
+    /// before the asset job queues, and a part already at the cap answers the
+    /// same void storing nothing and adding nothing — neither an item nor an
+    /// orphaned asset (docs/LIMITS.md records the divergence).
+    ///
+    /// The asset's store is the region's worker's job, not the frame's (D6):
+    /// the pin's `World.AssetService.Store` runs synchronously inside the
+    /// deferred call, and Ferroan's frame thread does no I/O, so the job goes
+    /// over the bounded notecard channel and the item lands here either way —
+    /// a full queue refuses the hand-off and reports `region.notecard-assets`
+    /// while the item still lands, and a closed queue drops the job with its
+    /// log line. The pin ignores its store's answer too, and a store that
+    /// fails leaves the item pointing at an asset the service never took;
+    /// those two refusals leave it the same way (docs/found/Q537.md records
+    /// the two orders).
+    fn scene_make_notecard(&self, call: &SceneCall, list_form: bool) -> SceneAnswer {
+        let nothing = SceneAnswer::Value(SceneValue::Void);
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return nothing;
+        };
+        let Some(name) = call.args.texts.first() else {
+            return SceneAnswer::Failed("osMakeNotecard arrived without its name".into());
+        };
+        // The body the pin hands `SaveNotecard`: the contents and a newline,
+        // or the list's items each with a newline. The contents stay the
+        // engine's bytes; the cut to the cap is the osUTF8 port's walk over
+        // them (`crate::notecard::notecard_asset_data`).
+        let body = if list_form {
+            let Some(items) = call.args.lists.first() else {
+                return SceneAnswer::Failed("osMakeNotecard arrived without its list".into());
+            };
+            crate::notecard::list_body(items)
+        } else {
+            let Some(contents) = call.args.texts.get(1) else {
+                return SceneAnswer::Failed("osMakeNotecard arrived without its contents".into());
+            };
+            let mut body = contents.clone();
+            body.push(b'\n');
+            body
+        };
+        // The pin's null-host return: the part the call addresses is gone.
+        let Some(part) = self.objects.script_part(local_id) else {
+            return nothing;
+        };
+        // The pin's `AddInventoryItem` grows a part's task inventory without
+        // bound; Ferroan's bound is `object.task-items` (docs/LIMITS.md), the
+        // same number a store load refuses past. Checked here at admission —
+        // before the asset job queues — so a call against a full part leaves
+        // neither the item nor an orphaned asset, and reports the bound.
+        if part.items.len() as u64 >= crate::objects::MAX_TASK_ITEMS {
+            refuse(
+                OBJECT_TASK_ITEMS,
+                Kind::Hard,
+                crate::objects::MAX_TASK_ITEMS,
+                part.items.len() as u64 + 1,
+                "notecard-items",
+            );
+            return nothing;
+        }
+        let name = String::from_utf8_lossy(name).into_owned();
+        let asset_id = Uuid::new_v4();
+        let spec = crate::notecard::NotecardSpec {
+            asset_id,
+            name: name.clone(),
+            description: crate::notecard::NOTECARD_DESCRIPTION.to_string(),
+            // `(uint)Util.UnixTimeSinceEpoch()` (`OSSL_Api.cs` 2292), the
+            // wall-clock second the offer timestamps read the same way.
+            creation_date: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs() as u32,
+        };
+        let job = crate::notecard::NotecardAsset {
+            id: asset_id,
+            name,
+            description: crate::notecard::NOTECARD_DESCRIPTION.to_string(),
+            creator_id: part.owner_id.to_string(),
+            type_code: crate::notecard::ASSET_TYPE_NOTECARD as i8,
+            data: crate::notecard::notecard_asset_data(&body),
+        };
+        match self.notecard_asset_tx.try_send(job) {
+            Ok(()) => {}
+            Err(tokio::sync::mpsc::error::TrySendError::Full(job)) => {
+                refuse(
+                    REGION_NOTECARD_ASSETS,
+                    Kind::Hard,
+                    NOTECARD_ASSET_JOBS as u64,
+                    (NOTECARD_ASSET_JOBS as u64).saturating_add(1),
+                    "notecard-assets",
+                );
+                drop(job);
+            }
+            Err(tokio::sync::mpsc::error::TrySendError::Closed(job)) => {
+                // No asset worker holds the receiver: a missing asset URI or
+                // an inbox already taken. That is not the queue bound, and
+                // the job is dropped with its own log line, as the copy
+                // queue's is. The item still lands below, pointing at an
+                // asset the service never took — the pin's ignored store
+                // failure's own outcome.
+                tracing::error!(
+                    "ferroan-scene: the notecard asset queue is closed; the asset was dropped without a store worker"
+                );
+                drop(job);
+            }
+        }
+        // The item write runs whether or not the asset queued: the pin stores
+        // first and adds second, and a name-full prim adds nothing while the
+        // stored asset stays orphaned there exactly as it stays here.
+        self.objects.add_notecard_item(local_id, &spec);
+        SceneAnswer::Value(SceneValue::Void)
+    }
+
     /// `llGetObjectDetails` (Q496): `LSLSystemAPI.cs` 11418-11489, with the
     /// avatar's own at 11492-11542. An unparseable or zero key answers the
     /// empty list, a presence answers the avatar's details, a part answers its
@@ -20001,6 +20176,7 @@ mod tests {
     mod health_damage;
     mod inertia_replay;
     mod keyframed_replay;
+    mod make_notecard_replay;
     mod notecard_oracle_replay;
     mod notecard_replay;
     mod object_animation_replay;
@@ -20059,6 +20235,8 @@ mod tests {
         let (backup_tx, backup_rx) = backup_channel();
         let (take_tx, take_rx) = take_channel();
         let (buy_tx, buy_rx) = buy_channel();
+        let (notecard_asset_tx, notecard_asset_rx) =
+            tokio::sync::mpsc::channel(NOTECARD_ASSET_JOBS);
         let (terrain_tx, terrain_rx) = terrain_channel();
         let (notecard_tx, notecard_rx) = tokio::sync::mpsc::channel(NOTECARD_JOBS);
         let (test_cross_tx, test_cross_rx) = cross_channel();
@@ -20150,6 +20328,8 @@ mod tests {
             buy_waiting: Arc::new(AtomicUsize::new(0)),
             notecard_tx,
             _notecard_hold: Some(notecard_rx),
+            notecard_asset_tx,
+            _notecard_asset_hold: Some(notecard_asset_rx),
             notecard_waiting: Arc::new(AtomicUsize::new(0)),
             notecard_cfg: NotecardConfig::default(),
             notecard_chat_throttle: true,
@@ -35785,6 +35965,8 @@ mod tests {
         let (backup_tx, backup_rx) = backup_channel();
         let (take_tx, take_rx) = take_channel();
         let (buy_tx, buy_rx) = buy_channel();
+        let (notecard_asset_tx, notecard_asset_rx) =
+            tokio::sync::mpsc::channel(NOTECARD_ASSET_JOBS);
         let (terrain_tx, terrain_rx) = terrain_channel();
         let (notecard_tx, notecard_rx) = tokio::sync::mpsc::channel(NOTECARD_JOBS);
         let (test_cross_tx, test_cross_rx) = cross_channel();
@@ -35883,6 +36065,8 @@ mod tests {
             buy_waiting: Arc::new(AtomicUsize::new(0)),
             notecard_tx,
             _notecard_hold: Some(notecard_rx),
+            notecard_asset_tx,
+            _notecard_asset_hold: Some(notecard_asset_rx),
             notecard_waiting: Arc::new(AtomicUsize::new(0)),
             notecard_cfg: NotecardConfig::default(),
             notecard_chat_throttle: true,
