@@ -8,13 +8,17 @@
 //! alpha, the background colour and the delimiter. [`canvas`] is the bitmap
 //! `Draw` allocates from them (442–453) and clears. [`image`] is the
 //! `Image` command: the outbound filter its URL goes through and the bounded
-//! decode of the body that filter let through. The rest of `GDIDraw`
-//! (558–933) — the transform stack, the shapes, the text and the blit — and
-//! the font and the codestream are later rows.
+//! decode of the body that filter let through. [`codestream`] is the JPEG 2000
+//! encode `Draw` finishes with (469, configured at 87–94), and [`font`] is the
+//! typeface `Initialise` resolves (99, 227, 241). The rest of `GDIDraw`
+//! (558–933) — the transform stack, the shapes, the text and the blit — is a
+//! later row.
 
 mod canvas;
+mod codestream;
 mod colour;
 mod dotnet;
+mod font;
 mod image;
 mod named_colours;
 mod params;
@@ -23,6 +27,8 @@ mod params;
 mod recordings;
 
 pub use canvas::Bitmap;
+pub use codestream::{EncodeError, encode};
 pub use colour::SkColor;
+pub use font::{DEFAULT_FONT_FAMILY, FontError, load_font, rasterise};
 pub use image::{Decoded, ImageError, decode, from_url};
 pub use params::{DrawParams, ParamError, parse};
