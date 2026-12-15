@@ -3743,6 +3743,61 @@ mod tests {
         assert_eq!(region.size, [256, 256]);
     }
 
+    /// `RegionConfig::handle()` against the capture: the fixture records the
+    /// pin's own `RegionInfo.RegionHandle` beside the world locs the oracle
+    /// configured — `Util.UIntsToLong(WorldLocX, WorldLocY)`, `(X << 32) | Y`
+    /// (`Util.cs` 398-401, `RegionInfo.cs` 427-430) — and the pin's production
+    /// region reaches those world locs through the `RegionLocX`/`RegionLocY`
+    /// setters, which multiply the configured map coordinates by 256
+    /// (`RegionInfo.cs` 399-411). A config at `Location = world loc / 256`
+    /// must therefore advertise exactly the recorded handle: a packer that
+    /// swapped the halves, or that dropped or doubled the `* 256`, answers a
+    /// handle no recorded case carries, and the handshake and the parcel-info
+    /// reply would disagree with the pin while every literal-only test stayed
+    /// green — the literal above restates this formula, and only the recording
+    /// says the formula is the pin's.
+    #[test]
+    fn the_advertised_handle_is_the_packing_of_the_recorded_world_locs() {
+        let text = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../fixtures/parcel-info/observations.json"),
+        )
+        .expect("the fixture reads");
+        let fixture: serde_json::Value = serde_json::from_str(&text).expect("the fixture parses");
+        let mut checked = 0;
+        for case in fixture["cases"].as_array().expect("the cases") {
+            let input = &case["input"];
+            let world_x = input["worldLocX"].as_u64().expect("the world X");
+            let world_y = input["worldLocY"].as_u64().expect("the world Y");
+            let recorded = case["observed"]["regionHandle"]
+                .as_str()
+                .expect("the recorded handle")
+                .parse::<u64>()
+                .expect("the recorded handle parses");
+            // The pin's world locs sit on 256 m grid points — the setters
+            // multiply the map coordinates by `Constants.RegionSize` — so the
+            // configured location is the world loc over 256.
+            assert_eq!(world_x % 256, 0, "the world X is on a grid point");
+            assert_eq!(world_y % 256, 0, "the world Y is on a grid point");
+            let mut regions = regions();
+            regions.set(
+                "Ferroan Test",
+                "Location",
+                &format!("{},{}", world_x / 256, world_y / 256),
+            );
+            let config = RegionConfig::from_configs(&server(), &regions).unwrap();
+            assert_eq!(
+                config.handle(),
+                recorded,
+                "the case's recorded handle is the config's packing"
+            );
+            checked += 1;
+        }
+        // Every case the fixture carries: the floor catches a lost case the
+        // way the replay's does.
+        assert!(checked >= 38, "only {checked} cases checked");
+    }
+
     #[test]
     fn circuit_settings_follow_csharp_units_defaults_and_zero_rto_override() {
         let mut server = server();

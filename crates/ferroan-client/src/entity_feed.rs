@@ -180,6 +180,11 @@ pub enum AvatarPacket {
     /// `ParcelDwellReply` (`LLClientView.cs` 4437-4450, template 219
     /// `Trusted Unencoded`); the circuit encodes it from the land bucket.
     ParcelDwellReply(ParcelDwellReply),
+    /// `SendParcelInfo` (Q701b): the `ParcelInfoReply` the frame's
+    /// `ParcelInfoRequest` handler answers with, already built. C# writes it
+    /// on the land category as a reliable, zero-coded packet; the circuit
+    /// carries it on the task outbox the way `ParcelOverlay` does.
+    ParcelInfoReply(Box<ferroan_protocol::msgs::ParcelInfoReply>),
     /// `SendTriggeredSound` (`LLClientView.cs` 3327–3339): `OutPacket` on the
     /// task category. The generated `SoundTriggerPacket` sets
     /// `Header.Reliable` and leaves `Zerocoded` clear, so this is reliable and
