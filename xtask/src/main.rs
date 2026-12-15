@@ -461,6 +461,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask sit-height generate|verify
        cargo xtask wind generate|verify
        cargo xtask region-write generate|verify
+       cargo xtask estate-access generate|verify
        cargo xtask estate-delta generate|verify
        cargo xtask live build
        FERROAN_LIVE_PORT_BASE or --port-base <port> (a multiple of 32 outside the ephemeral range) moves every live port and gives the run its own directory
@@ -604,6 +605,12 @@ fn main() -> ExitCode {
         }
         ["region-write", "verify"] => {
             access_oracle::run("region-write", "RegionWriteOracle", false)
+        }
+        ["estate-access", "generate"] => {
+            access_oracle::run("estate-access", "EstateAccessOracle", true)
+        }
+        ["estate-access", "verify"] => {
+            access_oracle::run("estate-access", "EstateAccessOracle", false)
         }
         ["estate-delta", "generate"] => {
             access_oracle::run("estate-delta", "EstateDeltaOracle", true)
