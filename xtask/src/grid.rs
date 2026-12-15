@@ -2906,7 +2906,18 @@ fn grid_service_note(grid_uri: Option<&str>) -> Result<Option<String>, String> {
     let home_y = xml_int(&home, "locY").ok_or("the home row has no locY")?;
     let neighbour_x = xml_int(&neighbour, "locX").ok_or("the neighbour row has no locX")?;
     let neighbour_y = xml_int(&neighbour, "locY").ok_or("the neighbour row has no locY")?;
-    if neighbour_x != home_x + 256 || neighbour_y != home_y {
+    // The reply's coordinate cells are external input: every derived box
+    // takes its offset with checked arithmetic, so a coordinate the service
+    // never stored fails the probe with a message instead of panicking.
+    let shifted = |value: i32, offset: i32, what: &str| -> Result<i32, String> {
+        value.checked_add(offset).ok_or_else(|| {
+            format!(
+                "grid probe: the stored coordinate {value} leaves no room for {what} (offset {offset})"
+            )
+        })
+    };
+    let east = shifted(home_x, 256, "one region east")?;
+    if neighbour_x != east || neighbour_y != home_y {
         return Err(format!(
             "grid probe: the regions are not one region east of each other: home {home_x},{home_y} neighbour {neighbour_x},{neighbour_y}"
         ));
@@ -2958,10 +2969,10 @@ fn grid_service_note(grid_uri: Option<&str>) -> Result<Option<String>, String> {
     // between them.
     let wide = post(&format!(
         "METHOD=get_region_range&XMIN={}&XMAX={}&YMIN={}&YMAX={}",
-        home_x - 512,
-        neighbour_x + 512,
-        home_y - 512,
-        home_y + 512
+        shifted(home_x, -512, "the wide box's west corner")?,
+        shifted(neighbour_x, 512, "the wide box's east corner")?,
+        shifted(home_y, -512, "the wide box's south corner")?,
+        shifted(home_y, 512, "the wide box's north corner")?
     ))?;
     check(&wide, NEIGHBOUR_UUID, None, "the wide range box")?;
     check(
@@ -2972,10 +2983,10 @@ fn grid_service_note(grid_uri: Option<&str>) -> Result<Option<String>, String> {
     )?;
     let narrow = post(&format!(
         "METHOD=get_region_range&XMIN={}&XMAX={}&YMIN={}&YMAX={}",
-        home_x - 128,
-        home_x + 128,
-        home_y - 128,
-        home_y + 512
+        shifted(home_x, -128, "the narrow box's west corner")?,
+        shifted(home_x, 128, "the narrow box's east corner")?,
+        shifted(home_y, -128, "the narrow box's south corner")?,
+        shifted(home_y, 512, "the narrow box's north corner")?
     ))?;
     check(
         &narrow,
