@@ -13,10 +13,15 @@
 //! `surface` (a touch on a face with the viewer's surface data), `nosurface`
 //! (the same touch with the surface arguments null) and `grab` (a grab update
 //! folded onto the repeat already waiting, whose offset the next repeat
-//! carries). Each section's script reads all ten getters twice — once at index
-//! 0, the record the event posted, and once at index 1, one past the count —
-//! so an index past the count is the row's fourth case inside the first two
-//! sections, and the grab section's reads ride the folded record.
+//! carries). The first two sections' script reads all ten getters three times —
+//! in a `state_entry` before any event has carried a detect array, then at
+//! index 0, the record the touch posted, and then at index 1, one past the
+//! count — so the row's fourth case, an index past the count, rides inside
+//! those sections beside a fifth this row adds — a session with nothing
+//! published — and the
+//! grab section's reads ride the folded record. The `state_entry`'s ten reads
+//! are the row's one reading that runs before any post, and so the one that
+//! turns `running_detect`'s absent-session fallback into a refusal red.
 //!
 //! Every said line is compared byte for byte, and the input is the recording's
 //! own detect record: the replay posts the record the pin posted through the
@@ -594,17 +599,14 @@ fn start_pose_script(
     let says = match outcome {
         RegionScriptOutcome::Started {
             says,
-            ran_state_entry,
             finished,
             ..
         } => {
-            // Neither script carries a `state_entry` handler, so the start's own
-            // event is dropped and the start says nothing: the pin's recording
-            // holds `event STATE_ENTRY dropped` beside the same two scripts.
-            assert!(
-                !ran_state_entry,
-                "a state_entry handler ran where the scripts carry none"
-            );
+            // Whether the start's own event ran a handler is the caller's to
+            // check, not this helper's: the pose script carries a `state_entry`
+            // and says its ten reads, and the grab script carries none and says
+            // nothing, and each test compares the start's says with its own
+            // section's first lines.
             assert!(finished, "the region start did not finish");
             says
         }
@@ -832,7 +834,17 @@ fn the_detected_pose_recording_carries_the_rows_four_cases() {
         record.grab, [0.0f32; 3],
         "touch_start carries a grab offset"
     );
-    pose_expect_reads("", record, &surface.says[..10], "surface");
+    // The section's first ten says are the `state_entry`'s, made before any
+    // event has carried a detect array: the invalid record's ten answers, and
+    // the script not killed — which is what tells an answered absent record
+    // from a refused call, the row's fifth case.
+    pose_expect_reads(
+        "s ",
+        &DetectRecord::default(),
+        &surface.says[..10],
+        "the state_entry reads",
+    );
+    pose_expect_reads("", record, &surface.says[10..20], "surface");
 
     // A touch with no surface data: the six surface fields are the pin's
     // invalid defaults, and the pose fields are still the toucher's — which is
@@ -857,7 +869,13 @@ fn the_detected_pose_recording_carries_the_rows_four_cases() {
         "the two touches disagree on the position"
     );
     assert_eq!(bare.key, record.key, "the two touches disagree on the key");
-    pose_expect_reads("", bare, &nosurface.says[..10], "no-surface");
+    pose_expect_reads(
+        "s ",
+        &DetectRecord::default(),
+        &nosurface.says[..10],
+        "the state_entry reads",
+    );
+    pose_expect_reads("", bare, &nosurface.says[10..20], "no-surface");
 
     // A grab: the folded offset is on the record that carries it and not on the
     // touch's own, which names zero.
@@ -913,10 +931,10 @@ fn the_detected_pose_recording_carries_the_rows_four_cases() {
     pose_expect_reads(
         "far ",
         &invalid,
-        &surface.says[10..20],
+        &surface.says[20..30],
         "the far surface reads",
     );
-    let far_rot = String::from_utf8_lossy(&surface.says[13]).into_owned();
+    let far_rot = String::from_utf8_lossy(&surface.says[23]).into_owned();
     assert!(
         far_rot.starts_with("far rot <0.00000, 0.00000, 0.00000, 0.00000>"),
         "the far rotation said {far_rot:?}, not the all-zero quaternion"
@@ -928,7 +946,7 @@ fn the_detected_pose_recording_carries_the_rows_four_cases() {
     // branch of the normalising conversion is not reached, because the rotation
     // on the way in was not all zeros, which is why `detect.rs` names the
     // identity value in prose and carries no constant for it.
-    let near_rot = String::from_utf8_lossy(&surface.says[3]).into_owned();
+    let near_rot = String::from_utf8_lossy(&surface.says[13]).into_owned();
     assert_ne!(
         near_rot, "rot <0.00000, 0.00000, 0.00000, 0.00000>",
         "the in-range rotation answered the out-of-range record's default"
@@ -944,24 +962,26 @@ fn the_detected_pose_recording_carries_the_rows_four_cases() {
         "the recorded rotation's norm is {norm}, not one: the pin stored it \
          normalised, and the record the replay posts must hold what it stored"
     );
-    // The section holds exactly one event's worth: the pose script has no
-    // `touch` handler, so nothing repeats.
+    // The section holds exactly one event's worth beside the start's: the pose
+    // script has no `touch` handler, so nothing repeats, and the three ten-line
+    // reads are the `state_entry`'s, the touch's in-range reads and its far
+    // ones.
     assert_eq!(
         surface.says.len(),
-        20,
-        "the surface section recorded {} says, not twenty",
+        30,
+        "the surface section recorded {} says, not thirty",
         surface.says.len()
     );
     assert_eq!(
         nosurface.says.len(),
-        20,
-        "the no-surface section recorded {} says, not twenty",
+        30,
+        "the no-surface section recorded {} says, not thirty",
         nosurface.says.len()
     );
 }
 
 /// The surface section on the frame: the pin's record posted through the public
-/// seam, the script's twenty says compared byte for byte with the recording's,
+/// seam, the script's thirty says compared byte for byte with the recording's,
 /// and the published array checked against the record that was posted.
 #[test]
 fn the_surface_section_matches_the_phlox_recording() {
@@ -976,11 +996,12 @@ fn the_surface_section_matches_the_phlox_recording() {
         .set_region_clock(Some(POSE_BASE_MS))
         .expect("the clock froze");
     let (says, rx) = start_pose_script(&frame, "pose");
-    assert!(
-        says.is_empty(),
-        "the pose script said {} lines at the start",
-        says.len()
-    );
+    // The start's own ten says: the `state_entry` reading all ten getters with
+    // no detect array in hand, which the frame answers from the invalid record
+    // and does not refuse. This is the row's one reading that runs before any
+    // post, so it is the one that turns a fallback into a refusal red.
+    let start: Vec<Vec<u8>> = says.iter().map(|say| say.message.clone()).collect();
+    pose_compare(&start, &section.says[..10], "the state_entry reads");
 
     pose_post(&thread, pose_touch_start(&record), "surface touch");
     pose_pump(&thread, item, POSE_BASE_MS, "surface touch");
@@ -997,7 +1018,7 @@ fn the_surface_section_matches_the_phlox_recording() {
     pose_compare(&got, &section.says, "surface");
 }
 
-/// The no-surface section: the same script and the same twenty reads over the
+/// The no-surface section: the same script and the same thirty reads over the
 /// record a touch with no surface data gives, where the six surface getters
 /// answer the pin's invalid defaults and the four pose ones still answer the
 /// toucher's.
@@ -1014,7 +1035,8 @@ fn the_nosurface_section_matches_the_phlox_recording() {
         .set_region_clock(Some(POSE_BASE_MS))
         .expect("the clock froze");
     let (says, rx) = start_pose_script(&frame, "pose");
-    assert!(says.is_empty(), "the pose script said lines at the start");
+    let start: Vec<Vec<u8>> = says.iter().map(|say| say.message.clone()).collect();
+    pose_compare(&start, &section.says[..10], "the state_entry reads");
 
     pose_post(&thread, pose_touch_start(&record), "no-surface touch");
     pose_pump(&thread, item, POSE_BASE_MS, "no-surface touch");

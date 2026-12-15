@@ -1,6 +1,18 @@
 // == pose ==
 default
 {
+    state_entry()
+    {
+        llSay(0, "s pos " + (string)llDetectedPos(0));
+        llSay(0, "s vel " + (string)llDetectedVel(0));
+        llSay(0, "s grab " + (string)llDetectedGrab(0));
+        llSay(0, "s rot " + (string)llDetectedRot(0));
+        llSay(0, "s uv " + (string)llDetectedTouchUV(0));
+        llSay(0, "s face " + (string)llDetectedTouchFace(0));
+        llSay(0, "s tpos " + (string)llDetectedTouchPos(0));
+        llSay(0, "s tnormal " + (string)llDetectedTouchNormal(0));
+        llSay(0, "s tbinormal " + (string)llDetectedTouchBinormal(0));
+        llSay(0, "s st " + (string)llDetectedTouchST(0));    }
     touch_start(integer num_detected)
     {
         llSay(0, "pos " + (string)llDetectedPos(0));

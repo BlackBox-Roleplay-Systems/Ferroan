@@ -144,20 +144,31 @@ internal static partial class Program
     }
 
     /// <summary>
-    /// The pose script: a `touch_start` with no `touch` handler, so nothing
-    /// repeats and the section holds exactly one event. It reads all ten
-    /// getters at index 0 — the record the touch posted — and then the same ten
-    /// at index 1, which is one past the count the event's own argument gives,
-    /// the row's past-the-count case at its boundary. The far reads answer the
-    /// pin's invalid record, and `far rot` answers the all-zero quaternion
-    /// rather than identity: `InvalidDetect` names no rotation, so the answer
-    /// is `DetectVariables.Rot`'s own default (LSLSystemAPI.cs 5207-5214,
-    /// DetectVariables.cs 292).
+    /// The pose script: a `state_entry` and a `touch_start`, and no `touch`
+    /// handler, so nothing repeats and each section holds exactly one event.
+    ///
+    /// The `state_entry` reads all ten getters before any event has carried a
+    /// detect array, which is the pin's `RunningEvent` with no `DetectVars` on
+    /// it: `GetDetect` answers `InvalidDetect()` for that (LSLSystemAPI.cs
+    /// 5196-5199) and the script is not killed, so the section's first ten says
+    /// are the invalid record's ten answers. They are the row's fifth case and
+    /// the one that tells an answered absent record from a refused call.
+    ///
+    /// The `touch_start` then reads all ten getters at index 0 — the record the
+    /// touch posted — and the same ten at index 1, which is one past the count
+    /// the event's own argument gives, the row's past-the-count case at its
+    /// boundary. The far reads answer the pin's invalid record, and `far rot`
+    /// answers the all-zero quaternion rather than identity: `InvalidDetect`
+    /// names no rotation, so the answer is `DetectVariables.Rot`'s own default
+    /// (LSLSystemAPI.cs 5207-5214, DetectVariables.cs 292).
     /// </summary>
     // Not a `const`: the reads come from `PoseReads`, so the value is built at
     // type load and not at compile time.
     private static readonly string PoseScript =
         "default\n{\n"
+        + "    state_entry()\n    {\n"
+        + PoseReads("s ", "0")
+        + "    }\n"
         + "    touch_start(integer num_detected)\n    {\n"
         + PoseReads("", "0")
         + PoseReads("far ", "1")
