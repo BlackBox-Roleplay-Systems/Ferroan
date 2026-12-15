@@ -304,19 +304,27 @@ impl SharedRuntime {
 
     /// Publish the detect array the session's running event carries (Q494):
     /// the thread calls this where a drive hands an object event's head to
-    /// its handler, and the frame answers the ten `llDetected*` pose and
-    /// touch-surface reads from it.
+    /// its handler — and only there, because a drive that resumes a parked
+    /// handler delivers no head — and the frame answers the ten `llDetected*`
+    /// pose and touch-surface reads from it.
     ///
     /// The pin's own read is `m_thisScript?.ScriptState?.RunningEvent
     /// ?.DetectVars` (`LSLSystemAPI.cs` 5198), and `RunningEvent` is set
-    /// when a handler starts (`RuntimeState.DoEvent` 468) and cleared nowhere
-    /// else but a reset (429) and a restore (200): it is **not** dropped when
-    /// the handler finishes. So this publication replaces the previous one
-    /// per delivered object event and is left standing across everything
-    /// else — a sleep's park and resume, a slice, an event the state has no
-    /// handler for — exactly as the pin's read does. A session that has
-    /// published nothing answers the invalid record, which is what the pin
-    /// answers with `RunningEvent == null`.
+    /// when a handler starts (`RuntimeState.DoEvent` 468). It is cleared
+    /// when the script goes idle to wait for its next event
+    /// (`TransitionToWait`, `PhloxExecutionScheduler.cs` 1515, 1518-1519),
+    /// at a reset (429) and at a restore (200) — but **not** when its handler
+    /// finishes while the script still has work, and not across a sleep's
+    /// park and resume: the park goes through `TrackSleep` (3424) and the
+    /// resume through `CheckSleepingScripts`' plain-wake case, which puts
+    /// the script back on the run queue with `RunningEvent` untouched
+    /// (1588-1589), and `DoEvent` sets the next event only at the following
+    /// handler's start. So this publication replaces the previous one per
+    /// delivered object event and is left standing across everything else —
+    /// a sleep's park and resume, a slice, an event the state has no handler
+    /// for — exactly as the pin's read does. A session that has published
+    /// nothing answers the invalid record, which is what the pin answers with
+    /// `RunningEvent == null`.
     ///
     /// Bounded by the same session bounds the marks mirror: an entry goes in
     /// where a live session's drive publishes one and comes out where

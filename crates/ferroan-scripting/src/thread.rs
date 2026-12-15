@@ -144,7 +144,8 @@ use crate::executor::{
     MemoryGrow, MemoryHost, MemoryPair, PermsRun, QuantaRun, QuantaSlice, RAN_CHANGED,
     RAN_TOUCH_START, REGION_START_SLICES, RanEvent, RegionDrive, RegionSession, RegionStart,
     admit_memory_grow, admit_source_len, admit_state_len, memory_fault, memory_grow, memory_host,
-    memory_pair, run_script, run_script_says, run_snapshot_script, session_handles_touch,
+    memory_pair, run_script, run_script_says, run_snapshot_script, session_handler_active,
+    session_handles_touch,
 };
 #[cfg(feature = "conformance")]
 use crate::executor::{ConformanceCase, ConformanceRun, admit_conformance_name, run_conformance};
@@ -2124,30 +2125,44 @@ fn drive_held(
     // The running event's detect array, published for the frame to answer
     // the ten `llDetected*` pose and touch-surface reads from (Q494). The
     // pin reads it off the running event (`LSLSystemAPI.cs` 5198) and sets
-    // that event when a handler starts (`RuntimeState.DoEvent` 468), so the
-    // publication is made here — before the drive, where the head is still
-    // the queue's front and the handler has not run — and replaced per
-    // delivered head:
+    // that event when a handler starts (`RuntimeState.DoEvent` 468), and
+    // clears it nowhere but a reset and a restore, so the array a read
+    // answers belongs to the event whose handler is in flight. The
+    // publication is therefore made here — before the drive, where the head
+    // is still the queue's front and the handler has not run — only for a
+    // drive that delivers a head:
     //
+    //   * a drive with a handler in flight resumes it instead of reaching
+    //     its delivery point (`drive_region_start` tests `isHandlerActive`
+    //     at the top of every slice), so it publishes nothing and the array
+    //     the parked event published stands across the park and the resume:
+    //     a touch posted while a `touch_start` handler sleeps becomes this
+    //     drive's head, but the resumed handler still reads the parked
+    //     event's records, as the pin's `RunningEvent` does — the sleep's
+    //     park goes through `TrackSleep` and the resume through
+    //     `AddToRunQueue`, neither touching `RunningEvent`
+    //     (`PhloxExecutionScheduler.cs` 1492-1496, 1588-1589);
     //   * an object head publishes the records the post carried, the array
     //     the pin's `ConvertDetectParams` stored on the posted event;
     //   * a head of another kind publishes the empty array, as the pin's
     //     timer, listen, remote-data and dataserver posts carry no detect
     //     data, so a read in those handlers answers the invalid record;
-    //   * no head publishes nothing. That is a drive resuming a handler the
-    //     queue holds no event for — a sleep's park, a slice — and the
-    //     pin's `RunningEvent` stands across the park, so the array the
-    //     parked event published is still what a read answers.
+    //   * no head publishes nothing.
     //
     // The clone is bounded by the cap `post_object` checked before it
     // admitted the post (`POST_DETECT_RECORDS`), and the entry retires with
     // the session where `runtime.forget` runs.
-    match held.posted.front() {
-        Some(PostRef::Object(object)) => {
-            runtime.publish_detect(SessionId::Item(item), object.detect.clone());
+    if let Some(head) = held.posted.front()
+        // The engine's own flag the drive's delivery point tests: a handler
+        // in flight means this drive resumes it and delivers no head.
+        && !session_handler_active(&held.session)
+    {
+        match head {
+            PostRef::Object(object) => {
+                runtime.publish_detect(SessionId::Item(item), object.detect.clone());
+            }
+            _ => runtime.publish_detect(SessionId::Item(item), DetectVars::empty()),
         }
-        Some(_) => runtime.publish_detect(SessionId::Item(item), DetectVars::empty()),
-        None => {}
     }
     // The drive runs under the session's scene-call context (Q432c): a
     // scene call the drive's script makes is answered by the bridge the
@@ -9950,6 +9965,111 @@ print(ll.UnescapeURL(\"%FF%41\"))
             resumed.key(0),
             "00000000-0000-0000-0000-000000000494",
             "the resume drive answered a different record"
+        );
+        assert_quiet(&notes);
+        thread.stop().unwrap();
+    }
+
+    /// A touch posted while a handler is parked does not replace the array
+    /// the parked event published (Q494, the first-pass review's check 4).
+    /// The pin's `RunningEvent` is still the parked event's when the sleep
+    /// serves: `CheckSleepingScripts` puts the script back on the run queue
+    /// with `RunningEvent` untouched (`PhloxExecutionScheduler.cs`
+    /// 1588-1589), and `DoEvent` sets it only at the next handler's start
+    /// (`RuntimeState.cs` 468) — so the resumed handler's `llDetected*`
+    /// reads answer the parked event's records and not the queued event's.
+    /// The publication keys off the engine's own handler-in-flight flag, the
+    /// same flag the drive's delivery point tests: a drive that resumes a
+    /// parked handler delivers no head, so it publishes nothing and the
+    /// parked event's array stands. The handler sleeps a second time so the
+    /// resume drive does not reach its delivery point and the queued touch
+    /// is not delivered in it — the claim is about the resumed handler's
+    /// array, and the queued touch's own delivery reading the parked array
+    /// is residual gap (3) in `docs/found/Q494.md`, which this row records
+    /// and does not close. Read by key, as the tests above do, so a different
+    /// record cannot pass.
+    #[test]
+    fn a_parked_handler_keeps_the_array_its_event_published_with_a_post_behind_it() {
+        let mut thread = ScriptThread::start().unwrap();
+        let item_id = item(780);
+        let source = b"default {\
+            state_entry() { }\
+            touch_start(integer count) {\
+                llSay(0, \"touched\");\
+                llSleep(0.2);\
+                llSay(0, \"resumed\");\
+                llSleep(0.2);\
+                llSay(0, \"done\");\
+            }\
+        }";
+        let (sink, notes) = channel_sink();
+        let t0 = 5_000u64;
+        thread.set_region_clock(Some(t0)).unwrap();
+        thread
+            .region_start(
+                item_id,
+                asset(780),
+                source,
+                executor::CHANGED_REGION_START,
+                true,
+                sink,
+                test_routing(),
+                None,
+            )
+            .unwrap();
+        let runtime = thread.shared_runtime();
+        // The first touch, and the drive that publishes its record and parks
+        // on the sleep with the posted queue empty behind it.
+        thread
+            .post_object(
+                item_id,
+                ObjectPost {
+                    event: ObjectEvent::TouchStart,
+                    grab_update: false,
+                    pos: [30.25, 61.5, 44.75],
+                    detect: DetectVars::one(DetectRecord {
+                        key: "00000000-0000-0000-0000-000000000494".to_owned(),
+                        ..DetectRecord::default()
+                    }),
+                },
+            )
+            .unwrap();
+        thread.set_region_clock(Some(t0)).unwrap();
+        assert_eq!(collect_says(&notes, 1), vec![say(0, b"touched")]);
+        let parked = runtime
+            .detect(SessionId::Item(item_id))
+            .expect("the touch's drive published one");
+        assert_eq!(parked.key(0), "00000000-0000-0000-0000-000000000494");
+        // The second touch, posted while the first handler is parked: it
+        // becomes the resume drive's head.
+        thread
+            .post_object(
+                item_id,
+                ObjectPost {
+                    event: ObjectEvent::TouchStart,
+                    grab_update: false,
+                    pos: [31.25, 62.5, 45.75],
+                    detect: DetectVars::one(DetectRecord {
+                        key: "00000000-0000-0000-0000-000000000495".to_owned(),
+                        ..DetectRecord::default()
+                    }),
+                },
+            )
+            .unwrap();
+        // The resume drive: the parked handler resumes and says, then sleeps
+        // again, so the drive parks before its delivery point and the queued
+        // touch waits. The publication is suppressed — a handler is in
+        // flight — so the parked event's array is still what the session
+        // answers, and the resumed handler's reads answer it.
+        thread.set_region_clock(Some(t0 + 1000)).unwrap();
+        assert_eq!(collect_says(&notes, 1), vec![say(0, b"resumed")]);
+        let resumed = runtime
+            .detect(SessionId::Item(item_id))
+            .expect("the parked event's array stands");
+        assert_eq!(
+            resumed.key(0),
+            "00000000-0000-0000-0000-000000000494",
+            "the resume drive answered the queued event's record"
         );
         assert_quiet(&notes);
         thread.stop().unwrap();
