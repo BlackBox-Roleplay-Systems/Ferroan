@@ -711,8 +711,8 @@ impl RegionScene {
     /// leaves the character alone, and does not move that counter, as the
     /// character setters' refusals do not either (docs/found/Q145.md).
     ///
-    /// Under the locks the pin takes (3870-3871: `_simLock` inside
-    /// `_characterGate`, because `CharacterVirtual::SetShape` draws on the
+    /// Under the locks the pin takes (3870-3871: `_characterGate` inside
+    /// `_simLock`, because `CharacterVirtual::SetShape` draws on the
     /// joltc TempAllocator at `joltc.cpp:8223`) this port takes
     /// `system_lock`, the one lock its whole native surface is under. The
     /// swap runs at [`CHARACTER_SHAPE_MAX_PENETRATION_DEPTH`], the pin's
