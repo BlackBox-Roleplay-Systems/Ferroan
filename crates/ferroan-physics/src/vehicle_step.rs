@@ -123,7 +123,7 @@
 //! [`crate::vehicle_params`]; the body seam and the step provider are
 //! [`crate::vehicle_body`].
 
-use std::rc::Rc;
+use std::sync::Arc;
 
 use ferroan_diag::{Kind as LimitKind, PHYSICS_VEHICLE_HALCYON_STEPS, drop_bound};
 
@@ -287,11 +287,16 @@ pub struct VehicleController {
     // after a type is set does not re-clamp what is stored.
     settings: VehicleSettings,
     ground_gravity_factor: f32,
-    // The clock the motor reset and the spike checks read.
-    clock: Rc<dyn Fn() -> i64>,
+    // The clock the motor reset and the spike checks read. Q161 (P3.20b): an
+    // `Arc` and `Send + Sync`, because a vehicle's step force provider runs
+    // `step_once` inside the engine's collision steps, on a worker thread
+    // (`native.rs`'s `VehicleStepForceProvider`), so the controller it holds
+    // must cross threads. The closure only reads the host's clock.
+    clock: Arc<dyn Fn() -> i64 + Send + Sync>,
     // The driver's camera, for VEHICLE_FLAG_MOUSELOOK_STEER and _BANK; None when
-    // no driver's camera is known.
-    pub driver_camera: Option<Box<dyn Fn() -> Option<DriverView>>>,
+    // no driver's camera is known. `Send + Sync` for the same reason as
+    // `clock`: it is read inside a collision step.
+    pub driver_camera: Option<Box<dyn Fn() -> Option<DriverView> + Send + Sync>>,
 
     // Whether a call that changes the motors' running state waits for the next
     // begin_update (or question) instead of acting at once.
@@ -388,7 +393,7 @@ impl VehicleController {
     pub fn new(
         settings: VehicleSettings,
         ground_gravity_factor: f32,
-        clock: Rc<dyn Fn() -> i64>,
+        clock: Arc<dyn Fn() -> i64 + Send + Sync>,
     ) -> Self {
         let live = VehicleParams::new(
             settings.presets,
@@ -3152,7 +3157,7 @@ impl VehicleController {
     /// switched off (friction, the attractor and gravity go on). The rule is off for
     /// a vehicle that hovers, has positive buoyancy, or moves slower than the minimum
     /// speed, and it is measured once in eight of Halcyon's 15 ms steps.
-    fn simulate_motor_height(&mut self, h: f32, body: &dyn VehicleBody) {
+    fn simulate_motor_height(&mut self, h: f32, body: &mut dyn VehicleBody) {
         self.motors_off_by_height = false;
         if !self.inworldz() {
             return;
@@ -3907,7 +3912,7 @@ mod step_oracle {
     use std::cell::{Cell, RefCell};
     use std::path::PathBuf;
     use std::rc::Rc;
-    use std::sync::Mutex;
+    use std::sync::{Arc, Mutex};
 
     // The script-level parameter codes the sequences set (VehicleConstants.cs at the
     // pin; the same values as vehicle_params' private P_* constants).
@@ -4263,7 +4268,7 @@ mod step_oracle {
             if hit { Some((center, half_size)) } else { None }
         }
         fn cast_ray_nearest(
-            &self,
+            &mut self,
             origin: Vec3,
             direction: Vec3,
             max_distance: f32,
@@ -4460,7 +4465,7 @@ mod step_oracle {
             None
         }
         fn cast_ray_nearest(
-            &self,
+            &mut self,
             origin: Vec3,
             direction: Vec3,
             max_distance: f32,
@@ -4483,18 +4488,26 @@ mod step_oracle {
     struct Rig {
         body: LoggingBody,
         car: VehicleController,
-        now: Rc<RefCell<f64>>,
+        now: Arc<Mutex<f64>>,
+    }
+
+    /// The rig's clock as the controller takes it: the seconds it has accumulated
+    /// so far, in the host's ticks (1e7 to the second). `Arc` and `Send + Sync`
+    /// because the controller crosses threads inside a collision step (Q161).
+    fn rig_clock(now: &Arc<Mutex<f64>>) -> Arc<dyn Fn() -> i64 + Send + Sync> {
+        let now = Arc::clone(now);
+        Arc::new(move || {
+            let seconds = *now
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            (seconds * 1e7) as i64
+        })
     }
 
     impl Rig {
         fn new(settings: VehicleSettings, type_code: i32, gravity: bool) -> Self {
-            let now = Rc::new(RefCell::new(0.0f64));
-            let clock_now = now.clone();
-            let mut car = VehicleController::new(
-                settings,
-                1.0,
-                Rc::new(move || (*clock_now.borrow() * 1e7) as i64),
-            );
+            let now = Arc::new(Mutex::new(0.0f64));
+            let mut car = VehicleController::new(settings, 1.0, rig_clock(&now));
             let mut body = LoggingBody::new();
             car.process_type_change(type_code);
             if !gravity {
@@ -4519,7 +4532,10 @@ mod step_oracle {
                 self.car.step_once(sub as f32, &mut self.body);
                 self.body.advance(sub);
                 self.body.record_state();
-                *self.now.borrow_mut() += sub;
+                *self
+                    .now
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) += sub;
             }
         }
 
@@ -4527,7 +4543,10 @@ mod step_oracle {
             self.car.step(h as f32, &mut self.body);
             self.body.advance(h);
             self.body.record_state();
-            *self.now.borrow_mut() += h;
+            *self
+                .now
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) += h;
         }
 
         fn tilt(&mut self, roll_degrees: f64, pitch_degrees: f64) {
@@ -4747,13 +4766,8 @@ mod step_oracle {
 
     fn torque_as_av(n: i32) -> CaseResult {
         let mut body = CountingBody::new();
-        let now = Rc::new(RefCell::new(0.0f64));
-        let clock_now = now.clone();
-        let mut car = VehicleController::new(
-            VehicleSettings::default(),
-            1.0,
-            Rc::new(move || (*clock_now.borrow() * 1e7) as i64),
-        );
+        let now = Arc::new(Mutex::new(0.0f64));
+        let mut car = VehicleController::new(VehicleSettings::default(), 1.0, rig_clock(&now));
         car.process_type_change(TYPE_CAR);
         let sub = UPDATE / n as f32;
         body.log_on = true;
