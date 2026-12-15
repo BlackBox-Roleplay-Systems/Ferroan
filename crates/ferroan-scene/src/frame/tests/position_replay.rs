@@ -518,9 +518,12 @@ fn the_physical_section_matches_the_phlox_recording() {
 /// `llSetRot` stores the root's rotation times the one given and
 /// `llSetLocalRot` the normalised one directly. The recording's root reads
 /// before and after and the child's around its run are the replay's four
-/// part-rotation compares; an owner that resolved to the root, a write that
-/// hit the group instead of the part, or a turn taken in the rewrite form that
-/// rounds differently, fails here.
+/// part-rotation compares; an owner that resolved to the root, or a write that
+/// hit the group instead of the part, fails here. The child's turn does not
+/// single out `obb::rotate_vec` over the rewrite form: its offset (4, 0, 0)
+/// under the root's 180-degree Z turn has no cross terms, so both forms agree
+/// exactly on these values, and docs/found/Q497.md records the divergence the
+/// matrix-form switch is for.
 #[test]
 fn the_linkset_section_matches_the_phlox_recording() {
     let recording = position_recording();

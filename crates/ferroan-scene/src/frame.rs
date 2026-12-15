@@ -14425,11 +14425,19 @@ impl Scene {
     /// setter (1012-1043) assigns that actor the written `value` while it
     /// normalises the separate `m_rotationOffset` field — so a root reads back
     /// the value written, `NormalizedRot`'s output, without the setter's second
-    /// normalise, and a child reads back the normalised `m_rotationOffset`. A
-    /// drive against the real `SceneObjectPart` outside a scene (no actor)
-    /// normalises the root too; the recording is the in-scene observable, and
-    /// it is what the frame stores (docs/found/Q497.md). The frame applies it
-    /// through the stored scene's own change path (D39).
+    /// normalise, and a child reads back the normalised `m_rotationOffset`. The
+    /// getter's actor branch fires only for a root (`_parentID == 0`) whose
+    /// `PhysActor` is non-null, so a root with no actor — a drive against the
+    /// real `SceneObjectPart` outside a scene gives one of those, as does every
+    /// child, whose `_parentID != 0` skips the branch — reads the normalised
+    /// 0x3F3504F4. The recording's root reads 0x3F3504F3, which only
+    /// `actor.Orientation` answers, so the in-scene root carries a `PhysActor`
+    /// and the non-physical root section reads 0x3F3504F3 too; Position.cs's
+    /// "no actor is made" note is about `UsesPhysics` reading a post-insertion
+    /// `PrimFlags.Physics` alone for `llSetRegionPos`, not this property. The
+    /// recording is the in-scene observable and is what the frame stores
+    /// (docs/found/Q497.md). The frame applies it through the stored scene's own
+    /// change path (D39).
     fn scene_set_rot(&self, call: &SceneCall) -> SceneAnswer {
         let gone = SceneAnswer::Value(SceneValue::Void);
         let Some(local_id) = self.scene_owner_local(&call.owner) else {
