@@ -574,6 +574,24 @@ impl ViewerEnvironment {
         Some(environment)
     }
 
+    /// `ViewerEnvironment.FromOSD`, 331-368: the cell's document read on a
+    /// fresh environment — the pin's two steps at 178 and 187 (`new()` then
+    /// `FromOSD`), folded into the constructor the `from_*` convention asks
+    /// for. The environment module's stored-row load calls it for the map
+    /// branch, after branching on the body's shape (179); `FromOSDString`
+    /// above folds the same read into its `None`.
+    ///
+    /// The `Err` is the pin's throw: `DayCycle.FromOSD` reads every frame and
+    /// track entry, and a frame body whose vector or rotation slots refuse
+    /// OpenMetaverse's parsers raises there, which the module's `try` catches
+    /// (192-197). The marker carries no message because the port's failure
+    /// has none to carry; the module's log line records that gap.
+    pub(crate) fn from_osd(body: &Osd) -> Result<Self, ()> {
+        let mut environment = Self::new();
+        environment.apply_osd(body).map_err(|_| ())?;
+        Ok(environment)
+    }
+
     /// `ViewerEnvironment.FromWLOSD`, 111-121: a legacy WindLight array.
     ///
     /// 114 tests the **cast result**, not the parameter, which is what ENV-1
@@ -599,6 +617,40 @@ impl ViewerEnvironment {
         };
         self.cycle = DayCycle::new();
         self.cycle.apply_wlosd(array)
+    }
+
+    /// `ViewerEnvironment.CycleFromOSD`, 390-405: the default day asset's read.
+    ///
+    /// The asset's document is a day cycle, not a cell: the method takes the
+    /// map's own `type` — `AsString`, so a non-string type reads as text that
+    /// is not `daycycle` — replaces `Cycle` with a fresh [`DayCycle`] read
+    /// through its `FromOSD`, and answers `false` without touching the cycle
+    /// for anything else. `EnvironmentModule.cs` 160-161 ignores the flag:
+    /// `m_DefaultEnv` is a fresh environment either way, so a `false` answer
+    /// leaves the default at the field initializers and only the `true`
+    /// answer's cycle is observable.
+    ///
+    /// The `Err` is the pin's throw from `Cycle.FromOSD` — a frame body whose
+    /// slots refuse the parsers raises, and 163-167 of the module catches it,
+    /// nulls the default and logs the decode warning. The marker carries no
+    /// message for the reason [`Self::from_osd`] gives.
+    ///
+    /// 403's `InvalidateCaches()` is not modelled — the environment carries no
+    /// cached bytes yet, which is what Q569b records for the same call in
+    /// `FromWLOSD` — so it changes no observable answer here.
+    pub(crate) fn cycle_from_osd(&mut self, osd: &Osd) -> Result<bool, ()> {
+        let Osd::Map(map) = osd else {
+            return Ok(false);
+        };
+        let Some(tmp) = field(map, "type") else {
+            return Ok(false);
+        };
+        if as_string(tmp) != "daycycle" {
+            return Ok(false);
+        }
+        self.cycle = DayCycle::new();
+        self.cycle.apply_osd(map).map_err(|_| ())?;
+        Ok(true)
     }
 
     /// `ViewerEnvironment.ToWLOSD`, 123-129: the legacy WindLight array, with
