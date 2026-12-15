@@ -107,16 +107,17 @@ use ferroan_scripting::scene_ids::{
     SCENE_SET_CLICK_ACTION, SCENE_SET_INERTIA, SCENE_SET_INERTIA_AS_BOX,
     SCENE_SET_INERTIA_AS_CYLINDER, SCENE_SET_INERTIA_AS_SPHERE, SCENE_SET_KEYFRAMED_MOTION,
     SCENE_SET_LINK_GLTF_OVERRIDES, SCENE_SET_LINK_RENDER_MATERIAL, SCENE_SET_LINK_SIT_FLAGS,
-    SCENE_SET_OBJECT_PERM_MASK, SCENE_SET_RENDER_MATERIAL, SCENE_SET_SCALE, SCENE_SET_SIT_TEXT,
+    SCENE_SET_OBJECT_PERM_MASK, SCENE_SET_OWNER_SPEED, SCENE_SET_PRIM_FLOAT_ON_WATER,
+    SCENE_SET_RENDER_MATERIAL, SCENE_SET_SCALE, SCENE_SET_SIT_TEXT, SCENE_SET_SPEED,
     SCENE_SET_TEXT, SCENE_SET_TOUCH_TEXT, SCENE_START_ANIMATION, SCENE_START_OBJECT_ANIMATION,
     SCENE_STOP_ANIMATION, SCENE_STOP_OBJECT_ANIMATION, SCENE_VOLUME_DETECT, SCENE_WATER,
 };
 use ferroan_scripting::{
-    CallContext, EngineLayout, EngineThrottles, ExecError, HostSay, ListValue, NoWorld, OsslGate,
-    RegionClock, RegionSink, RemoteDataPost, RezError, RezRouting, SceneAnswer, SceneBridge,
-    SceneCall, SceneOwner, SceneValue, ScriptThread, SharedRuntime, ThreatLevel, WallNow,
-    WallclockZone, ZoneLookup, date_text, gmt_seconds, lookup_zone, timestamp_text, unix_seconds,
-    wallclock_seconds,
+    CallContext, EngineLayout, EngineThrottles, ExecError, HostSay, ItemFacts, ListValue, NoWorld,
+    OsslError, OsslGate, RegionClock, RegionSink, RemoteDataPost, RezError, RezRouting,
+    SceneAnswer, SceneBridge, SceneCall, SceneOwner, SceneValue, ScriptThread, SharedRuntime,
+    ThreatLevel, WallNow, WallclockZone, ZoneLookup, date_text, gmt_seconds, lookup_zone,
+    timestamp_text, unix_seconds, wallclock_seconds,
 };
 use glam::Vec3;
 use tokio::sync::oneshot;
@@ -1920,6 +1921,24 @@ enum Request {
         local_id: u32,
         reply: oneshot::Sender<Option<PartFlagState>>,
     },
+    /// One presence's stored speed modifier, in its float bits, for the
+    /// osSetSpeed and osSetOwnerSpeed replay test (Q533). Test-only. The bits
+    /// and not the float: the recording carries the value's own text and the
+    /// compare must tell a NaN the call stored from a NaN no call touched,
+    /// which `f32` equality cannot.
+    #[cfg(test)]
+    AgentSpeed {
+        agent: Uuid,
+        reply: oneshot::Sender<Option<u32>>,
+    },
+    /// Every `(root, on)` pair the osSetPrimFloatOnWater handler (Q533) has
+    /// forwarded to the worker, in call order. Test-only: the seam stores the
+    /// flag nowhere (P3.88, Q575), so this record is the observation that the
+    /// handler ran the forward the pin's body runs.
+    #[cfg(test)]
+    FloatOnWaterForwarded {
+        reply: oneshot::Sender<Vec<(u32, bool)>>,
+    },
     /// Hold the frame so the next heartbeat's gap is this long. Tests only.
     #[cfg(test)]
     Stall {
@@ -2633,6 +2652,16 @@ struct Scene {
     /// hand-off ran.
     #[cfg(test)]
     inertia_forwarded: Vec<(u32, ferroan_physics::InertiaData)>,
+    /// Tests only: every `(root, on)` pair the `osSetPrimFloatOnWater` handler
+    /// (Q533) has forwarded to the worker's
+    /// [`ferroan_physics::Physics::set_scene_prim_float_on_water`], in call
+    /// order, `on` carrying the pin's `floatYN == 1` conversion. The seam
+    /// stores the flag nowhere (P3.88, Q575), so like [`submit_inertia`]'s
+    /// record this is the only observation that the handler ran the forward —
+    /// the pin's own backend command, the actor's set-only no-op setter
+    /// (`PhysicsActor.cs` 541), leaves nothing to read.
+    #[cfg(test)]
+    float_on_water_forwarded: Vec<(u32, bool)>,
     /// `RegionInfo.RegionSettings.AllowDamage`. False until the region installs
     /// the stored row, as `RegionSettings.cs` 148–152 defaults it.
     allow_damage: bool,
@@ -3331,6 +3360,8 @@ impl TerrainFrame {
             inertia_pending: Vec::new(),
             #[cfg(test)]
             inertia_forwarded: Vec::new(),
+            #[cfg(test)]
+            float_on_water_forwarded: Vec::new(),
             allow_damage: false,
             damage_listener: None,
             allow_land_resell: true,
@@ -5827,6 +5858,33 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// One presence's stored speed modifier in its float bits, read the way
+    /// the recording's speed lines carry it (Q533). Tests only: the
+    /// speed replay drives the script through the real path and reads the
+    /// field the write landed on back through the frame, on the frame thread,
+    /// after the script ran. `None` is the presence the region does not hold,
+    /// the recording's `none`.
+    #[cfg(test)]
+    pub(crate) fn speed_bits(&self, agent: Uuid) -> Result<Pending<Option<u32>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::AgentSpeed { agent, reply })?;
+        Ok(answer)
+    }
+
+    /// Every `(root, on)` pair the osSetPrimFloatOnWater handler forwarded to
+    /// the worker (Q533). Tests only, the [`Request::FloatOnWaterForwarded`]
+    /// shape [`TerrainFrame::inertia_observation`] rides: the seam stores the
+    /// flag nowhere, so this record is the handler's forward made readable on
+    /// the frame thread after the run.
+    #[cfg(test)]
+    pub(crate) fn float_on_water_forwarded(
+        &self,
+    ) -> Result<Pending<Vec<(u32, bool)>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::FloatOnWaterForwarded { reply })?;
+        Ok(answer)
+    }
+
     /// `SceneObjectGroup.SetInertiaData` (`SceneObjectGroup.cs` 6573–6590)
     /// for one part: the frame stores the override on the group's root and
     /// the next hand-off forwards it to the worker, where the Jolt module's
@@ -7124,6 +7182,22 @@ fn answer(
                     volume_detect: part.flags & crate::prim_flags::VOLUME_DETECT != 0,
                 });
             let _ = reply.send(flags);
+        }
+        #[cfg(test)]
+        Request::AgentSpeed { agent, reply } => {
+            // `ScenePresence.SpeedModifier` (ScenePresence.cs 1149-1153), in
+            // the float's own bits: the recording's speed line carries the
+            // value's text and the replay compares bits, so a NaN the call
+            // stored cannot match a NaN no call touched (Q533).
+            let bits = scene
+                .presences
+                .get(&agent)
+                .map(|avatar| avatar.body.view().speed_modifier.to_bits());
+            let _ = reply.send(bits);
+        }
+        #[cfg(test)]
+        Request::FloatOnWaterForwarded { reply } => {
+            let _ = reply.send(scene.float_on_water_forwarded.clone());
         }
         Request::RezScript {
             id,
@@ -13115,6 +13189,9 @@ impl Scene {
             SCENE_GET_PHYSICS_ENGINE_NAME => self.scene_get_physics_engine_name(),
             SCENE_CHECK_ODE => self.scene_check_ode(),
             SCENE_VOLUME_DETECT => self.scene_volume_detect(call),
+            SCENE_SET_SPEED => self.scene_set_speed(call),
+            SCENE_SET_OWNER_SPEED => self.scene_set_owner_speed(call),
+            SCENE_SET_PRIM_FLOAT_ON_WATER => self.scene_set_prim_float_on_water(call, physics),
             SCENE_GROUND => self.scene_ground(call, map),
             SCENE_WATER => self.scene_water(),
             SCENE_GROUND_SLOPE => self.scene_ground_slope(call, map),
@@ -14442,6 +14519,21 @@ impl Scene {
             SceneOwner::Part(uuid) => self.objects.local_id_of_uuid(*uuid),
             SceneOwner::Local(id) => u32::try_from(*id).ok(),
         }
+    }
+
+    /// The OSSL gate's item facts for one scene call (Q533's review round):
+    /// the row the pin's `OsslItem` names — `m_host?.Inventory?
+    /// .GetInventoryItem(m_itemID)` (`LSLSystemAPI.cs` 11746 at Pin10), read
+    /// at the call — resolved off the calling part's live inventory under the
+    /// item the drive's context carries (Q476), by
+    /// [`crate::stored_scene::StoredScene::script_item_facts`]. `None` for
+    /// the drive without an item (a rezzed script's, the documented
+    /// [`SceneCall::item`] shape) and for a part or row the store no longer
+    /// holds: the pin's null item, whose branches the gate refuses.
+    fn scene_item_facts(&self, call: &SceneCall) -> Option<ItemFacts> {
+        let local_id = self.scene_owner_local(&call.owner)?;
+        let item_id = call.item?;
+        self.objects.script_item_facts(local_id, item_id)
     }
 
     // ── The Q459 region identity and flags bindings ───────────────────────
@@ -16221,9 +16313,12 @@ impl Scene {
     /// the parcel tokens fail closed whatever the position holds, and a
     /// later scene-backed world line supplies the part's `AbsolutePosition`
     /// with the scene's own facts (Q418's stance, as the gate row in
-    /// `ossl_gate.rs` records). The script's inventory item is not plumbed
-    /// through the scene bridge, so a `Creators_` grant fails closed where
-    /// the pin's `OsslItem` would read it.
+    /// `ossl_gate.rs` records). The script's item rides the call as the
+    /// pin's `OsslItem` reads it (Q533's review round):
+    /// [`Self::scene_item_facts`] resolves it off the calling part's live
+    /// inventory, so a `Creators_` grant reads the row's creator where the
+    /// pin's `Test` reads `item.CreatorID`, and the item-less drives read
+    /// the pin's null item.
     fn scene_get_physics_engine_type(&self, call: &SceneCall) -> SceneAnswer {
         if !self.ossl.enabled() {
             return SceneAnswer::Value(SceneValue::Text(Vec::new()));
@@ -16232,10 +16327,11 @@ impl Scene {
             .scene_owner_local(&call.owner)
             .and_then(|local_id| self.with_target(local_id, |target| target.part.owner_id))
             .unwrap_or_else(Uuid::nil);
+        let item = self.scene_item_facts(call);
         let caller = CallContext {
             host_owner,
             host_position: [0.0; 3],
-            item: None,
+            item: item.as_ref(),
         };
         if self
             .ossl
@@ -16328,6 +16424,215 @@ impl Scene {
         self.offer_flag_effect(&effect);
         self.flush_storage_deletes();
         SceneAnswer::Value(SceneValue::Void)
+    }
+
+    // ── The Q533 speed and float-on-water bindings ─────────────────────────
+    //
+    // The pin's bodies are `LSLSystemAPI.cs` 12663-12669, 12672-12678 and
+    // 12689-12693 at Pin10 7dbaf74dd6, the speed field is
+    // `ScenePresence.SpeedModifier` (`ScenePresence.cs` 1149-1153) and the
+    // float-on-water command is `SceneObjectPart.SetFloatOnWater`
+    // (`SceneObjectPart.cs` 3791-3797) into the set-only virtual
+    // (`PhysicsActor.cs` 541). The three bodies open with a threat-level
+    // `OsslCheck` — Moderate, Moderate and VeryLow — which the generated
+    // arm's master-switch test does not carry: [`Self::scene_ossl_check`]
+    // runs the pin's full check here, on the frame's answer, and a denial
+    // stops the script with the pin's thrown text (D181) the way the
+    // stamps' do (Q546).
+
+    /// The pin's `OsslCheck(level, function, world, host, item)`
+    /// (`OsslGate.cs` 121-128): the master switch and the per-function test
+    /// together, a denial carrying the pin's thrown text. The caller carries
+    /// the calling part's owner, as the pin's `Test` reads `m_host.OwnerID`
+    /// through an `OWNERUUID` grant line (Q531's engine-type stance); a part
+    /// the region no longer holds reads the nil owner, and the gate still
+    /// runs, as the pin's body opens with the check before it touches the
+    /// host. It carries the script's item as the pin's `OsslItem` reads it
+    /// (Q533's review round): [`Self::scene_item_facts`] resolves the call's
+    /// item off the calling part's live inventory at the call, so a
+    /// `Creators_` grant reads the row's creator, owner and permissions
+    /// where the pin's `OsslGate.Test` reads them (`OsslGate.cs` 216,
+    /// 224-245), and the item-less drives — a rezzed script's, the documented
+    /// [`SceneCall::item`] shape — read the pin's null item. The position is
+    /// `[0.0; 3]` and the world [`NoWorld`], so the parcel and estate tokens
+    /// fail closed whatever the position holds — Q418's and Q546's stances,
+    /// as the gate row in `ossl_gate.rs` records.
+    fn scene_ossl_check(
+        &self,
+        level: ThreatLevel,
+        function: &'static str,
+        call: &SceneCall,
+    ) -> Result<(), OsslError> {
+        let host_owner = self
+            .scene_owner_local(&call.owner)
+            .and_then(|local_id| self.with_target(local_id, |target| target.part.owner_id))
+            .unwrap_or_else(Uuid::nil);
+        let item = self.scene_item_facts(call);
+        let caller = CallContext {
+            host_owner,
+            host_position: [0.0; 3],
+            item: item.as_ref(),
+        };
+        self.ossl.check_call(level, function, &caller, &NoWorld)
+    }
+
+    /// `osSetSpeed` (Q533, P4.G18.4): the pin's body at `LSLSystemAPI.cs`
+    /// 12663-12669 — the `OsslCheck(TlModerate, "osSetSpeed")` gate, then an
+    /// id the `UUID.TryParse` at 12666 refuses and an avatar the region does
+    /// not hold (12667-12668) both return with nothing run, and the presence
+    /// takes `avatar.SpeedModifier = SpeedModifier`: the plain field at
+    /// `ScenePresence.cs` 1149-1153, with no guard and no cap — this call
+    /// stores any value the script hands it, negative and large alike, where
+    /// its sibling `osSetOwnerSpeed` caps at 4. The id is the key text the
+    /// engine's strict parse compressed or passed raw (the compiler table
+    /// declares the parameter `key`, ossl-builtins.txt 179), read with the
+    /// pin's own UUID grammar — the parse `llGetAnimation`'s id rides
+    /// (Q476). The write lands on the presence's
+    /// [`crate::motion::Motion::speed_modifier`], the field Q574 left without
+    /// a writer, and the next walk or run intent the viewer sends scales by
+    /// it (`AddNewMovement`'s product, `ScenePresence.cs` 4022, which the
+    /// motion port already forms).
+    fn scene_set_speed(&mut self, call: &SceneCall) -> SceneAnswer {
+        if let Err(error) = self.scene_ossl_check(ThreatLevel::Moderate, "osSetSpeed", call) {
+            return SceneAnswer::Failed(error.to_string().into());
+        }
+        let gone = SceneAnswer::Value(SceneValue::Void);
+        let Some(id) = call
+            .args
+            .texts
+            .first()
+            .and_then(|text| try_parse_uuid(&String::from_utf8_lossy(text)))
+        else {
+            // The pin's refusal at 12666: nothing runs, silently.
+            return gone;
+        };
+        let Some(modifier) = call.args.floats.first() else {
+            // The generated arm checked the marker's counts before the
+            // bridge ran; a call without its float is the shape that
+            // check cannot produce.
+            return SceneAnswer::Failed("osSetSpeed arrived without its speed".into());
+        };
+        if let Some(avatar) = self.presences.get_mut(&id) {
+            avatar.body.set_speed_modifier(*modifier);
+        }
+        // An avatar the region does not hold (12667-12668): nothing runs.
+        gone
+    }
+
+    /// `osSetOwnerSpeed` (Q533): the pin's body at `LSLSystemAPI.cs`
+    /// 12672-12678 — the `OsslCheck(TlModerate, "osSetOwnerSpeed")` gate,
+    /// then the cap `if (SpeedModifier > 4) SpeedModifier = 4;` (12675), a
+    /// strict `>` so 4 itself, every value below it, and a NaN — for which
+    /// the comparison is false — pass through untouched, then the presence
+    /// `World.GetScenePresence(m_host.OwnerID)` finds (12676-12677): the
+    /// script's own part's owner and not an argument, and a part the region
+    /// no longer holds or an owner it does not hold both run nothing. The
+    /// write is the same plain field `osSetSpeed` writes, to the presence the
+    /// region holds under the host's owner id.
+    fn scene_set_owner_speed(&mut self, call: &SceneCall) -> SceneAnswer {
+        if let Err(error) = self.scene_ossl_check(ThreatLevel::Moderate, "osSetOwnerSpeed", call) {
+            return SceneAnswer::Failed(error.to_string().into());
+        }
+        let gone = SceneAnswer::Value(SceneValue::Void);
+        let Some(modifier) = call.args.floats.first() else {
+            // The generated arm checked the marker's counts before the
+            // bridge ran; a call without its float is the shape that
+            // check cannot produce.
+            return SceneAnswer::Failed("osSetOwnerSpeed arrived without its speed".into());
+        };
+        // The cap (12675), formed on the script's own float: the strict `>`
+        // stores 4 for every value past it and leaves 4, a negative and a NaN
+        // as they are.
+        let modifier = if *modifier > 4.0 { 4.0 } else { *modifier };
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            // A gone part is the pin's null host (D181): nothing runs.
+            return gone;
+        };
+        // `m_host.OwnerID` (12676): the host part's own owner.
+        let Some(owner) = self.with_target(local_id, |target| target.part.owner_id) else {
+            return gone;
+        };
+        if let Some(avatar) = self.presences.get_mut(&owner) {
+            avatar.body.set_speed_modifier(modifier);
+        }
+        // An owner the region does not hold (12677): nothing runs.
+        gone
+    }
+
+    /// `osSetPrimFloatOnWater` (Q533): the pin's body at `LSLSystemAPI.cs`
+    /// 12689-12693 — the `OsslCheck(TlVeryLow, "osSetPrimFloatOnWater")`
+    /// gate, which the shipped VeryLow ceiling allows, then
+    /// `m_host?.ParentGroup?.RootPart?.SetFloatOnWater(floatYN)`: the call
+    /// always routes to the script's part's group root, a child's script
+    /// included, and a null host, group or root runs nothing. The root's
+    /// `SetFloatOnWater` (`SceneObjectPart.cs` 3791-3797) sends the flag to
+    /// its `PhysActor` only when the part holds one, as `floatYN == 1` — the
+    /// strict test, so 2 and -1 are false exactly as 0 is — and the Jolt
+    /// chain's `FloatOnWater` is the set-only virtual that returns
+    /// (`PhysicsActor.cs` 541): under the only module Ferroan runs (D9) the
+    /// flag is stored nowhere and every body stays bit-identical, submerged
+    /// or not, at any water level (P3.88, Q575;
+    /// `fixtures/jolt-record/float-on-water.txt`).
+    ///
+    /// So this handler runs the pin's command — the forward to the worker's
+    /// [`Physics::set_scene_prim_float_on_water`], the seam Q575 left for
+    /// this row, which answers a placed and an unplaced part alike, the
+    /// pin's two no-op branches — and stores nothing for it to convert into.
+    /// A refusal the worker answers is logged, as the water push and the
+    /// inertia hand-off log theirs (`hand_to_physics`): the pin's call has
+    /// no failure a script could observe, so Ferroan adds no stop the pin has
+    /// no counterpart of. The direct-call path (`None`) has no worker to ask
+    /// and runs the command nowhere — the same no-op the seam answers.
+    fn scene_set_prim_float_on_water(
+        &mut self,
+        call: &SceneCall,
+        physics: Option<&Physics>,
+    ) -> SceneAnswer {
+        if let Err(error) =
+            self.scene_ossl_check(ThreatLevel::VeryLow, "osSetPrimFloatOnWater", call)
+        {
+            return SceneAnswer::Failed(error.to_string().into());
+        }
+        let gone = SceneAnswer::Value(SceneValue::Void);
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            // A gone part is the pin's null host (D181): nothing runs.
+            return gone;
+        };
+        let Some(facts) = self.objects.describe(local_id) else {
+            // A hidden part answers none here, as every scene read and write
+            // answers it (Q432c), and the body's null-conditional chain runs
+            // nothing.
+            return gone;
+        };
+        let Some(&flag) = call.args.ints.first() else {
+            // The generated arm checked the marker's counts before the
+            // bridge ran; a call without its integer is the shape that
+            // check cannot produce.
+            return SceneAnswer::Failed("osSetPrimFloatOnWater arrived without its integer".into());
+        };
+        // `ParentGroup.RootPart` (12692): the command routes to the group's
+        // root whatever part the script runs on.
+        let root = facts.root_local_id;
+        // The pin's `floatYN == 1` at the setter (`SceneObjectPart.cs`
+        // 3796): only the one stores true.
+        let on = flag == 1;
+        if let Some(physics) = physics {
+            let sent = physics.set_scene_prim_float_on_water(root, on);
+            if let Err(error) = sent {
+                log::error!(
+                    "ferroan-scene: the float-on-water flag did not reach the worker: {error}"
+                );
+            }
+            // Tests only: the record the replay reads back — every pair the
+            // handler actually sent to the worker, refusals included, as
+            // `submit_inertia` records the pairs it drains. The seam stores
+            // the flag nowhere (the field's own comment), so this record is
+            // the only observation that the forward ran: a handler that sends
+            // nothing leaves it empty, and the water sections fail on it.
+            #[cfg(test)]
+            self.float_on_water_forwarded.push((root, on));
+        }
+        gone
     }
 
     /// The `AbsolutePosition` setter's crossing (`SceneObjectGroup.cs`
@@ -18296,6 +18601,7 @@ mod tests {
     mod probes;
     mod region_identity_replay;
     mod scale_replay;
+    mod speed_replay;
     mod stored_arrival;
     mod text_replay;
     mod time_replay;
@@ -18384,6 +18690,7 @@ mod tests {
             water_pending: None,
             inertia_pending: Vec::new(),
             inertia_forwarded: Vec::new(),
+            float_on_water_forwarded: Vec::new(),
             allow_damage: false,
             damage_listener: None,
             allow_land_resell: true,
@@ -33944,6 +34251,7 @@ mod tests {
             water_pending: None,
             inertia_pending: Vec::new(),
             inertia_forwarded: Vec::new(),
+            float_on_water_forwarded: Vec::new(),
             allow_damage: false,
             damage_listener: None,
             allow_land_resell: true,
