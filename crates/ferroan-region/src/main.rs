@@ -731,6 +731,15 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     fetch.bind_uploader_routes(caps.uploader_routes());
     bakes.bind_routes(caps.uploader_routes());
     fetch.bind_local_assets(Arc::clone(&bakes));
+    // The region's local dynamic-texture assets (Q604): the frame's scene
+    // caches the pin's `iac.Cache` entries there, and the `GetTexture` cap
+    // reads them ahead of the asset service, as the pin's
+    // `FlotsamAssetCache` answers a cache hit before it asks the service and
+    // dynamic images never leave the region
+    // (`DynamicTextureModule.cs` 531, 534).
+    if let Some(terrain) = &terrain {
+        fetch.bind_dynamic_assets(terrain.dynamic_assets());
+    }
     // A full child share must leave room for queued roots as well as running ones.
     let (accepted, agents) = ferroan_region::simulation::dispatch_queue();
     let mut simulation =
@@ -3611,7 +3620,10 @@ impl ferroan_client::EntityUpdates for SceneFeed {
             ferroan_client::TaskBatch::accepts,
             |batch, update| match update {
                 ViewerUpdate::Terse(block) => batch.push_terse(&block),
-                ViewerUpdate::PrimTerse(block) => batch.push_terse(&block),
+                ViewerUpdate::PrimTerse {
+                    block,
+                    texture_entry,
+                } => batch.push_terse_with_texture(&block, &texture_entry),
                 ViewerUpdate::Kill { local_id } => batch.note_kill(local_id),
                 ViewerUpdate::Probe {
                     local_id,
@@ -7494,7 +7506,7 @@ mod tests {
         };
         let packets = ferroan_client::TaskBatch::drain(&scene, 0, 10_000, 8);
         assert!(!packets.terse.is_empty());
-        assert_eq!(&packets.terse[0][0..4], &local_id.to_le_bytes());
+        assert_eq!(&packets.terse[0].0[0..4], &local_id.to_le_bytes());
     }
 
     /// The task drain sends a prim terse block. Emptying that arm leaves the batch without it.
@@ -7595,7 +7607,7 @@ mod tests {
         loop {
             if feed.has_updates() {
                 let packets = ferroan_client::TaskBatch::drain(&scene, 0, 10_000, 32);
-                found.extend(packets.terse.into_iter().filter(|block| {
+                found.extend(packets.terse.into_iter().filter(|(block, _)| {
                     block.len() == ferroan_scene::terse::PRIM_TERSE_LEN
                         && block[..4] == local_id.to_le_bytes()
                 }));
@@ -7610,6 +7622,277 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         assert_eq!(found.len(), 1);
+    }
+
+    /// The end-to-end wire proof of Q604: a viewer attached to the
+    /// recording's part, one dynamic texture request through the frame's
+    /// real handle, and the terse block the drain sends is the pin's
+    /// recorded block — the 44-byte block and the texture-entry section
+    /// behind it — with the local id and the random asset id substituted
+    /// for the recording's. The texture section *is* the stored entry
+    /// behind its `u32` length, so this comparison is also the stored
+    /// entry's, and the asset the store holds is read back from the frame.
+    #[tokio::test]
+    async fn a_dynamic_texture_request_sends_the_pins_recorded_terse_block() {
+        use std::sync::atomic::AtomicBool;
+
+        use ferroan_scene::dynamic_texture::{
+            DynamicTextureAnswer, DynamicTextureBody, DynamicTextureRequest,
+        };
+        use ferroan_scene::{AvatarLook, Presence, ViewerLink};
+
+        let document: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../fixtures/dynamic-texture/record.json"
+        ))
+        .expect("the dynamic texture recording parses");
+        let case = document["cases"]
+            .as_array()
+            .expect("the cases array")
+            .iter()
+            .find(|case| case["name"].as_str() == Some("vector_data_all_sides"))
+            .expect("the recording carries the all-sides case");
+        let record_scene = &document["scene"];
+        let unhex = |text: &str| -> Vec<u8> {
+            assert!(text.len() % 2 == 0, "the recorded hex has a half byte");
+            (0..text.len() / 2)
+                .map(|index| {
+                    u8::from_str_radix(&text[index * 2..index * 2 + 2], 16).expect("a hex byte")
+                })
+                .collect()
+        };
+        let hex =
+            |bytes: &[u8]| -> String { bytes.iter().map(|byte| format!("{byte:02x}")).collect() };
+        let token: Uuid = "00000000-0000-4000-8000-000000000001"
+            .parse()
+            .expect("the mask token parses");
+
+        let prim: Uuid = record_scene["part_uuid"]
+            .as_str()
+            .expect("the part uuid")
+            .parse()
+            .expect("the recorded part uuid parses");
+        let owner: Uuid = record_scene["owner"]
+            .as_str()
+            .expect("the owner")
+            .parse()
+            .expect("the recorded owner parses");
+        let position = record_scene["position"].as_array().expect("the position");
+        let at = [
+            position[0].as_f64().expect("x") as f32,
+            position[1].as_f64().expect("y") as f32,
+            position[2].as_f64().expect("z") as f32,
+        ];
+        let mut part = ferroan_scene::blank_part();
+        part.uuid = prim;
+        part.name = record_scene["part_name"]
+            .as_str()
+            .expect("the name")
+            .to_owned();
+        part.owner_id = owner;
+        part.group_position = at;
+        part.shape.texture = unhex(
+            record_scene["initial_entry_hex"]
+                .as_str()
+                .expect("the entry"),
+        );
+        let frame = TerrainFrame::with_objects(
+            None,
+            Arc::new(vec![ferroan_scene::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![part],
+            }]),
+            None,
+        )
+        .expect("the frame opens");
+        let local_id = frame
+            .stored_groups()
+            .iter()
+            .flat_map(|group| group.parts.iter())
+            .find(|part| part.uuid == prim)
+            .expect("the recorded root")
+            .local_id;
+
+        let feed = frame.new_feed();
+        let link = ViewerLink {
+            feed: Arc::clone(&feed),
+            seeds_sent: Arc::new(AtomicBool::new(false)),
+            circuit_open: Arc::new(AtomicBool::new(true)),
+            look: Arc::new(AvatarLook {
+                first_name: "Dynamic".into(),
+                last_name: "Texture".into(),
+                title: String::new(),
+                visual_params: vec![1],
+                texture: vec![2],
+                height: 1.9,
+                hover: 0.0,
+            }),
+            teleport_flags: 1 << 7,
+            rights: ferroan_scene::DeleteRights::default(),
+            viewer_god: false,
+        };
+        frame
+            .attach(owner, link)
+            .expect("the attach")
+            .wait()
+            .await
+            .expect("attached");
+        let pose = Presence {
+            position: [at[0] + 2.0, at[1] + 2.0, at[2]],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            velocity: [0.0, 0.0, 0.0],
+            control_flags: 0,
+            draw_distance: 255.0,
+        };
+        frame
+            .post_login(owner, pose, Uuid::nil())
+            .expect("the login")
+            .wait()
+            .await
+            .expect("logged in");
+        let scene = SceneFeed {
+            object_animations: Arc::new(AtomicBool::new(false)),
+            supports_pbr: Arc::new(AtomicBool::new(false)),
+            viewer: owner,
+            feed: Arc::clone(&feed),
+            region_handle: 0,
+            events: None,
+            viewer_objects_cache: false,
+        };
+
+        // Drain the arrivals before the request: an offer merges into the
+        // queued word for the part (`merge_flags`), and a full word the
+        // arrival queued would carry the texture as a full update instead
+        // of the improved-terse block this test reads.
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while feed.has_updates() {
+            let _ = ferroan_client::TaskBatch::drain(&scene, 0, 10_000, 32);
+            if std::time::Instant::now() > deadline {
+                panic!("the arrival updates never drained");
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+
+        let request = DynamicTextureRequest {
+            prim,
+            content_type: case["request"]["content_type"]
+                .as_str()
+                .expect("the content type")
+                .to_owned(),
+            body: DynamicTextureBody::Data,
+            extra_params: case["request"]["extra"]
+                .as_str()
+                .expect("the extras")
+                .to_owned(),
+            blend: case["request"]["blend"].as_bool().expect("the blend"),
+            alpha: case["request"]["alpha"].as_i64().expect("the alpha") as u8,
+            disp: case["request"]["disp"].as_i64().expect("the disp") as i32,
+            face: case["request"]["face"].as_i64().expect("the face") as i32,
+        };
+        let answer = frame
+            .dynamic_texture(request)
+            .expect("the request")
+            .wait()
+            .await
+            .expect("the answer");
+        let (asset, chat) = match answer {
+            DynamicTextureAnswer::Id { asset, chat } => (asset, chat),
+            other => panic!("the request answered {other:?}"),
+        };
+        assert!(chat.is_none(), "the data path wrote a chat");
+        assert_ne!(asset, Uuid::nil(), "the request answered the zero");
+        assert_eq!(asset.get_version_num(), 4, "the id is not version 4");
+
+        // The terse block the drain sends for the part.
+        let mut pair = None;
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while pair.is_none() {
+            let packets = ferroan_client::TaskBatch::drain(&scene, 0, 10_000, 32);
+            for (block, texture) in packets.terse {
+                if block.len() == ferroan_scene::terse::PRIM_TERSE_LEN
+                    && block[..4] == local_id.to_le_bytes()
+                {
+                    pair = Some((block, texture));
+                    break;
+                }
+            }
+            if pair.is_none() {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "no dynamic texture terse block arrived"
+                );
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
+        let (block, texture) = pair.expect("the pair");
+
+        let wire = &case["wire"];
+        assert_eq!(wire["size_byte"].as_u64(), Some(44), "the pin's size byte");
+        let mut expected_block = unhex(wire["block_hex"].as_str().expect("the block"));
+        let pin_local_id = wire["local_id"].as_u64().expect("the local id") as u32;
+        assert_eq!(
+            u32::from_le_bytes(expected_block[0..4].try_into().expect("the id")),
+            pin_local_id,
+            "the recording's block does not carry its own local id"
+        );
+        expected_block[0..4].copy_from_slice(&local_id.to_le_bytes());
+        assert_eq!(block, expected_block, "the terse block");
+
+        // The texture section: the recording's token out for this run's id.
+        // The recorded section carries the packet's `u16` total length in
+        // front of the `u32`-lengthed payload the terse pair holds; the
+        // pair's own `u16` rides the `ObjectData` encode the client test
+        // compares.
+        let recorded_section = unhex(wire["texture_section_hex"].as_str().expect("the section"));
+        let (totlen, payload) = recorded_section.split_at(2);
+        assert_eq!(
+            u16::from_le_bytes(totlen.try_into().expect("the u16")),
+            payload.len() as u16,
+            "the recording's section length is not its own payload"
+        );
+        let expected_section = hex(payload).replace(&hex(token.as_bytes()), &hex(asset.as_bytes()));
+        assert_eq!(hex(&texture), expected_section, "the texture section");
+
+        // The asset the frame's store holds.
+        let held = frame.dynamic_assets().get(asset).expect("the cached asset");
+        assert_eq!(
+            held.type_code as i64,
+            case["asset"]["type"].as_i64().expect("the type"),
+            "the asset type"
+        );
+        assert!(held.local, "the asset is not local");
+        assert_eq!(
+            held.temporary,
+            case["asset"]["temporary"].as_bool().expect("temporary"),
+            "the temporary bit"
+        );
+        assert_eq!(
+            held.creator_id,
+            case["asset"]["creator"].as_str().expect("the creator"),
+            "the creator"
+        );
+        assert_eq!(
+            held.description,
+            case["asset"]["description"]
+                .as_str()
+                .expect("the description"),
+            "the description"
+        );
+        assert!(
+            held.name.starts_with("DynamicImage"),
+            "the asset name is {}",
+            held.name
+        );
+        assert!(
+            held.data.len() >= 4,
+            "the codestream is {} bytes",
+            held.data.len()
+        );
+        assert_eq!(
+            hex(&held.data[..4]),
+            case["asset"]["data_head_hex"].as_str().expect("the head"),
+            "the codestream markers"
+        );
     }
 
     /// A restored animesh root with one known animation sends that
@@ -11498,7 +11781,7 @@ mod tests {
         while let Some(update) = feed.take_update() {
             match update {
                 ferroan_scene::terse::ViewerUpdate::Terse(_)
-                | ferroan_scene::terse::ViewerUpdate::PrimTerse(_) => {}
+                | ferroan_scene::terse::ViewerUpdate::PrimTerse { .. } => {}
                 ferroan_scene::terse::ViewerUpdate::Full { part, queued, .. } => {
                     assert_eq!(queued.flags & ferroan_scene::MATERIAL_OVR, 0);
                     let empty = part
