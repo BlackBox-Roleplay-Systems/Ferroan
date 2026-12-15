@@ -2125,12 +2125,13 @@ fn drive_held(
     // The running event's detect array, published for the frame to answer
     // the ten `llDetected*` pose and touch-surface reads from (Q494). The
     // pin reads it off the running event (`LSLSystemAPI.cs` 5198) and sets
-    // that event when a handler starts (`RuntimeState.DoEvent` 468), and
-    // clears it nowhere but a reset and a restore, so the array a read
-    // answers belongs to the event whose handler is in flight. The
-    // publication is therefore made here — before the drive, where the head
-    // is still the queue's front and the handler has not run — only for a
-    // drive that delivers a head:
+    // that event when a handler starts (`RuntimeState.DoEvent` 468),
+    // clearing it only when the script goes idle to wait for its next event
+    // (`TransitionToWait`, 1518-1519) and at a reset and a restore — so
+    // across a park and a resume the array a read answers belongs to the
+    // event whose handler is in flight. The publication is therefore made
+    // here — before the drive, where the head is still the queue's front and
+    // the handler has not run — only for a drive that delivers a head:
     //
     //   * a drive with a handler in flight resumes it instead of reaching
     //     its delivery point (`drive_region_start` tests `isHandlerActive`

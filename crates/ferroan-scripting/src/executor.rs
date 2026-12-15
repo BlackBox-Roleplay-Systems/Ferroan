@@ -1207,9 +1207,9 @@ pub(crate) fn session_event_handlers(session: &RegionSession) -> u64 {
 /// instead of delivering the posted head. The scheduler reads it between
 /// drives so the detect-array publication keys off the drive it is about to
 /// run: a resume drive delivers no head, and the pin's `RunningEvent`
-/// (`RuntimeState.cs` 468, set when a handler starts and stood at by the
-/// sleep's park and resume) still carries the parked event's records, so
-/// the publication must leave the parked event's array standing.
+/// (`RuntimeState.cs` 468, set when a handler starts and left standing
+/// across the sleep's park and resume) still carries the parked event's
+/// records, so the publication must leave the parked event's array standing.
 pub(crate) fn session_handler_active(session: &RegionSession) -> bool {
     // SAFETY:
     // Ownership: `session.raw` is the handle `region_open` returned and this
