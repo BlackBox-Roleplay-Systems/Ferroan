@@ -1,6 +1,8 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
 //! Q29e: the grid console registration's both arms, driven through the
 //! library function the binary's `if grid` branch delegates to. The pin's
 //! `GridService` constructor registers the six commands when console commands
