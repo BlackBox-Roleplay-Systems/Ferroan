@@ -351,7 +351,14 @@ namespace OpenSim.Region.Framework.Scenes
         /// `PresenceType` setter (130-137) sets `IsNPC`. `Grouptitle` stays
         /// null (the `m_groupTitle` field, 704-709) until CreateNPC's 235
         /// stores it. The draw distance (1190-1197), the user-account lookup
-        /// (1208+) and the animator carry no recording.
+        /// (1208+) and the animator carry no recording. The constructor also
+        /// places the presence at the client's start position (1226-1227:
+        /// `AbsolutePosition = posLastMove = posLastSignificantMove =
+        /// CameraPosition = m_reprioritizationLastPosition =
+        /// ControllingClient.StartPos`); the double carries the one field the
+        /// recordings read, so a seated bot or viewer starts where its
+        /// `NPCAvatar` was told — Q634's arrival and follow geometry must not
+        /// read the default zero.
         /// </summary>
         public ScenePresence(NPCAvatar client, Scene scene, AvatarAppearance appearance, PresenceType type)
         {
@@ -365,6 +372,7 @@ namespace OpenSim.Region.Framework.Scenes
             PresenceType = type;
             Appearance = appearance;
             LocalId = scene.AllocateLocalId();
+            AbsolutePosition = client.StartPos;
         }
 
         public UUID UUID { get; set; }
