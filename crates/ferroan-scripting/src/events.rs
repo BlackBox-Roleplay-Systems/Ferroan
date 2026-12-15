@@ -584,10 +584,10 @@ pub enum SessionPost {
 
 impl SessionPost {
     /// The admission kind Phlox queues this event under: `timer` is an
-/// overflow kind, a listen event, a `remote_data` event, an object event and
-/// the asker's own `dataserver` copy ordinary ones, and a `dataserver` copy
-/// marked as another script's answer the other-answer kind the half-depth
-/// pre-check drops (`PhloxExecutionScheduler.cs` 1787, 1822).
+    /// overflow kind, a listen event, a `remote_data` event, an object event and
+    /// the asker's own `dataserver` copy ordinary ones, and a `dataserver` copy
+    /// marked as another script's answer the other-answer kind the half-depth
+    /// pre-check drops (`PhloxExecutionScheduler.cs` 1787, 1822).
     fn posted(&self) -> Posted {
         match self {
             Self::Timer => Posted::Timer,
@@ -741,11 +741,11 @@ impl PostedQueue {
     }
 
     /// The waiting kinds' names, front first, for the recorded queue phrase:
-/// `TIMER` for a fired timer's event, `LISTEN` for a listen event,
-/// `REMOTE_DATA` for a remote-data event (Q443), the event's own name for a
-/// touch or collision event (Q272) and `DATASERVER` for a dataserver event
-/// (Q375), as the harness's `QueueText` spells the event types
-/// (`SupportedEventList.cs`'s `DATASERVER`, the pin's enum member at 32).
+    /// `TIMER` for a fired timer's event, `LISTEN` for a listen event,
+    /// `REMOTE_DATA` for a remote-data event (Q443), the event's own name for a
+    /// touch or collision event (Q272) and `DATASERVER` for a dataserver event
+    /// (Q375), as the harness's `QueueText` spells the event types
+    /// (`SupportedEventList.cs`'s `DATASERVER`, the pin's enum member at 32).
     pub fn kind_names(&self) -> impl Iterator<Item = &'static str> + '_ {
         self.payloads.iter().map(|payload| match payload {
             None => "TIMER",
