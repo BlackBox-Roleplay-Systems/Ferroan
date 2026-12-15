@@ -282,8 +282,18 @@ fn require_services(startup: &Startup) -> Result<(), LoginError> {
 }
 
 /// Every read the constructor makes, in its order, and no refusal of its own
-/// beyond the reads' own.
+/// beyond the reads' own. The download is not among them: [`open`] puts it
+/// between the two halves, where the pin does.
 fn read_all(config: &Config) -> Result<Startup, LoginError> {
+    let mut startup = read_before_download(config)?;
+    read_after_download(&mut startup, config)?;
+    Ok(startup)
+}
+
+/// The reads the constructor makes **before** the download (105–173): the
+/// section check, every `[LoginService]` text and flag, and the four
+/// access-control texts, whose bounds are [`ACCESS_CONTROL_BYTE_CAP`] each.
+fn read_before_download(config: &Config) -> Result<Startup, LoginError> {
     if !config
         .section_names()
         .any(|name| name == super::open::SECTION)
@@ -342,8 +352,10 @@ fn read_all(config: &Config) -> Result<Startup, LoginError> {
         denied_id0s: String::new(),
         message_url: text("MessageUrl"),
         welcome_message: String::new(),
-        dst_zone: nini_text(config, section, "DSTZone")
-            .unwrap_or_else(|| DEFAULT_DST_ZONE.to_string()),
+        // 195, which is after the download: read in the second half so the code
+        // is in the pin's order. It cannot fail, so no refusal observes the
+        // difference and only the order does.
+        dst_zone: String::new(),
         max_agent_groups: DEFAULT_MAX_AGENT_GROUPS,
         allow_duplicate_presences: false,
         message_key: String::new(),
@@ -356,6 +368,25 @@ fn read_all(config: &Config) -> Result<Startup, LoginError> {
         bounded_pattern(config, "DeniedClients", "failed to parse DeniedClients")?;
     startup.denied_macs = bounded_text(config, "DeniedMacs")?;
     startup.denied_id0s = bounded_text(config, "DeniedID0s")?;
+
+    Ok(startup)
+}
+
+/// The reads the constructor makes **after** the download (195–235): `DSTZone`,
+/// `[Groups] MaxAgentGroups`, `[PresenceService] AllowDuplicatePresences`, the
+/// trailing-slash normalisation and `[Messaging] MessageKey`.
+///
+/// Split from [`read_before_download`] because the pin's download at 174–193
+/// sits between the two halves. A config carrying a faulty read in this half —
+/// an `Int32.Parse` that refuses at 200, a `GetBoolean` that refuses at 211 —
+/// makes the GET first and reports the error after, and [`open`] is the only
+/// caller that can show the difference, because [`reads`] performs no download.
+fn read_after_download(startup: &mut Startup, config: &Config) -> Result<(), LoginError> {
+    let section = super::open::SECTION;
+
+    // 195: DSTZone over the pin's default.
+    startup.dst_zone =
+        nini_text(config, section, "DSTZone").unwrap_or_else(|| DEFAULT_DST_ZONE.to_string());
 
     // 198–201: [Groups] MaxAgentGroups over Constants.MaxAgentGroups.
     if config.section_names().any(|name| name == "Groups") {
@@ -402,23 +433,31 @@ fn read_all(config: &Config) -> Result<Startup, LoginError> {
         startup.message_key = nini_text(config, "Messaging", "MessageKey").unwrap_or_default();
     }
 
-    Ok(startup)
+    Ok(())
 }
 
-/// The whole constructor's reads: [`reads`], then the welcome download
-/// (174–193) over the configured text.
+/// The whole constructor: [`read_before_download`], the welcome download
+/// (174–193) over the configured text, [`read_after_download`], and then the
+/// two required keys — the pin's own order, in which the download sits between
+/// the access-control texts and `DSTZone` rather than after every read.
 ///
 /// The client is the caller's, because the pin's own is built per download
 /// (179) and a grid that configures no `MessageUrl` never opens one: pass a
 /// `reqwest::Client` with [`WELCOME_TIMEOUT`] as its default and this adds
 /// the same deadline per request.
 pub async fn open(config: &Config, http: &reqwest::Client) -> Result<Startup, LoginError> {
-    // The download at 174–193 runs before the required-key check at 236–238,
-    // so a config that names no service still downloads: the pin's own
-    // constructor made the GET and then threw, and the refusal is the second
-    // thing that happened, not the first.
-    let mut startup = read_all(config)?;
+    // The download at 174–193 is not merely before the required-key check at
+    // 236–238: it is before `DSTZone` (195), `[Groups] MaxAgentGroups` (198–201),
+    // `[PresenceService] AllowDuplicatePresences` (209–213) and `[Messaging]
+    // MessageKey` (233–235) as well. So a config carrying a faulty read in any
+    // of those makes the GET first and reports the error after, and a config
+    // that names no service still downloads: the pin's own constructor made the
+    // GET and then threw, and the refusal is the second thing that happened, not
+    // the first. `bad-groups-after-the-download` in
+    // `fixtures/login/flow/startup.json` records both halves at the pin.
+    let mut startup = read_before_download(config)?;
     startup.welcome_message = download_welcome(config, http, &startup.message_url).await;
+    read_after_download(&mut startup, config)?;
     require_services(&startup)?;
     Ok(startup)
 }

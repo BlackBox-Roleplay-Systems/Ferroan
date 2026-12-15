@@ -377,6 +377,20 @@ static class FlowOracle
                 .Set("MinLoginLevel", "not-a-number")
                 .Set("WelcomeMessage", "Configured welcome")
                 );
+
+        // The download at 174-193 is not the constructor's last side effect
+        // before the throw at 236-238 either: [Groups] MaxAgentGroups reads at
+        // 198-201, [PresenceService] AllowDuplicatePresences at 209-213 and
+        // [Messaging] MessageKey at 233-235 all come after it, so a config
+        // carrying a faulty one of those makes the GET before it refuses. The
+        // thrown text alone cannot show that — a constructor that throws stores
+        // no welcome field — so `downloads` carries the listener's count.
+        yield return ("bad-groups-after-the-download",
+            "a [Groups] MaxAgentGroups Int32.Parse refuses, after the download ran",
+            ini => ini.Required()
+                .Set("MessageUrl", ini.Welcome("greeting.txt", "Hello\\nWorld\\n"))
+                .Section("Groups", "MaxAgentGroups", "not-a-number")
+                );
     }
 
     static (string Json, List<string> Notes) RunStartup(string id, string rule, Action<Ini> build)
@@ -392,14 +406,24 @@ static class FlowOracle
 
         string thrown = null;
         object service = null;
+        // The construction writes one ini per case into the OS temp directory,
+        // the way the admission path's Rig does, so this mode keeps its own list
+        // and removes it whether the constructor answered or threw. Passing a
+        // throwaway list left seventeen files behind per run, and every generate
+        // and every verify is a run.
+        var temps = new List<string>();
         try
         {
-            service = Construct(raw, [], null);
+            service = Construct(raw, temps, null);
         }
         catch (Exception e)
         {
             thrown = Describe(e);
             notes.Add("threw " + thrown);
+        }
+        finally
+        {
+            RemoveTemps(temps);
         }
 
         var builder = new StringBuilder();
@@ -407,6 +431,13 @@ static class FlowOracle
         builder.Append("      \"id\": ").Append(JsonString(id)).Append(",\n");
         builder.Append("      \"rule\": ").Append(JsonString(rule)).Append(",\n");
         builder.Append("      \"config\": ").Append(JsonString(text)).Append(",\n");
+        // How many requests the case's own listeners answered. The download at
+        // 174-193 is the constructor's one side effect that leaves the process,
+        // and a case whose constructor throws stores no field to show it in, so
+        // the count is recorded for every case and not only for the four that
+        // download: it is what says a GET ran before a later read refused.
+        builder.Append("      \"downloads\": ")
+            .Append(ini.Drain().Count.ToString(CultureInfo.InvariantCulture)).Append(",\n");
         if (thrown is not null)
         {
             builder.Append("      \"threw\": ").Append(JsonString(thrown)).Append("\n");
@@ -1022,17 +1053,7 @@ static class FlowOracle
         public void Dispose()
         {
             m_ini.Stop();
-            foreach (var temp in m_temps)
-            {
-                try
-                {
-                    File.Delete(temp);
-                }
-                catch (Exception)
-                {
-                    // The temp file is already gone and nothing is recorded from it.
-                }
-            }
+            RemoveTemps(m_temps);
         }
     }
 
@@ -1699,6 +1720,29 @@ static class FlowOracle
         var service = new LLLoginService(source, null, null);
         recorders?.Install(service);
         return service;
+    }
+
+    /// <summary>Removes the ini files one construction wrote into the OS temp
+    /// directory. A file already gone is not an error, and nothing is read from
+    /// it after <see cref="Construct"/> has answered: Nini parsed the text into
+    /// memory during the load inside that method and the service holds the
+    /// parsed config, so the file has served its one purpose by then. Both the
+    /// admission path's <c>Rig.Dispose</c> and <see cref="RunStartup"/> call
+    /// this, the second through a <c>finally</c> so a case whose constructor
+    /// throws does not leave its ini behind either.</summary>
+    static void RemoveTemps(List<string> temps)
+    {
+        foreach (var temp in temps)
+        {
+            try
+            {
+                File.Delete(temp);
+            }
+            catch (Exception)
+            {
+                // The temp file is already gone and nothing is recorded from it.
+            }
+        }
     }
 
     static void Set(object target, string name, object value)

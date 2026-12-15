@@ -38,19 +38,27 @@ cargo xtask login flow generate
 cargo xtask login flow verify
 ```
 
-- `flow/startup.json` — seventeen configs, each constructed by the pin's real
+- `flow/startup.json` — eighteen configs, each constructed by the pin's real
   `LLLoginService`, recording every protected field the constructor's reads land
   in (`LLLoginService.cs` 73–96), the two compiled client patterns as present or
   null, the fourteen plugin slots as loaded or null, and the stored welcome
-  message by its byte length, digest and first and last 24 characters. The three
-  cases the constructor refuses are recorded as the exception each throws:
-  `no-section` (`No section LoginService in config file`, 106–107),
-  `missing-service-specs` (`LoginService is missing service specifications`,
-  237–238) and `missing-service-specs-with-a-bad-level`, which carries no
-  account service *and* a `MinLoginLevel` that will not parse and throws
-  `FormatException` over the value instead — 236–238 is the last read the
-  constructor makes, after `GetInt` at 123 and after the download at 174–193,
-  so another faulty read wins. The section-walk precedence is measured, not assumed:
+  message by its byte length, digest and first and last 24 characters. Each
+  also carries `downloads`, the count of requests the case's own loopback
+  listeners answered: the download at 174–193 is the constructor's one side
+  effect that leaves the process, and a case whose constructor throws stores no
+  field to show it in, so the count is recorded for every case and not only for
+  the four whose `MessageUrl` names a listener that answers. The four cases the
+  constructor refuses are recorded as the exception each throws: `no-section`
+  (`No section LoginService in config file`, 106–107), `missing-service-specs`
+  (`LoginService is missing service specifications`, 237–238)
+  `missing-service-specs-with-a-bad-level`, which carries no account service
+  *and* a `MinLoginLevel` that will not parse and throws `FormatException` over
+  the value instead — 236–238 is the last read the constructor makes, after
+  `GetInt` at 123 and after the download at 174–193, so another faulty read
+  wins — and `bad-groups-after-the-download`, which carries a `MessageUrl` and a
+  `[Groups] MaxAgentGroups` that will not parse, throws `FormatException` over
+  the value with `downloads` 1, recording that the GET at 174–193 ran before the
+  read at 198–201 refused. The section-walk precedence is measured, not assumed:
   `access-control-both` and `access-control-later-empty` show the later section
   winning even when its value is empty, and `gatekeeper-sections` shows
   `[LoginService]` beating `[Hypergrid]` and `[Startup]` for `GatekeeperURI`,

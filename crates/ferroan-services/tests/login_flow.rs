@@ -443,6 +443,18 @@ async fn the_startup_reads_match_the_recording() {
     assert_eq!(checked, 14, "the startup recording changed shape");
 }
 
+/// The cases whose refusal text is .NET's own and whose point is the order of
+/// the reads rather than the words: `missing-service-specs-with-a-bad-level`
+/// puts `GetInt` at 123 in front of the throw at 237, and
+/// `bad-groups-after-the-download` puts the download at 174–193 in front of
+/// `[Groups]` at 198–201. Both are compared in their own tests, and neither is
+/// compared word for word here: the pin's is `Int32.Parse`'s and carries the
+/// value, Ferroan's names the key.
+const ORDERING_CASES: &[&str] = &[
+    "missing-service-specs-with-a-bad-level",
+    "bad-groups-after-the-download",
+];
+
 #[tokio::test]
 async fn the_constructor_refusals_match_the_recording() {
     for case in cases("startup.json") {
@@ -459,7 +471,7 @@ async fn the_constructor_refusals_match_the_recording() {
             .split_once(": ")
             .unwrap_or_else(|| panic!("{id}: the recording carries no exception text"));
         assert!(
-            kind == "Exception" || id == "missing-service-specs-with-a-bad-level",
+            kind == "Exception" || ORDERING_CASES.contains(&id.as_str()),
             "{id}: the pin threw a {kind}, which no test here compares"
         );
         if kind != "Exception" {
@@ -543,6 +555,100 @@ async fn the_required_key_check_runs_where_the_pin_puts_it() {
         hits.load(Ordering::SeqCst),
         1,
         "the download at 174–193 did not run before the refusal at 236–238"
+    );
+    handle.abort();
+}
+
+/// The download at 174–193 is not merely before the required-key check at
+/// 236–238: `DSTZone` (195), `[Groups] MaxAgentGroups` (198–201),
+/// `[PresenceService] AllowDuplicatePresences` (209–213) and `[Messaging]
+/// MessageKey` (233–235) all come after it, so a config carrying a faulty read
+/// in any of those makes the GET first and reports the error after. The
+/// recording is the proof of the pin's half: `bad-groups-after-the-download`
+/// carries a `MessageUrl` and a `MaxAgentGroups` that will not parse, the pin
+/// threw a `FormatException` over the value, and `downloads` is 1. A
+/// constructor that throws stores no welcome field, so the listener's count is
+/// the only thing that can show the GET ran, which is why the member is
+/// recorded for every case and not only for the four that download.
+/// The startup cases whose `MessageUrl` names a listener the oracle started and
+/// that answers, so the recording's `downloads` is 1 for them and 0 for the
+/// fourteen that configure no URL, refuse before 174, or point at a dead root.
+const DOWNLOADS_ANSWER: &[&str] = &[
+    "welcome-downloaded",
+    "welcome-download-empty",
+    "welcome-download-oversized",
+    "bad-groups-after-the-download",
+];
+
+#[tokio::test]
+async fn the_download_runs_before_the_reads_that_follow_it() {
+    let case = cases("startup.json")
+        .into_iter()
+        .find(|case| text_of(case, "id") == "bad-groups-after-the-download")
+        .expect("the startup recording lost the ordering case");
+    let threw = text_of(&case, "threw");
+    assert!(
+        threw.starts_with("FormatException"),
+        "the pin did not refuse over the faulty read: {threw}"
+    );
+    assert!(
+        threw.contains("not-a-number"),
+        "the pin's refusal names no value: {threw}"
+    );
+    assert_eq!(
+        case["downloads"].as_u64(),
+        Some(1),
+        "the pin made no GET at 174–193 before the read at 198–201"
+    );
+
+    // The member counts what it says, across every case. The four that answer
+    // are named rather than read out of the config text, because
+    // `welcome-download-failed` points `MessageUrl` at the same shape of
+    // loopback URL on a port nothing listens on: the text cannot tell a listener
+    // from a dead root, and the recording's own count is what says which is
+    // which. The other fourteen configure no `MessageUrl` at all, or refuse
+    // before 174.
+    let mut counted = 0;
+    for entry in cases("startup.json") {
+        let id = text_of(&entry, "id");
+        let want = if DOWNLOADS_ANSWER.contains(&id.as_str()) {
+            1
+        } else {
+            0
+        };
+        assert_eq!(
+            entry["downloads"].as_u64(),
+            Some(want),
+            "{id}: the recording's download count does not follow its own config"
+        );
+        counted += 1;
+    }
+    assert_eq!(counted, 18, "the startup recording changed shape");
+    assert_eq!(
+        DOWNLOADS_ANSWER.len(),
+        4,
+        "the cases the recording says downloaded changed count"
+    );
+
+    // And Ferroan makes the GET too: the same config against a listener of this
+    // test's own, which counts what it answers.
+    let (port, handle, hits) = welcome_server().await;
+    let text = format!(
+        "[LoginService]\nUserAccountService = <oracle-assembly>\nAuthenticationService = <oracle-assembly>\nMessageUrl = http://127.0.0.1:{port}/greeting.txt\n[Groups]\nMaxAgentGroups = not-a-number\n"
+    );
+    let config = Config::parse(&text).expect("the config parses");
+    let error = startup::open(&config, &reqwest::Client::new())
+        .await
+        .expect_err("a faulty read must refuse the constructor");
+    let report = error.to_string();
+    assert!(
+        report.contains("MaxAgentGroups"),
+        "the refusal names no key: {report}"
+    );
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        1,
+        "the download at 174–193 did not run before the read at 198–201"
     );
     handle.abort();
 }
