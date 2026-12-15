@@ -1744,17 +1744,24 @@ async fn the_ferroan_side_bounds_refuse_what_the_pin_stores_whole() {
 
     // And all four short together are not refused. Their total is under the
     // bound either way, so this case cannot tell a per-key bound from a summed
-    // one; the case after it can.
+    // one, and neither can the case after it: a summed bound refuses the first
+    // key the module reads, whatever key the loop above is testing.
     let summed = "[LoginService]\nUserAccountService = <oracle-assembly>\nAuthenticationService = <oracle-assembly>\nAllowedClients = viewer\nDeniedClients = viewer\nDeniedMacs = 02:00:00:00:00:aa\nDeniedID0s = id0-01\n";
     let config = Config::parse(summed).expect("the config parses");
     let opened =
         startup::reads(&config).expect("four short texts must not be refused for their total");
     assert!(opened.allowed_clients.is_some() && opened.denied_clients.is_some());
 
-    // Four texts each under the bound and four times it together, which is the
-    // half of the rule the loop above cannot see: a bound that summed the four
-    // refuses this one, and there a single value is past the bound on its own
-    // so both bounds refuse it. Each text is 60,000 bytes, twelve thousand
+    // Four texts each under the bound and four times it together. **This case
+    // is not what sees the summed half of the rule**, and the measurement is
+    // the one `docs/found/Q36b.md` carries: both summed shapes — the four
+    // charged twice over and the four charged once — are killed by `the
+    // refusal does not name the key`, which is the loop above's own assertion
+    // and not this case's, so under that mutation the loop fails first and
+    // this case is never reached. What this case alone sees is a *tightened*
+    // per-key cap: of the battery's six mutations `quarter-cap` is the one
+    // killed by this assertion, `four texts each under the bound are read
+    // whole together`. Each text is 60,000 bytes, twelve thousand
     // five-character runs, under the 65,536 the per-key bound allows and under
     // the 65,536 the pattern parse allows once its four-character prefix is
     // counted; four of them together are 240,000.
