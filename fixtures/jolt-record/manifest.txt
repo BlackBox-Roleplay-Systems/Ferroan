@@ -77,3 +77,4 @@ fast-body
 shape-type
 push-box
 push-scale
+avatar-marker
