@@ -3,7 +3,7 @@
 //
 // llSetPos (Q497, the G12 Position and rotation row's write): one vector
 // argument, no answer. The pin's body (LSLSystemAPI.cs 1988-1993 at Pin10
-// 7dbaf74dd6) returns on the null host, runs SetPrimLocalPos (7583-7601) and
+// 7dbaf74dd6) returns on the null host, runs SetPrimLocalPos (7583-7600) and
 // then ScriptSleep(200). SetPrimLocalPos is the helper PRIM_POSITION uses: an
 // unattached root takes a region position, capped to 10 m from where it is;
 // an attachment's root its offset from the attach point, capped to 3.5 m; a

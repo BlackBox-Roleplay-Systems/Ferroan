@@ -4,7 +4,7 @@
 // llGetPos (Q497, the G12 Position and rotation row's read): no arguments, a
 // vector answer. The pin's body is `m_host == null ? Vector3.Zero :
 // SlCompatiblePosition(m_host)` (LSLSystemAPI.cs 1963 at Pin10
-// 7dbaf74dd6), and SlCompatiblePosition (1971-1980) answers the part's
+// 7dbaf74dd6), and SlCompatiblePosition (1973-1980) answers the part's
 // AbsolutePosition — a root's region position, a child's group position plus
 // its offset turned by the root's rotation — except for a child of an
 // attachment, which answers its offset turned by the wearer's rotation plus

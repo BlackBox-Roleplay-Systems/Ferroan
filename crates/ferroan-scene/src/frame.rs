@@ -16537,7 +16537,7 @@ impl Scene {
 
     /// `llGetPos` (Q497): `m_host == null ? Vector3.Zero :
     /// SlCompatiblePosition(m_host)` (`LSLSystemAPI.cs` 1963).
-    /// SlCompatiblePosition (1971-1980) answers the part's `AbsolutePosition` —
+    /// SlCompatiblePosition (1973-1980) answers the part's `AbsolutePosition` —
     /// a root's region position, a child's group position plus its offset
     /// turned by the root's rotation — except for a child of an attachment,
     /// which answers its offset turned by the wearer's rotation plus the
@@ -16574,7 +16574,7 @@ impl Scene {
 
     /// `llGetRot` (Q497): `m_host == null ? Quaternion.Identity :
     /// PartRegionRot(m_host)` (`LSLSystemAPI.cs` 1995). PartRegionRot
-    /// (7621-7635) answers the part's region rotation: on an attachment's root,
+    /// (7621-7634) answers the part's region rotation: on an attachment's root,
     /// the wearer's rotation — the camera's in mouselook — and otherwise
     /// `GetWorldRotation`, a child's the root's times its own. The same read as
     /// PRIM_ROTATION. The gone and hidden parts answer the null host's
@@ -16622,7 +16622,7 @@ impl Scene {
     }
 
     /// `llGetRootRotation` (Q497): the root's `PartRegionRot`
-    /// (`LSLSystemAPI.cs` 1999-2001): on an attachment's root, the wearer's
+    /// (`LSLSystemAPI.cs` 1999-2000): on an attachment's root, the wearer's
     /// rotation, and otherwise the root's `GetWorldRotation`, so it matches
     /// `llGetRot` on the root. The gone and hidden parts answer the null host's
     /// identity; the attached root's wearer branch is the gap `llGetRot`
@@ -16639,7 +16639,7 @@ impl Scene {
     }
 
     /// `llSetPos` (Q497): the pin's body (`LSLSystemAPI.cs` 1988-1993) returns
-    /// on the null host, runs `SetPrimLocalPos` (7583-7601) and then
+    /// on the null host, runs `SetPrimLocalPos` (7583-7600) and then
     /// `ScriptSleep(200)`. SetPrimLocalPos is the helper PRIM_POSITION uses: an
     /// unattached root takes a region position capped to 10 m from where it is,
     /// an attachment's root its offset from the attach point capped to 3.5 m, a
@@ -16709,8 +16709,8 @@ impl Scene {
             // `UpdateGroupPosition`: the group position, the
             // `AbsolutePosition` setter's crossing and the group terse update.
             // The entry gate the viewer's group move rides (`CanObjectEntry`,
-            // `SceneObjectGroup.cs` 6118) does not apply to a script's own
-            // move — the pin calls `UpdateGroupPosition` directly (1990) — so
+            // `SceneObjectGroup.cs` 6121) does not apply to a script's own
+            // move — the pin reaches `UpdateGroupPosition` through `SetPrimLocalPos` (1991, 7594) — so
             // the change carries it.
             self.objects.apply_change(
                 local_id,
@@ -16762,9 +16762,9 @@ impl Scene {
     /// `NormalizedRot`'s output `0 0 0.70710677 0.70710677` (0x3F3504F3), while
     /// the linkset child's `child-rot after` is the normalised product
     /// `0 0 0.7071068 -0.7071068` (0x3F3504F4). The root's `RotationOffset`
-    /// getter (`SceneObjectPart.cs` 1000-1011) returns the physics actor's
+    /// getter (`SceneObjectPart.cs` 1000-1010) returns the physics actor's
     /// `Orientation` for a root (`_parentID == 0`) with an actor, and the
-    /// setter (1012-1043) assigns that actor the written `value` while it
+    /// setter (1012-1042) assigns that actor the written `value` while it
     /// normalises the separate `m_rotationOffset` field — so a root reads back
     /// the value written, `NormalizedRot`'s output, without the setter's second
     /// normalise, and a child reads back the normalised `m_rotationOffset`. The
@@ -16792,7 +16792,7 @@ impl Scene {
             return SceneAnswer::Failed("llSetRot arrived without its rotation".into());
         };
         if self.objects.in_transit(local_id) {
-            // 2010: an object in transit keeps its rotation; the sleep still
+            // 2011: an object in transit keeps its rotation; the sleep still
             // follows, and the bridge carries no sleep.
             return gone;
         }

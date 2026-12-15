@@ -15,9 +15,9 @@
 //   grid service is null, RegionExistsAt 2248-2254), well below ground and
 //   just below it (2224-2245), then writes the two rotations.
 // - physical: the same prim with PrimFlags.Physics. llSetRegionPos is the
-//   pin's no-op there (2216: `group.UsesPhysics` returns 0), so every region
+//   pin's no-op there (2215: `group.UsesPhysics` returns 0), so every region
 //   case answers 0 and leaves the prim where llSetPos put it; llSetPos itself
-//   carries no physics gate (SetPrimLocalPos 7583-7601) and still moves the
+//   carries no physics gate (SetPrimLocalPos 7583-7600) and still moves the
 //   root, which the recording shows by contrasting the two.
 // - linkset: a root turned 180 degrees about Z (0, 0, 1, 0) with the script
 //   in a child at offset (4, 0, 0). The child answers its own local position
@@ -189,7 +189,7 @@ internal static partial class Program
             // The flag after the part is in the scene, as the scale set's
             // physical section sets it: the scene never sees a physical part
             // here, so no actor is made and UsesPhysics reads the flag alone —
-            // exactly what llSetRegionPos consults (2216).
+            // exactly what llSetRegionPos consults (2215).
             part.AddFlag(PrimFlags.Physics);
             Quaternion physBefore = part.RotationOffset;
             var run = RunPositionSection(h, part);

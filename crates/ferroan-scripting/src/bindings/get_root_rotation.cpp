@@ -4,7 +4,7 @@
 // llGetRootRotation (Q497, the G12 Position and rotation row's read): no
 // arguments, a rotation answer. The pin's body is `m_host?.ParentGroup?.
 // RootPart is SceneObjectPart root ? PartRegionRot(root) : Quaternion.Identity`
-// (LSLSystemAPI.cs 1999-2001 at Pin10 7dbaf74dd6): the root's region rotation
+// (LSLSystemAPI.cs 1999-2000 at Pin10 7dbaf74dd6): the root's region rotation
 // read — on an attachment's root, the wearer's rotation — so it matches
 // llGetRot on the root. The frame thread answers this call (D39): the handler
 // in crates/ferroan-scene/src/frame.rs resolves the owner against the stored

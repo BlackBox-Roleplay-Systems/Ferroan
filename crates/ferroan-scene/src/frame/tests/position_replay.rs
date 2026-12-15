@@ -465,8 +465,8 @@ fn the_root_section_matches_the_phlox_recording() {
 }
 
 /// The physical section: the pin's `llSetRegionPos` no-op (`group.UsesPhysics`
-/// answers FALSE, 2216) beside `llSetPos`, which carries no physics gate
-/// (7583-7601) and still moves the root. Every region case answers 0 and
+/// answers FALSE, 2215) beside `llSetPos`, which carries no physics gate
+/// (7583-7600) and still moves the root. Every region case answers 0 and
 /// leaves the prim where llSetPos put it, so a Ferroan handler that gates
 /// llSetPos on physics, or that takes the root section's region answers as the
 /// physical ones, fails here and in the root section, by name.
@@ -613,8 +613,9 @@ fn scene_call_answer(frame: &TerrainFrame, call: SceneCall) -> SceneAnswer {
 /// scene call whose part is gone — the owner names no live part, in either
 /// owner shape — answers what the pin's null host answers. The position reads
 /// give `<0, 0, 0>` (`m_host == null ? Vector3.Zero`, `LSLSystemAPI.cs`
-/// 1983-1984), the rotation reads identity (1995-1996), the move and the two
-/// rotation writes give nothing, and `llSetRegionPos` gives FALSE (2213),
+/// 1963 and 1983-1984), the rotation reads identity (1995-1996, 1999-2000),
+/// the move and the two rotation writes give nothing, and `llSetRegionPos`
+/// gives FALSE (2213),
 /// with a live part beside them whose own pose the writes must leave
 /// untouched. The harness cannot drive it from a recording: a part derezzed
 /// before its script rezzes never runs the script at all.
