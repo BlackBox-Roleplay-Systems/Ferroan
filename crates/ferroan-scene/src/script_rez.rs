@@ -399,8 +399,10 @@ pub struct RezJob {
     pub owner: Uuid,
     /// `m_host.GroupID`, the `newgroup` the call passes (6487).
     pub group: Uuid,
-    /// `m_host.ParentGroup.Name`, quoted by the failure text (6493): the root's
-    /// name, which for the one-part group this row adds is the part's own.
+    /// `m_host.ParentGroup.Name`, quoted by the failure text (6493): the name of
+    /// the calling part's **root**, `SceneObjectGroup.Name` being `RootPart.Name`
+    /// (`SceneObjectGroup.cs` 590–598). For a one-part group that is the part's
+    /// own name, and for a script in a linkset child it is the root's.
     pub group_name: String,
     /// `Permissions.BypassPermissions()` (`Scene.Permissions.cs` 222–234).
     /// **True with no handler subscribed**, which is the module-less answer and
@@ -445,7 +447,15 @@ pub struct RezConfig {
 /// `RezChecked`'s six checks in the pin's order (`LSLSystemAPI.cs` 6456–6483),
 /// the ones that read no asset. `host` is the resolved calling part,
 /// `root_rotation` its group's root part rotation, `source` the part's own
-/// uuid, and `config` the scene's three answers.
+/// uuid, `group_name` the root part's name and `config` the scene's three
+/// answers.
+///
+/// `group_name` is the caller's **root's** name and not the calling part's:
+/// 6493 quotes `m_host.ParentGroup.Name`, and `SceneObjectGroup.Name` is
+/// `RootPart.Name` (`SceneObjectGroup.cs` 590–598, whose own comment says the
+/// name of an object grouping is always the same as its root part). The two
+/// differ for a script living in a linkset child, and the frame resolves the
+/// root the same way it resolves the rotation above.
 ///
 /// A host the scene does not hold is the pin's null host (6464): the answer is
 /// [`Refusal::RezFailed`] with the empty group name, which is what the pin's
@@ -459,6 +469,7 @@ pub fn checked(
     request: &ScriptRezRequest,
     host: Option<&ObjectPart>,
     root_rotation: [f32; 4],
+    group_name: &str,
     source: Uuid,
     config: RezConfig,
 ) -> Stage {
@@ -573,7 +584,7 @@ pub fn checked(
         at_root: request.at_root,
         owner: host.owner_id,
         group: host.group_id,
-        group_name: host.name.clone(),
+        group_name: group_name.to_owned(),
         bypass: config.bypass,
         propagate: config.propagate,
         die_at_edge: config.die_at_edge,
@@ -957,6 +968,7 @@ mod tests {
             &request(item, position),
             Some(&part),
             ROT,
+            PRIM_NAME,
             part.uuid,
             config(),
         )
@@ -966,9 +978,14 @@ mod tests {
     fn a_host_the_scene_does_not_hold_answers_the_pins_null_without_text() {
         // 6464: `m_host == null || World == null` returns null and shouts
         // nothing, so the answer carries the refusal and no text.
-        let Stage::Refused(answer) =
-            checked(&request("box", [0.0; 3]), None, ROT, Uuid::nil(), config())
-        else {
+        let Stage::Refused(answer) = checked(
+            &request("box", [0.0; 3]),
+            None,
+            ROT,
+            PRIM_NAME,
+            Uuid::nil(),
+            config(),
+        ) else {
             panic!("a null host must not reach the asset");
         };
         assert_eq!(answer.refusal, Some(Refusal::RezFailed));
@@ -984,7 +1001,8 @@ mod tests {
         // part the scene does not hold must say what the pin says.
         let mut request = request("box", [0.0; 3]);
         request.rotation = [f32::NAN, 0.0, 0.0, 1.0];
-        let Stage::Refused(answer) = checked(&request, None, ROT, Uuid::nil(), config()) else {
+        let Stage::Refused(answer) = checked(&request, None, ROT, PRIM_NAME, Uuid::nil(), config())
+        else {
             panic!("a NaN rotation must be refused");
         };
         assert_eq!(answer.refusal, Some(Refusal::InvalidRotation));
@@ -1001,6 +1019,7 @@ mod tests {
             &request("box", [10.0, 0.0, 0.0]),
             Some(&part),
             ROT,
+            PRIM_NAME,
             part.uuid,
             config(),
         );
@@ -1013,6 +1032,7 @@ mod tests {
             &request("box", [10.001, 0.0, 0.0]),
             Some(&part),
             ROT,
+            PRIM_NAME,
             part.uuid,
             config(),
         );
@@ -1041,6 +1061,7 @@ mod tests {
             &request("box", [12.0, 0.0, 0.0]),
             Some(&part),
             ROT,
+            PRIM_NAME,
             part.uuid,
             config(),
         );
@@ -1053,6 +1074,7 @@ mod tests {
             &request("box", [16.0, 0.0, 0.0]),
             Some(&part),
             ROT,
+            PRIM_NAME,
             part.uuid,
             config(),
         );
@@ -1071,6 +1093,7 @@ mod tests {
             &request("box", [12.0, 0.0, 0.0]),
             Some(&part),
             quarter,
+            PRIM_NAME,
             part.uuid,
             config(),
         );
@@ -1142,6 +1165,7 @@ mod tests {
             &request("note", [0.0; 3]),
             Some(&part),
             ROT,
+            PRIM_NAME,
             part.uuid,
             config(),
         ) else {
@@ -1167,6 +1191,7 @@ mod tests {
             &request("box", [0.0; 3]),
             Some(&part),
             ROT,
+            PRIM_NAME,
             part.uuid,
             config(),
         ) else {
@@ -1189,6 +1214,7 @@ mod tests {
             &request("box", [1.0, 2.0, 3.0]),
             Some(&part),
             ROT,
+            PRIM_NAME,
             part.uuid,
             config,
         ) else {

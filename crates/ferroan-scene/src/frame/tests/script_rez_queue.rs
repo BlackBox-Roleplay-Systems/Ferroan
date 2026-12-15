@@ -75,11 +75,11 @@ fn rez_scene() -> (Scene, ScriptRezQueue) {
 /// order is the whole of the linkset.
 fn child_scene() -> (Scene, ScriptRezQueue) {
     let mut root = cube(ROOT, AT);
-    root.parts[0].name = "Prim".to_owned();
+    root.parts[0].name = "Root".to_owned();
     root.parts[0].owner_id = Uuid::from_u128(OWNER);
     let mut child = cube(HOST, AT);
     child.parts[0].shape.pcode = 9;
-    child.parts[0].name = "Prim".to_owned();
+    child.parts[0].name = "Child".to_owned();
     child.parts[0].owner_id = Uuid::from_u128(OWNER);
     child.parts[0].items = vec![object_item()];
     let parts = vec![root.parts.remove(0), child.parts.remove(0)];
@@ -449,5 +449,32 @@ fn a_no_copy_item_a_child_holds_is_rezzed_without_being_reported_consumed() {
             .map(|(part, _)| part.items.len()),
         Some(0),
         "the root never held it"
+    );
+}
+
+/// 6493 quotes `m_host.ParentGroup.Name`, and `SceneObjectGroup.Name` is
+/// `RootPart.Name` (`SceneObjectGroup.cs` 590-598, whose own comment says the
+/// name of an object grouping is always the same as its root part). For a
+/// script in a linkset child the two differ, and the failure text must name the
+/// root: the fixture's child is called "Child" and its root "Root", so reading
+/// the calling part's own name answers "Child" and fails here.
+#[test]
+fn the_groups_name_the_failure_text_quotes_is_the_roots() {
+    let (scene, mut queue) = child_scene();
+    let (caller, _got) = oneshot_pair();
+    scene.script_rez_call(request("box", AT), caller);
+    let (job, _reply) = queue.try_recv().expect("the admitted job");
+    assert_eq!(
+        job.group_name, "Root",
+        "6493 quotes ParentGroup.Name, which is the root part's name"
+    );
+    // The text the placement shouts from that field, composed the way
+    // `script_rez_place` composes it, so the two halves are checked together.
+    assert_eq!(
+        Refusal::RezFailed.error("box", &job.group_name, [12.5, 40.0, 23.0]),
+        Some(
+            "Object 'Root' is unable to create object 'box' at <12,40,23>. The object failed to rez"
+                .to_owned()
+        )
     );
 }

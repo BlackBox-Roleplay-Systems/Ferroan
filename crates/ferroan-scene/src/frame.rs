@@ -13105,18 +13105,32 @@ impl Scene {
         // no root, so the scene resolves it; a part the linkset does not place
         // has no rotated offset to add and keeps its own group position, which
         // is what a root part reads anyway.
-        let root_rotation = local_id
-            .and_then(|id| {
-                self.objects
-                    .script_part(self.objects.root_local(id).unwrap_or(id))
-            })
-            .map_or([0.0, 0.0, 0.0, 1.0], |root| root.rotation);
+        let root = local_id.and_then(|id| {
+            self.objects
+                .script_part(self.objects.root_local(id).unwrap_or(id))
+        });
+        let root_rotation = root
+            .as_ref()
+            .map_or([0.0, 0.0, 0.0, 1.0], |part| part.rotation);
+        // 6493 quotes `m_host.ParentGroup.Name`, and `SceneObjectGroup.Name` is
+        // `RootPart.Name` (`SceneObjectGroup.cs` 590–598), so the failure text
+        // names the caller's root and not the part the script lives in. The two
+        // differ for a linkset child, which is why the root is resolved here
+        // rather than read off the host.
+        let group_name = root.as_ref().map_or("", |part| part.name.as_str());
         let config = script_rez::RezConfig {
             bypass: self.objects.bypass_permissions(),
             propagate: self.objects.propagate_permissions(),
             die_at_edge: self.script_rez_die_at_edge.load(Ordering::Relaxed),
         };
-        match script_rez::checked(&request, host.as_ref(), root_rotation, source, config) {
+        match script_rez::checked(
+            &request,
+            host.as_ref(),
+            root_rotation,
+            group_name,
+            source,
+            config,
+        ) {
             script_rez::Stage::Refused(answer) => {
                 let _ = reply.send(answer);
             }
