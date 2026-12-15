@@ -46,7 +46,7 @@ classes over the six interfaces — is 168 members and buys nothing the recorder
 does not.
 
 `MainConsole.Instance` is installed before every construction and the static
-`Initialized` flag (`LLLoginService.cs` 51) is cleared, because
+`Initialized` flag (`LLLoginService.cs` 53) is cleared, because
 `RegisterCommands` (289–293) dereferences the console and the pin registers its
 commands once per process.
 

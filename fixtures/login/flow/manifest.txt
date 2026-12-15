@@ -11,7 +11,7 @@ then installed as DispatchProxy recorders over the pin's protected fields.
 That departs from the way Robust builds the service.
 
 MainConsole.Instance is installed before every construction and the static
-Initialized flag (LLLoginService.cs 51) is cleared, because RegisterCommands
+Initialized flag (LLLoginService.cs 53) is cleared, because RegisterCommands
 (289-293) dereferences the console and the pin registers once per process.
 
 Two members are fixed rather than captured, and both are not reproducible:

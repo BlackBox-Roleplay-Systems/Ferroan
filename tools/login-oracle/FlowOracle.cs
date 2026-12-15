@@ -46,7 +46,7 @@ using GridRegion = OpenSim.Services.Interfaces.GridRegion;
 /// <c>RegisterCommands</c> (289-293) dereferences <c>MainConsole.Instance</c>,
 /// a null static until something sets it (<c>MainConsole.cs</c> 30-39), so a
 /// recording console goes in before every construction and the static
-/// <c>Initialized</c> flag (51) is cleared, because the pin registers its
+/// <c>Initialized</c> flag (53) is cleared, because the pin registers its
 /// commands once per process.
 ///
 /// The god-kill's <c>grid_instant_message</c> and the <c>MessageUrl</c>
@@ -1991,7 +1991,7 @@ static class FlowOracle
         IReadOnlyList<(string Section, string Key, string Value)> memory)
     {
         // The pin registers its console commands once per process
-        // (LLLoginService.cs 289-293 and the static Initialized at 51), so the
+        // (LLLoginService.cs 289-293 and the static Initialized at 53), so the
         // flag is cleared and a fresh recording console installed for every
         // construction this mode makes.
         typeof(LLLoginService)
@@ -2279,7 +2279,7 @@ static class FlowOracle
         builder.Append("That departs from the way Robust builds the service.\n");
         builder.Append("\n");
         builder.Append("MainConsole.Instance is installed before every construction and the static\n");
-        builder.Append("Initialized flag (LLLoginService.cs 51) is cleared, because RegisterCommands\n");
+        builder.Append("Initialized flag (LLLoginService.cs 53) is cleared, because RegisterCommands\n");
         builder.Append("(289-293) dereferences the console and the pin registers once per process.\n");
         builder.Append("\n");
         builder.Append("Two members are fixed rather than captured, and both are not reproducible:\n");
