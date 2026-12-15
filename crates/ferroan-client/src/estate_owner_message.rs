@@ -51,7 +51,8 @@
 //   Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs
 //     (convertParamStringToBool 6491–6500, HandleEstateOwnerMessage
 //      11017–11042, the `setregioninfo` case at 11030–11039, the
-//      `estateaccessdelta` case at 11148–11152, and the
+//      `texturedetail` case at 11056–11073, the `textureheights` case at
+//      11074–11091, the `estateaccessdelta` case at 11148–11152, and the
 //      `refreshmapvisibility` case at 11290–11316)
 //   Source/OpenSim.Framework/IClientAPI.cs (SetEstateFlagsRequest 347–349)
 //   Source/OpenSim.Framework/Culture.cs (NumberFormatInfo 84–88)
@@ -74,9 +75,11 @@
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
-//! The estate owner message (260) methods this crate converts: the circuit
-//! decodes them and posts the converted arguments; the gate, the list and
-//! the replies are the region side's.
+//! The estate owner message (260) methods this crate converts: `setregioninfo`
+//! (Q616), the two terrain methods `texturedetail` and `textureheights` (Q621),
+//! `estateaccessdelta` (Q617) and `refreshmapvisibility` (Q740). The circuit
+//! decodes them and posts the converted arguments; the gate, the list and the
+//! replies are the region side's.
 //!
 //! `HandleEstateOwnerMessage` (LLClientView.cs 11017–11341) reads the method
 //! name and, for `setregioninfo`, gates on `CanIssueEstateCommand` and then
@@ -84,6 +87,13 @@
 //! arguments (IClientAPI.cs 347–349). This module is the conversion; the
 //! gate runs on the region side, where the staff state lives, and a gate
 //! failure is silent — no alert, no write — exactly as `None` posts nothing.
+//!
+//! The terrain methods (11056–11073 and 11074–11091) walk every parameter
+//! block instead of reading nine of them, and fire one event per block, so
+//! [`terrain_textures`] and [`terrain_heights`] answer the converted
+//! **prefix** of the walk: the blocks a throwing conversion left behind. What
+//! each block then writes — the four corners, the zero id, the viewer's PBR
+//! flag — is the region's, in `ferroan-scene`'s `terrain_handshake`.
 //!
 //! The `estateaccessdelta` case (LLClientView.cs 11148–11152, Q617) gates on
 //! the same `CanIssueEstateCommand(agentId, false)` and then converts
@@ -180,6 +190,103 @@ pub fn set_region_info(message: &msgs::EstateOwnerMessage) -> Option<SetRegionIn
         restrict_push_object: convert_param_string_to_bool(parameter(7)),
         allow_parcel_changes: convert_param_string_to_bool(parameter(8)),
     })
+}
+
+/// One `texturedetail` parameter block, converted
+/// (`LLClientView.cs` 11056–11073). The corner and the id are the two fields
+/// the pin's `SetEstateTerrainBaseTexture` (`EstateManagementModule.cs`
+/// 635–683) takes; the zero-id refusal, the PBR branch and the corner switch
+/// are the region's, where the viewer's flag and the staff state live.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TerrainTextureMessage {
+    /// `Convert.ToInt16(splitField[0])` (11065): the corner, 0 to 3.
+    pub corner: i16,
+    /// `new UUID(splitField[1])` (11066), the texture id.
+    pub texture: Uuid,
+}
+
+/// One `textureheights` parameter block (`LLClientView.cs` 11074–11091).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TerrainHeightsMessage {
+    /// `Convert.ToInt16(splitField[0])` (11083): the corner, 0 to 3.
+    pub corner: i16,
+    /// `Convert.ToSingle(splitField[1], en-US)` (11084), Elevation1.
+    pub low: f32,
+    /// `Convert.ToSingle(splitField[2], en-US)` (11085), Elevation2.
+    pub high: f32,
+}
+
+/// The `texturedetail` blocks of one (260) message, converted in the pin's
+/// order, or `None` when the method name is another one.
+///
+/// The pin walks every parameter block and fires the event per block
+/// (11059–11070), so one packet can carry several writes. A block whose
+/// `Split(' ')` does not give exactly two fields is skipped (11063) and the
+/// walk goes on; a conversion that throws escapes the `foreach`, so the
+/// blocks after it are not converted and the packet job logs and continues
+/// (`JobEngine.cs` 246–250) — the same silence [`set_region_info`] answers
+/// `None` for. The answer is therefore the converted **prefix**: the blocks
+/// before the throw, which the pin has already written by the time it escapes.
+pub fn terrain_textures(message: &msgs::EstateOwnerMessage) -> Option<Vec<TerrainTextureMessage>> {
+    if bytes_to_string(&message.method_data.method) != "texturedetail" {
+        return None;
+    }
+    let mut converted = Vec::new();
+    for block in message.param_list.as_slice() {
+        let fields = split_fields(&block.parameter);
+        if fields.len() != 2 {
+            continue;
+        }
+        let Some(corner) = int16_from_text(&fields[0]).ok() else {
+            break;
+        };
+        // 11066: `new(splitField[1])`, the OpenMetaverse constructor, which
+        // reads its head and ignores everything past it.
+        let Some(texture) = parse_uuid_ctor(&fields[1]) else {
+            break;
+        };
+        converted.push(TerrainTextureMessage { corner, texture });
+    }
+    Some(converted)
+}
+
+/// The `textureheights` blocks of one (260) message, converted in the pin's
+/// order, or `None` when the method name is another one.
+///
+/// The same walk as [`terrain_textures`] with three fields (11077–11089) and
+/// the two `Convert.ToSingle` conversions of 11084–11085.
+pub fn terrain_heights(message: &msgs::EstateOwnerMessage) -> Option<Vec<TerrainHeightsMessage>> {
+    if bytes_to_string(&message.method_data.method) != "textureheights" {
+        return None;
+    }
+    let mut converted = Vec::new();
+    for block in message.param_list.as_slice() {
+        let fields = split_fields(&block.parameter);
+        if fields.len() != 3 {
+            continue;
+        }
+        let Some(corner) = int16_from_text(&fields[0]).ok() else {
+            break;
+        };
+        let (Some(low), Some(high)) =
+            (single_en_us(&fields[1]).ok(), single_en_us(&fields[2]).ok())
+        else {
+            break;
+        };
+        converted.push(TerrainHeightsMessage { corner, low, high });
+    }
+    Some(converted)
+}
+
+/// `string.Split(' ')` (11059, 11081): the field decodes first, and every
+/// empty field stays, so `"0  1"` is three fields and `" 0 1"` is three with
+/// an empty first one. The separator is the space character only — a tab, a
+/// NUL and a U+00A0 do not split.
+fn split_fields(field: &[u8]) -> Vec<String> {
+    bytes_to_string(field)
+        .split(' ')
+        .map(str::to_owned)
+        .collect()
 }
 
 /// Whether a (260) message carries the `refreshmapvisibility` method
@@ -582,8 +689,14 @@ fn decimal_en_us(field: &[u8]) -> Result<Decimal, ConversionError> {
 /// (`"\u{3000}20"` throws where `str::trim` would take 20) while U+000B and
 /// U+000C parse.
 fn to_int16_plain(field: &[u8]) -> Result<i16, ConversionError> {
-    let text = bytes_to_string(field);
-    let trimmed = dotnet_trim(&text);
+    int16_from_text(&bytes_to_string(field))
+}
+
+/// [`to_int16_plain`] on a field the (260) terrain cases have already split
+/// (`LLClientView.cs` 11065 and 11083 read `splitField[0]`), so the decode is
+/// the same conversion the region-info parameter 6 runs.
+fn int16_from_text(text: &str) -> Result<i16, ConversionError> {
+    let trimmed = dotnet_trim(text);
     let (negative, digits) = match trimmed.as_bytes().first() {
         Some(b'-') => (true, &trimmed[1..]),
         Some(b'+') => (false, &trimmed[1..]),
@@ -603,15 +716,193 @@ fn to_int16_plain(field: &[u8]) -> Result<i16, ConversionError> {
     i16::try_from(value).map_err(|_| ConversionError::Overflow)
 }
 
+/// `Convert.ToSingle(field, Culture.NumberFormatInfo)`
+/// (`LLClientView.cs` 11084–11085): the `double` the en-US parse answers, cast
+/// to `float`. The grammar is [`parse_double_en_us`]'s, and the cast is the
+/// .NET explicit `double` to `float` conversion, which saturates to an
+/// infinity rather than throwing — `1e400` parses to `+∞` and casts to
+/// `+∞`, and the terrain method assigns it to a property whose clamp then
+/// answers the maximum (`EstateManagementModule.cs` 686–712,
+/// `RegionSettings.cs` 286–339).
+///
+/// A field that does not parse throws `FormatException`, which escapes the
+/// `foreach` as [`terrain_heights`] documents. There is no `OverflowException`
+/// on this path: the parse answers a `double`, whose range the cast only
+/// saturates.
+fn single_en_us(field: &str) -> Result<f32, ConversionError> {
+    Ok(parse_double_en_us(field)? as f32)
+}
+
+/// `Double.Parse` under `NumberStyles.Float | NumberStyles.AllowThousands` in
+/// the en-US culture, which is what [`single_en_us`] parses with: the field
+/// trims with the .NET parser's white set, takes one optional leading sign,
+/// one optional `e`/`E` exponent whose tail is an optional sign and digits to
+/// the end, a mantissa of ASCII digits with at most one dot, and group commas
+/// skipped only in the integer part and only after a digit. At least one digit
+/// is required. The `infinity` words and `inf` do not parse under these
+/// styles; the culture's symbol words are retried on `value.Trim()` when the
+/// grammar fails.
+///
+/// This is the same measured grammar
+/// `ferroan-region`'s `region_info_write` carries for the cap's String
+/// coercions, recorded in `fixtures/region-write/cases.txt`'s `coerce real
+/// String` rows and re-measured here by the `terrain260 single` rows. The
+/// copy stays in this crate because the (260) decode runs on the circuit and
+/// `ferroan-client` sits below `ferroan-region`; docs/found/Q621.md records
+/// it.
+fn parse_double_en_us(field: &str) -> Result<f64, ConversionError> {
+    // The symbol retry runs first: the two stages are disjoint, so the order
+    // is unobservable, and the fixture pins both sides of it.
+    if let Some(symbol) = parse_symbol_word(field) {
+        return Ok(symbol);
+    }
+    let text = dotnet_trim(field);
+    let (negative, rest) = match text.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, text.strip_prefix('+').unwrap_or(text)),
+    };
+    let (mantissa, exponent) = match rest.find(['e', 'E']) {
+        Some(index) => {
+            let (mantissa, tail) = rest.split_at(index);
+            let mut exponent = String::new();
+            let mut digits = &tail[1..];
+            if let Some(stripped) = digits.strip_prefix('-') {
+                exponent.push('-');
+                digits = stripped;
+            } else if let Some(stripped) = digits.strip_prefix('+') {
+                exponent.push('+');
+                digits = stripped;
+            }
+            if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+                return Err(ConversionError::Format);
+            }
+            exponent.push_str(digits);
+            (mantissa, Some(exponent))
+        }
+        None => (rest, None),
+    };
+    let mut digits = String::with_capacity(mantissa.len());
+    let mut saw_dot = false;
+    let mut integer_digits = 0_usize;
+    for character in mantissa.chars() {
+        if character.is_ascii_digit() {
+            digits.push(character);
+            if !saw_dot {
+                integer_digits += 1;
+            }
+        } else if character == '.' {
+            if saw_dot {
+                return Err(ConversionError::Format);
+            }
+            saw_dot = true;
+            digits.push('.');
+        } else if character == ',' {
+            // The lenient group separator: allowed in the integer part, only
+            // after a digit, and skipped rather than counted.
+            if saw_dot || integer_digits == 0 {
+                return Err(ConversionError::Format);
+            }
+        } else {
+            return Err(ConversionError::Format);
+        }
+    }
+    if !digits.chars().any(|character| character.is_ascii_digit()) {
+        return Err(ConversionError::Format);
+    }
+    let mut cleaned =
+        String::with_capacity(digits.len() + exponent.as_deref().map_or(0, |ex| ex.len() + 1) + 1);
+    if negative {
+        cleaned.push('-');
+    }
+    cleaned.push_str(&digits);
+    if let Some(exponent) = exponent {
+        cleaned.push('e');
+        cleaned.push_str(&exponent);
+    }
+    cleaned.parse::<f64>().map_err(|_| ConversionError::Format)
+}
+
+/// The symbol words .NET's `Double` parse retries when the number grammar
+/// fails, measured under en-US: the text `string.Trim()` — every
+/// `char.IsWhiteSpace` character, the set [`str::trim`] takes — minus one
+/// optional leading sign, matched against the culture's symbols. en-US
+/// `NaNSymbol` is `NaN` in any case and the sign does not change NaN;
+/// `PositiveInfinitySymbol` is U+221E, so the symbol alone answers
+/// +infinity and a leading sign flips it, and `NegativeInfinitySymbol`
+/// `-U+221E` is the signed match. `Infinity` and `inf` are not the en-US
+/// symbols and match nothing.
+fn parse_symbol_word(text: &str) -> Option<f64> {
+    let trimmed = text.trim();
+    let (negative, rest) = match trimmed.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, trimmed.strip_prefix('+').unwrap_or(trimmed)),
+    };
+    if rest.eq_ignore_ascii_case("nan") {
+        return Some(f64::NAN);
+    }
+    if rest == "\u{221E}" {
+        return Some(if negative {
+            f64::NEG_INFINITY
+        } else {
+            f64::INFINITY
+        });
+    }
+    None
+}
+
+/// `new UUID(text)` (11066), the OpenMetaverse constructor: skip leading
+/// ASCII spaces, then either 36 characters with hyphens at indexes 8, 13, 18
+/// and 23 or 32 hex digits, and ignore everything past that body. Braces, a
+/// `urn:uuid:` prefix, a tab and a body one character short all fail, which in
+/// the pin throws `FormatException` and ends the `foreach`.
+///
+/// The same rule `ferroan-services`' `dotnet::parse_uuid_ctor` and
+/// `ferroan-region`' `xmlrpc::construct_uuid` carry, measured on .NET 10
+/// against UtopiaSkye.OpenMetaverse.Types 1.2.9 and recorded in
+/// `fixtures/xmlrpc/literals.json`'s `uuid-constructor-spellings` case; the
+/// `terrain260 uuid` rows re-measure it here. The copy stays in this crate
+/// for the reason [`parse_double_en_us`] gives.
+fn parse_uuid_ctor(text: &str) -> Option<Uuid> {
+    let rest = text.trim_start_matches(' ');
+    let chars: Vec<char> = rest.chars().collect();
+    if chars.len() < 32 {
+        return None;
+    }
+    let hyphenated = chars[8] == '-';
+    let body_len = if hyphenated { 36 } else { 32 };
+    if chars.len() < body_len {
+        return None;
+    }
+    if hyphenated && (chars[13] != '-' || chars[18] != '-' || chars[23] != '-') {
+        return None;
+    }
+    let mut body = String::with_capacity(body_len);
+    for (index, character) in chars.into_iter().take(body_len).enumerate() {
+        let hyphen_slot = hyphenated && matches!(index, 8 | 13 | 18 | 23);
+        if !hyphen_slot && !character.is_ascii_hexdigit() {
+            return None;
+        }
+        body.push(character);
+    }
+    Uuid::parse_str(&body).ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        ConversionError, Decimal, EstateAccessDeltaMessage, SetRegionInfoMessage, bytes_to_string,
-        convert_param_string_to_bool, decimal_en_us, estate_access_delta, omv_uuid_ctor,
-        refresh_map_visibility, set_region_info, to_int16_plain,
+        ConversionError, Decimal, EstateAccessDeltaMessage, SetRegionInfoMessage,
+        TerrainHeightsMessage, TerrainTextureMessage, bytes_to_string,
+        convert_param_string_to_bool, decimal_en_us, estate_access_delta, int16_from_text,
+        omv_uuid_ctor, parse_uuid_ctor, refresh_map_visibility, set_region_info, single_en_us,
+        split_fields, terrain_heights, terrain_textures, to_int16_plain,
     };
     use ferroan_protocol::msgs;
     use uuid::Uuid;
+
+    /// The id the `terrain260` rows use, `b8d3965aad78bf43699bbff8eca6c975`.
+    fn texture_id() -> Uuid {
+        Uuid::parse_str("b8d3965a-ad78-bf43-699b-bff8eca6c975").unwrap()
+    }
 
     fn message(method: &[u8], params: &[&[u8]]) -> msgs::EstateOwnerMessage {
         let mut message = msgs::EstateOwnerMessage::default();
@@ -1592,5 +1883,326 @@ mod tests {
         }
         assert_eq!(uuid_rows, 13, "the fixture's uuid260 rows");
         assert_eq!(int16_rows, 16, "the fixture's convert260 int16 rows");
+    }
+    /// `string.Split(' ')` on a decoded field (`LLClientView.cs` 11062, 11080),
+    /// the fixture's `terrain260 split` rows. Every empty field stays, so a
+    /// doubled space is three fields and the block fails the `Length == 2` /
+    /// `Length == 3` test at 11063 and 11081 and is skipped; a leading space is
+    /// an empty first field, whose corner conversion throws.
+    #[test]
+    fn the_split_keeps_every_empty_field() {
+        let cases: &[(&str, &[&str])] = &[
+            (
+                "0 b8d3965aad78bf43699bbff8eca6c975",
+                &["0", "b8d3965aad78bf43699bbff8eca6c975"],
+            ),
+            ("0  1", &["0", "", "1"]),
+            (" 0 1", &["", "0", "1"]),
+            ("0", &["0"]),
+            ("0 1 2", &["0", "1", "2"]),
+            ("", &[""]),
+        ];
+        for (text, expected) in cases {
+            let fields = split_fields(text.as_bytes());
+            let got: Vec<&str> = fields.iter().map(String::as_str).collect();
+            assert_eq!(got, *expected, "{text:?}");
+        }
+    }
+
+    /// `Convert.ToInt16(splitField[0])` (11065, 11083), the single-argument
+    /// culture conversion, on the fixture's `terrain260 corner` rows, which
+    /// carry every case here: the ASCII white the parser trims and the U+00A0
+    /// and U+2003 it does not, the leading sign, the group comma it refuses,
+    /// and the two throws.
+    #[test]
+    fn the_corner_table_matches_the_pin() {
+        use ConversionError::{Format, Overflow};
+        let cases: &[(&str, Result<i16, ConversionError>)] = &[
+            ("0", Ok(0)),
+            ("1", Ok(1)),
+            ("2", Ok(2)),
+            ("3", Ok(3)),
+            ("4", Ok(4)),
+            ("-1", Ok(-1)),
+            ("007", Ok(7)),
+            (" 1 ", Ok(1)),
+            ("\t2", Ok(2)),
+            ("+2", Ok(2)),
+            ("32767", Ok(32767)),
+            ("-32768", Ok(-32768)),
+            ("1.0", Err(Format)),
+            ("2.0", Err(Format)),
+            ("32768", Err(Overflow)),
+            ("-32769", Err(Overflow)),
+            ("two", Err(Format)),
+            ("", Err(Format)),
+            (" ", Err(Format)),
+            ("5-", Err(Format)),
+            ("1,000", Err(Format)),
+            ("0x10", Err(Format)),
+            ("\u{A0}1", Err(Format)),
+            ("\u{2003} 2", Err(Format)),
+        ];
+        for (text, expected) in cases {
+            assert_eq!(int16_from_text(text), *expected, "{text:?}");
+        }
+    }
+
+    /// `Convert.ToSingle(splitField[n], Culture.NumberFormatInfo)` (11084-11085)
+    /// on the fixture's `terrain260 single` rows, which carry every case here:
+    /// the exponent, the lenient group commas, the culture's `NaN` and U+221E
+    /// symbol words and the words that are not its symbols, and the saturating
+    /// cast past the `float` range, which answers an infinity rather than
+    /// throwing.
+    #[test]
+    fn the_height_table_matches_the_pin() {
+        use ConversionError::Format;
+        let cases: &[(&str, Result<f32, ConversionError>)] = &[
+            ("0", Ok(0.0)),
+            ("10.5", Ok(10.5)),
+            ("-3.25", Ok(-3.25)),
+            ("1e2", Ok(100.0)),
+            ("1E2", Ok(100.0)),
+            ("1e-2", Ok(0.01)),
+            ("1,000", Ok(1000.0)),
+            ("1,00", Ok(100.0)),
+            (" 5 ", Ok(5.0)),
+            ("\t5", Ok(5.0)),
+            ("+5", Ok(5.0)),
+            ("1.0000000000000000000000000000001", Ok(1.0)),
+            ("1e400", Ok(f32::INFINITY)),
+            ("-1e400", Ok(f32::NEG_INFINITY)),
+            ("3.4028236e38", Ok(f32::INFINITY)),
+            ("3.4028237e38", Ok(f32::INFINITY)),
+            // The culture's infinity symbol, which the grammar refuses and the
+            // symbol retry takes, signed or not. Two of them concatenate into
+            // nothing, and `Infinity` and `inf` are not the en-US symbols.
+            ("\u{221E}", Ok(f32::INFINITY)),
+            ("-\u{221E}", Ok(f32::NEG_INFINITY)),
+            ("+\u{221E}", Ok(f32::INFINITY)),
+            ("\u{221E}\u{221E}", Err(Format)),
+            // The retry trims with `str::trim`, the whole Unicode white set,
+            // and takes one optional sign beside the symbol; interior white is
+            // not trimmed twice, so a sign separated from the symbol throws.
+            ("-\u{A0}nan", Err(Format)),
+            (",100", Err(Format)),
+            ("5-", Err(Format)),
+            ("-5-", Err(Format)),
+            ("Infinity", Err(Format)),
+            ("inf", Err(Format)),
+            ("-Infinity", Err(Format)),
+            ("", Err(Format)),
+            (" ", Err(Format)),
+            ("abc", Err(Format)),
+            ("0x10", Err(Format)),
+            ("1.5.5", Err(Format)),
+            ("\u{A0}5", Err(Format)),
+            ("5\u{2003}", Err(Format)),
+            ("\u{3000}5", Err(Format)),
+        ];
+        for (text, expected) in cases {
+            assert_eq!(single_en_us(text), *expected, "{text:?}");
+        }
+        // The culture's NaN symbol word, which the grammar refuses and the
+        // symbol retry takes, padded with the white the retry trims and the
+        // grammar's own white set refuses. `assert_eq!` on a NaN never holds,
+        // so these rows are asserted on the bit they answer.
+        for text in ["NaN", "nan", "\u{A0}NaN", "NaN\u{3000}", "\u{A0}-nan"] {
+            assert!(
+                single_en_us(text).is_ok_and(|value| value.is_nan()),
+                "{text}"
+            );
+        }
+    }
+
+    /// `new UUID(splitField[1])` (11066), the OpenMetaverse constructor, on the
+    /// fixture's `terrain260 uuid` rows: the head is read and the tail ignored,
+    /// and a body that is not 32 hex digits or 36 hyphenated ones throws.
+    #[test]
+    fn the_texture_id_table_matches_the_pin() {
+        let cases: &[(&str, Option<&str>)] = &[
+            (
+                "b8d3965aad78bf43699bbff8eca6c975",
+                Some("b8d3965a-ad78-bf43-699b-bff8eca6c975"),
+            ),
+            (
+                "B8D3965A-AD78-BF43-699B-BFF8ECA6C975",
+                Some("b8d3965a-ad78-bf43-699b-bff8eca6c975"),
+            ),
+            (
+                "b8d3965a-ad78-bf43-699b-bff8eca6c975",
+                Some("b8d3965a-ad78-bf43-699b-bff8eca6c975"),
+            ),
+            (
+                "00000000-0000-0000-0000-000000000000",
+                Some("00000000-0000-0000-0000-000000000000"),
+            ),
+            (
+                "00000000000000000000000000000000",
+                Some("00000000-0000-0000-0000-000000000000"),
+            ),
+            (
+                " b8d3965aad78bf43699bbff8eca6c975",
+                Some("b8d3965a-ad78-bf43-699b-bff8eca6c975"),
+            ),
+            (
+                "b8d3965aad78bf43699bbff8eca6c975 trailing",
+                Some("b8d3965a-ad78-bf43-699b-bff8eca6c975"),
+            ),
+            (
+                "b8d3965aad78bf43699bbff8eca6c9755",
+                Some("b8d3965a-ad78-bf43-699b-bff8eca6c975"),
+            ),
+            ("b8d3965aad78bf43699bbff8eca6c97", None),
+            ("{b8d3965a-ad78-bf43-699b-bff8eca6c975}", None),
+            ("urn:uuid:b8d3965a-ad78-bf43-699b-bff8eca6c975", None),
+            ("b8d3965a-ad78 bf43-699b-bff8eca6c975", None),
+            ("zzd3965aad78bf43699bbff8eca6c975", None),
+            ("", None),
+            (" ", None),
+            ("not a uuid", None),
+        ];
+        for (text, expected) in cases {
+            let got = parse_uuid_ctor(text).map(|id| id.to_string());
+            assert_eq!(got.as_deref(), *expected, "{text:?}");
+        }
+    }
+
+    /// The `texturedetail` walk (`LLClientView.cs` 11059-11070): every block of
+    /// two fields converts, a block of any other length is skipped and the walk
+    /// goes on, and a conversion that throws ends it — the pin's exception
+    /// escapes the `foreach`, so the blocks after it are never converted. The
+    /// answer is the converted prefix, which is what the pin has already fired
+    /// an event for by the time it escapes.
+    #[test]
+    fn texturedetail_converts_the_prefix_and_stops_at_the_throw() {
+        let first = b"0 b8d3965aad78bf43699bbff8eca6c975".to_vec();
+        let second = b"3 b8d3965aad78bf43699bbff8eca6c975".to_vec();
+        let after = b"1 b8d3965aad78bf43699bbff8eca6c975".to_vec();
+        let one_field = b"0".to_vec();
+        // Three fields whose first two both convert, so the length guard at
+        // 11063 is the only thing that skips the block. A longer block whose
+        // second field the constructor refuses (`0 1 2`) is skipped twice over
+        // and cannot tell `!= 2` from a guard that only refuses the short end.
+        let three_fields = b"9 b8d3965aad78bf43699bbff8eca6c975 tail".to_vec();
+        let bad_corner = b"two b8d3965aad78bf43699bbff8eca6c975".to_vec();
+        let bad_id = b"0 zzd3965aad78bf43699bbff8eca6c975".to_vec();
+
+        let params: Vec<&[u8]> = vec![&first, &one_field, &second, &three_fields];
+        assert_eq!(
+            terrain_textures(&message(b"texturedetail", &params)),
+            Some(vec![
+                TerrainTextureMessage {
+                    corner: 0,
+                    texture: texture_id(),
+                },
+                TerrainTextureMessage {
+                    corner: 3,
+                    texture: texture_id(),
+                },
+            ]),
+            "a block of the wrong length is skipped and the walk goes on"
+        );
+
+        let params: Vec<&[u8]> = vec![&first, &bad_corner, &after];
+        assert_eq!(
+            terrain_textures(&message(b"texturedetail", &params)),
+            Some(vec![TerrainTextureMessage {
+                corner: 0,
+                texture: texture_id(),
+            }]),
+            "a corner that throws ends the walk"
+        );
+
+        let params: Vec<&[u8]> = vec![&bad_id, &first];
+        assert_eq!(
+            terrain_textures(&message(b"texturedetail", &params)),
+            Some(Vec::new()),
+            "an id the constructor refuses ends the walk before the first push"
+        );
+
+        // A packet with no blocks at all converts to nothing, which the
+        // circuit's `!is_empty()` guard does not post.
+        assert_eq!(
+            terrain_textures(&message(b"texturedetail", &[])),
+            Some(Vec::new())
+        );
+        // Another method name converts nothing, and neither method answers for
+        // the other's name.
+        assert!(terrain_textures(&message(b"setregioninfo", &[&first])).is_none());
+        assert!(terrain_heights(&message(b"texturedetail", &[&first])).is_none());
+        assert!(terrain_textures(&message(b"textureheights", &[&first])).is_none());
+    }
+
+    /// The `textureheights` walk (`LLClientView.cs` 11077-11089), with three
+    /// fields and two `Convert.ToSingle` conversions. The two heights a packet
+    /// can produce that are not finite numbers ride through: `nan` is the
+    /// culture's symbol word and `1e400` saturates past the `float` range, and
+    /// the estate module's elevation properties clamp both to the maximum
+    /// (`fixtures/region-write/cases.txt`, `terrain260 heights low_nan` and
+    /// `high_infinite`).
+    #[test]
+    fn textureheights_converts_the_prefix_and_stops_at_the_throw() {
+        let first = b"0 11.5 61.25".to_vec();
+        let second = b"3 -3.25 90".to_vec();
+        let after = b"1 1 2".to_vec();
+        let two_fields = b"0 1".to_vec();
+        // Four fields whose first three all convert, shaped for the reason
+        // `three_fields` has above: the guard at 11081 must be the only thing
+        // that skips the block, or a guard refusing only the short end passes.
+        let four_fields = b"0 1 2 3".to_vec();
+        let bad_height = b"0 11.5 abc".to_vec();
+        let bad_corner = b"two 1 2".to_vec();
+
+        let params: Vec<&[u8]> = vec![&first, &two_fields, &second, &four_fields];
+        assert_eq!(
+            terrain_heights(&message(b"textureheights", &params)),
+            Some(vec![
+                TerrainHeightsMessage {
+                    corner: 0,
+                    low: 11.5,
+                    high: 61.25,
+                },
+                TerrainHeightsMessage {
+                    corner: 3,
+                    low: -3.25,
+                    high: 90.0,
+                },
+            ]),
+            "a block of the wrong length is skipped and the walk goes on"
+        );
+
+        let params: Vec<&[u8]> = vec![&first, &bad_corner, &after];
+        assert_eq!(
+            terrain_heights(&message(b"textureheights", &params)),
+            Some(vec![TerrainHeightsMessage {
+                corner: 0,
+                low: 11.5,
+                high: 61.25,
+            }]),
+            "a corner that throws ends the walk"
+        );
+
+        let params: Vec<&[u8]> = vec![&bad_height, &first];
+        assert_eq!(
+            terrain_heights(&message(b"textureheights", &params)),
+            Some(Vec::new()),
+            "a height that throws ends the walk before the first push"
+        );
+
+        let symbol = b"0 nan 1e400".to_vec();
+        let params: Vec<&[u8]> = vec![&symbol];
+        let converted = terrain_heights(&message(b"textureheights", &params))
+            .expect("the symbol word parses")
+            .pop()
+            .expect("one block converts");
+        assert!(converted.low.is_nan(), "nan is the culture's symbol word");
+        assert_eq!(converted.high, f32::INFINITY, "1e400 saturates");
+
+        assert!(terrain_heights(&message(b"texturecommit", &[&first])).is_none());
+        assert_eq!(
+            terrain_heights(&message(b"textureheights", &[])),
+            Some(Vec::new())
+        );
     }
 }
