@@ -99,6 +99,7 @@ jobs:
           cargo xtask linkset-data verify
           cargo xtask oar-parcels verify
           cargo xtask parcel-props verify
+          cargo xtask return verify
           cargo xtask oar-assets verify
           cargo xtask oar-settings verify
           cargo xtask raw32 verify
@@ -116,6 +117,7 @@ jobs:
           cargo xtask xmlrpc verify
           cargo xtask wind verify
           cargo xtask region-write verify
+          cargo xtask estate-access verify
           cargo xtask offlineim parsers-verify
           cargo xtask sit-oracle verify
           cargo xtask sit-height verify
