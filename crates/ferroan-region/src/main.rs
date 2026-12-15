@@ -2338,6 +2338,12 @@ fn set_terrain_heights(
 /// here, and the pin's `foreach` over an empty `ParamList` fires no event and
 /// queues nothing either (`LLClientView.cs` 11059, 11077).
 ///
+/// The packet's blocks are cut to `region.terrain-blocks` before the job is
+/// built, so one packet cannot put more than that many saves and fan-outs on
+/// this worker (`region_info_write::cut_terrain_writes`,
+/// `docs/LIMITS.md`). The cut keeps the packet's prefix, which is the pin's
+/// own semantics at the throw, and reports the count the wire carried.
+///
 /// A full queue drops the job as the pin's packet queue drops one when it is
 /// full (`JobEngine.cs` 206-214) and reports the bound under the id the
 /// region-info write already reports (`region.info-writes`, `docs/LIMITS.md`):
@@ -2350,6 +2356,7 @@ fn queue_terrain_writes(
     jobs: mpsc::Sender<ferroan_region::region_info_write::RegionWriteJob>,
     writes: Vec<ferroan_scene::TerrainWrite>,
 ) -> SceneAnswer {
+    let writes = ferroan_region::region_info_write::cut_terrain_writes(writes);
     let job = ferroan_region::region_info_write::RegionWriteJob::Terrain(
         ferroan_region::region_info_write::TerrainWriteJob { writes },
     );
@@ -4533,6 +4540,97 @@ mod tests {
             answer,
             SceneAnswer::Ready(Ok(SceneReply::Applied))
         ));
+    }
+
+    /// The first-pass review's heights finding through the funnel the
+    /// circuit's post reaches: a packet past `region.terrain-blocks` queues the
+    /// bound's worth of blocks and no more (`set_terrain_heights` and
+    /// `set_terrain_textures` → `queue_terrain_writes` → [`TerrainWriteJob`]),
+    /// in the packet's own order, and still answers Applied behind the gate.
+    /// The cut itself is proven in `region_info_write.rs`; this one proves the
+    /// production funnel runs it, which a funnel that forgot the call would
+    /// not, that the queue carries the prefix rather than the tail, and that
+    /// both of the packet's methods go through it.
+    #[test]
+    fn a_terrain_packet_past_the_block_bound_queues_the_bound() {
+        use ferroan_client::{TerrainHeightsMessage, TerrainTextureMessage};
+        use ferroan_region::region_info_write::{
+            RegionWriteJob, TERRAIN_BLOCKS_PER_PACKET, TerrainWriteJob,
+        };
+        use ferroan_scene::TerrainWrite;
+
+        let owner = Uuid::from_u128(42);
+        let gate = estate_gate(owner);
+        // The wire's own worst case for `textureheights`: `"0 0 0"` converts at
+        // five bytes, so the 4089 bytes a plain 4096-byte datagram leaves carry
+        // about 800 of them (docs/found/Q621.md's block-count bullet).
+        let heights: Vec<TerrainHeightsMessage> = (0..800)
+            .map(|index| TerrainHeightsMessage {
+                corner: (index % 4) as i16,
+                low: index as f32,
+                high: index as f32 + 1.0,
+            })
+            .collect();
+
+        let (jobs, mut inbox) = mpsc::channel(4);
+        let answer = set_terrain_heights(jobs, gate.clone(), owner, heights);
+        assert!(
+            matches!(answer, SceneAnswer::Ready(Ok(SceneReply::Applied))),
+            "the cut packet still answers Applied, as the pin's packet does"
+        );
+        let Ok(RegionWriteJob::Terrain(TerrainWriteJob { writes })) = inbox.try_recv() else {
+            panic!("the packet queued");
+        };
+        assert_eq!(
+            writes.len(),
+            TERRAIN_BLOCKS_PER_PACKET,
+            "the queued job carries the bound's blocks, not the packet's"
+        );
+        assert_eq!(
+            writes,
+            (0..TERRAIN_BLOCKS_PER_PACKET)
+                .map(|index| TerrainWrite::Heights {
+                    corner: (index % 4) as i32,
+                    low: index as f32,
+                    high: index as f32 + 1.0,
+                })
+                .collect::<Vec<_>>(),
+            "the queued job carries the packet's own prefix in its own order"
+        );
+
+        // The cut is in the funnel and not in one caller: a `texturedetail`
+        // packet past the bound is cut in the same place, into its own prefix,
+        // so a cut moved into `set_terrain_heights` fails here. The viewer
+        // registered no caps, so 640 reads false and the writes carry the
+        // classic set's flag.
+        let textures: Vec<TerrainTextureMessage> = (0..200)
+            .map(|index| TerrainTextureMessage {
+                corner: (index % 4) as i16,
+                texture: Uuid::from_u128(0x6210 + index as u128),
+            })
+            .collect();
+        let caps = CapsRegistry::new("http://127.0.0.1:9").unwrap();
+        let (jobs, mut inbox) = mpsc::channel(4);
+        set_terrain_textures(jobs, gate, &caps, owner, textures);
+        let Ok(RegionWriteJob::Terrain(TerrainWriteJob { writes })) = inbox.try_recv() else {
+            panic!("the textures packet queued");
+        };
+        assert_eq!(
+            writes.len(),
+            TERRAIN_BLOCKS_PER_PACKET,
+            "the textures packet is cut in the same funnel"
+        );
+        assert_eq!(
+            writes,
+            (0..TERRAIN_BLOCKS_PER_PACKET)
+                .map(|index| TerrainWrite::Texture {
+                    corner: (index % 4) as i32,
+                    texture: Uuid::from_u128(0x6210 + index as u128),
+                    pbr: false,
+                })
+                .collect::<Vec<_>>(),
+            "the textures packet keeps its own prefix in its own order"
+        );
     }
 
     /// The first-pass review's Q621 finding, as a test. The pin gates both

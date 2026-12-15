@@ -293,6 +293,13 @@ pub const REGION_INFO_TEXT: &str = "region.info-text";
 /// path writes synchronously on the HTTP thread and its (260) path runs on the
 /// client's 5000-job packet queue, so the bound is Ferroan's own.
 pub const REGION_INFO_WRITES: &str = "region.info-writes";
+/// Converted blocks one (260) terrain packet may put on the write queue
+/// (`region.terrain-blocks`, Q621). The pin's `foreach` over a packet's
+/// parameter blocks (`LLClientView.cs` 11059, 11077) fires one event per
+/// block and each handler saves and fans out (`EstateManagementModule.cs`
+/// 681-683, 710-712), with no bound on the count beyond the wire. Ferroan
+/// keeps the packet's prefix and cuts the rest, reporting here.
+pub const REGION_TERRAIN_BLOCKS: &str = "region.terrain-blocks";
 /// Entries one damage batch may hold (`region.damage-batch`, Q572). The pin's
 /// `ApplyDamage` takes a `List<DamageEntry>` with no cap; the only batches it
 /// builds are the physics frame's, one entry per contact, which

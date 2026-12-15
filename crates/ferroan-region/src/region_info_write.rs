@@ -115,9 +115,11 @@
 //! later save would carry the earlier one's fields back. One worker keeps the
 //! two serialized, and the pin's own order within a packet: the `foreach` at
 //! `LLClientView.cs` 11059 and 11077 fires one event per parameter block, so
-//! one packet is several writes, each with its own save and handshake.
-//! [`RegionWriteJob`] is what the queue carries; the module keeps its name
-//! because the worker, the bound and the row are the region-info write's.
+//! one packet is several writes, each with its own save and handshake, and
+//! [`TERRAIN_BLOCKS_PER_PACKET`] bounds how many one packet may carry onto
+//! this worker. [`RegionWriteJob`] is what the queue carries; the module keeps
+//! its name because the worker, the bound and the row are the region-info
+//! write's.
 //!
 //! # Divergences
 //!
@@ -131,11 +133,13 @@
 //! no row to modify skips the save; and the `Date` coercion models
 //! `(int)(uint)TotalSeconds` through the measured .NET saturations.
 //! [docs/found/Q621.md](../../../docs/found/Q621.md) adds the terrain tail's
-//! two: `TriggerRegionInfoChange()` is left out of it because the event's only
-//! subscriber is covenant-only and a terrain write does not change the
-//! covenant, and the fan-out rides the task outbox because the pin's
+//! three: `TriggerRegionInfoChange()` is left out of it because the event's
+//! only subscriber is covenant-only and a terrain write does not change the
+//! covenant; the fan-out rides the task outbox because the pin's
 //! `ThrottleOutPacketType.Unknown` (`LLClientView.cs` 1049) is not a category
-//! this circuit models.
+//! this circuit models; and a packet past [`TERRAIN_BLOCKS_PER_PACKET`] has
+//! its tail cut and reports `region.terrain-blocks`, where the pin fires one
+//! event per block with no bound beyond the wire.
 
 use std::sync::{Arc, OnceLock};
 
@@ -144,7 +148,7 @@ use ferroan_client::{
     CapAnswer, CapExchange, CapService, SetRegionInfoMessage, TerrainHeightsMessage,
     TerrainTextureMessage,
 };
-use ferroan_diag::{Kind, REGION_INFO_WRITES, refuse};
+use ferroan_diag::{Action, Hit, Kind, REGION_INFO_WRITES, REGION_TERRAIN_BLOCKS, hit, refuse};
 use ferroan_llsd::{Llsd, Map, from_binary, from_notation, from_xml};
 use ferroan_scene::{
     RegionInfoWrite, SettingsSource, TerrainApplied, TerrainFrame, TerrainSettings, TerrainWrite,
@@ -169,6 +173,61 @@ const DEFAULT_MIME: &str = "text/html;charset=UTF-8";
 /// the frame, the store and the fan-out, and a region that queues past this
 /// is refusing writes rather than letting the frame answer drift.
 pub const WRITE_QUEUE: usize = 16;
+
+/// Converted blocks one (260) terrain packet may put on the queue, with the
+/// `region.terrain-blocks` readout (`docs/LIMITS.md`).
+///
+/// [`WRITE_QUEUE`] bounds the *jobs* on this worker and one packet is one job,
+/// so it says nothing about how much work one job carries. The pin's `foreach`
+/// fires one event per parameter block (`LLClientView.cs` 11059, 11077) and
+/// each handler runs `Save()`, `TriggerRegionInfoChange()` and
+/// `sendRegionHandshakeToAll()` (`EstateManagementModule.cs` 681-683,
+/// 710-712), so one packet is N writes, N saves and N fan-outs here too, and
+/// the pin's only bound on N is the wire: `udp.datagram` (4096 bytes) leaves
+/// about 800 converting `textureheights` blocks and about 110 `texturedetail`
+/// ones ([docs/found/Q621.md](../../../docs/found/Q621.md)'s block-count
+/// bullet). Each of Ferroan's blocks costs this worker one settings read and
+/// one settings write ([`save_terrain_row`]) plus one fan-out to every open
+/// viewer, where the pin's `Save()` writes from memory, so the unbounded
+/// packet is the worse of the two and it queues ahead of the region-info
+/// writes behind it.
+///
+/// Both handlers address four corners, 0 to 3, and refuse the rest at their
+/// `default: return;` (`EstateManagementModule.cs` 656-657, 676-677,
+/// 706-707), so a packet a viewer's terrain tool sends carries one block per
+/// corner. This bound is sixteen times that and below both wire worst cases,
+/// so it never reaches a packet a viewer sends and one a hostile estate owner
+/// can send costs a twelfth of what the wire allows. It is Ferroan's own, as
+/// [`WRITE_QUEUE`] is: the pin has no bound here.
+pub const TERRAIN_BLOCKS_PER_PACKET: usize = 64;
+
+/// Cut one packet's converted blocks to [`TERRAIN_BLOCKS_PER_PACKET`], keeping
+/// the packet's order, and report the cut under `region.terrain-blocks`.
+///
+/// The cut runs before the job is queued, so the worker never sees a packet
+/// past the bound and every block a job carries is one it writes, saves and
+/// resends. A packet the bound does not reach is returned untouched and
+/// reports nothing. The readout's observed value is the count the packet
+/// carried rather than the bound, because that is the number the wire put
+/// here, and the action is [`Action::Truncate`]: the packet's prefix survives
+/// and its tail is cut, which is the pin's own prefix semantics at the throw
+/// (`docs/found/Q621.md`'s one-packet-is-several-writes bullet) applied to a
+/// packet the bound refuses to carry whole.
+pub fn cut_terrain_writes(writes: Vec<TerrainWrite>) -> Vec<TerrainWrite> {
+    if writes.len() <= TERRAIN_BLOCKS_PER_PACKET {
+        return writes;
+    }
+    hit(&Hit {
+        id: REGION_TERRAIN_BLOCKS,
+        kind: Kind::Hard,
+        configured: TERRAIN_BLOCKS_PER_PACKET as u64,
+        observed: u64::try_from(writes.len()).unwrap_or(u64::MAX),
+        action: Action::Truncate,
+        route: "terrain",
+        agent_id: None,
+    });
+    writes.into_iter().take(TERRAIN_BLOCKS_PER_PACKET).collect()
+}
 
 /// One queued write.
 pub struct RegionInfoWriteJob {
@@ -2595,6 +2654,102 @@ mod tests {
             before.terrain_height_ranges[1]
         );
         drop(dir);
+    }
+
+    /// How many times a limit id has reported in this process, read from
+    /// `ferroan_diag::metrics()`, in the shape the crate's groups tests use
+    /// (`groups.rs`'s own helper). The rendered ring is not the evidence:
+    /// `ferroan_diag` logs at most one line per id per `RATE_INTERVAL` and
+    /// counts the rest as suppressed, while `count_hit` runs before that check
+    /// in `finish_record` and always increments, so a second report of the same
+    /// id leaves no line to find.
+    fn limit_hits(id: &str, action: &str) -> u64 {
+        let needle = format!("ferroan_limit_hits_total{{limit=\"{id}\",action=\"{action}\"}} ");
+        ferroan_diag::metrics()
+            .lines()
+            .find_map(|line| line.strip_prefix(&needle)?.parse().ok())
+            .unwrap_or(0)
+    }
+
+    /// The tests below are the only ones in this crate that move the
+    /// `region.terrain-blocks` counter, and libtest runs their bodies in
+    /// parallel against one process-global diagnostics state, so they share
+    /// this mutex: a cut from one landing between another's `before` snapshot
+    /// and its re-read would satisfy the counter delta even when that read
+    /// never reported. Each holds the guard for its whole body.
+    static TERRAIN_BLOCKS_SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn lock_terrain_blocks_serial() -> std::sync::MutexGuard<'static, ()> {
+        TERRAIN_BLOCKS_SERIAL
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+    }
+
+    /// One converting `textureheights` block, `index` counting from the
+    /// packet's first. The corner cycles over the pin's four, so a cut that
+    /// reordered the packet would be visible in the kept prefix's corners.
+    fn terrain_block(index: usize) -> TerrainWrite {
+        TerrainWrite::Heights {
+            corner: (index % 4) as i32,
+            low: index as f32,
+            high: index as f32 + 1.0,
+        }
+    }
+
+    /// A packet past [`TERRAIN_BLOCKS_PER_PACKET`] is cut to the bound before
+    /// it is queued and the cut reports (Q621, the first-pass review's heights
+    /// finding). The pin's `foreach` (11059, 11077) fires one event per
+    /// parameter block and each handler saves and fans out
+    /// (`EstateManagementModule.cs` 681-683, 710-712), with no bound on the
+    /// count beyond the wire, so one 4096-byte `textureheights` datagram can
+    /// carry about 800 converting blocks and each would cost this worker a
+    /// settings read-modify-write plus a fan-out to every open viewer while the
+    /// region-info writes queued behind it wait. The kept blocks are the
+    /// packet's own prefix in its own order.
+    ///
+    /// The 800 is the wire's own worst case, not an invented one: `"0 0 0"`
+    /// converts at five bytes, so the 4089 bytes a plain 4096-byte datagram
+    /// leaves carry about 800 of them (docs/found/Q621.md bullet 16).
+    #[test]
+    fn a_packet_past_the_block_bound_is_cut_and_reports() {
+        let _serial = lock_terrain_blocks_serial();
+        let packet: Vec<TerrainWrite> = (0..800).map(terrain_block).collect();
+        let expected: Vec<TerrainWrite> =
+            (0..TERRAIN_BLOCKS_PER_PACKET).map(terrain_block).collect();
+        let before = limit_hits(ferroan_diag::REGION_TERRAIN_BLOCKS, "truncate");
+        let kept = cut_terrain_writes(packet);
+        assert_eq!(
+            kept.len(),
+            TERRAIN_BLOCKS_PER_PACKET,
+            "the cut leaves the bound's worth of blocks, not the packet's"
+        );
+        assert_eq!(
+            kept, expected,
+            "the kept blocks are the packet's own prefix in its own order"
+        );
+        assert!(
+            limit_hits(ferroan_diag::REGION_TERRAIN_BLOCKS, "truncate") > before,
+            "the cut reports through region.terrain-blocks"
+        );
+    }
+
+    /// A packet the bound does not reach is kept whole and reports nothing, so
+    /// the bound is a capacity and not a charge every packet pays. The case is
+    /// the bound's own size, which is what an off-by-one cutting at one fewer
+    /// would fail here, and a viewer's four-corner packet is well inside it.
+    #[test]
+    fn a_packet_within_the_block_bound_is_kept_whole_and_silent() {
+        let _serial = lock_terrain_blocks_serial();
+        let packet: Vec<TerrainWrite> = (0..TERRAIN_BLOCKS_PER_PACKET).map(terrain_block).collect();
+        let expected = packet.clone();
+        let before = limit_hits(ferroan_diag::REGION_TERRAIN_BLOCKS, "truncate");
+        let kept = cut_terrain_writes(packet);
+        assert_eq!(kept, expected, "a packet at the bound is kept whole");
+        assert_eq!(
+            limit_hits(ferroan_diag::REGION_TERRAIN_BLOCKS, "truncate"),
+            before,
+            "a packet at the bound reports nothing"
+        );
     }
 
     /// The pin's `Save()` (565, 628) persists the whole in-memory
