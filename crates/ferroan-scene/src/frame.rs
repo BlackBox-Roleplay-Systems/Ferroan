@@ -2074,6 +2074,15 @@ pub(crate) enum Request {
     ScheduleRezFollow {
         reply: oneshot::Sender<()>,
     },
+    /// Rewind the region-start stamp so the autoreturn sweep sees a region
+    /// that started `seconds` ago (Q707). Test-only: a box the region
+    /// admitted at startup carries no `Rezzed` entry, and the sweep measures
+    /// its age against this stamp.
+    #[cfg(test)]
+    AgeRegionStart {
+        seconds: i64,
+        reply: oneshot::Sender<()>,
+    },
 }
 
 /// One part's render-material state as the recording's state lines carry it
@@ -3949,6 +3958,18 @@ impl TerrainFrame {
     ) -> Result<Pending<()>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::InstallBackup { policy, reply })?;
+        Ok(answer)
+    }
+
+    /// Test-only (Q707): rewinds the region-start stamp the run loop wrote at
+    /// its top — `Scene.m_unixStartTime`, the instant a startup-admitted
+    /// box's autoreturn age is measured against — to `seconds` ago. The
+    /// sweep's own "now" reads the host clock, so a test that injects a
+    /// wall-clock instant here would skew the two apart and must not.
+    #[cfg(test)]
+    pub fn age_region_start(&self, seconds: i64) -> Result<Pending<()>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::AgeRegionStart { seconds, reply })?;
         Ok(answer)
     }
 
@@ -8092,6 +8113,16 @@ fn answer(
         Request::ScheduleRezFollow { reply } => {
             scene.rez_follow_hold = false;
             scene.schedule_rez_follow_ups(true);
+            let _ = reply.send(());
+        }
+        #[cfg(test)]
+        Request::AgeRegionStart { seconds, reply } => {
+            // The run loop's top stamps this before the first frame (the
+            // `Scene.Start` `m_unixStartTime` write); the rewind reads the
+            // same clock and moves the stamp back. No wall-clock override
+            // belongs in an autoreturn test: the sweep's "now" is the host
+            // clock the `Rezzed` stamps read, not the injected instant.
+            scene.unix_start = scene.wall_now().secs.saturating_sub(seconds);
             let _ = reply.send(());
         }
     }
@@ -19921,9 +19952,16 @@ impl Scene {
                 return;
             };
             self.objects.commit_solo(member, meta);
+            // `SceneGraph.DuplicateObject` 2202: the copy's root carries
+            // `Rezzed = DateTime.UtcNow`, so the duplicate ages from its
+            // creation and not from the region's start (Q707). The commit
+            // retires any entry under the fresh id first; the stamp lands after
+            // it.
+            self.objects.stamp_rezzed(root);
             return;
         }
         self.objects.commit_link(members, meta);
+        self.objects.stamp_rezzed(root);
     }
 
     /// One planned part as a commit member: the live block revised onto the
@@ -20082,6 +20120,14 @@ impl Scene {
         if !crate::persist::periodic_due(self.backup.periodic, frames, self.backup.every_n_frames) {
             return;
         }
+        // The pin's `Backup(false)` runs `TriggerOnBackup` — every group's
+        // `ProcessBackup`, the autoreturn block ahead of the persistence one
+        // for each group — and drains the return record after it
+        // (`Scene.cs` 2171-2231). The sweep is the first half over the roots;
+        // the batch below is the persistence half, and an autoreturned root
+        // leaves the scene before it, so this pass does not store it either,
+        // as the block's `return` (3284) does.
+        self.autoreturn_sweep();
         let mut clock = crate::viewer_cache::utc_ticks;
         let prepared = self.objects.collect_backup(
             crate::viewer_cache::utc_ticks(),
@@ -20096,6 +20142,143 @@ impl Scene {
             let offers: Vec<Offer> = full.into_iter().map(Offer::Full).collect();
             self.offer_edit(&offers);
         }
+    }
+
+    /// `ProcessBackup`'s autoreturn block (`SceneObjectGroup.cs` 3246-3285 at
+    /// Pin10, 3186-3224 at Pin9 — the block is byte-identical at both), the
+    /// sweep the periodic backup pass runs before it queues its batch
+    /// (P5.8b, Q707). The eligibility decision is
+    /// [`persist::autoreturn_eligible`](crate::persist::autoreturn_eligible);
+    /// the preamble guards are the block's own returns, read per root.
+    ///
+    /// The pin reaches the block through `Backup(false)` → `TriggerOnBackup` →
+    /// each subscribed group (`Scene.cs` 2171-2184 behind the frame gate at
+    /// 1880-1882), and the subscription is the `Backup` flag: an attachment is
+    /// never subscribed (`AttachToBackup` returns at `SceneObjectGroup.cs`
+    /// 2360-2362), so no attached group autoreturns. The enumeration is
+    /// [`StoredScene::return_candidates`](crate::stored_scene::StoredScene::return_candidates)'s —
+    /// the stored and runtime roots, hidden and link members gone — with the
+    /// preamble's guards over them: `inTransit` (3232), `UUID.IsZero()`
+    /// (3232) and `TemporaryOnRez` (3238). `IsDeleted` has no scene-graph
+    /// counterpart here: a root Ferroan still holds is a root the pin's graph
+    /// holds, and a deleted group left the scene before its store delete
+    /// queued. The three scene gates (3246-3248) hold whenever the periodic
+    /// pass runs — the loop is up, the prims are admitted and the region is
+    /// not shutting down — and the shutdown batch never sweeps, as the pin's
+    /// `!ShuttingDown` gate leaves autoreturn "till next restart".
+    ///
+    /// An eligible root leaves through [`Self::return_objects`] with a nil
+    /// agent: the pin's `DeRezObjects(null, [RootPart.LocalId], UUID.Zero,
+    /// DeRezAction.Return, UUID.Zero, false)` (3281-3282), whose null-client
+    /// route skips the permission decision and adds the group unasked
+    /// (`Scene.Inventory.cs` 2982-2985). The `AddReturn` the block makes
+    /// beside it (3280) records the return for the `Backup` drain's instant
+    /// message; that record stays deferred as Q657 left it, and the target the
+    /// pin would record — `OwnerID`, or `LastOwnerID` when the owner equals
+    /// the group — is the item owner the take path resolves for the Return
+    /// action (`CreateItemForObject` 748-767, `take.rs`'s `plan_bundles`), so
+    /// the folder evidence rides the job (docs/found/Q707.md). The pin's
+    /// `DetachFromBackup` (3277) has no subscription left to drop: the take
+    /// path's removal retires the root, and `remove_group` retires its maps.
+    ///
+    /// One pass can make many eligible roots and each leaves on its own job,
+    /// as the pin's per-group `DeleteToInventory` holder does; the
+    /// `region.take-jobs` bound refuses the rest of a pass that outruns the
+    /// queue, and a refused root stays eligible and rides the next due frame.
+    /// The pin's queue is unbounded (`docs/found/Q657.md`); its per-root
+    /// outcome — the copy, the kill and the store delete — is the same.
+    fn autoreturn_sweep(&mut self) {
+        // No land loaded: the pin's `GetLandObject` answers nothing over no
+        // channel, and no parcel carries an `OtherCleanTime` to read.
+        let Some(parcels) = self.parcels.clone() else {
+            return;
+        };
+        let now = crate::viewer_cache::utc_ticks();
+        // A restored group's `Rezzed` is its restore time — the no-arg part
+        // constructor's `DateTime.UtcNow` (`SceneObjectPart.cs` 461, the
+        // constructor the region restore code calls) — and the region's start
+        // is the nearest instant Ferroan holds: `Scene.m_unixStartTime`
+        // (`Scene.cs` 1657), stamped at the run loop's top before the first
+        // frame. Its seconds domain moves onto the sweep's clock through
+        // `unix_secs_ticks`; the raw product would sit some five and a half
+        // thousand years before now and age every restored box out at once.
+        let start = crate::viewer_cache::unix_secs_ticks(self.unix_start);
+        let mut eligible: Vec<crate::parcels::returning::ReturnCandidate> = Vec::new();
+        for candidate in self.objects.return_candidates() {
+            if candidate.attachment || self.objects.in_transit(candidate.root) {
+                continue;
+            }
+            let Some(view) = self.objects.view(candidate.root) else {
+                continue;
+            };
+            if view.part.uuid.is_nil() {
+                continue;
+            }
+            if self.objects.root_is_temporary(candidate.root) == Some(true) {
+                continue;
+            }
+            // `GetLandObject(m_rootPart.GroupPosition.X, .Y)` (3250-3251): the
+            // parcel under the root's position, the posed one the candidate
+            // carries.
+            let Some(parcel) = parcels.at_metres(candidate.position[0], candidate.position[1])
+            else {
+                continue;
+            };
+            let sitter = self.autoreturn_sitter(candidate.root);
+            if !crate::persist::autoreturn_eligible(&crate::persist::AutoreturnFacts {
+                other_clean_time: parcel.other_clean_time,
+                parcel_owner: parcel.owner,
+                parcel_group: parcel.group,
+                owner: candidate.owner,
+                group: candidate.group,
+                age_ticks: now - self.objects.rezzed_ticks(candidate.root).unwrap_or(start),
+                sitter,
+            }) {
+                continue;
+            }
+            eligible.push(candidate);
+        }
+        for candidate in eligible {
+            let uuid = self
+                .objects
+                .view(candidate.root)
+                .map(|view| view.part.uuid);
+            // The pin's line (3278-3279), then `DeRezObjects`' null-client
+            // route. The `AddReturn` record between them stays deferred
+            // (docs/found/Q707.md).
+            tracing::debug!(
+                "ferroan-scene: Returning object {} due to parcel autoreturn",
+                uuid.map_or_else(|| "?".to_string(), |uuid| uuid.to_string())
+            );
+            self.return_objects(Uuid::nil(), std::slice::from_ref(&candidate));
+        }
+    }
+
+    /// The pin's sitter loop (3266-3275) for one group: true when a live
+    /// non-NPC avatar sits on it, which keeps the object. The pin iterates the
+    /// group's `m_sittingAvatars` — the record every sit writes, sit target set
+    /// or not (`SceneObjectPart.AddSittingAvatar` 5858-5881) — and answers on
+    /// the first `!IsDeleted && !IsNPC && IsSatOnObject`. Ferroan's sits live
+    /// on the presence: the viewer pipeline's seat and the NPC door's body seat
+    /// are the two records a sit writes, and a seat whose part resolves to the
+    /// group's root is `IsSatOnObject` (`ParentID != 0`, `ScenePresence.cs`
+    /// 1019) on it. `IsDeleted` is the presence's removal — a logout drops the
+    /// presence and its seat with it, so a map member is a live sitter — and
+    /// the NPC kind answers false, "do not respect npcs" (3268). Child agents
+    /// are not filtered: this loop does not filter them, unlike the removal
+    /// stand-up [`Self::sitters_of_group`] walks.
+    fn autoreturn_sitter(&self, root: u32) -> bool {
+        self.presences.values().any(|avatar| {
+            if avatar.presence == crate::npc::PresenceType::Npc {
+                return false;
+            }
+            let seated = avatar
+                .seat
+                .as_ref()
+                .map(|seat| seat.part)
+                .or_else(|| avatar.body.sitting_on().map(|seat| seat.part));
+            seated.is_some_and(|part| self.objects.root_of_uuid(part) == Some(root))
+        })
     }
 
     /// `DeleteFromStorage` does not wait for the backup frame.
@@ -46963,6 +47146,468 @@ mod tests {
         }
         for root in [roots[1], roots[2], roots[3], roots[4]] {
             assert!(frame.objects.describe(root).is_none());
+        }
+    }
+
+    // Q707: the autoreturn sweep — `ProcessBackup`'s first half. The pin runs
+    // it behind the periodic backup gate (`Scene.cs` 1880-1882:
+    // `PeriodicBackup && Frame % m_update_backup == 0` → `Backup(false)` →
+    // `TriggerOnBackup` → each subscribed group's `ProcessBackup`), the block
+    // itself at `SceneObjectGroup.cs` 3246-3285 at Pin10 (3186-3224 at Pin9,
+    // byte-identical). The decision table is `persist::autoreturn_eligible`
+    // and its unit tests; these tests drive the sweep through the periodic
+    // pass and the leave sequence through the Q657 return path.
+
+    /// The autoreturn scene (Q707): the region's one cover parcel under
+    /// `parcel_owner` with `other_clean_time` minutes and `parcel_group`,
+    /// `boxes` stored at the login spot with an explicit sit target each, and
+    /// the one viewer attached and logged in. The cover carries
+    /// `CREATE_OBJECTS`, so the stamp tests may rez and duplicate on it. The
+    /// backup policy is the periodic pass every frame with persistence off:
+    /// the pin's autoreturn half runs behind `PeriodicBackup` and reads no
+    /// `UseBackup` state — the block's own gates (3246-3248) are the three
+    /// scene flags the run loop holds whenever the periodic pass runs.
+    /// Returns the frame, the viewer's feed, the take inbox, the viewer's
+    /// agent and the box roots in the order given.
+    fn autoreturn_scene(
+        clean_time: i32,
+        parcel_owner: Uuid,
+        parcel_group: Uuid,
+        boxes: &[(u128, Uuid, Uuid, Uuid)],
+    ) -> (
+        TerrainFrame,
+        Arc<crate::terse::ViewerFeed>,
+        crate::take::TakeInbox,
+        Uuid,
+        Vec<u32>,
+    ) {
+        autoreturn_scene_with(clean_time, parcel_owner, parcel_group, boxes, |_, _| {})
+    }
+
+    /// [`autoreturn_scene`] with a per-box part edit — the temporary-on-rez
+    /// flag the pin's third guard (3238) reads.
+    fn autoreturn_scene_with(
+        clean_time: i32,
+        parcel_owner: Uuid,
+        parcel_group: Uuid,
+        boxes: &[(u128, Uuid, Uuid, Uuid)],
+        part_setup: impl Fn(u128, &mut crate::ObjectPart),
+    ) -> (
+        TerrainFrame,
+        Arc<crate::terse::ViewerFeed>,
+        crate::take::TakeInbox,
+        Uuid,
+        Vec<u32>,
+    ) {
+        let viewer = Uuid::from_u128(R_ACTOR);
+
+        let map = crate::parcels::test_parcel_cover(
+            parcel_owner,
+            1 | 2 | 8 | (1 << 6) | (1 << 13) | (1 << 27) | (1 << 29),
+        );
+        let mut parcel = map.parcels()[0].clone();
+        parcel.other_clean_time = clean_time;
+        parcel.group = parcel_group;
+        let map = map
+            .replaced(parcel.local_id, parcel)
+            .expect("the row swaps");
+        let groups: Vec<crate::ObjectGroup> = boxes
+            .iter()
+            .map(|(id, owner, group, last_owner)| {
+                let mut part = autoreturn_part(*id, *owner, *group, *last_owner);
+                part_setup(*id, &mut part);
+                crate::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![part],
+                }
+            })
+            .collect();
+        let frame = TerrainFrame::with_object_settings(
+            None,
+            Some(map),
+            Arc::new(groups),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            String::new(),
+            default_jolt_config().unwrap(),
+        )
+        .unwrap();
+        let feed = attach(&frame, viewer).1;
+        login(&frame, viewer, pose_at([128.0, 128.0, 25.0]));
+        frame
+            .install_backup(crate::persist::BackupPolicy {
+                use_backup: false,
+                periodic: true,
+                every_n_frames: 1,
+                ..Default::default()
+            })
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        let inbox = frame.take_inbox().unwrap();
+        drain_feed(&feed);
+        let roots = boxes
+            .iter()
+            .map(|(id, ..)| take_local(&frame, *id))
+            .collect();
+        (frame, feed, inbox, viewer, roots)
+    }
+
+    /// One stored box for the autoreturn scene: [`return_part`]'s fields plus
+    /// the explicit sit target a metre above the centre, identity rotation and
+    /// no range limit (Q198a's request path), so the sitter tests have
+    /// somewhere to sit.
+    fn autoreturn_part(id: u128, owner: Uuid, group: Uuid, last_owner: Uuid) -> crate::ObjectPart {
+        let mut part = return_part(id, owner, group, last_owner);
+        part.shape.scale = [1.0, 1.0, 1.0];
+        part.sit_target_position = [0.0, 0.0, 1.0];
+        part.sit_target_rotation = [0.0, 0.0, 0.0, 1.0];
+        part.sit_target_active = true;
+        part.sit_active_range = 0.0;
+        part
+    }
+
+    /// Ages a box `minutes` past the sweep's now: the `RootPart.Rezzed` entry
+    /// the production writers stamp, written back far enough that the periodic
+    /// pass reads the box as old (Q707). The sweep reads the host clock, and
+    /// so does the entry.
+    fn age_box(frame: &TerrainFrame, root: u32, minutes: i64) {
+        let ticks =
+            crate::viewer_cache::utc_ticks() - minutes.saturating_mul(crate::persist::TICKS_PER_MINUTE);
+        frame.objects.set_rezzed_for_test(root, ticks);
+    }
+
+    /// The aged stranger's box leaves on the periodic pass (Q707): the sweep
+    /// reads the parcel under the box, finds the stranger's box a day past the
+    /// `OtherCleanTime` bound with no sitter on it, and the box leaves the way
+    /// the pin's block leaves it — `DeRezObjects(null, ...)` (3281-3282), one
+    /// Return job carrying nobody as the agent and the box's owner as the
+    /// item's owner, both kills, the scene removal. The `AddReturn` record
+    /// beside it (3280) stays deferred as Q657 left it (docs/found/Q707.md).
+    #[test]
+    fn the_aged_stranger_box_leaves_on_the_backup_frame() {
+        let owner = Uuid::from_u128(R_OWNER);
+        let stranger = Uuid::from_u128(R_STRANGER);
+        let (frame, feed, mut inbox, _viewer, roots) =
+            autoreturn_scene(30, owner, Uuid::nil(), &[(0x7071, stranger, Uuid::nil(), stranger)]);
+        age_box(&frame, roots[0], 40);
+        wait_frames(&frame, 3);
+
+        let mut jobs = return_jobs(&mut inbox);
+        assert_eq!(jobs.len(), 1, "one eligible root, one job");
+        {
+            let job = &jobs[0];
+            assert_eq!(job.agent, Uuid::nil(), "the sweep is nobody");
+            assert_eq!(job.action, crate::take::DerezAction::Return);
+            assert_eq!(job.destination, Uuid::nil());
+            assert_eq!(job_roots(job), vec![roots[0]]);
+        }
+        let bundles = jobs.remove(0).bundles(false);
+        assert_eq!(bundles.len(), 1);
+        assert_eq!(
+            bundles[0].item_owner, stranger,
+            "the owner the pin's AddReturn ternary would name (3280)"
+        );
+        assert_eq!(bundles[0].folder, crate::take::FolderSpec::LostAndFound);
+        assert_eq!(take_kills(&feed, roots[0]), (1, 1));
+        assert!(frame.objects.describe(roots[0]).is_none());
+    }
+
+    /// The box inside the bound stays (3260-3261): twenty-nine minutes against
+    /// a thirty-minute `OtherCleanTime` is not past it, and three sweep frames
+    /// leave no job, no kill and the box in the scene.
+    #[test]
+    fn the_young_box_stays() {
+        let owner = Uuid::from_u128(R_OWNER);
+        let stranger = Uuid::from_u128(R_STRANGER);
+        let (frame, feed, mut inbox, _viewer, roots) =
+            autoreturn_scene(30, owner, Uuid::nil(), &[(0x7071, stranger, Uuid::nil(), stranger)]);
+        age_box(&frame, roots[0], 29);
+        wait_frames(&frame, 3);
+
+        assert!(return_jobs(&mut inbox).is_empty());
+        assert_eq!(take_kills(&feed, roots[0]), (0, 0));
+        assert!(frame.objects.describe(roots[0]).is_some());
+    }
+
+    /// The eligibility arms through the sweep (3256-3258), one scene of four
+    /// boxes a day past the bound: the parcel owner's own box stays (the
+    /// owner match), the box of the parcel's group stays (the group match on a
+    /// non-zero parcel group), and the two stranger boxes leave — the
+    /// group-less one through the parcel group's inequality, the
+    /// other-grouped one because its group differs. The group-less box on a
+    /// group-less parcel is test one, the pin's `IsZero` escape.
+    #[test]
+    fn the_stranger_boxes_leave_and_the_owner_s_and_group_s_stay() {
+        let owner = Uuid::from_u128(R_OWNER);
+        let stranger = Uuid::from_u128(R_STRANGER);
+        let group = Uuid::from_u128(R_GROUP);
+        let other_group = Uuid::from_u128(R_OTHER_GROUP);
+        let (frame, feed, mut inbox, _viewer_agent, roots) = autoreturn_scene(
+            30,
+            owner,
+            group,
+            &[
+                (0x7071, owner, Uuid::nil(), owner),
+                (0x7072, stranger, group, stranger),
+                (0x7073, stranger, Uuid::nil(), stranger),
+                (0x7074, stranger, other_group, stranger),
+            ],
+        );
+        for root in &roots {
+            age_box(&frame, *root, 40);
+        }
+        wait_frames(&frame, 3);
+
+        let jobs = return_jobs(&mut inbox);
+        assert_eq!(
+            jobs.iter().map(job_roots).collect::<Vec<_>>(),
+            vec![vec![roots[2]], vec![roots[3]]],
+            "the two stranger boxes, in enumeration order"
+        );
+        for job in jobs {
+            let bundles = job.bundles(false);
+            assert_eq!(bundles.len(), 1);
+            assert_eq!(
+                bundles[0].item_owner, stranger,
+                "neither box is group-owned, so the item owner is the owner"
+            );
+        }
+        let watched = [roots[0], roots[1], roots[2], roots[3]];
+        assert_eq!(
+            take_kills_multi(&feed, &watched),
+            vec![(0, 0), (0, 0), (1, 1), (1, 1)]
+        );
+        assert!(frame.objects.describe(roots[0]).is_some());
+        assert!(frame.objects.describe(roots[1]).is_some());
+        assert!(frame.objects.describe(roots[2]).is_none());
+        assert!(frame.objects.describe(roots[3]).is_none());
+    }
+
+    /// `OtherCleanTime` 0 turns the block off (3253-3255): a day past every
+    /// other bound, the stranger's box stays — the pin reads 0 as "never
+    /// clean", and so does the sweep.
+    #[test]
+    fn the_zero_clean_time_turns_the_sweep_off() {
+        let owner = Uuid::from_u128(R_OWNER);
+        let stranger = Uuid::from_u128(R_STRANGER);
+        let (frame, feed, mut inbox, _viewer, roots) =
+            autoreturn_scene(0, owner, Uuid::nil(), &[(0x7071, stranger, Uuid::nil(), stranger)]);
+        age_box(&frame, roots[0], 40);
+        wait_frames(&frame, 3);
+
+        assert!(return_jobs(&mut inbox).is_empty());
+        assert_eq!(take_kills(&feed, roots[0]), (0, 0));
+        assert!(frame.objects.describe(roots[0]).is_some());
+    }
+
+    /// The attachment never subscribed (3222-3230): `AttachToBackup` returns
+    /// for an attachment (`SceneObjectGroup.cs` 2360-2362), so the pin's
+    /// `!Backup` guard keeps a worn box out of `ProcessBackup` entirely, and
+    /// the sweep skips it the same way — a day past the bound, the attached
+    /// stranger's box stays.
+    #[test]
+    fn the_attached_box_never_leaves_on_the_backup_frame() {
+        let owner = Uuid::from_u128(R_OWNER);
+        let stranger = Uuid::from_u128(R_STRANGER);
+        let (frame, feed, mut inbox, _viewer, roots) =
+            autoreturn_scene(30, owner, Uuid::nil(), &[(0x7071, stranger, Uuid::nil(), stranger)]);
+        frame.objects.set_attachment(roots[0], 4);
+        assert!(frame.objects.describe(roots[0]).expect("facts").attachment);
+        age_box(&frame, roots[0], 40);
+        wait_frames(&frame, 3);
+
+        assert!(return_jobs(&mut inbox).is_empty());
+        assert_eq!(take_kills(&feed, roots[0]), (0, 0));
+        assert!(frame.objects.describe(roots[0]).is_some());
+    }
+
+    /// The temporary-on-rez guard (3238): `(RootPart.Flags &
+    /// PrimFlags.TemporaryOnRez) != 0` returns before the parcel is read, so
+    /// a temporary box a day past every bound stays.
+    #[test]
+    fn the_temporary_box_stays() {
+        use crate::prim_flags::TEMPORARY_ON_REZ;
+
+        let owner = Uuid::from_u128(R_OWNER);
+        let stranger = Uuid::from_u128(R_STRANGER);
+        let (frame, feed, mut inbox, _viewer, roots) = autoreturn_scene_with(
+            30,
+            owner,
+            Uuid::nil(),
+            &[(0x7071, stranger, Uuid::nil(), stranger)],
+            |id, part| {
+                if id == 0x7071 {
+                    part.flags |= TEMPORARY_ON_REZ;
+                }
+            },
+        );
+        age_box(&frame, roots[0], 40);
+        wait_frames(&frame, 3);
+
+        assert!(return_jobs(&mut inbox).is_empty());
+        assert_eq!(take_kills(&feed, roots[0]), (0, 0));
+        assert!(frame.objects.describe(roots[0]).is_some());
+    }
+
+    /// The sitter keeps the group (3265-3275): a live viewer avatar sitting on
+    /// the box answers the pin's `!IsDeleted && !IsNPC && IsSatOnObject`, so
+    /// the day-old stranger's box stays under it. The sit lands before the
+    /// box is aged — the sweep runs every frame, and aging first would let a
+    /// tick between the two take the box before the sitter arrives.
+    #[test]
+    fn the_live_sitter_keeps_the_box() {
+        let owner = Uuid::from_u128(R_OWNER);
+        let stranger = Uuid::from_u128(R_STRANGER);
+        let box_uuid = Uuid::from_u128(0x7071);
+        let (frame, feed, mut inbox, viewer, roots) =
+            autoreturn_scene(30, owner, Uuid::nil(), &[(0x7071, stranger, Uuid::nil(), stranger)]);
+        frame.sit_request(viewer, box_uuid, [0.0, 0.0, 0.0]).unwrap();
+        frame.agent_sit(viewer).unwrap();
+        wait_frames(&frame, 1);
+        age_box(&frame, roots[0], 40);
+        wait_frames(&frame, 3);
+
+        assert!(return_jobs(&mut inbox).is_empty());
+        assert_eq!(take_kills(&feed, roots[0]), (0, 0));
+        assert!(frame.objects.describe(roots[0]).is_some());
+    }
+
+    /// "Do not respect npcs" (3268): an NPC sitter answers `IsNPC` and does
+    /// not keep the group, so the day-old stranger's box leaves under an NPC
+    /// sitting on it — the pin's sitter loop skips the NPC and falls through
+    /// to the leave sequence.
+    #[test]
+    fn the_npc_sitter_does_not_keep_the_box() {
+        let owner = Uuid::from_u128(R_OWNER);
+        let stranger = Uuid::from_u128(R_STRANGER);
+        let npc = Uuid::from_u128(0x7075);
+        let box_uuid = Uuid::from_u128(0x7071);
+        let (frame, feed, mut inbox, _viewer, roots) =
+            autoreturn_scene(30, owner, Uuid::nil(), &[(0x7071, stranger, Uuid::nil(), stranger)]);
+        frame
+            .set_npc_config(crate::npc::NpcModuleConfig::default())
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        let created = frame
+            .create_npc(npc_input(
+                Some(npc),
+                "Autoreturn",
+                "Npc",
+                [128.0, 128.0, 25.0],
+            ))
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert_eq!(created, Some(npc));
+        assert!(frame.npc_sit(npc, box_uuid).unwrap().blocking_wait().unwrap());
+        age_box(&frame, roots[0], 40);
+        wait_frames(&frame, 3);
+
+        let jobs = return_jobs(&mut inbox);
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(job_roots(&jobs[0]), vec![roots[0]]);
+        assert_eq!(take_kills(&feed, roots[0]), (1, 1));
+        assert!(frame.objects.describe(roots[0]).is_none());
+    }
+
+    /// The restored box's age (Q71's gap, closed): a group the region
+    /// admitted at startup carries no `Rezzed` entry — the pin's restore code
+    /// builds each part through the no-arg constructor's `DateTime.UtcNow`
+    /// (`SceneObjectPart.cs` 461) — and the sweep answers the missing entry
+    /// with the region start, `Scene.m_unixStartTime` (`Scene.cs` 1657). An
+    /// hour past the start, the day-old bound of thirty minutes is behind the
+    /// stranger's startup box: it leaves.
+    #[test]
+    fn the_startup_box_leaves_when_the_region_started_ago() {
+        let owner = Uuid::from_u128(R_OWNER);
+        let stranger = Uuid::from_u128(R_STRANGER);
+        let (frame, feed, mut inbox, _viewer, roots) =
+            autoreturn_scene(30, owner, Uuid::nil(), &[(0x7071, stranger, Uuid::nil(), stranger)]);
+        frame
+            .age_region_start(3600)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        wait_frames(&frame, 3);
+
+        let jobs = return_jobs(&mut inbox);
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(job_roots(&jobs[0]), vec![roots[0]]);
+        assert_eq!(take_kills(&feed, roots[0]), (1, 1));
+        assert!(frame.objects.describe(roots[0]).is_none());
+    }
+
+    /// The same fallback in a fresh region: the startup box's age is the
+    /// seconds since the loop stamped the start — well inside thirty minutes —
+    /// and it stays. This is the domain proof: a start read in the wrong
+    /// unit, or an absent entry answered as eligible, empties the region on
+    /// the first sweep.
+    #[test]
+    fn the_startup_box_stays_in_a_new_region() {
+        let owner = Uuid::from_u128(R_OWNER);
+        let stranger = Uuid::from_u128(R_STRANGER);
+        let (frame, feed, mut inbox, _viewer, roots) =
+            autoreturn_scene(30, owner, Uuid::nil(), &[(0x7071, stranger, Uuid::nil(), stranger)]);
+        wait_frames(&frame, 3);
+
+        assert!(return_jobs(&mut inbox).is_empty());
+        assert_eq!(take_kills(&feed, roots[0]), (0, 0));
+        assert!(frame.objects.describe(roots[0]).is_some());
+    }
+
+    /// The two session writers of `Rezzed` (Q707), against an hour-old region
+    /// start: the box the viewer rezzes this session (`add_prim` →
+    /// `insert_runtime`, the pin's part constructor's `DateTime.UtcNow`,
+    /// `SceneObjectPart.cs` 461) and the duplicate's copy (`SceneGraph.
+    /// DuplicateObject` 2202's `copy.RootPart.Rezzed = DateTime.UtcNow`) each
+    /// carry their own fresh clock and stay, while the startup box beside them
+    /// — no entry, the aged start — leaves. A writer that stamped nothing
+    /// would drop its box into the fallback and take it on the next sweep.
+    #[test]
+    fn the_session_rez_and_the_duplicate_carry_their_own_fresh_clocks() {
+        let _limits = crate::parcels::limits_lock();
+        let owner = Uuid::from_u128(R_OWNER);
+        let (frame, _feed, mut inbox, viewer, roots) = autoreturn_scene(
+            30,
+            owner,
+            Uuid::nil(),
+            &[(0x7071, Uuid::from_u128(R_ACTOR), Uuid::nil(), Uuid::from_u128(R_ACTOR))],
+        );
+        // The duplicate and the rez land before the start is rewound: while
+        // the region is young the sweep takes nothing, and the copy and the
+        // rezzed box carry their stamps into the aged pass below.
+        frame
+            .object_duplicate(viewer, Uuid::nil(), [3.0, 0.0, 0.0], 0, vec![roots[0]])
+            .unwrap();
+        let mut request = crate::rez::tests_request(0.5, 0);
+        request.ray_start = [128.0, 128.0, 40.0];
+        request.ray_end = [128.0, 128.0, 25.0];
+        frame.object_add(viewer, request).unwrap();
+        wait_until(&frame, |frame| frame.objects.runtime_ids().len() == 2);
+        frame
+            .age_region_start(3600)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        wait_frames(&frame, 3);
+
+        let jobs = return_jobs(&mut inbox);
+        assert_eq!(
+            jobs.iter().map(job_roots).collect::<Vec<_>>(),
+            vec![vec![roots[0]]],
+            "only the startup box leaves"
+        );
+        assert!(frame.objects.describe(roots[0]).is_none());
+        for runtime in frame.objects.runtime_ids() {
+            assert!(
+                frame.objects.describe(runtime).is_some(),
+                "the stamped box {runtime} stays under the aged start"
+            );
         }
     }
 

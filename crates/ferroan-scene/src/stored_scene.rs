@@ -654,7 +654,18 @@ struct RuntimeObjects {
     sound_radius: HashMap<u32, f64>,
     /// `timeLastChanged` for a root. Absent means the group has not been edited.
     changed: HashMap<u32, i64>,
-    /// `RootPart.Rezzed` after a non-root shape edit. Absent means startup.
+    /// `RootPart.Rezzed` in `DateTime` ticks (Q707): stamped when the region
+    /// admits a part this session ([`Self::insert_runtime`], the pin's part
+    /// constructor at `SceneObjectPart.cs` 461, which every new part chains to),
+    /// when a duplicate stamps its copy's root (`SceneGraph.cs` 2202, via
+    /// [`Self::stamp_rezzed`]) and after a non-root shape edit
+    /// (`SceneObjectPart.cs` 5237). Absent means the group arrived with the
+    /// region: a restored part's `Rezzed` is its restore time (the same
+    /// constructor), which the frame answers with its start — the autoreturn
+    /// sweep reads the pair. A delinked solo falls back to the start like a
+    /// restored group; the pin carries the old root's value
+    /// (`SceneObjectGroup.cs` 4632), which Ferroan models no further
+    /// (docs/found/Q71.md).
     rezzed: HashMap<u32, i64>,
     /// An admitted part after a move, rotation or scale. The startup snapshot stays.
     posed: HashMap<u32, PosedPart>,
@@ -3014,6 +3025,12 @@ impl StoredScene {
         } else {
             self.stamp_changed(&mut runtime, local_id, window);
         }
+        // `SceneObjectPart.cs` 461: every constructed part carries
+        // `Rezzed = DateTime.UtcNow`, the main constructor chaining to the
+        // no-arg one, and the autoreturn age reads it (`persist.rs`), so a
+        // part admitted this session ages from its admission. The wall clock,
+        // as the shape-edit stamp above the map reads it (Q387).
+        runtime.rezzed.insert(local_id, viewer_cache::utc_ticks());
         runtime.parts.insert(
             local_id,
             RuntimePrim {
@@ -5282,11 +5299,40 @@ impl StoredScene {
         LinksetUpdateFlags::from_parts(root, children)
     }
 
-    /// `RootPart.Rezzed` after a child shape edit. Zero means the group has not had one.
+    /// `RootPart.Rezzed` for the group `local_id` belongs to, in ticks, the
+    /// autoreturn sweep's read (Q707). `None` is the group the region admitted
+    /// at startup — a restored part's `Rezzed` is its restore time — and the
+    /// caller answers it with its own start.
+    pub(crate) fn rezzed_ticks(&self, local_id: u32) -> Option<i64> {
+        let root = self.root_local(local_id).unwrap_or(local_id);
+        self.runtime().rezzed.get(&root).copied()
+    }
+
+    /// Stamps `RootPart.Rezzed` for a root the region just made this session:
+    /// `SceneGraph.DuplicateObject` 2202's `copy.RootPart.Rezzed =
+    /// DateTime.UtcNow` on the duplicate's copy (Q707). The wall clock, as the
+    /// map's other writers read it (Q387).
+    pub(crate) fn stamp_rezzed(&self, root: u32) {
+        self.runtime().rezzed.insert(root, viewer_cache::utc_ticks());
+    }
+
+    /// `RootPart.Rezzed` for the group `local_id` belongs to. Zero means the
+    /// group has not had one.
     #[cfg(test)]
     pub(crate) fn rezzed_for_test(&self, local_id: u32) -> i64 {
         let root = self.root_local(local_id).unwrap_or(local_id);
         self.runtime().rezzed.get(&root).copied().unwrap_or(0)
+    }
+
+    /// Writes the `RootPart.Rezzed` entry the production writers would have
+    /// written — [`Self::stamp_rezzed`] and the shape-edit stamp write the wall
+    /// clock at the rez or the edit — at a tick the test picks, so the
+    /// autoreturn sweep tests (Q707) age a box across the `OtherCleanTime`
+    /// threshold inside one run instead of waiting out the minutes the pin's
+    /// block compares.
+    #[cfg(test)]
+    pub(crate) fn set_rezzed_for_test(&self, root: u32, ticks: i64) {
+        self.runtime().rezzed.insert(root, ticks);
     }
 
     /// Hide every part of the group whose root has `root_local_id`.
