@@ -42238,6 +42238,51 @@ mod tests {
         assert!(overlays(&feed).is_empty(), "no overlay goes out");
     }
 
+    /// The refusal is subtler than the abandon's: `CanReclaimParcel`
+    /// (1165-1171) opens the estate branch with `allowEstateManager` true,
+    /// and the branch admits the estate's manager and owner — the stranger
+    /// is neither, so the reclaim is the pin's silent return: nothing stored,
+    /// no element and no overlay sent. The test is the release handler's
+    /// `estate_staff` context entry made observable: a handler that read every
+    /// actor as estate staff would admit this reclaim and go red here.
+    #[tokio::test]
+    async fn a_stranger_s_reclaim_stores_and_sends_nothing() {
+        let parcels = loaded_region_parcels().await;
+        let mut scene = scene_with(&parcels);
+        let sent = record_parcels_by_agent(&mut scene);
+        let stranger = Uuid::from_u128(57);
+        let (feed, _) = open_viewer(&mut scene, stranger, true);
+        arrive_in(&mut scene, stranger, [6.0, 2.0, 30.0]);
+        let local_id = parcels.at_metres(6.0, 2.0).unwrap().local_id;
+        let _ = feed.take_avatar_packets(usize::MAX);
+        let before = scene
+            .parcels
+            .as_ref()
+            .unwrap()
+            .by_local_id(local_id)
+            .cloned()
+            .unwrap();
+
+        apply(
+            Inbound::ParcelReclaim {
+                agent: stranger,
+                local_id,
+            },
+            &mut scene,
+        );
+
+        let after = scene
+            .parcels
+            .as_ref()
+            .unwrap()
+            .by_local_id(local_id)
+            .cloned()
+            .unwrap();
+        assert_eq!(after, before, "the parcel is untouched");
+        assert!(sent.lock().unwrap().is_empty(), "no element goes out");
+        assert!(overlays(&feed).is_empty(), "no overlay goes out");
+    }
+
     /// The reclaim's stored fields (1785-1794): the estate owner, this
     /// instant's claim time, the group gone, the sale fields cleared and the
     /// three avatar fields back on — West stores SeeAVs false and
