@@ -4113,8 +4113,11 @@ mod tests {
     /// whole, argument included. The parse beside them shows the two fields
     /// carry the shipped section's verdict and the fixture's handle, the pair
     /// the e2e test's literals stand for. The behavioural complement below
-    /// drives the same load over the wire, so a call that keeps this text but
-    /// stops taking effect cannot pass the pair.
+    /// drives the same load over the wire and reddens when the load's install
+    /// outcome is wrong — the flag off is the pin's silence, a wrong handle
+    /// packs a different fake id — while this match is what pins each call's
+    /// own text, the handle install being an idempotent pair with the sound
+    /// line's.
     #[test]
     fn load_terrain_installs_the_dwell_flag_and_handle() {
         let source = include_str!("main.rs");
@@ -4169,9 +4172,21 @@ mod tests {
     /// It runs the real `load_terrain` over the real config parse — the
     /// shipped section's verdict and the fixture's handle, the pair the
     /// literals below stand for — and then the e2e test's socket flow against
-    /// the frame the load returned, so deleting or re-argumenting either
-    /// install call reddens a behavioural test: the flag off is the pin's
-    /// silence and the handle 0 packs a different fake id. Q610's
+    /// the frame the load returned, so the load's install outcome is pinned on
+    /// the wire. What reddens what is measured, not assumed — the battery at
+    /// this tip: the flag call is the module's only writer, so re-argumenting
+    /// it to false is the pin's silence, the driven test's 30 s wait for the
+    /// reply and its red beside the source match's (`load-dwell` reddens
+    /// both). The handle install is an idempotent pair — the sound line's own
+    /// `config.handle()` argument writes the same frame field after the dwell
+    /// call (`frame.rs` 6885-6892, Q610) — so re-argumenting only the dwell
+    /// call leaves the outcome correct: the driven test stays green and the
+    /// source match reddens (`load-handle`), which is the pair dividing the
+    /// work — the text match pins each call's own line, and the driven test
+    /// reddens when no writer leaves the frame with the right handle: the
+    /// handle packs the fake id's first eight bytes little-endian
+    /// (`land_id.rs` 65-82), so the frame's default 0 packs a different id
+    /// than the pin-recorded literal below. Q610's
     /// `load_terrain_installs_the_sounds_distance_and_the_region_handle`
     /// established the driven form in this file. The finding's "left
     /// unawaited" variant is inert at the API — both setters queue their
