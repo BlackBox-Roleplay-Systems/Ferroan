@@ -17,6 +17,7 @@ use crate::asset_oracle::{
     reference_root,
 };
 use crate::oracle_reference::prepare;
+use sha2::{Digest, Sha256};
 
 const LABEL: &str = "regionstore";
 const ARTIFACTS: &str = ".scratch/regionstore-oracle/artifacts";
@@ -1139,6 +1140,73 @@ fn write_fixture(root: &Path, dll: &Path, pin: &str) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// Pin the region-write fixture the reopen proofs read at runtime: the bytes
+/// of `cases.txt` must hash to the committed `digest.txt`, and `revision.txt`
+/// must record the pin `docs/REFERENCES.md` carries. A mismatch means a stale,
+/// hand-edited or another pin's fixture, and the proofs' viewer-side
+/// expected values stop being the pin's recorded answer; the gate refuses it
+/// with a printed reason instead of consuming it quietly.
+fn pin_fixture(root: &Path) -> Result<(), ExitCode> {
+    let fail = |reason: String| -> ExitCode {
+        eprintln!("{LABEL}: {reason}");
+        ExitCode::FAILURE
+    };
+    let bytes = match fs::read(root.join("fixtures/region-write/cases.txt")) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            return Err(fail(format!(
+                "could not read fixtures/region-write/cases.txt: {error}"
+            )))
+        }
+    };
+    let expected = match fs::read_to_string(root.join("fixtures/region-write/digest.txt")) {
+        Ok(text) => text.trim().to_owned(),
+        Err(error) => {
+            return Err(fail(format!(
+                "could not read fixtures/region-write/digest.txt: {error}"
+            )))
+        }
+    };
+    let mut hasher = Sha256::new();
+    hasher.update(&bytes);
+    let actual: String = hasher.finalize().iter().map(|byte| format!("{byte:02x}")).collect();
+    if actual != expected {
+        return Err(fail(format!(
+            "fixtures/region-write/cases.txt does not match fixtures/region-write/digest.txt ({actual} against {expected}); the proofs' viewer-side expected values are the pin's recording only while the file is the committed one — restore it, or regenerate it with `cargo xtask region-write generate` at the pin"
+        )));
+    }
+    let references = match fs::read_to_string(root.join("docs/REFERENCES.md")) {
+        Ok(text) => text,
+        Err(error) => {
+            return Err(fail(format!(
+                "could not read docs/REFERENCES.md: {error}"
+            )))
+        }
+    };
+    let pinned = match pinned_revision(&references) {
+        Ok(pin) => pin,
+        Err(error) => {
+            return Err(fail(format!(
+                "could not read the pin from docs/REFERENCES.md: {error}"
+            )))
+        }
+    };
+    let recorded = match fs::read_to_string(root.join("fixtures/region-write/revision.txt")) {
+        Ok(text) => text.trim().to_owned(),
+        Err(error) => {
+            return Err(fail(format!(
+                "could not read fixtures/region-write/revision.txt: {error}"
+            )))
+        }
+    };
+    if recorded != pinned {
+        return Err(fail(format!(
+            "fixtures/region-write/revision.txt records {recorded}, not the pin {pinned} that docs/REFERENCES.md carries"
+        )));
+    }
+    Ok(())
+}
+
 /// Q717 (P5.13g): the region-settings reopen proofs. Builds the region-store
 /// oracle and runs the two `regionwrite_reopen` tests in `ferroan-region`
 /// against it: a viewer region-info write whose row the pin's own loader
@@ -1150,8 +1218,18 @@ fn write_fixture(root: &Path, dll: &Path, pin: &str) -> ExitCode {
 /// The proof requires the harness's own lines for both tests and their
 /// run sentinels, the way the D180 load proof does: both tests skip green
 /// without the oracle environment, so a skip must not read as a pass.
+///
+/// The gate pins the viewer-side judge before it runs: the proofs read the
+/// region-write fixture's `flags` lines at runtime, so the gate checks the
+/// file's bytes against its committed digest and its recorded revision
+/// against the pin `docs/REFERENCES.md` carries, and refuses a stale,
+/// hand-edited or another pin's fixture with a printed reason — the way the
+/// store side asserts the dump's own pin before a single cell is compared.
 pub fn reopen() -> ExitCode {
     let root = crate::repo_root();
+    if let Err(code) = pin_fixture(&root) {
+        return code;
+    }
     let dll = match build_oracle() {
         Ok(path) => path,
         Err(code) => return code,
