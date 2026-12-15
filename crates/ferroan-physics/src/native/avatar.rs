@@ -835,7 +835,8 @@ impl RegionScene {
     /// had already replaced. This port keeps the old controller instead — it
     /// now carries the new shape, so nothing leaks and `remove_character`
     /// still destroys all of it — and answers nothing, as the pin's method is
-    /// `void`; docs/found/Q151.md records the difference.
+    /// `void`. **D255** records the divergence and why the port cannot throw;
+    /// docs/found/Q151.md carries it beside the row's measurements.
     ///
     /// The avatar-vs-avatar registry and `WireCharacter`'s contact handlers
     /// have no writer in this port (the module note), so there is nothing to
