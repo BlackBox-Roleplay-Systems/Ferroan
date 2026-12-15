@@ -28,10 +28,14 @@
 //! read with. The execution time beside them: a document start folds its
 //! first drive only when its drive ran (Q772's fold at the document arm),
 //! and a refused document's fresh fallback folds like the ordinary start.
-//! The decode arms the recording does not carry are checked at the pin's own
-//! throw shapes beside them: the routed list's unknown-type items, the
-//! trailing-separator composites, and the overflowing integer entries that
-//! place the pin's `-1`.
+//! The arms the recording does not carry are checked at the pin's own shapes
+//! beside them: the decode arms at the pin's own throw shapes — the routed
+//! list's unknown-type items, the trailing-separator composites, the
+//! overflowing integer entries that place the pin's `-1`, the refused
+//! `<Running>` text and CLR conversion that fail the document whole, and the
+//! unparsable vector and quaternion components that place the constructor's
+//! zero and identity — and the state name the script's table lacks, which
+//! the pin's search resolves to the default index and imports into `default`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -249,6 +253,52 @@ fn recorded_state_index(section: &str) -> i32 {
         .position(|entry| entry == &name)
         .unwrap_or_else(|| panic!("the script's state table carries no {name}"));
     i32::try_from(index).expect("the name table is short")
+}
+
+/// One placed entry's payload out of the blob, by its `_g` name: the kind
+/// byte and the bytes the encoder wrote for it. The walk follows the blob's
+/// own shape (`encode_blob`): the u32 count, then per entry the u16 name
+/// length, the `_g` name and the kind's payload, skipping each entry the
+/// walk passes.
+fn blob_payload<'a>(blob: &'a [u8], wanted: &[u8]) -> Option<(&'a [u8], u8)> {
+    let mut rest = &blob[4..];
+    loop {
+        let name_len = u16::from_le_bytes(rest[0..2].try_into().ok()?) as usize;
+        let entry_name = rest.get(2..2 + name_len)?;
+        let mut value = rest.get(2 + name_len..)?;
+        let kind = *value.first()?;
+        value = &value[1..];
+        let skip = payload_len(kind, value)?;
+        if entry_name == wanted {
+            return Some((value.get(..skip)?, kind));
+        }
+        rest = value.get(skip..)?;
+    }
+}
+
+/// The payload bytes one kind's entry carries after its kind byte, the
+/// snapshot encoder's kinds (`write_doc_value`): the integer and the float
+/// four bytes wide, the string a u32 length and its bytes, the vector three
+/// floats, the rotation four, and the list a u32 count and its items.
+fn payload_len(kind: u8, value: &[u8]) -> Option<usize> {
+    Some(match kind {
+        1 | 2 => 4,
+        3 => 4 + u32::from_le_bytes(value[0..4].try_into().ok()?) as usize,
+        4 => 12,
+        5 => 16,
+        6 => {
+            let count = u32::from_le_bytes(value[0..4].try_into().ok()?) as usize;
+            let mut inner = &value[4..];
+            for _ in 0..count {
+                let item_kind = *inner.first()?;
+                inner = &inner[1..];
+                let item_skip = payload_len(item_kind, inner)?;
+                inner = inner.get(item_skip..)?;
+            }
+            value.len() - inner.len()
+        }
+        _ => return None,
+    })
 }
 
 /// A fact line of one section, as its value.
@@ -1258,4 +1308,220 @@ fn an_overflowing_integer_entry_places_minus_one() {
             "the {text} entry's held -1 against its asked text records type-not-accepted"
         );
     }
+}
+
+/// The state name the script's table lacks. The pin's search (`XMRInstCtor.cs`
+/// 1092-1101: `stateCode` initialised to 0, set only on a match) answers the
+/// default index, so an unknown name is no refusal and no fresh start — the
+/// document imports into `default` and its `changed` says the placed globals'
+/// lines. The recording cannot carry the arm: both its documents name `two`,
+/// and the oracle's own run asserts the restored state, so the pin's answer
+/// is recorded from the source in `docs/found/Q247.md` and the mirror is held
+/// here at both levels. The plan half pins the name verbatim and the index 0,
+/// with the recording's `two` document the positive control at index 1, so a
+/// search that never matches or falls back elsewhere reddens; the engine half
+/// holds the import's observables — the plan rides, the state register lands
+/// on 0, no `state_entry` is queued or run, and the says carry the placed
+/// `gi`, which the fresh fallback's zero-initialised global would answer
+/// `default gi 0`. A reader that refused the unknown name, or a start that
+/// answered the fallback instead of the import, reddens here.
+#[test]
+fn an_unknown_state_name_drives_the_script_into_default() {
+    let (globals, names) = tables();
+    let unknown = DOCUMENT.replace("<State>two</State>", "<State>nonexistent</State>");
+    assert_ne!(unknown, DOCUMENT, "the state substitution must land");
+    let plan = plan_document(unknown.as_bytes(), &globals, &names)
+        .expect("a state the table lacks is no refusal: the pin's search answers 0");
+    assert_eq!(
+        plan.state_name, "nonexistent",
+        "the document's text rides verbatim"
+    );
+    assert_eq!(
+        plan.state_index, 0,
+        "the pin's search answers the default index"
+    );
+    let two =
+        plan_document(DOCUMENT.as_bytes(), &globals, &names).expect("the recording's document");
+    assert_eq!(
+        two.state_index, 1,
+        "the search answers the match's position"
+    );
+    // The engine half: the document drives, and the import lands on default.
+    let thread = ScriptThread::start().expect("the script thread starts");
+    let item = test_id(24705);
+    let (sink, notes) = channel_sink();
+    let start = thread
+        .region_start_document(
+            item,
+            item,
+            SCRIPT.as_bytes(),
+            unknown.as_bytes(),
+            CHANGED_REGION_START,
+            true,
+            sink,
+            routing(),
+            None,
+            None,
+        )
+        .expect("the unknown-state document start is admitted");
+    assert!(start.plan.is_some(), "the document is planned, not refused");
+    assert_eq!(
+        start.current_state, 0,
+        "the import lands on the default state"
+    );
+    assert!(
+        !start.start.queued_state_entry,
+        "the import queues no state_entry, as the planned document's never does"
+    );
+    assert!(
+        start.start.ran_changed,
+        "the restored default's changed runs"
+    );
+    let says: Vec<String> = start_says(&notes).iter().map(say_text).collect();
+    assert!(
+        says.iter().any(|s| s == "default gi 7"),
+        "the import's placed gi rides the default changed's line: {says:?}"
+    );
+    assert!(
+        !says.iter().any(|s| s == "entry" || s.starts_with("two ")),
+        "the import runs no state_entry and never enters state two: {says:?}"
+    );
+}
+
+/// The two whole-document refusals the recording carries no shape of.
+/// `<Running>` is read by `bool.Parse` (`XMRInstCtor.cs` 884-885) inside the
+/// reader's try, so text the CLR will not answer as a word throws into the
+/// bare catch and fails the document like any other read failure
+/// (1087-1090) — and the parse trims and ignores case, so a cased, padded
+/// word is the control that keeps the refusal specific to the text. The
+/// allow-listed CLR names convert through `Convert.ChangeType` (1213-1226),
+/// and a conversion the text refuses — a non-numeric `System.Int32`, a
+/// `System.Single` past the single's range, a `System.Boolean` that is not
+/// the word — throws the same way, even on the document's unrouted second
+/// `gi`: the conversion runs before routing ever sees the answer. Deleting
+/// any refusal reddens here: a reader that answered `false` for a bad
+/// `<Running>` text, or that let a refused conversion pass as no value,
+/// would plan the document.
+#[test]
+fn the_running_text_and_clr_conversion_refusals_fail_the_document_whole() {
+    let (globals, names) = tables();
+    // The <Running> text bool.Parse will not answer.
+    let bad_running = DOCUMENT.replace("<Running>true</Running>", "<Running>maybe</Running>");
+    assert_ne!(bad_running, DOCUMENT, "the Running substitution must land");
+    let error = plan_document(bad_running.as_bytes(), &globals, &names)
+        .expect_err("the refused <Running> text must fail the document");
+    assert!(
+        matches!(&error, DocumentError::Decode(text) if text == "Xstate fail decode"),
+        "{error}"
+    );
+    // The control: the pin's bool.Parse trims and ignores case.
+    let cased = DOCUMENT.replace("<Running>true</Running>", "<Running> True </Running>");
+    assert_ne!(cased, DOCUMENT, "the cased substitution must land");
+    let plan = plan_document(cased.as_bytes(), &globals, &names)
+        .expect("the trimmed, cased word is the pin's true");
+    assert!(plan.running, "the cased word still sets Running");
+    // The CLR conversions the text refuses, on the unrouted second gi.
+    for (type_attr, text) in [
+        ("System.Int32", "abc"),
+        ("System.Single", "1e39"),
+        ("System.Boolean", "maybe"),
+    ] {
+        let document = DOCUMENT.replace(
+            "<Variable name=\"gi\" type=\"System.Int32\">99</Variable>",
+            &format!("<Variable name=\"gi\" type=\"{type_attr}\">{text}</Variable>"),
+        );
+        assert_ne!(document, DOCUMENT, "the {type_attr} substitution must land");
+        let error = plan_document(document.as_bytes(), &globals, &names)
+            .expect_err("the refused conversion must fail the document");
+        assert!(
+            matches!(&error, DocumentError::Decode(msg) if msg == "Xstate fail decode"),
+            "{error}"
+        );
+    }
+}
+
+/// The composites' zero arms — the other face of the trailing-separator
+/// throw: a component `double.TryParse` will not answer fails the
+/// constructor's guarded walk to its failure answer, and every failure arm
+/// answers the zero vector (`LSL_Types.cs` 95-165) or the identity
+/// (490-587), so the entry places and the document does not fail. The
+/// recording's shape beside it: the held zero or identity text is not the
+/// asked text, so `RecordGlobals` records the entry `type-not-accepted`
+/// (`Variables.cs` 421-445, the held comparison `outcome_kind` mirrors),
+/// while the placement stands. The blob carries what the constructor
+/// answered — kind 4's three zero floats and kind 5's three zeros and the
+/// single's `1.0` — and the document's other entries stay planned. A reader
+/// that failed the document on an unparsable component reddens on the plan,
+/// and one that placed a partial vector or the asked text reddens on the
+/// blob's bytes.
+#[test]
+fn a_component_that_will_not_parse_places_the_zero_and_refuses_the_line() {
+    let (globals, names) = tables();
+    // The vector's second component: the guarded walk answers the zero.
+    let zero_vector = DOCUMENT.replace("&lt;1.5, 2.5, 3.5&gt;", "&lt;1.5, abc, 3.5&gt;");
+    assert_ne!(zero_vector, DOCUMENT, "the vector substitution must land");
+    let plan = plan_document(zero_vector.as_bytes(), &globals, &names)
+        .expect("the unparsable component answers the zero vector, not a refusal");
+    let gv = plan
+        .outcomes
+        .iter()
+        .find(|o| o.name == "gv")
+        .expect("the gv outcome");
+    assert_eq!(
+        gv.kind,
+        OutcomeKind::Refused {
+            why: EntryRefusal::TypeNotAccepted
+        },
+        "the held zero text against the asked text records type-not-accepted"
+    );
+    let gi = plan
+        .outcomes
+        .iter()
+        .find(|o| o.name == "gi")
+        .expect("the gi outcome");
+    assert!(
+        matches!(
+            gi.kind,
+            OutcomeKind::Global {
+                array: "iarIntegers",
+                ..
+            }
+        ),
+        "the document's other entries stay planned: {gi:?}"
+    );
+    let (payload, kind) = blob_payload(&plan.blob, b"_ggv").expect("the gv entry");
+    assert_eq!(kind, 4, "the vector's kind");
+    assert_eq!(payload, &[0u8; 12], "the zero vector's three f32 zeros");
+    // The quaternion's third component: the same walk, the identity answer.
+    let identity = DOCUMENT.replace(
+        "&lt;0, 0, 0.707107, 0.707107&gt;",
+        "&lt;0, 0, abc, 0.707107&gt;",
+    );
+    assert_ne!(identity, DOCUMENT, "the quaternion substitution must land");
+    let plan = plan_document(identity.as_bytes(), &globals, &names)
+        .expect("the unparsable component answers the identity, not a refusal");
+    let gr = plan
+        .outcomes
+        .iter()
+        .find(|o| o.name == "gr")
+        .expect("the gr outcome");
+    assert_eq!(
+        gr.kind,
+        OutcomeKind::Refused {
+            why: EntryRefusal::TypeNotAccepted
+        },
+        "the held identity text against the asked text records type-not-accepted"
+    );
+    let (payload, kind) = blob_payload(&plan.blob, b"_ggr").expect("the gr entry");
+    assert_eq!(kind, 5, "the rotation's kind");
+    assert_eq!(
+        &payload[..12],
+        &[0u8; 12],
+        "the identity's three zero floats"
+    );
+    assert_eq!(
+        f32::from_bits(u32::from_le_bytes(payload[12..16].try_into().unwrap())),
+        1.0,
+        "the identity's w"
+    );
 }
