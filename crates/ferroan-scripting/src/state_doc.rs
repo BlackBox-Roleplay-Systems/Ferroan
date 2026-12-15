@@ -34,11 +34,15 @@
 //   Source/OpenSim.Region.ScriptEngine.YEngine/XMRInstAbstract.cs
 //     MigrateIn, MigrateOut and the Ser tags
 //   Source/OpenSim.Region.ScriptEngine.YEngine/XMRInstMain.cs
-//     migrationVersion, stateSchemaVersion
+//     migrationVersion, stateSchemaVersion, BuildGlobalsSignature,
+//     BuildApiFingerprint
+//   Source/OpenSim.Region.ScriptEngine.YEngine/XMREngine.cs
+//     GetXMLState
 //   Source/OpenSim.Region.ScriptEngine.Shared/LSL_Types.cs
 //     Vector3(ReadOnlySpan<char>), Quaternion(ReadOnlySpan<char>),
 //     LSLInteger(ReadOnlySpan<char>), LSLFloat(ReadOnlySpan<char>),
-//     LSLFloat.LeadingNumber
+//     LSLFloat.LeadingNumber, Vector3.ToString, Quaternion.ToString,
+//     LSLFloat.ToString, LSLInteger.ToString, LSLString.ToString
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
@@ -74,7 +78,7 @@
 //!
 //! The document arrives as the `.state` file itself (root `<ScriptState>`),
 //! as the full `GetXMLState` output (root `<State Engine="YEngine" UUID
-//! Asset>` wrapping it, `XMREngine.cs` 1132-1169) or as the OAR
+//! Asset>` wrapping it, `XMREngine.cs` 1132-1170) or as the OAR
 //! `<SavedScriptState>` block; [`parse`] accepts all three and takes the
 //! first `<ScriptState>` element in document order. The `<ScriptState>`
 //! `Engine` attribute decides the reader: `YEngine` takes the snapshot path
@@ -90,6 +94,22 @@
 //! object array, ending with the empty string. One reference table spans the
 //! whole stream (`MigrateIn`, `XMRInstAbstract.cs` 1819-1855), so the arrays
 //! and `ehArgs` share one [`MigrateReader`].
+//!
+//! **The write side (P4.25b, Q283).** [`write_xml_state`] writes the document
+//! back: the `<State Engine="YEngine" UUID Asset>` envelope (`GetXMLState`,
+//! `XMREngine.cs` 1132-1170) around the `<ScriptState>` `GetExecutionState`
+//! builds, element for element and attribute for attribute in the pin's own
+//! order, carrying the queue, the running flag and the rest of the capture's
+//! children, and the blob assembled the way `MigrateOutEventHandler` writes
+//! it — **no stack frames**, because a snapshot that carries them is refused
+//! on the way in (below) and the writer never produces one. `SourceHash` is
+//! the compiled object's `sourceHash` (`XMRInstCapture.cs` 69), the
+//! token-stream MD5 P4.24 ports, not the sixbit cache key. The document is
+//! not written into object XML: P4.22 leaves the `<GroupScriptStates>` block
+//! out. The serialization is `XmlDocument.OuterXml`'s — no declaration,
+//! attributes in insertion order, `<Tag />` for an empty element — and the
+//! escaping and composite texts the pin's runtime produces are recorded by
+//! `tools/xmlstate-oracle` in `fixtures/xmlstate/escape.txt`.
 //!
 //! **The frames are refused.** The pin restores them into its interpreter
 //! (`MigrateIn` 1832-1848 rebuilds `stackFrames`); Ferroan runs the script on
@@ -112,23 +132,34 @@
 //! [`STATE_DOC_BYTES`] on the document, [`STATE_QUEUE_EVENTS`] on the queue,
 //! [`STATE_DETECT_RECORDS`] per detect array, [`STATE_EVENT_PARAMS`] per
 //! event, [`STATE_PLUGIN_ENTRIES`] on the plugin list and [`STATE_VALUES`] on
-//! the typed values one document parses. The blob's own bounds are the
-//! migration codec's (`yengine.migrate-bytes` and the rest), and the base64
-//! text is counted before it is decoded. XML nesting is bounded by the shared
-//! reader (`llsd.xml-depth`).
+//! the typed values one document parses. [`write_xml_state`] refuses the same
+//! counts on its way in, so a document it writes is one [`parse`] reads, plus
+//! [`STATE_LIST_DEPTH`] on one list's nesting — the depth the shared reader's
+//! `llsd.xml-depth` leaves under the deepest fixed path a list can ride. The
+//! blob's own bounds are the migration codec's (`yengine.migrate-bytes` and
+//! the rest), and the base64 text is counted before it is decoded. XML
+//! nesting is bounded by the shared reader (`llsd.xml-depth`).
 
 use std::fmt;
+use std::fmt::Write as _;
+use std::rc::Rc;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use ferroan_diag::{
     Kind, YENGINE_MIGRATE_BYTES, YENGINE_STATE_DETECTS, YENGINE_STATE_DOC_BYTES,
-    YENGINE_STATE_PARAMS, YENGINE_STATE_PLUGINS, YENGINE_STATE_QUEUE, YENGINE_STATE_VALUES,
-    log_boundary, push_log, refuse,
+    YENGINE_STATE_LIST_DEPTH, YENGINE_STATE_PARAMS, YENGINE_STATE_PLUGINS, YENGINE_STATE_QUEUE,
+    YENGINE_STATE_VALUES, log_boundary, push_log, refuse,
 };
+use ferroan_format::{self as format_crate, Value as FormatValue};
 use ferroan_llsd::xml::{self, Element};
 use uuid::Uuid;
 
-use crate::codec::{MIGRATE_BYTES, MigrateArrays, MigrateReader, Slot, Value};
+use crate::codec::{MIGRATE_BYTES, MigrateArrays, MigrateReader, Slot, Value, element_code};
 use crate::error::Failure;
+use crate::object::Global;
+use crate::slots::GlobalArray;
+use crate::write::{ArrayData, Encode, MigrateWriter};
 
 /// Bytes one state document may hold.
 ///
@@ -1132,7 +1163,10 @@ fn parse_bool(text: &str) -> Result<bool, Failure> {
 
 /// `Int64.Parse` with `NumberStyles.Integer`, as `Convert.ChangeType` reaches
 /// it for `System.Int64`: the same trailing-NUL drop and digit rule
-/// [`parse_int32`] applies.
+/// [`parse_int32`] applies. The digits parse one width wider: the minimum's
+/// digits are one past the maximum's, and `Int64.Parse` reads the minimum as
+/// the minimum (the writer's round trip found the narrow parse refusing
+/// `-9223372036854775808`; docs/found/Q283.md records it).
 fn parse_i64(text: &str, what: &str) -> Result<i64, Failure> {
     let trimmed = trim_number_white(text.trim_end_matches(char::from(0u8)));
     let (negative, digits) = match trimmed.strip_prefix('-') {
@@ -1142,10 +1176,11 @@ fn parse_i64(text: &str, what: &str) -> Result<i64, Failure> {
     if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
         return Err(Failure::Object(format!("{what} is not an integer")));
     }
-    let parsed: i64 = digits
+    let parsed: i128 = digits
         .parse()
         .map_err(|_| Failure::Object(format!("{what} is out of range")))?;
-    Ok(if negative { -parsed } else { parsed })
+    let value = if negative { -parsed } else { parsed };
+    i64::try_from(value).map_err(|_| Failure::Object(format!("{what} is out of range")))
 }
 
 /// `Double.Parse` / `Double.TryParse` with their default styles, as
@@ -1673,6 +1708,815 @@ pub fn decode(snapshot: &[u8]) -> Result<HandlerState, DecodeFailure> {
         graph,
         eh_args,
     })
+}
+
+/// The `ApiFingerprint` attribute ([`BuildApiFingerprint`],
+/// `XMRInstMain.cs` 300-320): `ApiManager.GetApis` (`ApiManager.cs` 37-57)
+/// scans the shared assembly's exported concrete classes whose name ends in
+/// `_Api` — `LS_Api`, `LSL_Api`, `MOD_Api`, `OSSL_Api` — strips the suffix
+/// and sorts ordinal, which is `LS,LSL,MOD,OSSL`. The Q279 recording's
+/// captures carry that value, the pin's reader only warns on a mismatch
+/// (`ValidateStateMetadata`, `XMRInstCtor.cs` 786-795), and the writer emits
+/// the fingerprint of the YEngine surface the document's format belongs to,
+/// so a pin region reads a Ferroan-written document without the warning.
+const API_FINGERPRINT: &str = "LS,LSL,MOD,OSSL";
+
+/// The `StateSchemaVersion` attribute (`stateSchemaVersion`,
+/// `XMRInstMain.cs` 167): the constant 1.
+const STATE_SCHEMA_VERSION: i32 = 1;
+
+/// How deep one value may nest in the document's lists.
+///
+/// A value written at recursion depth `d` (a `<param>` or `<plugin>` value at
+/// 1, each `<item>` one deeper) lands at element level `4 + d` under the
+/// queue's fixed path — `State`, `ScriptState`, `EventQueue`, `Event` — and
+/// the shared reader allows level 256 (`llsd.xml-depth`, `xml.rs` 30 and
+/// 301-310), so depth 252 is the deepest an element may sit and a list at the
+/// bound refuses its children. The writer carries the bound so a document it
+/// writes is one [`parse`] reads; the pin itself has no depth cap.
+pub const STATE_LIST_DEPTH: u64 = 252;
+
+/// One value of a `<param>`, `<plugin>` or list `<item>` element, as
+/// [`GetXMLObject`] (`XMRInstCapture.cs` 321-343) writes it: the `type`
+/// attribute is the value's CLR type name — or `list` for a list — and the
+/// text is `o.ToString()`. The variants are the types the reader's allow-list
+/// resolves (`IsAllowedXStateType`, `XMRInstCtor.cs` 1179-1186, over the
+/// aliases at 38-44) plus `OpenMetaverse.UUID`, which `ExtractXMLObjectValue`
+/// parses beside them (1343-1348). A `key` crosses as [`StateValue::LslText`]
+/// or [`StateValue::Uuid`]: the engine's own `LSL_Key` is an alias of
+/// `LSLString` (`XMRInstCtor.cs` 40). There is no null variant — the pin's
+/// `GetXMLObject` calls `o.GetType()` on every element, so a null answers a
+/// `NullReferenceException` out of the capture and no document ever carries
+/// one.
+///
+/// [`GetXMLObject`]: `XMRInstCapture.cs` 321-343
+#[derive(Clone, Debug, PartialEq)]
+pub enum StateValue {
+    /// `System.Boolean`: the text is `True` or `False`, `bool.ToString()`.
+    Bool(bool),
+    /// `System.Int32`, in decimal.
+    Int(i32),
+    /// `System.Int64`, in decimal. `ferroan-format` carries no 64-bit
+    /// argument, and `Int64.ToString()` is the plain decimal Rust's `Display`
+    /// writes, so the text is formatted directly.
+    Long(i64),
+    /// `System.Single`: its shortest round-trip text, the default `format-
+    /// numbers` records for the width.
+    Float(f32),
+    /// `System.Double`: the same default text.
+    Double(f64),
+    /// `System.String`, verbatim (`LSL_Types.cs` 2441-2444 is the same shape
+    /// for `LSLString`).
+    Text(String),
+    /// `LSL_Types+LSLInteger`: its `int` in decimal (`LSL_Types.cs`
+    /// 2939-2942).
+    LslInt(i32),
+    /// `LSL_Types+LSLFloat`: `"{0:0.000000}"` under en-US (`LSL_Types.cs`
+    /// 3180-3183), the `value` being the `double` it is.
+    LslFloat(f64),
+    /// `LSL_Types+LSLString`, verbatim.
+    LslText(String),
+    /// `LSL_Types+Vector3`: `"<{0:0.000000}, {1:0.000000}, {2:0.000000}>"`
+    /// (`LSL_Types.cs` 178-182), the components the `double`s they are.
+    Vector([f64; 3]),
+    /// `LSL_Types+Quaternion`: the four-component pattern (`LSL_Types.cs`
+    /// 694-698).
+    Rotation([f64; 4]),
+    /// `OpenMetaverse.UUID`: the canonical lowercase hyphenated text.
+    Uuid(Uuid),
+    /// `list`: the element carries `type="list"` and its `<item>` children,
+    /// each written the same way (`GetXMLObject` 325-331).
+    List(Vec<StateValue>),
+}
+
+impl StateValue {
+    /// The `type` attribute `GetXMLObject` writes for this value: `o.GetType()
+    /// .ToString()` for a scalar — the nested LSL types spelled with their
+    /// `+` separator, the names the reader's allow-list matches verbatim —
+    /// and `list` for a list.
+    fn type_name(&self) -> &'static str {
+        match self {
+            Self::Bool(_) => "System.Boolean",
+            Self::Int(_) => "System.Int32",
+            Self::Long(_) => "System.Int64",
+            Self::Float(_) => "System.Single",
+            Self::Double(_) => "System.Double",
+            Self::Text(_) => "System.String",
+            Self::LslInt(_) => "OpenSim.Region.ScriptEngine.Shared.LSL_Types+LSLInteger",
+            Self::LslFloat(_) => "OpenSim.Region.ScriptEngine.Shared.LSL_Types+LSLFloat",
+            Self::LslText(_) => "OpenSim.Region.ScriptEngine.Shared.LSL_Types+LSLString",
+            Self::Vector(_) => "OpenSim.Region.ScriptEngine.Shared.LSL_Types+Vector3",
+            Self::Rotation(_) => "OpenSim.Region.ScriptEngine.Shared.LSL_Types+Quaternion",
+            Self::Uuid(_) => "OpenMetaverse.UUID",
+            Self::List(_) => "list",
+        }
+    }
+}
+
+/// The `string.Format` patterns the values' own `ToString` calls use and the
+/// default text's, parsed once per document.
+///
+/// `vector`, `rotation` and `lsl_float` are the pin's own pattern strings —
+/// `Vector3.ToString` (`LSL_Types.cs` 180), `Quaternion.ToString` (696) and
+/// `LSLFloat.ToString` (3182), each under `Culture.FormatProvider`, the en-US
+/// culture (`Culture.cs` 80-92) the harness sets. `default` is the `"{0}"`
+/// hole `format-numbers` records the default text under: `bool.ToString()`,
+/// `int.ToString()` and the two floats' shortest round trips.
+struct Patterns {
+    default: format_crate::Parsed,
+    vector: format_crate::Parsed,
+    rotation: format_crate::Parsed,
+    lsl_float: format_crate::Parsed,
+}
+
+impl Patterns {
+    fn new() -> Result<Self, Failure> {
+        Ok(Self {
+            default: parse_pattern("{0}")?,
+            vector: parse_pattern("<{0:0.000000}, {1:0.000000}, {2:0.000000}>")?,
+            rotation: parse_pattern("<{0:0.000000}, {1:0.000000}, {2:0.000000}, {3:0.000000}>")?,
+            lsl_float: parse_pattern("{0:0.000000}")?,
+        })
+    }
+}
+
+/// Parse one of the four constant patterns above. They are literals this file
+/// owns and the recording exercises, so a failure here is an internal
+/// invariant, not outside input.
+fn parse_pattern(pattern: &str) -> Result<format_crate::Parsed, Failure> {
+    format_crate::parse(Some(pattern)).map_err(|error| {
+        Failure::Object(format!(
+            "the constant pattern {pattern:?} does not parse: {error}"
+        ))
+    })
+}
+
+/// Render one argument list through a parsed pattern, answering the
+/// [`Failure`] an impossible render carries. A numeric argument under one of
+/// the four patterns does not fail on .NET, and the recording compares every
+/// rendered text.
+fn render_with(parsed: &format_crate::Parsed, args: &[FormatValue]) -> Result<String, Failure> {
+    format_crate::render(parsed, args)
+        .map_err(|error| Failure::Object(format!("a value text does not render: {error}")))
+}
+
+/// The text `GetXMLObject` writes beside the `type` attribute: `o.ToString()`
+/// for a scalar, under the server culture. The six-decimal texts go through
+/// [`render_with`] with the pin's own patterns; the defaults through the
+/// `"{0}"` hole; the integers and the boolean in their plain decimal and word
+/// forms; the UUID in its canonical text.
+fn value_text(value: &StateValue, patterns: &Patterns) -> Result<String, Failure> {
+    let text = match value {
+        StateValue::Bool(flag) => {
+            if *flag {
+                "True".to_owned()
+            } else {
+                "False".to_owned()
+            }
+        }
+        StateValue::Int(v) => v.to_string(),
+        StateValue::LslInt(v) => v.to_string(),
+        StateValue::Long(v) => v.to_string(),
+        StateValue::Float(v) => render_with(&patterns.default, &[FormatValue::Single(*v)])?,
+        StateValue::Double(v) => render_with(&patterns.default, &[FormatValue::Float(*v)])?,
+        StateValue::Text(v) | StateValue::LslText(v) => v.clone(),
+        StateValue::LslFloat(v) => render_with(&patterns.lsl_float, &[FormatValue::Float(*v)])?,
+        StateValue::Vector(c) => render_with(
+            &patterns.vector,
+            &[
+                FormatValue::Float(c[0]),
+                FormatValue::Float(c[1]),
+                FormatValue::Float(c[2]),
+            ],
+        )?,
+        StateValue::Rotation(c) => render_with(
+            &patterns.rotation,
+            &[
+                FormatValue::Float(c[0]),
+                FormatValue::Float(c[1]),
+                FormatValue::Float(c[2]),
+                FormatValue::Float(c[3]),
+            ],
+        )?,
+        StateValue::Uuid(v) => v.to_string(),
+        // `write_value` matches the list variant before it reaches here; a
+        // list carries its `<item>` children, not text.
+        StateValue::List(_) => {
+            return Err(Failure::Object(
+                "a list value is written as its items, not as text".to_string(),
+            ));
+        }
+    };
+    Ok(text)
+}
+
+/// Escape one text node the way `XmlDocument.OuterXml` does: `&`, `<` and `>`
+/// become their entities; the control characters below U+0020 other than tab,
+/// LF and CR become `&#xHH;` references with uppercase hex and no padding,
+/// and U+FFFE and U+FFFF join them; DEL, the C1 controls, U+FEFF, U+2028,
+/// U+FFFD and every printable character are written as they are. The text
+/// section of `fixtures/xmlstate/escape.txt` records the table against the
+/// runtime the pin's harness ran on, and
+/// `crates/ferroan-scene/src/xml.rs`'s `escape` writes the same table for the
+/// object XML.
+fn escape_text(text: &str, out: &mut String) {
+    for c in text.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '\0'..='\u{8}' | '\u{b}' | '\u{c}' | '\u{e}'..='\u{1f}' | '\u{fffe}' | '\u{ffff}' => {
+                let _ = write!(out, "&#x{:X};", c as u32);
+            }
+            other => out.push(other),
+        }
+    }
+}
+
+/// Escape one attribute value: the text rules, plus `"` as `&quot;` and the
+/// two XML white spaces LF and CR as `&#xA;` and `&#xD;`, which an attribute
+/// value cannot carry literally. The attr section of
+/// `fixtures/xmlstate/escape.txt` records the table.
+fn escape_attr(text: &str, out: &mut String) {
+    for c in text.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\n' => out.push_str("&#xA;"),
+            '\r' => out.push_str("&#xD;"),
+            '\0'..='\u{8}' | '\u{b}' | '\u{c}' | '\u{e}'..='\u{1f}' | '\u{fffe}' | '\u{ffff}' => {
+                let _ = write!(out, "&#x{:X};", c as u32);
+            }
+            other => out.push(other),
+        }
+    }
+}
+
+/// The document under construction: the text, the bytes charged against
+/// [`STATE_DOC_BYTES`] and the typed values charged against [`STATE_VALUES`].
+/// Every push is charged before it grows the string, the way the codec charges
+/// before it writes, so a refusal allocates nothing past the bound.
+struct Doc {
+    out: String,
+    bytes: u64,
+    values: u64,
+}
+
+impl Doc {
+    fn new() -> Self {
+        Self {
+            out: String::new(),
+            bytes: 0,
+            values: 0,
+        }
+    }
+
+    /// Charge `extra` bytes, refusing the push that would carry the document
+    /// past [`STATE_DOC_BYTES`].
+    fn charge(&mut self, extra: usize) -> Result<(), Failure> {
+        let total = self.bytes.saturating_add(extra as u64);
+        if total > STATE_DOC_BYTES {
+            return Err(refuse_limit(
+                YENGINE_STATE_DOC_BYTES,
+                STATE_DOC_BYTES,
+                total,
+            ));
+        }
+        self.bytes = total;
+        Ok(())
+    }
+
+    fn push(&mut self, text: &str) -> Result<(), Failure> {
+        self.charge(text.len())?;
+        self.out.push_str(text);
+        Ok(())
+    }
+
+    /// One charge for one typed value, refusing past [`STATE_VALUES`] — the
+    /// count the reader charges queue parameters with their list items and
+    /// the plugin entries.
+    fn charge_value(&mut self) -> Result<(), Failure> {
+        let count = self.values.saturating_add(1);
+        if count > STATE_VALUES {
+            return Err(refuse_limit(YENGINE_STATE_VALUES, STATE_VALUES, count));
+        }
+        self.values = count;
+        Ok(())
+    }
+
+    /// `<name`, an element opening.
+    fn open(&mut self, name: &str) -> Result<(), Failure> {
+        self.push("<")?;
+        self.push(name)
+    }
+
+    /// ` key="value"`, the value escaped as an attribute value.
+    fn attribute(&mut self, key: &str, value: &str) -> Result<(), Failure> {
+        let mut attr = String::with_capacity(key.len() + value.len() + 4);
+        attr.push(' ');
+        attr.push_str(key);
+        attr.push_str("=\"");
+        escape_attr(value, &mut attr);
+        attr.push('"');
+        self.push(&attr)
+    }
+
+    /// ` />`, the empty element's closing, `XmlDocument`'s own shape
+    /// (`fixtures/xmlstate/escape.txt`, the shape section: `<Plugins />`).
+    fn close_empty(&mut self) -> Result<(), Failure> {
+        self.push(" />")
+    }
+
+    /// `>`, an element opening its children.
+    fn open_children(&mut self) -> Result<(), Failure> {
+        self.push(">")
+    }
+
+    /// `</name>`, an element's closing.
+    fn close(&mut self, name: &str) -> Result<(), Failure> {
+        self.push("</")?;
+        self.push(name)?;
+        self.push(">")
+    }
+
+    /// `<name>escaped text</name>`, an element holding one text node.
+    fn text_element(&mut self, name: &str, text: &str) -> Result<(), Failure> {
+        self.open(name)?;
+        self.open_children()?;
+        let mut escaped = String::with_capacity(text.len());
+        escape_text(text, &mut escaped);
+        self.push(&escaped)?;
+        self.close(name)
+    }
+}
+
+/// Report a bound the writer refuses and answer the failure the reader's
+/// refusal of the same bound carries.
+fn refuse_limit(id: &'static str, configured: u64, observed: u64) -> Failure {
+    refuse(id, Kind::Hard, configured, observed, STATE_ROUTE);
+    Failure::Limit { id }
+}
+
+/// The count as the bounds' `u64`.
+fn count(len: usize) -> u64 {
+    u64::try_from(len).unwrap_or(u64::MAX)
+}
+
+/// Write one value as one element: `<tag type="…">text</tag>`, or for a list
+/// `<tag type="list">` with its `<item>` children. `depth` counts the
+/// recursion, the value itself at 1, and [`STATE_LIST_DEPTH`] refuses past
+/// it.
+fn write_value(
+    doc: &mut Doc,
+    tag: &str,
+    value: &StateValue,
+    depth: u64,
+    patterns: &Patterns,
+) -> Result<(), Failure> {
+    if depth > STATE_LIST_DEPTH {
+        return Err(refuse_limit(
+            YENGINE_STATE_LIST_DEPTH,
+            STATE_LIST_DEPTH,
+            depth,
+        ));
+    }
+    doc.charge_value()?;
+    doc.open(tag)?;
+    doc.attribute("type", value.type_name())?;
+    doc.open_children()?;
+    if let StateValue::List(items) = value {
+        for item in items {
+            write_value(doc, "item", item, depth.saturating_add(1), patterns)?;
+        }
+    } else {
+        let text = value_text(value, patterns)?;
+        let mut escaped = String::with_capacity(text.len());
+        escape_text(&text, &mut escaped);
+        doc.push(&escaped)?;
+    }
+    doc.close(tag)
+}
+
+/// One `<DetectParams>` element: the ten attributes [`GetXMLDetect`]
+/// (`XMRInstCapture.cs` 253-301) writes, in the element's own order — the
+/// keys, link number and type as their plain texts, the three vectors and the
+/// rotation through their six-decimal patterns, the name verbatim — each
+/// value escaped as an attribute value, the element empty and self-closing.
+///
+/// [`GetXMLDetect`]: `XMRInstCapture.cs` 253-301
+fn write_detect(doc: &mut Doc, record: &DetectParam, patterns: &Patterns) -> Result<(), Failure> {
+    doc.open("DetectParams")?;
+    doc.attribute("key", &record.key.to_string())?;
+    doc.attribute("pos", &vector_text(&record.offset_pos, patterns)?)?;
+    doc.attribute("linkNum", &record.link_num.to_string())?;
+    doc.attribute("group", &record.group.to_string())?;
+    doc.attribute("name", &record.name)?;
+    doc.attribute("owner", &record.owner.to_string())?;
+    doc.attribute("position", &vector_text(&record.position, patterns)?)?;
+    doc.attribute("rotation", &rotation_text(&record.rotation, patterns)?)?;
+    doc.attribute("type", &record.kind.to_string())?;
+    doc.attribute("velocity", &vector_text(&record.velocity, patterns)?)?;
+    doc.close_empty()
+}
+
+/// `Vector3.ToString` (`LSL_Types.cs` 180) for one detect record's vector.
+fn vector_text(components: &[f64; 3], patterns: &Patterns) -> Result<String, Failure> {
+    render_with(
+        &patterns.vector,
+        &[
+            FormatValue::Float(components[0]),
+            FormatValue::Float(components[1]),
+            FormatValue::Float(components[2]),
+        ],
+    )
+}
+
+/// `Quaternion.ToString` (`LSL_Types.cs` 696) for one detect record's
+/// rotation.
+fn rotation_text(components: &[f64; 4], patterns: &Patterns) -> Result<String, Failure> {
+    render_with(
+        &patterns.rotation,
+        &[
+            FormatValue::Float(components[0]),
+            FormatValue::Float(components[1]),
+            FormatValue::Float(components[2]),
+            FormatValue::Float(components[3]),
+        ],
+    )
+}
+
+/// `BuildGlobalsSignature` (`XMRInstMain.cs` 250-278): `sz=` the eleven
+/// object-code sizes in `glblSizes` order — the [`GlobalArray::ALL`] order —
+/// then one `;typeName:` group per declared type name in ordinal order, its
+/// slots as `index=name` pairs in ascending index order. A script with no
+/// declarations carries the bare `sz=` list, the frames capture's shape.
+fn build_globals_signature(sizes: &[i32; 11], globals: &[Global]) -> String {
+    let mut out = String::from("sz=");
+    for (index, size) in sizes.iter().enumerate() {
+        if index > 0 {
+            out.push(',');
+        }
+        out.push_str(&size.to_string());
+    }
+    // The declared type names in ordinal order: `StringComparer.Ordinal` over
+    // the dictionary's keys, which for these ASCII names is the byte order.
+    let mut names: Vec<&str> = globals.iter().map(|g| g.type_name.as_str()).collect();
+    names.sort_unstable();
+    names.dedup();
+    for name in names {
+        out.push(';');
+        out.push_str(name);
+        out.push(':');
+        let mut slots: Vec<&Global> = globals.iter().filter(|g| g.type_name == name).collect();
+        slots.sort_by_key(|g| g.index);
+        for (position, slot) in slots.iter().enumerate() {
+            if position > 0 {
+                out.push(',');
+            }
+            out.push_str(&slot.index.to_string());
+            out.push('=');
+            out.push_str(&slot.name);
+        }
+    }
+    out
+}
+
+/// The `MigrateOutEventHandler` stream (`XMRInstCapture.cs` 225-232) around
+/// `MigrateOut` (`XMRInstAbstract.cs` 1484-1507): the migration version byte,
+/// the constant `16` byte, `ehArgs`, `doGblInit`, `stateCode`, `eventCode`,
+/// the eleven arrays, the pending new state code when it is non-negative, and
+/// the empty closing string.
+///
+/// **No stack frames.** The pin's frame loop (`XMRInstAbstract.cs` 1501-1506)
+/// writes a frozen handler's frames when a capture lands inside an event, and
+/// [`decode`] refuses them at the first frame — a snapshot that carries them
+/// is not this writer's document to produce. The writer assembles the
+/// frameless stream: the closing empty string ends it, and the codec's bounds
+/// (`yengine.migrate-bytes` and the rest) run over every write.
+fn write_migrate_out_blob(
+    eh_args: Option<&Rc<ArrayData>>,
+    do_gbl_init: bool,
+    state_code: i32,
+    event_code: i32,
+    globals: [Option<&Rc<ArrayData>>; 11],
+    new_state_code: i32,
+) -> Result<Vec<u8>, Failure> {
+    let mut writer = MigrateWriter::new();
+    writer.write_byte(MIGRATION_VERSION)?;
+    writer.write_byte(16)?;
+    match eh_args {
+        None => writer.send(&Encode::Null)?,
+        Some(data) => {
+            // `ehArgs` is the event's `object[]` or nothing
+            // (`XMRInstAbstract.cs` 1489); an element code other than `ob`
+            // would write an array the pin never holds there.
+            if data.code != element_code(GlobalArray::Objects) {
+                return Err(Failure::Object(
+                    "ehArgs is the event's object[] or nothing".to_string(),
+                ));
+            }
+            writer.send(&Encode::Array(Rc::clone(data)))?;
+        }
+    }
+    writer.write_flag(do_gbl_init)?;
+    writer.write_int(state_code)?;
+    writer.write_int(event_code)?;
+    writer.send_arrays(globals)?;
+    if new_state_code >= 0 {
+        writer.write_raw_string(NEW_STATE_CODE_MARKER)?;
+        writer.write_int(new_state_code)?;
+    }
+    // The frame loop is not written: Ferroan refuses a snapshot that carries
+    // frames, and the empty closing string ends the stream for the reader.
+    writer.write_raw_string("")?;
+    Ok(writer.finish())
+}
+
+/// One queued event as the wrapper writes it: what `RestoreEventQueue`
+/// (`XMRInstCtor.cs` 1238-1264) rebuilds, from the write side.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WriteEvent<'a> {
+    /// The `Name` attribute: `EventParams.EventName`, escaped as an attribute
+    /// value.
+    pub name: &'a str,
+    /// The `<param>` children, in order, each at recursion depth 1.
+    pub params: &'a [StateValue],
+    /// The event's own `<DetectParams>` records, in order: what
+    /// `AppendXMLDetectArray` writes for `EventParams.DetectParams`
+    /// (`XMRInstCapture.cs` 158-171), empty when the event carries none.
+    pub detect: &'a [DetectParam],
+}
+
+/// Everything [`write_xml_state`] writes: the item's and asset's ids, the
+/// compiled object's source hash and declarations, the script's state, the
+/// queue and the plugin list, each field the one `GetExecutionState`
+/// (`XMRInstCapture.cs` 57-218) reads off the instance.
+#[derive(Debug)]
+pub struct XmlState<'a> {
+    /// The outer `<State UUID>` attribute: the item's id.
+    pub item: Uuid,
+    /// The outer `<State Asset>` and the inner `<ScriptState Asset>`
+    /// attributes: the item's asset id. `SetXMLState` copies the outer onto
+    /// the inner (`XMREngine.cs` 1220), and the capture carries the same id
+    /// on both.
+    pub asset: Uuid,
+    /// The inner `<ScriptState SourceHash>` attribute: the compiled object's
+    /// `m_ObjCode.sourceHash` (`XMRInstCapture.cs` 69), the token-stream MD5
+    /// P4.24 ports — not the sixbit cache key. A mismatch with the object the
+    /// document is loaded onto throws and resets the script
+    /// (`XMRInstCtor.cs` 640-643).
+    pub source_hash: &'a str,
+    /// The eleven object-code sizes `BuildGlobalsSignature` prints after
+    /// `sz=`, in the [`GlobalArray::ALL`] order.
+    pub globals_sizes: [i32; 11],
+    /// The global declarations the signature groups by type: each
+    /// [`Global`]'s `type_name` one of the eleven `iar*` names and its
+    /// `index` the slot it holds.
+    pub globals: &'a [Global],
+    /// The eleven global arrays as they leave `SendArrays`, in the
+    /// [`GlobalArray::ALL`] order: an instance holds all eleven (the unused
+    /// ones empty, the Q279 recording's `arraylen` lines), and a `None` slot
+    /// writes the null tag the codec writes for it.
+    pub globals_arrays: [Option<&'a Rc<ArrayData>>; 11],
+    /// `ehArgs`, the arguments of the last event the run loop started a
+    /// handler for: an `object[]` whose element code is `ob`, or `None` for
+    /// the null a completed handler leaves (`XMRInstAbstract.cs` 561 and
+    /// 1489).
+    pub eh_args: Option<&'a Rc<ArrayData>>,
+    /// The `<Running>` text: whether the script accepts new events,
+    /// `True` or `False`.
+    pub running: bool,
+    /// The `<DoGblInit>` text and the blob's flag byte: whether
+    /// `default:state_entry()` initializes the globals.
+    pub do_gbl_init: bool,
+    /// The blob's `stateCode`: the running state's index.
+    pub state_code: i32,
+    /// The blob's `eventCode`: the event being processed, `-1`
+    /// (`ScriptEventCode.None`) between events.
+    pub event_code: i32,
+    /// The blob's pending new state code: written with the
+    /// `**newStateCode**` marker when it is non-negative, and not at all
+    /// otherwise (`XMRInstAbstract.cs` 1496-1500).
+    pub new_state_code: i32,
+    /// The `<scrpTime>` text: the script's time in milliseconds, what
+    /// `GetExecutionState` computes from the API's timer base
+    /// (`XMRInstCapture.cs` 110-116). A running instance always has the API
+    /// object, so the element is always written; the value moves between runs
+    /// and the Q279 recording normalizes it to 0.
+    pub script_time: f64,
+    /// The `<mEvtDly>` text: the minimum event delay, written only when it is
+    /// not `0.0` (`XMRInstCapture.cs` 118-123), `-0.0` included in that
+    /// comparison the way C#'s is.
+    pub min_event_delay: f64,
+    /// The `<Permissions>` element's `granter` and `mask` attributes.
+    pub permissions: StatePermissions,
+    /// The top-level `<DetectArray>`: the active event's detect records,
+    /// written when the capture had one (`XMRInstCapture.cs` 139-147) and
+    /// omitted for the null an idle script carries.
+    pub detect: Option<&'a [DetectParam]>,
+    /// The `<EventQueue>` events, in queue order; an empty queue writes the
+    /// empty element.
+    pub queue: &'a [WriteEvent<'a>],
+    /// The `<Plugins>` entries: `AsyncCommandManager.GetSerializationData`'s
+    /// flat list for the item, an empty list writing the empty element.
+    pub plugins: &'a [StateValue],
+    /// The `<ExperienceKey>` text: the item's experience id, always written.
+    pub experience_key: Uuid,
+    /// The `<LHeapUse>` text: the local heap the capture reported in use,
+    /// written only when it is positive (`XMRInstCapture.cs` 186-191).
+    pub local_heap_use: i32,
+}
+
+/// Write the `GetXMLState` document for one script's state: the
+/// `<State Engine="YEngine" UUID Asset>` envelope (`XMREngine.cs` 1132-1170)
+/// around the `<ScriptState>` `GetExecutionState` builds (`XMRInstCapture.cs`
+/// 57-218), element for element, attribute for attribute, in the pin's own
+/// order, with the queue, the running flag and the rest of the capture's
+/// children — and **no stack frames** in the blob.
+///
+/// The output is what the pin's `doc.OuterXml` answers for the same state:
+/// no declaration, no indentation, attributes in insertion order, `<Tag />`
+/// for an empty element, and the escaping `fixtures/xmlstate/escape.txt`
+/// records. The blob is the `MigrateOutEventHandler` stream
+/// ([`write_migrate_out_blob`]) base64-encoded the way `Convert.ToBase64String`
+/// encodes it. The document is not written into object XML — P4.22 leaves the
+/// `<GroupScriptStates>` block out — and [`parse_state_doc`] reads it back.
+///
+/// # Errors
+///
+/// Returns [`Failure::Limit`] under the bound ids in `docs/LIMITS.md` when an
+/// input runs past the bound the document is read under — the queue, the
+/// detect arrays, the parameters, the plugins, the typed values, the list
+/// depth or the document's bytes, each reported under `yengine.state` — or
+/// when the blob runs past the migration codec's bounds. Returns
+/// [`Failure::Object`] when `ehArgs` is not an `object[]`, a declaration names
+/// a type the eleven arrays do not carry, or a text the recording proves does
+/// not render.
+#[must_use = "the document is the answer"]
+pub fn write_xml_state(state: &XmlState<'_>) -> Result<String, Failure> {
+    // The bounds the document is read under, checked before anything is
+    // written, so a refused write allocates nothing past them.
+    if count(state.queue.len()) > STATE_QUEUE_EVENTS {
+        return Err(refuse_limit(
+            YENGINE_STATE_QUEUE,
+            STATE_QUEUE_EVENTS,
+            count(state.queue.len()),
+        ));
+    }
+    if let Some(records) = state.detect {
+        if count(records.len()) > STATE_DETECT_RECORDS {
+            return Err(refuse_limit(
+                YENGINE_STATE_DETECTS,
+                STATE_DETECT_RECORDS,
+                count(records.len()),
+            ));
+        }
+    }
+    for event in state.queue {
+        if count(event.params.len()) > STATE_EVENT_PARAMS {
+            return Err(refuse_limit(
+                YENGINE_STATE_PARAMS,
+                STATE_EVENT_PARAMS,
+                count(event.params.len()),
+            ));
+        }
+        if count(event.detect.len()) > STATE_DETECT_RECORDS {
+            return Err(refuse_limit(
+                YENGINE_STATE_DETECTS,
+                STATE_DETECT_RECORDS,
+                count(event.detect.len()),
+            ));
+        }
+    }
+    if count(state.plugins.len()) > STATE_PLUGIN_ENTRIES {
+        return Err(refuse_limit(
+            YENGINE_STATE_PLUGINS,
+            STATE_PLUGIN_ENTRIES,
+            count(state.plugins.len()),
+        ));
+    }
+    for global in state.globals {
+        if GlobalArray::from_type_name(&global.type_name).is_none() {
+            return Err(Failure::Object(format!(
+                "a global declaration names {} which is not one of the eleven arrays",
+                global.type_name
+            )));
+        }
+    }
+
+    let blob = write_migrate_out_blob(
+        state.eh_args,
+        state.do_gbl_init,
+        state.state_code,
+        state.event_code,
+        state.globals_arrays,
+        state.new_state_code,
+    )?;
+    let patterns = Patterns::new()?;
+    let mut doc = Doc::new();
+    // The base64 text, charged before it is produced: four bytes per three,
+    // padding included, the length `Convert.ToBase64String` answers.
+    let encoded = (blob.len().saturating_add(2)) / 3 * 4;
+    doc.charge(encoded)?;
+
+    // The outer envelope, `GetXMLState`'s own order: Engine, UUID, Asset.
+    doc.open("State")?;
+    doc.attribute("Engine", ENGINE_NAME)?;
+    doc.attribute("UUID", &state.item.to_string())?;
+    doc.attribute("Asset", &state.asset.to_string())?;
+    doc.open_children()?;
+
+    // The inner element, `GetExecutionState`'s own order.
+    doc.open("ScriptState")?;
+    doc.attribute("Engine", ENGINE_NAME)?;
+    doc.attribute("Asset", &state.asset.to_string())?;
+    doc.attribute("SourceHash", state.source_hash)?;
+    doc.attribute("StateSchemaVersion", &STATE_SCHEMA_VERSION.to_string())?;
+    doc.attribute("MigrationVersion", &MIGRATION_VERSION.to_string())?;
+    doc.attribute(
+        "GlobalsSignature",
+        &build_globals_signature(&state.globals_sizes, state.globals),
+    )?;
+    doc.attribute("ApiFingerprint", API_FINGERPRINT)?;
+    doc.open_children()?;
+
+    doc.open("Snapshot")?;
+    doc.open_children()?;
+    doc.push(&STANDARD.encode(&blob))?;
+    doc.close("Snapshot")?;
+
+    doc.text_element("Running", if state.running { "True" } else { "False" })?;
+    doc.text_element(
+        "DoGblInit",
+        if state.do_gbl_init { "True" } else { "False" },
+    )?;
+    doc.text_element("scrpTime", &double_text(state.script_time, &patterns)?)?;
+    if state.min_event_delay != 0.0 {
+        doc.text_element("mEvtDly", &double_text(state.min_event_delay, &patterns)?)?;
+    }
+
+    doc.open("Permissions")?;
+    doc.attribute("granter", &state.permissions.granter.to_string())?;
+    doc.attribute("mask", &state.permissions.mask.to_string())?;
+    doc.close_empty()?;
+
+    if let Some(records) = state.detect {
+        doc.open("DetectArray")?;
+        doc.open_children()?;
+        for record in records {
+            write_detect(&mut doc, record, &patterns)?;
+        }
+        doc.close("DetectArray")?;
+    }
+
+    doc.open("EventQueue")?;
+    if state.queue.is_empty() {
+        doc.close_empty()?;
+    } else {
+        doc.open_children()?;
+        for event in state.queue {
+            doc.open("Event")?;
+            doc.attribute("Name", event.name)?;
+            doc.open_children()?;
+            for param in event.params {
+                write_value(&mut doc, "param", param, 1, &patterns)?;
+            }
+            for record in event.detect {
+                write_detect(&mut doc, record, &patterns)?;
+            }
+            doc.close("Event")?;
+        }
+        doc.close("EventQueue")?;
+    }
+
+    doc.open("Plugins")?;
+    if state.plugins.is_empty() {
+        doc.close_empty()?;
+    } else {
+        doc.open_children()?;
+        for plugin in state.plugins {
+            write_value(&mut doc, "plugin", plugin, 1, &patterns)?;
+        }
+        doc.close("Plugins")?;
+    }
+
+    doc.text_element("ExperienceKey", &state.experience_key.to_string())?;
+    if state.local_heap_use > 0 {
+        doc.text_element("LHeapUse", &state.local_heap_use.to_string())?;
+    }
+
+    doc.close("ScriptState")?;
+    doc.close("State")?;
+    Ok(doc.out)
+}
+
+/// The default text of one `double` — `scrpTime` and `mEvtDly` are
+/// `double.ToString()` (`XMRInstCapture.cs` 115 and 121) — through the
+/// `"{0}"` hole the recording proves.
+fn double_text(value: f64, patterns: &Patterns) -> Result<String, Failure> {
+    render_with(&patterns.default, &[FormatValue::Float(value)])
 }
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::panic, clippy::expect_used)]
@@ -2990,5 +3834,1486 @@ mod tests {
         // Not found: len, or len + 1 when the scan starts at len.
         assert_eq!(scan_for(&chars, 1, 'z'), 3);
         assert_eq!(scan_for(&chars, 3, 'z'), 4);
+    }
+}
+
+// ── P4.25b (Q283): the write side ────────────────────────────────────────────
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::panic, clippy::expect_used)]
+mod write_tests {
+    use super::{
+        ArrayData, DetectParam, Doc, Encode, Failure, FormatValue, Global, GlobalArray,
+        MigrateWriter, NEW_STATE_CODE_MARKER, ParamValue, Patterns, STATE_DETECT_RECORDS,
+        STATE_DOC_BYTES, STATE_EVENT_PARAMS, STATE_LIST_DEPTH, STATE_PLUGIN_ENTRIES,
+        STATE_QUEUE_EVENTS, STATE_VALUES, StatePermissions, StateValue, WriteEvent, XmlState,
+        build_globals_signature, decode, parse, parse_i64, render_with, rotation_text, value_text,
+        vector_text, write_detect, write_migrate_out_blob, write_xml_state,
+    };
+    use crate::codec::Value as CodecValue;
+    use base64::Engine as _;
+    use base64::engine::general_purpose::STANDARD;
+    use ferroan_diag::{
+        YENGINE_STATE_DETECTS, YENGINE_STATE_DOC_BYTES, YENGINE_STATE_LIST_DEPTH,
+        YENGINE_STATE_PARAMS, YENGINE_STATE_PLUGINS, YENGINE_STATE_QUEUE, YENGINE_STATE_VALUES,
+    };
+    use std::rc::Rc;
+    use uuid::Uuid;
+
+    /// The .NET writer recording: the escaping, binary and composite-text
+    /// authorities beside the pin's capture (fixtures/xmlstate/README.md).
+    const RECORDING: &str = include_str!("../../../fixtures/xmlstate/escape.txt");
+
+    /// One recording section's lines as their tab-separated fields, keyword
+    /// stripped. The key matches whole: `text` does not collect `typename`.
+    fn recorded(keyword: &str) -> Vec<Vec<String>> {
+        RECORDING
+            .lines()
+            .filter_map(|line| line.split_once('\t'))
+            .filter(|(key, _)| *key == keyword)
+            .map(|(_, rest)| rest.split('\t').map(str::to_owned).collect())
+            .collect()
+    }
+
+    /// A recorded text — its UTF-16 code units as four-digit uppercase hex.
+    /// A field starting `throw:` is the recording reporting that the pin's
+    /// call threw; the test stops by that name.
+    fn decoded(hex: &str) -> String {
+        assert!(
+            !hex.starts_with("throw:"),
+            "the pin's write threw {}",
+            &hex["throw:".len()..]
+        );
+        assert_eq!(
+            hex.len() % 4,
+            0,
+            "a recorded text whose hex is not code units"
+        );
+        let units: Vec<u16> = hex
+            .as_bytes()
+            .chunks(4)
+            .map(|chunk| {
+                u16::from_str_radix(std::str::from_utf8(chunk).expect("hex digits"), 16)
+                    .expect("hex digits")
+            })
+            .collect();
+        String::from_utf16(&units).expect("the recording's surrogate pairs")
+    }
+
+    /// Bytes as lowercase hex, the recording's binary form.
+    fn hex(bytes: &[u8]) -> String {
+        bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+
+    /// Lowercase hex bytes decoded.
+    fn bytes_from_hex(text: &str) -> Vec<u8> {
+        (0..text.len())
+            .step_by(2)
+            .map(|index| u8::from_str_radix(&text[index..index + 2], 16).expect("hex bytes"))
+            .collect()
+    }
+
+    /// Sixteen hex digits as one double's bits.
+    fn bits_to_f64(text: &str) -> f64 {
+        f64::from_bits(u64::from_str_radix(text, 16).expect("sixteen hex digits"))
+    }
+
+    /// The permissions every minimal state carries: the zero granter and no
+    /// bits, the shape both captures hold.
+    fn no_permissions() -> StatePermissions {
+        StatePermissions {
+            granter: Uuid::nil(),
+            mask: 0,
+        }
+    }
+
+    /// The smallest state [`write_xml_state`] accepts: no globals, no queue,
+    /// no plugins, no detect, the idle script's codes. Every branch test
+    /// varies one field of this.
+    fn minimal() -> XmlState<'static> {
+        XmlState {
+            item: Uuid::nil(),
+            asset: Uuid::nil(),
+            source_hash: "hash",
+            globals_sizes: [0; 11],
+            globals: &[],
+            globals_arrays: [None; 11],
+            eh_args: None,
+            running: true,
+            do_gbl_init: false,
+            state_code: 0,
+            event_code: -1,
+            new_state_code: -1,
+            script_time: 0.0,
+            min_event_delay: 0.0,
+            permissions: no_permissions(),
+            detect: None,
+            queue: &[],
+            plugins: &[],
+            experience_key: Uuid::nil(),
+            local_heap_use: 0,
+        }
+    }
+
+    /// The queued capture's own detect record (the `qdetect` line of
+    /// fixtures/script-oracle/snapshot.txt), at the recording's full
+    /// precision.
+    fn captured_detect() -> DetectParam {
+        DetectParam {
+            key: Uuid::parse_str("00000000-0000-0000-0000-00000000c3c3").unwrap(),
+            offset_pos: [0.0, 0.0, 0.0],
+            link_num: 0,
+            group: Uuid::nil(),
+            name: "testfirstname testlastname".to_owned(),
+            owner: Uuid::parse_str("00000000-0000-0000-0000-00000000c3c3").unwrap(),
+            position: [12.5, 45.0, 23.0],
+            rotation: [0.0, 0.0, 0.021197397261857986, 0.9997752904891968],
+            kind: 1,
+            velocity: [0.0, 0.0, 0.0],
+        }
+    }
+
+    /// One of the eleven arrays as an empty `ArrayData`, the shape the pin's
+    /// instance holds for a slot the script fills with nothing.
+    fn empty_array(code: &'static str) -> Rc<ArrayData> {
+        Rc::new(ArrayData {
+            code,
+            items: Vec::new(),
+        })
+    }
+
+    // ── The recording's matrices, against the writer's own calls ───────────
+
+    /// Every attribute value of the matrix through the writer's attribute
+    /// call: the same `<e attr="…" />` the runtime's `OuterXml` answered.
+    #[test]
+    fn the_attr_matrix_matches_the_recording() {
+        let lines = recorded("attr");
+        assert!(lines.len() >= 30, "the recording lost its attribute matrix");
+        let mut seen: Vec<&str> = Vec::new();
+        for fields in &lines {
+            assert_eq!(fields.len(), 3, "an attr line carries 3 fields");
+            let (id, value) = (fields[0].as_str(), decoded(&fields[1]));
+            let mut doc = Doc::new();
+            doc.open("e").unwrap();
+            doc.attribute("attr", &value).unwrap();
+            doc.close_empty().unwrap();
+            assert_eq!(doc.out, decoded(&fields[2]), "attribute id {id}");
+            seen.push(id);
+        }
+        // The matrix's sharp edges: the rows a wrong escape table gets wrong
+        // while every other row still passes.
+        for id in [
+            "quot", "lf", "cr", "nul", "fffe", "ffff", "del-7f", "feff", "emoji", "mixed",
+        ] {
+            assert!(seen.contains(&id), "the recording lost attribute id {id}");
+        }
+    }
+
+    /// Every value of the matrix as one text node: the same `<e>…</e>` the
+    /// runtime answered, where the `<param>`, `<plugin>` and `<Snapshot>`
+    /// texts ride.
+    #[test]
+    fn the_text_matrix_matches_the_recording() {
+        let lines = recorded("text");
+        assert!(lines.len() >= 30, "the recording lost its text matrix");
+        let mut seen: Vec<&str> = Vec::new();
+        for fields in &lines {
+            assert_eq!(fields.len(), 3, "a text line carries 3 fields");
+            let (id, value) = (fields[0].as_str(), decoded(&fields[1]));
+            let mut doc = Doc::new();
+            doc.text_element("e", &value).unwrap();
+            assert_eq!(doc.out, decoded(&fields[2]), "text id {id}");
+            seen.push(id);
+        }
+        for id in [
+            "amp", "lt", "gt", "quot", "lf", "cr", "nul", "del-7f", "feff", "emoji", "mixed",
+        ] {
+            assert!(seen.contains(&id), "the recording lost text id {id}");
+        }
+    }
+
+    /// The five element shapes, rebuilt with the writer's own calls and the
+    /// inputs the oracle feeds them (tools/xmlstate-oracle/Program.cs).
+    #[test]
+    fn the_shapes_match_the_recording() {
+        let lines = recorded("shape");
+        assert_eq!(lines.len(), 6, "the recording lost a shape line");
+        for fields in &lines {
+            assert_eq!(fields.len(), 2, "a shape line carries 2 fields");
+            let (id, want) = (fields[0].as_str(), decoded(&fields[1]));
+            let mut doc = Doc::new();
+            match id {
+                "Plugins" | "EventQueue" => {
+                    doc.open(id).unwrap();
+                    doc.close_empty().unwrap();
+                }
+                "Permissions" => {
+                    doc.open(id).unwrap();
+                    doc.attribute("granter", "00000000-0000-0000-0000-000000000000")
+                        .unwrap();
+                    doc.attribute("mask", "0").unwrap();
+                    doc.close_empty().unwrap();
+                }
+                "DetectParams" => {
+                    doc.open(id).unwrap();
+                    doc.attribute("key", "00000000-0000-0000-0000-00000000c3c3")
+                        .unwrap();
+                    doc.attribute("linkNum", "0").unwrap();
+                    doc.close_empty().unwrap();
+                }
+                "Running" => doc.text_element(id, "True").unwrap(),
+                "Snapshot" => doc.text_element(id, "DBAAAAAAAAD/////").unwrap(),
+                other => panic!("the recording gained a shape {other}"),
+            }
+            assert_eq!(doc.out, want, "shape {id}");
+        }
+    }
+
+    /// Every `BinaryWriter.Write` shape around the codec's arrays, the bytes
+    /// the runtime wrote. The marker's spelling is the recording's, not this
+    /// file's: the constant is checked against the recorded bytes beside the
+    /// write that carries it.
+    #[test]
+    fn the_binary_writes_match_the_recording() {
+        let lines = recorded("binary");
+        assert_eq!(lines.len(), 9, "the recording lost a binary line");
+        for fields in &lines {
+            assert_eq!(fields.len(), 2, "a binary line carries 2 fields");
+            let (id, want) = (fields[0].as_str(), fields[1].as_str());
+            let mut writer = MigrateWriter::new();
+            match id {
+                "marker-string" => writer.write_raw_string(NEW_STATE_CODE_MARKER).unwrap(),
+                "int-seven" => writer.write_int(7).unwrap(),
+                "int-minus-one" => writer.write_int(-1).unwrap(),
+                "empty-string" => writer.write_raw_string("").unwrap(),
+                "true" => writer.write_flag(true).unwrap(),
+                "false" => writer.write_flag(false).unwrap(),
+                "string-200" => writer.write_raw_string(&"x".repeat(200)).unwrap(),
+                "string-e-acute" => writer.write_raw_string("\u{e9}").unwrap(),
+                "marker-then-int" => {
+                    writer.write_raw_string(NEW_STATE_CODE_MARKER).unwrap();
+                    writer.write_int(7).unwrap();
+                }
+                other => panic!("the recording gained a binary {other}"),
+            }
+            assert_eq!(hex(&writer.finish()), want, "binary {id}");
+        }
+        // The marker's own spelling: length byte 0x10 and the sixteen ASCII
+        // characters the pin writes (XMRInstAbstract.cs 1496-1500).
+        let marker = lines
+            .iter()
+            .find(|fields| fields[0] == "marker-string")
+            .expect("the marker line");
+        let bytes = bytes_from_hex(&marker[1]);
+        assert_eq!(bytes[0], 16, "the marker's recorded length byte");
+        assert_eq!(
+            &bytes[1..],
+            b"**newStateCode**",
+            "the marker's recorded text"
+        );
+        assert_eq!(NEW_STATE_CODE_MARKER, "**newStateCode**");
+    }
+
+    /// The composite texts — `Vector3.ToString`, `Quaternion.ToString` and
+    /// `LSLFloat.ToString` under en-US — through the patterns the writer
+    /// renders with, against the runtime's own renderings: the capture's
+    /// values first, then the rounding forms, the tie at the seventh decimal
+    /// and the non-finite forms.
+    #[test]
+    fn the_composite_texts_match_the_recording() {
+        let patterns = Patterns::new().unwrap();
+        let vectors = recorded("vector");
+        assert_eq!(vectors.len(), 9, "the recording lost a vector line");
+        for fields in &vectors {
+            assert_eq!(fields.len(), 3, "a vector line carries 3 fields");
+            let bits = &fields[1];
+            assert_eq!(bits.len(), 48, "a vector line's bits are three doubles");
+            let components = [
+                bits_to_f64(&bits[0..16]),
+                bits_to_f64(&bits[16..32]),
+                bits_to_f64(&bits[32..48]),
+            ];
+            assert_eq!(
+                vector_text(&components, &patterns).unwrap(),
+                decoded(&fields[2]),
+                "vector {}",
+                fields[0]
+            );
+        }
+        let rotations = recorded("rotation");
+        assert_eq!(rotations.len(), 4, "the recording lost a rotation line");
+        for fields in &rotations {
+            assert_eq!(fields.len(), 3, "a rotation line carries 3 fields");
+            let bits = &fields[1];
+            assert_eq!(bits.len(), 64, "a rotation line's bits are four doubles");
+            let components = [
+                bits_to_f64(&bits[0..16]),
+                bits_to_f64(&bits[16..32]),
+                bits_to_f64(&bits[32..48]),
+                bits_to_f64(&bits[48..64]),
+            ];
+            assert_eq!(
+                rotation_text(&components, &patterns).unwrap(),
+                decoded(&fields[2]),
+                "rotation {}",
+                fields[0]
+            );
+        }
+        let floats = recorded("lslfloat");
+        assert_eq!(floats.len(), 10, "the recording lost an lslfloat line");
+        for fields in &floats {
+            assert_eq!(fields.len(), 3, "an lslfloat line carries 3 fields");
+            let value = bits_to_f64(&fields[1]);
+            let text = render_with(&patterns.lsl_float, &[FormatValue::Float(value)]).unwrap();
+            assert_eq!(text, decoded(&fields[2]), "lslfloat {}", fields[0]);
+        }
+        // The capture's own values are in the recording, so the writer's
+        // texts for the detect attributes and the LSL float parameter are
+        // pinned twice: here and by the capture comparison.
+        let captured = vector_text(&[12.5, 45.0, 23.0], &Patterns::new().unwrap()).unwrap();
+        assert_eq!(captured, "<12.500000, 45.000000, 23.000000>");
+    }
+
+    /// The nested-type convention the recording spells, and the writer's
+    /// thirteen `type` attributes beside it.
+    #[test]
+    fn the_typename_convention_matches_the_recording() {
+        let short = recorded("typename");
+        assert_eq!(short.len(), 1, "the recording lost its typename line");
+        let name = decoded(&short[0][0]);
+        let full = recorded("typename-fullname");
+        assert_eq!(full.len(), 1, "the recording lost its fullname line");
+        assert_eq!(
+            decoded(&full[0][0]),
+            name,
+            "FullName and ToString disagree for a nested type"
+        );
+        // The convention: the namespace is dotted, the nested separator is
+        // "+", and the writer's LSL_Types names follow it exactly.
+        let (namespace, nested) = name
+            .split_once('+')
+            .expect("the recording's type is not nested");
+        assert!(
+            namespace.contains('.'),
+            "the recording's namespace is not dotted"
+        );
+        assert!(!nested.contains('.'), "the nested part is dotted");
+        for value in [
+            StateValue::LslInt(0),
+            StateValue::LslFloat(0.0),
+            StateValue::LslText(String::new()),
+            StateValue::Vector([0.0; 3]),
+            StateValue::Rotation([0.0; 4]),
+        ] {
+            let type_name = value.type_name();
+            let (_, member) = type_name
+                .rsplit_once('+')
+                .expect("the writer's LSL name is not nested");
+            assert!(
+                type_name.starts_with("OpenSim.Region.ScriptEngine.Shared.LSL_Types+"),
+                "the writer's LSL name left its namespace: {type_name}"
+            );
+            assert!(!member.contains('.'), "the member name is dotted: {member}");
+        }
+        // The spellings verbatim: the reader's allow-list matches them
+        // word for word (IsAllowedXStateType, XMRInstCtor.cs 1179-1186).
+        let cases = [
+            (StateValue::Bool(true), "System.Boolean"),
+            (StateValue::Int(0), "System.Int32"),
+            (StateValue::Long(0), "System.Int64"),
+            (StateValue::Float(0.0), "System.Single"),
+            (StateValue::Double(0.0), "System.Double"),
+            (StateValue::Text(String::new()), "System.String"),
+            (
+                StateValue::LslInt(0),
+                "OpenSim.Region.ScriptEngine.Shared.LSL_Types+LSLInteger",
+            ),
+            (
+                StateValue::LslFloat(0.0),
+                "OpenSim.Region.ScriptEngine.Shared.LSL_Types+LSLFloat",
+            ),
+            (
+                StateValue::LslText(String::new()),
+                "OpenSim.Region.ScriptEngine.Shared.LSL_Types+LSLString",
+            ),
+            (
+                StateValue::Vector([0.0; 3]),
+                "OpenSim.Region.ScriptEngine.Shared.LSL_Types+Vector3",
+            ),
+            (
+                StateValue::Rotation([0.0; 4]),
+                "OpenSim.Region.ScriptEngine.Shared.LSL_Types+Quaternion",
+            ),
+            (StateValue::Uuid(Uuid::nil()), "OpenMetaverse.UUID"),
+            (StateValue::List(Vec::new()), "list"),
+        ];
+        for (value, want) in cases {
+            assert_eq!(value.type_name(), want, "the type name of {value:?}");
+        }
+    }
+
+    /// Every value the writer carries, through the writer's own text call:
+    /// the defaults the format-numbers corpus records, the six-decimal forms
+    /// the recording pins, the capture's own detect values and the canonical
+    /// UUID text.
+    #[test]
+    fn the_value_texts_are_the_pins_own() {
+        let patterns = Patterns::new().unwrap();
+        let cases: Vec<(StateValue, &str)> = vec![
+            (StateValue::Bool(true), "True"),
+            (StateValue::Bool(false), "False"),
+            (StateValue::Int(42), "42"),
+            (StateValue::Int(i32::MIN), "-2147483648"),
+            (StateValue::Long(i64::MAX), "9223372036854775807"),
+            (StateValue::Long(i64::MIN), "-9223372036854775808"),
+            // A 32-bit float's default text uses at most nine digits; the
+            // corpus's bits 3DCCCCCD are "0.1".
+            (StateValue::Float(0.1), "0.1"),
+            (StateValue::Double(1.5), "1.5"),
+            (StateValue::Double(0.0), "0"),
+            (StateValue::Double(-0.0), "-0"),
+            (StateValue::Double(0.1), "0.1"),
+            (StateValue::Text("hi".to_owned()), "hi"),
+            (StateValue::LslInt(-7), "-7"),
+            (StateValue::LslFloat(1.5), "1.500000"),
+            (StateValue::LslFloat(0.3333333333333333), "0.333333"),
+            (StateValue::LslText("hi".to_owned()), "hi"),
+            (
+                StateValue::Vector([12.5, 45.0, 23.0]),
+                "<12.500000, 45.000000, 23.000000>",
+            ),
+            (
+                StateValue::Rotation([0.0, 0.0, 0.021197397261857986, 0.9997752904891968]),
+                "<0.000000, 0.000000, 0.021197, 0.999775>",
+            ),
+            (
+                StateValue::Uuid(Uuid::parse_str("00000000-0000-0000-0000-00000000c3c3").unwrap()),
+                "00000000-0000-0000-0000-00000000c3c3",
+            ),
+        ];
+        for (value, want) in cases {
+            assert_eq!(
+                value_text(&value, &patterns).unwrap(),
+                want,
+                "the text of {value:?}"
+            );
+        }
+        // A list carries its items, not a text.
+        let err = value_text(&StateValue::List(vec![StateValue::Int(1)]), &patterns).unwrap_err();
+        assert!(matches!(err, Failure::Object(_)), "{err:?}");
+    }
+
+    /// `BuildGlobalsSignature` (XMRInstMain.cs 250-278) against the two
+    /// captures' own attributes and the ordering rules: type names in
+    /// ordinal order, slots in ascending index order, whatever order the
+    /// declarations arrive in.
+    #[test]
+    fn the_globals_signature_matches_the_recordings() {
+        // The queued capture's attribute, verbatim.
+        let sizes = [0, 0, 1, 1, 0, 0, 0, 1, 1, 0, 0];
+        let globals = vec![
+            Global {
+                name: "gOffset".to_owned(),
+                type_name: "iarVectors".to_owned(),
+                index: 0,
+            },
+            Global {
+                name: "gLabel".to_owned(),
+                type_name: "iarStrings".to_owned(),
+                index: 0,
+            },
+            Global {
+                name: "gCount".to_owned(),
+                type_name: "iarIntegers".to_owned(),
+                index: 0,
+            },
+            Global {
+                name: "gRate".to_owned(),
+                type_name: "iarFloats".to_owned(),
+                index: 0,
+            },
+        ];
+        assert_eq!(
+            build_globals_signature(&sizes, &globals),
+            "sz=0,0,1,1,0,0,0,1,1,0,0;iarFloats:0=gRate;iarIntegers:0=gCount;iarStrings:0=gLabel;iarVectors:0=gOffset"
+        );
+        // The frames capture's: no declarations, the bare size list.
+        assert_eq!(
+            build_globals_signature(&[0; 11], &[]),
+            "sz=0,0,0,0,0,0,0,0,0,0,0"
+        );
+        // One type name's slots in ascending index order, the type names in
+        // ordinal order, with the declarations shuffled.
+        let sizes = [2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        let globals = vec![
+            Global {
+                name: "b".to_owned(),
+                type_name: "iarArrays".to_owned(),
+                index: 1,
+            },
+            Global {
+                name: "z".to_owned(),
+                type_name: "iarChars".to_owned(),
+                index: 0,
+            },
+            Global {
+                name: "a".to_owned(),
+                type_name: "iarArrays".to_owned(),
+                index: 0,
+            },
+        ];
+        assert_eq!(
+            build_globals_signature(&sizes, &globals),
+            "sz=2,0,0,0,0,0,0,0,0,0,0;iarArrays:0=a,1=b;iarChars:0=z"
+        );
+    }
+
+    // ── The blob ────────────────────────────────────────────────────────────
+
+    /// The frameless stream, byte for byte: version, lead byte, the ehArgs
+    /// value, the flag and the two codes, the eleven slots as the codec
+    /// writes them, and the empty closing string — and nothing between the
+    /// arrays and the closing string.
+    #[test]
+    fn the_blob_is_the_frameless_stream() {
+        // All-null slots: every write is one tag byte.
+        let plain = write_migrate_out_blob(None, false, 0, -1, [None; 11], -1).unwrap();
+        let mut want: Vec<u8> = vec![12, 16, 0, 0, 0, 0, 0, 0, 255, 255, 255, 255];
+        want.extend(std::iter::repeat_n(0, 11));
+        want.push(0);
+        assert_eq!(plain, want, "the all-null stream");
+
+        // The queued capture's arrays: four slots filled, seven empty, each
+        // slot carrying its own element code.
+        let floats = Rc::new(ArrayData {
+            code: "do",
+            items: vec![Encode::Double(1.5)],
+        });
+        let integers = Rc::new(ArrayData {
+            code: "in",
+            items: vec![Encode::Int(42)],
+        });
+        let strings = Rc::new(ArrayData {
+            code: "st",
+            items: vec![Encode::Str(Rc::from("hi"))],
+        });
+        let vectors = Rc::new(ArrayData {
+            code: "ve",
+            items: vec![Encode::Vector(1.0, 2.0, 3.0)],
+        });
+        let arrays: [Option<&Rc<ArrayData>>; 11] = [
+            Some(&empty_array("xa")),
+            Some(&empty_array("ch")),
+            Some(&floats),
+            Some(&integers),
+            Some(&empty_array("li")),
+            Some(&empty_array("ob")),
+            Some(&empty_array("ro")),
+            Some(&strings),
+            Some(&vectors),
+            Some(&empty_array("sc")),
+            Some(&empty_array("de[]")),
+        ];
+        let blob = write_migrate_out_blob(None, false, 0, -1, arrays, -1).unwrap();
+        // The hex the pin's own queued blob carries, transcribed from the
+        // capture's Snapshot element: the eleven SYSARRAY slots and the
+        // closing string.
+        assert_eq!(
+            hex(&blob),
+            concat!(
+                "0c10",
+                "00",                                 // ehArgs null
+                "00",                                 // doGblInit false
+                "00000000",                           // stateCode 0
+                "ffffffff",                           // eventCode -1
+                "0902786100000000",                   // xa[] 0
+                "0902636800000000",                   // ch[] 0
+                "0902646f010000000a000000000000f83f", // do[] 1.5
+                "0902696e010000000c2a000000",         // in[] 42
+                "09026c6900000000",                   // li[] 0
+                "09026f6200000000",                   // ob[] 0
+                "0902726f00000000",                   // ro[] 0
+                "09027374010000000d026869",           // st[] "hi"
+                "090276650100000008000000000000f03f00000000000000400000000000000840", // ve[] <1,2,3>
+                "0902736300000000",                                                   // sc[] 0
+                "090464655b5d00000000",                                               // de[][] 0
+                "00", // the closing string
+            ),
+            "the queued capture's stream"
+        );
+    }
+
+    /// The pending new state code: the marker and the code between the
+    /// arrays and the closing string when non-negative — `0` included, the
+    /// pin's own boundary (`XMRInstAbstract.cs` 1496-1500) — and not at all
+    /// otherwise.
+    #[test]
+    fn the_blob_carries_the_marker_only_for_a_nonnegative_new_state_code() {
+        let base = write_migrate_out_blob(None, false, 0, -1, [None; 11], -1).unwrap();
+        // The base without its closing string.
+        let head = &base[..base.len() - 1];
+        for new_state in [7, 0] {
+            let blob = write_migrate_out_blob(None, false, 0, -1, [None; 11], new_state).unwrap();
+            let mut want = head.to_vec();
+            want.extend_from_slice(&[16]);
+            want.extend_from_slice(b"**newStateCode**");
+            want.extend_from_slice(&new_state.to_le_bytes());
+            want.push(0);
+            assert_eq!(blob, want, "new_state_code {new_state}");
+        }
+        for new_state in [-1, -2] {
+            let blob = write_migrate_out_blob(None, false, 0, -1, [None; 11], new_state).unwrap();
+            assert_eq!(blob, base, "new_state_code {new_state}");
+        }
+        // The marker and the code are the recording's binary section's, in
+        // the place the stream puts them: between the arrays and the closing
+        // string.
+        let marker = recorded("binary")
+            .into_iter()
+            .find(|fields| fields[0] == "marker-then-int")
+            .expect("the marker line");
+        let recorded_bytes = bytes_from_hex(&marker[1]);
+        let blob = write_migrate_out_blob(None, false, 0, -1, [None; 11], 7).unwrap();
+        let start = blob.len() - 1 - recorded_bytes.len();
+        assert_eq!(
+            blob[start..blob.len() - 1],
+            recorded_bytes[..],
+            "the marker write is not the recorded bytes"
+        );
+    }
+
+    /// What was written reads back: the migration byte, the flag, the two
+    /// codes, the marker's code, the ehArgs value and the arrays.
+    #[test]
+    fn the_blob_decodes_back_to_what_was_written() {
+        let eh = Rc::new(ArrayData {
+            code: "ob",
+            items: vec![Encode::Int(1)],
+        });
+        let floats = Rc::new(ArrayData {
+            code: "do",
+            items: vec![Encode::Double(2.5)],
+        });
+        let mut arrays: [Option<&Rc<ArrayData>>; 11] = [None; 11];
+        arrays[2] = Some(&floats);
+        let blob = write_migrate_out_blob(Some(&eh), true, 3, 21, arrays, 5).unwrap();
+        let state = decode(&blob).unwrap();
+        assert_eq!(state.migration_version, 12);
+        assert!(state.do_gbl_init);
+        assert_eq!(state.state_code, 3);
+        assert_eq!(state.event_code, 21);
+        assert_eq!(state.new_state_code, Some(5));
+        match state.eh_args() {
+            CodecValue::Array { code, items } => {
+                assert_eq!(code, "ob");
+                assert_eq!(items.len(), 1);
+                assert_eq!(items.get(0), Some(CodecValue::I32(1)));
+            }
+            other => panic!("ehArgs is not the object array: {other:?}"),
+        }
+        assert_eq!(
+            state.arrays().get(GlobalArray::Floats, 0),
+            Some(CodecValue::F64(2.5f64.to_bits()))
+        );
+        assert!(state.arrays().get(GlobalArray::Floats, 1).is_none());
+        // A null slot reads as a null value, an empty array as an empty one.
+        let plain = write_migrate_out_blob(None, false, 0, -1, [None; 11], -1).unwrap();
+        let plain_state = decode(&plain).unwrap();
+        assert!(matches!(plain_state.eh_args(), CodecValue::Null));
+        assert_eq!(plain_state.new_state_code, None);
+    }
+
+    /// `ehArgs` is the event's `object[]` or nothing (XMRInstAbstract.cs
+    /// 1489): an array under any other element code is refused before a
+    /// byte is written for it.
+    #[test]
+    fn eh_args_outside_the_objects_array_is_refused() {
+        let wrong = Rc::new(ArrayData {
+            code: "in",
+            items: vec![Encode::Int(1)],
+        });
+        let err = write_migrate_out_blob(Some(&wrong), false, 0, -1, [None; 11], -1).unwrap_err();
+        assert!(matches!(err, Failure::Object(_)), "{err:?}");
+    }
+
+    /// `Int64.Parse` reads the minimum as the minimum — the digits of
+    /// "-9223372036854775808" are one past the maximum's. The writer emits
+    /// the `System.Int64` text from [`StateValue::Long`], and its round trip
+    /// is what caught the narrow parse refusing the minimum
+    /// (docs/found/Q283.md records it).
+    #[test]
+    fn the_i64_reader_reads_its_minimum() {
+        assert_eq!(
+            parse_i64("-9223372036854775808", "param").unwrap(),
+            i64::MIN
+        );
+        assert_eq!(parse_i64("9223372036854775807", "param").unwrap(), i64::MAX);
+        assert_eq!(
+            parse_i64("-9223372036854775807", "param").unwrap(),
+            i64::MIN + 1
+        );
+        for text in [
+            "9223372036854775808",
+            "-9223372036854775809",
+            "99999999999999999999999999",
+        ] {
+            let err = parse_i64(text, "param").unwrap_err();
+            assert!(matches!(err, Failure::Object(_)), "{text}: {err:?}");
+        }
+    }
+
+    /// A declaration must name one of the eleven arrays: the signature groups
+    /// by the declaration's type name and the arrays are keyed by it, so a
+    /// name outside the eleven would write a group nothing carries.
+    #[test]
+    fn a_declaration_outside_the_eleven_arrays_is_refused() {
+        let globals = [Global {
+            name: "x".to_owned(),
+            type_name: "iarNope".to_owned(),
+            index: 0,
+        }];
+        let state = XmlState {
+            globals: &globals,
+            ..minimal()
+        };
+        let err = write_xml_state(&state).unwrap_err();
+        assert!(matches!(err, Failure::Object(_)), "{err:?}");
+        // Every one of the eleven names passes the check.
+        for name in [
+            "iarArrays",
+            "iarChars",
+            "iarFloats",
+            "iarIntegers",
+            "iarLists",
+            "iarObjects",
+            "iarRotations",
+            "iarStrings",
+            "iarVectors",
+            "iarSDTClObjs",
+            "iarSDTIntfObjs",
+        ] {
+            let globals = [Global {
+                name: "x".to_owned(),
+                type_name: name.to_owned(),
+                index: 0,
+            }];
+            let state = XmlState {
+                globals: &globals,
+                ..minimal()
+            };
+            assert!(write_xml_state(&state).is_ok(), "the declaration {name}");
+        }
+    }
+
+    // ── The document's shape and branches ──────────────────────────────────
+
+    /// The envelope and the inner element: the pin's own attribute order,
+    /// `GetXMLState`'s envelope around `GetExecutionState`'s element, and the
+    /// constants both captures carry.
+    #[test]
+    fn the_envelope_is_the_pins_own_shape() {
+        let item = Uuid::parse_str("00000000-0000-0000-0000-000000002791").unwrap();
+        let asset = Uuid::parse_str("00000000-0000-0000-0000-000000002792").unwrap();
+        let state = XmlState {
+            item,
+            asset,
+            source_hash: "D0D4FAD6C795FC18F02CE990D20F4231",
+            ..minimal()
+        };
+        let doc = write_xml_state(&state).unwrap();
+        let (head, rest) = doc.split_once("<Snapshot>").expect("the Snapshot element");
+        assert_eq!(
+            head,
+            format!(
+                r#"<State Engine="YEngine" UUID="{item}" Asset="{asset}"><ScriptState Engine="YEngine" Asset="{asset}" SourceHash="D0D4FAD6C795FC18F02CE990D20F4231" StateSchemaVersion="1" MigrationVersion="12" GlobalsSignature="sz=0,0,0,0,0,0,0,0,0,0,0" ApiFingerprint="LS,LSL,MOD,OSSL">"#
+            )
+        );
+        let (snapshot, tail) = rest.split_once("</Snapshot>").expect("the closing tag");
+        // The blob the writer assembled, base64-encoded the standard way.
+        let blob = write_migrate_out_blob(None, false, 0, -1, [None; 11], -1).unwrap();
+        assert_eq!(snapshot, STANDARD.encode(&blob), "the Snapshot text");
+        assert!(tail.starts_with("<Running>True</Running>"));
+        assert!(doc.ends_with("</ScriptState></State>"));
+    }
+
+    /// The `<DetectParams>` element: the ten attributes `GetXMLDetect`
+    /// (XMRInstCapture.cs 253-301) writes, in the element's own order, the
+    /// values the queued capture's record carries and the texts its element
+    /// holds — the full-precision rotation rendering to six decimals, the
+    /// vectors escaped as attribute values.
+    #[test]
+    fn the_detect_element_carries_the_ten_attributes_in_order() {
+        let patterns = Patterns::new().unwrap();
+        let mut doc = Doc::new();
+        write_detect(&mut doc, &captured_detect(), &patterns).unwrap();
+        assert_eq!(
+            doc.out,
+            r#"<DetectParams key="00000000-0000-0000-0000-00000000c3c3" pos="&lt;0.000000, 0.000000, 0.000000&gt;" linkNum="0" group="00000000-0000-0000-0000-000000000000" name="testfirstname testlastname" owner="00000000-0000-0000-0000-00000000c3c3" position="&lt;12.500000, 45.000000, 23.000000&gt;" rotation="&lt;0.000000, 0.000000, 0.021197, 0.999775&gt;" type="1" velocity="&lt;0.000000, 0.000000, 0.000000&gt;" />"#
+        );
+    }
+
+    /// The `<Event>` element: the `Name` attribute, the `<param>` children in
+    /// order, then the event's own `<DetectParams>` records.
+    #[test]
+    fn the_event_element_carries_name_then_params_then_detects() {
+        let params = [StateValue::Int(1)];
+        let record = captured_detect();
+        let event = WriteEvent {
+            name: "touch_start",
+            params: &params,
+            detect: &[record],
+        };
+        let state = XmlState {
+            queue: &[event],
+            ..minimal()
+        };
+        let doc = write_xml_state(&state).unwrap();
+        assert!(
+            doc.contains(
+                r#"<EventQueue><Event Name="touch_start"><param type="System.Int32">1</param><DetectParams key="00000000-0000-0000-0000-00000000c3c3""#
+            ),
+            "the event's head is not the capture's shape"
+        );
+        assert!(
+            doc.contains(
+                r#" velocity="&lt;0.000000, 0.000000, 0.000000&gt;" /></Event></EventQueue>"#
+            ),
+            "the event's tail is not the capture's shape"
+        );
+    }
+
+    /// The typed element's shape: the `type` attribute, the text between the
+    /// open and close tags — the empty text as the open-close form the
+    /// capture's empty-string plugins carry, and the list as its `<item>`
+    /// children.
+    #[test]
+    fn the_typed_elements_carry_the_type_and_the_text() {
+        let plugins = [
+            StateValue::Text(String::new()),
+            StateValue::List(vec![StateValue::Bool(true)]),
+        ];
+        let state = XmlState {
+            plugins: &plugins,
+            ..minimal()
+        };
+        let doc = write_xml_state(&state).unwrap();
+        assert!(
+            doc.contains(
+                r#"<Plugins><plugin type="System.String"></plugin><plugin type="list"><item type="System.Boolean">True</item></plugin></Plugins>"#
+            ),
+            "the plugins are not the capture's shape"
+        );
+    }
+
+    /// Texts and attribute values escape through the document's own paths:
+    /// the text nodes by the text table, the event name by the attribute
+    /// table.
+    #[test]
+    fn texts_and_attributes_escape_in_the_document() {
+        let plugins = [StateValue::Text("a<b>&c\"d'e".to_owned())];
+        let state = XmlState {
+            plugins: &plugins,
+            ..minimal()
+        };
+        let doc = write_xml_state(&state).unwrap();
+        assert!(
+            doc.contains(r#"<plugin type="System.String">a&lt;b&gt;&amp;c"d'e</plugin>"#),
+            "the plugin text is not escaped by the text table"
+        );
+        let event = WriteEvent {
+            name: "a\"b&c<d",
+            params: &[],
+            detect: &[],
+        };
+        let state = XmlState {
+            queue: &[event],
+            ..minimal()
+        };
+        let doc = write_xml_state(&state).unwrap();
+        assert!(
+            doc.contains(r#"<Event Name="a&quot;b&amp;c&lt;d">"#),
+            "the event name is not escaped by the attribute table"
+        );
+    }
+
+    /// The optional elements follow the capture's rules: `mEvtDly` only when
+    /// not `0.0` — `-0.0` included in that comparison the way C#'s is
+    /// (XMRInstCapture.cs 118-123) — `LHeapUse` only when positive
+    /// (186-191), `scrpTime` always (110-116), `DetectArray` only when the
+    /// capture had one, and the empty queue and plugins as the empty element.
+    #[test]
+    fn the_optional_elements_follow_the_pins_rules() {
+        for delay in [0.0, -0.0] {
+            let state = XmlState {
+                min_event_delay: delay,
+                ..minimal()
+            };
+            let doc = write_xml_state(&state).unwrap();
+            assert!(!doc.contains("<mEvtDly>"), "mEvtDly written for {delay}");
+        }
+        let state = XmlState {
+            min_event_delay: 0.5,
+            ..minimal()
+        };
+        assert!(
+            write_xml_state(&state)
+                .unwrap()
+                .contains("<mEvtDly>0.5</mEvtDly>")
+        );
+        let state = XmlState {
+            min_event_delay: -0.25,
+            ..minimal()
+        };
+        assert!(
+            write_xml_state(&state)
+                .unwrap()
+                .contains("<mEvtDly>-0.25</mEvtDly>")
+        );
+
+        for heap in [0, -3, i32::MIN] {
+            let state = XmlState {
+                local_heap_use: heap,
+                ..minimal()
+            };
+            let doc = write_xml_state(&state).unwrap();
+            assert!(!doc.contains("<LHeapUse>"), "LHeapUse written for {heap}");
+        }
+        let state = XmlState {
+            local_heap_use: 7,
+            ..minimal()
+        };
+        assert!(
+            write_xml_state(&state)
+                .unwrap()
+                .contains("<LHeapUse>7</LHeapUse>")
+        );
+
+        for time in [0.0, 1234.5, -2.0] {
+            let state = XmlState {
+                script_time: time,
+                ..minimal()
+            };
+            let doc = write_xml_state(&state).unwrap();
+            assert!(doc.contains("<scrpTime>"), "scrpTime missing for {time}");
+        }
+        let state = XmlState {
+            script_time: 1234.5,
+            ..minimal()
+        };
+        assert!(
+            write_xml_state(&state)
+                .unwrap()
+                .contains("<scrpTime>1234.5</scrpTime>")
+        );
+
+        let state = XmlState {
+            running: false,
+            do_gbl_init: true,
+            ..minimal()
+        };
+        let doc = write_xml_state(&state).unwrap();
+        assert!(doc.contains("<Running>False</Running><DoGblInit>True</DoGblInit>"));
+
+        let state = XmlState {
+            detect: None,
+            ..minimal()
+        };
+        let doc = write_xml_state(&state).unwrap();
+        assert!(
+            !doc.contains("<DetectArray>"),
+            "DetectArray written for null"
+        );
+        let record = captured_detect();
+        let state = XmlState {
+            detect: Some(&[record]),
+            ..minimal()
+        };
+        let doc = write_xml_state(&state).unwrap();
+        assert!(doc.contains("<DetectArray><DetectParams "));
+        assert!(doc.contains(" /></DetectArray>"));
+
+        let doc = write_xml_state(&minimal()).unwrap();
+        assert!(doc.contains("<EventQueue /><Plugins />"));
+    }
+
+    /// The optional elements sit where `GetExecutionState` puts them
+    /// (XMRInstCapture.cs 110-191): scrpTime, mEvtDly, Permissions,
+    /// DetectArray, EventQueue, Plugins, ExperienceKey, LHeapUse, each after
+    /// the one before it. The captures never carry mEvtDly or LHeapUse, so
+    /// no byte comparison pins those two positions; this does.
+    #[test]
+    fn the_optional_elements_sit_at_the_pins_positions() {
+        let record = captured_detect();
+        let event = WriteEvent {
+            name: "e",
+            params: &[],
+            detect: &[],
+        };
+        let plugins = [StateValue::Int(1)];
+        let state = XmlState {
+            min_event_delay: 0.5,
+            detect: Some(&[record]),
+            queue: &[event],
+            plugins: &plugins,
+            local_heap_use: 7,
+            ..minimal()
+        };
+        let doc = write_xml_state(&state).unwrap();
+        let needles = [
+            "<scrpTime>",
+            "<mEvtDly>",
+            "<Permissions ",
+            "<DetectArray>",
+            "<EventQueue>",
+            "<Plugins>",
+            "<ExperienceKey>",
+            "<LHeapUse>",
+        ];
+        let mut last = 0;
+        for needle in needles {
+            let at = doc
+                .find(needle)
+                .unwrap_or_else(|| panic!("the document carries no {needle}"));
+            assert!(
+                at > last,
+                "{needle} does not sit after the element before it"
+            );
+            last = at;
+        }
+    }
+
+    // ── The bounds ──────────────────────────────────────────────────────────
+
+    /// The queue bound refuses the 1,025th event and writes the 1,024th.
+    #[test]
+    fn the_queue_bound_refuses_past_a_thousand_twenty_four() {
+        let events: Vec<WriteEvent> = (0..=STATE_QUEUE_EVENTS)
+            .map(|_| WriteEvent {
+                name: "e",
+                params: &[],
+                detect: &[],
+            })
+            .collect();
+        let state = XmlState {
+            queue: &events,
+            ..minimal()
+        };
+        assert_eq!(
+            write_xml_state(&state).unwrap_err(),
+            Failure::Limit {
+                id: YENGINE_STATE_QUEUE
+            }
+        );
+        let events: Vec<WriteEvent> = (0..STATE_QUEUE_EVENTS)
+            .map(|_| WriteEvent {
+                name: "e",
+                params: &[],
+                detect: &[],
+            })
+            .collect();
+        let state = XmlState {
+            queue: &events,
+            ..minimal()
+        };
+        assert!(write_xml_state(&state).is_ok());
+    }
+
+    /// The parameter bound refuses the 65th parameter of one event and
+    /// writes the 64th.
+    #[test]
+    fn the_param_bound_refuses_past_sixty_four() {
+        let params: Vec<StateValue> = (0..=STATE_EVENT_PARAMS)
+            .map(|index| StateValue::Int(index as i32))
+            .collect();
+        let event = WriteEvent {
+            name: "e",
+            params: &params,
+            detect: &[],
+        };
+        let state = XmlState {
+            queue: &[event],
+            ..minimal()
+        };
+        assert_eq!(
+            write_xml_state(&state).unwrap_err(),
+            Failure::Limit {
+                id: YENGINE_STATE_PARAMS
+            }
+        );
+        let params: Vec<StateValue> = (0..STATE_EVENT_PARAMS)
+            .map(|index| StateValue::Int(index as i32))
+            .collect();
+        let event = WriteEvent {
+            name: "e",
+            params: &params,
+            detect: &[],
+        };
+        let state = XmlState {
+            queue: &[event],
+            ..minimal()
+        };
+        assert!(write_xml_state(&state).is_ok());
+    }
+
+    /// The detect bound refuses the 257th record at the top level and inside
+    /// one event, and writes 256 in both places.
+    #[test]
+    fn the_detect_bound_refuses_past_two_hundred_fifty_six() {
+        let records: Vec<DetectParam> = (0..=STATE_DETECT_RECORDS)
+            .map(|index| {
+                let mut record = captured_detect();
+                record.link_num = index as i32;
+                record
+            })
+            .collect();
+        let state = XmlState {
+            detect: Some(&records),
+            ..minimal()
+        };
+        assert_eq!(
+            write_xml_state(&state).unwrap_err(),
+            Failure::Limit {
+                id: YENGINE_STATE_DETECTS
+            }
+        );
+        let event = WriteEvent {
+            name: "e",
+            params: &[],
+            detect: &records,
+        };
+        let state = XmlState {
+            queue: &[event],
+            ..minimal()
+        };
+        assert_eq!(
+            write_xml_state(&state).unwrap_err(),
+            Failure::Limit {
+                id: YENGINE_STATE_DETECTS
+            }
+        );
+        let records: Vec<DetectParam> = records
+            .into_iter()
+            .take(STATE_DETECT_RECORDS as usize)
+            .collect();
+        let state = XmlState {
+            detect: Some(&records),
+            ..minimal()
+        };
+        assert!(write_xml_state(&state).is_ok());
+        let event = WriteEvent {
+            name: "e",
+            params: &[],
+            detect: &records,
+        };
+        let state = XmlState {
+            queue: &[event],
+            ..minimal()
+        };
+        assert!(write_xml_state(&state).is_ok());
+    }
+
+    /// The plugin bound refuses the 1,025th entry and writes the 1,024th.
+    #[test]
+    fn the_plugin_bound_refuses_past_a_thousand_twenty_four() {
+        let plugins: Vec<StateValue> = (0..=STATE_PLUGIN_ENTRIES)
+            .map(|index| StateValue::Int(index as i32))
+            .collect();
+        let state = XmlState {
+            plugins: &plugins,
+            ..minimal()
+        };
+        assert_eq!(
+            write_xml_state(&state).unwrap_err(),
+            Failure::Limit {
+                id: YENGINE_STATE_PLUGINS
+            }
+        );
+        let plugins: Vec<StateValue> = (0..STATE_PLUGIN_ENTRIES)
+            .map(|index| StateValue::Int(index as i32))
+            .collect();
+        let state = XmlState {
+            plugins: &plugins,
+            ..minimal()
+        };
+        assert!(write_xml_state(&state).is_ok());
+    }
+
+    /// The value bound counts the typed values the reader charges: the
+    /// parameter and its 262,144 items are 262,145 and refuse; the parameter
+    /// and 262,143 items are exactly 262,144 and write.
+    #[test]
+    fn the_value_bound_refuses_one_value_past_the_count() {
+        let items: Vec<StateValue> =
+            std::iter::repeat_n(StateValue::Int(0), STATE_VALUES as usize).collect();
+        let param = StateValue::List(items);
+        let event = WriteEvent {
+            name: "e",
+            params: &[param],
+            detect: &[],
+        };
+        let state = XmlState {
+            queue: &[event],
+            ..minimal()
+        };
+        assert_eq!(
+            write_xml_state(&state).unwrap_err(),
+            Failure::Limit {
+                id: YENGINE_STATE_VALUES
+            }
+        );
+        let items: Vec<StateValue> =
+            std::iter::repeat_n(StateValue::Int(0), (STATE_VALUES - 1) as usize).collect();
+        let param = StateValue::List(items);
+        let event = WriteEvent {
+            name: "e",
+            params: &[param],
+            detect: &[],
+        };
+        let state = XmlState {
+            queue: &[event],
+            ..minimal()
+        };
+        let doc = write_xml_state(&state).unwrap();
+        // The bound is the count, not the bytes: the document is past eight
+        // megabytes and still under the sixteen.
+        assert!(((STATE_DOC_BYTES / 2) as usize) < doc.len());
+    }
+
+    /// The depth bound: a chain whose innermost value sits at recursion depth
+    /// 253 refuses, and the chain at 252 writes — and the reader reads it
+    /// back, which is what the bound is for. The element of the innermost
+    /// value lands at level 4 + 252 = 256, the reader's own limit.
+    #[test]
+    fn the_depth_bound_refuses_one_level_past_it_and_the_reader_reads_the_bound() {
+        let mut deep = StateValue::Int(7);
+        for _ in 0..STATE_LIST_DEPTH {
+            deep = StateValue::List(vec![deep]);
+        }
+        let event = WriteEvent {
+            name: "e",
+            params: &[deep],
+            detect: &[],
+        };
+        let state = XmlState {
+            queue: &[event],
+            ..minimal()
+        };
+        assert_eq!(
+            write_xml_state(&state).unwrap_err(),
+            Failure::Limit {
+                id: YENGINE_STATE_LIST_DEPTH
+            }
+        );
+
+        let mut chain = StateValue::Int(7);
+        for _ in 0..STATE_LIST_DEPTH - 1 {
+            chain = StateValue::List(vec![chain]);
+        }
+        let event = WriteEvent {
+            name: "e",
+            params: &[chain],
+            detect: &[],
+        };
+        let state = XmlState {
+            queue: &[event],
+            ..minimal()
+        };
+        let doc = write_xml_state(&state).unwrap();
+        let parsed = parse(doc.as_bytes()).unwrap();
+        let mut want = ParamValue::Integer(7);
+        for _ in 0..STATE_LIST_DEPTH - 1 {
+            want = ParamValue::List(vec![want]);
+        }
+        assert_eq!(parsed.queue[0].params[0], want);
+    }
+
+    /// The document bound refuses a text past sixteen million bytes.
+    #[test]
+    fn the_document_bound_refuses_past_sixteen_megabytes() {
+        let big = StateValue::Text("x".repeat(STATE_DOC_BYTES as usize + 1));
+        let state = XmlState {
+            plugins: &[big],
+            ..minimal()
+        };
+        assert_eq!(
+            write_xml_state(&state).unwrap_err(),
+            Failure::Limit {
+                id: YENGINE_STATE_DOC_BYTES
+            }
+        );
+    }
+
+    // ── The round trips ─────────────────────────────────────────────────────
+
+    /// Every value the writer carries, written as one plugin and read back
+    /// through the reader's allow-list: each `type` attribute resolves to its
+    /// own [`ParamValue`], none falls to null and none fails the document.
+    #[test]
+    fn every_type_name_the_writer_emits_resolves_through_the_reader() {
+        let variants = [
+            StateValue::Bool(true),
+            StateValue::Int(-5),
+            StateValue::Long(i64::MIN),
+            StateValue::Float(0.1),
+            StateValue::Double(1.5),
+            StateValue::Text("a<b>&c\"d".to_owned()),
+            StateValue::LslInt(3),
+            StateValue::LslFloat(1.5),
+            StateValue::LslText("s".to_owned()),
+            StateValue::Vector([12.5, 45.0, 23.0]),
+            StateValue::Rotation([0.0, 0.0, 0.5, 0.5]),
+            StateValue::Uuid(Uuid::parse_str("00000000-0000-0000-0000-00000000c3c3").unwrap()),
+            StateValue::List(vec![StateValue::Bool(true)]),
+        ];
+        let state = XmlState {
+            plugins: &variants,
+            ..minimal()
+        };
+        let doc = write_xml_state(&state).unwrap();
+        let parsed = parse(doc.as_bytes()).unwrap();
+        let want = [
+            ParamValue::Bool(true),
+            ParamValue::Integer(-5),
+            ParamValue::Long(i64::MIN),
+            ParamValue::Single(0.1),
+            ParamValue::Float(1.5),
+            ParamValue::Text("a<b>&c\"d".to_owned()),
+            ParamValue::Integer(3),
+            ParamValue::Float(1.5),
+            ParamValue::Text("s".to_owned()),
+            ParamValue::Vector([12.5, 45.0, 23.0]),
+            ParamValue::Rotation([0.0, 0.0, 0.5, 0.5]),
+            ParamValue::Uuid(Uuid::parse_str("00000000-0000-0000-0000-00000000c3c3").unwrap()),
+            ParamValue::List(vec![ParamValue::Bool(true)]),
+        ];
+        assert_eq!(parsed.plugins, want);
+    }
+
+    /// A rich document round-trips through the reader: every field the
+    /// writer took goes back out, the marker's code and the arrays with it.
+    #[test]
+    fn a_rich_document_round_trips_through_the_reader() {
+        let item = Uuid::parse_str("00000000-0000-0000-0000-000000002791").unwrap();
+        let asset = Uuid::parse_str("00000000-0000-0000-0000-000000002792").unwrap();
+        let granter = Uuid::parse_str("00000000-0000-0000-0000-000000000001").unwrap();
+        let experience = Uuid::parse_str("00000000-0000-0000-0000-00000000e5e5").unwrap();
+        let key = Uuid::parse_str("00000000-0000-0000-0000-00000000c3c3").unwrap();
+        let globals = [Global {
+            name: "gRate".to_owned(),
+            type_name: "iarFloats".to_owned(),
+            index: 0,
+        }];
+        let floats = Rc::new(ArrayData {
+            code: "do",
+            items: vec![Encode::Double(2.5)],
+        });
+        let mut globals_arrays: [Option<&Rc<ArrayData>>; 11] = [None; 11];
+        globals_arrays[2] = Some(&floats);
+        let mut record = captured_detect();
+        record.key = key;
+        record.name = "rec".to_owned();
+        record.link_num = 2;
+        record.position = [1.5, 2.5, 3.5];
+        record.rotation = [0.0, 0.0, 0.5, 0.5];
+        let params = [
+            StateValue::Int(1),
+            StateValue::LslFloat(1.5),
+            StateValue::Text("a<b".to_owned()),
+            StateValue::Vector([12.5, 45.0, 23.0]),
+            StateValue::Uuid(key),
+            StateValue::List(vec![StateValue::Bool(true)]),
+        ];
+        let plugins = [
+            StateValue::Text("listener".to_owned()),
+            StateValue::Int(7),
+            StateValue::Bool(true),
+            StateValue::Uuid(Uuid::nil()),
+        ];
+        let event = WriteEvent {
+            name: "touch_start",
+            params: &params,
+            detect: &[record.clone()],
+        };
+        let state = XmlState {
+            item,
+            asset,
+            source_hash: "ABC123DEF456",
+            globals_sizes: [0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0],
+            globals: &globals,
+            globals_arrays,
+            eh_args: None,
+            running: false,
+            do_gbl_init: true,
+            state_code: 3,
+            event_code: 21,
+            new_state_code: 5,
+            script_time: 12.5,
+            min_event_delay: -0.25,
+            permissions: StatePermissions { granter, mask: 7 },
+            detect: Some(&[record.clone()]),
+            queue: &[event],
+            plugins: &plugins,
+            experience_key: experience,
+            local_heap_use: 1024,
+        };
+        let doc = write_xml_state(&state).unwrap();
+        let parsed = parse(doc.as_bytes()).unwrap();
+        assert_eq!(parsed.asset, asset.to_string());
+        assert_eq!(parsed.source_hash, "ABC123DEF456");
+        assert_eq!(parsed.state_schema_version, "1");
+        assert_eq!(parsed.migration_version, "12");
+        assert_eq!(
+            parsed.globals_signature,
+            "sz=0,0,1,0,0,0,0,0,0,0,0;iarFloats:0=gRate"
+        );
+        assert_eq!(parsed.api_fingerprint, "LS,LSL,MOD,OSSL");
+        assert!(!parsed.running);
+        assert!(parsed.do_gbl_init);
+        assert_eq!(parsed.scrp_time, Some(12.5));
+        assert_eq!(parsed.min_event_delay, Some(-0.25));
+        assert_eq!(parsed.permissions, StatePermissions { granter, mask: 7 });
+        assert_eq!(parsed.detect.len(), 1);
+        assert_eq!(parsed.detect[0], record);
+        assert_eq!(parsed.detect_skipped, 0);
+        assert_eq!(parsed.queue.len(), 1);
+        assert_eq!(parsed.queue[0].name, "touch_start");
+        assert_eq!(
+            parsed.queue[0].params,
+            [
+                ParamValue::Integer(1),
+                ParamValue::Float(1.5),
+                ParamValue::Text("a<b".to_owned()),
+                ParamValue::Vector([12.5, 45.0, 23.0]),
+                ParamValue::Uuid(key),
+                ParamValue::List(vec![ParamValue::Bool(true)]),
+            ]
+        );
+        assert_eq!(parsed.queue[0].detect, [record.clone()]);
+        assert_eq!(parsed.queue[0].detect_skipped, 0);
+        assert_eq!(
+            parsed.plugins,
+            [
+                ParamValue::Text("listener".to_owned()),
+                ParamValue::Integer(7),
+                ParamValue::Bool(true),
+                ParamValue::Uuid(Uuid::nil()),
+            ]
+        );
+        assert_eq!(parsed.experience_key, Some(experience));
+        assert_eq!(parsed.local_heap_use, Some(1024));
+        // The blob: the marker's code, the flag, the codes and the array.
+        let handler = decode(&parsed.snapshot).unwrap();
+        assert_eq!(handler.migration_version, 12);
+        assert!(handler.do_gbl_init);
+        assert_eq!(handler.state_code, 3);
+        assert_eq!(handler.event_code, 21);
+        assert_eq!(handler.new_state_code, Some(5));
+        assert!(matches!(handler.eh_args(), CodecValue::Null));
+        assert_eq!(
+            handler.arrays().get(GlobalArray::Floats, 0),
+            Some(CodecValue::F64(2.5f64.to_bits()))
+        );
+        assert!(handler.arrays().get(GlobalArray::Arrays, 0).is_none());
     }
 }
