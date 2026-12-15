@@ -102,7 +102,7 @@ use ferroan_protocol::msgs::{
     MultipleObjectUpdate, ObjectAdd, ObjectBuy, ObjectClickAction, ObjectDelink, ObjectDescription,
     ObjectDeselect, ObjectDuplicate, ObjectExtraParams, ObjectFlagUpdate, ObjectImage, ObjectLink,
     ObjectMaterial, ObjectName, ObjectPermissions, ObjectSaleInfo, ObjectSelect, ObjectShape,
-    PacketAck, ParcelOverlay, ParcelPropertiesRequest, ParcelPropertiesUpdate,
+    PacketAck, ParcelOverlay, ParcelPropertiesRequest, ParcelPropertiesUpdate, ParcelReturnObjects,
     ParcelSetOtherCleanTime, RegionHandshakeReply, RequestMultipleObjects,
     RequestObjectPropertiesFamily, RequestPayPrice, RezObject, SetAlwaysRun, SoundTrigger,
     StartPingCheck, TeleportLocal, TeleportLocationRequest, UUIDNameRequest, UseCircuitCode,
@@ -451,6 +451,19 @@ pub enum SceneCall {
     /// `ParcelSetOtherCleanTime` (Q647). One post, no answer. The general id
     /// check already covered the agent and the session.
     ParcelSetOtherCleanTime { local_id: i32, seconds: i32 },
+    /// `ParcelReturnObjects` (Q657): the parcel's local id and the packet's
+    /// return type, the owner list and the task id list in packet order.
+    /// `HandleParcelReturnObjects` (`LLClientView.cs` 10975-10990) reads all
+    /// four and checks no AgentData id itself; the general `NeedValidateIDs`
+    /// check already dropped a mismatched packet. Each list rides at most 255
+    /// ids, the wire format's own u8 count, so the post copies a bounded
+    /// list. One post, no answer.
+    ParcelReturnObjects {
+        local_id: i32,
+        return_type: u32,
+        owner_ids: Vec<Uuid>,
+        task_ids: Vec<Uuid>,
+    },
     /// `ObjectDeselect`. One post, no answer. A still prim sends no terse update.
     ObjectDeselect(Vec<u32>),
     /// `MultipleObjectUpdate`. One post, no answer. The general id check already covered the agent and the session.
@@ -2416,6 +2429,31 @@ impl State {
                     SceneCall::ParcelSetOtherCleanTime {
                         local_id: request.parcel_data.local_id,
                         seconds: request.parcel_data.other_clean_time,
+                    },
+                );
+            }
+        } else if packet.id == ParcelReturnObjects::ID {
+            // HandleParcelReturnObjects (LLClientView.cs 10975-10990) reads
+            // the packet's own ids and checks no AgentData id; the general
+            // NeedValidateIDs check already dropped a mismatched packet, as
+            // the pin's ValidIDs does. The two Variable lists ride the
+            // format's u8 counts, so each post copies at most 255 ids.
+            if let Ok(request) = packet.decode::<ParcelReturnObjects>() {
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::ParcelReturnObjects {
+                        local_id: request.parcel_data.local_id,
+                        return_type: request.parcel_data.return_type,
+                        owner_ids: request
+                            .owner_i_ds
+                            .iter()
+                            .map(|block| block.owner_id)
+                            .collect(),
+                        task_ids: request
+                            .task_i_ds
+                            .iter()
+                            .map(|block| block.task_id)
+                            .collect(),
                     },
                 );
             }
@@ -5816,6 +5854,7 @@ mod tests {
                 | SceneCall::ObjectBuy { .. }
                 | SceneCall::ParcelPropertiesUpdate { .. }
                 | SceneCall::ParcelSetOtherCleanTime { .. }
+                | SceneCall::ParcelReturnObjects { .. }
                 | SceneCall::ObjectDeselect(_)
                 | SceneCall::MultipleObjectUpdate(_)
                 | SceneCall::PrimAppearance(_)
