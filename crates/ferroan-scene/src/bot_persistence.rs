@@ -77,7 +77,7 @@ use std::sync::Mutex;
 
 use chrono::{DateTime, TimeDelta, Utc};
 use glam::{Quat, Vec3};
-use sqlx::sqlite::{SqlitePool, SqlitePoolOptions};
+use sqlx::sqlite::{SqliteConnectOptions, SqlitePool, SqlitePoolOptions};
 use uuid::Uuid;
 
 /// The config section `Initialize` looks up (121). Nini matches the section
@@ -479,6 +479,19 @@ pub enum BotPersistenceError {
     /// cannot produce and the pin would combine as a null path.
     #[error("the [BotPersistence] section is enabled with no DatabaseFile")]
     NoDatabaseFile,
+    /// The region's file's path carries a `;`, which the pin's
+    /// `Data Source={dbPath}` (172) cannot carry: System.Data.SQLite reads that
+    /// value as a connection-string keyword, splits the whole string at `;` and
+    /// throws on a part with no `=` in it, so the catch at 162–166 logs it and
+    /// leaves persistence off with no file opened. The pin's own answer for
+    /// `"bots;x.db"` is recorded in `fixtures/bot-persistence/store.txt`'s
+    /// `connect-string` scenario; [D254](../../../docs/DECISIONS.md) records the
+    /// measurement and the one name this refusal is wider than.
+    #[error("bot persistence database {path}: the path carries ';' which the pin's Data Source= cannot carry")]
+    SeparatorInDatabasePath {
+        /// The file the pin would have built (146–152) and refused to open.
+        path: PathBuf,
+    },
 }
 
 /// The region's persistent-bot store.
@@ -515,8 +528,10 @@ impl BotPersistenceStore {
     /// # Errors
     ///
     /// [`BotPersistenceError::Database`] when the section is enabled and the
-    /// file or its schema fails, and [`BotPersistenceError::NoDatabaseFile`]
-    /// when an enabled section carries no `DatabaseFile`.
+    /// file or its schema fails, [`BotPersistenceError::NoDatabaseFile`] when an
+    /// enabled section carries no `DatabaseFile`, and
+    /// [`BotPersistenceError::SeparatorInDatabasePath`] when the file's path
+    /// carries a `;` the pin's `Data Source=` would throw on.
     pub async fn initialize(
         config: &BotPersistenceConfig,
         base_directory: &Path,
@@ -532,12 +547,35 @@ impl BotPersistenceStore {
             return Err(BotPersistenceError::NoDatabaseFile);
         };
         let path = region_database_file(base_directory, database_file, region_id);
-        // `?mode=rwc` creates the file, as the pin's `SQLiteConnection.Open`
-        // (174) does over a path that need not exist yet.
-        let url = format!("sqlite://{}?mode=rwc", path.display());
+        // The pin hands this joined path to the engine as `Data Source={dbPath}`
+        // (172), a connection-string keyword value System.Data.SQLite splits at
+        // `;` and reads every other character of literally. A `;` therefore
+        // leaves a part with no `=` in it, the parse throws, and the catch at
+        // 162–166 logs it and leaves persistence off with no file opened; the
+        // fixture's `connect-string` scenario records the pin answering that way
+        // for `"bots;x.db"`. Ferroan refuses the same name here rather than open
+        // a file the pin would not have opened. The refusal is wider than the
+        // pin's throw in one case, a `;` the engine would have read as another
+        // keyword pair, and [D254](../../../docs/DECISIONS.md) records it.
+        if path.as_os_str().as_encoded_bytes().contains(&b';') {
+            return Err(BotPersistenceError::SeparatorInDatabasePath { path });
+        }
+        // `create_if_missing` is `?mode=rwc`'s `c`, as the pin's
+        // `SQLiteConnection.Open` (174) does over a path that need not exist
+        // yet. The path reaches `sqlite3_open_v2` as itself and not through a
+        // URL, so a `?`, a `%` escape and a `#` name the file they spell, which
+        // is what `connect-string` records the pin opening for all three:
+        // sqlx-sqlite 0.8.6's `SqliteConnectOptions::from_str` — the parse
+        // `PoolOptions::connect` runs — splits at the first `?`
+        // (`src/options/parse.rs` 174) and percent-decodes the database part
+        // (29), where `filename` is carried untouched to the open
+        // (`src/connection/establish.rs` 60-68, 192-198).
+        let options = SqliteConnectOptions::new()
+            .filename(&path)
+            .create_if_missing(true);
         let pool = SqlitePoolOptions::new()
             .max_connections(1)
-            .connect(&url)
+            .connect_with(options)
             .await
             .map_err(|source| BotPersistenceError::Database {
                 path: path.clone(),
@@ -1571,6 +1609,143 @@ mod tests {
         assert!(built.exists(), "the file was created");
         // 176–181: the WAL pragma ran, so the mode reads back as wal.
         assert_eq!(store.journal_mode().await.as_deref(), Some("wal"));
+        store.close().await;
+        dir.assert_removed();
+    }
+
+    /// The four characters a configured `DatabaseFile` can carry that the pin's
+    /// `Data Source={dbPath}` (172) reads as part of the file's name: `?`, a
+    /// valid `%` escape, `#` and an invalid `%` escape.
+    ///
+    /// The comparison is the recording's, not a second transcription of the same
+    /// rule: `connect-string` carries the base name of the file the pinned
+    /// `Initialize` really created for each name, read off the file it made, and
+    /// this checks Ferroan's built path against that. The two columns before it
+    /// are the premise — the pin created exactly that file and nothing else in
+    /// the directory — so a case that proved nothing fails here rather than
+    /// passing quietly. `question` and `percent` are the two that tell the
+    /// connect string apart: a URL form splits `bots?v2.db` at its `?` and
+    /// percent-decodes `50%2Ff.db` into a subdirectory, and neither answers an
+    /// `Ok` store over the name the pin opened.
+    #[tokio::test]
+    async fn the_connect_string_opens_the_file_the_configured_name_names() {
+        let table = oracle();
+        // The id the pin ran, so the file this store builds carries the same name
+        // the recording's `basename` column carries and the comparison is of the
+        // whole name and not of a shape.
+        let oracle_region = oracle_region_id(&table);
+        for label in ["question", "percent", "hash", "badescape"] {
+            let key = |suffix: &str| format!("{label}_{suffix}");
+            let dir =
+                ferroan_testkit::TempDir::new(&format!("ferroan-bot-persistence-connect-{label}"));
+            assert!(
+                recorded_bool(&table, "connect-string", &key("file_created")),
+                "{label}: the pin created no file, so this case proves nothing"
+            );
+            assert_eq!(
+                recorded(&table, "connect-string", &key("stray")),
+                "0",
+                "{label}: the pin created something beside the file the name says"
+            );
+            let config = BotPersistenceConfig {
+                enabled: true,
+                database_file: Some(recorded(&table, "connect-string", &key("configured"))),
+                ..BotPersistenceConfig::disabled()
+            };
+            let store = BotPersistenceStore::initialize(&config, dir.path(), oracle_region)
+                .await
+                .unwrap_or_else(|error| panic!("{label}: {error}"));
+            assert!(store.is_enabled(), "{label}: persistence stayed off");
+            let want = recorded(&table, "connect-string", &key("basename"));
+            let built = store.database_file().expect("open");
+            assert_eq!(
+                built.file_name().and_then(|name| name.to_str()),
+                Some(want.as_str()),
+                "{label}: Ferroan built a different file than the pin opened"
+            );
+            assert!(
+                built.exists(),
+                "{label}: the file the pin opens was not created"
+            );
+            store.close().await;
+            dir.assert_removed();
+        }
+    }
+
+    /// A `;` that survives Nini's comment rule reaches the pin's
+    /// `Data Source={dbPath}` (172), and System.Data.SQLite splits the
+    /// connection string there: the text after it is a part with no `=`, the
+    /// parse throws, and the catch at 162–166 logs it, sets `m_gridEnabled`
+    /// false and opens no file. `connect-string` records all three of those for
+    /// `"bots;x.db"`, and Ferroan answers the same way — an `Err` its caller
+    /// turns into persistence off, over an empty folder.
+    ///
+    /// The unquoted `bots;x.db` beside it is the other half: Nini cuts the value
+    /// at the `;`, so the name the pin reads is `bots` and persistence comes on
+    /// over `bots_<region id>.db`. Ferroan's reader cuts the same way
+    /// (`crates/ferroan-config/src/parse.rs` 420, 457-462), which is why the
+    /// refusal below tests the resolved path and not the configured string: a
+    /// base directory carrying a `;` reaches the pin's connection string too,
+    /// and the pin throws on that as well.
+    #[tokio::test]
+    async fn a_semicolon_in_the_path_refuses_the_way_the_pin_does() {
+        let table = oracle();
+        let oracle_region = oracle_region_id(&table);
+        for flag in ["enabled", "initialized", "file_created"] {
+            assert!(
+                !recorded_bool(&table, "connect-string", &format!("quotedsemicolon_{flag}")),
+                "the pin left `quotedsemicolon_{flag}` on, so this case is not a refusal"
+            );
+        }
+        let dir = ferroan_testkit::TempDir::new("ferroan-bot-persistence-semicolon");
+        let config = BotPersistenceConfig {
+            enabled: true,
+            database_file: Some(recorded(
+                &table,
+                "connect-string",
+                "quotedsemicolon_configured",
+            )),
+            ..BotPersistenceConfig::disabled()
+        };
+        let error = BotPersistenceStore::initialize(&config, dir.path(), oracle_region)
+            .await
+            .expect_err("the pin leaves persistence off for this name");
+        assert!(
+            matches!(error, BotPersistenceError::SeparatorInDatabasePath { .. }),
+            "the refusal was {error:?}, not the separator one"
+        );
+        let written: Vec<_> = std::fs::read_dir(dir.path())
+            .expect("the scratch folder")
+            .collect();
+        assert!(written.is_empty(), "the refusal wrote {written:?}");
+        dir.assert_removed();
+
+        // The unquoted text never reaches the path: the pin reads `bots` and
+        // opens `bots_<region id>.db` with persistence on.
+        let plain = recorded(&table, "connect-string", "semicolon_configured");
+        assert_eq!(plain, "bots", "Nini delivered {plain:?}, not the cut name");
+        assert!(
+            recorded_bool(&table, "connect-string", "semicolon_enabled"),
+            "the pin left persistence off for the cut name"
+        );
+        let dir = ferroan_testkit::TempDir::new("ferroan-bot-persistence-cut");
+        let config = BotPersistenceConfig {
+            enabled: true,
+            database_file: Some(plain),
+            ..BotPersistenceConfig::disabled()
+        };
+        let store = BotPersistenceStore::initialize(&config, dir.path(), oracle_region)
+            .await
+            .expect("the cut name opens");
+        assert!(store.is_enabled());
+        assert_eq!(
+            store
+                .database_file()
+                .expect("open")
+                .file_name()
+                .and_then(|name| name.to_str()),
+            Some(recorded(&table, "connect-string", "semicolon_basename").as_str())
+        );
         store.close().await;
         dir.assert_removed();
     }
