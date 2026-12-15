@@ -1203,9 +1203,10 @@ pub struct ResponseJob {
     /// the worker reads (348).
     pub destination: Option<Uuid>,
     /// The forward a user decline owes (387-399), `None` for a task decline
-    /// and a task accept, which forward nothing. The frame builds it only when
-    /// the giver is a presence there (388), as the pin's
-    /// `scene.GetScenePresence(new UUID(im.toAgentID))` decides.
+    /// and a task accept, which forward nothing. The frame builds it for every
+    /// user decline; whether the giver is a presence there (388), as the pin's
+    /// `scene.GetScenePresence(new UUID(im.toAgentID))` decides, is settled
+    /// when the frame delivers it.
     pub forward: Option<ForwardMessage>,
 }
 
