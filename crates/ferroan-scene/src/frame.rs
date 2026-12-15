@@ -17797,7 +17797,10 @@ impl Scene {
     /// `llDetectedRot` (Q494): `GetDetect(n).Rot` (5221), the detected
     /// agent's or object's world rotation. An out-of-range read answers the
     /// all-zero quaternion and not identity, which is the pin's own
-    /// asymmetry; see [`DETECT_ZERO_ROTATION`] in the scripting crate.
+    /// asymmetry; see `DETECT_ZERO_ROTATION` in the scripting crate's
+    /// `src/detect.rs`. (Plain text, not an intra-doc link: the frame crate
+    /// imports `DetectVars` and not that constant, so the link could not
+    /// resolve.)
     fn scene_detected_rot(&self, call: &SceneCall) -> SceneAnswer {
         let (detect, n) = self.running_detect(call);
         SceneAnswer::Value(SceneValue::Rotation(detect.rot(n)))
