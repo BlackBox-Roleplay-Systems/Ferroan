@@ -51,7 +51,7 @@
 // returns without scheduling while the scene has no clients
 // (SceneObjectGroup.cs 4096-4101), and the harness adds none; Ferroan's
 // viewer-facing half is the stored update its round trip asserts. The
-// `ScriptSleep(100)` the call leaves (6483, 6496) is not counted by the
+// `ScriptSleep(100)` the call leaves (6476, 6496) is not counted by the
 // harness's sleep counter, which counts reset throttles only
 // (SchedulerHarness.cs `ResetSleepCount`); Ferroan's answer carries it and the
 // scene's own tests assert it.

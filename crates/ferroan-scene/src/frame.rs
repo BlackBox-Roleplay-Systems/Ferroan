@@ -13184,12 +13184,19 @@ impl Scene {
             return refused(script_rez::Refusal::RezFailed);
         };
         // `Scene.RezObject` 3364–3368 took a no-copy item out of the prim's
-        // inventory before placing anything. The removal is the same stored
-        // write the buy path runs: the item leaves, the part's inventory serial
-        // steps and the root's wire CRC takes the `FullUpdate` word. The pin
-        // removes from `sourcePart.Inventory`; Ferroan's removal path is the
-        // group root's, so a child part's own item is the root's for this row.
-        if let Some(id) = placed.consumed_id {
+        // inventory before placing anything. The pin removes from
+        // `sourcePart.Inventory`, the calling part's own, and its lookup at
+        // 19522 reads the same inventory, so the guard above and the pin agree
+        // on which part holds the row. Ferroan's stored removal does not:
+        // `remove_task_items` takes a root local id and revises the root's
+        // block (`stored_scene.rs` 4865–4896), so a script living in a linkset
+        // child holds an item this write cannot reach. The answer therefore
+        // reports the consumption only when the row actually left, and the miss
+        // is logged rather than answered as a removal that did not happen.
+        // docs/found/Q450d.md names the case as a divergence.
+        let mut consumed = placed.consumed;
+        let mut consumed_id = placed.consumed_id;
+        if let Some(id) = consumed_id {
             let root = self.objects.root_local(local_id).unwrap_or(local_id);
             let removed = self
                 .objects
@@ -13199,6 +13206,8 @@ impl Scene {
                     "ferroan-scene: the no-copy item {} was not in the source prim's inventory; nothing was consumed",
                     id
                 );
+                consumed = false;
+                consumed_id = None;
             }
         }
         let mut roots = Vec::with_capacity(placed.placed.len());
@@ -13252,8 +13261,8 @@ impl Scene {
             refusal: None,
             error: None,
             sleep_ms: script_rez::SLEEP_MS,
-            consumed: placed.consumed,
-            consumed_id: placed.consumed_id,
+            consumed,
+            consumed_id,
             scripts: placed.scripts,
             start_parameter: job.parameter,
         }

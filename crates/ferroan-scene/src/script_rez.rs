@@ -462,7 +462,7 @@ pub fn checked(
     source: Uuid,
     config: RezConfig,
 ) -> Stage {
-    // `RezRotationIsNaN(rot)` (6460, 6523–6535) runs before the null-host
+    // `RezRotationIsNaN(rot)` (6463, 6530–6535) runs before the null-host
     // check at 6464, and reads no host: a script whose prim is gone still
     // shouts the invalid-position text for a NaN rotation. The order is the
     // pin's, so a NaN rotation answered against a null host says the same
@@ -979,7 +979,7 @@ mod tests {
 
     #[test]
     fn a_nan_rotation_shouts_before_the_null_host_is_considered() {
-        // The pin's order: `RezRotationIsNaN` at 6460 runs before the null
+        // The pin's order: `RezRotationIsNaN` at 6463 runs before the null
         // host at 6464, and reads no host. A NaN rotation answered against a
         // part the scene does not hold must say what the pin says.
         let mut request = request("box", [0.0; 3]);
@@ -1112,7 +1112,10 @@ mod tests {
             answer.error.as_deref(),
             Some("Unable to create requested object. Inventory item '' not found.")
         );
-        assert_eq!(answer.sleep_ms, SLEEP_MS);
+        // 6476's `ScriptSleep(100)`, read as the number the C# says: an
+        // expectation taken from `SLEEP_MS` would stay green if the constant
+        // moved.
+        assert_eq!(answer.sleep_ms, 100);
         assert_eq!(limit_hits(REGION_SCRIPT_REZ_ITEM_BYTES), before + 1);
     }
 
@@ -1128,7 +1131,7 @@ mod tests {
             answer.error.as_deref(),
             Some("Unable to create requested object. Inventory item 'nowhere' not found.")
         );
-        assert_eq!(answer.sleep_ms, SLEEP_MS);
+        assert_eq!(answer.sleep_ms, 100, "6476");
     }
 
     #[test]
@@ -1471,7 +1474,7 @@ mod tests {
 
         // 6456–6497 leaves the 100 ms on the missing item alone. A placed object
         // sleeps too (6496), and that sleep is the answer's and not a refusal's.
-        assert_eq!(Refusal::ItemNotFound.sleep_ms(), SLEEP_MS);
+        assert_eq!(Refusal::ItemNotFound.sleep_ms(), 100, "6476");
         assert_eq!(
             Refusal::RezFailed.sleep_ms(),
             0,

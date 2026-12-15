@@ -22,6 +22,7 @@ use crate::inventory_rez::RezAsset;
 use crate::script_rez::{Refusal, ScriptRezAnswer, ScriptRezRequest};
 
 const HOST: u128 = 0x5101;
+const ROOT: u128 = 0x5105;
 const OWNER: u128 = 0x5202;
 const ITEM: u128 = 0x5103;
 const ASSET: u128 = 0x5104;
@@ -57,16 +58,48 @@ fn object_item() -> crate::objects::InventoryItem {
 /// (frame.rs 13347–13349), so without one the placement refuses before it ever
 /// reads the asset.
 fn rez_scene() -> (Scene, ScriptRezQueue) {
+    let mut prim = cube(HOST, AT);
+    prim.parts[0].shape.pcode = 9;
+    prim.parts[0].name = "Prim".to_owned();
+    prim.parts[0].owner_id = Uuid::from_u128(OWNER);
+    prim.parts[0].items = vec![object_item()];
+    scene_with_parts(prim.parts)
+}
+
+/// A linkset whose **root holds nothing** and whose child holds the item, the
+/// shape the pin reads: `FindInventoryItem` searches `m_host.TaskInventory`
+/// (`LSLSystemAPI.cs` 19522-19523) and `Scene.RezObject` removes from
+/// `sourcePart.Inventory` (`Scene.Inventory.cs` 3366-3368), the same part both
+/// times. `StoredScene::admit` takes the group's first part as the root and
+/// gives the rest `parent_id = root_id` (`stored_scene.rs` 1610-1619), so the
+/// order is the whole of the linkset.
+fn child_scene() -> (Scene, ScriptRezQueue) {
+    let mut root = cube(ROOT, AT);
+    root.parts[0].name = "Prim".to_owned();
+    root.parts[0].owner_id = Uuid::from_u128(OWNER);
+    let mut child = cube(HOST, AT);
+    child.parts[0].shape.pcode = 9;
+    child.parts[0].name = "Prim".to_owned();
+    child.parts[0].owner_id = Uuid::from_u128(OWNER);
+    child.parts[0].items = vec![object_item()];
+    let parts = vec![root.parts.remove(0), child.parts.remove(0)];
+    scene_with_parts(parts)
+}
+
+/// One group's parts as a scene with the queue the frame thread admits into.
+fn scene_with_parts(parts: Vec<crate::ObjectPart>) -> (Scene, ScriptRezQueue) {
     let (tx, rx) = script_rez_channel();
-    let mut group = cube(HOST, AT);
-    group.parts[0].shape.pcode = 9;
-    group.parts[0].name = "Prim".to_owned();
-    group.parts[0].owner_id = Uuid::from_u128(OWNER);
-    group.parts[0].items = vec![object_item()];
     let mut scene = object_scene(
-        vec![group],
+        vec![crate::ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts,
+        }],
         crate::culling::settings(true, false, 5000.0, 32.0),
     );
+    // The region carries the one parcel the item's owner holds: `can_rez_at`
+    // answers false with no parcel map at all (frame.rs 13347–13349), so
+    // without one the placement refuses before it ever reads the asset.
     scene.parcels = Some(Arc::new(crate::parcels::test_parcel_cover(
         Uuid::from_u128(OWNER),
         0,
@@ -346,9 +379,10 @@ fn the_dispatch_arms_carry_a_call_and_the_workers_asset() {
     let placed = got.blocking_recv().expect("the worker answers the caller");
     assert!(placed.rezzed());
     assert_eq!(placed.roots.len(), 1);
+    // 6496's `ScriptSleep(100)`, read as the pin's literal rather than as the
+    // constant the code under test defines.
     assert_eq!(
-        placed.sleep_ms,
-        crate::script_rez::SLEEP_MS,
+        placed.sleep_ms, 100,
         "6496 leaves the sleep on a success too"
     );
     let local = scene
@@ -362,5 +396,58 @@ fn the_dispatch_arms_carry_a_call_and_the_workers_asset() {
             .map(|(part, _)| part.items.len()),
         Some(1),
         "a copyable item stays in the prim whatever the bypass answer"
+    );
+}
+
+/// The pin looks the item up in the calling part's own inventory and removes it
+/// from the same part; Ferroan's stored removal takes a root local id, so a
+/// script living in a linkset child holds an item the write cannot reach. The
+/// answer must then say it consumed nothing rather than report a removal that
+/// did not happen, while the object still rezzes — 3364–3368 takes the item out
+/// *before* placing, and a refusal here would refuse a rez the pin allows.
+#[test]
+fn a_no_copy_item_a_child_holds_is_rezzed_without_being_reported_consumed() {
+    let (scene, mut queue) = child_scene();
+    scene.objects.set_bypass_permissions(false);
+    let job = {
+        let (tx, _rx) = oneshot_pair();
+        scene.script_rez_call(request("box", AT), tx);
+        let (mut job, _reply) = queue.try_recv().expect("the job");
+        // The item the call found is no-copy, so 3366 reads Copy clear.
+        job.item.current_permissions &= !ferroan_types::PERM_COPY;
+        job
+    };
+    let placed = scene.script_rez_place(job, pin_asset());
+    assert!(placed.rezzed(), "the object must still place");
+    assert_eq!(placed.roots.len(), 1);
+    assert!(!placed.consumed, "the root holds no such row to take");
+    assert_eq!(placed.consumed_id, None);
+
+    // The miss is the removal's reach and not the item's absence: the child
+    // still holds it and the root never did.
+    let child = scene
+        .objects
+        .local_id_of_uuid(Uuid::from_u128(HOST))
+        .expect("the child is in the scene");
+    let root = scene
+        .objects
+        .root_local(child)
+        .expect("the linkset has a root");
+    assert_ne!(root, child, "the fixture must be a linkset, not one prim");
+    assert_eq!(
+        scene
+            .objects
+            .parts_of(child)
+            .map(|(part, _)| part.items.len()),
+        Some(1),
+        "the child still holds the item"
+    );
+    assert_eq!(
+        scene
+            .objects
+            .parts_of(root)
+            .map(|(part, _)| part.items.len()),
+        Some(0),
+        "the root never held it"
     );
 }
