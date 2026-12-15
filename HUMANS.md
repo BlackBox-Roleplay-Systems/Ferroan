@@ -79,7 +79,8 @@ The manager reviews each outside PR first, against [docs/REVIEWING.md](docs/REVI
 - README describes what exists now.
 - ARCHITECTURE has one line per crate, implemented or planned. Each crate's README holds its detail: a change updates that README, and ARCHITECTURE only when a crate is added, removed or changes purpose.
 - TASKS tracks work and the evidence still missing.
-- docs/PLAN holds the phases and gates; docs/DECISIONS the settled decisions.
+- docs/PLAN holds the phases and gates; docs/decisions/ holds the settled decisions, one file per decision.
+- The shared lists are one file per entry ([D-Q790](docs/decisions/D-Q790-docs-one-file-per-entry.md)): limit ids in docs/limits/, sources in notice/, decisions in docs/decisions/, Tranquillity bugs in docs/tranquillity-bugs/, oracle verify descriptions in docs/testing/oracles/, and the crate READMEs' running lists in an `entries/` folder beside each README. A change adds or edits its own entry file and never edits another entry or a shared list; `cargo xtask docs <list>` prints any folder as one view.
 - docs/PORTING holds the licence and attribution rules for ported code. Ferroan is MIT ([D162](docs/DECISIONS.md)): your contribution is licensed under MIT, ported files keep their source's notice beside it, and GPL, LGPL or AGPL code is not accepted (Aurora Viewer may be referenced, not copied). `cargo xtask check` refuses a GPL-family SPDX header and a copyleft-only dependency.
 
 The repository is public. CI runs the checks on Linux and Windows for every pull request, and on macOS nightly ([testing](docs/TESTING.md)).
