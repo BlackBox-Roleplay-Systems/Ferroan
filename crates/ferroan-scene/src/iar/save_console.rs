@@ -109,7 +109,10 @@ struct Pending {
 /// leave its key present with a null value. The two list fields carry the
 /// suffix's other shape at their own docs: their delegates append the null, so
 /// a bare `-` suffix leaves the pin's list one null entry, which `Vec<String>`
-/// cannot hold.
+/// cannot hold. Those three bare-suffix forms are one divergence and one row,
+/// [TB383](../../../../docs/TRANQUILLITY_BUGS.md): the pin keeps a null where
+/// this parse keeps nothing, `--perm-` is the form whose reader dereferences it,
+/// and P5.68a (Q685) owns all three readers.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct IarSaveOptions {
     /// `options["home"]`, from `-h` or `--home`. The outer `Some` is the pin's
@@ -138,15 +141,22 @@ pub struct IarSaveOptions {
     /// The pin's delegate at `InventoryArchiverModule.cs` 446–451 appends
     /// whatever NDesk hands it, so `--exclude-` leaves the pin's list one null
     /// entry; `Vec<String>` cannot carry a null and this row's parse keeps
-    /// nothing for that form. The divergence is recorded for P5.68a (Q685),
-    /// which reads the list; no reader this row has asks it.
+    /// nothing for that form. The divergence is [TB383](../../../../docs/TRANQUILLITY_BUGS.md),
+    /// recorded for P5.68a (Q685), which reads the list; no reader this row has
+    /// asks it. A null in the pin's list filters nothing — `SaveInvItem` 172–173
+    /// compares it against a name and an id — so the drop changes no member.
     pub exclude: Vec<String>,
     /// `options["excludefolders"]`, one entry per `-f` or `--excludefolder`.
     /// P5.68a reads it. The delegate at `InventoryArchiverModule.cs` 452–457
     /// appends the null too, so `--excludefolder-` leaves the pin's list one
-    /// null entry that `Vec<String>` cannot carry; recorded for the same row.
+    /// null entry that `Vec<String>` cannot carry; [TB383](../../../../docs/TRANQUILLITY_BUGS.md),
+    /// for the same row. `SaveInvFolder` 280–281 reads it the same way, so the
+    /// null filters nothing there either.
     pub exclude_folders: Vec<String>,
-    /// `options["checkPermissions"]`, from `--perm`. P5.68a reads it.
+    /// `options["checkPermissions"]`, from `--perm`. P5.68a reads it. A bare
+    /// `--perm-` leaves the pin's key present with a null value, which this
+    /// single `Option` cannot tell from the key's absence; [TB383](../../../../docs/TRANQUILLITY_BUGS.md)
+    /// records that, and the dereference it leads to at `Execute` 365–366.
     pub check_permissions: Option<String>,
 }
 
