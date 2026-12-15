@@ -93,7 +93,7 @@ to the base directory (`.` for the base itself) and `<name>_filename`, and
 `three_configured_names_build_a_different_file_than_the_pin` holds both columns
 and asserts the two disagree. All three come from the replay rather than from
 disk; `data/` could not come from disk, because the pin would put its file inside
-a directory SQLite will not create. [D247](../../docs/DECISIONS.md) keeps the
+a directory SQLite will not create. [D251](../../docs/DECISIONS.md) keeps the
 decision and [docs/found/Q632.md](../../docs/found/Q632.md) the measurement,
 including the empty-value case's pin column, which read `/opt/_REGION` until a
 discarded probe's measurement was replaced by this one on 14 December.
@@ -140,7 +140,7 @@ one column that moved.
 `trailing.` gives `trailing_<region id>` with no extension, `a..b` gives
 `a._<region id>.b`, and `..` gives `._<region id>`. The first two are names where
 Ferroan and the pin agree, so `the_last_dot_wins_and_a_leading_one_is_an_extension`
-compares them directly; the third is one of [D247](../../docs/DECISIONS.md)'s three
+compares them directly; the third is one of [D251](../../docs/DECISIONS.md)'s three
 divergences, so `three_configured_names_build_a_different_file_than_the_pin`
 asserts that the two sides *disagree* about it. The scenario carries nine more keys
 beside those three basenames: a `<name>_dirname` for each of the three names it

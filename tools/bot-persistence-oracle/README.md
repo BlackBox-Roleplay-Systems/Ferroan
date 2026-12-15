@@ -184,7 +184,7 @@ happens to agree with it.
 - `file-name-split` — the 149–150 split for the three names `dotfile-database` does
   not cover: `trailing.`, `a..b` and `..`. Each is the `Path.GetFileName` of the
   file that run created. The first two are names where Ferroan and the pin agree;
-  `..` is one of [D247](../../docs/DECISIONS.md)'s three divergences, and its
+  `..` is one of [D251](../../docs/DECISIONS.md)'s three divergences, and its
   recorded base name is the pin's column. The scenario also replays 147–152 over
   all five awkward names through `PinPathParts`, which takes the directory off the
   combined path's last separator and the stem and extension off the configured

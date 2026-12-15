@@ -440,6 +440,26 @@ async fn dedicated_admin_mount(
     ))
 }
 
+/// The `SimulatorGeo` the region installs for `llGetEnv` and
+/// `llRequestSimulatorData` (Q460), composed from the region config: the world
+/// location is the config's location scaled by `Constants.RegionSize` (256),
+/// the size and external host and scope id the config's own fields, and the
+/// version texts the geometry's defaults (Q435's answer 5). Factored out of
+/// `serve` so the composition is tested against a configured location rather
+/// than only through the replay's hand-written geometry.
+fn simulator_geo(config: &RegionConfig) -> ferroan_scene::simulator_data::SimulatorGeo {
+    ferroan_scene::simulator_data::SimulatorGeo {
+        world_loc: (
+            config.location[0].wrapping_mul(256),
+            config.location[1].wrapping_mul(256),
+        ),
+        size: (config.size[0], config.size[1]),
+        external_host: config.external_host.clone(),
+        scope_id: config.scope_id,
+        ..Default::default()
+    }
+}
+
 async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     let log_guard = ferroan_log::install(&config.logs)?;
     if ferroan_region::config::prioritization_scheme_differs(
@@ -469,6 +489,46 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     // answer. The load also overlays the handshake, which the walk does
     // not read.
     let region_settings = load_stored_settings(&mut config).await?;
+    // Q460: the simulator geometry and the neighbour grid the two
+    // environment functions read, installed before the script walk starts
+    // an item — the pin's region holds its `RegionInfo` and its
+    // `GridService` before `CreateScriptInstances` runs, and a script's
+    // first `llRequestSimulatorData` reads both. The world location is the
+    // config's location scaled by `Constants.RegionSize` — the composition
+    // `handle()` applies (config.rs 757) and the registration's `locX` and
+    // `locY` fields carry — and the version texts are the geometry's own
+    // defaults ("Ferroan <workspace version>", Q435's answer 5). An install
+    // failure warns, as the region info model's does: the functions then
+    // answer the fresh-region state and the default neighbour reply.
+    if let Some(frame) = &terrain {
+        let geo = simulator_geo(&config);
+        match frame.set_simulator_geo(geo) {
+            Ok(pending) => {
+                if let Err(error) = pending.wait().await {
+                    tracing::warn!(
+                        "ferroan-region: the simulator geometry was not installed: {error}"
+                    );
+                }
+            }
+            Err(error) => {
+                tracing::warn!("ferroan-region: the simulator geometry was not installed: {error}");
+            }
+        }
+        let grid = Arc::new(ferroan_region::grid::LaneSimulatorGrid::new(
+            ferroan_region::grid::GridClient::new(&config),
+            tokio::runtime::Handle::current(),
+        ));
+        match frame.set_simulator_grid(grid) {
+            Ok(pending) => {
+                if let Err(error) = pending.wait().await {
+                    tracing::warn!("ferroan-region: the simulator grid was not installed: {error}");
+                }
+            }
+            Err(error) => {
+                tracing::warn!("ferroan-region: the simulator grid was not installed: {error}");
+            }
+        }
+    }
     // `Scene.cs` 1105–1118 would install `MaptileStaticUUID` on
     // `RegionSettings.TerrainImageID` here when `GenerateMaptiles` is false.
     // `RegionConfig::from_configs` reads the two ini keys and refuses a region
@@ -508,7 +568,7 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         start_chat = Some(chat);
     }
     let mut object_backup = start_object_backup(terrain.as_ref(), &config).await;
-    let region_environment = load_stored_environment(&config).await?;
+    let environment_module = load_environment_module(&config).await?;
     config.resolve_control_plane().await?;
     // Install handlers before registration. A termination received while the
     // bounded grid request is in flight is handled as soon as it completes,
@@ -619,6 +679,20 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         region_info_jobs.clone(),
         Arc::clone(&region_info_gate),
     ));
+    // EstateAccessCapModule.RegisterCaps (EstateAccess.cs 127-135) registers
+    // the cap on every accepted agent of a region whose Initialise (54-68)
+    // found Cap_EstateAccess enabled; the shipped defaults enable it
+    // (RegionServerDefaults.ini 924), and caps_policy grants it there. Its
+    // four lists come from the estate row startup loads below and its gate is
+    // the region's staff gate; both bind into one context after that load,
+    // and the cap fails closed to 401 until it does, as the listener does not
+    // serve until after that.
+    let estate_access_context: Arc<OnceLock<ferroan_region::estate_access::EstateContext>> =
+        Arc::new(OnceLock::new());
+    let estate_access_caps = Arc::new(ferroan_region::estate_access::EstateAccessCaps::new(
+        terrain.clone(),
+        Arc::clone(&estate_access_context),
+    ));
     let inventory_caps = ferroan_region::viewer_bakes::compose(bakes.service(), fetch.service());
     // The media capability reads the scene, so it is tried last: its two names
     // are disjoint from the inventory, asset and upload names above.
@@ -629,8 +703,11 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         Some(ferroan_region::viewer_bakes::compose(
             ferroan_region::viewer_bakes::compose(
                 ferroan_region::viewer_bakes::compose(
-                    parcel_caps.service(),
-                    region_info_caps.service(),
+                    ferroan_region::viewer_bakes::compose(
+                        parcel_caps.service(),
+                        region_info_caps.service(),
+                    ),
+                    estate_access_caps.service(),
                 ),
                 inventory_caps,
             ),
@@ -644,7 +721,7 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     let (accepted, agents) = ferroan_region::simulation::dispatch_queue();
     let mut simulation =
         SimulationState::with_meters(&config, caps.clone(), accepted, meters.clone());
-    simulation.set_region_environment(region_environment);
+    simulation.set_environment(environment_module);
     simulation.bind_circuit(circuit.clone());
     // Child HTTP runs on this task. The scene thread only try_sends a notice.
     // Abort the task on the way out: it holds the frame, and the frame holds
@@ -657,6 +734,7 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     let mut cross_drive = None;
     let mut rez_drive = None;
     let mut give_drive = None;
+    let mut notecard_drive = None;
     let mut region_write_drive = None;
     if let Some(frame) = &terrain {
         media.bind_scene(Arc::clone(frame));
@@ -898,6 +976,40 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
                 tracing::warn!("ferroan-region: the give queue was already taken");
             }
         }
+        // The notecard fetch worker (Q375). The frame's notecard reads queue
+        // their misses here, as the pin queues every miss on the thread pool
+        // (`AnswerNotecardRead`, `LSLSystemAPI.cs` 415-439), and the worker
+        // runs the asset GET the frame thread may not (D39). A missing asset
+        // service URI leaves the queue without a worker: the inbox drops with
+        // this block, the frame's queue closes, and every read answers the
+        // fetch-failure shape with the frame's own log line — the row's one
+        // refusal, and not `region.notecard-fetch-jobs`, which bounds the
+        // queue only while a worker holds it open.
+        match frame.notecard_inbox() {
+            Some(inbox) => {
+                let http = reqwest::Client::builder()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .timeout(Duration::from_secs(30))
+                    .build()
+                    .ok();
+                let assets = http.and_then(|http| AssetClient::new(&config.asset_server_uri, http));
+                match assets {
+                    Some(assets) => {
+                        notecard_drive = Some(ferroan_region::notecard_drive::spawn(
+                            Arc::clone(frame),
+                            inbox,
+                            assets,
+                        ));
+                    }
+                    None => tracing::warn!(
+                        "ferroan-region: notecard fetches will not run; the asset service URI is missing"
+                    ),
+                }
+            }
+            None => {
+                tracing::warn!("ferroan-region: the notecard queue was already taken");
+            }
+        }
         let caps_out = caps.clone();
         let installed = frame.set_parcel_sender(Arc::new(move |agent, element| {
             if let Err(error) = caps_out.enqueue_raw_for(agent, element, "parcel-properties") {
@@ -1003,6 +1115,15 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
             }
         }
     }
+    // The EstateAccess cap's context (Q718): the staff gate and the estate
+    // lists snapshot from the row loaded above — a store that gave nothing
+    // snapshots to the fresh EstateSettings shape, the empty lists the pin's
+    // cap answers on a region without an estate row. Binding happens after
+    // the estate load and before the listener serves, as the gate above is.
+    let _ = estate_access_context.set(ferroan_region::estate_access::EstateContext {
+        gate: simulation.staff_gate(),
+        lists: ferroan_region::estate_access::EstateLists::from_stored(stored_full_estate.as_ref()),
+    });
     if let Some(frame) = &terrain {
         if let Some(map) = frame.parcels() {
             if let Some(access) = stored_estate.as_ref() {
@@ -1174,6 +1295,12 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
             task.abort();
             let _ = task.await;
         }
+        // The notecard fetch worker goes with it (Q375): a fetch in flight is
+        // abandoned the way the buy worker's is.
+        if let Some(task) = notecard_drive.as_mut() {
+            task.abort();
+            let _ = task.await;
+        }
         let _ = stop_http.send(());
         http.abort();
         let _ = http.await;
@@ -1299,6 +1426,13 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     // row or fan-out — is abandoned the way the appearance save worker's row
     // write is, and the queued jobs' answer channels drop.
     if let Some(task) = region_write_drive.as_mut() {
+        task.abort();
+        let _ = task.await;
+    }
+    // The notecard fetch worker goes with it (Q375): a fetch in flight is
+    // abandoned the way the buy worker's is, and the reads it owed are left
+    // without their events as the pin leaves them.
+    if let Some(task) = notecard_drive.as_mut() {
         task.abort();
         let _ = task.await;
     }
@@ -1549,27 +1683,84 @@ async fn notify_startup(grid_user: &GridUserClient, region: uuid::Uuid) {
     }
 }
 
-async fn load_stored_environment(
+/// `EnvironmentModule.Initialise` and `RegionLoaded` (76-92, 118-205): the
+/// cap gate from the config, then — enabled — the default day asset, the
+/// stored row with its WindLight migration and the clock reset. The asset
+/// fetch is the region's asset client, the read the row names:
+/// `asset.remote-body` bounds its body and `remote_asset` reports a hit
+/// through ferroan-diag. A client that is absent or whose read fails answers
+/// the null-asset branch; `docs/found/Q569c.md` records the pin's throw for
+/// a missing asset service and this part's recorded divergence.
+async fn load_environment_module(
     config: &RegionConfig,
-) -> Result<std::sync::Arc<ferroan_scene::AppliedRegionEnvironment>, RunError> {
-    let Some(store) = config.object_store.as_ref() else {
-        return Ok(std::sync::Arc::new(
-            ferroan_scene::AppliedRegionEnvironment::absent(),
-        ));
+) -> Result<ferroan_scene::EnvironmentModule, RunError> {
+    let mut module = ferroan_scene::EnvironmentModule::new(config.id, config.name.clone());
+    module.initialise(config.environment_settings_cap.as_deref());
+    if !module.enabled() {
+        return Ok(module);
+    }
+    let http = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(30))
+        .build()
+        .ok();
+    let assets = http.and_then(|http| AssetClient::new(&config.asset_server_uri, http));
+    let pool = match config.object_store.as_ref() {
+        Some(store) => {
+            let backend = match store.kind {
+                ferroan_scene::ObjectStoreKind::Sqlite => ferroan_db::Backend::Sqlite,
+                ferroan_scene::ObjectStoreKind::Mysql => ferroan_db::Backend::Mysql,
+                ferroan_scene::ObjectStoreKind::Postgres => ferroan_db::Backend::Postgres,
+            };
+            // SQLite, as `open_region_settings` and the terrain load do: a
+            // missing file stores nothing, and the pool never creates one
+            // (`create_if_missing(false)`), so the module reads no stored row
+            // and runs fresh — the shape an absent store takes. The
+            // console-forms harness deletes the file between its two runs, and
+            // failing the start there hid the module behind a store the rest
+            // of the startup already treats as empty. Every other open
+            // failure — permissions, a wrong schema, a remote store down —
+            // stays fatal.
+            let missing = store.kind == ferroan_scene::ObjectStoreKind::Sqlite
+                && !ferroan_db::sqlite_filename(&store.connection)
+                    .map_err(|error| RunError::Settings(error.to_string()))?
+                    .exists();
+            if missing {
+                None
+            } else {
+                Some(
+                    ferroan_db::Pool::open(backend, &store.connection, &["RegionStore"])
+                        .await
+                        .map_err(|error| RunError::Settings(error.to_string()))?,
+                )
+            }
+        }
+        None => None,
     };
-    let text = ferroan_scene::open_region_environment(&store.connection, store.kind, config.id)
-        .await
-        .map_err(|error| RunError::Settings(error.to_string()))?;
-    let applied = ferroan_scene::apply_region_environment(&text);
-    if applied.applied {
+    let result = module
+        .region_loaded(pool.as_ref(), |id| {
+            let assets = assets.clone();
+            async move {
+                match assets {
+                    Some(client) => client.get(id).await.ok().flatten().map(|asset| asset.data),
+                    None => None,
+                }
+            }
+        })
+        .await;
+    if let Some(pool) = pool {
+        pool.close().await;
+    }
+    result.map_err(|error| RunError::Settings(error.to_string()))?;
+    if module.region_environment().is_some() {
         tracing::info!(
             "ferroan-region: applied region environment version {}",
-            applied.version
+            module.region_environment_version()
         );
     } else {
         tracing::info!("ferroan-region: no region environment is applied");
     }
-    Ok(std::sync::Arc::new(applied))
+    Ok(module)
 }
 
 async fn load_stored_settings(
@@ -1720,6 +1911,16 @@ async fn load_terrain(config: &RegionConfig) -> Result<Option<Arc<TerrainFrame>>
     // first region is added.
     frame
         .set_npc_config(config.npc.clone())
+        .map_err(|error| RunError::Terrain(error.to_string()))?
+        .wait()
+        .await
+        .map_err(|error| RunError::Terrain(error.to_string()))?;
+    // The `[Map]`/`[Startup]` `WorldMapModule` key (Q740): the same install
+    // point, as the pin's `WorldMapModule.Initialise` and `AddRegion` run
+    // before the first client, and the `refreshmapvisibility` case's
+    // `RequestModuleInterface<IWorldMapModule>()` reads their registration.
+    frame
+        .set_world_map_module(config.world_map_module.clone())
         .map_err(|error| RunError::Terrain(error.to_string()))?
         .wait()
         .await
@@ -2041,6 +2242,22 @@ fn set_region_info_write(
     SceneAnswer::Ready(Ok(SceneReply::Applied))
 }
 
+/// The (260) `refreshmapvisibility` command (Q740): the estate gate and the
+/// post (`LLClientView.cs` 11290-11316). A gate failure is the pin's silent
+/// return (11291): no alert, no regeneration, and the connection lives,
+/// exactly as a post the region refuses. The frame runs the case's own
+/// checks — the world map module (11293), the shared cooldown static (11299,
+/// 11305-11306), the regeneration (11313) and the alert — and answers with
+/// the alert to this client; a full inbound queue drops the command as the
+/// pin's packet queue drops a job when it is full (`JobEngine.cs` 206-214)
+/// and reports the bound.
+fn map_visibility_refresh(frame: &TerrainFrame, staff: StaffGate, agent: Uuid) -> SceneAnswer {
+    if !staff.can_issue_estate_command(agent) {
+        return SceneAnswer::Ready(Ok(SceneReply::Applied));
+    }
+    queued(frame.refresh_map_visibility(agent))
+}
+
 /// `GroupsModule.SendDataUpdate`: the 387 `AgentDataUpdate` for one agent.
 /// With the module off — the shipped config — no group is answered and no 387
 /// goes out. The membership and the account name are looked up per request, as
@@ -2233,6 +2450,12 @@ fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> SceneAnswer
         SceneCall::ParcelSetOtherCleanTime { local_id, seconds } => {
             queued(frame.parcel_clean_time(agent, local_id, seconds))
         }
+        SceneCall::ParcelReturnObjects {
+            local_id,
+            return_type,
+            owner_ids,
+            task_ids,
+        } => queued(frame.parcel_return_objects(agent, local_id, return_type, owner_ids, task_ids)),
         SceneCall::ObjectDeselect(local_ids) => queued(frame.object_deselect(local_ids)),
         SceneCall::EconomyDataRequest => queued(frame.economy_data_request(agent)),
         SceneCall::MoneyBalance {
@@ -2288,6 +2511,13 @@ fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> SceneAnswer
             // queue before it reaches the frame; the arm keeps the match
             // exhaustive and refuses if it is reached directly, where there
             // is no queue to hand the write to.
+            SceneAnswer::Ready(Err(SceneRefused))
+        }
+        SceneCall::RefreshMapVisibility => {
+            // The login-scene closure routes this call behind the estate gate
+            // before it reaches the frame; the arm keeps the match exhaustive
+            // and refuses if it is reached directly, where the gate has not
+            // run.
             SceneAnswer::Ready(Err(SceneRefused))
         }
         // `HandleSoundTrigger` (`LLClientView.cs` 9516–9525) invokes
@@ -2467,6 +2697,9 @@ async fn dispatch_circuits(
                     agent,
                     write,
                 );
+            }
+            if let SceneCall::RefreshMapVisibility = call {
+                return map_visibility_refresh(&frame, estate_gate.clone(), agent);
             }
             scene_call(&frame, agent, call)
         }));
@@ -3537,6 +3770,39 @@ mod tests {
         StaffGate::from_config(&RegionConfig::from_configs(&server, &regions).unwrap())
     }
 
+    /// The production `SimulatorGeo` composition (Q460): the world location is
+    /// the configured location scaled by 256, and the size, external host and
+    /// scope id are the config's own fields. The replay installs a hand-written
+    /// geometry, so this is the check that `serve` reads the right fields and
+    /// scales them the way the pin's harness does — its region at (1000, 1000)
+    /// answers `DATA_SIM_POS` `<256000, 256000, 0>`.
+    #[test]
+    fn the_simulator_geo_composition_scales_the_configured_location() {
+        let server = Config::parse(
+            "[Network]\nbind_ip_address=127.0.0.1\nhttp_listener_port=9000\n\
+             [GridService]\nGridServerURI=http://127.0.0.1:8003\n\
+             [PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n\
+             [GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n\
+             [Map]\nGenerateMaptiles=false\n\
+             [Estates]\nDefaultEstateOwnerUUID=00000000-0000-0000-0000-000000000001\n",
+        )
+        .unwrap();
+        let regions = Config::parse(
+            "[Ferroan Test]\nRegionUUID=00000000-0000-0000-0000-000000000074\n\
+             Location=1000,1001\nInternalAddress=127.0.0.1\nInternalPort=9100\n\
+             ExternalHostName=grid.example.test\n",
+        )
+        .unwrap();
+        let config = RegionConfig::from_configs(&server, &regions).unwrap();
+        let geo = simulator_geo(&config);
+        // The location scaled by Constants.RegionSize (256): 1000 -> 256000,
+        // 1001 -> 256256, the two components distinct so a swap fails.
+        assert_eq!(geo.world_loc, (256000, 256256));
+        assert_eq!(geo.external_host, "grid.example.test");
+        assert_eq!(geo.size, (config.size[0], config.size[1]));
+        assert_eq!(geo.scope_id, config.scope_id);
+    }
+
     /// The (260) write helper: the gate's silent return, the conversion, and
     /// the queue. A refused agent queues nothing and the circuit still gets
     /// its Applied — the pin sends no alert (LLClientView.cs 11031) — and a
@@ -3713,6 +3979,420 @@ mod tests {
             "a refused agent queues nothing"
         );
         harness.finish().await.unwrap();
+    }
+
+    /// The next `AlertMessage` datagram on a socket: the decoded text plus
+    /// the wire header the fixture records beside every alert line — the
+    /// reliability and zero-code bits, the `AlertInfo` block count and the
+    /// packet's own id. The loop reads and drops every other packet: an
+    /// arrival's land packets and the throttle's retransmits share the
+    /// socket with the alert.
+    async fn recv_alert(socket: &tokio::net::UdpSocket) -> (String, bool, bool, usize, MsgId) {
+        use ferroan_protocol::msgs::AlertMessage;
+        tokio::time::timeout(Duration::from_secs(10), async {
+            let mut bytes = [0; 4096];
+            loop {
+                let len = socket.recv(&mut bytes).await.unwrap();
+                let packet = parse_packet(&bytes[..len]).unwrap();
+                if packet.id == AlertMessage::ID {
+                    let alert = packet.decode::<AlertMessage>().unwrap();
+                    return (
+                        ferroan_protocol::field_str(&alert.alert_data.message),
+                        packet.reliable(),
+                        packet.flags & ferroan_protocol::PacketFlags::ZEROCODED != 0,
+                        alert.alert_info.len(),
+                        packet.id,
+                    );
+                }
+            }
+        })
+        .await
+        .expect("the case answers with an alert")
+    }
+
+    /// The alert header the fixture's line for `case` records: the packet
+    /// id, the reliability and zero-code bits and the `AlertInfo` block
+    /// count, parsed off the line rather than substring-matched.
+    fn fixture_alert_header(recording: &str, case: &str) -> (u16, bool, bool, usize) {
+        let line = recording
+            .lines()
+            .find(|line| line.starts_with(&format!("case {case} ")))
+            .unwrap_or_else(|| panic!("the fixture has no case {case}"));
+        let field = |key: &str| {
+            line.split_whitespace()
+                .find_map(|word| word.strip_prefix(key))
+                .unwrap_or_else(|| panic!("{case}: the line has no {key} field"))
+        };
+        (
+            field("id=").parse().expect("the id parses"),
+            field("reliable=") == "true",
+            field("zerocoded=") == "true",
+            field("info=").parse().expect("the count parses"),
+        )
+    }
+
+    /// One received alert's header against the fixture's line for `case`:
+    /// the reliability and zero-code bits, the `AlertInfo` count and the
+    /// packet id the recording carries for that alert.
+    fn assert_alert_header(recording: &str, case: &str, wire: (bool, bool, usize, MsgId)) {
+        let (want_id, want_reliable, want_zerocoded, want_info) =
+            fixture_alert_header(recording, case);
+        let (reliable, zerocoded, info, id) = wire;
+        assert_eq!(reliable, want_reliable, "{case}: the reliability bit");
+        assert_eq!(zerocoded, want_zerocoded, "{case}: the zero-code bit");
+        assert_eq!(info, want_info, "{case}: the AlertInfo count");
+        assert_eq!(MsgId::Low(want_id), id, "{case}: the packet id");
+    }
+
+    /// Q740: the (260) `refreshmapvisibility` packet's whole path — the
+    /// circuit posts the parameterless call, the dispatch closure's estate
+    /// gate admits the owner, the frame runs the case's checks and the
+    /// regeneration, and the client's first alert is `Terrain map generated`
+    /// (LLClientView.cs 11314). The command's own second, inside the
+    /// two-minute wait the success stored (11315), answers the wait text
+    /// (11308) — the pin's static shared by every client in the process
+    /// (11015-11016), and Ferroan's one frame runs every circuit's commands
+    /// in turn.
+    #[tokio::test]
+    async fn a_260_refreshmapvisibility_packet_alerts_generated_then_the_wait() {
+        use ferroan_protocol::msgs::EstateOwnerMessage;
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness = Harness::with_scene(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(Arc::clone(&frame)),
+            false,
+        )
+        .await;
+        let owner = harness.admit(false, false).await;
+        let socket = open(&harness, owner).await;
+        movement(&socket, owner, 2).await;
+        wait_arrival(&socket).await;
+
+        let mut message = EstateOwnerMessage::default();
+        message.method_data.method = b"refreshmapvisibility".to_vec();
+        // The case reads no parameter block: none travel with the packet.
+        message.agent_data.agent_id = owner.agent_id;
+        message.agent_data.session_id = owner.session_id;
+        send(&socket, &message, 3).await;
+        let (text, reliable, zerocoded, info, id) = recv_alert(&socket).await;
+        assert_eq!(text, "Terrain map generated");
+        assert_alert_header(
+            include_str!("../../../fixtures/map-refresh/cases.txt"),
+            "success-first",
+            (reliable, zerocoded, info, id),
+        );
+
+        send(&socket, &message, 4).await;
+        let (text, reliable, zerocoded, info, id) = recv_alert(&socket).await;
+        assert_eq!(
+            text,
+            "Please wait at least 2 minutes between map generation commands"
+        );
+        assert_alert_header(
+            include_str!("../../../fixtures/map-refresh/cases.txt"),
+            "immediate-second",
+            (reliable, zerocoded, info, id),
+        );
+        harness.finish().await.unwrap();
+    }
+
+    /// Q740: the gate is the case's first statement (LLClientView.cs
+    /// 11291), and its failure is the pin's silent return: a stranger's
+    /// command posts nothing, alerts nothing, and the module and cooldown
+    /// behind it never run. The window is the same path the admitted command
+    /// above took, so a stray alert would arrive well inside it.
+    #[tokio::test]
+    async fn a_strangers_refreshmapvisibility_packet_alerts_nothing() {
+        use ferroan_protocol::msgs::EstateOwnerMessage;
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness = Harness::with_scene(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(Arc::clone(&frame)),
+            false,
+        )
+        .await;
+        let stranger = harness.admit_other().await;
+        let socket = open(&harness, stranger).await;
+        movement(&socket, stranger, 2).await;
+        wait_arrival(&socket).await;
+
+        let mut message = EstateOwnerMessage::default();
+        message.method_data.method = b"refreshmapvisibility".to_vec();
+        message.agent_data.agent_id = stranger.agent_id;
+        message.agent_data.session_id = stranger.session_id;
+        send(&socket, &message, 3).await;
+        let mut alerts = Vec::new();
+        let _ = tokio::time::timeout(Duration::from_secs(3), async {
+            let mut bytes = [0; 4096];
+            loop {
+                let len = socket.recv(&mut bytes).await.unwrap();
+                let packet = parse_packet(&bytes[..len]).unwrap();
+                if packet.id == ferroan_protocol::msgs::AlertMessage::ID {
+                    alerts.push(packet.id);
+                    break;
+                }
+            }
+        })
+        .await;
+        assert!(
+            alerts.is_empty(),
+            "the gate's silent return answered with {alerts:?}"
+        );
+        harness.finish().await.unwrap();
+    }
+
+    /// Q740: the case's second check is the world map module's registration
+    /// (LLClientView.cs 11293-11298). A region whose `[Map]`/`[Startup]`
+    /// key names no module — the config parser resolves it, and the test
+    /// swaps the frame's copy the way the load would have — answers the
+    /// missing-generator alert with the pin's misspelling (11296), whatever
+    /// the cooldown holds, and regenerates nothing. The production install
+    /// of that swap — the key reaching the frame through `load_terrain` —
+    /// has its own test below, which fails when the install is removed.
+    #[tokio::test]
+    async fn a_region_without_the_world_map_module_alerts_the_misspelling() {
+        use ferroan_protocol::msgs::EstateOwnerMessage;
+        use ferroan_scene::map_refresh::WorldMapModule;
+
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness = Harness::with_scene(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(Arc::clone(&frame)),
+            false,
+        )
+        .await;
+        frame
+            .set_world_map_module(WorldMapModule::new(false))
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        let owner = harness.admit(false, false).await;
+        let socket = open(&harness, owner).await;
+        movement(&socket, owner, 2).await;
+        wait_arrival(&socket).await;
+
+        let mut message = EstateOwnerMessage::default();
+        message.method_data.method = b"refreshmapvisibility".to_vec();
+        message.agent_data.agent_id = owner.agent_id;
+        message.agent_data.session_id = owner.session_id;
+        send(&socket, &message, 3).await;
+        let (text, reliable, zerocoded, info, id) = recv_alert(&socket).await;
+        assert_eq!(text, "Terrain map generator not avaiable");
+        assert_alert_header(
+            include_str!("../../../fixtures/map-refresh/cases.txt"),
+            "module-absent",
+            (reliable, zerocoded, info, id),
+        );
+        // The misspelling is the text: a second command inside the wait the
+        // first did not start still answers the missing module, 11293 before
+        // 11305 — the same row's answer, header included.
+        send(&socket, &message, 4).await;
+        let (text, reliable, zerocoded, info, id) = recv_alert(&socket).await;
+        assert_eq!(text, "Terrain map generator not avaiable");
+        assert_alert_header(
+            include_str!("../../../fixtures/map-refresh/cases.txt"),
+            "module-absent",
+            (reliable, zerocoded, info, id),
+        );
+        harness.finish().await.unwrap();
+    }
+
+    /// Q740 review (check 4): the misspelling test above writes the frame's
+    /// flag directly, so dropping the `set_world_map_module` install from
+    /// `load_terrain` would leave every test green while a region configured
+    /// without the module still answered it as present — the frame's default
+    /// registers the module, as the shipped configuration's default key does.
+    /// This drives the production load path instead: a bare config whose
+    /// `[Map]` key names no module, the frame `load_terrain` builds from it,
+    /// and the same (260) packet the end-to-end walks. The answer is the
+    /// misspelling with the fixture's own header, so the config-to-frame
+    /// wiring goes red when the install is removed and the frame's default
+    /// answers `Terrain map generated`.
+    #[tokio::test]
+    async fn load_terrain_installs_the_world_map_module_the_key_names() {
+        use ferroan_protocol::msgs::EstateOwnerMessage;
+
+        let server = Config::parse(
+            "[Network]\nbind_ip_address=127.0.0.1\nhttp_listener_port=9000\n\
+             [GridService]\nGridServerURI=http://127.0.0.1:8003\n\
+             [PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n\
+             [GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n\
+             [Map]\nGenerateMaptiles=false\nWorldMapModule=None\n",
+        )
+        .unwrap();
+        let regions = Config::parse(
+            "[Ferroan Test]\nRegionUUID=00000000-0000-0000-0000-000000000074\n\
+             Location=1000,1001\nInternalAddress=127.0.0.1\nInternalPort=9100\n\
+             ExternalHostName=127.0.0.1\n",
+        )
+        .unwrap();
+        let config = RegionConfig::from_configs(&server, &regions).unwrap();
+        assert!(
+            !config.world_map_module.enabled(),
+            "the ini reached the config"
+        );
+
+        let frame = load_terrain(&config)
+            .await
+            .unwrap()
+            .expect("load_terrain builds a frame");
+        assert!(
+            !frame.has_map(),
+            "the bare config builds the map-less frame"
+        );
+
+        let mut harness = Harness::with_scene(
+            false,
+            false,
+            false,
+            None,
+            Duration::from_secs(120),
+            Some(frame),
+            false,
+        )
+        .await;
+        let owner = harness.admit(false, false).await;
+        let socket = open(&harness, owner).await;
+        movement(&socket, owner, 2).await;
+        wait_arrival(&socket).await;
+
+        let mut message = EstateOwnerMessage::default();
+        message.method_data.method = b"refreshmapvisibility".to_vec();
+        message.agent_data.agent_id = owner.agent_id;
+        message.agent_data.session_id = owner.session_id;
+        send(&socket, &message, 3).await;
+        let (text, reliable, zerocoded, info, id) = recv_alert(&socket).await;
+        assert_eq!(text, "Terrain map generator not avaiable");
+        assert_alert_header(
+            include_str!("../../../fixtures/map-refresh/cases.txt"),
+            "module-absent",
+            (reliable, zerocoded, info, id),
+        );
+        harness.finish().await.unwrap();
+    }
+
+    /// Q740: the fixture's gate rows and alert bytes, measured against the
+    /// region's own gate and the client's alert builder. The gate rows: the
+    /// stranger and the nil uuid the fixture ran are the two agents the
+    /// estate gate refuses — the pin's silent return (LLClientView.cs
+    /// 11291, PermissionsModule.cs 1548-1560 with its nil check at
+    /// 674-679) — and the owner and the manager it admitted are the two
+    /// `IsEstateManager` accepts. The alert bytes: every recorded text is
+    /// one of the four alert constants with the pin's `StringToBytes256`
+    /// terminator, the client's `alert_message` builder reproduces those
+    /// bytes exactly, the protocol's field read round-trips them, and the
+    /// header the pin wrote is the `AlertMessage` template's own — 134,
+    /// reliable, unencoded, with the empty `AlertInfo` the pin's
+    /// `SendAlertMessage` (3186-3193) leaves.
+    #[test]
+    fn the_fixture_gate_rows_and_alert_bytes_match_the_region() {
+        use ferroan_scene::map_refresh::{COOLDOWN, GENERATED, IN_PROGRESS, NOT_AVAILABLE};
+
+        let recording = include_str!("../../../fixtures/map-refresh/cases.txt");
+        let owner = Uuid::from_u128(0x2a);
+        let manager = Uuid::from_u128(0x2b);
+        let stranger = Uuid::from_u128(0x2c);
+        let mut gate = estate_gate(owner);
+        gate.set_managers(vec![manager]);
+
+        let mut alerts = 0;
+        for line in recording.lines().filter(|line| line.starts_with("case ")) {
+            let name = line.split_whitespace().nth(1).unwrap_or_default();
+            let agent = fixture_field(line, "agent=").unwrap_or_default();
+            let admitted = match agent.as_str() {
+                "owner" | "manager" => true,
+                "stranger" | "nil" => false,
+                other => panic!("{name}: unknown agent {other}"),
+            };
+            let agent_uuid = match agent.as_str() {
+                "owner" => owner,
+                "manager" => manager,
+                "nil" => Uuid::nil(),
+                _ => stranger,
+            };
+            assert_eq!(
+                gate.can_issue_estate_command(agent_uuid),
+                admitted,
+                "{name}: the gate's verdict for {agent}"
+            );
+            if !admitted {
+                // The refusal is the pin's silent return: no datagram.
+                assert!(line.contains("datagrams=0"), "{name}: the silent refusal");
+            }
+            let Some(text_hex) = fixture_field(line, "text=") else {
+                continue;
+            };
+            alerts += 1;
+            let wire = fixture_unhex(&text_hex);
+            // The terminator NUL the pin's `StringToBytes256` appends.
+            assert_eq!(wire.last(), Some(&0), "{name}: the text's terminator");
+            let text =
+                std::str::from_utf8(&wire[..wire.len() - 1]).expect("{name}: the text's UTF-8");
+            assert!(
+                [NOT_AVAILABLE, IN_PROGRESS, COOLDOWN, GENERATED].contains(&text),
+                "{name}: {text:?} is not one of the four alerts"
+            );
+            // The client's builder reproduces the recorded bytes exactly.
+            assert_eq!(
+                ferroan_client::alert_message(text).alert_data.message,
+                wire,
+                "{name}: the builder's message field"
+            );
+            // The protocol's field read round-trips the same bytes.
+            assert_eq!(
+                ferroan_protocol::field_str(&wire),
+                text,
+                "{name}: the field read"
+            );
+            // The header the pin wrote: the `AlertMessage` template's own,
+            // parsed off the line — the end-to-end tests compare the wire's
+            // own header against these same fields, case by case.
+            let (id, reliable, zerocoded, info) = fixture_alert_header(recording, name);
+            assert_eq!(id, 134, "{name}: the packet id");
+            assert!(reliable, "{name}: the reliability bit");
+            assert!(!zerocoded, "{name}: the zero-code bit");
+            assert_eq!(info, 0, "{name}: the AlertInfo count");
+            // The packet the client builds carries the empty AlertInfo the
+            // recording's count is.
+            assert_eq!(
+                ferroan_client::alert_message(text).alert_info.len(),
+                info,
+                "{name}: the builder's AlertInfo count"
+            );
+        }
+        assert_eq!(alerts, 13, "the fixture's alert rows");
+    }
+
+    /// One `key=value` field of a fixture row. The value stops at the next
+    /// space.
+    fn fixture_field(line: &str, key: &str) -> Option<String> {
+        line.split_whitespace()
+            .find_map(|word| word.strip_prefix(key))
+            .map(|value| value.to_owned())
+    }
+
+    /// Uppercase hex, the fixture's spelling, back to bytes.
+    fn fixture_unhex(hex: &str) -> Vec<u8> {
+        assert!(hex.len().is_multiple_of(2), "{hex} is not byte-aligned");
+        (0..hex.len() / 2)
+            .map(|index| {
+                u8::from_str_radix(&hex[2 * index..2 * index + 2], 16)
+                    .unwrap_or_else(|error| panic!("{hex}: {error}"))
+            })
+            .collect()
     }
 
     /// The circuit's login callback keeps the frame, and therefore a backup
@@ -5068,10 +5748,14 @@ mod tests {
         );
     }
 
-    /// The region process applies the document stored in a C#-written settings
-    /// file. The scalars are the Pin9 `RegionLoaded` fixture's sample case.
-    #[tokio::test]
-    async fn sqlite_startup_applies_the_stored_region_environment() {
+    /// The settings database with the Pin9 fixture's sample cell stored in
+    /// the test region, the fixture case itself and the database's path. The
+    /// returned directory keeps the database alive for the caller.
+    async fn stored_environment_db() -> (
+        serde_json::Value,
+        ferroan_testkit::TempDir,
+        std::path::PathBuf,
+    ) {
         let fixture: serde_json::Value = serde_json::from_str(
             &std::fs::read_to_string(
                 std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -5085,8 +5769,9 @@ mod tests {
             .unwrap()
             .iter()
             .find(|case| case["name"] == "sample")
-            .unwrap();
-        let text = sample["text"].as_str().unwrap();
+            .unwrap()
+            .clone();
+        let text = sample["text"].as_str().unwrap().to_owned();
         let dir = ferroan_testkit::TempDir::new("ferroan-region-env");
         let path = dir.path().join("settings.db");
         std::fs::copy(
@@ -5110,12 +5795,20 @@ mod tests {
         .await
         .unwrap();
         ferroan_db::close_sqlx_pool(&pool).await;
+        (sample, dir, path)
+    }
+
+    /// The region config for the environment tests, with `cap_lines` — the
+    /// `[ClientStack.LindenCaps]` section or nothing — spliced in ahead of
+    /// the store section.
+    fn environment_test_config(path: &std::path::Path, cap_lines: &str) -> RegionConfig {
         let server = ferroan_config::Config::parse(&format!(
             "[Network]\nhttp_listener_port=9100\nbind_ip_address=127.0.0.2\n\
              [GridService]\nGridServerURI=http://127.0.0.1:8003\n\
              [PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n\
              [GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n\
              [Map]\nGenerateMaptiles=false\n\
+             {cap_lines}\
              [DatabaseService]\nStorageProvider=OpenSim.Data.SQLite.dll\n\
              ConnectionString=\"Data Source={};Version=3\"\n",
             path.display()
@@ -5127,20 +5820,41 @@ mod tests {
              ExternalHostName=127.0.0.1\n",
         )
         .unwrap();
-        let mut config = RegionConfig::from_configs(&server, &regions).unwrap();
+        RegionConfig::from_configs(&server, &regions).unwrap()
+    }
+
+    /// The region process applies the document stored in a C#-written settings
+    /// file. The scalars are the Pin9 `RegionLoaded` fixture's sample case.
+    #[tokio::test]
+    async fn sqlite_startup_applies_the_stored_region_environment() {
+        let (sample, _dir, path) = stored_environment_db().await;
+        let mut config = environment_test_config(
+            &path,
+            "[ClientStack.LindenCaps]\nCap_EnvironmentSettings=localhost\n",
+        );
         assert_eq!(
             config.object_store.as_ref().map(|store| store.kind),
             Some(ferroan_scene::ObjectStoreKind::Sqlite)
         );
         let _settings = load_stored_settings(&mut config).await.unwrap().unwrap();
         assert_eq!(config.handshake.water_height, 42.5);
-        let applied = load_stored_environment(&config).await.unwrap();
-        assert_eq!(applied.applied, sample["applied"].as_bool().unwrap());
+        let module = load_environment_module(&config).await.unwrap();
+        assert!(module.enabled());
+        // The asset client is absent in the test — no asset server URI — so
+        // the default resolves through the null-asset branch to a fresh
+        // environment, which is what the pin's 170 `??=` leaves.
+        let default = module.default_environment().expect("the default resolved");
+        assert_eq!(default.day_length, 14400);
+        assert_eq!(default.day_offset, 57600);
+        let applied = module
+            .region_environment()
+            .expect("the sample cell applies");
+        assert_eq!(sample["applied"].as_bool(), Some(true));
         assert_eq!(
-            i64::from(applied.version),
+            i64::from(module.region_environment_version()),
             sample["version"].as_i64().unwrap()
         );
-        assert_ne!(applied.version, -1);
+        assert_ne!(module.region_environment_version(), -1);
         assert_eq!(
             i64::from(applied.day_length),
             sample["day_length"].as_i64().unwrap()
@@ -5150,7 +5864,6 @@ mod tests {
             sample["day_offset"].as_i64().unwrap()
         );
         assert_eq!(i64::from(applied.flags), sample["flags"].as_i64().unwrap());
-        assert!(!applied.windlight);
         let altitudes = sample["altitudes"].as_array().unwrap();
         for index in 0..3 {
             assert_eq!(
@@ -5159,9 +5872,75 @@ mod tests {
             );
         }
         config.object_store = None;
-        let absent = load_stored_environment(&config).await.unwrap();
-        assert!(!absent.applied);
-        assert_eq!(absent.version, -1);
+        let absent = load_environment_module(&config).await.unwrap();
+        assert!(absent.enabled());
+        assert!(absent.region_environment().is_none());
+        assert_eq!(absent.region_environment_version(), -1);
+    }
+
+    /// A missing SQLite file stores nothing, so the module runs fresh instead
+    /// of failing the start: the pool never creates the file
+    /// (`create_if_missing(false)`), and the console-forms harness deletes it
+    /// between its two runs — PR #767's CI failure, where the region exited
+    /// before `INITIALIZATION COMPLETE` while the settings, terrain and parcel
+    /// loads around it already treated the same missing file as empty. The
+    /// shape is the one an absent store takes: the module stays enabled, the
+    /// default resolves through the null-asset branch, and no stored row
+    /// applies. Every other open failure stays fatal — the test above holds
+    /// the file-present path.
+    #[tokio::test]
+    async fn a_missing_sqlite_file_leaves_the_environment_fresh() {
+        let dir = ferroan_testkit::TempDir::new("ferroan-region-env-missing");
+        let path = dir.path().join("settings.db");
+        assert!(!path.exists());
+        let config = environment_test_config(
+            &path,
+            "[ClientStack.LindenCaps]\nCap_EnvironmentSettings=localhost\n",
+        );
+        assert_eq!(
+            config.object_store.as_ref().map(|store| store.kind),
+            Some(ferroan_scene::ObjectStoreKind::Sqlite)
+        );
+        let module = load_environment_module(&config).await.unwrap();
+        assert!(module.enabled());
+        let default = module.default_environment().expect("the default resolved");
+        assert_eq!(default.day_length, 14400);
+        assert_eq!(default.day_offset, 57600);
+        assert!(module.region_environment().is_none());
+        assert_eq!(module.region_environment_version(), -1);
+    }
+
+    /// The cap gate (76-92): without the `[ClientStack.LindenCaps]` section
+    /// `Initialise` returns without a log line and the module stays
+    /// disabled, and a value other than `localhost` — the empty string the
+    /// absent key reads as included — logs that the module is disabled and
+    /// stays disabled. Both runs have the stored row in place, so the gate,
+    /// not the store, is what leaves the module without an environment.
+    #[tokio::test]
+    async fn the_cap_gate_leaves_the_stored_environment_unapplied() {
+        let (_sample, _dir, path) = stored_environment_db().await;
+        for cap_lines in [
+            "",
+            "[ClientStack.LindenCaps]\n",
+            "[ClientStack.LindenCaps]\nCap_EnvironmentSettings=someother\n",
+            "[ClientStack.LindenCaps]\nCap_EnvironmentSettings=\n",
+        ] {
+            let config = environment_test_config(&path, cap_lines);
+            let module = load_environment_module(&config).await.unwrap();
+            assert!(
+                !module.enabled(),
+                "cap lines {cap_lines:?}: the module stays disabled"
+            );
+            assert!(
+                module.region_environment().is_none(),
+                "cap lines {cap_lines:?}: the stored row does not load"
+            );
+            assert_eq!(module.region_environment_version(), -1);
+            assert!(
+                module.default_environment().is_none(),
+                "cap lines {cap_lines:?}: RegionLoaded never runs"
+            );
+        }
     }
 
     #[tokio::test]

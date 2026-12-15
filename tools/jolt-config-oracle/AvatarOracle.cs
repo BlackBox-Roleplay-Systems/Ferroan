@@ -729,6 +729,209 @@ static partial class RecordOracle
         text.Append("  rec_flying ").Append(AvatarCapture.Bit(recFlying)).Append('\n');
     }
 
+    // Q109b (P3.13a2), the marker after the bind. Like avatar-mass and
+    // avatar-pushes this drives the pinned backend directly — no scenario, no
+    // terrain, no stepping — and records what `CreateCharacter` leaves of its
+    // query marker (3084-3123) in the two table states the row names:
+    //
+    //   - the open table: the bind leaves the marker — a kinematic body on the
+    //     AvatarQuery layer (3091-3097) whose record carries the descriptor's
+    //     user data (3108-3123), whose own body state reads the same user data
+    //     and position back (`TryGetBodyState`, 2996-3018), and whose
+    //     visibility the two casts pin: found by exactly the filters that name
+    //     Avatar (`QueryFilterAllows`, 4931-4934 — "filter=Static/Dynamic/
+    //     Terrain do NOT return it"), by no other;
+    //   - the full table (`MaxBodies` reached): the bind still creates the
+    //     character and refuses only the marker — counted in
+    //     `BodyCreateFailures`, whose documentation names "avatar query
+    //     markers" (IPhysicsBackend.cs 534-539), nothing recorded against the
+    //     invalid id, `MarkerBodyId` left 0 and no marker record (3099-3105),
+    //     and the Avatar-filter cast finds no avatar.
+    //
+    // The fill is the terrain-refusal case's: static boxes through
+    // `CreateBody` (RecordOracle.cs `AppendTerrainCase`), because the scene's
+    // own box admission reserves the terrain slot and can never fill the table.
+    // The cast both cases run is straight down from two metres above the
+    // descriptor: the marker's top is the capsule's apex — the default
+    // half-height 0.45 plus radius 0.30 over the centre — and the ten-metre
+    // max reaches it with room. The descriptor's user data continues the
+    // backend-probe series (the pushes run 4242, the mass probe 4243). Two
+    // reads must match. The pinned checkout is not modified.
+    const uint MarkerProbeUserData = 4244u;
+    const float MarkerProbeRayUp = 2.0f;
+    const float MarkerProbeRayMax = 10.0f;
+    const int MarkerFilledMaxBodies = 16;
+
+    static string AvatarMarkerText()
+    {
+        string first = CaptureAvatarMarker();
+        string second = CaptureAvatarMarker();
+        if (!string.Equals(first, second, StringComparison.Ordinal))
+            throw new InvalidOperationException("avatar-marker recording differed between two reads");
+        return first;
+    }
+
+    static string CaptureAvatarMarker()
+    {
+        NativeIdentity native = RequireAnchor();
+        var text = new StringBuilder();
+        text.Append("format 1\n");
+        text.Append("channel backend\n");
+        text.Append("scenario avatar-marker\n");
+        text.Append("baseline ").Append(Baseline).Append('\n');
+        text.Append("source JoltPhysicsBackend.cs 3084-3123\n");
+        text.Append("source_refusal JoltPhysicsBackend.cs 3099-3105\n");
+        text.Append("source_query JoltPhysicsBackend.cs 4931-4934\n");
+        text.Append("source_state JoltPhysicsBackend.cs 2996-3018\n");
+        text.Append("source_stats IPhysicsBackend.cs 534-539\n");
+        text.Append("native_file ").Append(native.File).Append('\n');
+        text.Append("native_size ").Append(native.Bytes.ToString(CultureInfo.InvariantCulture)).Append('\n');
+        text.Append("native_sha256 ").Append(native.Sha256).Append('\n');
+        text.Append("native_rid ").Append(native.Rid).Append('\n');
+        text.Append("native_origin ").Append(native.Origin).Append('\n');
+        CharacterDesc desc = CharacterDesc.Default;
+        desc.Position = new Num.Vector3(128f, 128f, 30f);
+        desc.UserData = MarkerProbeUserData;
+        AppendPushDesc(text, desc);
+        Num.Vector3 origin = desc.Position + new Num.Vector3(0f, 0f, MarkerProbeRayUp);
+        Num.Vector3 direction = new Num.Vector3(0f, 0f, -1f);
+        text.Append("ray_origin ")
+            .Append(F(origin.X)).Append(' ').Append(F(origin.Y)).Append(' ').Append(F(origin.Z)).Append('\n');
+        text.Append("ray_dir ")
+            .Append(F(direction.X)).Append(' ').Append(F(direction.Y)).Append(' ').Append(F(direction.Z)).Append('\n');
+        text.Append("ray_max ").Append(F(MarkerProbeRayMax)).Append('\n');
+        AppendMarkerOpenCase(text, desc, origin, direction);
+        AppendMarkerFilledCase(text, desc, origin, direction);
+        ConfirmLoaded(native);
+        return text.ToString().Replace("\r\n", "\n");
+    }
+
+    static void AppendMarkerOpenCase(StringBuilder text, CharacterDesc desc, Num.Vector3 origin, Num.Vector3 direction)
+    {
+        var settings = PhysicsBackendSettings.Default;
+        var backend = new JoltPhysicsBackend();
+        try
+        {
+            backend.Initialize(settings);
+            CharacterId id = backend.CreateCharacter(desc);
+            if (!id.IsValid)
+                throw new InvalidOperationException("the open-case character was refused");
+            object rec = CharacterRecordOf(backend, id);
+            uint markerBodyId = (uint)Member(rec, "MarkerBodyId");
+            if (markerBodyId == 0)
+                throw new InvalidOperationException("the open-case bind left no marker");
+            object markerRecord = Member(rec, "MarkerRecord");
+            uint markerHandle = (uint)Member(markerRecord, "Handle");
+            if (!backend.TryGetBodyState(new BodyId(markerHandle), out BodyState marker))
+                throw new InvalidOperationException("the open-case marker body state is missing");
+            RayHit[] hits = new RayHit[4];
+            int avatarRays = backend.RayCastAll(origin, direction, MarkerProbeRayMax, QueryFilter.Avatar, hits);
+            RayHit[] plain = new RayHit[4];
+            int plainRays = backend.RayCastAll(
+                origin, direction, MarkerProbeRayMax,
+                QueryFilter.Static | QueryFilter.Dynamic | QueryFilter.Terrain, plain);
+            text.Append("case open\n");
+            LineCount(text, "  max_bodies", settings.MaxBodies);
+            text.Append("  character_valid 1\n");
+            text.Append("  marker_body ").Append(markerBodyId.ToString("X8")).Append('\n');
+            text.Append("  marker_handle ").Append(markerHandle.ToString(CultureInfo.InvariantCulture)).Append('\n');
+            text.Append("  marker_layer ").Append(Member(markerRecord, "Layer").ToString()).Append('\n');
+            text.Append("  marker_motion ").Append(Member(markerRecord, "MotionType").ToString()).Append('\n');
+            text.Append("  marker_user_data ")
+                .Append(((uint)Member(markerRecord, "UserData")).ToString(CultureInfo.InvariantCulture)).Append('\n');
+            text.Append("  marker_wants_contact_events ")
+                .Append(AvatarCapture.Bit((bool)Member(markerRecord, "WantsContactEvents"))).Append('\n');
+            text.Append("  marker_is_character ")
+                .Append(AvatarCapture.Bit((bool)Member(markerRecord, "IsCharacterMarker"))).Append('\n');
+            text.Append("  marker_state_user_data ")
+                .Append(marker.UserData.ToString(CultureInfo.InvariantCulture)).Append('\n');
+            text.Append("  marker_state_position ")
+                .Append(F(marker.Position.X)).Append(' ')
+                .Append(F(marker.Position.Y)).Append(' ')
+                .Append(F(marker.Position.Z)).Append('\n');
+            text.Append("  avatar_rays ").Append(avatarRays.ToString(CultureInfo.InvariantCulture)).Append('\n');
+            foreach (RayHit hit in hits.Take(avatarRays))
+            {
+                text.Append("  hit ")
+                    .Append(hit.Body.Value.ToString(CultureInfo.InvariantCulture)).Append(' ')
+                    .Append(hit.UserData.ToString(CultureInfo.InvariantCulture)).Append(' ')
+                    .Append(F(hit.Distance)).Append(' ')
+                    .Append(F(hit.Point.Z)).Append(' ')
+                    .Append(F(hit.Normal.Z)).Append('\n');
+            }
+            text.Append("  plain_rays ").Append(plainRays.ToString(CultureInfo.InvariantCulture)).Append('\n');
+        }
+        finally
+        {
+            backend.Dispose();
+        }
+    }
+
+    static void AppendMarkerFilledCase(StringBuilder text, CharacterDesc desc, Num.Vector3 origin, Num.Vector3 direction)
+    {
+        var settings = PhysicsBackendSettings.Default;
+        settings.MaxBodies = MarkerFilledMaxBodies;
+        var backend = new JoltPhysicsBackend();
+        try
+        {
+            backend.Initialize(settings);
+            ShapeId box = backend.CreateBoxShape(new Num.Vector3(0.5f));
+            for (int i = 0; i < MarkerFilledMaxBodies; i++)
+            {
+                BodyDesc fill = BodyDesc.Default;
+                fill.Shape = box;
+                fill.Position = new Num.Vector3(10f + i * 2f, 10f, 10f);
+                if (!backend.CreateBody(fill).IsValid)
+                    throw new InvalidOperationException("the filled case's fill was refused");
+            }
+            PhysicsCapacityStats before = backend.GetCapacityStats();
+            if (before.BodyCreateFailures != 0 || before.LiveBodyCount != MarkerFilledMaxBodies)
+                throw new InvalidOperationException("the filled case did not start full and clean");
+            // The policy under test (3099-3105): the full table refuses only
+            // the marker, so a character refused here is a discovery, not a
+            // recording, and the run must say so.
+            CharacterId id = backend.CreateCharacter(desc);
+            if (!id.IsValid)
+                throw new InvalidOperationException("the full table refused the character itself");
+            PhysicsCapacityStats after = backend.GetCapacityStats();
+            object rec = CharacterRecordOf(backend, id);
+            uint markerBodyId = (uint)Member(rec, "MarkerBodyId");
+            FieldInfo markerField = rec.GetType().GetField("MarkerRecord", Inst)
+                ?? throw new InvalidOperationException("MarkerRecord is missing");
+            bool hasRecord = markerField.GetValue(rec) != null;
+            RayHit[] hits = new RayHit[4];
+            int avatarRays = backend.RayCastAll(origin, direction, MarkerProbeRayMax, QueryFilter.Avatar, hits);
+            text.Append("case filled\n");
+            LineCount(text, "  max_bodies", settings.MaxBodies);
+            LineCount(text, "  filled", MarkerFilledMaxBodies);
+            text.Append("  character_valid 1\n");
+            text.Append("  marker_body ").Append(markerBodyId.ToString("X8")).Append('\n');
+            text.Append("  marker_record ").Append(hasRecord ? "1" : "0").Append('\n');
+            LineCount(text, "  failures_before", before.BodyCreateFailures);
+            LineCount(text, "  failures_after", after.BodyCreateFailures);
+            LineCount(text, "  live_before", before.LiveBodyCount);
+            LineCount(text, "  live_after", after.LiveBodyCount);
+            text.Append("  avatar_rays ").Append(avatarRays.ToString(CultureInfo.InvariantCulture)).Append('\n');
+        }
+        finally
+        {
+            backend.Dispose();
+        }
+    }
+
+    // The character record a create left behind, through the backend's own
+    // table — the reflection the mass and push probes inline.
+    static object CharacterRecordOf(JoltPhysicsBackend backend, CharacterId id)
+    {
+        object table = Member(backend, "_characters");
+        MethodInfo tryGet = table.GetType().GetMethod("TryGet", Inst)
+            ?? throw new InvalidOperationException("character TryGet is missing");
+        object[] args = { id.Value, null };
+        if (tryGet.Invoke(table, args) is not bool found || !found || args[1] == null)
+            throw new InvalidOperationException("the character record is missing");
+        return args[1];
+    }
+
     // The push knobs the probe runs under, set explicitly and written into the
     // header from the same values, so every header line describes the run that
     // produced it (the push-box rule). The pin's defaults are 100 m/s and 5
@@ -906,7 +1109,17 @@ static partial class RecordOracle
     // 4428-4434), which refuses a non-finite value and otherwise writes the
     // record's `Buoyancy` (5567). The recording writes that field as
     // `desc_buoyancy`, read from the record while the run is alive.
-    static string CaptureAvatar(string scenarioName, float? buoyancy = null, float? modifier = null)
+    // Q148 (P3.14b): the slope parameter. A scenario that takes a slope runs
+    // at `HarnessOptions.SlopeDeg` when one is given (Harness.cs 1842 reads
+    // `o.SlopeDeg ?? sc.Slopes[0]`), which is how the row's walkable and steep
+    // slope channels run the harness's own avatar-stand at 15 and 60 degrees
+    // without a scenario of their own. Null keeps every earlier channel's
+    // run untouched.
+    static string CaptureAvatar(
+        string scenarioName,
+        float? buoyancy = null,
+        float? modifier = null,
+        float? slopeDeg = null)
     {
         NativeIdentity native = RequireAnchor();
         var capture = new AvatarCapture { SpeedModifier = modifier };
@@ -941,10 +1154,354 @@ static partial class RecordOracle
         };
         RunResult result = Harness.Run(
             scenario,
-            new HarnessOptions { PhysicsRateHz = 0, AvatarSpeedModifier = modifier ?? 1f });
+            new HarnessOptions
+            {
+                PhysicsRateHz = 0,
+                AvatarSpeedModifier = modifier ?? 1f,
+                SlopeDeg = slopeDeg,
+            });
         ConfirmLoaded(native);
         capture.Finish(scenarioName, result);
         return capture.Text(scenarioName, result, native);
+    }
+
+    // Q148 (P3.14b): stairs, slopes and the loose-object gate — the row's four
+    // closures. The row cites StepCharacter's stair block (4242-4264): the
+    // step-up gate `!rec.LooseAtSide && !LooseObjectInStep(rec, ch, newVel, dt)`
+    // (4246), the stick term (4249) and the `ExtendedUpdateSettings` the step
+    // hands the controller (4250-4254).
+    //
+    // avatar-platform and avatar-platform-drop are the harness's own platform
+    // scenarios (Harness.cs 1154-1169 with AddPlatform 792-797): a fixed
+    // 4 x 4 x 0.5 m box whose top is 3 m above the level ground at (170, 60),
+    // an avatar arriving standing on it for 10 s, and one arriving 3 m above
+    // it (PlatformDrop 788), falling and landing. Both run the same
+    // StepCharacter path with the platform as the ground — a prim, not the
+    // terrain — under the row's stair and stick settings.
+    //
+    // avatar-stand-15 and avatar-stand-60 run the harness's avatar-stand
+    // (Harness.cs 1145-1153: an avatar standing for 10 s at (128, 70) on the
+    // slope course) at 15 and 60 degrees through `CaptureAvatar`'s slope
+    // parameter. The descriptor's MaxSlopeAngle is 50 degrees (CharacterDesc.Default,
+    // IPhysicsBackend.cs 346-360): 15 is inside it — `onWalkable` (4169), the
+    // ground hold (4198) and no creep — and 60 is outside it: the ground state
+    // is OnSteepGround, the hold does not fire, gravity resumes (4205) and
+    // collide-and-slide sends the avatar down the face to the flat at its foot,
+    // where the step's zeroed horizontal intent and the hold stop it. The state
+    // lines carry the slide (`sliding 1`) and the stop.
+    //
+    // avatar-stairs is the oracle's own scenario — the harness has none: three
+    // fixed boxes east of an avatar walking east at the walk request. Tread A's
+    // top is 0.3 m above the ground, tread B's 0.6 m (a 0.3 m riser from A) and
+    // the wall's 1.2 m (a 0.6 m riser from B). The first two risers are inside
+    // the descriptor's StepHeight (0.45), so WalkStairsStepUp carries the
+    // avatar over them; the wall's is over it, so no step-up happens and the
+    // avatar is stopped at its west face for the rest of the run. "Step-up or
+    // no-step is exact": the state lines carry the climb (z rising by each
+    // riser, the ground body changing to the tread's, OnGround throughout) and
+    // the stop (z flat, the asked velocity still the walk, the reported
+    // velocity gone).
+    //
+    // avatar-loose-gate is not a scenario — the pinned backend driven directly,
+    // like avatar-pushes and avatar-mass. The gate's second term is the pin's
+    // own private `LooseObjectInStep` (3255-3281), reflected and called here:
+    // the probe settles a character on a static ground box, then for each case
+    // places a box and asks the pin's method its verdict at an explicit
+    // velocity and dt. Every term of the gate is observable in a case: a
+    // dynamic box in the feet path turns the gate off (the step-up goes to the
+    // box instead — 4246's contract, and the comment at 4242-4245 names the
+    // three-times-speed flip-over it prevents), and a static box in the same
+    // place does not (the Dynamic filter); nor does a dynamic box beyond the
+    // reach, beside the sweep, above it or below its lifted floor; nor a box on
+    // the Dynamic layer with Static motion (the record's motion check); nor a
+    // flying avatar, an avatar below the 0.01 m/s speed floor, or one that is
+    // not on the ground. What the gate hands the step is the Rust side's own
+    // wiring test through `read_character_extended_update`; the trajectory half
+    // of "the avatar does not step up onto the loose object" — the contact
+    // settings NoteCharacterBodyContact writes (3223-3253), the push and the
+    // MoveOutOfCapsule (3283+, 3340+) — is the contact row's mechanism
+    // (P3.14c, Q149), and docs/found/Q148.md records the boundary.
+    static string AvatarPlatformText()
+    {
+        string first = CaptureAvatar("avatar-platform");
+        string second = CaptureAvatar("avatar-platform");
+        if (!string.Equals(first, second, StringComparison.Ordinal))
+            throw new InvalidOperationException("avatar-platform recording differed between two reads");
+        return first;
+    }
+
+    static string AvatarPlatformDropText()
+    {
+        string first = CaptureAvatar("avatar-platform-drop");
+        string second = CaptureAvatar("avatar-platform-drop");
+        if (!string.Equals(first, second, StringComparison.Ordinal))
+            throw new InvalidOperationException("avatar-platform-drop recording differed between two reads");
+        return first;
+    }
+
+    static string AvatarStandWalkableText()
+    {
+        string first = CaptureAvatar("avatar-stand", slopeDeg: 15f);
+        string second = CaptureAvatar("avatar-stand", slopeDeg: 15f);
+        if (!string.Equals(first, second, StringComparison.Ordinal))
+            throw new InvalidOperationException("avatar-stand-15 recording differed between two reads");
+        return first;
+    }
+
+    static string AvatarStandSteepText()
+    {
+        string first = CaptureAvatar("avatar-stand", slopeDeg: 60f);
+        string second = CaptureAvatar("avatar-stand", slopeDeg: 60f);
+        if (!string.Equals(first, second, StringComparison.Ordinal))
+            throw new InvalidOperationException("avatar-stand-60 recording differed between two reads");
+        return first;
+    }
+
+    static string AvatarStairsText()
+    {
+        string first = CaptureAvatarScenario(NewStairsScenario(), false);
+        string second = CaptureAvatarScenario(NewStairsScenario(), false);
+        if (!string.Equals(first, second, StringComparison.Ordinal))
+            throw new InvalidOperationException("avatar-stairs recording differed between two reads");
+        return first;
+    }
+
+    /// <summary>The oracle's own staircase, with a fresh geometry per run:
+    /// three fixed boxes east of the avatar on the flat course, each resting on
+    /// the course under it. Tread A's top is 0.3 m above the ground, tread B's
+    /// 0.6 m (a 0.3 m riser from A) and the wall's 1.2 m (a 0.6 m riser from
+    /// B) — over the descriptor's 0.45 m StepHeight, so the first two are
+    /// stepped up and the wall is not. The local ids continue the harness's
+    /// (actor 1000, other 1001, child 1002); the order the scene registers them
+    /// in is the order the state lines' ground bodies name.</summary>
+    static Scenario NewStairsScenario()
+    {
+        return new Scenario
+        {
+            Name = "avatar-stairs",
+            Description = "An avatar walks east from level ground into two 0.3 m steps and a 0.6 m riser: it steps up the steps and is stopped by the riser.",
+            DefaultDuration = _ => 6f,
+            Setup = run =>
+            {
+                // The harness's own types: its scene calls take OpenMetaverse
+                // vectors, as `avatar-walk`'s request does (Harness.cs 1181).
+                float ground = run.GroundAt(172f, 60f);
+                run.AddPart(PrimitiveBaseShape.CreateBox(), new Vector3(2f, 4f, 0.3f), new Vector3(172f, 60f, ground + 0.15f), Quaternion.Identity, false, StairsTreadALocal);
+                run.AddPart(PrimitiveBaseShape.CreateBox(), new Vector3(2f, 4f, 0.6f), new Vector3(174f, 60f, ground + 0.3f), Quaternion.Identity, false, StairsTreadBLocal);
+                run.AddPart(PrimitiveBaseShape.CreateBox(), new Vector3(2f, 4f, 1.2f), new Vector3(176f, 60f, ground + 0.6f), Quaternion.Identity, false, StairsWallLocal);
+                run.AddAvatar(170f, 60f);
+                run.Actor.TargetVelocity = new Vector3(AvatarForceScenarios.WalkRequest, 0f, 0f);
+            },
+        };
+    }
+
+    const uint StairsTreadALocal = 1003;
+    const uint StairsTreadBLocal = 1004;
+    const uint StairsWallLocal = 1005;
+
+    static string AvatarLooseGateText()
+    {
+        string first = CaptureAvatarLooseGate();
+        string second = CaptureAvatarLooseGate();
+        if (!string.Equals(first, second, StringComparison.Ordinal))
+            throw new InvalidOperationException("avatar-loose-gate recording differed between two reads");
+        return first;
+    }
+
+    // The probe's dt: the recording's heartbeat rate, the rate the step these
+    // verdicts gate runs at. The settle runs at the same dt.
+    const float GateProbeDt = 1f / 11f;
+
+    // The settle's steps: the character falls its centimetre of air onto the
+    // ground box, and the second step finds it supported.
+    const int GateProbeSettleSteps = 2;
+
+    const uint GateProbeUserData = 4244u;
+
+    static string CaptureAvatarLooseGate()
+    {
+        NativeIdentity native = RequireAnchor();
+        var text = new StringBuilder();
+        text.Append("format 1\n");
+        text.Append("channel backend\n");
+        text.Append("scenario avatar-loose-gate\n");
+        text.Append("baseline ").Append(Baseline).Append('\n');
+        text.Append("source JoltPhysicsBackend.cs 3255-3281\n");
+        text.Append("source_gate JoltPhysicsBackend.cs 4246\n");
+        text.Append("source_settings JoltPhysicsBackend.cs 4250-4254\n");
+        text.Append("source_overlap JoltPhysicsBackend.cs 4776-4799\n");
+        text.Append("source_unique JoltPhysicsBackend.cs 4894-4912\n");
+        text.Append("native_file ").Append(native.File).Append('\n');
+        text.Append("native_size ").Append(native.Bytes.ToString(CultureInfo.InvariantCulture)).Append('\n');
+        text.Append("native_sha256 ").Append(native.Sha256).Append('\n');
+        text.Append("native_rid ").Append(native.Rid).Append('\n');
+        text.Append("native_origin ").Append(native.Origin).Append('\n');
+        text.Append("dt ").Append(F(GateProbeDt)).Append('\n');
+        text.Append("settle_steps ").Append(GateProbeSettleSteps.ToString(CultureInfo.InvariantCulture)).Append('\n');
+        // The ground: a 10 x 10 x 0.5 m static box, its top at z = 0, created
+        // before the character so it takes the first body handle as the Rust
+        // scene's ground box does.
+        text.Append("ground_half ").Append(F(5f)).Append(' ').Append(F(5f)).Append(' ').Append(F(0.25f)).Append('\n');
+        text.Append("ground_pos ").Append(F(0f)).Append(' ').Append(F(0f)).Append(' ').Append(F(-0.25f)).Append('\n');
+        var settings = PhysicsBackendSettings.Default;
+        var backend = new JoltPhysicsBackend();
+        try
+        {
+            backend.Initialize(settings);
+            ShapeId groundShape = backend.CreateBoxShape(new Num.Vector3(5f, 5f, 0.25f));
+            BodyDesc groundDesc = BodyDesc.Default;
+            groundDesc.Shape = groundShape;
+            groundDesc.Position = new Num.Vector3(0f, 0f, -0.25f);
+            groundDesc.MotionType = BodyMotionType.Static;
+            groundDesc.Layer = PhysicsLayer.Static;
+            groundDesc.Friction = 0.6f;
+            groundDesc.Restitution = 0.5f;
+            BodyId ground = backend.CreateBody(groundDesc);
+            if (!ground.IsValid)
+                throw new InvalidOperationException("the gate probe's ground box was refused");
+
+            // The character as CharacterDesc.Default sits it: capsule 0.45/0.3,
+            // 80 kg, 50 degrees, step 0.45, one centimetre of air over the
+            // ground box's top.
+            CharacterDesc desc = CharacterDesc.Default;
+            desc.Position = new Num.Vector3(0f, 0f, 0.76f);
+            desc.UserData = GateProbeUserData;
+            AppendPushDesc(text, desc);
+            CharacterId id = backend.CreateCharacter(desc);
+            if (!id.IsValid)
+                throw new InvalidOperationException("the gate probe's character was refused");
+            object table = Member(backend, "_characters");
+            MethodInfo tryGet = table.GetType().GetMethod("TryGet", Inst)
+                ?? throw new InvalidOperationException("character TryGet is missing");
+            object[] args = { id.Value, null };
+            if (tryGet.Invoke(table, args) is not bool found || !found || args[1] == null)
+                throw new InvalidOperationException("the gate probe's character record is missing");
+            object rec = args[1];
+            object controller = Member(rec, "Character")
+                ?? throw new InvalidOperationException("the gate probe's controller is missing");
+            MethodInfo gate = typeof(JoltPhysicsBackend)
+                    .GetMethod("LooseObjectInStep", BindingFlags.Instance | BindingFlags.NonPublic)
+                ?? throw new InvalidOperationException("LooseObjectInStep is missing");
+            MethodInfo step = typeof(JoltPhysicsBackend)
+                    .GetMethod("StepCharacter", BindingFlags.Instance | BindingFlags.NonPublic)
+                ?? throw new InvalidOperationException("StepCharacter is missing");
+            Num.Vector3 walk = new Num.Vector3(AvatarForceScenarios.WalkRequest, 0f, 0f);
+            Num.Vector3 slow = new Num.Vector3(0.005f, 0f, 0f);
+            Num.Vector3 caseHalf = new Num.Vector3(0.15f, 0.4f, 0.15f);
+            Num.Vector3 inPath = new Num.Vector3(0.85f, 0f, 0.275f);
+
+            // The in-air case first, before any step: the character as created
+            // has touched nothing, so the ground-state term answers on its own.
+            AppendGateCase(text, gate, rec, controller, backend, id, "in-air", caseHalf, inPath, true, true, walk, false);
+
+            // The settle: two steps at the probe's dt with no intent, the
+            // character falling its centimetre of air onto the ground box.
+            for (int i = 0; i < GateProbeSettleSteps; i++)
+                step.Invoke(backend, new object[] { rec, GateProbeDt });
+
+            // The dynamic box in the feet path: the gate's one true answer, the
+            // verdict that turns the step-up off. Its west face at x 0.7 is
+            // past the reach a step without the +0.1 predictive distance would
+            // sweep (0.372364 + 0.3 = 0.672364), so the case also pins the
+            // reach.
+            AppendGateCase(text, gate, rec, controller, backend, id, "dynamic-in-path", caseHalf, inPath, true, true, walk, false);
+            // The same box static: the Dynamic filter answers, not the path.
+            AppendGateCase(text, gate, rec, controller, backend, id, "static-in-path", caseHalf, inPath, false, false, walk, false);
+            // Beyond the reach: the sweep ends at x 0.772364, the box starts at 1.5.
+            AppendGateCase(text, gate, rec, controller, backend, id, "dynamic-far", caseHalf, new Num.Vector3(1.65f, 0f, 0.275f), true, true, walk, false);
+            // Beside the sweep: the box's y span 0.45..1.25 is past the sweep's 0.3.
+            AppendGateCase(text, gate, rec, controller, backend, id, "dynamic-lateral", caseHalf, new Num.Vector3(0.85f, 0.85f, 0.275f), true, true, walk, false);
+            // Above the sweep: the box's z span 0.75..1.05 is past the sweep's top at 0.5.
+            AppendGateCase(text, gate, rec, controller, backend, id, "dynamic-high", caseHalf, new Num.Vector3(0.85f, 0f, 0.9f), true, true, walk, false);
+            // Below the sweep's lifted floor: the box's top at 0.04 is under the
+            // sweep's bottom at feet + 0.05, the lift the +0.05 gives.
+            AppendGateCase(text, gate, rec, controller, backend, id, "dynamic-low", new Num.Vector3(0.15f, 0.4f, 0.02f), new Num.Vector3(0.85f, 0f, 0.02f), true, true, walk, false);
+            // The speed floor: at 0.005 m/s the reach is 0.100454 and the sweep
+            // would end at 0.400454, over the box's west face at 0.35 — the
+            // floor is what answers, not the reach.
+            AppendGateCase(text, gate, rec, controller, backend, id, "slow", caseHalf, new Num.Vector3(0.5f, 0f, 0.275f), true, true, slow, false);
+            // The Dynamic layer with Static motion: the query's filter passes the
+            // box, the record's motion check is what answers. The Rust scene's
+            // body of this kind is its kinematic physical prim, which jolt treats
+            // as the pin's Static-motion box treats it here: neither moves, both
+            // fail the record's motion check.
+            AppendGateCase(text, gate, rec, controller, backend, id, "static-motion-dynamic-layer", caseHalf, inPath, false, true, walk, false);
+            // Flying last: the flag goes through the pin's own
+            // SetCharacterMovement, and nothing after it needs the character
+            // grounded.
+            AppendGateCase(text, gate, rec, controller, backend, id, "flying", caseHalf, inPath, true, true, walk, true);
+        }
+        finally
+        {
+            backend.Dispose();
+        }
+        ConfirmLoaded(native);
+        return text.ToString().Replace("\r\n", "\n");
+    }
+
+    /// <summary>One gate case: the box placed, the pin's own
+    /// `LooseObjectInStep` asked at the case's velocity, and the verdict with
+    /// the character state the gate read and the box parameters it weighed,
+    /// every float as its bits. The box leaves before the next case, as the
+    /// probe's Rust half removes it.</summary>
+    static void AppendGateCase(
+        StringBuilder text,
+        MethodInfo gate,
+        object rec,
+        object controller,
+        JoltPhysicsBackend backend,
+        CharacterId id,
+        string name,
+        Num.Vector3 boxHalf,
+        Num.Vector3 boxPos,
+        bool dynamicMotion,
+        bool dynamicLayer,
+        Num.Vector3 velocity,
+        bool flying)
+    {
+        ShapeId boxShape = backend.CreateBoxShape(boxHalf);
+        BodyDesc boxDesc = BodyDesc.Default;
+        boxDesc.Shape = boxShape;
+        boxDesc.Position = boxPos;
+        boxDesc.MotionType = dynamicMotion ? BodyMotionType.Dynamic : BodyMotionType.Static;
+        boxDesc.Layer = dynamicLayer ? PhysicsLayer.Dynamic : PhysicsLayer.Static;
+        boxDesc.Friction = 0.6f;
+        boxDesc.Restitution = 0.5f;
+        if (dynamicMotion)
+        {
+            boxDesc.LinearDamping = 0.02f;
+            boxDesc.AngularDamping = 0.05f;
+            boxDesc.GravityFactor = 1f;
+            boxDesc.Mass = 0f;
+            boxDesc.Density = 10f;
+            boxDesc.Ccd = ContinuousCollision.WhenFast;
+            boxDesc.StartActive = false;
+        }
+        BodyId box = backend.CreateBody(boxDesc);
+        if (!box.IsValid)
+            throw new InvalidOperationException(name + " gate box was refused");
+        if (flying)
+            backend.SetCharacterMovement(id, Num.Vector3.Zero, false, true);
+        bool verdict = (bool)gate.Invoke(backend, new object[] { rec, controller, velocity, GateProbeDt });
+        Num.Vector3 charPos = (Num.Vector3)Member(controller, "Position");
+        object groundState = Member(controller, "GroundState");
+        uint groundBody = (uint)Member(controller, "GroundBodyId");
+        bool supported = (bool)Member(controller, "IsSupported");
+        bool recFlying = (bool)Member(rec, "Flying");
+        text.Append("case ").Append(name).Append('\n');
+        text.Append("  velocity ").Append(F(velocity.X)).Append(' ').Append(F(velocity.Y)).Append(' ').Append(F(velocity.Z)).Append('\n');
+        text.Append("  dt ").Append(F(GateProbeDt)).Append('\n');
+        text.Append("  flying ").Append(AvatarCapture.Bit(recFlying)).Append('\n');
+        text.Append("  box_half ").Append(F(boxHalf.X)).Append(' ').Append(F(boxHalf.Y)).Append(' ').Append(F(boxHalf.Z)).Append('\n');
+        text.Append("  box_pos ").Append(F(boxPos.X)).Append(' ').Append(F(boxPos.Y)).Append(' ').Append(F(boxPos.Z)).Append('\n');
+        text.Append("  box_motion ").Append(dynamicMotion ? "dynamic" : "static").Append('\n');
+        text.Append("  box_layer ").Append(dynamicLayer ? "dynamic" : "static").Append('\n');
+        text.Append("  verdict ").Append(AvatarCapture.Bit(verdict)).Append('\n');
+        text.Append("  char_pos ").Append(F(charPos.X)).Append(' ').Append(F(charPos.Y)).Append(' ').Append(F(charPos.Z)).Append('\n');
+        text.Append("  char_gstate ").Append(groundState).Append('\n');
+        text.Append("  char_ground ").Append(groundBody.ToString("X8", CultureInfo.InvariantCulture)).Append('\n');
+        text.Append("  char_supported ").Append(AvatarCapture.Bit(supported)).Append('\n');
+        backend.RemoveBody(box);
     }
 
     /// <summary>The run's avatar: its backend, its handle and the state lines.</summary>
@@ -1263,8 +1820,10 @@ static partial class RecordOracle
             // (4246-4253) — so their two overwritten fields mirror those
             // lines and the rest are the library's constructor defaults. The
             // step-up is on: nothing loose is in the way, `LooseAtSide` has no
-            // writer and `LooseObjectInStep` finds no dynamic body in a scene
-            // with none. The stick-to-floor sweep takes the pin's own condition
+            // writer and `LooseObjectInStep` — wired into the step by Q148 —
+            // finds no dynamic body in a scene with none, every channel here
+            // included; the gate's own verdicts are the loose-gate probe's
+            // below. The stick-to-floor sweep takes the pin's own condition
             // at 4249, `!hovering && (rec.Flying || gz < 0f)`, with `gz` the
             // pin's buoyancy scale at 4118 and no hover set in any scenario
             // here. Buoyancy 1 scales gravity to zero, `gz < 0f` is false, and

@@ -78,8 +78,9 @@ use ferroan_config::Config;
 use ferroan_diag::{
     Action, Hit, Kind, PHYSICS_REQUEST_QUEUE, REGION_APPEARANCE_SAVES, REGION_BUY_JOBS,
     REGION_CHILD_NOTICES, REGION_CROSS_JOBS, REGION_GIVE_JOBS, REGION_INVENTORY_REZ_JOBS,
-    REGION_SCENE_INBOUND, REGION_TAKE_JOBS, REGION_TERRAIN_FRAMES, REGION_TERRAIN_SAVES,
-    SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME, SCRIPT_REZ_REQUESTS, hit, refuse,
+    REGION_NOTECARD_FETCH_JOBS, REGION_SCENE_INBOUND, REGION_TAKE_JOBS, REGION_TERRAIN_FRAMES,
+    REGION_TERRAIN_SAVES, SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME, SCRIPT_DATASERVER_POST,
+    SCRIPT_REZ_REQUESTS, hit, refuse,
 };
 use ferroan_llsd::{Llsd, format_real};
 use ferroan_physics::{
@@ -90,9 +91,11 @@ use ferroan_protocol::msgs::ChatFromSimulator;
 use ferroan_scripting::scene_ids::{
     SCENE_CHECK_ODE, SCENE_CLEAR_INERTIA, SCENE_CLOSE_REMOTE_DATA_CHANNEL,
     SCENE_GET_AND_RESET_TIME, SCENE_GET_ANIMATION, SCENE_GET_ANIMATION_LIST,
-    SCENE_GET_ANIMATION_OVERRIDE, SCENE_GET_BOUNDING_BOX, SCENE_GET_DATE,
+    SCENE_GET_ANIMATION_OVERRIDE, SCENE_GET_BOUNDING_BOX, SCENE_GET_DATE, SCENE_GET_ENV,
     SCENE_GET_GEOMETRIC_CENTER, SCENE_GET_GMT_CLOCK, SCENE_GET_INERTIA_DATA,
-    SCENE_GET_LINK_GLTF_OVERRIDES, SCENE_GET_LINK_SIT_FLAGS, SCENE_GET_MATERIAL_OVERRIDE,
+    SCENE_GET_LINK_GLTF_OVERRIDES, SCENE_GET_LINK_NOTECARD_LINE, SCENE_GET_LINK_NOTECARD_SEGMENT,
+    SCENE_GET_LINK_NUMBER_OF_NOTECARD_LINES, SCENE_GET_LINK_SIT_FLAGS, SCENE_GET_MATERIAL_OVERRIDE,
+    SCENE_GET_NOTECARD_LINE, SCENE_GET_NOTECARD_SEGMENT, SCENE_GET_NUMBER_OF_NOTECARD_LINES,
     SCENE_GET_OBJECT_ANIMATION_NAMES, SCENE_GET_OBJECT_DETAILS, SCENE_GET_OBJECT_PERM_MASK,
     SCENE_GET_PHYSICS_ENGINE_NAME, SCENE_GET_PHYSICS_ENGINE_TYPE, SCENE_GET_PST_WALLCLOCK,
     SCENE_GET_REGION_AGENT_COUNT, SCENE_GET_REGION_CORNER, SCENE_GET_REGION_FLAGS,
@@ -107,16 +110,17 @@ use ferroan_scripting::scene_ids::{
     SCENE_SET_CLICK_ACTION, SCENE_SET_INERTIA, SCENE_SET_INERTIA_AS_BOX,
     SCENE_SET_INERTIA_AS_CYLINDER, SCENE_SET_INERTIA_AS_SPHERE, SCENE_SET_KEYFRAMED_MOTION,
     SCENE_SET_LINK_GLTF_OVERRIDES, SCENE_SET_LINK_RENDER_MATERIAL, SCENE_SET_LINK_SIT_FLAGS,
-    SCENE_SET_OBJECT_PERM_MASK, SCENE_SET_RENDER_MATERIAL, SCENE_SET_SCALE, SCENE_SET_SIT_TEXT,
+    SCENE_SET_OBJECT_PERM_MASK, SCENE_SET_OWNER_SPEED, SCENE_SET_PRIM_FLOAT_ON_WATER,
+    SCENE_SET_RENDER_MATERIAL, SCENE_SET_SCALE, SCENE_SET_SIT_TEXT, SCENE_SET_SPEED,
     SCENE_SET_TEXT, SCENE_SET_TOUCH_TEXT, SCENE_START_ANIMATION, SCENE_START_OBJECT_ANIMATION,
     SCENE_STOP_ANIMATION, SCENE_STOP_OBJECT_ANIMATION, SCENE_VOLUME_DETECT, SCENE_WATER,
 };
 use ferroan_scripting::{
-    CallContext, EngineLayout, EngineThrottles, ExecError, HostSay, ListValue, NoWorld, OsslGate,
-    RegionClock, RegionSink, RemoteDataPost, RezError, RezRouting, SceneAnswer, SceneBridge,
-    SceneCall, SceneOwner, SceneValue, ScriptThread, SharedRuntime, ThreatLevel, WallNow,
-    WallclockZone, ZoneLookup, date_text, gmt_seconds, lookup_zone, timestamp_text, unix_seconds,
-    wallclock_seconds,
+    CallContext, DataserverPost, EngineLayout, EngineThrottles, ExecError, HostSay, ItemFacts,
+    ListValue, NoWorld, OsslError, OsslGate, POST_DATASERVER_BYTES, RegionClock, RegionSink,
+    RemoteDataPost, RezError, RezRouting, SceneAnswer, SceneBridge, SceneCall, SceneOwner,
+    SceneValue, ScriptThread, SharedRuntime, ThreatLevel, WallNow, WallclockZone, ZoneLookup,
+    date_text, gmt_seconds, lookup_zone, timestamp_text, unix_seconds, wallclock_seconds,
 };
 use glam::Vec3;
 use tokio::sync::oneshot;
@@ -144,9 +148,16 @@ use crate::link;
 use crate::KeyframeMotion;
 use crate::money::{BuyAction, MoneyAction, PayPriceAction};
 use crate::motion::{Body, Motion, MotionUpdate, NORMAL_SPEED, ReturnData, clock_ms};
+use crate::notecard::{
+    ASSET_TYPE_LSL_TEXT, NotecardCache, NotecardConfig, NotecardFetch, NotecardInbox, NotecardJob,
+    NotecardRead, count_miss_sleep, line_miss_sleep, link_count_not_found_body,
+    link_line_not_found_body, link_miss_sleep, link_notecard_assets, link_segment_not_found_body,
+    notecard_asset_in, notecard_not_found_body, script_error_shout,
+};
 use crate::obb::{quat_mul, rotate_vec};
 use crate::object_change::{self, Offer, PrimEdit};
 use crate::object_permissions::{ActionPermissions, ActionTarget, ObjectAction, PresenceState};
+use crate::objects::{InventoryItem, omv_uuid};
 use crate::prim_appearance::number_of_sides;
 use crate::prim_flags::PHYS_NONE;
 use crate::prim_update::StoredPrimUpdate;
@@ -1168,7 +1179,7 @@ pub(crate) struct InertiaObservation {
     pub(crate) forwarded: Vec<(u32, ferroan_physics::InertiaData)>,
 }
 
-enum Request {
+pub(crate) enum Request {
     CameraReply {
         agent: Uuid,
         viewer: u32,
@@ -1504,6 +1515,15 @@ enum Request {
         job: inventory_transfer::GiveJob,
         outcome: inventory_transfer::GiveOutcome,
     },
+    /// One notecard fetch job's answer, posted by the region's notecard
+    /// worker with the job it took (Q375). The frame caches the card and
+    /// fans the answer out to the asker's prim's scripts, or shouts the
+    /// fetch's failure. No answer: the worker does not wait on the delivery,
+    /// as [`Self::give_done`] does not.
+    NotecardFetched {
+        job: NotecardJob,
+        fetch: NotecardFetch,
+    },
     /// Install the sink a given copy's bulk-update element is queued through,
     /// beside [`Request::ParcelOut`].
     GiveOut {
@@ -1657,6 +1677,15 @@ enum Request {
     /// The resolved `[NPC]` section, installed before logins (Q627).
     NpcConfig {
         config: crate::npc::NpcModuleConfig,
+        reply: oneshot::Sender<()>,
+    },
+    /// The resolved `[Map]`/`[Startup]` `WorldMapModule` key, installed before
+    /// logins (Q740). The pin's `WorldMapModule.Initialise` and `AddRegion`
+    /// (WorldMapModule.cs 138-181) run before the first client, and the
+    /// `refreshmapvisibility` case's `RequestModuleInterface<IWorldMapModule>()`
+    /// (LLClientView.cs 11293) reads the registration they make.
+    WorldMapModule {
+        module: crate::map_refresh::WorldMapModule,
         reply: oneshot::Sender<()>,
     },
     /// `Scene.AddNewAgent(npcAvatar, PresenceType.Npc)`: seat an NPC root
@@ -1851,6 +1880,27 @@ enum Request {
         call: SceneCall,
         reply: Sender<SceneAnswer>,
     },
+    /// The live region facts the `llRequestSimulatorData` lane body reads
+    /// (Q460): the body runs on a lane worker and must not hold the scene,
+    /// so the facts cross the frame's own request channel as owned data —
+    /// the pin's body reads `World.RegionInfo` on the service thread, and
+    /// this is the same read with the ownership the lane's body rule needs.
+    /// The answer is `None` only where the frame stopped mid-call; a live
+    /// frame always answers `Some`.
+    SimulatorFacts {
+        reply: Sender<Option<crate::simulator_data::SimulatorFacts>>,
+    },
+    /// The region's simulator geometry (Q460), installed by the region
+    /// before its scripts start.
+    SimulatorGeo {
+        geo: crate::simulator_data::SimulatorGeo,
+        reply: oneshot::Sender<()>,
+    },
+    /// The region's neighbour grid (Q460), installed beside the geometry.
+    SimulatorGrid {
+        grid: Arc<dyn crate::simulator_data::SimulatorGrid>,
+        reply: oneshot::Sender<()>,
+    },
     /// The stored scale of one part, for the scene-call replay test
     /// (Q432c). Test-only.
     #[cfg(test)]
@@ -1910,6 +1960,24 @@ enum Request {
     PartFlagRead {
         local_id: u32,
         reply: oneshot::Sender<Option<PartFlagState>>,
+    },
+    /// One presence's stored speed modifier, in its float bits, for the
+    /// osSetSpeed and osSetOwnerSpeed replay test (Q533). Test-only. The bits
+    /// and not the float: the recording carries the value's own text and the
+    /// compare must tell a NaN the call stored from a NaN no call touched,
+    /// which `f32` equality cannot.
+    #[cfg(test)]
+    AgentSpeed {
+        agent: Uuid,
+        reply: oneshot::Sender<Option<u32>>,
+    },
+    /// Every `(root, on)` pair the osSetPrimFloatOnWater handler (Q533) has
+    /// forwarded to the worker, in call order. Test-only: the seam stores the
+    /// flag nowhere (P3.88, Q575), so this record is the observation that the
+    /// handler ran the forward the pin's body runs.
+    #[cfg(test)]
+    FloatOnWaterForwarded {
+        reply: oneshot::Sender<Vec<(u32, bool)>>,
     },
     /// Hold the frame so the next heartbeat's gap is this long. Tests only.
     #[cfg(test)]
@@ -2072,6 +2140,17 @@ enum Inbound {
         local_id: i32,
         seconds: i32,
     },
+    /// `ParcelReturnObjects` (Q657): the parcel branch's local id and return
+    /// type, the packet's owner list and task id list (`LLClientView.cs`
+    /// 10975-10990). Each list rides at most 255 ids, the wire format's own
+    /// u8 count. One post, no answer.
+    ParcelReturnObjects {
+        agent: Uuid,
+        local_id: i32,
+        return_type: u32,
+        owner_ids: Vec<Uuid>,
+        task_ids: Vec<Uuid>,
+    },
     /// `ObjectDescription`. A later properties reply carries the text.
     ObjectDescription {
         agent: Uuid,
@@ -2210,6 +2289,16 @@ enum Inbound {
     /// `ISoundModule.TriggerSoundLimited` (`SoundModule.cs` 427–454). The
     /// script rows that call it are P4.G10.2 (Q488) and P4.G20.2 (Q539).
     SoundTriggerLimited(crate::sound::TriggerSoundLimited),
+    /// The (260) `refreshmapvisibility` estate command (Q740):
+    /// `HandleEstateOwnerMessage`'s case at LLClientView.cs 11290-11316,
+    /// past the estate gate the region's dispatch closure runs. The frame
+    /// runs the case's own checks — the world map module, the shared
+    /// cooldown static — the regeneration and the alert to `agent`. One
+    /// inbound slot, no answer: the case replies to nothing but the alert,
+    /// so a refused post is lost.
+    RefreshMapVisibility {
+        agent: Uuid,
+    },
 }
 
 /// `m_reprioritizationBusy` and the last position, draw and tick
@@ -2460,10 +2549,60 @@ struct Scene {
     /// resolved `[Economy]` section before logins. The default is the shipped
     /// region: the module registered with the Nini-default prices.
     money: crate::money::MoneyModule,
+    /// The world map module's registration on this scene
+    /// (`WorldMapModule.AddRegion`, WorldMapModule.cs 156-181), which the
+    /// `refreshmapvisibility` case's `RequestModuleInterface<IWorldMapModule>()`
+    /// stands in for (Q740). Installed from the resolved `[Map]`/`[Startup]`
+    /// `WorldMapModule` key before logins; the default is the shipped region:
+    /// the key commented out at `RegionServerDefaults.ini` 503, so it resolves
+    /// to its `"WorldMap"` default and the module registers.
+    world_map: crate::map_refresh::WorldMapModule,
+    /// The pin's `m_lastMapRegenTime` static (LLClientView.cs 11015): the
+    /// two-minute map regeneration cooldown every client's
+    /// `refreshmapvisibility` shares (Q740). The region is one process with
+    /// one frame, so this is that shared instance — the pin's static is
+    /// shared by every client and region in the process (11016), and every
+    /// circuit's command reaches this copy in turn on the frame thread.
+    map_regen: crate::map_refresh::MapRegenCooldown,
+    /// How many regenerations the `refreshmapvisibility` case has run
+    /// (Q740): the readout of the seam [`Self::regenerate_maptile`] is. The
+    /// pin's regeneration draws and stores the tile (Scene.cs 6427-6431,
+    /// WorldMapModule.cs 1526 onward); the tile bytes are part 2, P5.58
+    /// (Q674), and this count stands in for them until that row fills the
+    /// seam. It grows by one per completed regeneration, at most once per
+    /// cooldown per process, and nothing refuses on it.
+    maptile_regenerations: u64,
     /// `Scene.RegionInfo` with its `RegionSettings` and `EstateSettings`
     /// (Q616a), which the `RegionInfo` packet reads. Installed before logins
     /// and replaced when a write lands.
     region_info: crate::region_info::RegionInfoModel,
+    /// The config-resolved environment strings `llGetEnv` answers
+    /// (Q460), read once at open because the region ini does not change
+    /// after it: the `[Chat]` distances and the `[GridInfoService]` and
+    /// grid-name texts. A `[Chat]` distance the pin's `GetInt` cannot
+    /// convert refused the open, as the pin's `PhloxEngine.Initialise`
+    /// throw refuses region startup.
+    sim_env: crate::simulator_data::SimulatorEnv,
+    /// The region's geometry and identity for the two environment functions
+    /// (Q460): the world location, the sizes, the external host, the scope
+    /// and the version texts. The region installs it through
+    /// [`TerrainFrame::set_simulator_geo`] before its scripts start; the
+    /// default is the fresh-`RegionInfo` state.
+    sim_geo: crate::simulator_data::SimulatorGeo,
+    /// The region's neighbour grid for `llRequestSimulatorData` (Q460),
+    /// installed through [`TerrainFrame::set_simulator_grid`]. `None` is
+    /// the pin's null `World.GridService`: the neighbour lookup answers the
+    /// body's default reply.
+    sim_grid: Option<Arc<dyn crate::simulator_data::SimulatorGrid>>,
+    /// The run loop's frame counter, mirrored for the `llGetEnv` handler
+    /// (Q460): `World.Frame` (Scene.cs 1755), which the loop increments
+    /// once per tick. The handler reads the mirror; the loop keeps its own
+    /// counter for `Request::Frames`.
+    frame_count: u64,
+    /// `Scene.m_unixStartTime` (Scene.cs 1657): the Unix seconds the region
+    /// started, read at the top of the run loop. `region_start_time` answers
+    /// it and `region_up_time` the difference from now (Q460).
+    unix_start: i64,
     /// The region's OSSL gate (Q418, D167), the one built from the region ini
     /// at the start and given to the script thread for its pure `os*` bodies.
     /// The frame's scene-call handler reads this same gate for the gated
@@ -2591,6 +2730,16 @@ struct Scene {
     /// hand-off ran.
     #[cfg(test)]
     inertia_forwarded: Vec<(u32, ferroan_physics::InertiaData)>,
+    /// Tests only: every `(root, on)` pair the `osSetPrimFloatOnWater` handler
+    /// (Q533) has forwarded to the worker's
+    /// [`ferroan_physics::Physics::set_scene_prim_float_on_water`], in call
+    /// order, `on` carrying the pin's `floatYN == 1` conversion. The seam
+    /// stores the flag nowhere (P3.88, Q575), so like [`submit_inertia`]'s
+    /// record this is the only observation that the handler ran the forward —
+    /// the pin's own backend command, the actor's set-only no-op setter
+    /// (`PhysicsActor.cs` 541), leaves nothing to read.
+    #[cfg(test)]
+    float_on_water_forwarded: Vec<(u32, bool)>,
     /// `RegionInfo.RegionSettings.AllowDamage`. False until the region installs
     /// the stored row, as `RegionSettings.cs` 148–152 defaults it.
     allow_damage: bool,
@@ -2691,6 +2840,26 @@ struct Scene {
     /// snapshots anything; [`crate::buy::BuyInbox`] frees one as the worker
     /// takes the job.
     buy_waiting: Arc<AtomicUsize>,
+    /// Cache-missed notecard fetches bound for the region's notecard worker
+    /// (Q375).
+    notecard_tx: tokio::sync::mpsc::Sender<NotecardJob>,
+    /// Keeps the notecard channel open when no region task has taken the
+    /// receiver. The value is held for its drop, so nothing reads it.
+    _notecard_hold: Option<tokio::sync::mpsc::Receiver<NotecardJob>>,
+    /// Notecard fetch jobs accepted and not yet taken by the worker — the
+    /// `region.notecard-fetch-jobs` count. A [`NotecardSlot`] is reserved
+    /// before the frame queues the job; [`NotecardInbox`] frees one as the
+    /// worker takes it.
+    notecard_waiting: Arc<AtomicUsize>,
+    /// The four `[InWorldz.Phlox]` notecard knobs (Q375), resolved once at
+    /// the scene open as the pin's `PhloxEngine.Initialise` reads them.
+    notecard_cfg: NotecardConfig,
+    /// `[InWorldz.Phlox] ChatThrottle` (Q375): the 15 ms gate the miss
+    /// shouts' `ChatSleep` runs under, the engine throttles' own reading.
+    notecard_chat_throttle: bool,
+    /// The region's parsed-notecard cache (Q375): the pin's
+    /// `PhloxNotecardCache`, with Ferroan's entry and byte bounds.
+    notecard_cache: NotecardCache,
     /// `AvatarFactoryModule.m_sendqueue` and `m_savequeue`: one entry per agent
     /// with an `AgentSetAppearance` change still awaiting its deferred broadcast
     /// or row write. An entry leaves when both its instants have fired.
@@ -2784,9 +2953,21 @@ pub const INVENTORY_REZ_JOBS: usize = 16;
 /// frame thread does no I/O and the inventory service calls need a worker.
 pub const GIVE_JOBS: usize = 16;
 
+/// Notecard fetch jobs the frame has accepted and the region's notecard
+/// worker has not taken yet (`region.notecard-fetch-jobs`, Q375). One job is
+/// one cache-missed notecard read; the pin queues every miss on the
+/// process-wide thread pool with no bound
+/// (`AnswerNotecardRead`, `LSLSystemAPI.cs` 415 at Pin10), so this is a
+/// Ferroan bound: the frame thread does no I/O and the asset fetch needs a
+/// worker. A full queue answers the read the fetch-failure shape — the
+/// query key, the fetch's pause, the miss shout — and reports.
+pub const NOTECARD_JOBS: usize = 16;
+
 /// One `script.rez-requests` slot. Dropping it, when the frame has handled
-/// the request or the channel is gone, frees the slot.
-struct RezTicket(Arc<AtomicUsize>);
+/// the request or the channel is gone, frees the slot. `pub(crate)`: the
+/// `Request::RezScript` variant carries it, and the request enum is
+/// crate-visible for the simulator-data lane body's facts request (Q460).
+pub(crate) struct RezTicket(Arc<AtomicUsize>);
 
 impl RezTicket {
     /// Take a slot, or refuse and report when [`REZ_REQUESTS`] are waiting.
@@ -2889,6 +3070,48 @@ impl BuySlot {
 }
 
 impl Drop for BuySlot {
+    fn drop(&mut self) {
+        if let Some(waiting) = self.0.as_ref() {
+            waiting.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+}
+
+/// One `region.notecard-fetch-jobs` slot, the [`BuySlot`] pattern for the
+/// notecard queue (Q375). The frame reserves it before it queues the fetch
+/// job, so a refused read allocates nothing. Dropping it — the job sent
+/// nothing, or the queue dropped the job — frees the slot;
+/// [`NotecardSlot::keep`] hands it to the queued job, whose region-side
+/// notecard worker's inbox frees it on receipt.
+struct NotecardSlot(Option<Arc<AtomicUsize>>);
+
+impl NotecardSlot {
+    /// Take a slot, or refuse and report when [`NOTECARD_JOBS`] jobs are
+    /// already accepted and untaken.
+    fn take(waiting: &Arc<AtomicUsize>) -> Option<Self> {
+        let held = waiting.fetch_add(1, Ordering::AcqRel);
+        if held < NOTECARD_JOBS {
+            return Some(Self(Some(Arc::clone(waiting))));
+        }
+        waiting.fetch_sub(1, Ordering::AcqRel);
+        refuse(
+            REGION_NOTECARD_FETCH_JOBS,
+            Kind::Hard,
+            NOTECARD_JOBS as u64,
+            held as u64 + 1,
+            "notecard-fetch",
+        );
+        None
+    }
+
+    /// Hand the slot to the queued job: the notecard worker's inbox frees it
+    /// on receipt, so the frame keeps nothing.
+    fn keep(mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for NotecardSlot {
     fn drop(&mut self) {
         if let Some(waiting) = self.0.as_ref() {
             waiting.fetch_sub(1, Ordering::AcqRel);
@@ -3004,6 +3227,10 @@ pub struct TerrainFrame {
     backup_rx: Mutex<Option<tokio::sync::mpsc::Receiver<crate::persist::QueuedBackup>>>,
     take_rx: Mutex<Option<tokio::sync::mpsc::Receiver<crate::take::TakeJob>>>,
     buy_rx: Mutex<Option<tokio::sync::mpsc::Receiver<crate::buy::BuyJob>>>,
+    /// Cache-missed notecard fetches the frame has accepted and the region's
+    /// notecard worker has not taken yet, bounded by [`NOTECARD_JOBS`].
+    /// Handed out once by [`Self::notecard_inbox`].
+    notecard_rx: Mutex<Option<tokio::sync::mpsc::Receiver<NotecardJob>>>,
     /// Appearance save jobs the frame has made due and the region's save worker
     /// has not taken. Handed out once by [`Self::appearance_inbox`].
     appearance_rx: Mutex<Option<tokio::sync::mpsc::Receiver<AppearanceSave>>>,
@@ -3028,6 +3255,11 @@ pub struct TerrainFrame {
     /// — the `region.buy-jobs` count, shared with the frame's
     /// [`Scene::buy_waiting`] and handed to [`Self::buy_inbox`].
     buy_waiting: Arc<AtomicUsize>,
+    /// Notecard fetch jobs the frame has accepted and the notecard worker
+    /// has not taken yet — the `region.notecard-fetch-jobs` count, shared
+    /// with the frame's [`Scene::notecard_waiting`] and handed to
+    /// [`Self::notecard_inbox`].
+    notecard_waiting: Arc<AtomicUsize>,
     /// Rez requests sent and not yet handed to the script thread.
     rez_waiting: Arc<AtomicUsize>,
     /// The wall-clock verification cell (Q510) shared with the frame's
@@ -3180,11 +3412,27 @@ impl TerrainFrame {
         // the engine's two anti-abuse switches beside the gate, in the same
         // throw-on-a-bad-boolean shape (Q348).
         let throttles = EngineThrottles::from_config(&frame_physics.config)?;
+        // `PhloxEngine.Initialise` (`PhloxEngine.cs` 279-285) reads the
+        // `[Chat]` distances beside the gate and the throttles, and a
+        // `GetInt` throw there fails region startup the same way (Q460).
+        // The read resolves the environment strings `llGetEnv` answers; the
+        // grid name and the `[GridInfoService]` texts come with it.
+        let sim_env = crate::simulator_data::SimulatorEnv::from_config(&frame_physics.config)?;
         // `Scene.m_update_terrain` (`Scene.cs` 388, 1158): the terrain tick's
         // period, read from the region's config before the first frame, as
         // the scene constructor reads it. A value the frame test cannot divide
         // by stops the open, as the backup interval does (Q382).
         let update_terrain = terrain_interval(&frame_physics.config)?;
+        // The notecard knobs (Q375): `NotecardThrottle`, `NotecardPause` and
+        // `NotecardCache` beside the gate's, and the line cap the pin reads
+        // lazily on the first read (`LSLSystemAPI.cs` 466-485 at Pin10) —
+        // Ferroan resolves it here, once per scene open, as it resolves
+        // `GetWallclockTimeZone` below. A value the pin's Nini reads throw
+        // on stops the open instead of the first call.
+        let notecard_cfg = NotecardConfig::from_config(&frame_physics.config)?;
+        // The miss shouts' `ChatSleep` gate, the engine throttles' own
+        // reading of the same key the pin's `ChatSleep` checks.
+        let notecard_chat_throttle = throttles.chat_throttle;
         // `WallclockTimeZone` (`LSLSystemAPI.cs` 1895-1910 at Pin10):
         // `GetWallclockTimeZone` from `[InWorldz.Phlox]`, else the same key
         // from `[YEngine]`, else UTC — the pin reads it once per script API
@@ -3249,6 +3497,8 @@ impl TerrainFrame {
         let (terrain_tx, terrain_rx) = terrain_channel();
         let take_waiting = Arc::new(AtomicUsize::new(0));
         let buy_waiting = Arc::new(AtomicUsize::new(0));
+        let (notecard_tx, notecard_rx) = tokio::sync::mpsc::channel(NOTECARD_JOBS);
+        let notecard_waiting = Arc::new(AtomicUsize::new(0));
         let (cross_tx, cross_rx) = cross_channel();
         let scene = Scene {
             presences: HashMap::new(),
@@ -3265,7 +3515,15 @@ impl TerrainFrame {
             stats_region_flags: 0,
             external_hostname: String::new(),
             money: crate::money::MoneyModule::default(),
+            world_map: crate::map_refresh::WorldMapModule::default(),
+            map_regen: crate::map_refresh::MapRegenCooldown::default(),
+            maptile_regenerations: 0,
             region_info: crate::region_info::RegionInfoModel::default(),
+            sim_env,
+            sim_geo: crate::simulator_data::SimulatorGeo::default(),
+            sim_grid: None,
+            frame_count: 0,
+            unix_start: 0,
             ossl: Arc::clone(&ossl),
             npc: crate::npc::NpcModule::default(),
             npcs: HashMap::new(),
@@ -3286,6 +3544,8 @@ impl TerrainFrame {
             inertia_pending: Vec::new(),
             #[cfg(test)]
             inertia_forwarded: Vec::new(),
+            #[cfg(test)]
+            float_on_water_forwarded: Vec::new(),
             allow_damage: false,
             damage_listener: None,
             allow_land_resell: true,
@@ -3324,6 +3584,12 @@ impl TerrainFrame {
             buy_tx,
             _buy_hold: None,
             buy_waiting: Arc::clone(&buy_waiting),
+            notecard_tx: notecard_tx.clone(),
+            _notecard_hold: None,
+            notecard_waiting: Arc::clone(&notecard_waiting),
+            notecard_cfg,
+            notecard_chat_throttle,
+            notecard_cache: NotecardCache::new(),
             appearance: HashMap::new(),
             save_tx: Some(save_tx.clone()),
             cross_tx,
@@ -3381,6 +3647,7 @@ impl TerrainFrame {
             backup_rx: Mutex::new(Some(backup_rx)),
             take_rx: Mutex::new(Some(take_rx)),
             buy_rx: Mutex::new(Some(buy_rx)),
+            notecard_rx: Mutex::new(Some(notecard_rx)),
             appearance_rx: Mutex::new(Some(save_rx)),
             cross_rx: Mutex::new(Some(cross_rx)),
             terrain_rx: Mutex::new(Some(terrain_rx)),
@@ -3390,6 +3657,7 @@ impl TerrainFrame {
             give_rx: Mutex::new(Some(give_rx)),
             take_waiting,
             buy_waiting,
+            notecard_waiting,
             rez_waiting: Arc::new(AtomicUsize::new(0)),
             #[cfg(test)]
             wall_override,
@@ -3432,6 +3700,18 @@ impl TerrainFrame {
             .unwrap_or_else(|poison| poison.into_inner())
             .take()
             .map(|rx| crate::buy::BuyInbox::new(rx, Arc::clone(&self.buy_waiting)))
+    }
+
+    /// The region's notecard worker takes this once and fetches each admitted
+    /// job (Q375). Every job the inbox takes back its `region.notecard-fetch-jobs`
+    /// slot, so the frame's reservation keeps counting the jobs accepted and
+    /// untaken.
+    pub fn notecard_inbox(&self) -> Option<NotecardInbox> {
+        self.notecard_rx
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .take()
+            .map(|rx| NotecardInbox::new(rx, Arc::clone(&self.notecard_waiting)))
     }
 
     /// The region's save worker takes this once and drains the deferred
@@ -4034,6 +4314,35 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// The region's simulator geometry and identity (Q460): the world
+    /// location, the sizes, the external host name, the scope and the
+    /// version texts `llGetEnv` and `llRequestSimulatorData` read. The
+    /// region installs it after the terrain loads and before its scripts
+    /// start, as [`Self::set_region_info_model`] does; a frame that
+    /// installed nothing answers the fresh-`RegionInfo` state
+    /// ([`crate::simulator_data::SimulatorGeo::default`]).
+    pub fn set_simulator_geo(
+        &self,
+        geo: crate::simulator_data::SimulatorGeo,
+    ) -> Result<Pending<()>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::SimulatorGeo { geo, reply })?;
+        Ok(answer)
+    }
+
+    /// The region's neighbour grid (Q460), installed beside the geometry:
+    /// the pin's `World.GridService` for `llRequestSimulatorData`'s
+    /// neighbour lookup (LSLSystemAPI.cs 16875). A region that installs
+    /// none answers the pin's null service: the default reply.
+    pub fn set_simulator_grid(
+        &self,
+        grid: Arc<dyn crate::simulator_data::SimulatorGrid>,
+    ) -> Result<Pending<()>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::SimulatorGrid { grid, reply })?;
+        Ok(answer)
+    }
+
     /// `SendRegionInfoPacketToAll` (`EstateManagementModule.cs` 2202–2209)
     /// (Q616a): build the `RegionInfo` packet for every open client and queue
     /// it. `Scene.ForEachClient` (`Scene.cs` 5952–5960, documented "all
@@ -4457,6 +4766,19 @@ impl TerrainFrame {
         self.request(Request::GiveDone { job, outcome })
     }
 
+    /// One fetch job's answer, posted by the region's notecard worker with the
+    /// job it took (Q375). The frame caches the card and answers the asker's
+    /// prim's scripts through the dataserver fan-out, or shouts the fetch's
+    /// failure on the asking script's DEBUG_CHANNEL; the worker does not wait.
+    /// A stopped frame refuses the post.
+    pub fn notecard_fetched(
+        &self,
+        job: NotecardJob,
+        fetch: NotecardFetch,
+    ) -> Result<(), TerrainError> {
+        self.request(Request::NotecardFetched { job, fetch })
+    }
+
     /// Install the sink a given copy's bulk-update element is queued through.
     /// The region points it at one agent's event queue before logins are
     /// enabled. A missing sink logs and drops the element.
@@ -4564,6 +4886,25 @@ impl TerrainFrame {
         })
     }
 
+    /// `ParcelReturnObjects` (Q657): the parcel return request. One inbound
+    /// slot, no answer; a full queue drops it, as the packet's other posts do.
+    pub fn parcel_return_objects(
+        &self,
+        agent: Uuid,
+        local_id: i32,
+        return_type: u32,
+        owner_ids: Vec<Uuid>,
+        task_ids: Vec<Uuid>,
+    ) -> Result<(), TerrainError> {
+        self.push(Inbound::ParcelReturnObjects {
+            agent,
+            local_id,
+            return_type,
+            owner_ids,
+            task_ids,
+        })
+    }
+
     /// `ObjectDeselect`. One inbound slot, no answer.
     pub fn object_deselect(&self, local_ids: Vec<u32>) -> Result<(), TerrainError> {
         self.push(Inbound::ObjectDeselect { local_ids })
@@ -4634,6 +4975,30 @@ impl TerrainFrame {
         limited: crate::sound::TriggerSoundLimited,
     ) -> Result<(), TerrainError> {
         self.push(Inbound::SoundTriggerLimited(limited))
+    }
+
+    /// The (260) `refreshmapvisibility` estate command (Q740). One inbound
+    /// slot, no answer: the case answers only with its alert to `agent`, so
+    /// a refused post is lost. The estate gate ran at the region's dispatch
+    /// closure before this post; the frame runs the case's own checks.
+    pub fn refresh_map_visibility(&self, agent: Uuid) -> Result<(), TerrainError> {
+        self.push(Inbound::RefreshMapVisibility { agent })
+    }
+
+    /// Install the region's world map module registration from the resolved
+    /// `[Map]`/`[Startup]` `WorldMapModule` key (Q740). The region calls this
+    /// once at startup, before logins, as the pin's `WorldMapModule.Initialise`
+    /// and `AddRegion` run before the first client. The default until then is
+    /// the shipped region: the key commented out at `RegionServerDefaults.ini`
+    /// 503, so it resolves to its `"WorldMap"` default and the module
+    /// registers.
+    pub fn set_world_map_module(
+        &self,
+        module: crate::map_refresh::WorldMapModule,
+    ) -> Result<Pending<()>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::WorldMapModule { module, reply })?;
+        Ok(answer)
     }
 
     /// `ObjectLink`. One inbound slot, no answer. A refused post is lost.
@@ -5758,6 +6123,33 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// One presence's stored speed modifier in its float bits, read the way
+    /// the recording's speed lines carry it (Q533). Tests only: the
+    /// speed replay drives the script through the real path and reads the
+    /// field the write landed on back through the frame, on the frame thread,
+    /// after the script ran. `None` is the presence the region does not hold,
+    /// the recording's `none`.
+    #[cfg(test)]
+    pub(crate) fn speed_bits(&self, agent: Uuid) -> Result<Pending<Option<u32>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::AgentSpeed { agent, reply })?;
+        Ok(answer)
+    }
+
+    /// Every `(root, on)` pair the osSetPrimFloatOnWater handler forwarded to
+    /// the worker (Q533). Tests only, the [`Request::FloatOnWaterForwarded`]
+    /// shape [`TerrainFrame::inertia_observation`] rides: the seam stores the
+    /// flag nowhere, so this record is the handler's forward made readable on
+    /// the frame thread after the run.
+    #[cfg(test)]
+    pub(crate) fn float_on_water_forwarded(
+        &self,
+    ) -> Result<Pending<Vec<(u32, bool)>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::FloatOnWaterForwarded { reply })?;
+        Ok(answer)
+    }
+
     /// `SceneObjectGroup.SetInertiaData` (`SceneObjectGroup.cs` 6573–6590)
     /// for one part: the frame stores the override on the group's root and
     /// the next hand-off forwards it to the worker, where the Jolt module's
@@ -5998,6 +6390,13 @@ fn apply(post: Inbound, scene: &mut Scene) {
             local_id,
             seconds,
         } => scene.apply_parcel_clean_time(agent, local_id, seconds),
+        Inbound::ParcelReturnObjects {
+            agent,
+            local_id,
+            return_type,
+            owner_ids,
+            task_ids,
+        } => scene.return_objects_in_parcel(agent, local_id, return_type, &owner_ids, &task_ids),
         Inbound::ObjectDeselect { local_ids } => scene.deselect_prims(&local_ids),
         Inbound::ObjectChange { agent, edits } => scene.change_objects(agent, &edits),
         Inbound::PrimAppearance { agent, edits } => scene.apply_appearances(agent, &edits),
@@ -6024,6 +6423,7 @@ fn apply(post: Inbound, scene: &mut Scene) {
         }
         Inbound::SoundTrigger(sound) => scene.trigger_sound(&sound),
         Inbound::SoundTriggerLimited(limited) => scene.trigger_sound_limited(&limited),
+        Inbound::RefreshMapVisibility { agent } => scene.refresh_map_visibility(agent),
         Inbound::ObjectLink {
             agent,
             parent,
@@ -6622,6 +7022,10 @@ fn answer(
             scene.npc = crate::npc::NpcModule::new(config);
             let _ = reply.send(());
         }
+        Request::WorldMapModule { module, reply } => {
+            scene.world_map = module;
+            let _ = reply.send(());
+        }
         Request::AddNpc { agent, pose, reply } => {
             // `AddRegion` registers `INPCModule` only while `Enabled`
             // (`NPCModule.cs` 78–82), so a region whose `[NPC]` section is
@@ -6770,6 +7174,9 @@ fn answer(
         }
         Request::GiveDone { job, outcome } => {
             scene.deliver_give(job, outcome);
+        }
+        Request::NotecardFetched { job, fetch } => {
+            scene.notecard_fetched(job, fetch);
         }
         Request::GiveOut { send, reply } => {
             scene.give_out = Some(send);
@@ -6966,6 +7373,29 @@ fn answer(
             let answer = scene.scene_call(&call, map, physics);
             let _ = reply.send(answer);
         }
+        Request::SimulatorFacts { reply } => {
+            // Q460: the live region facts the `llRequestSimulatorData` lane
+            // body reads — the pin's `World.RegionInfo` reads on the service
+            // thread (LSLSystemAPI.cs 16861-16878), answered here where the
+            // frame owns the scene state (D39). A live frame always answers
+            // `Some`; the body reads a dropped reply or a failed send as the
+            // pin's null-region guard.
+            let _ = reply.send(Some(crate::simulator_data::SimulatorFacts {
+                region_name: scene.region_info.sim_name.clone(),
+                maturity: scene.region_info.settings.maturity,
+                world_loc: scene.sim_geo.world_loc,
+                scope_id: scene.sim_geo.scope_id,
+                grid: scene.sim_grid.clone(),
+            }));
+        }
+        Request::SimulatorGeo { geo, reply } => {
+            scene.sim_geo = geo;
+            let _ = reply.send(());
+        }
+        Request::SimulatorGrid { grid, reply } => {
+            scene.sim_grid = Some(grid);
+            let _ = reply.send(());
+        }
         #[cfg(test)]
         Request::PartScale { local_id, reply } => {
             let scale = scene.objects.part_scale(local_id);
@@ -7050,6 +7480,22 @@ fn answer(
                     volume_detect: part.flags & crate::prim_flags::VOLUME_DETECT != 0,
                 });
             let _ = reply.send(flags);
+        }
+        #[cfg(test)]
+        Request::AgentSpeed { agent, reply } => {
+            // `ScenePresence.SpeedModifier` (ScenePresence.cs 1149-1153), in
+            // the float's own bits: the recording's speed line carries the
+            // value's text and the replay compares bits, so a NaN the call
+            // stored cannot match a NaN no call touched (Q533).
+            let bits = scene
+                .presences
+                .get(&agent)
+                .map(|avatar| avatar.body.view().speed_modifier.to_bits());
+            let _ = reply.send(bits);
+        }
+        #[cfg(test)]
+        Request::FloatOnWaterForwarded { reply } => {
+            let _ = reply.send(scene.float_on_water_forwarded.clone());
         }
         Request::RezScript {
             id,
@@ -8297,6 +8743,12 @@ fn run(
     bridge_tx: Sender<Request>,
 ) {
     let layers = map.as_ref().map(compress::land_layers).unwrap_or_default();
+    // `Scene.Start()` (`Scene.cs` 1657) stamps `m_unixStartTime` before the
+    // first frame runs, and `llGetEnv`'s `region_start_time` and
+    // `region_up_time` read it (Q460). The top of the run loop is the same
+    // instant: the scripts start below, and the clock the getters read is
+    // the same one the difference comes from.
+    scene.unix_start = scene.wall_now().secs;
     // The frame's own period, not `[Startup] FrameTime`. The region's ini
     // supplies `[Jolt]` and `[Startup] physics`. Drop detaches this thread;
     // the frame does not join it. Ordinary startup leaves `stock_heartbeat`
@@ -8342,6 +8794,7 @@ fn run(
             // the frame's own request channel. Installed before the first
             // request, as the gate is: a thread without one refuses every
             // scene call with the entry's own text.
+            let facts_tx = bridge_tx.clone();
             let bridge = FrameBridge {
                 tx: bridge_tx,
                 in_flight: AtomicBool::new(false),
@@ -8349,6 +8802,18 @@ fn run(
             if let Err(error) = thread.set_scene_bridge(Arc::new(bridge)) {
                 log::error!(
                     "ferroan-scene: the scene-call bridge did not reach the script thread: {error}"
+                );
+            }
+            // The `llRequestSimulatorData` service body (Q460): the first
+            // production lane body, installed before the first request as
+            // the gate and the bridge are. The body runs on a lane worker
+            // and reads the region's live facts through the frame's own
+            // request channel — the clone above — because the frame thread
+            // owns the scene state (D39) and a worker must not hold it.
+            let lane = crate::simulator_data::registration(facts_tx);
+            if let Err(error) = thread.lane_register("llRequestSimulatorData", lane) {
+                log::error!(
+                    "ferroan-scene: the simulator-data lane body did not reach the script thread: {error}"
                 );
             }
             let thread = Arc::new(thread);
@@ -8413,6 +8878,11 @@ fn run(
             // is still a miss here, so no reply waits on a paused region.
             deliver_camera_replies(&mut scene);
             frames = tick(&mut scene, map.as_mut(), frames);
+            // The `llGetEnv` handler's mirror of the counter (Q460): the
+            // handler runs inside `answer`, which the request arms read the
+            // counter through, and the loop's own copy stays for
+            // `Request::Frames`.
+            scene.frame_count = frames;
             note_script_frame(&mut scene);
             pump_remote_data(&mut scene);
             next = next_tick(next, now);
@@ -9106,6 +9576,75 @@ impl Scene {
                 }),
             );
         }
+    }
+
+    /// `HandleEstateOwnerMessage`'s `refreshmapvisibility` case
+    /// (LLClientView.cs 11290-11316, Q740), past the estate gate the region's
+    /// dispatch closure runs. The case's own checks run here in the pin's
+    /// order — the world map module (11293), the shared cooldown static's
+    /// sentinel (11299) and the two-minute wait (11305-11306) — and the
+    /// winner is an alert to `agent` and, on the wait having passed, the
+    /// regeneration (11313), the success alert (11314) and the stored
+    /// timestamp (11315).
+    ///
+    /// The pin runs the case on the client's packet job queue, where a
+    /// regeneration that throws leaves the sentinel up for every later
+    /// command; Ferroan's regeneration is synchronous on the frame thread and
+    /// cannot fail until P5.58 (Q674) fills [`Self::regenerate_maptile`], so
+    /// the sentinel's window is the frame step itself and the in-progress
+    /// alert is the seam's failure path, driven directly as the oracle drives
+    /// the pin's static.
+    fn refresh_map_visibility(&mut self, agent: Uuid) {
+        match self.map_regen.begin(self.world_map.enabled()) {
+            crate::map_refresh::RefreshVerdict::NotAvailable => {
+                self.send(
+                    &agent,
+                    AvatarPacket::Alert(crate::map_refresh::NOT_AVAILABLE.to_owned()),
+                );
+            }
+            crate::map_refresh::RefreshVerdict::InProgress => {
+                self.send(
+                    &agent,
+                    AvatarPacket::Alert(crate::map_refresh::IN_PROGRESS.to_owned()),
+                );
+            }
+            crate::map_refresh::RefreshVerdict::Cooldown => {
+                self.send(
+                    &agent,
+                    AvatarPacket::Alert(crate::map_refresh::COOLDOWN.to_owned()),
+                );
+            }
+            crate::map_refresh::RefreshVerdict::Regenerate { now } => {
+                // 11312 set the sentinel; 11313 runs the regeneration, 11314
+                // alerts and 11315 stores the command's own `now`. A
+                // regeneration that throws must skip the alert and the store,
+                // leaving the sentinel up — the shape P5.58's body takes when
+                // it can fail.
+                self.regenerate_maptile();
+                self.send(
+                    &agent,
+                    AvatarPacket::Alert(crate::map_refresh::GENERATED.to_owned()),
+                );
+                self.map_regen.complete(now);
+            }
+        }
+    }
+
+    /// The regeneration the `refreshmapvisibility` case asks for (11313):
+    /// the pin's `Scene.RegenerateMaptileAndReregister` (Scene.cs
+    /// 6481-6499) draws and stores the tile through the world map module
+    /// (`RegenerateMaptile`, 6427-6431, into `WorldMapModule.GenerateMaptile`,
+    /// WorldMapModule.cs 1526 onward), compacts the heap, re-registers the
+    /// region so the grid learns the new tile's id, and restarts the
+    /// generation timer. The tile bytes are part 2, P5.58 (Q674), and this
+    /// seam is where that row lands them; until then the regeneration runs
+    /// and counts, which is the readout [`Self::maptile_regenerations`] is.
+    fn regenerate_maptile(&mut self) {
+        self.maptile_regenerations += 1;
+        tracing::info!(
+            maptile_regenerations = self.maptile_regenerations,
+            "map tile regeneration requested by the estate command"
+        );
     }
 
     fn is_root(&self, agent: &Uuid) -> bool {
@@ -12937,6 +13476,14 @@ impl Scene {
             SCENE_REMOTE_DATA_REPLY => self.scene_remote_data_reply(call),
             SCENE_CLOSE_REMOTE_DATA_CHANNEL => self.scene_close_remote_data_channel(call),
             SCENE_REMOTE_DATA_SET_REGION => self.scene_remote_data_set_region(call),
+            SCENE_GET_NOTECARD_LINE => self.scene_get_notecard_line(call),
+            SCENE_GET_NUMBER_OF_NOTECARD_LINES => self.scene_get_number_of_notecard_lines(call),
+            SCENE_GET_NOTECARD_SEGMENT => self.scene_get_notecard_segment(call),
+            SCENE_GET_LINK_NUMBER_OF_NOTECARD_LINES => {
+                self.scene_get_link_number_of_notecard_lines(call)
+            }
+            SCENE_GET_LINK_NOTECARD_LINE => self.scene_get_link_notecard_line(call),
+            SCENE_GET_LINK_NOTECARD_SEGMENT => self.scene_get_link_notecard_segment(call),
             SCENE_SET_KEYFRAMED_MOTION => self.scene_set_keyframed_motion(call),
             SCENE_GET_RENDER_MATERIAL => self.scene_get_render_material(call),
             SCENE_SET_RENDER_MATERIAL => self.scene_set_render_material(call),
@@ -12968,10 +13515,14 @@ impl Scene {
             SCENE_GET_TIMESTAMP => self.scene_get_timestamp(call),
             SCENE_GET_GMT_CLOCK => self.scene_get_gmt_clock(call),
             SCENE_GET_UNIX_TIME => self.scene_get_unix_time(call),
+            SCENE_GET_ENV => self.scene_get_env(call),
             SCENE_GET_PHYSICS_ENGINE_TYPE => self.scene_get_physics_engine_type(call),
             SCENE_GET_PHYSICS_ENGINE_NAME => self.scene_get_physics_engine_name(),
             SCENE_CHECK_ODE => self.scene_check_ode(),
             SCENE_VOLUME_DETECT => self.scene_volume_detect(call),
+            SCENE_SET_SPEED => self.scene_set_speed(call),
+            SCENE_SET_OWNER_SPEED => self.scene_set_owner_speed(call),
+            SCENE_SET_PRIM_FLOAT_ON_WATER => self.scene_set_prim_float_on_water(call, physics),
             SCENE_GROUND => self.scene_ground(call, map),
             SCENE_WATER => self.scene_water(),
             SCENE_GROUND_SLOPE => self.scene_ground_slope(call, map),
@@ -13737,6 +14288,533 @@ impl Scene {
         }
     }
 
+    // ── The Q375 notecard readers ─────────────────────────────────────────
+    //
+    // The six bindings (`LSLSystemAPI.cs` 5792-5843 and 6324-6380 at Pin10)
+    // all run one shape: the pin resolves the notecard's asset, answers the
+    // call with the query key and the read's pause, and delivers the text
+    // through a `dataserver` event — inline from the region's notecard cache
+    // when the cache holds the card (`AnswerNotecardRead` 406-442), else
+    // after a thread-pool fetch whose answer fans out through
+    // `PostDataserverToPrim` (`PhloxEngine.cs` 2137-2163): every script item
+    // of the asker's prim — `m_host`, whatever prim held the notecard
+    // (`PostDataserverEvent`, `LSLSystemAPI.cs` 19538-19546) — sorted by
+    // Name in the pin's `CompareOrdinal` order (UTF-16 code units, not
+    // UTF-8 bytes) then ItemID, the asker's own copy unmarked and the
+    // others' marked
+    // `answersOtherScript`. The frame's half of the split (D39): the lookup,
+    // the cache and the queue run inside the call; the fetch runs on the
+    // region's notecard worker, and its answer comes back through
+    // [`Request::NotecardFetched`], which caches the card and runs the
+    // fan-out.
+    //
+    // Two divergences the pin does not have, both recorded in
+    // docs/found/Q375.md: the pending-query set (`m_PendingDataserver`,
+    // 846-850 — Ferroan has no `llResetScript`, so a fetch that completes
+    // after a state change still posts to its asker), and the fetch queue's
+    // bound (`region.notecard-fetch-jobs`; the pin's thread pool is
+    // unbounded, and a full queue answers the read the fetch-failure shape —
+    // the key, the fetch's pause and the miss shout — the pin's observables
+    // for a fetch that cannot deliver).
+    //
+    // The reads that name no notecard split two ways, as the pin's bodies
+    // do: the empty name is the miss and shouts on the two ll calls
+    // (`NotecardAssetIn` 5777-5785 reads empty as `UUID.Zero`, and 5799,
+    // 5821 shout it), while the segment and the three link calls answer
+    // NULL_KEY silently before any lookup (5833, 6327, 6345, 6364). A gone
+    // host answers NULL_KEY silently everywhere (5794, 5816, 5833, 6327,
+    // 6345, 6364 — the pin's `m_host == null`).
+
+    /// The pin's null-host and empty-name answer: NULL_KEY, with no shout and
+    /// no pause (`m_host == null` returns `UUID.Zero.ToString()` before any
+    /// read, and the segment and link calls' `IsNullOrEmpty` gate with it).
+    fn nil_key_answer() -> SceneAnswer {
+        SceneAnswer::Value(SceneValue::Key(Uuid::nil().to_string().into_bytes()))
+    }
+
+    /// `llGetNotecardLine` (`LSLSystemAPI.cs` 5814-5829 at Pin10): the
+    /// prim's notecard named `name`, the line at `line`. The empty name is
+    /// the miss (`NotecardAssetIn` reads it as `UUID.Zero`) and shouts; the
+    /// answer is the query key with the line read's pause, and the event
+    /// rides the cache or the fetch ([`Self::notecard_read`]).
+    fn scene_get_notecard_line(&mut self, call: &SceneCall) -> SceneAnswer {
+        let Some(item) = call.item else {
+            return SceneAnswer::Failed(
+                "llGetNotecardLine arrived without the script's item".into(),
+            );
+        };
+        let Some(owner_local) = self.scene_owner_local(&call.owner) else {
+            return Self::nil_key_answer();
+        };
+        let Some(part) = self.objects.script_part(owner_local) else {
+            return Self::nil_key_answer();
+        };
+        let Some(name) = call.args.texts.first() else {
+            return Self::nil_key_answer();
+        };
+        let name = String::from_utf8_lossy(name);
+        let line = call.args.ints.first().copied().unwrap_or(0);
+        let found = notecard_asset_in(&part.items, &name, omv_uuid(&name));
+        let asset = (found != Uuid::nil()).then_some(found);
+        let miss_sleep = line_miss_sleep(self.notecard_chat_throttle);
+        self.notecard_read(
+            item,
+            owner_local,
+            &name,
+            asset,
+            notecard_not_found_body(&name),
+            miss_sleep,
+            NotecardRead::Line(line),
+        )
+    }
+
+    /// `llGetNumberOfNotecardLines` (`LSLSystemAPI.cs` 5792-5807 at Pin10):
+    /// the prim's notecard named `name`, the event carrying its line count.
+    /// The miss's pause is the count miss's: `ScriptShoutError`'s 15 ms
+    /// replaced by the 100 ms under `NotecardThrottle` (5799-5800).
+    fn scene_get_number_of_notecard_lines(&mut self, call: &SceneCall) -> SceneAnswer {
+        let Some(item) = call.item else {
+            return SceneAnswer::Failed(
+                "llGetNumberOfNotecardLines arrived without the script's item".into(),
+            );
+        };
+        let Some(owner_local) = self.scene_owner_local(&call.owner) else {
+            return Self::nil_key_answer();
+        };
+        let Some(part) = self.objects.script_part(owner_local) else {
+            return Self::nil_key_answer();
+        };
+        let Some(name) = call.args.texts.first() else {
+            return Self::nil_key_answer();
+        };
+        let name = String::from_utf8_lossy(name);
+        let found = notecard_asset_in(&part.items, &name, omv_uuid(&name));
+        let asset = (found != Uuid::nil()).then_some(found);
+        let miss_sleep = count_miss_sleep(&self.notecard_cfg, self.notecard_chat_throttle, true);
+        self.notecard_read(
+            item,
+            owner_local,
+            &name,
+            asset,
+            notecard_not_found_body(&name),
+            miss_sleep,
+            NotecardRead::Count,
+        )
+    }
+
+    /// `iwGetNotecardSegment` (`LSLSystemAPI.cs` 5830-5843 at Pin10): a
+    /// segment of one line — `[startOffset, startOffset+maxLength)` in UTF-16
+    /// units, uncapped as the pin's is. The empty name answers NULL_KEY
+    /// silently before any lookup (5833); the miss shouts with the line
+    /// read's 15 ms (5835), and the found card's pause takes the segments'
+    /// cached-line rule whatever `NotecardPause` says.
+    fn scene_get_notecard_segment(&mut self, call: &SceneCall) -> SceneAnswer {
+        let Some(item) = call.item else {
+            return SceneAnswer::Failed(
+                "iwGetNotecardSegment arrived without the script's item".into(),
+            );
+        };
+        let Some(name) = call.args.texts.first() else {
+            return Self::nil_key_answer();
+        };
+        let name = String::from_utf8_lossy(name);
+        if name.is_empty() {
+            return Self::nil_key_answer();
+        }
+        let Some(owner_local) = self.scene_owner_local(&call.owner) else {
+            return Self::nil_key_answer();
+        };
+        let Some(part) = self.objects.script_part(owner_local) else {
+            return Self::nil_key_answer();
+        };
+        let (Some(line), Some(start_offset), Some(max_length)) = (
+            call.args.ints.first().copied(),
+            call.args.ints.get(1).copied(),
+            call.args.ints.get(2).copied(),
+        ) else {
+            return Self::nil_key_answer();
+        };
+        let found = notecard_asset_in(&part.items, &name, omv_uuid(&name));
+        let asset = (found != Uuid::nil()).then_some(found);
+        let miss_sleep = line_miss_sleep(self.notecard_chat_throttle);
+        self.notecard_read(
+            item,
+            owner_local,
+            &name,
+            asset,
+            notecard_not_found_body(&name),
+            miss_sleep,
+            NotecardRead::Segment {
+                line,
+                start_offset,
+                max_length,
+            },
+        )
+    }
+
+    /// `iwGetLinkNumberOfNotecardLines` (`LSLSystemAPI.cs` 6324-6341 at
+    /// Pin10): the notecard of `name` in the link `linknumber`'s prims —
+    /// the first named notecard of the first prim that holds one
+    /// (`LinkNotecardAssets` 6387-6399), else the name read as an asset key.
+    /// The empty name answers NULL_KEY silently (6327); the miss shouts with
+    /// the link's text (6336) and the 100 ms follows only when the selector
+    /// names exactly one prim (`GetLinkParts(linknumber).Take(2).Count() ==
+    /// 1`, 6339 — a link of several prims was refused before any read).
+    fn scene_get_link_number_of_notecard_lines(&mut self, call: &SceneCall) -> SceneAnswer {
+        let Some(item) = call.item else {
+            return SceneAnswer::Failed(
+                "iwGetLinkNumberOfNotecardLines arrived without the script's item".into(),
+            );
+        };
+        let Some(link) = call.args.ints.first().copied() else {
+            return Self::nil_key_answer();
+        };
+        let Some(name) = call.args.texts.first() else {
+            return Self::nil_key_answer();
+        };
+        let name = String::from_utf8_lossy(name);
+        if name.is_empty() {
+            return Self::nil_key_answer();
+        }
+        let Some(owner_local) = self.scene_owner_local(&call.owner) else {
+            return Self::nil_key_answer();
+        };
+        let parts = self.get_link_parts(owner_local, link);
+        let slices: Vec<&[InventoryItem]> =
+            parts.iter().map(|part| part.items.as_slice()).collect();
+        let asset = link_notecard_assets(&slices, &name, omv_uuid(&name));
+        let miss_sleep = count_miss_sleep(
+            &self.notecard_cfg,
+            self.notecard_chat_throttle,
+            parts.len() == 1,
+        );
+        self.notecard_read(
+            item,
+            owner_local,
+            &name,
+            asset,
+            link_count_not_found_body(link, &name),
+            miss_sleep,
+            NotecardRead::Count,
+        )
+    }
+
+    /// `iwGetLinkNotecardLine` (`LSLSystemAPI.cs` 6342-6360 at Pin10): one
+    /// line of the link's notecard. The miss shouts with the link's text
+    /// (6355) and the shout's 15 ms follows only when the selector names at
+    /// least one prim (`GetLinkParts(linknumber).Any()`, 6358 — a link
+    /// number with no prim returns without an error or a pause).
+    fn scene_get_link_notecard_line(&mut self, call: &SceneCall) -> SceneAnswer {
+        let Some(item) = call.item else {
+            return SceneAnswer::Failed(
+                "iwGetLinkNotecardLine arrived without the script's item".into(),
+            );
+        };
+        let Some(link) = call.args.ints.first().copied() else {
+            return Self::nil_key_answer();
+        };
+        let Some(name) = call.args.texts.first() else {
+            return Self::nil_key_answer();
+        };
+        let name = String::from_utf8_lossy(name);
+        if name.is_empty() {
+            return Self::nil_key_answer();
+        }
+        let Some(owner_local) = self.scene_owner_local(&call.owner) else {
+            return Self::nil_key_answer();
+        };
+        let parts = self.get_link_parts(owner_local, link);
+        let slices: Vec<&[InventoryItem]> =
+            parts.iter().map(|part| part.items.as_slice()).collect();
+        let asset = link_notecard_assets(&slices, &name, omv_uuid(&name));
+        let miss_sleep = link_miss_sleep(self.notecard_chat_throttle, !parts.is_empty());
+        let line = call.args.ints.get(1).copied().unwrap_or(0);
+        self.notecard_read(
+            item,
+            owner_local,
+            &name,
+            asset,
+            link_line_not_found_body(link, &name),
+            miss_sleep,
+            NotecardRead::Line(line),
+        )
+    }
+
+    /// `iwGetLinkNotecardSegment` (`LSLSystemAPI.cs` 6361-6380 at Pin10): a
+    /// segment of one line of the link's notecard. The miss shouts with the
+    /// link's text (6377) and the 15 ms follows only when the selector names
+    /// at least one prim (6378), as the line link variant's does.
+    fn scene_get_link_notecard_segment(&mut self, call: &SceneCall) -> SceneAnswer {
+        let Some(item) = call.item else {
+            return SceneAnswer::Failed(
+                "iwGetLinkNotecardSegment arrived without the script's item".into(),
+            );
+        };
+        let Some(link) = call.args.ints.first().copied() else {
+            return Self::nil_key_answer();
+        };
+        let Some(name) = call.args.texts.first() else {
+            return Self::nil_key_answer();
+        };
+        let name = String::from_utf8_lossy(name);
+        if name.is_empty() {
+            return Self::nil_key_answer();
+        }
+        let Some(owner_local) = self.scene_owner_local(&call.owner) else {
+            return Self::nil_key_answer();
+        };
+        let parts = self.get_link_parts(owner_local, link);
+        let slices: Vec<&[InventoryItem]> =
+            parts.iter().map(|part| part.items.as_slice()).collect();
+        let asset = link_notecard_assets(&slices, &name, omv_uuid(&name));
+        let miss_sleep = link_miss_sleep(self.notecard_chat_throttle, !parts.is_empty());
+        let (Some(line), Some(start_offset), Some(max_length)) = (
+            call.args.ints.get(1).copied(),
+            call.args.ints.get(2).copied(),
+            call.args.ints.get(3).copied(),
+        ) else {
+            return Self::nil_key_answer();
+        };
+        self.notecard_read(
+            item,
+            owner_local,
+            &name,
+            asset,
+            link_segment_not_found_body(link, &name),
+            miss_sleep,
+            NotecardRead::Segment {
+                line,
+                start_offset,
+                max_length,
+            },
+        )
+    }
+
+    /// The one path the six readers share — the pin's
+    /// `AnswerNotecardRead` (406-442 at Pin10) with the answer sleeps around
+    /// it: the miss shouts and answers NULL_KEY with the call's miss pause;
+    /// the card the cache holds answers now, the event posted inline before
+    /// the pause is left (410-413); the card the cache does not hold queues
+    /// the region's fetch and leaves the fetch's pause (415-439), the sweep
+    /// running as the pin's `CacheCheck` does after a miss.
+    ///
+    /// The query key is the pin's `NewDataserverQuery` (846-850): a random
+    /// key the call answers as its canonical text and the event carries
+    /// compact — the two intern to the one key, as Q443's send answer and
+    /// the dataserver push agree on. The fetch's refusal shapes — the queue
+    /// full or closed — answer the key with the fetch's own pause and the
+    /// miss shout spoken in the call: the pin's observables for a fetch that
+    /// cannot deliver (426, 437), the shout's timing moved inside the call
+    /// because Ferroan has no worker to shout later.
+    #[allow(clippy::too_many_arguments)]
+    fn notecard_read(
+        &mut self,
+        asker: Uuid,
+        asker_part: u32,
+        name: &str,
+        asset: Option<Uuid>,
+        miss_body: String,
+        miss_sleep: u32,
+        read: NotecardRead,
+    ) -> SceneAnswer {
+        let Some(asset) = asset else {
+            // The call-time miss: the shout and its pause, NULL_KEY, and no
+            // query and no event (5799-5800, 5821-5822, 5835, 6336-6339,
+            // 6355-6358, 6377-6378).
+            return SceneAnswer::ValueDelayed {
+                value: SceneValue::Key(Uuid::nil().to_string().into_bytes()),
+                sleep_ms: miss_sleep,
+                shout: Some(script_error_shout(&miss_body)),
+            };
+        };
+        let query = Uuid::new_v4();
+        let now_ms = u64::try_from(scene_now_ms()).unwrap_or(0);
+        if self.notecard_cfg.cache_enabled {
+            if let Some(card) = self.notecard_cache.try_get(asset, now_ms) {
+                let text = read.answer_text(&card, self.notecard_cfg.line_cap);
+                self.notecard_fanout(asker_part, asker, query.as_bytes(), &text);
+                return SceneAnswer::ValueDelayed {
+                    value: SceneValue::Key(query.to_string().into_bytes()),
+                    sleep_ms: read.answer_sleep(&self.notecard_cfg, true),
+                    shout: None,
+                };
+            }
+            // The pin sweeps after the miss (`cache?.CacheCheck()`, 440).
+            self.notecard_cache.cache_check(now_ms);
+        }
+        // The fetch's own pause and the miss shout: the shape every refusal
+        // below answers, the event never coming. The pause is computed here
+        // because the read moves into the job the refusals follow.
+        let fetch_sleep = read.answer_sleep(&self.notecard_cfg, false);
+        let fetch_answer = || SceneAnswer::ValueDelayed {
+            value: SceneValue::Key(query.to_string().into_bytes()),
+            sleep_ms: fetch_sleep,
+            shout: Some(script_error_shout(&notecard_not_found_body(name))),
+        };
+        let Some(slot) = NotecardSlot::take(&self.notecard_waiting) else {
+            return fetch_answer();
+        };
+        let job = NotecardJob {
+            asset,
+            asker,
+            asker_part,
+            query: *query.as_bytes(),
+            read,
+            name: name.to_owned(),
+        };
+        match self.notecard_tx.try_send(job) {
+            Ok(()) => {
+                // The job is queued; its inbox frees the slot when the
+                // notecard worker takes it, so the frame keeps nothing.
+                slot.keep();
+            }
+            Err(tokio::sync::mpsc::error::TrySendError::Full(_job)) => {
+                // The reservation makes this arm a fallback, as the take
+                // queue's is: the frame is the channel's one sender and the
+                // counter never trails the queue. Should that change, this
+                // stays the refusal that reports; the slot drops and frees
+                // on the return.
+                refuse(
+                    REGION_NOTECARD_FETCH_JOBS,
+                    Kind::Hard,
+                    NOTECARD_JOBS as u64,
+                    (NOTECARD_JOBS as u64).saturating_add(1),
+                    "notecard-fetch",
+                );
+                return fetch_answer();
+            }
+            Err(tokio::sync::mpsc::error::TrySendError::Closed(_job)) => {
+                // No notecard worker holds the receiver: a missing asset URI
+                // or an inbox already taken. That is not the queue bound and
+                // no queue depth was measured, so the read is dropped with
+                // its own line instead of borrowing `region.notecard-fetch-jobs`,
+                // as the take queue's is — and answered the fetch-failure
+                // shape, the event never coming.
+                log::warn!(
+                    "ferroan-scene: the notecard fetch for '{name}' was dropped; no notecard worker holds the queue"
+                );
+                return fetch_answer();
+            }
+        }
+        SceneAnswer::ValueDelayed {
+            value: SceneValue::Key(query.to_string().into_bytes()),
+            sleep_ms: fetch_sleep,
+            shout: None,
+        }
+    }
+
+    /// `PostDataserverToPrim` (`PhloxEngine.cs` 2137-2163 at Pin10) on the
+    /// asker's prim: every script item of it, in the pin's order — Name
+    /// under `string.CompareOrdinal`'s UTF-16 code-unit order (2148-2152),
+    /// then ItemID — each hearing the answer; the asker's own copy
+    /// unmarked and the others' marked `answersOtherScript` (2160), which
+    /// the thread's posted queue admits under the half-depth pre-check as
+    /// the pin's scheduler does (`PhloxExecutionScheduler.cs` 1787, 1822).
+    /// The pin's ItemID tie-break is libomv's `UUID.CompareTo` — the GUID's
+    /// first group as uint, then the second, then the third, then the
+    /// trailing eight bytes — which for a canonical key is the order the
+    /// whole key reads as, the u128. An item the thread does not hold drops
+    /// the post where the pin's `HasOrIsLoading` skips it (2157), and a gone
+    /// part posts nothing at all (2139).
+    fn notecard_fanout(&self, asker_part: u32, asker: Uuid, query: &[u8; 16], text: &str) {
+        let Some(thread) = self.script_clock.thread.as_ref() else {
+            return;
+        };
+        let Some(part) = self.objects.script_part(asker_part) else {
+            return;
+        };
+        let mut scripts: Vec<&InventoryItem> = part
+            .items
+            .iter()
+            .filter(|item| item.asset_type == ASSET_TYPE_LSL_TEXT)
+            .collect();
+        // The pin's comparator (`PhloxEngine.cs` 2148-2152): Name under
+        // `string.CompareOrdinal`, then ItemID. CompareOrdinal is the
+        // UTF-16 code-unit order, and `str`'s own order is its UTF-8
+        // bytes' — code-point order — and the two part company wherever an
+        // astral name meets a BMP name above U+E000: U+1F600 (UTF-16
+        // `D83D DE00`) sorts before U+F000 (UTF-16 `F000`) by code unit and
+        // after it by byte (`F0 9F 98 80` against `EF 80 80`). The UTF-16
+        // iterator's order is the pin's, code unit by code unit, the shorter
+        // name first when one is a prefix of the other.
+        scripts.sort_by(|a, b| {
+            a.name
+                .encode_utf16()
+                .cmp(b.name.encode_utf16())
+                .then_with(|| a.item_id.as_u128().cmp(&b.item_id.as_u128()))
+        });
+        // The cap lands before the copies, not after them: the thread's own
+        // check would refuse an over-bound answer once per script — the
+        // allocation it bounds made as many times as the prim holds scripts,
+        // and as many readouts — so the fan-out checks the same bound once
+        // here and posts nothing. The readout carries the thread's limit id,
+        // kind and route and the same observed byte length; the call still
+        // answers its query and no script hears an event, exactly as the
+        // per-script refusals left it. An empty prim posts nothing either
+        // way and reports nothing.
+        if !scripts.is_empty() && text.len() > POST_DATASERVER_BYTES {
+            refuse(
+                SCRIPT_DATASERVER_POST,
+                Kind::Hard,
+                POST_DATASERVER_BYTES as u64,
+                text.len() as u64,
+                "dataserver-post",
+            );
+            log::warn!(
+                "ferroan-scene: a notecard answer over the dataserver post cap was refused before the fan-out; no script of the prim hears it"
+            );
+            return;
+        }
+        for item in scripts {
+            let post = DataserverPost {
+                other_script: item.item_id != asker,
+                key: *query,
+                data: text.as_bytes().to_vec(),
+            };
+            if let Err(error) = thread.post_dataserver(item.item_id, post) {
+                log::warn!(
+                    "ferroan-scene: a notecard event did not reach the script thread: {error}"
+                );
+            }
+        }
+    }
+
+    /// The fetch's answer — the frame's half of `AnswerNotecardRead`'s
+    /// thread-pool body (415-439 at Pin10): the card is cached as the pin
+    /// caches it before the post (429-430), the answer's text is computed
+    /// where the card lands, and the fan-out runs on the asker's prim. The
+    /// failure logs as the pin's `LogNotecardFetchFailed` does (449-456) so
+    /// the loss is not silent, then shouts with no pause and no event
+    /// (426, 437 through `ShoutError` 658-663).
+    fn notecard_fetched(&mut self, job: NotecardJob, fetch: NotecardFetch) {
+        let NotecardFetch::Card(card) = fetch else {
+            log::warn!(
+                "ferroan-scene: notecard '{}' (asset {}) could not be read for script {}: no dataserver event is sent",
+                job.name,
+                job.asset,
+                job.asker
+            );
+            if let Some(thread) = self.script_clock.thread.as_ref()
+                && let Err(error) = thread.post_shout(
+                    job.asker,
+                    script_error_shout(&notecard_not_found_body(&job.name)),
+                )
+            {
+                log::warn!(
+                    "ferroan-scene: the notecard fetch-failure shout did not reach the script thread: {error}"
+                );
+            }
+            return;
+        };
+        if self.notecard_cfg.cache_enabled {
+            let now_ms = u64::try_from(scene_now_ms()).unwrap_or(0);
+            self.notecard_cache
+                .cache(job.asset, Arc::clone(&card), now_ms);
+        }
+        let text = job.read.answer_text(&card, self.notecard_cfg.line_cap);
+        self.notecard_fanout(job.asker_part, job.asker, &job.query, &text);
+    }
+
     /// `llGround` (Q457): `if (World == null || m_host == null) return 0f;
     /// Vector3 pos = m_host.AbsolutePosition + offset; return
     /// World.GetGroundHeight(pos.X, pos.Y);` (`LSLSystemAPI.cs`
@@ -14301,6 +15379,21 @@ impl Scene {
         }
     }
 
+    /// The OSSL gate's item facts for one scene call (Q533's review round):
+    /// the row the pin's `OsslItem` names — `m_host?.Inventory?
+    /// .GetInventoryItem(m_itemID)` (`LSLSystemAPI.cs` 11746 at Pin10), read
+    /// at the call — resolved off the calling part's live inventory under the
+    /// item the drive's context carries (Q476), by
+    /// [`crate::stored_scene::StoredScene::script_item_facts`]. `None` for
+    /// the drive without an item (a rezzed script's, the documented
+    /// [`SceneCall::item`] shape) and for a part or row the store no longer
+    /// holds: the pin's null item, whose branches the gate refuses.
+    fn scene_item_facts(&self, call: &SceneCall) -> Option<ItemFacts> {
+        let local_id = self.scene_owner_local(&call.owner)?;
+        let item_id = call.item?;
+        self.objects.script_item_facts(local_id, item_id)
+    }
+
     // ── The Q459 region identity and flags bindings ───────────────────────
     //
     // The pin's bodies are `LSLSystemAPI.cs` 1851, 1854-1861, 1862,
@@ -14811,6 +15904,28 @@ impl Scene {
         }
     }
 
+    /// `llGetEnv` (Q460): the key table of `LSLSystemAPI.cs` 16912-16954
+    /// over the config-resolved environment strings, the installed geometry,
+    /// the live region model, and the frame's own counter and clock — the
+    /// reads the pin's body makes of `World`, its engine and its config. The
+    /// pin's null-region guard answers "", and a stopped frame refuses the
+    /// call before the handler, so the table is the whole answer space.
+    fn scene_get_env(&self, call: &SceneCall) -> SceneAnswer {
+        let Some(name) = call.args.texts.first() else {
+            return SceneAnswer::Failed("llGetEnv arrived without its name".into());
+        };
+        let text = crate::simulator_data::env_answer(
+            &self.sim_env,
+            &self.sim_geo,
+            &self.region_info,
+            self.frame_count,
+            self.unix_start,
+            self.wall_now().secs,
+            name,
+        );
+        SceneAnswer::Value(SceneValue::Text(text))
+    }
+
     /// `llGetWallclock` (Q510):
     /// `WallclockZone.SecondsSinceMidnight(WallclockUtcNow(), WallclockTimeZone)`
     /// (`LSLSystemAPI.cs` 1912): the truncated whole seconds since midnight
@@ -14952,7 +16067,12 @@ impl Scene {
             0 | LINK_ROOT => all.into_iter().filter(|p| p.local_id == root_id).collect(),
             n if n > 1 && usize::try_from(n).is_ok_and(|n| n <= all.len()) => {
                 // `GetLinkNumPart`: the part at the link position when its
-                // number matches, else the one whose number is n.
+                // number matches, else the one whose number is n. The pin's
+                // position check reads the raw parts array
+                // (`SceneObjectGroup.cs` 4201-4207) where this checks the
+                // sorted one; where the link numbers are unique the
+                // by-number scan under either position answers the one part
+                // the number names, and the two converge.
                 let at = (n - 1) as usize;
                 let found = if all[at].link_num == n {
                     Some(all[at].clone())
@@ -16078,9 +17198,12 @@ impl Scene {
     /// the parcel tokens fail closed whatever the position holds, and a
     /// later scene-backed world line supplies the part's `AbsolutePosition`
     /// with the scene's own facts (Q418's stance, as the gate row in
-    /// `ossl_gate.rs` records). The script's inventory item is not plumbed
-    /// through the scene bridge, so a `Creators_` grant fails closed where
-    /// the pin's `OsslItem` would read it.
+    /// `ossl_gate.rs` records). The script's item rides the call as the
+    /// pin's `OsslItem` reads it (Q533's review round):
+    /// [`Self::scene_item_facts`] resolves it off the calling part's live
+    /// inventory, so a `Creators_` grant reads the row's creator where the
+    /// pin's `Test` reads `item.CreatorID`, and the item-less drives read
+    /// the pin's null item.
     fn scene_get_physics_engine_type(&self, call: &SceneCall) -> SceneAnswer {
         if !self.ossl.enabled() {
             return SceneAnswer::Value(SceneValue::Text(Vec::new()));
@@ -16089,10 +17212,11 @@ impl Scene {
             .scene_owner_local(&call.owner)
             .and_then(|local_id| self.with_target(local_id, |target| target.part.owner_id))
             .unwrap_or_else(Uuid::nil);
+        let item = self.scene_item_facts(call);
         let caller = CallContext {
             host_owner,
             host_position: [0.0; 3],
-            item: None,
+            item: item.as_ref(),
         };
         if self
             .ossl
@@ -16185,6 +17309,215 @@ impl Scene {
         self.offer_flag_effect(&effect);
         self.flush_storage_deletes();
         SceneAnswer::Value(SceneValue::Void)
+    }
+
+    // ── The Q533 speed and float-on-water bindings ─────────────────────────
+    //
+    // The pin's bodies are `LSLSystemAPI.cs` 12663-12669, 12672-12678 and
+    // 12689-12693 at Pin10 7dbaf74dd6, the speed field is
+    // `ScenePresence.SpeedModifier` (`ScenePresence.cs` 1149-1153) and the
+    // float-on-water command is `SceneObjectPart.SetFloatOnWater`
+    // (`SceneObjectPart.cs` 3791-3797) into the set-only virtual
+    // (`PhysicsActor.cs` 541). The three bodies open with a threat-level
+    // `OsslCheck` — Moderate, Moderate and VeryLow — which the generated
+    // arm's master-switch test does not carry: [`Self::scene_ossl_check`]
+    // runs the pin's full check here, on the frame's answer, and a denial
+    // stops the script with the pin's thrown text (D181) the way the
+    // stamps' do (Q546).
+
+    /// The pin's `OsslCheck(level, function, world, host, item)`
+    /// (`OsslGate.cs` 121-128): the master switch and the per-function test
+    /// together, a denial carrying the pin's thrown text. The caller carries
+    /// the calling part's owner, as the pin's `Test` reads `m_host.OwnerID`
+    /// through an `OWNERUUID` grant line (Q531's engine-type stance); a part
+    /// the region no longer holds reads the nil owner, and the gate still
+    /// runs, as the pin's body opens with the check before it touches the
+    /// host. It carries the script's item as the pin's `OsslItem` reads it
+    /// (Q533's review round): [`Self::scene_item_facts`] resolves the call's
+    /// item off the calling part's live inventory at the call, so a
+    /// `Creators_` grant reads the row's creator, owner and permissions
+    /// where the pin's `OsslGate.Test` reads them (`OsslGate.cs` 216,
+    /// 224-245), and the item-less drives — a rezzed script's, the documented
+    /// [`SceneCall::item`] shape — read the pin's null item. The position is
+    /// `[0.0; 3]` and the world [`NoWorld`], so the parcel and estate tokens
+    /// fail closed whatever the position holds — Q418's and Q546's stances,
+    /// as the gate row in `ossl_gate.rs` records.
+    fn scene_ossl_check(
+        &self,
+        level: ThreatLevel,
+        function: &'static str,
+        call: &SceneCall,
+    ) -> Result<(), OsslError> {
+        let host_owner = self
+            .scene_owner_local(&call.owner)
+            .and_then(|local_id| self.with_target(local_id, |target| target.part.owner_id))
+            .unwrap_or_else(Uuid::nil);
+        let item = self.scene_item_facts(call);
+        let caller = CallContext {
+            host_owner,
+            host_position: [0.0; 3],
+            item: item.as_ref(),
+        };
+        self.ossl.check_call(level, function, &caller, &NoWorld)
+    }
+
+    /// `osSetSpeed` (Q533, P4.G18.4): the pin's body at `LSLSystemAPI.cs`
+    /// 12663-12669 — the `OsslCheck(TlModerate, "osSetSpeed")` gate, then an
+    /// id the `UUID.TryParse` at 12666 refuses and an avatar the region does
+    /// not hold (12667-12668) both return with nothing run, and the presence
+    /// takes `avatar.SpeedModifier = SpeedModifier`: the plain field at
+    /// `ScenePresence.cs` 1149-1153, with no guard and no cap — this call
+    /// stores any value the script hands it, negative and large alike, where
+    /// its sibling `osSetOwnerSpeed` caps at 4. The id is the key text the
+    /// engine's strict parse compressed or passed raw (the compiler table
+    /// declares the parameter `key`, ossl-builtins.txt 179), read with the
+    /// pin's own UUID grammar — the parse `llGetAnimation`'s id rides
+    /// (Q476). The write lands on the presence's
+    /// [`crate::motion::Motion::speed_modifier`], the field Q574 left without
+    /// a writer, and the next walk or run intent the viewer sends scales by
+    /// it (`AddNewMovement`'s product, `ScenePresence.cs` 4022, which the
+    /// motion port already forms).
+    fn scene_set_speed(&mut self, call: &SceneCall) -> SceneAnswer {
+        if let Err(error) = self.scene_ossl_check(ThreatLevel::Moderate, "osSetSpeed", call) {
+            return SceneAnswer::Failed(error.to_string().into());
+        }
+        let gone = SceneAnswer::Value(SceneValue::Void);
+        let Some(id) = call
+            .args
+            .texts
+            .first()
+            .and_then(|text| try_parse_uuid(&String::from_utf8_lossy(text)))
+        else {
+            // The pin's refusal at 12666: nothing runs, silently.
+            return gone;
+        };
+        let Some(modifier) = call.args.floats.first() else {
+            // The generated arm checked the marker's counts before the
+            // bridge ran; a call without its float is the shape that
+            // check cannot produce.
+            return SceneAnswer::Failed("osSetSpeed arrived without its speed".into());
+        };
+        if let Some(avatar) = self.presences.get_mut(&id) {
+            avatar.body.set_speed_modifier(*modifier);
+        }
+        // An avatar the region does not hold (12667-12668): nothing runs.
+        gone
+    }
+
+    /// `osSetOwnerSpeed` (Q533): the pin's body at `LSLSystemAPI.cs`
+    /// 12672-12678 — the `OsslCheck(TlModerate, "osSetOwnerSpeed")` gate,
+    /// then the cap `if (SpeedModifier > 4) SpeedModifier = 4;` (12675), a
+    /// strict `>` so 4 itself, every value below it, and a NaN — for which
+    /// the comparison is false — pass through untouched, then the presence
+    /// `World.GetScenePresence(m_host.OwnerID)` finds (12676-12677): the
+    /// script's own part's owner and not an argument, and a part the region
+    /// no longer holds or an owner it does not hold both run nothing. The
+    /// write is the same plain field `osSetSpeed` writes, to the presence the
+    /// region holds under the host's owner id.
+    fn scene_set_owner_speed(&mut self, call: &SceneCall) -> SceneAnswer {
+        if let Err(error) = self.scene_ossl_check(ThreatLevel::Moderate, "osSetOwnerSpeed", call) {
+            return SceneAnswer::Failed(error.to_string().into());
+        }
+        let gone = SceneAnswer::Value(SceneValue::Void);
+        let Some(modifier) = call.args.floats.first() else {
+            // The generated arm checked the marker's counts before the
+            // bridge ran; a call without its float is the shape that
+            // check cannot produce.
+            return SceneAnswer::Failed("osSetOwnerSpeed arrived without its speed".into());
+        };
+        // The cap (12675), formed on the script's own float: the strict `>`
+        // stores 4 for every value past it and leaves 4, a negative and a NaN
+        // as they are.
+        let modifier = if *modifier > 4.0 { 4.0 } else { *modifier };
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            // A gone part is the pin's null host (D181): nothing runs.
+            return gone;
+        };
+        // `m_host.OwnerID` (12676): the host part's own owner.
+        let Some(owner) = self.with_target(local_id, |target| target.part.owner_id) else {
+            return gone;
+        };
+        if let Some(avatar) = self.presences.get_mut(&owner) {
+            avatar.body.set_speed_modifier(modifier);
+        }
+        // An owner the region does not hold (12677): nothing runs.
+        gone
+    }
+
+    /// `osSetPrimFloatOnWater` (Q533): the pin's body at `LSLSystemAPI.cs`
+    /// 12689-12693 — the `OsslCheck(TlVeryLow, "osSetPrimFloatOnWater")`
+    /// gate, which the shipped VeryLow ceiling allows, then
+    /// `m_host?.ParentGroup?.RootPart?.SetFloatOnWater(floatYN)`: the call
+    /// always routes to the script's part's group root, a child's script
+    /// included, and a null host, group or root runs nothing. The root's
+    /// `SetFloatOnWater` (`SceneObjectPart.cs` 3791-3797) sends the flag to
+    /// its `PhysActor` only when the part holds one, as `floatYN == 1` — the
+    /// strict test, so 2 and -1 are false exactly as 0 is — and the Jolt
+    /// chain's `FloatOnWater` is the set-only virtual that returns
+    /// (`PhysicsActor.cs` 541): under the only module Ferroan runs (D9) the
+    /// flag is stored nowhere and every body stays bit-identical, submerged
+    /// or not, at any water level (P3.88, Q575;
+    /// `fixtures/jolt-record/float-on-water.txt`).
+    ///
+    /// So this handler runs the pin's command — the forward to the worker's
+    /// [`Physics::set_scene_prim_float_on_water`], the seam Q575 left for
+    /// this row, which answers a placed and an unplaced part alike, the
+    /// pin's two no-op branches — and stores nothing for it to convert into.
+    /// A refusal the worker answers is logged, as the water push and the
+    /// inertia hand-off log theirs (`hand_to_physics`): the pin's call has
+    /// no failure a script could observe, so Ferroan adds no stop the pin has
+    /// no counterpart of. The direct-call path (`None`) has no worker to ask
+    /// and runs the command nowhere — the same no-op the seam answers.
+    fn scene_set_prim_float_on_water(
+        &mut self,
+        call: &SceneCall,
+        physics: Option<&Physics>,
+    ) -> SceneAnswer {
+        if let Err(error) =
+            self.scene_ossl_check(ThreatLevel::VeryLow, "osSetPrimFloatOnWater", call)
+        {
+            return SceneAnswer::Failed(error.to_string().into());
+        }
+        let gone = SceneAnswer::Value(SceneValue::Void);
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            // A gone part is the pin's null host (D181): nothing runs.
+            return gone;
+        };
+        let Some(facts) = self.objects.describe(local_id) else {
+            // A hidden part answers none here, as every scene read and write
+            // answers it (Q432c), and the body's null-conditional chain runs
+            // nothing.
+            return gone;
+        };
+        let Some(&flag) = call.args.ints.first() else {
+            // The generated arm checked the marker's counts before the
+            // bridge ran; a call without its integer is the shape that
+            // check cannot produce.
+            return SceneAnswer::Failed("osSetPrimFloatOnWater arrived without its integer".into());
+        };
+        // `ParentGroup.RootPart` (12692): the command routes to the group's
+        // root whatever part the script runs on.
+        let root = facts.root_local_id;
+        // The pin's `floatYN == 1` at the setter (`SceneObjectPart.cs`
+        // 3796): only the one stores true.
+        let on = flag == 1;
+        if let Some(physics) = physics {
+            let sent = physics.set_scene_prim_float_on_water(root, on);
+            if let Err(error) = sent {
+                log::error!(
+                    "ferroan-scene: the float-on-water flag did not reach the worker: {error}"
+                );
+            }
+            // Tests only: the record the replay reads back — every pair the
+            // handler actually sent to the worker, refusals included, as
+            // `submit_inertia` records the pairs it drains. The seam stores
+            // the flag nowhere (the field's own comment), so this record is
+            // the only observation that the forward ran: a handler that sends
+            // nothing leaves it empty, and the water sections fail on it.
+            #[cfg(test)]
+            self.float_on_water_forwarded.push((root, on));
+        }
+        gone
     }
 
     /// The `AbsolutePosition` setter's crossing (`SceneObjectGroup.cs`
@@ -17651,6 +18984,194 @@ impl Scene {
         }
     }
 
+    /// `LandManagementModule.ReturnObjectsInParcel` (1994–2055, Q657): the
+    /// UDP `ParcelReturnObjects` handler (`LLClientView.cs` 10975–10990).
+    ///
+    /// The parcel branch looks the parcel up by local id — an unknown id
+    /// answers nothing (1998–2003) — and asks
+    /// [`returns_for`](crate::parcels::returning::returns_for) for the
+    /// objects the return type selects, grouped by owner. The
+    /// `LocalID == -1` branch — the viewer's Top Colliders and Top Scripts
+    /// list, which carries specific object ids and no parcel — accepts only
+    /// return type 1 (2009–2014) and groups the task ids' objects by owner
+    /// (2016–2040). Each owner's list then faces
+    /// [`can_return_objects`](crate::parcels::returning::can_return_objects),
+    /// and an allowed list rides [`Self::return_objects`].
+    ///
+    /// The pin reads the parcel's objects from `primsOverMe`, a table its
+    /// land module maintains; Ferroan reads the same steady state from
+    /// positions, as [docs/found/Q657.md](../../../docs/found/Q657.md)
+    /// records. The per-owner call order is the selection's: the pin's is
+    /// its table's enumeration order, which no viewer read depends on —
+    /// each call is one owner's `returnObjects` on its own.
+    fn return_objects_in_parcel(
+        &mut self,
+        agent: Uuid,
+        local_id: i32,
+        return_type: u32,
+        owner_ids: &[Uuid],
+        task_ids: &[Uuid],
+    ) {
+        // The pin's handler runs on a live client wired to the scene
+        // (LLClientView.cs 8634, 10975–10978), and the circuit posts only
+        // for a logged-in session, so the viewer link is the client. A packet
+        // that outran the link drops, as `derez_objects` drops one.
+        let Some(rights) = self
+            .viewers
+            .get(&agent)
+            .map(|viewer| viewer.link.rights.clone())
+        else {
+            return;
+        };
+        let Some(parcels) = self.parcels.clone() else {
+            return;
+        };
+        let estate_staff = parcels.is_estate_staff(agent);
+        let ctx = crate::parcels::returning::ReturnContext {
+            agent,
+            // `sp.IsGod` rides the viewer's rights like every other gate's
+            // god input; the region grants no god mode in production.
+            is_god: rights.is_god,
+            estate_staff,
+            permissions: self.permission_mode,
+            bypass_value: true,
+            group_powers: &|group| rights.groups.get(&group).copied().unwrap_or(0),
+            land_at: &|position| {
+                parcels
+                    .at_metres(position[0], position[1])
+                    .map(crate::parcels::returning::ReturnParcel::from_parcel)
+            },
+        };
+        if local_id != -1 {
+            // `m_landList.TryGetValue` (1998–2003): an unknown parcel answers
+            // nothing, as the frame's other parcel gates do.
+            let Some(parcel) = parcels.by_local_id(local_id).cloned() else {
+                return;
+            };
+            let groups = crate::parcels::returning::returns_for(
+                &parcels,
+                &parcel,
+                return_type,
+                &self.objects.return_candidates(),
+                owner_ids,
+            );
+            for (_owner, list) in groups {
+                let mut objects = list;
+                // `ReturnLandObjects` (1981–1986) skips a refused list
+                // silently: the pin logs nothing here, unlike the -1 branch.
+                if crate::parcels::returning::can_return_objects(
+                    &ctx,
+                    Some(crate::parcels::returning::ReturnParcel::from_parcel(
+                        &parcel,
+                    )),
+                    &mut objects,
+                ) {
+                    self.return_objects(agent, &objects);
+                }
+            }
+            return;
+        }
+        // 2009–2014: the pin's enum names no return type 1 — the viewer's
+        // Top Colliders and Top Scripts return carries it — and every other
+        // value is logged as an unknown return type and refused.
+        if return_type != crate::parcels::returning::RETURN_TYPE_SPECIFIC {
+            tracing::warn!(
+                "ferroan-scene: ReturnObjectsInParcel: unknown return type {return_type}"
+            );
+            return;
+        }
+        // 2016–2035: the task ids carry object ids here; an unknown one is
+        // logged and skipped, the rest group by owner.
+        let mut candidates = Vec::new();
+        for &task_id in task_ids {
+            match self.objects.return_candidate_of_uuid(task_id) {
+                Some(candidate) => candidates.push(candidate),
+                None => {
+                    tracing::warn!("ferroan-scene: ReturnObjectsInParcel: unknown object {task_id}")
+                }
+            }
+        }
+        for (owner, list) in crate::parcels::returning::group_by_owner(&candidates) {
+            let mut objects = list;
+            // The decision answers false only after it has emptied the list it
+            // was handed (1783–1786), so the refused count is the length taken
+            // before it, not after.
+            let refused = objects.len();
+            if crate::parcels::returning::can_return_objects(&ctx, None, &mut objects) {
+                self.return_objects(agent, &objects);
+            } else {
+                // 2051–2053: the pin logs the refusal, and its own log line
+                // indexes the list `CanReturnObjects` just emptied, so the
+                // pin throws while formatting it
+                // (docs/found/Q657.md). Ferroan logs the count it held before
+                // the decision and the list's owner key; nothing leaves the
+                // scene either way. D245 records the choice.
+                tracing::warn!(
+                    "ferroan-scene: ReturnObjectsInParcel: not permitted to return {refused} object(s) belonging to user {owner}"
+                );
+            }
+        }
+    }
+
+    /// `Scene.returnObjects` (Scene.Inventory.cs 3544–3559) into
+    /// `DeRezObjects`' Return branch (2970–2990), for one owner's allowed
+    /// list (Q657).
+    ///
+    /// The pin records the return first (`AddReturn`, Scene.cs 2255–2275) and
+    /// the record leaves as an instant message on the next `Backup`
+    /// (2172–2231). Ferroan has no row for that drain yet and this row does
+    /// not add one — the row's closes are the permission decision and the
+    /// set of objects that leave, and
+    /// [docs/found/Q657.md](../../../docs/found/Q657.md) records the
+    /// deferral. The DeRezObjects half runs as [`Self::derez_objects`] runs
+    /// its own: a missing part joins the kill list `SendKillObject` filters
+    /// out (TB183, nothing is sent), a child part is skipped (2913), an
+    /// attachment never passes (2915–2921, the tautology TB184 records, and
+    /// the decision's own removal), and `AdjustChildPrimPermissions(false)`
+    /// (2924) runs on every candidate before the admission.
+    ///
+    /// The pin rechecks each object's permission here with no parcel
+    /// (2974), resolving the parcel under its position. Ferroan's selection
+    /// reads the same positions the decision just read, in the same frame
+    /// tick, so that recheck cannot diverge from the decision that admitted
+    /// the list; [docs/found/Q657.md] records the omission. The admitted
+    /// roots ride one job to the copy worker the way `takeDeleteGroups`
+    /// rides `DeleteToInventory` (2985–2987): the Return action carries the
+    /// Lost and Found copy, the item owner and the reply routing.
+    fn return_objects(
+        &mut self,
+        agent: Uuid,
+        objects: &[crate::parcels::returning::ReturnCandidate],
+    ) {
+        let mut admitted: Vec<u32> = Vec::new();
+        for object in objects {
+            let Some(facts) = self.objects.describe(object.root) else {
+                continue;
+            };
+            if !facts.is_root || facts.attachment {
+                continue;
+            }
+            let root = facts.root_local_id;
+            let effect = self
+                .objects
+                .apply_flag_edit(&crate::prim_flags::PrimFlagEdit::Adjust { local_id: root });
+            self.offer_flag_effect(&effect);
+            admitted.push(root);
+        }
+        if !admitted.is_empty() {
+            // `Scene.returnObjects` passes `UUID.Zero` as the destination
+            // (3557), and a Return never reads one: the folder decision
+            // answers Lost and Found on the item owner's principal
+            // (CreateItemForObject 807–811).
+            self.enqueue_derez_copies(
+                agent,
+                crate::take::DerezAction::Return,
+                Uuid::nil(),
+                admitted,
+            );
+        }
+    }
+
     /// `PermissionsModule.CanDeleteObject` (1256–1292) for a live client: god,
     /// the owner, a friend modify grant on the root, or group powers. Like
     /// [`Self::can_take`] this also answers for a freshly rezzed prim:
@@ -18147,12 +19668,16 @@ mod tests {
     mod health_damage;
     mod inertia_replay;
     mod keyframed_replay;
+    mod notecard_oracle_replay;
+    mod notecard_replay;
     mod object_animation_replay;
     mod object_details_replay;
     mod ossl_info_replay;
     mod probes;
     mod region_identity_replay;
     mod scale_replay;
+    mod simulator_data_replay;
+    mod speed_replay;
     mod stored_arrival;
     mod text_replay;
     mod time_replay;
@@ -18202,6 +19727,7 @@ mod tests {
         let (take_tx, take_rx) = take_channel();
         let (buy_tx, buy_rx) = buy_channel();
         let (terrain_tx, terrain_rx) = terrain_channel();
+        let (notecard_tx, notecard_rx) = tokio::sync::mpsc::channel(NOTECARD_JOBS);
         let (test_cross_tx, test_cross_rx) = cross_channel();
         Scene {
             presences: HashMap::new(),
@@ -18218,7 +19744,15 @@ mod tests {
             stats_region_flags: 0,
             external_hostname: String::new(),
             money: crate::money::MoneyModule::default(),
+            world_map: crate::map_refresh::WorldMapModule::default(),
+            map_regen: crate::map_refresh::MapRegenCooldown::default(),
+            maptile_regenerations: 0,
             region_info: crate::region_info::RegionInfoModel::default(),
+            sim_env: test_sim_env(),
+            sim_geo: crate::simulator_data::SimulatorGeo::default(),
+            sim_grid: None,
+            frame_count: 0,
+            unix_start: 0,
             ossl: bare_gate(),
             npc: crate::npc::NpcModule::default(),
             npcs: HashMap::new(),
@@ -18238,6 +19772,7 @@ mod tests {
             water_pending: None,
             inertia_pending: Vec::new(),
             inertia_forwarded: Vec::new(),
+            float_on_water_forwarded: Vec::new(),
             allow_damage: false,
             damage_listener: None,
             allow_land_resell: true,
@@ -18279,6 +19814,12 @@ mod tests {
             buy_tx,
             _buy_hold: Some(buy_rx),
             buy_waiting: Arc::new(AtomicUsize::new(0)),
+            notecard_tx,
+            _notecard_hold: Some(notecard_rx),
+            notecard_waiting: Arc::new(AtomicUsize::new(0)),
+            notecard_cfg: NotecardConfig::default(),
+            notecard_chat_throttle: true,
+            notecard_cache: NotecardCache::new(),
             cross_tx: test_cross_tx,
             _cross_hold: Some(test_cross_rx),
             crossings: HashMap::new(),
@@ -33745,6 +35286,13 @@ mod tests {
         Arc::new(OsslGate::new(&Config::default()).expect("an empty config reads an OSSL gate"))
     }
 
+    /// The environment strings an empty config reads (Q460): the pin's
+    /// defaults, the state a hand-driven scene's fresh region holds.
+    fn test_sim_env() -> crate::simulator_data::SimulatorEnv {
+        crate::simulator_data::SimulatorEnv::from_config(&Config::default())
+            .expect("an empty config reads the simulator environment")
+    }
+
     /// A scene driven by hand, without the frame thread, so the frame count
     /// is exact.
     fn bare_scene() -> Scene {
@@ -33752,6 +35300,7 @@ mod tests {
         let (take_tx, take_rx) = take_channel();
         let (buy_tx, buy_rx) = buy_channel();
         let (terrain_tx, terrain_rx) = terrain_channel();
+        let (notecard_tx, notecard_rx) = tokio::sync::mpsc::channel(NOTECARD_JOBS);
         let (test_cross_tx, test_cross_rx) = cross_channel();
         Scene {
             presences: HashMap::new(),
@@ -33768,7 +35317,15 @@ mod tests {
             stats_region_flags: 0,
             external_hostname: String::new(),
             money: crate::money::MoneyModule::default(),
+            world_map: crate::map_refresh::WorldMapModule::default(),
+            map_regen: crate::map_refresh::MapRegenCooldown::default(),
+            maptile_regenerations: 0,
             region_info: crate::region_info::RegionInfoModel::default(),
+            sim_env: test_sim_env(),
+            sim_geo: crate::simulator_data::SimulatorGeo::default(),
+            sim_grid: None,
+            frame_count: 0,
+            unix_start: 0,
             ossl: bare_gate(),
             npc: crate::npc::NpcModule::default(),
             npcs: HashMap::new(),
@@ -33795,6 +35352,7 @@ mod tests {
             water_pending: None,
             inertia_pending: Vec::new(),
             inertia_forwarded: Vec::new(),
+            float_on_water_forwarded: Vec::new(),
             allow_damage: false,
             damage_listener: None,
             allow_land_resell: true,
@@ -33836,6 +35394,12 @@ mod tests {
             buy_tx,
             _buy_hold: Some(buy_rx),
             buy_waiting: Arc::new(AtomicUsize::new(0)),
+            notecard_tx,
+            _notecard_hold: Some(notecard_rx),
+            notecard_waiting: Arc::new(AtomicUsize::new(0)),
+            notecard_cfg: NotecardConfig::default(),
+            notecard_chat_throttle: true,
+            notecard_cache: NotecardCache::new(),
             cross_tx: test_cross_tx,
             _cross_hold: Some(test_cross_rx),
             crossings: HashMap::new(),
@@ -39157,6 +40721,1011 @@ mod tests {
         assert!(replies(&feeds[1]).is_empty());
     }
 
+    /// The return tests' agents and groups (Q657): the parcel owner, a
+    /// stranger, the actor each test equips, the owner of the two group-set
+    /// boxes — a uuid with no viewer of his own, because the decision reads
+    /// the actor, never the object owner's presence — the group that deeded
+    /// the parcel and set one box, and the plain box's other group.
+    const R_OWNER: u128 = 1;
+    const R_STRANGER: u128 = 2;
+    const R_ACTOR: u128 = 3;
+    const R_DEEDER: u128 = 4;
+    const R_GROUP: u128 = 0xf1;
+    const R_OTHER_GROUP: u128 = 0xf2;
+
+    /// One stored box for the return scene: the fields the selection and the
+    /// decision read, at the login spot so every box sits on the parcel. The
+    /// group-deeded box's last owner is the stranger, so the group-deeded
+    /// item-owner rule (CreateItemForObject 748-756) has something to say.
+    fn return_part(id: u128, owner: Uuid, group: Uuid, last_owner: Uuid) -> crate::ObjectPart {
+        use crate::xml::blank_part;
+        use ferroan_types::{PERM_ALL_AND_EXPORT, PERM_MOVE, PERM_TRANSFER};
+
+        let mut part = blank_part();
+        part.uuid = Uuid::from_u128(id);
+        part.owner_id = owner;
+        part.group_id = group;
+        part.last_owner_id = last_owner;
+        part.name = format!("Box {id:x}");
+        part.owner_mask = PERM_ALL_AND_EXPORT;
+        part.base_mask = PERM_ALL_AND_EXPORT;
+        part.next_owner_mask = PERM_MOVE | PERM_TRANSFER;
+        part.shape.pcode = 9;
+        part.group_position = [128.0, 128.0, 25.0];
+        part
+    }
+
+    /// The return scene: the region's one parcel under `parcel_owner`, five
+    /// stored boxes at the login spot — the owner's, a stranger's, the
+    /// group-deeded box, the group-set box and the plain box — and the three
+    /// viewers attached and logged in. `group_owned` deeds the parcel to
+    /// `R_GROUP`, the way the sequence tests need; `setup` adjusts the map
+    /// (the estate) before the frame reads it. Returns the frame, the feeds
+    /// in `[R_OWNER, R_STRANGER, R_ACTOR]` order, the take inbox and the five
+    /// roots in `[own, guest, deeded, set, plain]` order. The parcel's local
+    /// id is the cover's 1.
+    fn return_scene(
+        parcel_owner: Uuid,
+        group_owned: bool,
+        setup: impl FnOnce(&crate::parcels::ParcelMap),
+    ) -> (
+        TerrainFrame,
+        [Arc<crate::terse::ViewerFeed>; 3],
+        crate::take::TakeInbox,
+        [u32; 5],
+    ) {
+        use crate::ObjectGroup;
+
+        let owner = Uuid::from_u128(R_OWNER);
+        let stranger = Uuid::from_u128(R_STRANGER);
+        let actor = Uuid::from_u128(R_ACTOR);
+        let deeder = Uuid::from_u128(R_DEEDER);
+        let group = Uuid::from_u128(R_GROUP);
+        let other_group = Uuid::from_u128(R_OTHER_GROUP);
+
+        let mut map = crate::parcels::test_parcel_cover(
+            parcel_owner,
+            1 | 2 | 8 | (1 << 13) | (1 << 27) | (1 << 29),
+        );
+        if group_owned {
+            let mut parcel = map.parcels()[0].clone();
+            parcel.owner = group;
+            parcel.group = group;
+            parcel.group_owned = true;
+            map = map
+                .replaced(parcel.local_id, parcel)
+                .expect("the row swaps");
+        }
+        setup(&map);
+        let groups = vec![
+            ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![return_part(0x41, owner, Uuid::nil(), owner)],
+            },
+            ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![return_part(0x42, stranger, Uuid::nil(), stranger)],
+            },
+            ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![return_part(0x43, group, group, stranger)],
+            },
+            ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![return_part(0x44, deeder, group, deeder)],
+            },
+            ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![return_part(0x45, deeder, other_group, deeder)],
+            },
+        ];
+        let frame = TerrainFrame::with_object_settings(
+            None,
+            Some(map),
+            Arc::new(groups),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            String::new(),
+            default_jolt_config().unwrap(),
+        )
+        .unwrap();
+        let feeds = [
+            attach(&frame, owner).1,
+            attach(&frame, stranger).1,
+            attach(&frame, actor).1,
+        ];
+        for agent in [owner, stranger, actor] {
+            login(&frame, agent, pose_at([128.0, 128.0, 25.0]));
+        }
+        let inbox = frame.take_inbox().unwrap();
+        for feed in &feeds {
+            drain_feed(feed);
+        }
+        let roots = [
+            take_local(&frame, 0x41),
+            take_local(&frame, 0x42),
+            take_local(&frame, 0x43),
+            take_local(&frame, 0x44),
+            take_local(&frame, 0x45),
+        ];
+        (frame, feeds, inbox, roots)
+    }
+
+    /// Every job the inbox holds, in order.
+    fn return_jobs(inbox: &mut crate::take::TakeInbox) -> Vec<crate::take::TakeJob> {
+        let mut jobs = Vec::new();
+        while let Ok(job) = inbox.try_recv() {
+            jobs.push(job);
+        }
+        jobs
+    }
+
+    /// The roots a job carries, in job order.
+    fn job_roots(job: &crate::take::TakeJob) -> Vec<u32> {
+        job.groups
+            .iter()
+            .map(|group| group.parts[0].local_id)
+            .collect()
+    }
+
+    /// The immediate and delayed kills of several roots, counted in one drain:
+    /// [`take_kills`] empties the feed on its first call, so a multi-root
+    /// test counts its roots together rather than root by root.
+    fn take_kills_multi(feed: &crate::terse::ViewerFeed, roots: &[u32]) -> Vec<(usize, usize)> {
+        use crate::terse::ViewerUpdate;
+        let mut immediate = vec![0usize; roots.len()];
+        let mut delayed = vec![0usize; roots.len()];
+        loop {
+            let batch = feed.take_avatar_packets(64);
+            if batch.is_empty() {
+                break;
+            }
+            for packet in &batch {
+                if let AvatarPacket::Kill(ids) = packet {
+                    for (index, root) in roots.iter().enumerate() {
+                        if ids.contains(root) {
+                            immediate[index] += 1;
+                        }
+                    }
+                }
+            }
+        }
+        feed.begin_update_pass();
+        while let Some(update) = feed.take_update() {
+            if let ViewerUpdate::Kill { local_id } = update {
+                for (index, root) in roots.iter().enumerate() {
+                    if local_id == *root {
+                        delayed[index] += 1;
+                    }
+                }
+            }
+        }
+        roots
+            .iter()
+            .zip(immediate)
+            .zip(delayed)
+            .map(|((_, immediate), delayed)| (immediate, delayed))
+            .collect()
+    }
+
+    /// The owner return end to end (Q657): the parcel path selects the parcel
+    /// owner's box under the Owner type, the decision keeps it for its owner
+    /// (1706-1707), and the box leaves on one Return job — the packet's zero
+    /// destination, the object's owner as the item's owner, the Lost and Found
+    /// folder, both kills and the scene removal the delete block runs.
+    #[test]
+    fn the_owner_return_leaves_the_parcel_owners_box_on_a_return_job() {
+        use crate::parcels::returning::RETURN_TYPE_OWNER;
+
+        let owner = Uuid::from_u128(R_OWNER);
+        let (frame, feeds, mut inbox, roots) = return_scene(owner, false, |_| {});
+        frame
+            .parcel_return_objects(owner, 1, RETURN_TYPE_OWNER, Vec::new(), Vec::new())
+            .unwrap();
+        let _ = frames(&frame);
+        let mut jobs = return_jobs(&mut inbox);
+        assert_eq!(jobs.len(), 1);
+        {
+            let job = &jobs[0];
+            assert_eq!(job.agent, owner);
+            assert_eq!(job.action, crate::take::DerezAction::Return);
+            assert_eq!(job.destination, Uuid::nil());
+            assert_eq!(job_roots(job), vec![roots[0]]);
+        }
+        let bundles = jobs.remove(0).bundles(false);
+        assert_eq!(bundles.len(), 1);
+        assert_eq!(bundles[0].item_owner, owner);
+        assert_eq!(bundles[0].folder, crate::take::FolderSpec::LostAndFound);
+        for feed in &feeds {
+            assert_eq!(take_kills(feed, roots[0]), (1, 1));
+        }
+        assert!(frame.objects.describe(roots[0]).is_none());
+        // The stranger's box never entered the selection.
+        assert!(frame.objects.describe(roots[1]).is_some());
+    }
+
+    /// The stranger's Owner-type return: the selection picks the parcel
+    /// owner's box, the decision strips it — the stranger owns neither the box
+    /// nor the land, and the land is not group-owned (1778-1780) — and the
+    /// parcel path skips the refused list silently (1981-1986): no job, no
+    /// kill, the box stays.
+    #[test]
+    fn the_strangers_owner_return_is_refused_silently() {
+        use crate::parcels::returning::RETURN_TYPE_OWNER;
+
+        let owner = Uuid::from_u128(R_OWNER);
+        let stranger = Uuid::from_u128(R_STRANGER);
+        let (frame, feeds, mut inbox, roots) = return_scene(owner, false, |_| {});
+        frame
+            .parcel_return_objects(stranger, 1, RETURN_TYPE_OWNER, Vec::new(), Vec::new())
+            .unwrap();
+        let _ = frames(&frame);
+        assert!(return_jobs(&mut inbox).is_empty());
+        for feed in &feeds {
+            assert_eq!(take_kills(feed, roots[0]), (0, 0));
+        }
+        assert!(frame.objects.describe(roots[0]).is_some());
+    }
+
+    /// The group-owned sequence (Q657), each powers case on its own frame:
+    /// the List type selects the deeded, set and plain boxes, every owner's
+    /// list faces the decision, and the section 5 answer to question 14
+    /// changes which bit each box needs — the pin (TB222) stacks all three
+    /// checks on the group-deeded box, Ferroan asks `ReturnGroupOwned` alone
+    /// (docs/found/Q657.md). The deeded box's item belongs to its last owner,
+    /// the group-deeded rule (CreateItemForObject 748-756); the set and plain
+    /// boxes' items belong to their owner.
+    #[test]
+    fn the_group_land_sequence_needs_its_own_bit_per_box() {
+        use crate::parcels::returning::{
+            POWER_RETURN_GROUP_OWNED, POWER_RETURN_GROUP_SET, POWER_RETURN_NON_GROUP,
+            RETURN_TYPE_LIST,
+        };
+
+        let actor = Uuid::from_u128(R_ACTOR);
+        let stranger = Uuid::from_u128(R_STRANGER);
+        let deeder = Uuid::from_u128(R_DEEDER);
+        let group = Uuid::from_u128(R_GROUP);
+        let owners = vec![group, deeder];
+        let all = POWER_RETURN_GROUP_OWNED | POWER_RETURN_GROUP_SET | POWER_RETURN_NON_GROUP;
+
+        // (powers, the box indices each job carries, in job order): no
+        // membership refuses both lists (1741-1748); the group-owned bit
+        // leaves the deeded box alone; the group-set bit leaves the set box;
+        // the non-group bit leaves the plain box; every bit leaves all three,
+        // one job per owner list.
+        let cases: [(u64, Vec<Vec<usize>>); 5] = [
+            (0, Vec::new()),
+            (POWER_RETURN_GROUP_OWNED, vec![vec![2]]),
+            (POWER_RETURN_GROUP_SET, vec![vec![3]]),
+            (POWER_RETURN_NON_GROUP, vec![vec![4]]),
+            (all, vec![vec![2], vec![3, 4]]),
+        ];
+        for (powers, expected_boxes) in cases {
+            let (frame, feeds, mut inbox, roots) = return_scene(group, true, |_| {});
+            frame
+                .set_delete_rights(
+                    actor,
+                    DeleteRights {
+                        groups: HashMap::from([(group, powers)]),
+                        ..DeleteRights::default()
+                    },
+                )
+                .unwrap();
+            frame
+                .parcel_return_objects(actor, 1, RETURN_TYPE_LIST, owners.clone(), Vec::new())
+                .unwrap();
+            let _ = frames(&frame);
+            let observed: Vec<(Vec<u32>, Vec<crate::take::TakeBundle>)> = return_jobs(&mut inbox)
+                .into_iter()
+                .map(|job| {
+                    let roots = job_roots(&job);
+                    (roots, job.bundles(false))
+                })
+                .collect();
+            let expected: Vec<Vec<u32>> = expected_boxes
+                .iter()
+                .map(|boxes| boxes.iter().map(|box_index| roots[*box_index]).collect())
+                .collect();
+            assert_eq!(
+                observed
+                    .iter()
+                    .map(|(roots, _)| roots.clone())
+                    .collect::<Vec<_>>(),
+                expected,
+                "powers {powers:#x}"
+            );
+            let returned: std::collections::HashSet<u32> =
+                expected.iter().flatten().copied().collect();
+            for (roots, bundles) in &observed {
+                for bundle in bundles {
+                    let deeded = bundle.groups[0].parts[0].owner_id == group;
+                    assert_eq!(
+                        bundle.item_owner,
+                        if deeded { stranger } else { deeder },
+                        "powers {powers:#x}: the item's owner"
+                    );
+                    assert_eq!(
+                        bundle.folder,
+                        crate::take::FolderSpec::LostAndFound,
+                        "powers {powers:#x}: the folder"
+                    );
+                }
+                assert_eq!(
+                    roots.len(),
+                    bundles.iter().map(|b| b.groups.len()).sum::<usize>()
+                );
+            }
+            let mut expected_kills = vec![(0, 0); roots.len()];
+            for (index, root) in roots.iter().enumerate() {
+                if returned.contains(root) {
+                    expected_kills[index] = (1, 1);
+                }
+            }
+            for feed in &feeds {
+                assert_eq!(
+                    take_kills_multi(feed, &roots),
+                    expected_kills,
+                    "powers {powers:#x}"
+                );
+            }
+            for root in roots {
+                assert_eq!(
+                    frame.objects.describe(root).is_none(),
+                    returned.contains(&root),
+                    "powers {powers:#x}: the scene holds what the decision kept"
+                );
+            }
+        }
+    }
+
+    /// The List type: the packet's owner list selects the stranger's box, the
+    /// parcel owner's land ownership keeps it (1734-1735), and an empty owner
+    /// list selects nothing — the decision never runs.
+    #[test]
+    fn the_list_return_rides_the_packet_owners() {
+        use crate::parcels::returning::RETURN_TYPE_LIST;
+
+        let owner = Uuid::from_u128(R_OWNER);
+        let stranger = Uuid::from_u128(R_STRANGER);
+        let (frame, feeds, mut inbox, roots) = return_scene(owner, false, |_| {});
+        frame
+            .parcel_return_objects(owner, 1, RETURN_TYPE_LIST, vec![stranger], Vec::new())
+            .unwrap();
+        let _ = frames(&frame);
+        let jobs = return_jobs(&mut inbox);
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(job_roots(&jobs[0]), vec![roots[1]]);
+        for feed in &feeds {
+            assert_eq!(take_kills(feed, roots[1]), (1, 1));
+        }
+        assert!(frame.objects.describe(roots[1]).is_none());
+        frame
+            .parcel_return_objects(owner, 1, RETURN_TYPE_LIST, Vec::new(), Vec::new())
+            .unwrap();
+        let _ = frames(&frame);
+        assert!(return_jobs(&mut inbox).is_empty());
+    }
+
+    /// The `LocalID == -1` path: only return type 1 runs (2009-2014), the
+    /// task ids resolve to objects and group by owner (2016-2035), an unknown
+    /// id is logged and skipped, and each owner's list faces the decision
+    /// with no parcel (2043) — the actor's own box leaves on the owner rule,
+    /// the stranger's box is refused over land the actor does not own, and
+    /// the refusal logs the count instead of the pin's throw
+    /// (docs/found/Q657.md). Any other return type refuses the whole packet.
+    #[test]
+    fn the_minus_one_path_returns_the_named_boxes_and_refuses_the_rest() {
+        use crate::parcels::returning::{RETURN_TYPE_OWNER, RETURN_TYPE_SPECIFIC};
+
+        let owner = Uuid::from_u128(R_OWNER);
+        let deeder = Uuid::from_u128(R_DEEDER);
+        // The parcel belongs to the deeder: the actor owns the land nowhere,
+        // so the stranger's box faces the non-group refusal (1778-1780).
+        let (frame, feeds, mut inbox, roots) = return_scene(deeder, false, |_| {});
+        frame
+            .parcel_return_objects(
+                owner,
+                -1,
+                RETURN_TYPE_SPECIFIC,
+                Vec::new(),
+                vec![
+                    Uuid::from_u128(0x41),
+                    Uuid::from_u128(0x42),
+                    Uuid::from_u128(0x99),
+                ],
+            )
+            .unwrap();
+        let _ = frames(&frame);
+        let jobs = return_jobs(&mut inbox);
+        assert_eq!(
+            jobs.len(),
+            1,
+            "the actor's own box rides; the stranger's refusal and the unknown id do not"
+        );
+        assert_eq!(job_roots(&jobs[0]), vec![roots[0]]);
+        let watched = [roots[0], roots[1]];
+        for feed in &feeds {
+            assert_eq!(take_kills_multi(feed, &watched), vec![(1, 1), (0, 0)]);
+        }
+        assert!(frame.objects.describe(roots[0]).is_none());
+        assert!(frame.objects.describe(roots[1]).is_some(), "refused");
+
+        // The type gate: any other return type refuses the whole packet,
+        // even the actor's own box (2009-2014).
+        let (frame2, feeds2, mut inbox2, roots2) = return_scene(deeder, false, |_| {});
+        frame2
+            .parcel_return_objects(
+                owner,
+                -1,
+                RETURN_TYPE_OWNER,
+                Vec::new(),
+                vec![Uuid::from_u128(0x41)],
+            )
+            .unwrap();
+        let _ = frames(&frame2);
+        assert!(return_jobs(&mut inbox2).is_empty());
+        for feed in &feeds2 {
+            assert_eq!(take_kills(feed, roots2[0]), (0, 0));
+        }
+        assert!(frame2.objects.describe(roots2[0]).is_some());
+    }
+
+    /// One stored box with one linked child at the login spot, the parcel
+    /// under `parcel_owner` and the owner viewer attached and logged in: the
+    /// shape the link-child test needs, where [`return_scene`]'s five boxes
+    /// are single-part. Returns the frame, the owner's feed, the take inbox
+    /// and the root's local id.
+    fn linked_return_scene(
+        parcel_owner: Uuid,
+    ) -> (
+        TerrainFrame,
+        Arc<crate::terse::ViewerFeed>,
+        crate::take::TakeInbox,
+        u32,
+    ) {
+        use crate::ObjectGroup;
+
+        let owner = Uuid::from_u128(R_OWNER);
+        let map = crate::parcels::test_parcel_cover(
+            parcel_owner,
+            1 | 2 | 8 | (1 << 13) | (1 << 27) | (1 << 29),
+        );
+        let groups = vec![ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![
+                return_part(0x41, owner, Uuid::nil(), owner),
+                return_part(0x51, owner, Uuid::nil(), owner),
+            ],
+        }];
+        let frame = TerrainFrame::with_object_settings(
+            None,
+            Some(map),
+            Arc::new(groups),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            String::new(),
+            default_jolt_config().unwrap(),
+        )
+        .unwrap();
+        let feed = attach(&frame, owner).1;
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+        let inbox = frame.take_inbox().unwrap();
+        drain_feed(&feed);
+        let root = take_local(&frame, 0x41);
+        (frame, feed, inbox, root)
+    }
+
+    /// The pin's task lookup answers the group itself and nothing else: the
+    /// graph's entity map holds groups and presences, no parts
+    /// (`SceneGraph.cs` 501-508, 1228-1233), so a link child's uuid
+    /// resolves to null exactly as an unknown uuid does, and the handler
+    /// logs an unknown object and skips the id (`LandManagementModule.cs`
+    /// 2019-2035, the log at 2033). The stored uuid map does hold children,
+    /// so `return_candidate_of_uuid` refuses a child instead of riding
+    /// through to its root — the task ids are packet input, and the pin
+    /// makes no viewer assumption. This test drives the real path, the
+    /// packet's task list through `parcel_return_objects` over a linked
+    /// box; the second list proves the skip lets the rest ride, the
+    /// refusal's own lesson (TB356).
+    #[test]
+    fn the_minus_one_return_path_skips_a_link_child_s_uuid() {
+        use crate::parcels::returning::RETURN_TYPE_SPECIFIC;
+
+        let owner = Uuid::from_u128(R_OWNER);
+        let deeder = Uuid::from_u128(R_DEEDER);
+        let (frame, feed, mut inbox, root) = linked_return_scene(deeder);
+        let child = take_local(&frame, 0x51);
+        assert_ne!(root, child, "the box is a linkset, not two solos");
+
+        // The child's uuid alone: the pin's null skips it, and nothing
+        // leaves.
+        frame
+            .parcel_return_objects(
+                owner,
+                -1,
+                RETURN_TYPE_SPECIFIC,
+                Vec::new(),
+                vec![Uuid::from_u128(0x51)],
+            )
+            .unwrap();
+        let _ = frames(&frame);
+        assert!(
+            return_jobs(&mut inbox).is_empty(),
+            "a link child's uuid skips, as the pin's null does"
+        );
+        assert_eq!(take_kills(&feed, root), (0, 0), "the box stays");
+        assert!(frame.objects.describe(root).is_some());
+        assert!(frame.objects.describe(child).is_some());
+
+        // The mixed list: the child still skips and the root's uuid rides
+        // behind it.
+        frame
+            .parcel_return_objects(
+                owner,
+                -1,
+                RETURN_TYPE_SPECIFIC,
+                Vec::new(),
+                vec![Uuid::from_u128(0x51), Uuid::from_u128(0x41)],
+            )
+            .unwrap();
+        let _ = frames(&frame);
+        let jobs = return_jobs(&mut inbox);
+        assert_eq!(
+            jobs.len(),
+            1,
+            "the root's uuid rides behind the skipped child"
+        );
+        assert_eq!(job_roots(&jobs[0]), vec![root]);
+        assert!(frame.objects.describe(root).is_none());
+        assert_eq!(take_kills(&feed, root), (1, 1));
+    }
+
+    /// A refused owner list comes first in the task order and the actor's own
+    /// list rides behind it: the pin's refusal log indexes the list the
+    /// decision just emptied and throws while formatting it
+    /// (`LandManagementModule.cs` 2051-2053, TB356), so the fixture's
+    /// `minus-one-refused-then-kept` records the throw before any call — the
+    /// iteration never reaches the actor's box. Ferroan logs the refusal and
+    /// the later list still leaves (docs/found/Q657.md): this is the one
+    /// observation a stop-at-first-refusal implementation cannot match. The
+    /// refusal line's own count is not asserted here — it is emitted on the
+    /// frame thread, which the thread-local capturing subscribers reach only
+    /// when the work runs on the test thread (`terrain_save.rs`'s comment
+    /// records that boundary and why a global install is not the answer).
+    #[test]
+    fn a_refused_list_first_does_not_stop_the_return_behind_it() {
+        use crate::parcels::returning::RETURN_TYPE_SPECIFIC;
+
+        let owner = Uuid::from_u128(R_OWNER);
+        let deeder = Uuid::from_u128(R_DEEDER);
+        // The parcel belongs to the deeder, as in the test above: the
+        // stranger's box faces the non-group refusal (1778-1780) and the
+        // actor's own box stays on the owner rule.
+        let (frame, feeds, mut inbox, roots) = return_scene(deeder, false, |_| {});
+        frame
+            .parcel_return_objects(
+                owner,
+                -1,
+                RETURN_TYPE_SPECIFIC,
+                Vec::new(),
+                vec![Uuid::from_u128(0x42), Uuid::from_u128(0x41)],
+            )
+            .unwrap();
+        let _ = frames(&frame);
+        let jobs = return_jobs(&mut inbox);
+        assert_eq!(
+            jobs.len(),
+            1,
+            "the later list rides even though the first was refused"
+        );
+        assert_eq!(job_roots(&jobs[0]), vec![roots[0]]);
+        let watched = [roots[0], roots[1]];
+        for feed in &feeds {
+            assert_eq!(take_kills_multi(feed, &watched), vec![(1, 1), (0, 0)]);
+        }
+        assert!(frame.objects.describe(roots[0]).is_none());
+        assert!(frame.objects.describe(roots[1]).is_some(), "refused");
+    }
+
+    /// The -1 branch decides under the box's live position, as the pin does:
+    /// `CanReturnObjects(null, …)` resolves the land under the group's
+    /// `AbsolutePosition` (`PermissionsModule.cs` 1718-1722 at Pin10), and
+    /// the resolver reads the posed override the way `return_candidates`
+    /// does — `view` merges `runtime.posed` — so a stranger's box refused
+    /// where it was stored (a third party's land, no group, 1778-1780)
+    /// leaves once its owner moves it onto the actor's land. This is the one
+    /// observation a stored-position resolver cannot match, and the test
+    /// pins the read against that regression
+    /// ([docs/found/Q657.md](../../../docs/found/Q657.md)).
+    #[test]
+    fn a_minus_one_return_decides_under_the_moved_box_s_live_position() {
+        use crate::parcels::returning::RETURN_TYPE_SPECIFIC;
+
+        let agent = Uuid::from_u128(R_OWNER);
+        let stranger = Uuid::from_u128(R_STRANGER);
+        let third_party = Uuid::from_u128(R_DEEDER);
+        // The actor's band west of 128 m, a third party's east of it, so the
+        // stranger's box faces the land-owner rule at one position and the
+        // no-group refusal at the other.
+        let flags = 1 | 2 | 8 | (1 << 13) | (1 << 27) | (1 << 29);
+        let map = crate::parcels::test_parcel_bands(&[
+            crate::parcels::ParcelBand {
+                min_x: 0,
+                max_x: 128,
+                owner: agent,
+                group: Uuid::nil(),
+                flags,
+                name: "actor west".into(),
+            },
+            crate::parcels::ParcelBand {
+                min_x: 128,
+                max_x: 256,
+                owner: third_party,
+                group: Uuid::nil(),
+                flags,
+                name: "third party east".into(),
+            },
+        ]);
+        let mut part = return_part(0x51, stranger, Uuid::nil(), stranger);
+        part.group_position = [200.0, 128.0, 25.0];
+        let frame = TerrainFrame::with_object_settings(
+            None,
+            Some(map),
+            Arc::new(vec![crate::ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![part],
+            }]),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            String::new(),
+            default_jolt_config().unwrap(),
+        )
+        .unwrap();
+        let (_agent_id, _agent_feed, _agent_wake) = attach(&frame, agent);
+        let (_stranger_id, _stranger_feed, _stranger_wake) = attach(&frame, stranger);
+        login(&frame, agent, pose_at([64.0, 128.0, 25.0]));
+        login(&frame, stranger, pose_at([200.0, 128.0, 25.0]));
+        let mut inbox = frame.take_inbox().unwrap();
+        let stored_id = take_local(&frame, 0x51);
+
+        // Where it was stored — the third party's land, no group — the
+        // decision refuses and the box stays (1778-1780).
+        frame
+            .parcel_return_objects(
+                agent,
+                -1,
+                RETURN_TYPE_SPECIFIC,
+                Vec::new(),
+                vec![Uuid::from_u128(0x51)],
+            )
+            .unwrap();
+        let _ = frames(&frame);
+        assert!(return_jobs(&mut inbox).is_empty(), "refused where stored");
+        assert!(frame.objects.describe(stored_id).is_some());
+
+        // The stranger moves their own box onto the actor's land; the
+        // decision follows the live position and the box leaves.
+        let placed = [64.0, 128.0, 25.0];
+        frame
+            .object_change(stranger, vec![prim_edit(stored_id, 1, placed)])
+            .unwrap();
+        wait_until(&frame, |frame| {
+            frame.objects.view(stored_id).unwrap().part.group_position == placed
+        });
+        frame
+            .parcel_return_objects(
+                agent,
+                -1,
+                RETURN_TYPE_SPECIFIC,
+                Vec::new(),
+                vec![Uuid::from_u128(0x51)],
+            )
+            .unwrap();
+        let _ = frames(&frame);
+        let jobs = return_jobs(&mut inbox);
+        assert_eq!(jobs.len(), 1, "the moved box rides on the actor's land");
+        assert_eq!(job_roots(&jobs[0]), vec![stored_id]);
+        assert!(frame.objects.describe(stored_id).is_none());
+    }
+
+    /// A full copy queue refuses a return's job the way it refuses a take's:
+    /// the prim stays, no job rides, no viewer is told to kill it, and
+    /// `region.take-jobs` reports. The return's ordering is the pin's and the
+    /// derez path's — the per-candidate adjust runs before the single
+    /// enqueue (`Scene.Inventory.cs` 2924 ahead of 2962–2966 and the Return
+    /// case), so the adjust's recalculated flags and their queued full update
+    /// remain on the refusal, at the CRC the adjust advanced; what the refusal
+    /// strips is the next-owner narrowing, which the shared reservation lands
+    /// on the live part only once the job is in
+    /// (`a_full_take_queue_refuses_before_any_kill` asserts the same shape on
+    /// the take side, and a Return arms no narrowing at all).
+    #[test]
+    fn a_full_queue_refuses_the_return_and_keeps_the_adjust_s_update() {
+        use crate::parcels::returning::RETURN_TYPE_SPECIFIC;
+
+        let _limits = crate::parcels::limits_lock();
+        let owner = Uuid::from_u128(R_OWNER);
+        let stranger = Uuid::from_u128(R_STRANGER);
+        let deeder = Uuid::from_u128(R_DEEDER);
+        let (frame, feeds, mut inbox, roots) = return_scene(deeder, false, |_| {});
+        let crc_before = take_wire_crc(&frame, roots[0]);
+        let mask_before = frame.objects.view(roots[0]).unwrap().part.next_owner_mask;
+        // Sixteen stranger take-copies of the stranger's own box fill the
+        // queue; a take-copy leaves the prim, so the same filler rides again.
+        for _ in 0..TAKE_JOBS {
+            frame
+                .derez_take(stranger, true, Uuid::nil(), vec![roots[1]])
+                .unwrap();
+            let _ = frames(&frame);
+        }
+        assert_eq!(
+            frame.take_waiting.load(Ordering::Acquire),
+            TAKE_JOBS,
+            "the sixteen reservations hold the queue count"
+        );
+        let before = crate::parcels::limit_hits("region.take-jobs", "refuse");
+        // The owner's return of the owner's own box now refuses at the
+        // reservation, before any snapshot.
+        frame
+            .parcel_return_objects(
+                owner,
+                -1,
+                RETURN_TYPE_SPECIFIC,
+                Vec::new(),
+                vec![Uuid::from_u128(0x41)],
+            )
+            .unwrap();
+        let _ = frames(&frame);
+        assert!(
+            crate::parcels::limit_hits("region.take-jobs", "refuse") > before,
+            "the refusal reports the bound"
+        );
+        let jobs = return_jobs(&mut inbox);
+        assert_eq!(
+            jobs.len(),
+            TAKE_JOBS,
+            "the sixteen fillers remain and the return added nothing"
+        );
+        assert!(
+            jobs.iter()
+                .all(|job| !matches!(job.action, crate::take::DerezAction::Return)),
+            "no return job rides"
+        );
+        assert!(frame.objects.describe(roots[0]).is_some(), "the box stays");
+        for feed in &feeds {
+            assert_eq!(take_kills(feed, roots[0]), (0, 0));
+        }
+        // The refusal strips no narrowing: the mask is the fixture's, and the
+        // pending update is the adjust's, at the CRC the adjust advanced.
+        assert_eq!(
+            frame.objects.view(roots[0]).unwrap().part.next_owner_mask,
+            mask_before
+        );
+        assert_eq!(take_wire_crc(&frame, roots[0]), crc_before.wrapping_add(1));
+    }
+
+    /// A part-filled queue admits a return's lists per list, the way the pin
+    /// queues each admitted list on its unbounded `ConcurrentQueue`: fifteen
+    /// of the sixteen take-copies leave one slot free, and a two-owner
+    /// return's first list — the first-seen owner's, the actor's own box —
+    /// rides the last slot while the stranger's list refuses at the
+    /// reservation and reports the bound (`region.take-jobs`). The pin
+    /// returns every list; the bound is Ferroan's, and this is the case that
+    /// tells per-list admission from a whole-packet one
+    /// ([docs/found/Q657.md](../../../docs/found/Q657.md)).
+    #[test]
+    fn a_part_filled_queue_admits_the_return_lists_that_fit() {
+        use crate::parcels::returning::RETURN_TYPE_SPECIFIC;
+
+        let _limits = crate::parcels::limits_lock();
+        let owner = Uuid::from_u128(R_OWNER);
+        let stranger = Uuid::from_u128(R_STRANGER);
+        let (frame, _feeds, mut inbox, roots) = return_scene(owner, false, |_| {});
+        // Fifteen stranger take-copies of the stranger's own box: a
+        // take-copy leaves the prim, so the same filler rides again, and one
+        // slot of the sixteen stays free.
+        for _ in 0..(TAKE_JOBS - 1) {
+            frame
+                .derez_take(stranger, true, Uuid::nil(), vec![roots[1]])
+                .unwrap();
+            let _ = frames(&frame);
+        }
+        assert_eq!(
+            frame.take_waiting.load(Ordering::Acquire),
+            TAKE_JOBS - 1,
+            "fifteen reservations hold the queue, one slot free"
+        );
+        let before = crate::parcels::limit_hits("region.take-jobs", "refuse");
+        // The actor's return of two boxes — his own and the stranger's, on
+        // his own parcel — both lists admitted by the decision, asking two
+        // slots: the first list rides the last slot, the second refuses.
+        frame
+            .parcel_return_objects(
+                owner,
+                -1,
+                RETURN_TYPE_SPECIFIC,
+                Vec::new(),
+                vec![Uuid::from_u128(0x41), Uuid::from_u128(0x42)],
+            )
+            .unwrap();
+        let _ = frames(&frame);
+        assert!(
+            crate::parcels::limit_hits("region.take-jobs", "refuse") > before,
+            "the refused list reports the bound"
+        );
+        let jobs = return_jobs(&mut inbox);
+        assert_eq!(
+            jobs.len(),
+            TAKE_JOBS,
+            "the fifteen fillers and the one list that fits"
+        );
+        let returns: Vec<&crate::take::TakeJob> = jobs
+            .iter()
+            .filter(|job| matches!(job.action, crate::take::DerezAction::Return))
+            .collect();
+        assert_eq!(returns.len(), 1, "only the fitting list rides");
+        assert_eq!(job_roots(returns[0]), vec![roots[0]]);
+        assert!(
+            frame.objects.describe(roots[0]).is_none(),
+            "the first list's box left"
+        );
+        assert!(
+            frame.objects.describe(roots[1]).is_some(),
+            "the refused list's box stays"
+        );
+    }
+
+    /// An unknown parcel local id answers nothing (1998-2003): no job, every
+    /// box stays.
+    #[test]
+    fn an_unknown_parcel_local_id_answers_nothing() {
+        use crate::parcels::returning::RETURN_TYPE_OWNER;
+
+        let owner = Uuid::from_u128(R_OWNER);
+        let (frame, feeds, mut inbox, roots) = return_scene(owner, false, |_| {});
+        frame
+            .parcel_return_objects(owner, 99, RETURN_TYPE_OWNER, Vec::new(), Vec::new())
+            .unwrap();
+        let _ = frames(&frame);
+        assert!(return_jobs(&mut inbox).is_empty());
+        for feed in &feeds {
+            assert_eq!(take_kills(feed, roots[0]), (0, 0));
+        }
+        assert!(frame.objects.describe(roots[0]).is_some());
+    }
+
+    /// The attachment rule: the decision removes an attached box before any
+    /// land rule (1700-1704), so the owner's own attached box never leaves —
+    /// no job, no kill, the box stays.
+    #[test]
+    fn an_attached_box_never_leaves_through_the_return() {
+        use crate::parcels::returning::RETURN_TYPE_OWNER;
+
+        let owner = Uuid::from_u128(R_OWNER);
+        let (frame, feeds, mut inbox, roots) = return_scene(owner, false, |_| {});
+        frame.objects.set_attachment(roots[0], 4);
+        assert!(frame.objects.describe(roots[0]).expect("facts").attachment);
+        frame
+            .parcel_return_objects(owner, 1, RETURN_TYPE_OWNER, Vec::new(), Vec::new())
+            .unwrap();
+        let _ = frames(&frame);
+        assert!(return_jobs(&mut inbox).is_empty());
+        for feed in &feeds {
+            assert_eq!(take_kills(feed, roots[0]), (0, 0));
+        }
+        assert!(frame.objects.describe(roots[0]).is_some());
+    }
+
+    /// The bypass mode answers before any rule (1687): with the region's
+    /// permissions bypassed, the stranger returns the parcel owner's box —
+    /// the selection still runs, the decision does not refuse.
+    #[test]
+    fn the_bypass_mode_answers_before_any_rule() {
+        use crate::parcels::returning::RETURN_TYPE_OWNER;
+
+        let owner = Uuid::from_u128(R_OWNER);
+        let stranger = Uuid::from_u128(R_STRANGER);
+        let (frame, feeds, mut inbox, roots) = return_scene(owner, false, |_| {});
+        frame
+            .set_edit_permissions(PermissionMode::Bypass)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        frame
+            .parcel_return_objects(stranger, 1, RETURN_TYPE_OWNER, Vec::new(), Vec::new())
+            .unwrap();
+        let _ = frames(&frame);
+        let jobs = return_jobs(&mut inbox);
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(job_roots(&jobs[0]), vec![roots[0]]);
+        assert_eq!(jobs[0].agent, stranger, "the returner is the stranger");
+        for feed in &feeds {
+            assert_eq!(take_kills(feed, roots[0]), (1, 1));
+        }
+        assert!(frame.objects.describe(roots[0]).is_none());
+    }
+
+    /// The estate manager is privileged (1692, `IsEstateManager` 674-681):
+    /// the manager returns every box the Other type selects over the owner's
+    /// parcel — one job per owner list, the selection's first-seen order.
+    #[test]
+    fn the_estate_manager_returns_every_selected_box() {
+        use crate::parcels::returning::RETURN_TYPE_OTHER;
+
+        let owner = Uuid::from_u128(R_OWNER);
+        let actor = Uuid::from_u128(R_ACTOR);
+        let (frame, feeds, mut inbox, roots) = return_scene(owner, false, |map| {
+            map.set_estate(Some(owner), vec![actor], false);
+        });
+        frame
+            .parcel_return_objects(actor, 1, RETURN_TYPE_OTHER, Vec::new(), Vec::new())
+            .unwrap();
+        let _ = frames(&frame);
+        let jobs = return_jobs(&mut inbox);
+        assert_eq!(
+            jobs.iter().map(job_roots).collect::<Vec<_>>(),
+            vec![vec![roots[1]], vec![roots[2]], vec![roots[3], roots[4]],],
+            "the stranger's, the group's and the deeder's boxes, in first-seen order"
+        );
+        let watched = [roots[0], roots[1], roots[2], roots[3], roots[4]];
+        let expected = vec![(0, 0), (1, 1), (1, 1), (1, 1), (1, 1)];
+        for feed in &feeds {
+            assert_eq!(take_kills_multi(feed, &watched), expected);
+        }
+        assert!(frame.objects.describe(roots[0]).is_some());
+        for root in [roots[1], roots[2], roots[3], roots[4]] {
+            assert!(frame.objects.describe(root).is_none());
+        }
+    }
+
+    /// The god input: `sp.IsGod` rides the viewer's rights, and a god leaves
+    /// every box the selection picks, on land he owns nowhere (1692, 1706).
+    #[test]
+    fn a_god_return_keeps_every_selected_box() {
+        use crate::parcels::returning::RETURN_TYPE_OTHER;
+
+        let owner = Uuid::from_u128(R_OWNER);
+        let actor = Uuid::from_u128(R_ACTOR);
+        let (frame, feeds, mut inbox, roots) = return_scene(owner, false, |_| {});
+        frame
+            .set_delete_rights(
+                actor,
+                DeleteRights {
+                    is_god: true,
+                    ..DeleteRights::default()
+                },
+            )
+            .unwrap();
+        frame
+            .parcel_return_objects(actor, 1, RETURN_TYPE_OTHER, Vec::new(), Vec::new())
+            .unwrap();
+        let _ = frames(&frame);
+        let jobs = return_jobs(&mut inbox);
+        assert_eq!(jobs.len(), 3);
+        let watched = [roots[0], roots[1], roots[2], roots[3], roots[4]];
+        let expected = vec![(0, 0), (1, 1), (1, 1), (1, 1), (1, 1)];
+        for feed in &feeds {
+            assert_eq!(take_kills_multi(feed, &watched), expected);
+        }
+        for root in [roots[1], roots[2], roots[3], roots[4]] {
+            assert!(frame.objects.describe(root).is_none());
+        }
+    }
+
     /// A stored scene of four boxes for the take tests: the owner's own default
     /// box, a stranger's copyable box, a stranger's locked box and a linked
     /// pair. Every feed is drained, and the take inbox is in hand.
@@ -42975,6 +45544,91 @@ mod tests {
 
     fn estate(owner: Uuid) -> crate::parcels::ParcelMap {
         crate::parcels::ParcelMap::test_cover(owner, 1 | 2 | 8 | (1 << 13) | (1 << 27) | (1 << 29))
+    }
+
+    /// Q740: the `refreshmapvisibility` case's success path through the
+    /// frame. The first command of the process regenerates (the pin's
+    /// `Double.MinValue` start, LLClientView.cs 11015), alerts
+    /// `Terrain map generated` (11314) and counts the regeneration; a
+    /// second command — a second client's, on the one shared cooldown —
+    /// inside the two-minute wait alerts the wait text (11308) and
+    /// regenerates nothing.
+    #[test]
+    fn the_refresh_command_regenerates_once_and_holds_the_wait() {
+        let mut scene = object_scene(vec![], crate::culling::settings(false, false, 5000.0, 32.0));
+        let first = Uuid::from_u128(0x740_0001);
+        let second = Uuid::from_u128(0x740_0002);
+        let first_feed = open_stored_viewer(&mut scene, first);
+        let second_feed = open_stored_viewer(&mut scene, second);
+        let _ = first_feed.take_avatar_packets(usize::MAX);
+        let _ = second_feed.take_avatar_packets(usize::MAX);
+
+        apply(Inbound::RefreshMapVisibility { agent: first }, &mut scene);
+        assert_eq!(
+            alert_texts(&first_feed),
+            vec![crate::map_refresh::GENERATED.to_owned()]
+        );
+        assert_eq!(scene.maptile_regenerations, 1);
+
+        // The shared cooldown: the second client's command inside the wait
+        // answers the wait text, and the regeneration count stands.
+        apply(Inbound::RefreshMapVisibility { agent: second }, &mut scene);
+        assert_eq!(
+            alert_texts(&second_feed),
+            vec![crate::map_refresh::COOLDOWN.to_owned()]
+        );
+        assert_eq!(scene.maptile_regenerations, 1);
+        // And the first client is inside its own wait too.
+        apply(Inbound::RefreshMapVisibility { agent: first }, &mut scene);
+        assert_eq!(
+            alert_texts(&first_feed),
+            vec![crate::map_refresh::COOLDOWN.to_owned()]
+        );
+    }
+
+    /// Q740: the case's first check is the world map module's registration
+    /// (LLClientView.cs 11293-11298). A region whose `[Map]`/`[Startup]`
+    /// key names no module answers the missing-generator alert — the
+    /// misspelling included (11296) — whatever the cooldown holds, and
+    /// regenerates nothing.
+    #[test]
+    fn the_missing_module_alerts_before_the_cooldown() {
+        let mut scene = object_scene(vec![], crate::culling::settings(false, false, 5000.0, 32.0));
+        let agent = Uuid::from_u128(0x740_0003);
+        let feed = open_stored_viewer(&mut scene, agent);
+        let _ = feed.take_avatar_packets(usize::MAX);
+        scene.world_map = crate::map_refresh::WorldMapModule::new(false);
+        // The sentinel up and the wait passed both still answer the missing
+        // module: 11293 runs before 11299 and 11305.
+        scene.map_regen.set_last_for_test(f64::MAX);
+
+        apply(Inbound::RefreshMapVisibility { agent }, &mut scene);
+        assert_eq!(
+            alert_texts(&feed),
+            vec![crate::map_refresh::NOT_AVAILABLE.to_owned()]
+        );
+        assert_eq!(scene.maptile_regenerations, 0);
+    }
+
+    /// Q740: the sentinel's alert. A regeneration in progress — or an
+    /// earlier one that threw and left the sentinel up, the pin's
+    /// `RegenerateMaptileAndReregister` exception path (Scene.cs
+    /// 6493-6495) — answers `Terrain map generation still in progress`
+    /// (LLClientView.cs 11299-11303) and runs nothing.
+    #[test]
+    fn the_sentinel_answers_in_progress() {
+        let mut scene = object_scene(vec![], crate::culling::settings(false, false, 5000.0, 32.0));
+        let agent = Uuid::from_u128(0x740_0004);
+        let feed = open_stored_viewer(&mut scene, agent);
+        let _ = feed.take_avatar_packets(usize::MAX);
+        scene.map_regen.set_last_for_test(f64::MAX);
+
+        apply(Inbound::RefreshMapVisibility { agent }, &mut scene);
+        assert_eq!(
+            alert_texts(&feed),
+            vec![crate::map_refresh::IN_PROGRESS.to_owned()]
+        );
+        assert_eq!(scene.maptile_regenerations, 0);
     }
 
     /// A real ray onto another prim uses the hit point. An intersection flag

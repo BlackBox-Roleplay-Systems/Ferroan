@@ -200,16 +200,17 @@ pub use executor::{
 
 pub use error::Failure;
 pub use events::{
-    EVENT_QUEUE_DEPTH, EVENT_RETAIN, EventQueue, ListenPost, OTHER_ANSWER_LIMIT, POST_DATA_BYTES,
-    POST_KEY_BYTES, POST_MESSAGE_BYTES, POST_NAME_BYTES, PostRef, Posted, PostedEvent, PostedQueue,
-    RemoteDataPost, SessionPost,
+    DataserverPost, EVENT_QUEUE_DEPTH, EVENT_RETAIN, EventQueue, ListenPost, OTHER_ANSWER_LIMIT,
+    ObjectEvent, ObjectPost, POST_DATA_BYTES, POST_DATASERVER_BYTES, POST_DETECT_KEY_BYTES,
+    POST_DETECT_NAME_BYTES, POST_DETECT_RECORDS, POST_KEY_BYTES, POST_MESSAGE_BYTES,
+    POST_NAME_BYTES, PostRef, Posted, PostedEvent, PostedQueue, RemoteDataPost, SessionPost,
 };
 pub use functions::{
     IW_FORMAT_OVER_LIMIT_SHOUT, IwFormatOutcome, IwInt, IwList, IwListError, IwParseError,
     ListSortError, LslValue, dotnet_long_date, dotnet_long_time, iw_format_string_with,
     iw_list_includes_elements, iw_list_remove_duplicates, iw_list_remove_elements, iw_match_list,
     iw_parse_string2_list, iw_reverse_list, ll_list_sort, ll_list_sort_strided,
-    ll_sort_list_strided, os_format_string, pst_wallclock_at, pst_wallclock_now,
+    ll_sort_list_strided, os_format_string, pst_wallclock_at, pst_wallclock_now, single_text,
     try_parse_float_component, uuid_try_parse,
 };
 pub use json::{
@@ -275,10 +276,11 @@ pub use stats::{
     script_sim_stats_packet, script_stat_blocks, script_stats, sim_stats_message,
 };
 pub use thread::{
-    DEBUG_CHANNEL, MIN_DELAY_EVENTS, MIN_TIMER_INTERVAL_SECONDS, PERMS_SESSIONS, REGION_HELD,
-    REGION_PUMP_DRIVES, REGION_PUMP_PASSES, REZZED, RUN_QUEUE, RegionDelay, RegionEvent,
-    RegionNote, RegionPump, RegionSink, RezError, RunState, SLEEP_HEAP, SavedScript, Schedule,
-    ScheduleError, ScriptThread, SessionState, Sleeping, StatsError, THREAD_NAME, TICK_FREQUENCY,
+    DEBUG_CHANNEL, MIN_DELAY_EVENTS, MIN_TIMER_INTERVAL_SECONDS, PERMS_SESSIONS, POSTED_EVENTS,
+    PostedEvents, PostedObjectEvent, PostedOutcome, REGION_HELD, REGION_PUMP_DRIVES,
+    REGION_PUMP_PASSES, REZZED, RUN_QUEUE, RegionDelay, RegionEvent, RegionNote, RegionPump,
+    RegionSink, RezError, RunState, SLEEP_HEAP, SavedScript, Schedule, ScheduleError, ScriptThread,
+    SessionState, Sleeping, StatsError, THREAD_NAME, TICK_FREQUENCY, TOUCH_INTERVAL_MS,
     ThreadError, Wake,
 };
 pub use throttles::{EngineThrottleError, EngineThrottles};

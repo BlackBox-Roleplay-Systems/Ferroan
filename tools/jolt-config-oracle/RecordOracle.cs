@@ -299,12 +299,23 @@ static partial class RecordOracle
         manifest.Append("avatar-fly-down").Append('\n');
         manifest.Append("avatar-fly-to-walk").Append('\n');
         manifest.Append("avatar-mass").Append('\n');
+        // Q148 (P3.14b): the platform stand and drop, the stand at the walkable
+        // and steep slopes, the staircase and the loose-object gate probe.
+        manifest.Append("avatar-platform").Append('\n');
+        manifest.Append("avatar-platform-drop").Append('\n');
+        manifest.Append("avatar-stand-15").Append('\n');
+        manifest.Append("avatar-stand-60").Append('\n');
+        manifest.Append("avatar-stairs").Append('\n');
+        manifest.Append("avatar-loose-gate").Append('\n');
         manifest.Append("sit-ray").Append('\n');
         manifest.Append("inertia").Append('\n');
         manifest.Append("fast-body").Append('\n');
         manifest.Append("shape-type").Append('\n');
         manifest.Append("push-box").Append('\n');
         manifest.Append("push-scale").Append('\n');
+        // Q109b (P3.13a2): the marker after the bind — the open table's query
+        // marker and the full table's refusal, the backend driven directly.
+        manifest.Append("avatar-marker").Append('\n');
         File.WriteAllText(Path.Combine(directory, "manifest.txt"), manifest.ToString());
         string caseDir = Path.Combine(directory, ScenarioName);
         Directory.CreateDirectory(caseDir);
@@ -492,6 +503,26 @@ static partial class RecordOracle
         string avatarMass = AvatarMassText();
         RejectMachinePaths(avatarMass, reference);
         File.WriteAllText(Path.Combine(directory, "avatar-mass.txt"), avatarMass);
+        // Q148 (P3.14b): the platform stand and drop, the stand at the walkable
+        // and steep slopes, the staircase and the loose-object gate probe.
+        string avatarPlatform = AvatarPlatformText();
+        RejectMachinePaths(avatarPlatform, reference);
+        File.WriteAllText(Path.Combine(directory, "avatar-platform.txt"), avatarPlatform);
+        string avatarPlatformDrop = AvatarPlatformDropText();
+        RejectMachinePaths(avatarPlatformDrop, reference);
+        File.WriteAllText(Path.Combine(directory, "avatar-platform-drop.txt"), avatarPlatformDrop);
+        string avatarStand15 = AvatarStandWalkableText();
+        RejectMachinePaths(avatarStand15, reference);
+        File.WriteAllText(Path.Combine(directory, "avatar-stand-15.txt"), avatarStand15);
+        string avatarStand60 = AvatarStandSteepText();
+        RejectMachinePaths(avatarStand60, reference);
+        File.WriteAllText(Path.Combine(directory, "avatar-stand-60.txt"), avatarStand60);
+        string avatarStairs = AvatarStairsText();
+        RejectMachinePaths(avatarStairs, reference);
+        File.WriteAllText(Path.Combine(directory, "avatar-stairs.txt"), avatarStairs);
+        string avatarLooseGate = AvatarLooseGateText();
+        RejectMachinePaths(avatarLooseGate, reference);
+        File.WriteAllText(Path.Combine(directory, "avatar-loose-gate.txt"), avatarLooseGate);
         string sitRay = SitRayText();
         RejectMachinePaths(sitRay, reference);
         File.WriteAllText(Path.Combine(directory, "sit-ray.txt"), sitRay);
@@ -510,6 +541,9 @@ static partial class RecordOracle
         string pushScale = PushScaleText();
         RejectMachinePaths(pushScale, reference);
         File.WriteAllText(Path.Combine(directory, "push-scale.txt"), pushScale);
+        string avatarMarker = AvatarMarkerText();
+        RejectMachinePaths(avatarMarker, reference);
+        File.WriteAllText(Path.Combine(directory, "avatar-marker.txt"), avatarMarker);
     }
 
 

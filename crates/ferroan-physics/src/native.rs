@@ -26334,6 +26334,64 @@ mod tests {
     /// state 6 still asks nothing and state 7 asks the walk.
     const LEDGE_INTENT_BEAT: usize = 6;
 
+    /// The harness's platform box (`Harness.AddPlatform` 792-797): the fixed
+    /// 4 x 4 x 0.5 m box whose top is `LEDGE_HEIGHT` above the course under
+    /// (170, 60), carrying the harness's `OtherLocalId` (1001) and the
+    /// material a new prim gets. Q148's platform channels place the same box
+    /// the ledge does.
+    fn ledge_platform_prim(slope: f32) -> ScenePrim {
+        ScenePrim {
+            local: LEDGE_LOCAL,
+            shape: ScenePrimShape::Analytic(crate::AnalyticShape::Box { half: LEDGE_HALF }),
+            position: [
+                LEDGE_X,
+                LEDGE_Y,
+                course_height(LEDGE_Y, slope) + LEDGE_HEIGHT - 0.25,
+            ],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            sensor: false,
+            phantom: false,
+            physical: false,
+            convex: false,
+            shape_none: false,
+            dynamics: None,
+            link_root: LEDGE_LOCAL,
+            friction: 0.6,
+            restitution: 0.5,
+        }
+    }
+
+    /// Q148's staircase (`AvatarOracle.NewStairsScenario`): three fixed boxes
+    /// east of the avatar on the course, each resting on the course under it
+    /// (`ground + half` at its centre). Tread A's top is 0.3 m above the
+    /// ground, tread B's 0.6 m — a 0.3 m riser from A — and the wall's 1.2 m,
+    /// a 0.6 m riser from B: the first two risers inside the descriptor's
+    /// StepHeight (0.45), the wall's over it. The local ids continue the
+    /// harness's (actor 1000, other 1001, child 1002); the registration order
+    /// is the order the state lines' ground bodies name.
+    fn stairs_prims(ground: f32) -> Vec<ScenePrim> {
+        [(172.0, 0.15, 1003), (174.0, 0.3, 1004), (176.0, 0.6, 1005)]
+            .into_iter()
+            .map(|(x, half_z, local)| ScenePrim {
+                local,
+                shape: ScenePrimShape::Analytic(crate::AnalyticShape::Box {
+                    half: [1.0, 2.0, half_z],
+                }),
+                position: [x, 60.0, ground + half_z],
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                sensor: false,
+                phantom: false,
+                physical: false,
+                convex: false,
+                shape_none: false,
+                dynamics: None,
+                link_root: local,
+                friction: 0.6,
+                restitution: 0.5,
+            })
+            .collect()
+    }
+
     /// What one replayed avatar channel asks of the driver beyond the recording.
     struct AvatarSpec<'a> {
         /// The harness scenario the recording names.
@@ -26462,6 +26520,21 @@ mod tests {
     /// then its buoyancy, then the intent the record already holds — and an
     /// intent a scenario asks for mid-run is set before that heartbeat's step.
     fn run_avatar_channel(spec: AvatarSpec) -> AvatarReplay {
+        run_avatar_channel_with(spec, None, false)
+    }
+
+    /// The driver with Q148's two additions: `platform_spawn`, the harness's
+    /// `avatar-platform` and `avatar-platform-drop` spawn — the x offset from
+    /// the platform's middle and the height above its top, both added to the
+    /// standing half-height (`AddPlatform(r) + PlatformDrop + r.AvatarStandHalf`,
+    /// Harness.cs 1154-1169) — on the same platform box the ledge builds; and
+    /// `stairs`, the three fixed boxes `AvatarOracle.NewStairsScenario` places
+    /// east of the avatar before it arrives.
+    fn run_avatar_channel_with(
+        spec: AvatarSpec,
+        platform_spawn: Option<(f32, f32)>,
+        stairs: bool,
+    ) -> AvatarReplay {
         let name = spec.name;
         let rec = AvatarRecording::parse(spec.fixture);
         assert_eq!(rec.field("scenario"), name);
@@ -26513,21 +26586,16 @@ mod tests {
             let top = course_height(LEDGE_Y, rec.slope) + LEDGE_HEIGHT;
             (
                 [LEDGE_X - 1.0, LEDGE_Y, top + stand_half],
-                Some(ScenePrim {
-                    local: LEDGE_LOCAL,
-                    shape: ScenePrimShape::Analytic(crate::AnalyticShape::Box { half: LEDGE_HALF }),
-                    position: [LEDGE_X, LEDGE_Y, top - 0.25],
-                    rotation: [0.0, 0.0, 0.0, 1.0],
-                    sensor: false,
-                    phantom: false,
-                    physical: false,
-                    convex: false,
-                    shape_none: false,
-                    dynamics: None,
-                    link_root: LEDGE_LOCAL,
-                    friction: 0.6,
-                    restitution: 0.5,
-                }),
+                Some(ledge_platform_prim(rec.slope)),
+            )
+        } else if let Some((off_x, above)) = platform_spawn {
+            // Q148's platform channels: the avatar on the platform's middle,
+            // at the top plus its own height above it (`avatar-platform` stands
+            // at zero, `avatar-platform-drop` falls from 3).
+            let top = course_height(LEDGE_Y, rec.slope) + LEDGE_HEIGHT;
+            (
+                [LEDGE_X + off_x, LEDGE_Y, top + above + stand_half],
+                Some(ledge_platform_prim(rec.slope)),
             )
         } else {
             // The harness spawn: the course under the actor, the standing
@@ -26548,6 +26616,19 @@ mod tests {
                     .expect("sync"),
                 1,
                 "{name} platform"
+            );
+        }
+        if stairs {
+            // The staircase's Setup places its three boxes before the avatar
+            // (`AvatarOracle.NewStairsScenario`), resting on the course under
+            // them, in registration order.
+            let prims = stairs_prims(course_height(60.0, rec.slope));
+            assert_eq!(
+                physics
+                    .sync_scene_prims(Vec::new(), prims.clone())
+                    .expect("sync"),
+                prims.len(),
+                "{name} stairs"
             );
         }
         let desc = crate::marker_descriptor(crate::MarkerRequest {
@@ -28704,6 +28785,1386 @@ mod tests {
                 case.name
             );
         }
+    }
+
+    /// One case of the marker probe (`avatar-marker.txt`): the name its
+    /// `case` line gave it, its per-case lines and the hit lines the open
+    /// case's Avatar-filter cast returned.
+    struct MarkerCase {
+        name: String,
+        fields: std::collections::BTreeMap<String, String>,
+        hits: Vec<(u32, u64, u32, u32, u32)>,
+    }
+
+    /// The marker probe recording: its unique-keyed header lines and its two
+    /// cases. The case keys repeat, so this needs the state machine
+    /// `parse_mass` is.
+    fn parse_marker(text: &str) -> (std::collections::BTreeMap<String, String>, Vec<MarkerCase>) {
+        let mut fields = std::collections::BTreeMap::new();
+        let mut cases: Vec<MarkerCase> = Vec::new();
+        let mut current: Option<MarkerCase> = None;
+        for line in text.lines() {
+            let mut words = line.split_whitespace();
+            let Some(key) = words.next() else { continue };
+            let rest: Vec<&str> = words.collect();
+            match key {
+                "case" => {
+                    if let Some(done) = current.take() {
+                        cases.push(done);
+                    }
+                    current = Some(MarkerCase {
+                        name: rest
+                            .first()
+                            .copied()
+                            .unwrap_or_else(|| panic!("a case line carries no name"))
+                            .to_string(),
+                        fields: std::collections::BTreeMap::new(),
+                        hits: Vec::new(),
+                    });
+                }
+                "hit" => {
+                    let case = current.as_mut().expect("a hit line outside a case");
+                    let mut words = rest.into_iter();
+                    let mut value = |what: &str| {
+                        words
+                            .next()
+                            .unwrap_or_else(|| panic!("the hit's {what} is missing"))
+                    };
+                    let body = value("body").parse().expect("the hit's body");
+                    let user = value("user data").parse().expect("the hit's user data");
+                    let distance =
+                        u32::from_str_radix(value("distance"), 16).expect("distance bits");
+                    let point_z = u32::from_str_radix(value("point z"), 16).expect("point bits");
+                    let normal_z = u32::from_str_radix(value("normal z"), 16).expect("normal bits");
+                    case.hits.push((body, user, distance, point_z, normal_z));
+                }
+                _ => {
+                    // The case's own lines are indented and keyed like the
+                    // header's; the keys that repeat (max_bodies,
+                    // character_valid, marker_body, avatar_rays) belong to the
+                    // case they follow.
+                    match current.as_mut() {
+                        Some(case) => {
+                            case.fields.insert(key.to_string(), rest.join(" "));
+                        }
+                        None => {
+                            fields.insert(key.to_string(), rest.join(" "));
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(done) = current.take() {
+            cases.push(done);
+        }
+        (fields, cases)
+    }
+
+    /// Q109b (P3.13a2): the marker after the bind.
+    /// `fixtures/jolt-record/avatar-marker.txt` is the pinned backend's own
+    /// record of what `CreateCharacter` leaves of its query marker
+    /// (`JoltPhysicsBackend.cs` 3084-3123) in the two table states the row
+    /// names: the open table's marker — the record's layer, motion and stored
+    /// user data, the body state's position and user data, and the two casts
+    /// that pin its visibility (`QueryFilterAllows` 4931-4934: found by
+    /// exactly the filters that name Avatar, by no other) — and the full
+    /// table's refusal (3099-3105): the character still created, the marker
+    /// counted in `BodyCreateFailures` (whose documentation names "avatar
+    /// query markers", `IPhysicsBackend.cs` 534-539), nothing recorded against
+    /// the invalid id, `MarkerBodyId` left 0 and the Avatar-filter cast finds
+    /// no avatar. The replay runs the same reads through the port: the open
+    /// case through the thread API's real create and query path, the filled
+    /// case on a scene the test fills the way the oracle fills the backend's —
+    /// raw static boxes, because the scene's own box admission reserves the
+    /// terrain slot and can never fill the table, as
+    /// `a_refused_terrain_body_leaves_no_terrain_and_touches_nothing_else`'s
+    /// fill does.
+    #[test]
+    fn the_marker_is_present_or_absent_after_the_bind() {
+        let _hold = hold_jolt();
+        const TEXT: &str = include_str!("../../../fixtures/jolt-record/avatar-marker.txt");
+        let (fields, cases) = parse_marker(TEXT);
+        let header = |key: &str| {
+            fields
+                .get(key)
+                .unwrap_or_else(|| panic!("the marker probe has no {key}"))
+                .as_str()
+        };
+        let case_field = |case: &MarkerCase, key: &str| -> String {
+            case.fields
+                .get(key)
+                .unwrap_or_else(|| panic!("the {} case has no {key}", case.name))
+                .clone()
+        };
+        // The header: the pinned backend's own record on the anchor native,
+        // the way the sibling backend probes' is.
+        assert_eq!(header("format"), "1");
+        assert_eq!(header("channel"), "backend");
+        assert_eq!(header("scenario"), "avatar-marker");
+        assert_eq!(header("baseline"), "det-886e0886-linux-x64");
+        assert_eq!(
+            header("native_sha256"),
+            "27EFC48C813E75294DA11EAF22618BC1E0A5426A50EDDE7870EF4A60C8E4288B",
+            "the probe ran on the anchor native"
+        );
+        assert_eq!(header("native_origin"), "Rebuilt", "the anchor's origin");
+        assert_eq!(header("native_rid"), "linux-x64", "the anchor's rid");
+        // The two cases in the pin's order.
+        assert_eq!(cases.len(), 2, "the probe's cases");
+        assert_eq!(cases[0].name, "open");
+        assert_eq!(cases[1].name, "filled");
+        let open = &cases[0];
+        let filled = &cases[1];
+        // The pin's open-table policy (3084-3123): the bind leaves the marker,
+        // a kinematic body on the AvatarQuery layer whose record and body
+        // state carry the descriptor's user data.
+        assert_eq!(case_field(open, "character_valid"), "1");
+        assert_ne!(
+            case_field(open, "marker_body"),
+            "00000000",
+            "the open bind left no marker body"
+        );
+        assert_eq!(case_field(open, "marker_layer"), "AvatarQuery");
+        assert_eq!(case_field(open, "marker_motion"), "Kinematic");
+        assert_eq!(
+            case_field(open, "marker_user_data"),
+            header("desc_user_data")
+        );
+        assert_eq!(case_field(open, "marker_wants_contact_events"), "0");
+        assert_eq!(case_field(open, "marker_is_character"), "1");
+        assert_eq!(
+            case_field(open, "marker_state_user_data"),
+            header("desc_user_data")
+        );
+        // The marker's own state reads the descriptor's position back: the
+        // body was created there and nothing stepped it (3091-3097).
+        assert_eq!(
+            case_field(open, "marker_state_position"),
+            header("desc_position")
+        );
+        // The visibility pair (4931-4934): the Avatar-filter cast returns the
+        // marker itself with the descriptor's user data, and the plain
+        // filter — Static, Dynamic and Terrain, the three a default cast
+        // carries without the agent bit — returns nothing. A marker visible
+        // to every filter, or one no filter sees, fails these two lines.
+        assert_eq!(case_field(open, "avatar_rays"), "1");
+        assert_eq!(open.hits.len(), 1, "the Avatar-filter cast's hits");
+        assert_eq!(case_field(open, "plain_rays"), "0");
+        let (hit_body, hit_user, hit_distance, hit_point_z, hit_normal_z) = open.hits[0];
+        assert_eq!(
+            hit_body.to_string(),
+            case_field(open, "marker_handle"),
+            "the Avatar-filter ray did not return the marker"
+        );
+        assert_eq!(hit_user.to_string(), header("desc_user_data"));
+        // The pin's full-table policy (3099-3105): the bind still creates the
+        // character, the marker is refused — counted once, recorded nowhere —
+        // and no query sees the avatar.
+        assert_eq!(case_field(filled, "character_valid"), "1");
+        assert_eq!(
+            case_field(filled, "marker_body"),
+            "00000000",
+            "the full table recorded a marker body id"
+        );
+        assert_eq!(
+            case_field(filled, "marker_record"),
+            "0",
+            "the full table recorded a marker"
+        );
+        assert_eq!(
+            case_field(filled, "failures_after"),
+            (case_field(filled, "failures_before")
+                .parse::<i64>()
+                .expect("failures_before")
+                + 1)
+            .to_string(),
+            "the refusal was not counted once"
+        );
+        assert_eq!(
+            case_field(filled, "live_before"),
+            case_field(filled, "filled")
+        );
+        assert_eq!(
+            case_field(filled, "live_after"),
+            case_field(filled, "live_before"),
+            "the refused marker took a body"
+        );
+        assert_eq!(
+            case_field(filled, "avatar_rays"),
+            "0",
+            "a query saw the refused avatar"
+        );
+
+        // The descriptor the probe created, from its recorded bits — the mass
+        // probe's reconstruction.
+        let words_of = |key: &str| -> Vec<f32> {
+            header(key)
+                .split(' ')
+                .map(|word| f32::from_bits(u32::from_str_radix(word, 16).expect("desc bits")))
+                .collect()
+        };
+        let one_of = |key: &str| -> f32 {
+            let mut values = words_of(key);
+            assert_eq!(values.len(), 1, "{key}");
+            values.remove(0)
+        };
+        let position = words_of("desc_position");
+        let orientation = words_of("desc_orientation");
+        let desc = crate::MarkerDesc {
+            position: position.try_into().expect("three position words"),
+            orientation: orientation.try_into().expect("four orientation words"),
+            half_height: one_of("desc_half_height"),
+            radius: one_of("desc_radius"),
+            mass: one_of("desc_mass"),
+            friction: one_of("desc_friction"),
+            max_slope_angle: one_of("desc_max_slope"),
+            step_height: one_of("desc_step_height"),
+            push_strength: one_of("desc_push_strength"),
+            jump_speed: one_of("desc_jump_speed"),
+            wants_contact_events: header("desc_wants_contact_events") == "1",
+            user_data: header("desc_user_data")
+                .parse()
+                .expect("the probe's user data"),
+        };
+        let ray_origin: [f32; 3] = words_of("ray_origin")
+            .try_into()
+            .expect("three origin words");
+        let ray_dir: [f32; 3] = words_of("ray_dir")
+            .try_into()
+            .expect("three direction words");
+        let ray_max = one_of("ray_max");
+        let plain_filter = QUERY_TERRAIN | QUERY_STATIC | QUERY_DYNAMIC;
+
+        // The open case through the thread API's real path: the create, the
+        // state read-out and the two casts.
+        let dt = (1.0 / HEARTBEAT_HZ) as f32;
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+        )
+        .expect("ini");
+        let physics = crate::Physics::start(&config, dt).expect("physics");
+        physics.add_scene_character(desc).expect("character");
+        let states = physics.scene_character_states().expect("states");
+        assert_eq!(states.len(), 1, "the open case holds one character");
+        let state = &states[0];
+        assert_ne!(state.marker_body, 0, "the port's open bind left no marker");
+        assert_ne!(state.marker_handle, 0, "the port's marker has no handle");
+        assert_eq!(state.user_data, desc.user_data);
+        // The marker's body id and position are the pin's: the same native,
+        // the same single create, bit for bit — the way the channel driver's
+        // state lines compare them.
+        assert_eq!(
+            format!("{:08X}", state.marker_body),
+            case_field(open, "marker_body"),
+            "the port's marker body id"
+        );
+        let want_position: [u32; 3] = case_field(open, "marker_state_position")
+            .split(' ')
+            .map(|word| u32::from_str_radix(word, 16).expect("marker bits"))
+            .collect::<Vec<_>>()
+            .try_into()
+            .expect("three marker words");
+        assert_eq!(
+            state.marker.map(f32::to_bits),
+            want_position,
+            "the port's marker position"
+        );
+        // The Avatar-filter cast sees the marker and nothing else, with the
+        // descriptor's user data and the pin's own hit geometry.
+        let hit = physics
+            .scene_ray(ray_origin, ray_dir, ray_max, QUERY_AVATAR)
+            .expect("ray")
+            .unwrap_or_else(|| panic!("the Avatar-filter ray missed the marker"));
+        assert_eq!(hit.body, state.marker_handle, "the ray's body");
+        assert_eq!(
+            hit.user_data,
+            u64::from(desc.user_data),
+            "the ray's user data"
+        );
+        assert_eq!(hit.distance.to_bits(), hit_distance, "the ray's distance");
+        assert_eq!(hit.point[2].to_bits(), hit_point_z, "the ray's point");
+        assert_eq!(hit.normal[2].to_bits(), hit_normal_z, "the ray's normal");
+        // The plain filter sees neither it nor anything (4931-4934).
+        assert!(
+            physics
+                .scene_ray(ray_origin, ray_dir, ray_max, plain_filter)
+                .expect("ray")
+                .is_none(),
+            "the plain-filter ray saw the marker"
+        );
+
+        // The filled case: the scene the oracle's table state mirrors. The
+        // fill is raw, as the oracle's is, and leaves with the test's own
+        // hands before the scene drops; the refused marker's readout is the
+        // one the pin's record leaves (3099-3105).
+        let _lock = crate::terrain::test_refusal_lock();
+        let refusals_before = crate::terrain::test_refusals(ferroan_diag::PHYSICS_SCENE_BODIES);
+        let max_bodies: i32 = case_field(filled, "max_bodies")
+            .parse()
+            .expect("max bodies");
+        let fill_count: usize = case_field(filled, "filled").parse().expect("filled");
+        // The fill's bound, so the SAFETY comment below states an enforced
+        // fact rather than a hope about the fixture: the recording's count
+        // against the table's capacity, and the capacity against the pin's
+        // own default table — the open case's recorded `max_bodies 65536` —
+        // so a corrupt or edited fixture fails here instead of driving the
+        // allocation below.
+        assert!(
+            max_bodies > 0 && max_bodies <= 65536 && fill_count <= max_bodies as usize,
+            "the fill's count or capacity is not the pin's table"
+        );
+        let (handle, states, counts_before, counts_after, ray, plain) = run_scene_with(
+            SceneSettings::new(GRAVITY_Z, max_bodies).expect("settings"),
+            move |scene| {
+                let mut fill: Vec<(u32, *mut JPH_Shape)> = Vec::with_capacity(fill_count);
+                // The shape the loop cooked but has not placed in a body yet:
+                // `add_static_body` keeps the caller's owner ref on failure, so
+                // a failed create would otherwise leak it past the teardown
+                // below, which only sees the shapes that reached `fill`. The
+                // loop parks each cooked shape here before its create and
+                // clears it on success; the teardown destroys whatever is left.
+                let mut pending: *mut JPH_Shape = std::ptr::null_mut();
+                // The fill and the reads run as one captured fallible block,
+                // so the teardown below runs on every exit path: an error
+                // from any of them must not leave the fill's owner refs
+                // behind for the scene's drop to orphan.
+                let result = (|scene: &mut RegionScene| -> Result<_, NativeError> {
+                    {
+                        let _guard = system_lock();
+                        // SAFETY:
+                        // Ownership: each box shape is cooked here with one owner
+                        // ref and each body is created here with
+                        // `CreateAndAddBody`; the body holds its own ref to its
+                        // shape. A create that fails leaves its shape in
+                        // `pending`; the teardown after this block destroys
+                        // `pending` and removes each placed body and shape
+                        // exactly once, on every exit path, before the scene
+                        // drops.
+                        // Lifetime: the pointers live until that teardown; the
+                        // lock is held across the fill.
+                        // Threading: the physics thread holds `system_lock`, so
+                        // no step, create or destroy runs during the fill.
+                        // Bounds: `fill_count` is the recording's count against
+                        // the table's capacity, asserted above, and every
+                        // position is a finite offset.
+                        unsafe {
+                            for index in 0..fill_count {
+                                let (shape, _rotation) =
+                                    cook_analytic(AnalyticKind::Box, [0.5; 3])?;
+                                pending = shape;
+                                let id = add_static_body(
+                                    scene.bodies,
+                                    shape,
+                                    JPH_Vec3 {
+                                        x: 10.0 + 2.0 * index as f32,
+                                        y: 10.0,
+                                        z: 10.0,
+                                    },
+                                    BOX_FRICTION,
+                                    BOX_RESTITUTION,
+                                    LAYER_STATIC,
+                                )?;
+                                fill.push((id, shape));
+                                pending = std::ptr::null_mut();
+                            }
+                        }
+                    }
+                    let counts_before = scene.scene_counts();
+                    let handle = scene.add_character(&desc)?;
+                    let states = scene.character_states()?;
+                    let counts_after = scene.scene_counts();
+                    let ray = scene.ray_cast(ray_origin, ray_dir, ray_max, QUERY_AVATAR)?;
+                    let plain = scene.ray_cast(ray_origin, ray_dir, ray_max, plain_filter)?;
+                    Ok((handle, states, counts_before, counts_after, ray, plain))
+                })(scene);
+                // The fill leaves the table before the scene drops, as the
+                // terrain-refusal test's does — and on every exit path, the
+                // captured error above and a failed body create inside the
+                // fill included.
+                {
+                    let _guard = system_lock();
+                    // SAFETY:
+                    // Ownership: `pending` is the shape the loop cooked but
+                    // whose body create failed, if any — it has no body, and
+                    // this is its one destroy. Each id and shape in `fill`
+                    // came from the fill above and has not been removed; this
+                    // is the one destroy of each. The body is removed before
+                    // its shape, as `Drop` orders them.
+                    // Lifetime: the pointers live until this block; the lock
+                    // is held across it.
+                    // Threading: the physics thread holds `system_lock`.
+                    // Bounds: every id is one this system issued during the
+                    // fill; `pending` is at most the one shape the loop
+                    // cooked without placing.
+                    unsafe {
+                        if !pending.is_null() {
+                            JPH_Shape_Destroy(pending);
+                        }
+                        for (id, shape) in fill.drain(..) {
+                            JPH_BodyInterface_RemoveAndDestroyBody(scene.bodies, id);
+                            JPH_Shape_Destroy(shape);
+                        }
+                    }
+                }
+                result
+            },
+        );
+        assert_ne!(handle, 0, "the full table refused the character itself");
+        assert_eq!(states.len(), 1, "the filled case holds one character");
+        assert_eq!(
+            states[0].marker_body, 0,
+            "the port's full table recorded a marker body"
+        );
+        assert_eq!(
+            states[0].marker_handle, 0,
+            "the port's full table recorded a marker handle"
+        );
+        assert_eq!(
+            states[0].marker, [0.0; 3],
+            "the port's refused marker synced a position"
+        );
+        assert_eq!(states[0].user_data, desc.user_data);
+        assert_eq!(
+            counts_after.bodies, counts_before.bodies,
+            "the refused marker is a body in the count"
+        );
+        assert_eq!(
+            counts_after.shapes, counts_before.shapes,
+            "the refused marker registered a shape"
+        );
+        assert!(ray.is_none(), "a query saw the refused avatar");
+        assert!(
+            plain.is_none(),
+            "the plain-filter ray saw the refused avatar"
+        );
+        assert_eq!(
+            crate::terrain::test_refusals(ferroan_diag::PHYSICS_SCENE_BODIES) - refusals_before,
+            1,
+            "one counted refusal"
+        );
+    }
+
+    /// One case of the loose-gate probe (`avatar-loose-gate.txt`): the box the
+    /// case placed, the velocity and dt the pin's `LooseObjectInStep` was
+    /// asked at, the verdict, and the controller state the gate read.
+    struct GateCase {
+        name: String,
+        velocity: [u32; 3],
+        dt: u32,
+        flying: bool,
+        box_half: [u32; 3],
+        box_pos: [u32; 3],
+        box_motion: String,
+        box_layer: String,
+        verdict: bool,
+        char_pos: [u32; 3],
+        char_gstate: String,
+        char_ground: u32,
+        char_supported: bool,
+    }
+
+    /// The loose-gate recording: its unique-keyed lines and its cases. The
+    /// case keys repeat, so this needs the state machine `parse_mass` has;
+    /// `dt` is the one key both the header and a case carry, and the case's
+    /// own dt is what the read-out below is asked at.
+    fn parse_loose_gate(text: &str) -> (std::collections::BTreeMap<String, String>, Vec<GateCase>) {
+        let mut fields = std::collections::BTreeMap::new();
+        let mut cases: Vec<GateCase> = Vec::new();
+        let mut current: Option<GateCase> = None;
+        for line in text.lines() {
+            let mut words = line.split_whitespace();
+            let Some(key) = words.next() else { continue };
+            let rest: Vec<&str> = words.collect();
+            let one = |what: &str| {
+                rest.first()
+                    .copied()
+                    .unwrap_or_else(|| panic!("the gate {what} line carries no value"))
+            };
+            let hex = |what: &str| {
+                u32::from_str_radix(one(what), 16)
+                    .unwrap_or_else(|error| panic!("gate {what}: {error}"))
+            };
+            let three = |what: &str| -> [u32; 3] {
+                assert!(rest.len() >= 3, "the gate {what} line carries three words");
+                let mut out = [0u32; 3];
+                for (slot, word) in out.iter_mut().zip(rest.iter()) {
+                    *slot = u32::from_str_radix(word, 16)
+                        .unwrap_or_else(|error| panic!("gate {what}: {error}"));
+                }
+                out
+            };
+            match key {
+                "case" => {
+                    if let Some(done) = current.take() {
+                        cases.push(done);
+                    }
+                    current = Some(GateCase {
+                        name: one("case name").to_string(),
+                        velocity: [0; 3],
+                        dt: 0,
+                        flying: false,
+                        box_half: [0; 3],
+                        box_pos: [0; 3],
+                        box_motion: String::new(),
+                        box_layer: String::new(),
+                        verdict: false,
+                        char_pos: [0; 3],
+                        char_gstate: String::new(),
+                        char_ground: 0,
+                        char_supported: false,
+                    });
+                }
+                "velocity" | "box_half" | "box_pos" | "char_pos" => {
+                    let case = current.as_mut().expect("a gate vector line outside a case");
+                    let values = three(key);
+                    match key {
+                        "velocity" => case.velocity = values,
+                        "box_half" => case.box_half = values,
+                        "box_pos" => case.box_pos = values,
+                        "char_pos" => case.char_pos = values,
+                        _ => unreachable!("the arms above name every vector key"),
+                    }
+                }
+                "dt" => match current.as_mut() {
+                    Some(case) => case.dt = hex("dt"),
+                    None => {
+                        fields.insert("dt".to_string(), one("dt").to_string());
+                    }
+                },
+                "flying" | "verdict" | "char_supported" => {
+                    let case = current.as_mut().expect("a gate flag line outside a case");
+                    match key {
+                        "flying" => case.flying = one("flying") == "1",
+                        "verdict" => case.verdict = one("verdict") == "1",
+                        "char_supported" => case.char_supported = one("char_supported") == "1",
+                        _ => unreachable!("the arms above name every flag key"),
+                    }
+                }
+                "box_motion" | "box_layer" | "char_gstate" => {
+                    let case = current.as_mut().expect("a gate word line outside a case");
+                    match key {
+                        "box_motion" => case.box_motion = one("box_motion").to_string(),
+                        "box_layer" => case.box_layer = one("box_layer").to_string(),
+                        "char_gstate" => case.char_gstate = one("char_gstate").to_string(),
+                        _ => unreachable!("the arms above name every word key"),
+                    }
+                }
+                "char_ground" => {
+                    let case = current.as_mut().expect("a gate ground line outside a case");
+                    case.char_ground = hex("char_ground");
+                }
+                "format"
+                | "channel"
+                | "scenario"
+                | "baseline"
+                | "source"
+                | "source_gate"
+                | "source_settings"
+                | "source_overlap"
+                | "source_unique"
+                | "native_file"
+                | "native_size"
+                | "native_sha256"
+                | "native_rid"
+                | "native_origin"
+                | "settle_steps"
+                | "ground_half"
+                | "ground_pos"
+                | "desc_position"
+                | "desc_orientation"
+                | "desc_half_height"
+                | "desc_radius"
+                | "desc_mass"
+                | "desc_friction"
+                | "desc_max_slope"
+                | "desc_step_height"
+                | "desc_push_strength"
+                | "desc_jump_speed"
+                | "desc_wants_contact_events"
+                | "desc_user_data" => {
+                    fields.insert(key.to_string(), rest.join(" "));
+                }
+                other => panic!("loose-gate recording line {other:?}"),
+            }
+        }
+        if let Some(done) = current.take() {
+            cases.push(done);
+        }
+        (fields, cases)
+    }
+
+    /// Q148 (P3.14b): the loose-object gate. The row's "the avatar does not
+    /// step up onto the loose object" turns on the pin's private
+    /// `LooseObjectInStep` (3255-3281), which no scenario recording reaches:
+    /// every dynamic body in a scenario is one the avatar has yet to meet, and
+    /// the trajectory half of the contract — the box being pushed — is the
+    /// contact row's mechanism (P3.14c). The probe reflects the method and asks
+    /// it, case by case, at the pin's own settled character; the replay runs
+    /// the same sequence through the thread API and the port's gate read-out.
+    /// The one true answer is the dynamic box in the feet path; the nine false
+    /// ones each remove a term — the ground state, the Dynamic filter, the
+    /// reach, the lateral and vertical extents, the swept floor's lift, the
+    /// speed floor, the record's motion, the Flying flag — and a port missing
+    /// any of them answers true where the pin answers false.
+    #[test]
+    fn avatar_loose_gate_matches_the_recording() {
+        const TEXT: &str = include_str!("../../../fixtures/jolt-record/avatar-loose-gate.txt");
+        let (fields, cases) = parse_loose_gate(TEXT);
+        let field = |key: &str| {
+            fields
+                .get(key)
+                .unwrap_or_else(|| panic!("gate {key}"))
+                .as_str()
+        };
+        let hex = |key: &str| {
+            u32::from_str_radix(field(key), 16).unwrap_or_else(|error| panic!("{key}: {error}"))
+        };
+        assert_eq!(field("format"), "1");
+        assert_eq!(field("channel"), "backend");
+        assert_eq!(field("scenario"), "avatar-loose-gate");
+        assert_eq!(field("baseline"), "det-886e0886-linux-x64");
+        // The capture's provenance is tied to the pinned deterministic joltc
+        // the way the sibling backend probe's is.
+        assert_eq!(
+            field("native_sha256"),
+            "27EFC48C813E75294DA11EAF22618BC1E0A5426A50EDDE7870EF4A60C8E4288B",
+            "the probe ran on the anchor native"
+        );
+        assert_eq!(field("native_origin"), "Rebuilt", "the anchor's origin");
+        assert_eq!(field("native_rid"), "linux-x64", "the anchor's rid");
+
+        // The ten cases in the pin's order: the in-air one before the settle,
+        // the flying one after it, and the dynamic box in the feet path the
+        // only true answer between them.
+        assert_eq!(cases.len(), 10, "the probe's cases");
+        let names: Vec<&str> = cases.iter().map(|case| case.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "in-air",
+                "dynamic-in-path",
+                "static-in-path",
+                "dynamic-far",
+                "dynamic-lateral",
+                "dynamic-high",
+                "dynamic-low",
+                "slow",
+                "static-motion-dynamic-layer",
+                "flying",
+            ]
+        );
+        assert!(cases[1].verdict, "the in-path box turns the gate off");
+        for case in &cases {
+            if case.name != "dynamic-in-path" {
+                assert!(!case.verdict, "{} answered true", case.name);
+            }
+        }
+        // The in-air case precedes the settle: the character as created has
+        // touched nothing, and its own state says so.
+        assert_eq!(cases[0].char_gstate, "InAir", "the in-air case's state");
+        assert!(!cases[0].char_supported, "the in-air case's support");
+        assert_eq!(
+            cases[0].char_ground, 0xFFFF_FFFF,
+            "the in-air case's ground"
+        );
+        // Every settled case reads the same supported character on the ground
+        // box, whatever the box it weighs.
+        for case in &cases[1..] {
+            assert_eq!(case.char_gstate, "OnGround", "{} state", case.name);
+            assert!(case.char_supported, "{} support", case.name);
+            assert_eq!(
+                case.char_ground, cases[1].char_ground,
+                "{} ground",
+                case.name
+            );
+        }
+        // Every case's velocity line: the walk request for all but the
+        // speed-floor case, which asks a tenth of a centimetre per second.
+        for case in &cases {
+            let expected = if case.name == "slow" {
+                0.005f32
+            } else {
+                4.096f32
+            };
+            assert_eq!(
+                f32::from_bits(case.velocity[0]).to_bits(),
+                expected.to_bits(),
+                "{} velocity",
+                case.name
+            );
+        }
+
+        // The descriptor the probe created, from its recorded bits: the pin's
+        // `CharacterDesc.Default` (IPhysicsBackend.cs 346-360) with the
+        // probe's position and user data.
+        let words_of = |key: &str| -> Vec<f32> {
+            field(key)
+                .split(' ')
+                .map(|word| {
+                    f32::from_bits(
+                        u32::from_str_radix(word, 16)
+                            .unwrap_or_else(|error| panic!("{key}: {error}")),
+                    )
+                })
+                .collect()
+        };
+        let one_of = |key: &str| {
+            let mut values = words_of(key);
+            assert_eq!(values.len(), 1, "{key}");
+            values.remove(0)
+        };
+        let position = words_of("desc_position");
+        let orientation = words_of("desc_orientation");
+        let desc = crate::MarkerDesc {
+            position: position.try_into().expect("three position words"),
+            orientation: orientation.try_into().expect("four orientation words"),
+            half_height: one_of("desc_half_height"),
+            radius: one_of("desc_radius"),
+            mass: one_of("desc_mass"),
+            friction: one_of("desc_friction"),
+            max_slope_angle: one_of("desc_max_slope"),
+            step_height: one_of("desc_step_height"),
+            push_strength: one_of("desc_push_strength"),
+            jump_speed: one_of("desc_jump_speed"),
+            wants_contact_events: field("desc_wants_contact_events") == "1",
+            user_data: field("desc_user_data")
+                .parse()
+                .expect("the probe's user data"),
+        };
+        assert_eq!(desc.user_data, 4244, "the probe's user data");
+        assert_eq!(
+            desc.half_height.to_bits(),
+            0.45f32.to_bits(),
+            "the default capsule's half-height"
+        );
+        assert_eq!(
+            desc.radius.to_bits(),
+            0.3f32.to_bits(),
+            "the default capsule's radius"
+        );
+
+        // The probe's own dt, settle and ground box, both sides creating the
+        // ground first.
+        let dt = f32::from_bits(hex("dt"));
+        assert!(dt.is_finite() && dt > 0.0, "the probe's dt: {dt}");
+        let settle_steps: usize = field("settle_steps")
+            .parse()
+            .expect("the probe's settle count");
+        let ground_half: [f32; 3] = words_of("ground_half")
+            .try_into()
+            .expect("three ground half words");
+        let ground_pos: [f32; 3] = words_of("ground_pos")
+            .try_into()
+            .expect("three ground position words");
+        let config = ferroan_config::Config::parse(
+            "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+        )
+        .expect("ini");
+        let physics = crate::Physics::start(&config, dt).expect("physics");
+        assert_eq!(
+            physics
+                .sync_scene_prims(
+                    Vec::new(),
+                    vec![ScenePrim {
+                        local: 3001,
+                        shape: ScenePrimShape::Analytic(crate::AnalyticShape::Box {
+                            half: ground_half
+                        }),
+                        position: ground_pos,
+                        rotation: [0.0, 0.0, 0.0, 1.0],
+                        sensor: false,
+                        phantom: false,
+                        physical: false,
+                        convex: false,
+                        shape_none: false,
+                        dynamics: None,
+                        link_root: 3001,
+                        friction: 0.6,
+                        restitution: 0.5,
+                    }]
+                )
+                .expect("sync"),
+            1,
+            "the ground box"
+        );
+        let handle = physics.add_scene_character(desc).expect("character");
+
+        // One case: the box placed with the kind the recording names, the
+        // pin's own movement call when the case flies, the port's gate asked
+        // at the case's own velocity and dt, the verdict and the state the
+        // gate read compared, and the box removed again as the probe removes
+        // it. The `static-motion-dynamic-layer` box is the scene's kinematic
+        // physical prim, which jolt treats as the pin's Static-motion box
+        // treats it: neither moves, both fail the record's motion check.
+        let run_case = |case: &GateCase| {
+            let (motion, layer) = match (case.box_motion.as_str(), case.box_layer.as_str()) {
+                ("dynamic", "dynamic") => (true, true),
+                ("static", "static") => (false, false),
+                ("static", "dynamic") => (false, true),
+                (motion, layer) => panic!(
+                    "the case {} box is {motion}/{layer}, a kind the scene cannot place",
+                    case.name
+                ),
+            };
+            assert_eq!(
+                physics
+                    .sync_scene_prims(
+                        Vec::new(),
+                        vec![ScenePrim {
+                            local: 3002,
+                            shape: ScenePrimShape::Analytic(crate::AnalyticShape::Box {
+                                half: case.box_half.map(f32::from_bits),
+                            }),
+                            position: case.box_pos.map(f32::from_bits),
+                            rotation: [0.0, 0.0, 0.0, 1.0],
+                            sensor: false,
+                            phantom: false,
+                            physical: layer,
+                            convex: false,
+                            shape_none: false,
+                            dynamics: motion.then_some(crate::PrimDynamics {
+                                density: 1000.0,
+                                gravity_modifier: 1.0,
+                                buoyancy: 0.0,
+                            }),
+                            link_root: 3002,
+                            friction: 0.6,
+                            restitution: 0.5,
+                        }]
+                    )
+                    .expect("sync"),
+                1,
+                "{} box",
+                case.name
+            );
+            if case.flying {
+                physics
+                    .set_scene_character_movement(handle, [0.0, 0.0, 0.0], false, true)
+                    .expect("movement");
+            }
+            let (verdict, position, ground_state, ground, supported) = physics
+                .scene_character_step_up_gate(
+                    handle,
+                    case.velocity.map(f32::from_bits),
+                    f32::from_bits(case.dt),
+                )
+                .expect("the read-out reaches the scene thread")
+                .expect("the scene holds the character");
+            assert_eq!(verdict, case.verdict, "{} verdict", case.name);
+            near_floats(
+                "loose-gate",
+                &format!("{} character position", case.name),
+                position,
+                case.char_pos,
+            );
+            assert_eq!(
+                ground_state_name(ground_state),
+                case.char_gstate,
+                "{} ground state",
+                case.name
+            );
+            assert_eq!(ground, case.char_ground, "{} ground body", case.name);
+            assert_eq!(supported, case.char_supported, "{} support", case.name);
+            assert_eq!(
+                physics
+                    .sync_scene_prims(vec![3002], Vec::new())
+                    .expect("sync"),
+                0,
+                "{} box removal",
+                case.name
+            );
+        };
+        // The in-air case first, before any step: the character as created.
+        run_case(&cases[0]);
+        // The settle: the probe's own steps at the probe's dt. The Rust
+        // heartbeat runs the same character step plus an update over a scene
+        // whose only other bodies are static, and the positions below close
+        // against the pin's on the pinned host.
+        for _ in 0..settle_steps {
+            physics.heartbeat(f64::from(dt)).expect("beat");
+        }
+        for case in &cases[1..] {
+            run_case(case);
+        }
+    }
+
+    /// Q148: the gate is wired into the step. The step hands the controller
+    /// `WalkStairsStepUp` zero when the sweep finds a loose object in the feet
+    /// path (4246, 4250-4254) and the descriptor's step height otherwise: a
+    /// dynamic box in the path turns the step-up off, a static box in the same
+    /// place does not, and neither does an empty path. The three runs share
+    /// one scene shape — the ground box, the settled character, the walk
+    /// intent — and differ only in the box, each read out of the very settings
+    /// the step passed.
+    #[test]
+    fn the_step_turns_the_step_up_off_for_a_loose_box() {
+        // `CharacterDesc.Default` (IPhysicsBackend.cs 346-360) for the
+        // capsule, the 80 kg and the 50 degrees. The step height is 0.31
+        // instead of the default 0.45 on purpose: no other field of the
+        // descriptor carries 0.31, so the assertions below name the record's
+        // `StepHeight` and not the capsule's half-height (0.45) or any other
+        // read, and 0.31 still lifts the sweep's roof from its floor 0.05
+        // above the feet to 0.36, over the feet-path box's z 0.125-0.425.
+        let desc = crate::MarkerDesc {
+            position: [0.0, 0.0, 0.76],
+            orientation: [0.0, 0.0, 0.0, 1.0],
+            half_height: 0.45,
+            radius: 0.3,
+            mass: 80.0,
+            friction: 0.5,
+            max_slope_angle: 50.0 * std::f32::consts::PI / 180.0,
+            step_height: 0.31,
+            push_strength: 1.0,
+            jump_speed: 4.0,
+            wants_contact_events: false,
+            user_data: 4245,
+        };
+        let dt = (1.0 / HEARTBEAT_HZ) as f32;
+        for (name, kind, expected) in [
+            ("the empty path", 0, 0.31f32),
+            ("the dynamic box", 1, 0.0),
+            ("the static box", 2, 0.31),
+        ] {
+            let config = ferroan_config::Config::parse(
+                "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
+            )
+            .expect("ini");
+            let physics = crate::Physics::start(&config, dt).expect("physics");
+            physics
+                .sync_scene_prims(
+                    Vec::new(),
+                    vec![ScenePrim {
+                        local: 3001,
+                        shape: ScenePrimShape::Analytic(crate::AnalyticShape::Box {
+                            half: [5.0, 5.0, 0.25],
+                        }),
+                        position: [0.0, 0.0, -0.25],
+                        rotation: [0.0, 0.0, 0.0, 1.0],
+                        sensor: false,
+                        phantom: false,
+                        physical: false,
+                        convex: false,
+                        shape_none: false,
+                        dynamics: None,
+                        link_root: 3001,
+                        friction: 0.6,
+                        restitution: 0.5,
+                    }],
+                )
+                .expect("sync");
+            let handle = physics.add_scene_character(desc).expect("character");
+            for _ in 0..2 {
+                physics.heartbeat(f64::from(dt)).expect("settle beat");
+            }
+            // The walk request: the gate's speed floor is the first thing a
+            // standing character meets, so the wiring runs the step at speed.
+            physics
+                .set_scene_character_movement(handle, [4.096, 0.0, 0.0], false, false)
+                .expect("movement");
+            if kind != 0 {
+                physics
+                    .sync_scene_prims(
+                        Vec::new(),
+                        vec![ScenePrim {
+                            local: 3002,
+                            shape: ScenePrimShape::Analytic(crate::AnalyticShape::Box {
+                                half: [0.15, 0.4, 0.15],
+                            }),
+                            position: [0.85, 0.0, 0.275],
+                            rotation: [0.0, 0.0, 0.0, 1.0],
+                            sensor: false,
+                            phantom: false,
+                            physical: kind == 1,
+                            convex: false,
+                            shape_none: false,
+                            dynamics: (kind == 1).then_some(crate::PrimDynamics {
+                                density: 1000.0,
+                                gravity_modifier: 1.0,
+                                buoyancy: 0.0,
+                            }),
+                            link_root: 3002,
+                            friction: 0.6,
+                            restitution: 0.5,
+                        }],
+                    )
+                    .expect("sync");
+            }
+            physics.heartbeat(f64::from(dt)).expect("step beat");
+            let ext = physics
+                .scene_character_extended_update(handle)
+                .expect("the read-out reaches the scene thread")
+                .expect("the character stepped");
+            assert_eq!(
+                ext.walkStairsStepUp.z.to_bits(),
+                expected.to_bits(),
+                "{name} handed the controller the step height"
+            );
+        }
+    }
+
+    /// Q148: the harness's `avatar-platform` (Harness.cs 1154-1161) — the
+    /// avatar arrives standing on the platform's middle at the platform top
+    /// plus the standing half-height (`AddPlatform(r) + r.AvatarStandHalf`)
+    /// and stands 10 s. The support is the prim, not the terrain.
+    fn platform_spec() -> AvatarSpec<'static> {
+        AvatarSpec {
+            name: "avatar-platform",
+            fixture: include_str!("../../../fixtures/jolt-record/avatar-platform.txt"),
+            spawn: None,
+            x: 0.0,
+            y: 0.0,
+            target: [0.0, 0.0, 0.0],
+            always_run: false,
+            flying: false,
+            buoyancy: 0.0,
+            intent_beat: None,
+            jump_beat: None,
+            ledge: false,
+            // The platform scenario sets Steady T >= 1 and no SteadyFromPath,
+            // so the pin's number is the mean of the accepted samples and the
+            // driver leaves it.
+            steady_path: false,
+            vertical: false,
+            walk_target: None,
+        }
+    }
+
+    #[test]
+    fn avatar_platform_matches_the_recording() {
+        let spec = platform_spec();
+        let rec = AvatarRecording::parse(spec.fixture);
+        let replay = run_avatar_channel_with(spec, Some((0.0, 0.0)), false);
+        assert_eq!(replay.positions.len(), rec.states.len());
+        // The stand sits at the platform top plus the stand half — the spawn's
+        // own height — and never leaves it: from the first settled state to the
+        // last the position is one point, the ground is the platform's body and
+        // never the terrain.
+        let top = course_height(60.0, rec.slope) + LEDGE_HEIGHT;
+        let seat = top + crate::stand_half_for(crate::DEFAULT_AVATAR_SIZE);
+        assert_eq!(
+            f32::from_bits(rec.states[1].position[2]),
+            seat,
+            "the stand's seat"
+        );
+        let platform = rec.states[1]
+            .ground
+            .expect("the settled avatar has a ground");
+        let rest = rec.states[1].position;
+        for (index, state) in rec.states.iter().enumerate().skip(1) {
+            assert_eq!(state.ground, Some(platform), "state {index} ground");
+            assert!(!state.terrain, "state {index} stands on the terrain");
+            assert!(state.supported, "state {index} unsupported");
+            assert_eq!(state.gstate, "OnGround", "state {index} gstate");
+            assert_eq!(state.position, rest, "state {index} moved");
+        }
+    }
+
+    /// Q148: the harness's `avatar-platform-drop` (Harness.cs 1162-1169) — the
+    /// avatar arrives 3 m above the platform (`PlatformDrop` 788), falls and
+    /// lands on it, and rests at the platform top plus the standing half.
+    fn platform_drop_spec() -> AvatarSpec<'static> {
+        AvatarSpec {
+            name: "avatar-platform-drop",
+            fixture: include_str!("../../../fixtures/jolt-record/avatar-platform-drop.txt"),
+            spawn: None,
+            x: 0.0,
+            y: 0.0,
+            target: [0.0, 0.0, 0.0],
+            always_run: false,
+            flying: false,
+            buoyancy: 0.0,
+            intent_beat: None,
+            jump_beat: None,
+            ledge: false,
+            steady_path: false,
+            vertical: false,
+            walk_target: None,
+        }
+    }
+
+    #[test]
+    fn avatar_platform_drop_matches_the_recording() {
+        let spec = platform_drop_spec();
+        let rec = AvatarRecording::parse(spec.fixture);
+        let replay = run_avatar_channel_with(spec, Some((0.0, 3.0)), false);
+        assert_eq!(replay.positions.len(), rec.states.len());
+        // The arrival: 3 m above the seat, in the air with no ground.
+        let top = course_height(60.0, rec.slope) + LEDGE_HEIGHT;
+        let seat = top + crate::stand_half_for(crate::DEFAULT_AVATAR_SIZE);
+        assert!(
+            (f32::from_bits(rec.states[0].position[2]) - (seat + 3.0)).abs() < 1e-3,
+            "the arrival's height"
+        );
+        assert!(rec.states[0].ground.is_none(), "the arrival has a ground");
+        assert_eq!(rec.states[0].gstate, "InAir", "the arrival's state");
+        // The fall: unsupported air until the landing.
+        let landed = rec
+            .states
+            .iter()
+            .position(|state| state.ground.is_some())
+            .expect("the drop lands");
+        for (index, state) in rec.states.iter().enumerate().take(landed).skip(1) {
+            assert!(state.ground.is_none(), "state {index} has a ground");
+            assert_eq!(state.gstate, "InAir", "state {index} is not the air");
+            assert!(!state.supported, "state {index} is supported");
+        }
+        // The landing and the rest: the platform's body, never the terrain, at
+        // the seat, and unmoving from there. The fall's length is the free
+        // fall's: three metres at the settings' gravity, a dozen heartbeats.
+        let platform = rec.states[landed].ground.expect("the landing's ground");
+        for (index, state) in rec.states.iter().enumerate().skip(landed) {
+            assert_eq!(state.ground, Some(platform), "state {index} ground");
+            assert!(!state.terrain, "state {index} stands on the terrain");
+            assert_eq!(state.gstate, "OnGround", "state {index} gstate");
+            assert!(
+                (f32::from_bits(state.position[2]) - seat).abs() < 1e-3,
+                "state {index} is not at the seat"
+            );
+        }
+        assert!((5..=14).contains(&landed), "the fall's length: {landed}");
+    }
+
+    /// Q148's slope channels: the harness's `avatar-stand` (Harness.cs
+    /// 1145-1153 — an avatar standing for 10 s at (128, 70) on the slope
+    /// course) at the walkable and the steep slope, through the recording's
+    /// own `slope` field and the course it cooks.
+    fn stand_slope_spec(fixture: &'static str) -> AvatarSpec<'static> {
+        AvatarSpec {
+            name: "avatar-stand",
+            fixture,
+            spawn: None,
+            x: 128.0,
+            y: 70.0,
+            target: [0.0, 0.0, 0.0],
+            always_run: false,
+            flying: false,
+            buoyancy: 0.0,
+            intent_beat: None,
+            jump_beat: None,
+            ledge: false,
+            // The stand scenario sets Steady T >= 1 and no SteadyFromPath, so
+            // the pin's number is the mean of the accepted samples and the
+            // driver leaves it.
+            steady_path: false,
+            vertical: false,
+            walk_target: None,
+        }
+    }
+
+    #[test]
+    fn avatar_stand_15_matches_the_recording() {
+        let spec = stand_slope_spec(include_str!(
+            "../../../fixtures/jolt-record/avatar-stand-15.txt"
+        ));
+        let rec = AvatarRecording::parse(spec.fixture);
+        let replay = run_avatar_channel(spec);
+        assert_eq!(
+            rec.slope.to_bits(),
+            15.0f32.to_bits(),
+            "the channel's slope"
+        );
+        assert_eq!(replay.positions.len(), rec.states.len());
+        // The walkable slope: inside the descriptor's MaxSlopeAngle (50
+        // degrees), so the ground hold answers — OnGround, supported, never
+        // sliding, on the terrain — and the avatar neither creeps nor moves:
+        // from the second state, once the spawn's centimetre of air has
+        // settled, the position is one point to the last state.
+        for (index, state) in rec.states.iter().enumerate().skip(2) {
+            assert_eq!(state.gstate, "OnGround", "state {index} gstate");
+            assert!(!state.sliding, "state {index} slides");
+            assert!(state.supported, "state {index} unsupported");
+            assert!(state.terrain, "state {index} ground is not the terrain");
+        }
+        let settled = rec.states[2].position;
+        for (index, state) in rec.states.iter().enumerate().skip(2) {
+            assert_eq!(state.position, settled, "state {index} moved");
+        }
+    }
+
+    #[test]
+    fn avatar_stand_60_matches_the_recording() {
+        let spec = stand_slope_spec(include_str!(
+            "../../../fixtures/jolt-record/avatar-stand-60.txt"
+        ));
+        let rec = AvatarRecording::parse(spec.fixture);
+        let replay = run_avatar_channel(spec);
+        assert_eq!(
+            rec.slope.to_bits(),
+            60.0f32.to_bits(),
+            "the channel's slope"
+        );
+        assert_eq!(replay.positions.len(), rec.states.len());
+        // The steep slope: outside the MaxSlopeAngle, so the hold does not
+        // fire — the ground state is OnSteepGround with the slide flagged for
+        // the face's whole length — and collide-and-slide sends the avatar
+        // down to the flat at the foot, where it stops and stays.
+        let steep: Vec<usize> = rec
+            .states
+            .iter()
+            .enumerate()
+            .filter(|(_, state)| state.gstate == "OnSteepGround")
+            .map(|(index, _)| index)
+            .collect();
+        assert!(steep.len() >= 10, "the slide's length: {}", steep.len());
+        for index in &steep {
+            assert!(rec.states[*index].sliding, "state {index} is not sliding");
+            assert!(rec.states[*index].terrain, "state {index} left the terrain");
+        }
+        let last_steep = *steep.last().expect("the slide has a last state");
+        for (index, state) in rec.states.iter().enumerate().skip(last_steep + 1) {
+            assert_eq!(state.gstate, "OnGround", "state {index} gstate");
+            assert!(!state.sliding, "state {index} still slides");
+        }
+        // The slide: south and down the face, more than twenty-five metres of
+        // it, and a rest at the flat course's seat.
+        let first_y = f32::from_bits(rec.states[0].position[1]);
+        let last_y = f32::from_bits(rec.states[rec.states.len() - 1].position[1]);
+        let last_z = f32::from_bits(rec.states[rec.states.len() - 1].position[2]);
+        assert!(
+            first_y - last_y > 25.0,
+            "the slide's length: {} to {last_y}",
+            first_y
+        );
+        let flat =
+            course_height(last_y, rec.slope) + crate::stand_half_for(crate::DEFAULT_AVATAR_SIZE);
+        assert!(
+            (last_z - flat).abs() < 1e-3,
+            "the rest's height: {last_z} against {flat}"
+        );
+        // The rest holds: the last states are one point, and the avatar never
+        // left the course.
+        let rest = rec.states[rec.states.len() - 1].position;
+        for state in rec.states.iter().skip(rec.states.len() - 10) {
+            assert_eq!(state.position, rest, "the tail moved");
+        }
+        for state in &rec.states {
+            assert!(
+                f32::from_bits(state.position[1]) >= 0.0,
+                "state left the course"
+            );
+        }
+    }
+
+    /// Q148's staircase: the oracle's own scenario (`AvatarOracle.NewStairsScenario`),
+    /// three fixed boxes east of an avatar walking east at the walk request.
+    fn stairs_spec() -> AvatarSpec<'static> {
+        AvatarSpec {
+            name: "avatar-stairs",
+            fixture: include_str!("../../../fixtures/jolt-record/avatar-stairs.txt"),
+            spawn: None,
+            x: 170.0,
+            y: 60.0,
+            target: [WALK_REQUEST, 0.0, 0.0],
+            always_run: false,
+            flying: false,
+            buoyancy: 0.0,
+            intent_beat: None,
+            jump_beat: None,
+            ledge: false,
+            // The staircase scenario sets neither Steady nor SteadyFromPath —
+            // the avatar is stopped against the wall for most of the run — so
+            // the pin's steady numbers are NaN and the driver leaves them.
+            steady_path: false,
+            vertical: false,
+            walk_target: None,
+        }
+    }
+
+    #[test]
+    fn avatar_stairs_matches_the_recording() {
+        let spec = stairs_spec();
+        let rec = AvatarRecording::parse(spec.fixture);
+        let replay = run_avatar_channel_with(spec, None, true);
+        assert_eq!(replay.positions.len(), rec.states.len());
+        let stand_half = crate::stand_half_for(crate::DEFAULT_AVATAR_SIZE);
+        let ground_z = course_height(60.0, rec.slope);
+        // "Step-up or no-step is exact": the first two risers are inside the
+        // descriptor's StepHeight (0.45) and the avatar is stepped up over
+        // them — the seat rises by each 0.3 m riser and the ground body
+        // changes to the tread's — and the wall's 0.6 m riser is over it, so
+        // the avatar is stopped at its west face: the asked velocity still
+        // the walk, the reported velocity gone, and the ground still tread B's.
+        let tread_a = ground_z + 0.3 + stand_half;
+        let tread_b = ground_z + 0.6 + stand_half;
+        let on_a: Vec<usize> = rec
+            .states
+            .iter()
+            .enumerate()
+            .filter(|(_, state)| {
+                state.ground.is_some_and(|_| !state.terrain)
+                    && (f32::from_bits(state.position[2]) - tread_a).abs() < 1e-3
+            })
+            .map(|(index, _)| index)
+            .collect();
+        let on_b: Vec<usize> = rec
+            .states
+            .iter()
+            .enumerate()
+            .filter(|(_, state)| {
+                state.ground.is_some_and(|_| !state.terrain)
+                    && (f32::from_bits(state.position[2]) - tread_b).abs() < 1e-3
+            })
+            .map(|(index, _)| index)
+            .collect();
+        assert!(!on_a.is_empty(), "the avatar never stood on tread A");
+        assert!(!on_b.is_empty(), "the avatar never stood on tread B");
+        assert!(
+            on_a.iter().max().copied().expect("a state on A")
+                < on_b.iter().min().copied().expect("a state on B"),
+            "the treads are not climbed in order"
+        );
+        // Every grounded state is on the ground hold: OnGround throughout,
+        // the step-up never lifting the avatar into the air.
+        for (index, state) in rec.states.iter().enumerate().skip(1) {
+            if state.ground.is_some() {
+                assert_eq!(state.gstate, "OnGround", "state {index} gstate");
+                assert!(!state.sliding, "state {index} slides");
+                assert!(state.supported, "state {index} unsupported");
+            }
+        }
+        // The stop: the wall's west face at x 175 holds the capsule's centre
+        // one radius west of it, the last states are one point, the asked
+        // velocity is still the walk and the reported velocity is gone. The
+        // wall is never the ground — the avatar is stopped by it, not on it.
+        let last = rec.states.len() - 1;
+        let radius =
+            f32::from_bits(u32::from_str_radix(rec.field("desc_radius"), 16).expect("radius bits"));
+        let final_x = f32::from_bits(rec.states[last].position[0]);
+        assert!(
+            (final_x - (175.0 - radius)).abs() < 0.05,
+            "the stop's place: {final_x}"
+        );
+        assert!(
+            rec.states[last]
+                .ground
+                .is_some_and(|handle| { rec.states[on_b[0]].ground.is_some_and(|b| b == handle) }),
+            "the stop's ground is not tread B's"
+        );
+        assert_eq!(
+            f32::from_bits(rec.states[last].asked[0]).to_bits(),
+            f32::from_bits(rec.states[on_b[0]].asked[0]).to_bits(),
+            "the asked velocity changed at the wall"
+        );
+        assert_eq!(
+            f32::from_bits(rec.states[last].velocity[0]).to_bits(),
+            0.0f32.to_bits(),
+            "the reported velocity is not gone"
+        );
+        for (index, state) in rec.states.iter().enumerate().skip(last - 10) {
+            assert_eq!(
+                state.position, rec.states[last].position,
+                "state {index} moved"
+            );
+        }
+        // The walk's own measure: the record's intent is the velocity the
+        // first walking state asks for, and the avatar covered the run's
+        // first metres at it.
+        let intent = rec.field("intent_desired");
+        assert_eq!(
+            intent.split(' ').next().expect("the intent's x"),
+            format!("{:08X}", rec.states[1].asked[0]),
+            "the intent is not the walk the record asked"
+        );
     }
 
     /// `AvatarSpeedTests.Within` (36-40): the 2 percent band the row's steady

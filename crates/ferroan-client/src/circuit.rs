@@ -102,7 +102,7 @@ use ferroan_protocol::msgs::{
     MultipleObjectUpdate, ObjectAdd, ObjectBuy, ObjectClickAction, ObjectDelink, ObjectDescription,
     ObjectDeselect, ObjectDuplicate, ObjectExtraParams, ObjectFlagUpdate, ObjectImage, ObjectLink,
     ObjectMaterial, ObjectName, ObjectPermissions, ObjectSaleInfo, ObjectSelect, ObjectShape,
-    PacketAck, ParcelOverlay, ParcelPropertiesRequest, ParcelPropertiesUpdate,
+    PacketAck, ParcelOverlay, ParcelPropertiesRequest, ParcelPropertiesUpdate, ParcelReturnObjects,
     ParcelSetOtherCleanTime, RegionHandshakeReply, RequestMultipleObjects,
     RequestObjectPropertiesFamily, RequestPayPrice, RezObject, SetAlwaysRun, SoundTrigger,
     StartPingCheck, TeleportLocal, TeleportLocationRequest, UUIDNameRequest, UseCircuitCode,
@@ -451,6 +451,19 @@ pub enum SceneCall {
     /// `ParcelSetOtherCleanTime` (Q647). One post, no answer. The general id
     /// check already covered the agent and the session.
     ParcelSetOtherCleanTime { local_id: i32, seconds: i32 },
+    /// `ParcelReturnObjects` (Q657): the parcel's local id and the packet's
+    /// return type, the owner list and the task id list in packet order.
+    /// `HandleParcelReturnObjects` (`LLClientView.cs` 10975-10990) reads all
+    /// four and checks no AgentData id itself; the general `NeedValidateIDs`
+    /// check already dropped a mismatched packet. Each list rides at most 255
+    /// ids, the wire format's own u8 count, so the post copies a bounded
+    /// list. One post, no answer.
+    ParcelReturnObjects {
+        local_id: i32,
+        return_type: u32,
+        owner_ids: Vec<Uuid>,
+        task_ids: Vec<Uuid>,
+    },
     /// `ObjectDeselect`. One post, no answer. A still prim sends no terse update.
     ObjectDeselect(Vec<u32>),
     /// `MultipleObjectUpdate`. One post, no answer. The general id check already covered the agent and the session.
@@ -514,6 +527,13 @@ pub enum SceneCall {
     /// post, no answer. The region gates it, writes the settings, stores the
     /// row and fans the packet out; a refused post waits on nothing.
     SetRegionInfo(crate::estate_owner_message::SetRegionInfoMessage),
+    /// `EstateOwnerMessage` with the method `refreshmapvisibility`
+    /// (LLClientView.cs 11290–11316), which reads no field of the packet
+    /// beyond the method name. One post, no answer. The region gates it on
+    /// the estate command, then the frame runs the world map module check,
+    /// the shared two-minute cooldown and the regeneration, answering with
+    /// the case's alert to this client; a refused post waits on nothing.
+    RefreshMapVisibility,
     /// A viewer's `SoundTrigger`. `HandleSoundTrigger`
     /// (`LLClientView.cs` 9516–9525) reads the packet's `SoundID`, `Gain`,
     /// `Position` and `Handle`, and substitutes the circuit's own agent id for
@@ -2412,6 +2432,31 @@ impl State {
                     },
                 );
             }
+        } else if packet.id == ParcelReturnObjects::ID {
+            // HandleParcelReturnObjects (LLClientView.cs 10975-10990) reads
+            // the packet's own ids and checks no AgentData id; the general
+            // NeedValidateIDs check already dropped a mismatched packet, as
+            // the pin's ValidIDs does. The two Variable lists ride the
+            // format's u8 counts, so each post copies at most 255 ids.
+            if let Ok(request) = packet.decode::<ParcelReturnObjects>() {
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::ParcelReturnObjects {
+                        local_id: request.parcel_data.local_id,
+                        return_type: request.parcel_data.return_type,
+                        owner_ids: request
+                            .owner_i_ds
+                            .iter()
+                            .map(|block| block.owner_id)
+                            .collect(),
+                        task_ids: request
+                            .task_i_ds
+                            .iter()
+                            .map(|block| block.task_id)
+                            .collect(),
+                    },
+                );
+            }
         } else if packet.id == ParcelPropertiesRequest::ID {
             if let Ok(request) = packet.decode::<ParcelPropertiesRequest>() {
                 self.forward_parcel_request(expect, &request).await?;
@@ -2924,12 +2969,13 @@ impl State {
                 self.request_agent_data_update(expect, &request)?;
             }
         } else if packet.id == EstateOwnerMessage::ID {
-            // `HandleEstateOwnerMessage` (LLClientView.cs 11017–11042) reads
-            // the method name and, for `setregioninfo`, gates on
+            // `HandleEstateOwnerMessage` (LLClientView.cs 11017–11341) reads
+            // the method name and switches on it. `setregioninfo` gates on
             // `CanIssueEstateCommand` and converts the nine parameter blocks
-            // into the `SetEstateFlagsRequest` arguments. The conversion runs
-            // here, as the pin runs it inside the client stack; the gate runs
-            // on the region side, where the staff state lives, and a gate
+            // into the `SetEstateFlagsRequest` arguments; `refreshmapvisibility`
+            // (11290–11316, Q740) reads nothing beyond the name. The decoding
+            // runs here, as the pin runs it inside the client stack; the gates
+            // run on the region side, where the staff state lives, and a gate
             // failure is silent — no alert, no write — exactly as a post the
             // region refuses. The packet's ids already matched this circuit:
             // `valid_packet_ids` ran first, as the pin's `NeedValidateIDs`
@@ -2937,13 +2983,16 @@ impl State {
             // method the pin does not act on, fewer than nine parameter
             // blocks, or a conversion that throws posts nothing: the pin's
             // job queue logs the exception and continues (JobEngine.cs
-            // 246–250) and the connection lives. The other method names
-            // (`getinfo`, the estate terrain and access cases) are later
-            // rows.
-            if let Ok(message) = packet.decode::<EstateOwnerMessage>()
-                && let Some(write) = crate::estate_owner_message::set_region_info(&message)
-            {
-                self.post_scene(expect.agent_id, SceneCall::SetRegionInfo(write));
+            // 246–250) and the connection lives, and the switch's `default`
+            // (11329–11341) logs an unknown method and answers nothing. The
+            // other method names (`getinfo`, the estate terrain and access
+            // cases) are later rows.
+            if let Ok(message) = packet.decode::<EstateOwnerMessage>() {
+                if let Some(write) = crate::estate_owner_message::set_region_info(&message) {
+                    self.post_scene(expect.agent_id, SceneCall::SetRegionInfo(write));
+                } else if crate::estate_owner_message::refresh_map_visibility(&message) {
+                    self.post_scene(expect.agent_id, SceneCall::RefreshMapVisibility);
+                }
             }
         } else if packet.id == UseCircuitCode::ID {
             if let Ok(code) = packet.decode::<UseCircuitCode>()
@@ -5805,6 +5854,7 @@ mod tests {
                 | SceneCall::ObjectBuy { .. }
                 | SceneCall::ParcelPropertiesUpdate { .. }
                 | SceneCall::ParcelSetOtherCleanTime { .. }
+                | SceneCall::ParcelReturnObjects { .. }
                 | SceneCall::ObjectDeselect(_)
                 | SceneCall::MultipleObjectUpdate(_)
                 | SceneCall::PrimAppearance(_)
@@ -5819,6 +5869,7 @@ mod tests {
                 | SceneCall::AgentSit
                 | SceneCall::ObjectDuplicate { .. }
                 | SceneCall::SetRegionInfo(_)
+                | SceneCall::RefreshMapVisibility
                 | SceneCall::SoundTrigger { .. } => Ok(SceneReply::Applied),
                 SceneCall::AgentDataUpdateRequest => Ok(SceneReply::Missing),
                 SceneCall::Departure => Ok(SceneReply::Departure(crate::circuit::SceneDeparture {

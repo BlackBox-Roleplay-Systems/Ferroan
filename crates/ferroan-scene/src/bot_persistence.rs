@@ -1339,10 +1339,10 @@ mod tests {
     /// database; the difference is where it lands. The pin's `data/` path is not
     /// one of them, because SQLite will not create the directory, which is why the
     /// oracle records that column from the arithmetic and not from a file.
-    /// [D247](../../../docs/DECISIONS.md) keeps the decision and
+    /// [D251](../../../docs/DECISIONS.md) keeps the decision and
     /// [docs/found/Q632.md](../../../docs/found/Q632.md) the measurement. This test
     /// is the record: a fix to either column makes it fail, and whoever makes it has
-    /// to update the table, D247, the found entry and the oracle together.
+    /// to update the table, D251, the found entry and the oracle together.
     #[test]
     fn three_configured_names_build_a_different_file_than_the_pin() {
         let base = Path::new("/opt/regionserver");
@@ -1420,7 +1420,7 @@ mod tests {
             assert_ne!(
                 region_database_file(base, configured, id),
                 pin,
-                "the two sides agree on {configured:?}, so D247 no longer records a divergence"
+                "the two sides agree on {configured:?}, so D251 no longer records a divergence"
             );
         }
     }

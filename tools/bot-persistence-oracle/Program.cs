@@ -115,7 +115,7 @@ static class BotPersistenceOracle
     const string DotsDatabaseFile = "a..b";
     const string ParentDatabaseFile = "..";
 
-    // The two configured names D247 records as divergences for which the pin
+    // The two configured names D251 records as divergences for which the pin
     // creates no file, so neither leaves a base name to read off disk: the empty
     // value makes the join at 151-152 build a path above the base directory, and
     // `data/` one inside a directory SQLite will not create. Their pin-side column
@@ -641,7 +641,7 @@ static class BotPersistenceOracle
     /// replay of the same four `Path` calls, cross-checked at generation time
     /// against the three files that were created. `trailing.` and `a..b` are names
     /// where Ferroan and the pin agree; `..`, the empty value and `data/` are the
-    /// three D247 records as divergences, and their directory and file name are
+    /// three D251 records as divergences, and their directory and file name are
     /// the pin's column.
     /// </summary>
     static void FileNameSplit(Lines lines)
@@ -704,7 +704,7 @@ static class BotPersistenceOracle
         lines.Flag("parent_created", parentCreated);
         lines.Value("parent_basename", parent);
 
-        // D247's pin-side column for all three divergences: the directory the join
+        // D251's pin-side column for all three divergences: the directory the join
         // at 151 uses, relative to the base directory, and the file name that join
         // produces. `parent_filename` is `parent_basename` read two ways, one off
         // the file the pin created and one off its own arithmetic, so the two
@@ -729,7 +729,7 @@ static class BotPersistenceOracle
     /// would make the pin write outside its own run directory. The four calls are
     /// the pin's own — `Path.Combine`, `Path.GetDirectoryName`,
     /// `Path.GetFileNameWithoutExtension` and `Path.GetExtension` — over the same
-    /// inputs, which is what D247's divergence turns on: .NET's lexical rules
+    /// inputs, which is what D251's divergence turns on: .NET's lexical rules
     /// against Rust's `Path` decomposition.
     /// </remarks>
     static (string Dirname, string Filename) PinPathParts(string databaseFile)
