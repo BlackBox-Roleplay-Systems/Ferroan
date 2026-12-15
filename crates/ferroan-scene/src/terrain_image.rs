@@ -264,11 +264,16 @@ const LUMA_BLUE: f32 = 0.114;
 /// file loading. (May be save only)` at 467 and throws
 /// `TerrainException("unable to load heightmap: parser JPEG does not support
 /// loading")` at 468, the message interpolating the loader's `ToString()`,
-/// which `JPEG` overrides to `"JPEG"` (176–179). The body is never read: the
-/// throw is the first statement of the method, so a caller cannot tell a JPEG
-/// from a text file and this function takes no bytes to refuse. The argument is
-/// kept so the call site reads as the pin's does and a future caller cannot
-/// pass the body somewhere it is decoded.
+/// which `JPEG` overrides to `"JPEG"` (176–179). The error this answers with is
+/// the loader's own refusal and not the module's wrap: that `TerrainException`
+/// text belongs to `LoadFromStream`, whose loader table is P5.18i (Q733), so
+/// nothing here interpolates a loader name and the fixture's two rows are
+/// kept apart for the same reason — `load JPEG pin-save` names
+/// `NotImplementedException` and `module load .jpg` names the wrap. The body is
+/// never read: the throw is the first statement of the method, so a caller
+/// cannot tell a JPEG from a text file and this function takes no bytes to
+/// refuse. The argument is kept so the call site reads as the pin's does and a
+/// future caller cannot pass the body somewhere it is decoded.
 pub fn load_terrain_jpeg(_bytes: &[u8]) -> Result<Heightmap, TerrainError> {
     Err(TerrainError::JpegLoadUnsupported)
 }
@@ -667,7 +672,18 @@ mod tests {
     fn the_names_are_the_four_the_table_registers() {
         assert!(is_jpeg_name("terrain.jpg"));
         assert!(is_jpeg_name("terrain.jpeg"));
-        assert!(is_jpeg_name("/a/b/terrain.JPG".to_lowercase().as_str()));
+        // The pin's dispatch is `filename.EndsWith(loader.Key)` (`TerrainModule.cs`
+        // 455 and 568), the single-argument overload, and it is case sensitive:
+        // measured on net10.0, the version the oracle builds, `"/a/b/terrain.JPG"`
+        // answers False against `".jpg"` under the current culture, under
+        // `StringComparison.Ordinal` and under `InvariantCulture` alike, while the
+        // lower-case name answers True. So a name that is not lower case reaches no
+        // loader here either. An earlier version of this line fed the name through
+        // `to_lowercase` first, which tested the call and not the predicate and
+        // read as though a lowercasing step existed.
+        assert!(!is_jpeg_name("/a/b/terrain.JPG"));
+        assert!(!is_jpeg_name("/a/b/terrain.JPEG"));
+        assert!(is_jpeg_name("/a/b/terrain.jpg"));
         assert!(!is_jpeg_name("terrain.tif"));
         assert!(!is_jpeg_name("terrain.r32"));
         assert!(is_tiff_name("terrain.tif"));
@@ -1005,7 +1021,7 @@ mod tests {
     }
 
     /// Decode a PNG body to its RGBA pixels, top to bottom and row major.
-    fn decode_rgba(bytes: &[u8]) -> Vec<u8> {
+    fn decode_rgba(bytes: &[u8], width: u32, height: u32) -> Vec<u8> {
         let mut reader = ImageReader::new(Cursor::new(bytes));
         reader.limits(Limits::default());
         let reader = reader
@@ -1014,7 +1030,7 @@ mod tests {
         let decoded = reader
             .decode()
             .unwrap_or_else(|error| panic!("decoding a fixture: {error}"));
-        assert_eq!((decoded.width(), decoded.height()), (16, 16));
+        assert_eq!((decoded.width(), decoded.height()), (width, height));
         decoded.to_rgba8().into_raw()
     }
 
@@ -1138,8 +1154,8 @@ mod tests {
         // what the row's "the saved bytes match" can mean here is that both
         // decode to the same pixels, which is the bitmap the pin built
         // (D263). The recorded digest and every recorded pixel are the pin's.
-        let mine = decode_rgba(&bytes);
-        let theirs = decode_rgba(&input("tiff-save.png"));
+        let mine = decode_rgba(&bytes, 16, 16);
+        let theirs = decode_rgba(&input("tiff-save.png"), 16, 16);
         assert_eq!(mine, theirs, "the two PNGs decode to the same pixels");
         let head = recorded(&cases, "save TIFF ladder decoded ");
         assert_eq!(head[4], "16x16");
@@ -1394,6 +1410,172 @@ mod tests {
         assert_eq!(
             crate::parcels::limit_hits("terrain.image-edge", "refuse"),
             before + 3
+        );
+    }
+
+    /// The committed TIFF body, parsed and held to the layout the fixture's
+    /// README and the oracle's own comment describe.
+    ///
+    /// The pin refuses this body because the Skia it builds against carries no
+    /// TIFF codec, and that refusal only means what it says if the body really is
+    /// a conformant baseline TIFF and not a malformed one. So the body is audited
+    /// from the tree instead of trusted: the header, the nine tags in ascending
+    /// order with every SHORT inside its own four-byte field, the strip's own
+    /// offsets and counts agreeing with the file's length, the zero next-IFD
+    /// offset, and every one of the 256 pixels. A body that drifted from that
+    /// description fails here and not only at the pin.
+    ///
+    /// The audit replaces a generator. AGENTS.md section 2 keeps tools, scripts
+    /// and test helpers in Rust and names no exception for a fixture writer, and
+    /// the bodies were written by throwaway scripts that `.scratch` does not keep,
+    /// so committing the scripts would mean committing a language the workspace
+    /// does not allow here. What the tree can carry instead is the description
+    /// checked, which is the half that makes the body auditable.
+    #[test]
+    fn the_tiff_body_is_the_layout_it_claims_to_be() {
+        let body = input("tiff-body.bin");
+        assert_eq!(body.len(), 378, "the length the recording names");
+        assert_eq!(&body[..2], b"II", "least-significant-byte-first");
+        assert_eq!(u16::from_le_bytes([body[2], body[3]]), 42, "the TIFF magic");
+        let ifd = u32::from_le_bytes([body[4], body[5], body[6], body[7]]) as usize;
+        assert_eq!(ifd, 8, "the IFD follows the eight-byte header");
+
+        let read32 =
+            |at: usize| u32::from_le_bytes([body[at], body[at + 1], body[at + 2], body[at + 3]]);
+        let read16 = |at: usize| u16::from_le_bytes([body[at], body[at + 1]]);
+
+        let entries = read16(ifd) as usize;
+        assert_eq!(entries, 9, "nine tags, the count the IFD writes");
+        // ImageWidth, ImageLength, BitsPerSample, Compression,
+        // PhotometricInterpretation, StripOffsets, SamplesPerPixel,
+        // RowsPerStrip and StripByteCounts. Type 3 is SHORT and 4 is LONG, and
+        // 122 and 256 are the strip's own offset and length, which the rest of
+        // this test checks against the file rather than against itself.
+        let expected: [(u16, u16, u32, u32); 9] = [
+            (0x0100, 3, 1, 16),
+            (0x0101, 3, 1, 16),
+            (0x0102, 3, 1, 8),
+            (0x0103, 3, 1, 1),
+            (0x0106, 3, 1, 1),
+            (0x0111, 4, 1, 122),
+            (0x0115, 3, 1, 1),
+            (0x0116, 3, 1, 16),
+            (0x0117, 4, 1, 256),
+        ];
+        let mut previous = 0u16;
+        for (index, wanted) in expected.iter().enumerate() {
+            let at = ifd + 2 + index * 12;
+            let tag = read16(at);
+            assert!(
+                tag > previous,
+                "tag {tag:#06x} is not above {previous:#06x}"
+            );
+            previous = tag;
+            let got = (tag, read16(at + 2), read32(at + 4), read32(at + 8));
+            assert_eq!(got, *wanted, "the entry at index {index}");
+            if got.1 == 3 {
+                // A SHORT lives in the low half of its own four-byte field, so
+                // the high half is zero and no offset block is needed.
+                assert_eq!(got.2, 1, "one SHORT per field");
+                assert!(got.3 < 65536, "the SHORT does not fit its own field");
+            }
+        }
+
+        let next_ifd = ifd + 2 + entries * 12;
+        assert_eq!(read32(next_ifd), 0, "one IFD and no more");
+        assert_eq!(next_ifd + 4, 122, "the strip starts where the IFD ends");
+        assert_eq!(read32(ifd + 2 + 5 * 12 + 8) as usize, 122, "StripOffsets");
+        assert_eq!(
+            read32(ifd + 2 + 8 * 12 + 8) as usize,
+            256,
+            "StripByteCounts"
+        );
+        assert_eq!(122 + 256, body.len(), "the strip is the rest of the file");
+
+        for y in 0..16u32 {
+            for x in 0..16u32 {
+                let at = 122 + (y * 16 + x) as usize;
+                assert_eq!(
+                    body[at],
+                    ((x * 17 + y * 3) % 256) as u8,
+                    "pixel ({x},{y}) of the strip"
+                );
+            }
+        }
+    }
+
+    /// The two committed PNG bodies, held to the pixels the fixture's README
+    /// names and, for the 4×1 one, to what the pin itself read.
+    ///
+    /// Same reason as the TIFF audit above: both are written by hand rather than
+    /// by an encoder on the build host, and the check that makes them auditable
+    /// from the tree is this one. `translucent-body.png` is compared with the
+    /// recording's own `decode translucent` pixels and not only with a literal,
+    /// so the body the pin read is the body committed.
+    #[test]
+    fn the_two_png_bodies_are_the_pixels_they_claim() {
+        let alpha = decode_rgba(&input("alpha-body.png"), 16, 16);
+        for (index, pixel) in alpha.as_chunks::<4>().0.iter().enumerate() {
+            let (x, y) = (index % 16, index / 16);
+            assert_eq!(
+                pixel,
+                &[
+                    ((x * 16) % 256) as u8,
+                    ((y * 16) % 256) as u8,
+                    ((x * y) % 256) as u8,
+                    ((x + y * 16) % 256) as u8,
+                ],
+                "alpha-body.png pixel ({x},{y})"
+            );
+        }
+        // Alpha is the two coordinates summed, so over 256 pixels it visits
+        // every value from 0 to 255 exactly once: the property the rounding fit
+        // in `read_channels` is measured against, and the reason eight sampled
+        // cells could not settle it.
+        let mut alphas: Vec<u8> = alpha
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|pixel| pixel[3])
+            .collect();
+        alphas.sort_unstable();
+        assert_eq!(alphas, (0u8..=255).collect::<Vec<u8>>(), "every alpha once");
+
+        // Opaque red, half green, quarter blue and transparent white, as written.
+        let small = decode_rgba(&input("translucent-body.png"), 4, 1);
+        assert_eq!(
+            small,
+            vec![
+                255, 0, 0, 255, 0, 255, 0, 128, 0, 0, 255, 64, 255, 255, 255, 0
+            ]
+        );
+
+        // What the pin read from those four is a different string, and the
+        // difference is the round trip: transparent white stores 0, 0, 0 and
+        // reads back 0, 0, 0, while the other three are left alone because 255
+        // over an alpha of 128 or 64 survives both steps. So this body is a
+        // second, independent check on `read_channels`, and it is the one that
+        // shows why the 4x1 body cannot answer the question by itself.
+        let cases = cases();
+        let line = recorded(&cases, "decode translucent ");
+        let at = line
+            .iter()
+            .position(|field| field == "pixels")
+            .unwrap_or_else(|| panic!("the recording line has no `pixels`"))
+            + 1;
+        let round: Vec<u8> = small
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .flat_map(|pixel| {
+                let (red, green, blue) = read_channels(pixel[0], pixel[1], pixel[2], pixel[3]);
+                [red as u8, green as u8, blue as u8, pixel[3]]
+            })
+            .collect();
+        assert_eq!(
+            ascii_pixels(&round),
+            line[at..].join(""),
+            "the round trip over the committed 4x1 body is what the pin read"
         );
     }
 }

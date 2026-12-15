@@ -66,13 +66,19 @@ if (revision != Pin)
 // own 2x2 D187 control is not it: `image` 0.25.10's TIFF decoder refuses that
 // one with "Photometric interpretation RGB with bits per sample [8, 8, 8] is
 // unsupported", its PhotometricInterpretation being BlackIsZero over three
-// samples. `.scratch/tiffgen.py` writes this one and
-// `.scratch/tiffprobe` reads it back.
+// samples. Its layout is written out in
+// `fixtures/terrain-image/README.md`, and `the_tiff_body_is_the_layout_it_claims_to_be`
+// in `crates/ferroan-scene/src/terrain_image.rs` parses the committed file and
+// holds it to that description, so the body is auditable from the tree alone
+// rather than from a script outside it.
 //
-// `translucent-body.png` is a 4x1 RGBA PNG with known alpha. `LoadBitmap`
-// reads `SKColor.Red`, `.Green` and `.Blue` and never the alpha, and Skia
-// stores a decoded bitmap premultiplied, so this body says whether the
-// channels the pin reads are premultiplied or straight.
+// `translucent-body.png` is a 4x1 RGBA PNG: opaque red, half green, quarter
+// blue and transparent white. It carries the edge floor's refusal, its short
+// edge being under the 16 the pin's own taint array needs. It does not settle
+// whether the pin reads premultiplied or straight, which is what
+// `alpha-body.png` is for: all four of its pixels round-trip exactly, 255 over
+// an alpha of 128 storing 128 and reading back 255, so a straight reading and a
+// premultiplied one agree on every one of them.
 string bodyPath = Path.Combine(directory, "tiff-body.bin");
 if (!File.Exists(bodyPath))
 {
@@ -103,12 +109,15 @@ if (!File.Exists(stripePath))
 byte[] stripeBody = File.ReadAllBytes(stripePath);
 // `alpha-body.png` is a 16x16 RGBA body inside the edge floor, so the pin's
 // loader answers a channel for it where the 4x1 `translucent-body.png` throws.
-// `GetPixel` returns the straight source channels for that body's half-green
-// pixel, and a premultiply-then-unpremultiply round trip is not always the
-// identity, so only a channel answers whether the pin reads straight or
-// premultiplied channels. Red runs across the columns and alpha down the rows,
-// so the body carries both a discriminating cell (15,0), red 240 over alpha 15,
-// and the control where the two readings agree, (15,15) at alpha 255.
+// The 4x1 body cannot answer the question on its own: `GetPixel` returns the
+// straight source channels for all four of its pixels, because a round trip
+// through premultiply is the identity on 255 over an alpha of 128 or on 255 over
+// an alpha of 64, so a straight reading and a premultiplied one agree on every
+// one of them. This body sweeps alpha over the whole range and so does not. Red
+// runs across the columns and alpha down the rows, which carries both a
+// discriminating cell, (15,0), red 240 over alpha 15, and the control where the
+// two readings agree, (15,15) at alpha 255. `alpha-pixels.txt` carries all 256
+// pixels it answered, which is what the rounding fit is measured against.
 string alphaGridPath = Path.Combine(directory, "alpha-body.png");
 if (!File.Exists(alphaGridPath))
 {
