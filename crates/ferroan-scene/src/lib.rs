@@ -99,6 +99,7 @@ mod culling;
 pub mod descendents;
 pub mod entity_queue;
 mod environment;
+mod environment_module;
 mod error;
 mod estate;
 mod estate_store;
@@ -146,6 +147,7 @@ mod script_clock;
 pub mod set_appearance;
 mod settings;
 mod sim_stats;
+pub mod simulator_data;
 pub mod sit;
 mod sky;
 pub mod sound;
@@ -193,6 +195,9 @@ pub use environment::{
     AppliedRegionEnvironment, EnvironmentError, StoreOnRegionOutcome, apply_region_environment,
     load_region_environment, open_region_environment, remove_region_environment, store_on_region,
     store_region_environment,
+};
+pub use environment_module::{
+    DEFAULT_DAY_ASSET, DEFAULT_SKY_ASSET, DEFAULT_WATER_ASSET, EnvironmentModule,
 };
 pub use error::{ObjectError, TerrainError};
 pub use estate::{
