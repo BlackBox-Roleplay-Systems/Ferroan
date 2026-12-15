@@ -264,6 +264,15 @@ pub const REGION_TAKE_JOBS: &str = "region.take-jobs";
 /// admitted `ObjectBuy` block whose sale type sends the item to the inventory
 /// or asset services (a Copy or a Contents buy); an Original buy never queues.
 pub const REGION_BUY_JOBS: &str = "region.buy-jobs";
+/// Notecard assets the frame's queue holds (`region.notecard-assets`, Q537).
+/// One job is one admitted `osMakeNotecard` whose asset is on its way to the
+/// asset service's `Store`. The pin stores synchronously inside the deferred
+/// call and cannot queue; Ferroan's frame thread does no I/O (D6), so the
+/// hand-off is bounded and a job past the bound is refused and reported while
+/// the inventory item still lands — the pin's own store failure leaves the
+/// item pointing at an asset the service never took, and this leaves it the
+/// same way.
+pub const REGION_NOTECARD_ASSETS: &str = "region.notecard-assets";
 pub const REGION_CROSS_JOBS: &str = "region.cross-jobs";
 pub const REGION_CROSS_POST_BYTES: &str = "region.cross-post-bytes";
 pub const REGION_INVENTORY_REZ_JOBS: &str = "region.inventory-rez-jobs";
