@@ -905,7 +905,7 @@ pub(super) fn create_control_file(
     Ok(out)
 }
 
-/// `UserInventoryItemSerializer.Serialize` 217–302: the nineteen fixed elements
+/// `UserInventoryItemSerializer.Serialize` 217–302: the eighteen fixed elements
 /// in the writer's order, then the creator tail the options choose.
 ///
 /// `GroupPermissions` and `ExperienceID` are not elements: the writer never names

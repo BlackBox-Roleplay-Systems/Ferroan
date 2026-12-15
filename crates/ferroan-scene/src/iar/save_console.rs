@@ -104,7 +104,10 @@ struct Pending {
 /// false both when the option was not given and when a form hands their delegate
 /// null. `check_permissions` stays a single `Option`: P5.68a owns it, and no
 /// reader this row has asks the key's question, though the same suffix does
-/// leave its key present with a null value.
+/// leave its key present with a null value. The two list fields carry the
+/// suffix's other shape at their own docs: their delegates append the null, so
+/// a bare `-` suffix leaves the pin's list one null entry, which `Vec<String>`
+/// cannot hold.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct IarSaveOptions {
     /// `options["home"]`, from `-h` or `--home`. The outer `Some` is the pin's
@@ -125,9 +128,16 @@ pub struct IarSaveOptions {
     /// `options["skipbadassets"]`, likewise. P5.68a reads it.
     pub skip_bad_assets: bool,
     /// `options["exclude"]`, one entry per `-e` or `--exclude`. P5.68a reads it.
+    /// The pin's delegate at `InventoryArchiverModule.cs` 446–451 appends
+    /// whatever NDesk hands it, so `--exclude-` leaves the pin's list one null
+    /// entry; `Vec<String>` cannot carry a null and this row's parse keeps
+    /// nothing for that form. The divergence is recorded for P5.68a (Q685),
+    /// which reads the list; no reader this row has asks it.
     pub exclude: Vec<String>,
     /// `options["excludefolders"]`, one entry per `-f` or `--excludefolder`.
-    /// P5.68a reads it.
+    /// P5.68a reads it. The delegate at `InventoryArchiverModule.cs` 452–457
+    /// appends the null too, so `--excludefolder-` leaves the pin's list one
+    /// null entry that `Vec<String>` cannot carry; recorded for the same row.
     pub exclude_folders: Vec<String>,
     /// `options["checkPermissions"]`, from `--perm`. P5.68a reads it.
     pub check_permissions: Option<String>,
