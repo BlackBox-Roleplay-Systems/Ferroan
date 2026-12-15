@@ -15413,14 +15413,17 @@ impl Scene {
         let Some((from, _)) = self.objects.part_positions(facts.root_local_id) else {
             return gone;
         };
-        let current = self
+        // The describe above resolved the root through the same runtime map and
+        // by_local_id index this read resolves, so within the frame loop the two
+        // cannot disagree; should they ever, the pin's gone-part answer is the
+        // void — not a levelling built on an identity the part does not hold.
+        let Some(current) = self
             .objects
             .script_part(facts.root_local_id)
             .map(|part| part.rotation)
-            // The describe above resolved the root, so the read that follows
-            // the same resolution answers; the identity is the field's own
-            // initializer should the two ever disagree.
-            .unwrap_or([0.0, 0.0, 0.0, 1.0]);
+        else {
+            return gone;
+        };
         let Some(rotation) = crate::look_at::levelled_rotation(from, current, [*x, *y, *z]) else {
             // The zero-distance refusal (11276-11277).
             return gone;
