@@ -1932,7 +1932,13 @@ mod tests {
         let params: Vec<&[u8]> = vec![&hyphenated, &plain, &spaced, &tailed, &terminated];
         assert_eq!(
             estate_covenant_change(&message(b"estatechangecovenantid", &params)),
-            Some(vec![texture_id(), texture_id(), texture_id(), texture_id(), texture_id()]),
+            Some(vec![
+                texture_id(),
+                texture_id(),
+                texture_id(),
+                texture_id(),
+                texture_id()
+            ]),
             "every shape the constructor accepts converts, in the packet's order"
         );
 
@@ -1974,6 +1980,8 @@ mod tests {
         // other name.
         assert!(estate_covenant_change(&message(b"setregioninfo", &[&hyphenated])).is_none());
         assert!(estate_covenant_change(&message(b"texturedetail", &[&hyphenated])).is_none());
-        assert!(estate_covenant_change(&message(b"ESTATECHANGECOVENTID", &[&hyphenated])).is_none());
+        assert!(
+            estate_covenant_change(&message(b"ESTATECHANGECOVENTID", &[&hyphenated])).is_none()
+        );
     }
 }

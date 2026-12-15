@@ -3090,7 +3090,12 @@ async fn dispatch_circuits(
             // the `foreach`, and the stamp is the pin's
             // `Util.UnixTimeSinceEpoch()` taken once for the packet.
             if let SceneCall::ChangeEstateCovenant(ids) = call {
-                return change_estate_covenant(region_writes.clone(), estate_gate.clone(), agent, ids);
+                return change_estate_covenant(
+                    region_writes.clone(),
+                    estate_gate.clone(),
+                    agent,
+                    ids,
+                );
             }
             if let SceneCall::RefreshMapVisibility = call {
                 return map_visibility_refresh(&frame, estate_gate.clone(), agent);

@@ -1465,9 +1465,20 @@ mod tests {
         let packet = model.packet(Uuid::nil(), Uuid::nil());
         assert_eq!(packet.region_info2.product_name, b"");
         assert_eq!(packet.region_info.sim_name, b"Bare\0");
-        assert_eq!(model.settings.covenant, Uuid::nil(), "RegionSettings.cs 409-414");
-        assert_eq!(model.settings.covenant_datetime, 0, "RegionSettings.cs 417-422");
-        assert_eq!(model.estate.estate_owner, Uuid::nil(), "EstateSettings.cs 228-233");
+        assert_eq!(
+            model.settings.covenant,
+            Uuid::nil(),
+            "RegionSettings.cs 409-414"
+        );
+        assert_eq!(
+            model.settings.covenant_datetime, 0,
+            "RegionSettings.cs 417-422"
+        );
+        assert_eq!(
+            model.estate.estate_owner,
+            Uuid::nil(),
+            "EstateSettings.cs 228-233"
+        );
     }
 
     /// Q724's three stored fields: the covenant id and its change time on the
@@ -1563,7 +1574,9 @@ mod tests {
         );
         assert_eq!(reply.data.estate_name[254], 0);
         assert!(
-            reply.data.estate_name[..254].iter().all(|byte| *byte == b'n'),
+            reply.data.estate_name[..254]
+                .iter()
+                .all(|byte| *byte == b'n'),
             "the cut keeps the text's own prefix"
         );
         assert_eq!(

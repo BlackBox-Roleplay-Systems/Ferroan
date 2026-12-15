@@ -3003,7 +3003,10 @@ mod tests {
                 })
         })
         .await;
-        assert_eq!(reply.data.covenant_id, last, "the reply answers the stored covenant");
+        assert_eq!(
+            reply.data.covenant_id, last,
+            "the reply answers the stored covenant"
+        );
         assert_eq!(
             reply.data.covenant_timestamp, 1_700_000_123,
             "the reply's timestamp is the stored stamp"
@@ -3014,8 +3017,7 @@ mod tests {
             "the estate's fresh owner, as the model holds it"
         );
         assert_eq!(
-            reply.data.estate_name,
-            b"My Estate\0",
+            reply.data.estate_name, b"My Estate\0",
             "the estate's fresh name through the one-byte-length cut"
         );
         drop(dir);
@@ -3033,7 +3035,7 @@ mod tests {
     #[test]
     fn a_covenant_packet_past_the_bound_is_cut_and_reports() {
         let _serial = lock_covenant_blocks_serial();
-        let packet: Vec<Uuid> = (1..=100).map(|index| Uuid::from_u128(index)).collect();
+        let packet: Vec<Uuid> = (1..=100).map(Uuid::from_u128).collect();
         let expected: Vec<Uuid> = (1..=COVENANT_BLOCKS_PER_PACKET as u128)
             .map(Uuid::from_u128)
             .collect();
