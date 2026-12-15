@@ -65,7 +65,7 @@ const HOME_LANDING: [f32; 3] = [128.0, 128.0, 30.0];
 /// records the generator's 25 at that cell.
 fn neighbour_ground() -> Result<f32, String> {
     let path = crate::repo_root().join("fixtures/walk/terrain.bin");
-    let blob = fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+    let blob = bounded(&path, MAX_CAPTURE)?;
     let map = ferroan_scene::Heightmap::from_blob(23, &blob, 256, 256)
         .map_err(|error| format!("the C# terrain row {}: {error}", path.display()))?;
     // The stored row's index is `y * width + x` (`Heightmap`'s own rule).
