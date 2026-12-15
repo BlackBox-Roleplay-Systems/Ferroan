@@ -50,7 +50,8 @@
 // Ported to Rust for Ferroan from
 //   Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs
 //     (convertParamStringToBool 6491–6500, HandleEstateOwnerMessage
-//      11017–11042, the `setregioninfo` case at 11030–11039)
+//      11017–11042, the `setregioninfo` case at 11030–11039, and the
+//      `refreshmapvisibility` case at 11290–11316)
 //   Source/OpenSim.Framework/IClientAPI.cs (SetEstateFlagsRequest 347–349)
 //   Source/OpenSim.Framework/Culture.cs (NumberFormatInfo 84–88)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
@@ -67,14 +68,16 @@
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
-//! The `setregioninfo` method of the estate owner message (260), decoded and
-//! converted at the circuit. `HandleEstateOwnerMessage` (LLClientView.cs
-//! 11017–11042) reads the method name and, for `setregioninfo`, gates on
-//! `CanIssueEstateCommand` and then converts the nine parameter blocks into
-//! the `SetEstateFlagsRequest` arguments (IClientAPI.cs 347–349). This
-//! module is the conversion; the gate runs on the region side, where the
-//! staff state lives, and a gate failure is silent — no alert, no write —
-//! exactly as `None` posts nothing.
+//! The `setregioninfo` and `refreshmapvisibility` methods of the estate
+//! owner message (260), decoded and converted at the circuit.
+//! `HandleEstateOwnerMessage` (LLClientView.cs 11017–11341) reads the
+//! method name and, for `setregioninfo`, gates on `CanIssueEstateCommand`
+//! and then converts the nine parameter blocks into the `SetEstateFlagsRequest`
+//! arguments (IClientAPI.cs 347–349); for `refreshmapvisibility` (11290–11316)
+//! it reads nothing else — the name is the whole input. This module is the
+//! decoding; the gates run on the region side, where the staff state lives,
+//! and a gate failure is silent — no alert, no write — exactly as `None`
+//! posts nothing.
 //!
 //! The pin raises the handler on the per-client packet job queue
 //! (LLClientView.cs 8641 registers 260 with `doAsync`). A parameter block
@@ -156,6 +159,19 @@ pub fn set_region_info(message: &msgs::EstateOwnerMessage) -> Option<SetRegionIn
         restrict_push_object: convert_param_string_to_bool(parameter(7)),
         allow_parcel_changes: convert_param_string_to_bool(parameter(8)),
     })
+}
+
+/// Whether a (260) message carries the `refreshmapvisibility` method
+/// (LLClientView.cs 11290). The case reads no parameter block and no other
+/// field of the message: the method name, decoded by
+/// [`bytes_to_string`] like every other case's, is the whole input, and the
+/// region side holds the gate, the shared cooldown and the regeneration
+/// (Q740). A name that differs by case, by a second trailing NUL or by any
+/// other byte is another method: the pin's `switch` falls to its `default`
+/// (11329-11341), which logs the unknown method and its parameters and
+/// answers nothing.
+pub fn refresh_map_visibility(message: &msgs::EstateOwnerMessage) -> bool {
+    bytes_to_string(&message.method_data.method) == "refreshmapvisibility"
 }
 
 /// `Utils.BytesToString` (UtilsConversions.cs 1894–1902): the empty field is
@@ -494,7 +510,8 @@ fn to_int16_plain(field: &[u8]) -> Result<i16, ConversionError> {
 mod tests {
     use super::{
         ConversionError, Decimal, SetRegionInfoMessage, bytes_to_string,
-        convert_param_string_to_bool, decimal_en_us, set_region_info, to_int16_plain,
+        convert_param_string_to_bool, decimal_en_us, refresh_map_visibility, set_region_info,
+        to_int16_plain,
     };
     use ferroan_protocol::msgs;
 
@@ -1010,6 +1027,102 @@ mod tests {
             to_int16_plain(huge.as_bytes()).err(),
             Some(ConversionError::Overflow)
         );
+    }
+
+    /// The `refreshmapvisibility` method name (LLClientView.cs 11290): the
+    /// decoded name is the whole input. The fixture's `method` rows carry
+    /// the trailing-NUL forms; the switch is the pin's, exact on the decoded
+    /// string, so case, a second NUL and any other byte fall to the
+    /// default case (11329-11341), which answers nothing.
+    #[test]
+    fn refresh_map_visibility_matches_only_its_name() {
+        assert!(refresh_map_visibility(&message(
+            b"refreshmapvisibility",
+            &[]
+        )));
+        // The case reads no parameter block: none, one or many all match.
+        assert!(refresh_map_visibility(&message(
+            b"refreshmapvisibility",
+            &[b"anything", b"at all"]
+        )));
+        // One trailing NUL drops (Utils.BytesToString); two do not.
+        assert!(refresh_map_visibility(&message(
+            b"refreshmapvisibility\0",
+            &[]
+        )));
+        assert!(!refresh_map_visibility(&message(
+            b"refreshmapvisibility\0\0",
+            &[]
+        )));
+        // The switch compares the decoded string exactly: case, padding and
+        // a prefix are other names.
+        for other in [
+            "RefreshMapVisibility",
+            "refreshmapvisibility ",
+            " refreshmapvisibility",
+            "refreshmap",
+            "refreshmapvisibilit",
+            "setregioninfo",
+            "getinfo",
+            "",
+        ] {
+            assert!(
+                !refresh_map_visibility(&message(other.as_bytes(), &[])),
+                "{other:?} is another method"
+            );
+        }
+    }
+
+    /// The fixture's name rows, measured row by row against
+    /// `fixtures/map-refresh/cases.txt`: the method hex each row ran is the
+    /// decoder's input, and whether the pin answered a datagram is what the
+    /// name match has to predict. A method row ran the case exactly when it
+    /// answered: its owner passes the gate and the cooldown starts at
+    /// `min`, so a matched name regenerates and alerts `Terrain map
+    /// generated`, and an unmatched one falls to the default case, which
+    /// logs and answers nothing. Every other row carries the plain name —
+    /// the gate and module rows matched it before their own refusals — and
+    /// matches.
+    #[test]
+    fn the_fixture_name_rows_match_the_decoder() {
+        let recording = include_str!("../../../fixtures/map-refresh/cases.txt");
+        let mut rows = 0;
+        let mut method_rows = 0;
+        for line in recording.lines() {
+            let Some(rest) = line.strip_prefix("case ") else {
+                continue;
+            };
+            let name = rest.split_whitespace().next().unwrap_or_default();
+            let (method, matched) = match rest
+                .split_whitespace()
+                .find_map(|word| word.strip_prefix("method="))
+            {
+                Some(hex) => {
+                    method_rows += 1;
+                    (unhex(hex), rest.contains("datagrams=1"))
+                }
+                None => (b"refreshmapvisibility".to_vec(), true),
+            };
+            assert_eq!(
+                refresh_map_visibility(&message(&method, &[])),
+                matched,
+                "{name}"
+            );
+            rows += 1;
+        }
+        assert_eq!(rows, 19, "the fixture's rows");
+        assert_eq!(method_rows, 3, "the fixture's method rows");
+    }
+
+    /// Uppercase hex, the fixture's spelling, back to bytes.
+    fn unhex(hex: &str) -> Vec<u8> {
+        assert!(hex.len() % 2 == 0, "{hex} is not byte-aligned");
+        (0..hex.len() / 2)
+            .map(|index| {
+                u8::from_str_radix(&hex[2 * index..2 * index + 2], 16)
+                    .unwrap_or_else(|error| panic!("{hex}: {error}"))
+            })
+            .collect()
     }
 
     /// The nine arguments of `SetEstateFlagsRequest` convert in delegate
