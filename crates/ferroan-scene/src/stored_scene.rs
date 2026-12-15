@@ -682,7 +682,13 @@ struct RuntimeObjects {
     /// delegates through the group (3339-3343), and a child's own fields
     /// answer the defaults. No column carries it and no update block does: a
     /// transient controller state, as `sound_radius` carries the triggered
-    /// sound radius.
+    /// sound radius. It retires with the part's runtime state at every site
+    /// that drops one — `commit_link`, `commit_solo` and the three paths
+    /// through `remove_group` — because local ids come from one region-wide
+    /// allocator: a root that leaves and another that takes its id must not
+    /// inherit the first one's active flag, target, strength and damping, and
+    /// the map would otherwise grow by one entry per armed-then-removed root
+    /// with no bound of its own.
     look_at: HashMap<u32, LookAtArm>,
     /// `timeLastChanged` for a root. Absent means the group has not been edited.
     changed: HashMap<u32, i64>,
@@ -3457,6 +3463,7 @@ impl StoredScene {
             runtime.selected.remove(id);
             runtime.posed.remove(id);
             runtime.anims.remove(id);
+            runtime.look_at.remove(id);
             overrides.forget(*id);
             runtime.parts.insert(
                 *id,
@@ -3513,6 +3520,7 @@ impl StoredScene {
         runtime.selected.remove(&id);
         runtime.posed.remove(&id);
         runtime.anims.remove(&id);
+        runtime.look_at.remove(&id);
         self.actor_overrides().forget(id);
         runtime.parts.insert(
             id,
@@ -5745,6 +5753,7 @@ impl StoredScene {
                     runtime.selected.remove(id);
                     runtime.posed.remove(id);
                     runtime.anims.remove(id);
+                    runtime.look_at.remove(id);
                     runtime.link_of.remove(id);
                     runtime.attachments.remove(id);
                     overrides.forget(*id);
@@ -5765,6 +5774,7 @@ impl StoredScene {
             runtime.rezzed.remove(&root_local_id);
             runtime.link_meta.remove(&root_local_id);
             runtime.anims.remove(&root_local_id);
+            runtime.look_at.remove(&root_local_id);
             self.actor_overrides().forget(root_local_id);
             let removed = runtime.parts.remove(&root_local_id).is_some();
             if removed {
@@ -5805,6 +5815,7 @@ impl StoredScene {
         for id in ids {
             runtime.posed.remove(&id);
             runtime.anims.remove(&id);
+            runtime.look_at.remove(&id);
             runtime.attachments.remove(&id);
         }
         runtime.dirty.remove(&root_local_id);
@@ -9873,6 +9884,74 @@ mod link_runtime_tests {
         assert!(scene.commit_solo(member(&scene, root_id), (meta.0, meta.1.clone())));
         assert_eq!(scene.group_meta(root_id), meta);
         assert_eq!(scene.live_prim_count(), 3);
+    }
+
+    /// The look-at arm is transient runtime state keyed by the root's local
+    /// id, and local ids come from one region-wide allocator, so an arm must
+    /// not outlive the root that holds it: the next root the allocator hands
+    /// that id would inherit the previous one's active flag, target, strength
+    /// and damping, and the map would grow by one entry per armed-then-removed
+    /// root with no bound of its own. Every path that drops a root's runtime
+    /// state retires the entry beside `anims` and `sound_radius`, and this
+    /// drives three of them — the removal, the solo commit and the linkset
+    /// commit — reading the arm back through the reader the replay uses.
+    #[test]
+    fn a_leaving_root_retires_its_look_at_arm() {
+        // The removal: an armed root leaves and answers the defaults.
+        let (scene, root_id, child_id, _solo_id) = scene_with_linkset_and_solo();
+        scene.arm_look_at(root_id, [1.0, 0.0, 0.0, 0.0], 1.5, 0.25);
+        assert!(scene.look_at_arm(root_id).active, "the arm did not take");
+        assert!(scene.remove_group(root_id));
+        let arm = scene.look_at_arm(root_id);
+        assert!(!arm.active, "the removed root's arm is still active");
+        // The four fields the pin's own initializers carry: the identity
+        // target, zero strength and damping, the inactive flag.
+        assert_eq!(
+            arm,
+            LookAtArm::default(),
+            "the removed root left its arm fields behind"
+        );
+        // A child never carries one: only the root is armed (3339-3343).
+        assert!(!scene.look_at_arm(child_id).active);
+
+        // The solo commit retires it beside the other runtime state.
+        let (scene, root_id, _child_id, _solo_id) = scene_with_linkset_and_solo();
+        scene.arm_look_at(root_id, [0.0, 1.0, 0.0, 0.0], 2.0, 0.5);
+        assert!(
+            scene.commit_solo(member(&scene, root_id), (Uuid::nil(), None)),
+            "the solo commit refused"
+        );
+        assert!(
+            !scene.look_at_arm(root_id).active,
+            "the solo commit left the arm behind"
+        );
+
+        // The linkset commit does too, for every member id it re-admits.
+        let (scene, root_id, child_id, _solo_id) = scene_with_linkset_and_solo();
+        scene.arm_look_at(root_id, [0.0, 0.0, 1.0, 0.0], 3.0, 0.75);
+        assert!(
+            scene.commit_link(
+                vec![member(&scene, root_id), member(&scene, child_id)],
+                (Uuid::nil(), None)
+            ),
+            "the linkset commit refused"
+        );
+        assert!(
+            !scene.look_at_arm(root_id).active,
+            "the linkset commit left the arm behind"
+        );
+
+        // The runtime root that commit leaves retires it again at the removal,
+        // through the path a live root takes: the arm the commit's own root
+        // keeps is the one the removal drops.
+        scene.arm_look_at(root_id, [1.0, 0.0, 0.0, 0.0], 4.0, 1.0);
+        assert!(scene.look_at_arm(root_id).active, "the re-arm did not take");
+        assert!(scene.remove_group(root_id));
+        assert_eq!(
+            scene.look_at_arm(root_id),
+            LookAtArm::default(),
+            "the runtime root's removal left the arm behind"
+        );
     }
 
     /// The point byte a seated runtime root carries, and the lift that clears
