@@ -1177,6 +1177,66 @@ mod tests {
         assert_eq!(got_original, expected[0]["original"].as_str().unwrap());
     }
 
+    /// Q612 (docs/found/Q612.md F4): `SoundQueueing` round-trips in both XML
+    /// forms. The pin's serializer writes the element
+    /// (`SceneObjectSerializer.cs` 534 and 1817, the value as
+    /// `ToString().ToLower()`) and reads it back through `Util.ReadBoolean`
+    /// (897–900, `Util.cs` 3829–3838, true only for "true" or "1" after
+    /// lowercasing). Ferroan's reader had the element in its ignore list and
+    /// the writer emitted a fixed `false`, so an archive carrying `true` lost
+    /// the flag on the way in and `LoopSound`'s QUEUE bit (335–336, 357–358)
+    /// was unreachable however the part had been loaded. The frame tests build
+    /// their part with `blank_part()` and assign the field directly, so this is
+    /// the only check that walks the element through both directions: each
+    /// shape parses to the value the pin's reader answers and writes back as
+    /// the element the pin's writer emits — one element always, `false`
+    /// included — and the written form reads back to the same value, so the
+    /// pair is a round trip and not two one-way checks.
+    #[test]
+    fn sound_queueing_round_trips_in_both_xml_forms() {
+        let cases = [
+            ("<SoundQueueing>true</SoundQueueing>", true),
+            ("<SoundQueueing>1</SoundQueueing>", true),
+            ("<SoundQueueing>True</SoundQueueing>", true),
+            ("<SoundQueueing>false</SoundQueueing>", false),
+            ("<SoundQueueing></SoundQueueing>", false),
+            ("", false),
+        ];
+        for (element, expected) in cases {
+            for form in ["xml2", "original"] {
+                let xml = if form == "original" {
+                    format!(
+                        "<SceneObjectGroup><RootPart><SceneObjectPart>\
+                         <UUID>71234567-89ab-cdef-0123-456789abcdef</UUID>{element}\
+                         </SceneObjectPart></RootPart><OtherParts /></SceneObjectGroup>"
+                    )
+                } else {
+                    format!(
+                        "<SceneObjectGroup><SceneObjectPart>\
+                         <UUID>71234567-89ab-cdef-0123-456789abcdef</UUID>{element}\
+                         </SceneObjectPart></SceneObjectGroup>"
+                    )
+                };
+                let label = format!("{form} form, element {element:?}");
+                let group =
+                    read_form(form, &xml, None).unwrap_or_else(|| panic!("{label}: no group"));
+                assert_eq!(group.parts[0].sound_queueing, expected, "{label}: the read");
+                let written = write_form(form, &group);
+                let want = if expected { "true" } else { "false" };
+                assert!(
+                    written.contains(&format!("<SoundQueueing>{want}</SoundQueueing>")),
+                    "{label}: the writer dropped the value"
+                );
+                let again = read_form(form, &written, None)
+                    .unwrap_or_else(|| panic!("{label}: the written form parses"));
+                assert_eq!(
+                    again.parts[0].sound_queueing, expected,
+                    "{label}: the round trip"
+                );
+            }
+        }
+    }
+
     /// The review probes. `refuse` drops the group even when the pin returned
     /// a damaged one. `mask`, `media`, `skip` and `clock` are the reads that
     /// deliberately do not copy the pin.

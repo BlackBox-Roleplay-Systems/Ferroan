@@ -9070,12 +9070,13 @@ fn gain_change_cases() -> Vec<serde_json::Value> {
 /// the whole thing the send path puts on the wire.
 ///
 /// The method sets no header field, so the generated packet's defaults are the
-/// wire's and both flags below are the pin's own. The six gains include
-/// `float.MaxValue`, a negative and a NaN: the sender clamps nothing, and its
-/// one caller `SceneObjectPart.AdjustSoundGain` (`SceneObjectPart.cs`
-/// 2209–2220) clamps with its own two `if`s, which leave a NaN standing. A port
-/// that clamped inside the sender, or that wrote the gain as a `double`, lands
-/// on different bytes for those three.
+/// wire's and both flags below are the pin's own. The seven gains include
+/// `float.MaxValue`, a negative, a NaN and a negative zero: the sender clamps
+/// nothing, and its one caller `SceneObjectPart.AdjustSoundGain`
+/// (`SceneObjectPart.cs` 2209–2220) clamps with its own two `if`s, which leave
+/// a NaN and the negative zero's sign standing. A port that clamped inside the
+/// sender, that wrote the gain as a `double`, or that normalised the sign lands
+/// on different bytes for those four.
 #[test]
 fn the_attached_sound_gain_change_packet_is_the_pinned_bytes() {
     let mut seen = 0;
@@ -9121,12 +9122,13 @@ fn the_attached_sound_gain_change_packet_is_the_pinned_bytes() {
         );
         seen += 1;
     }
-    assert_eq!(seen, 6, "every recorded case was read");
+    assert_eq!(seen, 7, "every recorded case was read");
 }
 
 /// The recorded payloads read back through the circuit's own decoder: every
 /// case's bytes must give the object id and the gain the recording carries,
-/// compared by pattern so the NaN case compares equal to itself.
+/// compared by pattern so the NaN and the negative zero cases compare equal to
+/// themselves.
 ///
 /// `SendAttachedSoundGainChange` has no inbound handler — the packet only ever
 /// goes simulator to viewer, and `NPCAvatar` (915) and `IRCClientView` (1207)
@@ -9167,7 +9169,7 @@ fn a_recorded_gain_change_payload_decodes_to_its_fields() {
         );
         seen += 1;
     }
-    assert_eq!(seen, 6, "every recorded case was read");
+    assert_eq!(seen, 7, "every recorded case was read");
 }
 
 /// Q198a: the captured sit exchange's inbound datagrams reach the scene as

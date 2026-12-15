@@ -657,10 +657,10 @@ static class Program
     /// <c>SendAttachedSoundGainChange</c> sets no header field, so the generated
     /// packet's own defaults are the wire's, and the method clamps nothing:
     /// <c>SceneObjectPart.AdjustSoundGain</c> (2209–2220) does, with its own two
-    /// <c>if</c>s, and a NaN survives them. The negative and NaN cases are
-    /// therefore recorded here even though a clamped caller cannot produce
-    /// them — the sender is what the row names, and a port that clamped inside
-    /// the sender would still match a recording that held only 0..1.
+    /// <c>if</c>s, and a NaN survives them. The negative, negative-zero and NaN
+    /// cases are therefore recorded here even though a clamped caller cannot
+    /// produce them — the sender is what the row names, and a port that clamped
+    /// inside the sender would still match a recording that held only 0..1.
     /// </summary>
     static JsonArray GainChangePackets()
     {
@@ -677,9 +677,12 @@ static class Program
             "zero",
             new UUID("00000000-0000-0000-0000-000000000001"),
             0.0f));
-        // The three the sender itself does not refuse. `float.MaxValue` is what
-        // `(float)volume` gives a `double` above the float range, and the NaN
-        // is what `AdjustSoundGain`'s two `if`s let through at 2211–2214.
+        // The four the sender itself does not refuse. `float.MaxValue` is what
+        // `(float)volume` gives a `double` above the float range, the NaN is
+        // what `AdjustSoundGain`'s two `if`s let through at 2211–2214, and the
+        // negative zero is what the `< 0` at 2212 lets stand with its sign,
+        // which 2218's narrowing carries into the block: `80000000` and
+        // `00000000` are two different datagrams.
         cases.Add(GainChangeCase(
             "max-float",
             new UUID("00000000-0000-0000-0000-000000000002"),
@@ -692,6 +695,10 @@ static class Program
             "nan",
             new UUID("00000000-0000-0000-0000-000000000004"),
             float.NaN));
+        cases.Add(GainChangeCase(
+            "neg-zero",
+            new UUID("00000000-0000-0000-0000-000000000005"),
+            -0.0f));
         return cases;
     }
 

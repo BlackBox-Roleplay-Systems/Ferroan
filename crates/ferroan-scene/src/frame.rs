@@ -60306,7 +60306,12 @@ mod tests {
     ///
     /// The NaN case is the point: both of the pin's tests are false against it,
     /// so it survives to the packet, where `SendSound`'s clamp would have
-    /// answered 1. The far presence stands 1,150 m out, which a distance test
+    /// answered 1. So is the negative zero: 2212's `< 0` is false against it,
+    /// and 2218's narrowing carries the sign into the block, so the packet
+    /// carries `0x80000000` where the `-4` case's assignment lands
+    /// `0x00000000` — two different datagrams, compared by pattern below
+    /// because `-0.0 == 0.0` and a value compare would let a sign-normalising
+    /// port pass. The far presence stands 1,150 m out, which a distance test
     /// would have refused and this one does not.
     #[test]
     fn a_gain_change_reaches_every_root_with_the_pins_own_clamp() {
@@ -60319,7 +60324,7 @@ mod tests {
             reuse(&frame, agent);
         }
 
-        for volume in [2.5, f64::NAN, -4.0, 0.125] {
+        for volume in [2.5, f64::NAN, -4.0, 0.125, -0.0] {
             frame
                 .adjust_sound_gain(crate::sound::GainChange {
                     object_id: prim,
@@ -60341,7 +60346,7 @@ mod tests {
             let changes = gain_changes_in(feed);
             assert_eq!(
                 changes.len(),
-                4,
+                5,
                 "{agent}: one packet per call, however far the root stands, and none for the unknown part"
             );
             for change in &changes {
@@ -60353,7 +60358,17 @@ mod tests {
                 "{agent}: 2211–2214 leave a NaN standing"
             );
             assert_eq!(changes[2].gain, 0.0, "{agent}: 2212 clamps -4 to zero");
+            assert_eq!(
+                changes[2].gain.to_bits(),
+                0x0000_0000,
+                "{agent}: 2214 assigns the positive zero the pin writes"
+            );
             assert_eq!(changes[3].gain, 0.125, "{agent}: inside the range");
+            assert_eq!(
+                changes[4].gain.to_bits(),
+                0x8000_0000,
+                "{agent}: 2212's `< 0` lets a negative zero stand and 2218 keeps its sign"
+            );
         }
     }
 

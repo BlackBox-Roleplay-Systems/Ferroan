@@ -1865,6 +1865,17 @@
       "reliable": true,
       "zerocoded": false,
       "payload_hex": "ff0e000000000000000000000000000000040000c0ff"
+    },
+    {
+      "name": "neg-zero",
+      "object_id": "00000000-0000-0000-0000-000000000005",
+      "gain": "-0",
+      "gain_bits": "80000000",
+      "length": 28,
+      "flags": 64,
+      "reliable": true,
+      "zerocoded": false,
+      "payload_hex": "ff0e0000000000000000000000000000000500000080"
     }
   ],
   "revision": "7dbaf74dd6d4c520d31875b7e37a31fade29323a"
