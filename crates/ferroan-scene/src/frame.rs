@@ -15466,15 +15466,15 @@ impl Scene {
             .script_part(local_id)
             .map(|part| part.angular_velocity)
             .unwrap_or([0.0, 0.0, 0.0]);
-        if current[0] != omega[0] || current[1] != omega[1] || current[2] != omega[2] {
-            if self.objects.script_angular_velocity(local_id, omega) {
-                let offer = if facts.attachment {
-                    Offer::Full(local_id)
-                } else {
-                    Offer::Terse(local_id)
-                };
-                self.offer_edit(&[offer]);
-            }
+        if (current[0] != omega[0] || current[1] != omega[1] || current[2] != omega[2])
+            && self.objects.script_angular_velocity(local_id, omega)
+        {
+            let offer = if facts.attachment {
+                Offer::Full(local_id)
+            } else {
+                Offer::Terse(local_id)
+            };
+            self.offer_edit(&[offer]);
         }
         gone
     }

@@ -331,6 +331,10 @@ mod tests {
         ]
     }
 
+    /// One probe case: the built rotation, the target and the library's
+    /// answer bits - the tuple the case list carries.
+    type LookAtCase = ([f32; 4], [f32; 3], Option<[f32; 4]>);
+
     /// Every case the probe ran through the library's own `llLookAt` chain,
     /// with the library's result bits. The east cases carry the normalize
     /// shift (the raw matrix quaternion ends `...04F3`, the stored one
@@ -339,7 +343,7 @@ mod tests {
     /// branch's signed zeros.
     #[test]
     fn levelled_rotation_matches_the_library_bits() {
-        let cases: &[([f32; 4], [f32; 3], Option<[f32; 4]>)] = &[
+        let cases: &[LookAtCase] = &[
             (
                 IDENTITY,
                 [17.5, 40.0, 23.0],
