@@ -5653,6 +5653,9 @@ fn script_main(
                                                 posted,
                                                 timer,
                                                 delay,
+                                                touch: TouchState::default(),
+                                                posted_log: PostedLog::default(),
+                                                pending_post: None,
                                             },
                                         );
                                         Ok(state)
