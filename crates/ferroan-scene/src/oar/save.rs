@@ -82,7 +82,8 @@ use flate2::write::GzEncoder;
 use uuid::Uuid;
 
 use ferroan_diag::{
-    Kind, OAR_SAVE_CONTROL_BYTES, OAR_SAVE_MEMBER_BYTES, OAR_SAVE_MEMBERS, OAR_SAVE_PATH_BYTES,
+    Kind, OAR_SAVE_ASSET_MEMBERS, OAR_SAVE_BYTES, OAR_SAVE_CONTROL_BYTES, OAR_SAVE_MEMBER_BYTES,
+    OAR_SAVE_MEMBERS, OAR_SAVE_PATH_BYTES,
 };
 
 use super::save_console::SaveOarOptions;
@@ -125,6 +126,21 @@ const MAX_SAVE_MEMBER_BYTES: u64 = 1_610_612_736;
 /// spans, and a multi-region manifest is quadratic in the regions it holds because
 /// every row it writes walks the whole column span.
 const MAX_SAVE_CONTROL_BYTES: u64 = 8 * 1024 * 1024;
+/// 262,144 `assets/` members in one saved OAR. The same figure as
+/// `oar.save-members` and `oar.members`: the gathered ids become members, so
+/// the asset bound is the member bound, and an archive Ferroan writes is one
+/// Ferroan's own reader accepts.
+const MAX_SAVE_ASSET_MEMBERS: u64 = 262_144;
+/// 4 GiB in one saved OAR, every member body and the control file added
+/// together. The pin caps nothing: `TarArchiveWriter` declares each member's
+/// size and `ArchiveWriteRequest.Save` writes every body it is given, while
+/// `AssetsRequest.Execute` holds each fetched asset until its member is
+/// written. This is the bound `oar.save-member-bytes` waits for — a total only
+/// means something once the asset members are in the archive — and it is
+/// charged as each body is written, so the members before the one that would
+/// carry the total past are already in the stream, as they would be in the
+/// pin's on any failure after the first header.
+const MAX_SAVE_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 
 const OAR_ROUTE: &str = "oar";
 
@@ -579,14 +595,20 @@ fn indent(out: &mut String, depth: u32) {
 }
 
 /// The members `ArchiveRegion` writes, in order: the control file, then each
-/// region's settings, its parcels, its terrain and its objects.
+/// region's settings, its parcels, its terrain and its objects, then the
+/// assets.
 ///
-/// `assets/` members are not in this list. `UuidGatherer` collects the ids and
-/// `AssetsRequest` writes them, and that is P5.65; `assets_included` in the
-/// control file still follows `SaveAssets`.
+/// `assets` is what [`crate::oar::save_assets::UuidGatherer`] gathered, in gather
+/// order, and the `assets/` members go last because
+/// `ArchiveWriteRequest.Save` writes them after `ForEachScene` has written
+/// every region's members (168–200). An empty `assets` is the whole of
+/// `--noassets`'s effect on the layout: `ArchiveOneRegion` gathers only inside
+/// `if (SaveAssets)` (250), so nothing is gathered and nothing is named here.
+/// `assets_included` in the control file follows `SaveAssets` either way.
 pub fn member_plan(
     group: &ScenesGroup<'_>,
     multi_region: bool,
+    assets: &[(Uuid, i8)],
 ) -> Result<Vec<SaveMember>, SaveError> {
     let mut plan = vec![SaveMember {
         path: CONTROL_FILE_PATH.to_owned(),
@@ -626,6 +648,16 @@ pub fn member_plan(
             });
         }
     }
+    // `AssetsArchiver.WriteData` (127, 133) names every asset member at the
+    // top of the archive, with no region directory in front of it, so the
+    // `--all` prefix the region members carry does not reach these.
+    for (id, type_code) in assets {
+        let (path, _recognized) = crate::oar::save_assets::asset_member_path(*id, *type_code);
+        plan.push(SaveMember {
+            path,
+            kind: MemberKind::Asset,
+        });
+    }
     Ok(plan)
 }
 
@@ -639,6 +671,12 @@ pub struct SaveReport {
     pub written: Vec<SaveMember>,
     /// The `archive.xml` text, which is the first member written.
     pub control_file: String,
+    /// The `assets/` members the body source answered no bytes for, which is
+    /// the pin's `m_notFoundAssetUuids` (AssetsRequest.cs 79, 146–150): the
+    /// gatherer named them, the asset service held no asset, and the save
+    /// records them and goes on rather than stopping. Empty under `--noassets`,
+    /// where nothing was gathered.
+    pub assets_missing: Vec<Uuid>,
 }
 
 /// Why a save did not write an archive.
@@ -654,6 +692,10 @@ pub enum SaveError {
     MemberBytes { observed: u64 },
     /// The `archive.xml` control file passed `oar.save-control-bytes`.
     ControlBytes { observed: u64 },
+    /// The gathered `assets/` members passed `oar.save-asset-members`.
+    AssetMembers { observed: u64 },
+    /// One saved OAR's bodies passed `oar.save-bytes`.
+    SaveBytes { observed: u64 },
     /// The layout names a region directory the group does not hold, where the
     /// pin's `GetRegionDir` throws.
     MissingRegionDir(Uuid),
@@ -681,6 +723,15 @@ impl fmt::Display for SaveError {
                 f,
                 "oar limit {OAR_SAVE_CONTROL_BYTES}: {observed} control-file bytes"
             ),
+            Self::AssetMembers { observed } => {
+                write!(
+                    f,
+                    "oar limit {OAR_SAVE_ASSET_MEMBERS}: {observed} asset members"
+                )
+            }
+            Self::SaveBytes { observed } => {
+                write!(f, "oar limit {OAR_SAVE_BYTES}: {observed} archive bytes")
+            }
             Self::MissingRegionDir(id) => write!(f, "save oar: no region directory for {id}"),
             Self::Io(error) => write!(f, "save oar: {error}"),
         }
@@ -706,6 +757,7 @@ pub fn save_oar<W, F>(
     options: &SaveOarOptions,
     regions: &[SaveRegion],
     created: i64,
+    assets: &[(Uuid, i8)],
     mut body_of: F,
 ) -> Result<SaveReport, SaveError>
 where
@@ -715,6 +767,18 @@ where
     let multi_region = options.all;
     let save_assets = !options.no_assets;
     let root = regions.first().ok_or(SaveError::NoRegion)?;
+
+    // `ArchiveWriteRequest.Save` (186–202): the asset members are written only
+    // under `SaveAssets`, and the else branch says so. `ArchiveOneRegion`
+    // gathers only inside the same test (250), so a caller running `--noassets`
+    // gathers nothing and passes an empty list; this is the test that makes a
+    // non-empty one unreachable rather than written.
+    let assets: &[(Uuid, i8)] = if save_assets {
+        assets
+    } else {
+        tracing::debug!("[ARCHIVER]: Not saving assets since --noassets was specified");
+        &[]
+    };
 
     let mut group = ScenesGroup::new();
     if multi_region {
@@ -727,24 +791,39 @@ where
     group.calc_scene_locations();
 
     let control = create_control_file(&group, root, multi_region, save_assets, created)?;
-    let plan = member_plan(&group, multi_region)?;
-    check_plan(&plan)?;
+    let plan = member_plan(&group, multi_region, assets)?;
+    check_plan(&plan, assets)?;
 
     let mut encoder = GzEncoder::new(out, Compression::default());
     let mut tar = TarWriter::new(&mut encoder);
     let mut written = Vec::new();
+    let mut assets_missing = Vec::new();
+    // `oar.save-bytes`, charged as each body is written. The control file is
+    // the first member and is charged here with the rest.
+    let mut total_bytes = 0u64;
 
     // `archive.xml` is written first, "so that it will be found ASAP when
     // loading the file", and its body is the control file itself.
     check_body(control.len())?;
+    charge_bytes(&mut total_bytes, control.len() as u64)?;
     tar.write_file(CONTROL_FILE_PATH, control.as_bytes())?;
     written.push(plan.first().cloned().ok_or(SaveError::NoRegion)?);
 
     for member in plan.iter().skip(1) {
         let Some(body) = body_of(member) else {
+            // A planned member with no body is not written. For an `assets/`
+            // member that is the pin's null asset (AssetsRequest.cs 146–150):
+            // recorded in `m_notFoundAssetUuids` and logged, and the save goes
+            // on with the members after it.
+            if member.kind == MemberKind::Asset
+                && let Some(id) = crate::oar::save_assets::asset_member_id(&member.path)
+            {
+                assets_missing.push(id);
+            }
             continue;
         };
         check_body(body.len())?;
+        charge_bytes(&mut total_bytes, body.len() as u64)?;
         tar.write_file(&member.path, &body)?;
         written.push(member.clone());
     }
@@ -755,7 +834,31 @@ where
         plan,
         written,
         control_file: control,
+        assets_missing,
     })
+}
+
+/// `oar.save-bytes`: the running total of one saved OAR's bodies, charged
+/// before each member is written.
+///
+/// The pin caps nothing here, so this is Ferroan's bound and not a ported one.
+/// It is charged after `check_body`, which refuses a single body over
+/// `oar.save-member-bytes` first, so the more specific limit is the one that
+/// reports.
+fn charge_bytes(total: &mut u64, added: u64) -> Result<(), SaveError> {
+    let observed = total.saturating_add(added);
+    *total = observed;
+    if observed > MAX_SAVE_BYTES {
+        ferroan_diag::refuse(
+            OAR_SAVE_BYTES,
+            Kind::Hard,
+            MAX_SAVE_BYTES,
+            observed,
+            OAR_ROUTE,
+        );
+        return Err(SaveError::SaveBytes { observed });
+    }
+    Ok(())
 }
 
 /// Write one archive to the path `save oar` resolved, creating or truncating it.
@@ -767,17 +870,19 @@ pub fn save_oar_to_file<F>(
     options: &SaveOarOptions,
     regions: &[SaveRegion],
     created: i64,
+    assets: &[(Uuid, i8)],
     body_of: F,
 ) -> Result<SaveReport, SaveError>
 where
     F: FnMut(&SaveMember) -> Option<Vec<u8>>,
 {
     let file = File::create(Path::new(path))?;
-    save_oar(file, options, regions, created, body_of)
+    save_oar(file, options, regions, created, assets, body_of)
 }
 
-/// The member count and every member path, before a header is written.
-fn check_plan(plan: &[SaveMember]) -> Result<(), SaveError> {
+/// The member count, the gathered asset count and every member path, before a
+/// header is written.
+fn check_plan(plan: &[SaveMember], assets: &[(Uuid, i8)]) -> Result<(), SaveError> {
     let count = plan.len() as u64;
     if count > MAX_SAVE_MEMBERS {
         ferroan_diag::refuse(
@@ -788,6 +893,23 @@ fn check_plan(plan: &[SaveMember]) -> Result<(), SaveError> {
             OAR_ROUTE,
         );
         return Err(SaveError::Members { observed: count });
+    }
+    // `oar.save-asset-members`, charged over the gathered ids rather than over
+    // the plan's `assets/` entries: the two are equal whenever every gathered
+    // id is planned, and the gathered count is the one the gatherer holds in
+    // memory before any path exists.
+    let asset_count = assets.len() as u64;
+    if asset_count > MAX_SAVE_ASSET_MEMBERS {
+        ferroan_diag::refuse(
+            OAR_SAVE_ASSET_MEMBERS,
+            Kind::Hard,
+            MAX_SAVE_ASSET_MEMBERS,
+            asset_count,
+            OAR_ROUTE,
+        );
+        return Err(SaveError::AssetMembers {
+            observed: asset_count,
+        });
     }
     for member in plan {
         let len = member.path.len() as u64;
@@ -1032,7 +1154,7 @@ mod tests {
         let mut group = ScenesGroup::new();
         group.add_scene(&scene);
         group.calc_scene_locations();
-        let plan = member_plan(&group, false).unwrap();
+        let plan = member_plan(&group, false, &[]).unwrap();
         let paths: Vec<&str> = plan.iter().map(|member| member.path.as_str()).collect();
         assert_eq!(
             paths,
@@ -1065,7 +1187,7 @@ mod tests {
         group.add_scene(&west);
         group.add_scene(&east);
         group.calc_scene_locations();
-        let plan = member_plan(&group, true).unwrap();
+        let plan = member_plan(&group, true, &[]).unwrap();
         let paths: Vec<&str> = plan.iter().map(|member| member.path.as_str()).collect();
         assert_eq!(
             paths,
@@ -1082,7 +1204,7 @@ mod tests {
         let mut single = ScenesGroup::new();
         single.add_scene(&west);
         single.calc_scene_locations();
-        let plan = member_plan(&single, false).unwrap();
+        let plan = member_plan(&single, false, &[]).unwrap();
         let paths: Vec<&str> = plan.iter().map(|member| member.path.as_str()).collect();
         assert_eq!(
             paths,
@@ -1125,8 +1247,8 @@ mod tests {
         let mut group = ScenesGroup::new();
         group.add_scene(&scene);
         group.calc_scene_locations();
-        let plan = member_plan(&group, false).unwrap();
-        let error = check_plan(&plan).unwrap_err();
+        let plan = member_plan(&group, false, &[]).unwrap();
+        let error = check_plan(&plan, &[]).unwrap_err();
         // `settings/` is the first member the long name reaches, and `.xml`
         // follows it.
         let expected = long.len() as u64 + SETTINGS_PATH.len() as u64 + ".xml".len() as u64;
@@ -1150,10 +1272,10 @@ mod tests {
             let mut group = ScenesGroup::new();
             group.add_scene(&scene);
             group.calc_scene_locations();
-            let plan = member_plan(&group, false).unwrap();
+            let plan = member_plan(&group, false, &[]).unwrap();
             assert_eq!(plan.len() as u64, MAX_SAVE_MEMBERS + 1);
             let before = limit_hits(OAR_SAVE_MEMBERS);
-            let error = check_plan(&plan).unwrap_err();
+            let error = check_plan(&plan, &[]).unwrap_err();
             let reports = limit_hits(OAR_SAVE_MEMBERS) - before;
             assert!(
                 matches!(error, SaveError::Members { observed }
@@ -1185,9 +1307,14 @@ mod tests {
             notices: Vec::new(),
         };
         let mut out = Vec::new();
-        let error = save_oar(&mut out, &options, std::slice::from_ref(&scene), 0, |_| {
-            None
-        })
+        let error = save_oar(
+            &mut out,
+            &options,
+            std::slice::from_ref(&scene),
+            0,
+            &[],
+            |_| None,
+        )
         .unwrap_err();
         assert!(
             matches!(error, SaveError::Members { observed }
@@ -1202,9 +1329,9 @@ mod tests {
         let mut group = ScenesGroup::new();
         group.add_scene(&scene);
         group.calc_scene_locations();
-        let plan = member_plan(&group, false).unwrap();
+        let plan = member_plan(&group, false, &[]).unwrap();
         assert_eq!(plan.len() as u64, MAX_SAVE_MEMBERS);
-        assert!(check_plan(&plan).is_ok());
+        assert!(check_plan(&plan, &[]).is_ok());
     }
 
     /// The refusals this process has reported for one limit id, read the way
@@ -1553,7 +1680,7 @@ mod tests {
             all: false,
             notices: Vec::new(),
         };
-        let error = save_oar(Vec::new(), &options, &[], 0, |_| None).unwrap_err();
+        let error = save_oar(Vec::new(), &options, &[], 0, &[], |_| None).unwrap_err();
         assert!(matches!(error, SaveError::NoRegion), "{error}");
     }
 
@@ -1571,19 +1698,21 @@ mod tests {
             notices: Vec::new(),
         };
         let mut out = Vec::new();
-        let report = save_oar(
-            &mut out,
-            &options,
-            &[scene],
-            1_700_000_000,
-            |member| match member.kind {
-                MemberKind::Settings => Some(b"<RegionSettings/>".to_vec()),
-                MemberKind::LandData => Some(b"<LandData/>".to_vec()),
-                MemberKind::Terrain => Some(vec![0u8; 1024]),
-                _ => None,
-            },
-        )
-        .unwrap();
+        let report =
+            save_oar(
+                &mut out,
+                &options,
+                &[scene],
+                1_700_000_000,
+                &[],
+                |member| match member.kind {
+                    MemberKind::Settings => Some(b"<RegionSettings/>".to_vec()),
+                    MemberKind::LandData => Some(b"<LandData/>".to_vec()),
+                    MemberKind::Terrain => Some(vec![0u8; 1024]),
+                    _ => None,
+                },
+            )
+            .unwrap();
         assert_eq!(
             report
                 .plan
@@ -1638,7 +1767,7 @@ mod tests {
             notices: Vec::new(),
         };
         let mut out = Vec::new();
-        let report = save_oar(&mut out, &options, &[scene], 0, |_| None).unwrap();
+        let report = save_oar(&mut out, &options, &[scene], 0, &[], |_| None).unwrap();
         // No parcels on this scene: the control file, the settings and the terrain.
         assert_eq!(report.plan.len(), 3);
         // Only the control file: `assets_included` still says True.
@@ -1784,8 +1913,10 @@ mod tests {
 
             let scene = recorded_scene(&document, name == "with-prim");
             let mut out = Vec::new();
-            let report =
-                save_oar(&mut out, &options, &[scene], stamp, |_| Some(Vec::new())).unwrap();
+            let report = save_oar(&mut out, &options, &[scene], stamp, &[], |_| {
+                Some(Vec::new())
+            })
+            .unwrap();
 
             let expected: Vec<String> = case["members"]
                 .as_array()
@@ -2352,5 +2483,195 @@ mod tests {
             offset += 512 + size.div_ceil(512) * 512;
         }
         names
+    }
+
+    fn options(no_assets: bool) -> SaveOarOptions {
+        SaveOarOptions {
+            path: "region.oar".to_owned(),
+            home: None,
+            no_assets,
+            wipe_owners: None,
+            check_permissions: None,
+            all: false,
+            notices: Vec::new(),
+        }
+    }
+
+    fn asset_id(byte: u8) -> Uuid {
+        Uuid::from_u128(u128::from(byte) * 0x0101_0101_0101_0101)
+    }
+
+    /// `ArchiveWriteRequest.Save` (168–200) writes every region's members
+    /// first and the assets last, and `AssetsArchiver.WriteData` (127, 133)
+    /// names an asset member at the top of the archive with no region
+    /// directory in front of it.
+    #[test]
+    fn the_asset_members_come_last_and_take_no_region_prefix() {
+        let west = region("11111111-1111-1111-1111-111111111111", "West", 0, 0, 256);
+        let east = region("22222222-2222-2222-2222-222222222222", "East", 1, 0, 256);
+        let mut group = ScenesGroup::new();
+        group.add_scene(&west);
+        group.add_scene(&east);
+        group.calc_scene_locations();
+        let assets = [
+            (asset_id(0x11), crate::oar::save_assets::TEXTURE),
+            (asset_id(0x22), crate::oar::save_assets::OBJECT),
+        ];
+        let plan = member_plan(&group, true, &assets).unwrap();
+        let paths: Vec<&str> = plan.iter().map(|member| member.path.as_str()).collect();
+        assert_eq!(
+            paths,
+            [
+                "archive.xml",
+                "regions/1_1_West/settings/West.xml",
+                "regions/1_1_West/terrains/West.r32",
+                "regions/2_1_East/settings/East.xml",
+                "regions/2_1_East/terrains/East.r32",
+                format!("assets/{}_texture.jp2", asset_id(0x11)).as_str(),
+                format!("assets/{}_object.xml", asset_id(0x22)).as_str(),
+            ]
+        );
+        let kinds: Vec<MemberKind> = plan.iter().map(|member| member.kind).collect();
+        assert_eq!(
+            kinds[kinds.len() - 2..],
+            [MemberKind::Asset, MemberKind::Asset]
+        );
+    }
+
+    /// `ArchiveWriteRequest.Save` (186–202): `--noassets` writes no asset
+    /// member and the control file says so. A caller that gathered anyway is
+    /// answered with the empty list, because the pin's gather sits behind the
+    /// same test (`ArchiveOneRegion` 250).
+    #[test]
+    fn noassets_names_no_asset_member_and_the_control_file_says_so() {
+        let scene = region("11111111-1111-1111-1111-111111111111", "Home", 0, 0, 256);
+        let assets = [(asset_id(0x11), crate::oar::save_assets::TEXTURE)];
+        let mut out = Vec::new();
+        let report = save_oar(
+            &mut out,
+            &options(true),
+            &[scene],
+            0,
+            &assets,
+            |member| match member.kind {
+                MemberKind::Settings => Some(b"<RegionSettings/>".to_vec()),
+                MemberKind::Terrain => Some(vec![0u8; 1024]),
+                MemberKind::Asset => Some(vec![1u8; 36]),
+                _ => None,
+            },
+        )
+        .unwrap();
+        assert!(!report.plan.iter().any(|m| m.kind == MemberKind::Asset));
+        assert!(!report.written.iter().any(|m| m.path.starts_with("assets/")));
+        assert!(
+            report
+                .control_file
+                .contains("<assets_included>False</assets_included>")
+        );
+        assert!(report.assets_missing.is_empty());
+    }
+
+    /// With assets on, every gathered id the body source answers is a member
+    /// (`AssetsArchiver.WriteData` 127), and one it answers nothing for is
+    /// recorded in `m_notFoundAssetUuids` (AssetsRequest.cs 146–150) without
+    /// stopping the members after it.
+    #[test]
+    fn a_gathered_id_is_a_member_and_a_missing_one_is_recorded() {
+        let scene = region("11111111-1111-1111-1111-111111111111", "Home", 0, 0, 256);
+        let held = asset_id(0x11);
+        let missing = asset_id(0x22);
+        let assets = [
+            (held, crate::oar::save_assets::TEXTURE),
+            (missing, crate::oar::save_assets::LSL_TEXT),
+        ];
+        let mut out = Vec::new();
+        let report = save_oar(
+            &mut out,
+            &options(false),
+            &[scene],
+            0,
+            &assets,
+            |member| match member.kind {
+                MemberKind::Settings => Some(b"<RegionSettings/>".to_vec()),
+                MemberKind::Terrain => Some(vec![0u8; 1024]),
+                MemberKind::Asset => crate::oar::save_assets::asset_member_id(&member.path)
+                    .filter(|id| *id == held)
+                    .map(|_| b"script".to_vec()),
+                _ => None,
+            },
+        )
+        .unwrap();
+        assert!(
+            report
+                .control_file
+                .contains("<assets_included>True</assets_included>")
+        );
+        assert_eq!(report.assets_missing, vec![missing]);
+        let mut raw = Vec::new();
+        flate2::read::MultiGzDecoder::new(out.as_slice())
+            .read_to_end(&mut raw)
+            .unwrap();
+        let names = tar_names(&raw);
+        assert!(
+            names.contains(&format!("assets/{held}_texture.jp2")),
+            "{names:?}"
+        );
+        assert!(
+            !names.iter().any(|name| name.contains(&missing.to_string())),
+            "{names:?}"
+        );
+        // The save went on: the members before and after the missing one are
+        // both in the archive.
+        assert!(
+            names.contains(&"settings/Home.xml".to_string()),
+            "{names:?}"
+        );
+        assert!(
+            names.contains(&"terrains/Home.r32".to_string()),
+            "{names:?}"
+        );
+    }
+
+    /// `oar.save-asset-members`: the gathered ids are counted before the first
+    /// header is written, so a refused save writes nothing.
+    #[test]
+    fn a_gather_over_the_asset_cap_is_refused_before_a_header() {
+        let assets: Vec<(Uuid, i8)> = (0..=MAX_SAVE_ASSET_MEMBERS)
+            .map(|index| {
+                (
+                    Uuid::from_u128(u128::from(index) + 1),
+                    crate::oar::save_assets::TEXTURE,
+                )
+            })
+            .collect();
+        let error = check_plan(&[], &assets).unwrap_err();
+        assert!(
+            matches!(error, SaveError::AssetMembers { observed } if observed == MAX_SAVE_ASSET_MEMBERS + 1),
+            "{error}"
+        );
+        assert!(ferroan_diag::metrics().contains("oar.save-asset-members"));
+    }
+
+    /// `oar.save-bytes`, the bound `oar.save-member-bytes` waits for. A 4 GiB
+    /// archive is not built here; the charge itself is, and with it the
+    /// refusal and its readout.
+    #[test]
+    fn the_archive_byte_total_is_refused_at_its_cap() {
+        let mut total = 0u64;
+        charge_bytes(&mut total, MAX_SAVE_BYTES).unwrap();
+        assert_eq!(total, MAX_SAVE_BYTES);
+        let error = charge_bytes(&mut total, 1).unwrap_err();
+        assert!(
+            matches!(error, SaveError::SaveBytes { observed } if observed == MAX_SAVE_BYTES + 1),
+            "{error}"
+        );
+        assert!(ferroan_diag::metrics().contains("oar.save-bytes"));
+        // One member past its own cap is reported as that cap, not as the
+        // total: `check_body` runs first.
+        let body_error = check_body(MAX_SAVE_MEMBER_BYTES as usize + 1).unwrap_err();
+        assert!(
+            matches!(body_error, SaveError::MemberBytes { .. }),
+            "{body_error}"
+        );
     }
 }

@@ -1,0 +1,1823 @@
+// Copyright (c) Contributors, http://opensimulator.org/
+// See CONTRIBUTORS.TXT for a full list of copyright holders.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//     * Redistributions of source code must retain the above copyright
+//       notice, this list of conditions and the following disclaimer.
+//     * Redistributions in binary form must reproduce the above copyright
+//       notice, this list of conditions and the following disclaimer in the
+//       documentation and/or other materials provided with the distribution.
+//     * Neither the name of the OpenSimulator Project nor the
+//       names of its contributors may be used to endorse or promote products
+//       derived from this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE DEVELOPERS ``AS IS'' AND ANY
+// EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+// WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE CONTRIBUTORS BE LIABLE FOR ANY
+// DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+// (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+// LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+// ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+// (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+// SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// Ported to Rust for Ferroan from
+//   Source/OpenSim.Region.Framework/Scenes/UuidGatherer.cs
+//     (ToSkip 53–222, AddGathered 293–318, AddForInspection(uuid) 325–350,
+//      AddForInspection(sceneObject) 361–476, GatherNext 482–494, GatherAll
+//      500–524, GetAssetUuids 538–642, AddForInspection(uuid, type)
+//      644–687, RecordTextureEntryAssetUuids 692–704, RecordMaterialsUuids
+//      711–766, GetAsset 775–778, RecordEmbeddedAssetDataUuids 785–842,
+//      getxmlNode 927–954, TryGetxmlUUIDValue 956–991, TryGetXMLBinary
+//      993–1014, RecordSceneObjectAssetUuids 1039–1224, RecordMaterialAssetUuids
+//      1289–1309)
+//   Source/OpenSim.Region.CoreModules/World/Archiver/AssetsArchiver.cs
+//     (WriteAsset 64–68, WriteData 120–140)
+//   Source/OpenSim.Region.CoreModules/World/Archiver/AssetsRequest.cs
+//     (Execute 118–198, PostProcess 227–236)
+//   Source/OpenSim.Framework.Serialization/ArchiveConstants.cs
+//     (ASSETS_PATH 45, ASSET_EXTENSION_SEPARATOR 85,
+//      ASSET_TYPE_TO_EXTENSION 100–126)
+//   Source/OpenSim.Framework/Constants.cs (DefaultMaterial 81–82)
+//   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+// Ferroan changes: Copyright (c) 2026 Ferroan contributors,
+// SPDX-License-Identifier: MIT
+
+//! The `assets/` members a saved OAR holds (P5.65).
+//!
+//! [`UuidGatherer`] is `Scenes/UuidGatherer.cs`: the asset ids the archived
+//! scene objects reach, gathered the way the pin gathers them — the skip list,
+//! the zero and already-failed refusals and their counters, the queue, and the
+//! recursion into the assets each gathered id names. [`asset_member_path`] is
+//! `AssetsArchiver.WriteData`, which names the member an asset is written
+//! under, and [`UuidGatherer::report`] is what the gather and
+//! `AssetsRequest.Execute` record.
+//!
+//! `ArchiveWriteRequest.Save` (186–200) writes the asset members only when
+//! `SaveAssets` is set, and `ArchiveOneRegion` gathers only inside the same
+//! test (250), so [`save::member_plan`] takes the gathered ids and adds no
+//! `assets/` member at all for `--noassets`.
+//!
+//! Three of the pin's six recursive scanners are not ported, and the reasons
+//! are recorded in [found/Q679.md](../../../../docs/found/Q679.md): the
+//! wearable, gesture and notecard scans read their input through
+//! `osUTF8Slice`, which the pin takes from the `OpenMetaverse.StructuredData`
+//! assembly and not from its own source tree, and the notecard scan
+//! additionally needs `SLUtil.GetEmbeddedAssetIDs`'s `getField`, `deMoronize`
+//! and `Util.GetUUIDsOnString`. The particle-system texture is not read
+//! either: Ferroan's `particles.rs` writes a system's bytes and has no reader
+//! for them, so the pin's `Primitive.ParticleSystem(byte[], int)` has no
+//! counterpart here.
+
+use std::collections::{HashMap, HashSet, VecDeque};
+
+use uuid::Uuid;
+
+use crate::objects::{ObjectGroup, ObjectPart};
+use crate::prim_appearance::{number_of_sides, parsed_entry};
+use crate::xml;
+
+/// `AssetType.Texture` (UuidGatherer.cs 400, and the extension table's
+/// `_texture.jp2`).
+pub const TEXTURE: i8 = 0;
+/// `AssetType.Sound`.
+pub const SOUND: i8 = 1;
+/// `AssetType.CallingCard`.
+pub const CALLING_CARD: i8 = 2;
+/// `AssetType.Landmark`.
+pub const LANDMARK: i8 = 3;
+/// `AssetType.Clothing`.
+pub const CLOTHING: i8 = 5;
+/// `AssetType.Object`.
+pub const OBJECT: i8 = 6;
+/// `AssetType.Notecard`.
+pub const NOTECARD: i8 = 7;
+/// `AssetType.Folder`.
+pub const FOLDER: i8 = 8;
+/// `AssetType.LSLText`.
+pub const LSL_TEXT: i8 = 10;
+/// `AssetType.LSLBytecode`.
+pub const LSL_BYTECODE: i8 = 11;
+/// `AssetType.TextureTGA`.
+pub const TEXTURE_TGA: i8 = 12;
+/// `AssetType.Bodypart`.
+pub const BODYPART: i8 = 13;
+/// `AssetType.SoundWAV`.
+pub const SOUND_WAV: i8 = 17;
+/// `AssetType.ImageTGA`.
+pub const IMAGE_TGA: i8 = 18;
+/// `AssetType.ImageJPEG`.
+pub const IMAGE_JPEG: i8 = 19;
+/// `AssetType.Animation`.
+pub const ANIMATION: i8 = 20;
+/// `AssetType.Gesture`.
+pub const GESTURE: i8 = 21;
+/// `AssetType.Simstate`.
+pub const SIMSTATE: i8 = 22;
+/// `AssetType.Mesh`.
+pub const MESH: i8 = 49;
+/// `AssetType.Settings`.
+pub const SETTINGS: i8 = 56;
+/// `AssetType.Material`.
+pub const MATERIAL: i8 = 57;
+/// `AssetType.OSMaterial`.
+pub const OS_MATERIAL: i8 = -2;
+/// `AssetType.Unknown`, which `AssetsRequest.Execute` (164–168) rewrites.
+pub const UNKNOWN: i8 = -1;
+
+/// `SceneObjectPart.invalidCollisionSoundUUID` (SceneObjectPart.cs 1666),
+/// which `AddForInspection(sceneObject)` (UuidGatherer.cs 425) refuses beside
+/// the zero id. `ToSkip` already holds it, so the test never refuses an id the
+/// skip list would not.
+const INVALID_COLLISION_SOUND: Uuid = Uuid::from_bytes([
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+]);
+
+/// `Constants.DefaultMaterialID` (Constants.cs 81–82), the entry after the
+/// 166 literals `ToSkip` lists.
+const DEFAULT_MATERIAL_ID: &str = "968cbad0-4dad-d64e-71b5-72bf13ad051a";
+
+/// `UuidGatherer.ToSkip` (53–222): the 166 ids the pin lists as literals and
+/// `Constants.DefaultMaterialID`. Read off the pin's own text rather than
+/// transcribed, so a typo cannot pass for the list.
+const TO_SKIP: &[&str] = &[
+    "11111111-1111-0000-0000-000100bba000",
+    "5a9f4a74-30f2-821c-b88d-70499d3e7183",
+    "ae2de45c-d252-50b8-5c6e-19f39ce79317",
+    "24daea5f-0539-cfcf-047f-fbc40b2786ba",
+    "52cc6bb6-2ee5-e632-d3ad-50197b1dcb8a",
+    "43529ce8-7faa-ad92-165a-bc4078371687",
+    "09aac1fb-6bce-0bee-7d44-caac6dbb6c63",
+    "ff62763f-d60a-9855-890b-0c96f8f8cd98",
+    "8e915e25-31d1-cc95-ae08-d58a47488251",
+    "9742065b-19b5-297c-858a-29711d539043",
+    "03642e83-2bd1-4eb9-34b4-4c47ed586d2d",
+    "edd51b77-fc10-ce7a-4b3d-011dfc349e4f",
+    "44e87126-e794-4ded-05b3-7c42da3d5cdb",
+    "3d6181b0-6a4b-97ef-18d8-722652995cf1",
+    "b4ba225c-373f-446d-9f7e-6cb7b5cf9b3d",
+    "d2114404-dd59-4a4d-8e6c-49359e91bbf0",
+    "c228d1cf-4b5d-4ba8-84f4-899a0796aa97",
+    "e97cf410-8e61-7005-ec06-629eba4cd1fb",
+    "38b86f85-2575-52a9-a531-23108d8da837",
+    "8dcd4a48-2d37-4909-9f78-f7a9eb4ef903",
+    "3c59f7fe-9dc8-47f9-8aaf-a9dd1fbc3bef",
+    "0bc58228-74a0-7e83-89bc-5c23464bcec5",
+    "63338ede-0037-c4fd-855b-015d77112fc8",
+    "303cd381-8560-7579-23f1-f0a880799740",
+    "53a2f406-4895-1d13-d541-d2e3b86bc19c",
+    "822ded49-9a6c-f61c-cb89-6df54f42cdf4",
+    "6b61c8e8-4747-0d75-12d7-e49ff207a4ca",
+    "b5b4a67d-0aee-30d2-72cd-77b333e932ef",
+    "46bb4359-de38-4ed8-6a22-f1f52fe8f506",
+    "3147d815-6338-b932-f011-16b56d9ac18b",
+    "ea633413-8006-180a-c3ba-96dd1d756720",
+    "5747a48e-073e-c331-f6f3-7c2149613d3e",
+    "fd037134-85d4-f241-72c6-4f42164fedee",
+    "c4ca6188-9127-4f31-0158-23c4e2f93304",
+    "18b3a4b5-b463-bd48-e4b6-71eaac76c515",
+    "db84829b-462c-ee83-1e27-9bbee66bd624",
+    "b906c4ba-703b-1940-32a3-0c7f7d791510",
+    "82e99230-c906-1403-4d9c-3889dd98daba",
+    "349a3801-54f9-bf2c-3bd0-1ac89772af01",
+    "efcf670c-2d18-8128-973a-034ebc806b67",
+    "9b0c1c4e-8ac7-7969-1494-28c874c4f668",
+    "9ba1c942-08be-e43a-fb29-16ad440efc50",
+    "201f3fdf-cb1f-dbec-201f-7333e328ae7c",
+    "47f5f6fb-22e5-ae44-f871-73aaaf4a6022",
+    "92624d3e-1068-f1aa-a5ec-8244585193ed",
+    "038fcec9-5ebd-8a8e-0e2e-6e71a0a1ac53",
+    "6883a61a-b27b-5914-a61e-dda118a9ee2c",
+    "b68a3d7c-de9e-fc87-eec8-543d787e5b0d",
+    "928cae18-e31d-76fd-9cc9-2f55160ff818",
+    "30047778-10ea-1af7-6881-4db7a3a5a114",
+    "951469f4-c7b2-c818-9dee-ad7eea8c30b7",
+    "4bd69a1d-1114-a0b4-625f-84e0a5237155",
+    "cd28b69b-9c95-bb78-3f94-8d605ff1bb12",
+    "a54d8ee2-28bb-80a9-7f0c-7afbbe24a5d6",
+    "b0dc417c-1f11-af36-2e80-7e7489fa7cdc",
+    "57abaae6-1d17-7b1b-5f98-6d11a6411276",
+    "0f86e355-dd31-a61c-fdb0-3a96b9aad05f",
+    "514af488-9051-044a-b3fc-d4dbf76377c6",
+    "aa2df84d-cf8f-7218-527b-424a52de766e",
+    "1a03b575-9634-b62a-5767-3a679e81f4de",
+    "214aa6c1-ba6a-4578-f27c-ce7688f61d0d",
+    "d535471b-85bf-3b4d-a542-93bea4f59d33",
+    "d4416ff1-09d3-300f-4183-1b68a19b9fc1",
+    "0b8c8211-d78c-33e8-fa28-c51a9594e424",
+    "fee3df48-fa3d-1015-1e26-a205810e3001",
+    "1e8d90cc-a84e-e135-884c-7c82c8b03a14",
+    "62570842-0950-96f8-341c-809e65110823",
+    "d63bc1f9-fc81-9625-a0c6-007176d82eb7",
+    "f76cda94-41d4-a229-2872-e0296e58afe1",
+    "eb6ebfb2-a4b3-a19c-d388-4dd5c03823f7",
+    "a351b1bc-cc94-aac2-7bea-a7e6ebad15ef",
+    "b7c7c833-e3d3-c4e3-9fc0-131237446312",
+    "728646d9-cc79-08b2-32d6-937f0a835c24",
+    "835965c6-7f2f-bda2-5deb-2478737f91bf",
+    "b92ec1a5-e7ce-a76b-2b05-bcdb9311417e",
+    "da020525-4d94-59d6-23d7-81fdebf33148",
+    "9c05e5c7-6f07-6ca4-ed5a-b230390c3950",
+    "666307d9-a860-572d-6fd4-c3ab8865c094",
+    "85995026-eade-5d78-d364-94a64512cb66",
+    "f5fc7433-043d-e819-8298-f519a119b688",
+    "d60c41d2-7c24-7074-d3fa-6101cea22a51",
+    "c1bc7f36-3ba0-d844-f93c-93be945d644f",
+    "7db00ccd-f380-f3ee-439d-61968ec69c8a",
+    "aec4610c-757f-bc4e-c092-c6e9caf18daf",
+    "2b5a38b2-5e00-3a97-a495-4c826bc443e6",
+    "9b29cd61-c45b-5689-ded2-91756b8d76a9",
+    "ef62d355-c815-4816-2474-b1acc21094a6",
+    "8b102617-bcba-037b-86c1-b76219f90c88",
+    "efdc1727-8b8a-c800-4077-975fc27ee2f2",
+    "3d94bad0-c55b-7dcc-8763-033c59405d33",
+    "7570c7b5-1f22-56dd-56ef-a9168241bbb6",
+    "4ae8016b-31b9-03bb-c401-b1ea941db41d",
+    "20f063ea-8306-2562-0b07-5c853b37b31e",
+    "62c5de58-cb33-5743-3d07-9e4cd4352864",
+    "5ea3991f-c293-392e-6860-91dfa01278a3",
+    "2305bd75-1ca9-b03b-1faa-b176b8a8c49e",
+    "709ea28e-1573-c023-8bf8-520c8bc637fa",
+    "19999406-3a3a-d58c-a2ac-d72e555dcf51",
+    "7a17b059-12b2-41b1-570a-186368b6aa6f",
+    "ca5b3f14-3194-7a2b-c894-aa699b718d1f",
+    "f4f00d6e-b9fe-9292-f4cb-0ae06ea58d57",
+    "08464f78-3a8e-2944-cba5-0c94aff3af29",
+    "315c3a41-a5f3-0ba4-27da-f893f769e69b",
+    "5a977ed9-7f72-44e9-4c4c-6e913df8ae74",
+    "d83fa0e5-97ed-7eb2-e798-7bd006215cb4",
+    "f061723d-0a18-754f-66ee-29a44795a32f",
+    "eefc79be-daae-a239-8c04-890f5d23654a",
+    "b312b10e-65ab-a0a4-8b3c-1326ea8e3ed9",
+    "17c024cc-eef2-f6a0-3527-9869876d7752",
+    "ec952cca-61ef-aa3b-2789-4d1344f016de",
+    "7a4e87fe-de39-6fcb-6223-024b00893244",
+    "f3300ad9-3462-1d07-2044-0fef80062da0",
+    "c8e42d32-7310-6906-c903-cab5d4a34656",
+    "36f81a92-f076-5893-dc4b-7c3795e487cf",
+    "49aea43b-5ac3-8a44-b595-96100af0beda",
+    "35db4f7e-28c2-6679-cea9-3ee108f7fc7f",
+    "0836b67f-7f7b-f37b-c00a-460dc1521f5a",
+    "42dd95d5-0bc6-6392-f650-777304946c0f",
+    "16803a9f-5140-e042-4d7b-d28ba247c325",
+    "05ddbff8-aaa9-92a1-2b74-8fe77a29b445",
+    "1ab1b236-cd08-21e6-0cbc-0d923fc6eca2",
+    "0eb702e2-cc5a-9a88-56a5-661a55c0676a",
+    "cd7668a6-7011-d7e2-ead8-fc69eff1a104",
+    "e04d450d-fdb5-0432-fd68-818aaf5935f8",
+    "6bd01860-4ebd-127a-bb3d-d1427e8e0c42",
+    "70ea714f-3a97-d742-1b01-590a8fcd1db5",
+    "1a5fe8ac-a804-8a5d-7cbd-56bd83184568",
+    "b1709c8d-ecd3-54a1-4f28-d55ac0840782",
+    "245f3c54-f1c0-bf2e-811f-46d8eeb386e7",
+    "1c7600d6-661f-b87b-efe2-d7421eb93c86",
+    "1a2bd58e-87ff-0df8-0b4c-53e047b0bb6e",
+    "a8dee56f-2eae-9e7a-05a2-6fb92b97e21e",
+    "f2bed5f9-9d44-39af-b0cd-257b2a17fe40",
+    "d2f2ee58-8ad1-06c9-d8d3-3827ba31567a",
+    "6802d553-49da-0778-9f85-1599a2266526",
+    "0a9fb970-8b44-9114-d3a9-bf69cfe804d6",
+    "eae8905b-271a-99e2-4c0e-31106afd100c",
+    "2408fe9e-df1d-1d7d-f4ff-1384fa7b350f",
+    "3da1d753-028a-5446-24f3-9c9b856d9422",
+    "15468e00-3400-bb66-cecc-646d7c14458e",
+    "370f3a20-6ca6-9971-848c-9a01bc42ae3c",
+    "42b46214-4b44-79ae-deb8-0df61424ff4b",
+    "f22fed8b-a5ed-2c93-64d5-bdd8b93c889f",
+    "80700431-74ec-a008-14f8-77575e73693f",
+    "1cb562b0-ba21-2202-efb3-30f82cdf9595",
+    "41426836-7437-7e89-025d-0aa4d10f1d69",
+    "313b9881-4302-73c0-c7d0-0e7a36b6c224",
+    "85428680-6bf9-3e64-b489-6f81087c24bd",
+    "5c682a95-6da4-a463-0bf6-0f5b7be129d1",
+    "11000694-3f41-adc2-606b-eee1d66f3724",
+    "aa134404-7dac-7aca-2cba-435f9db875ca",
+    "83ff59fe-2346-f236-9009-4e3608af64c1",
+    "56e0ba0d-4a9f-7f27-6117-32f2ebbf6135",
+    "2d6daa51-3192-6794-8e2e-a15f8338ec30",
+    "c541c47f-e0c0-058b-ad1a-d6ae3a4584d9",
+    "6ed24bd8-91aa-4b12-ccc7-c97c857ab4e0",
+    "33339176-7ddc-9397-94a4-bf3403cbc8f5",
+    "7693f268-06c7-ea71-fa21-2b30d6533f8f",
+    "b1ed7982-c68e-a982-7561-52a88a5298c0",
+    "869ecdad-a44b-671e-3266-56aef2e3ac2e",
+    "c0c4030f-c02b-49de-24ba-2331f43fe41c",
+    "9f496bd2-589a-709f-16cc-69bf7df1d36c",
+    "15dd911d-be82-2856-26db-27659b142875",
+    "b8c8b2a3-9008-1771-3bfc-90924955ab2d",
+    "42ecd00b-9947-a97c-400a-bbc9174c7aeb",
+    "ffffffff-ffff-ffff-ffff-ffffffffffff",
+];
+
+/// `ToSkip`, as the set the pin's `HashSet<UUID>.Contains` answers.
+fn skip_set() -> HashSet<Uuid> {
+    let mut set = HashSet::with_capacity(TO_SKIP.len() + 1);
+    for text in TO_SKIP.iter().chain([DEFAULT_MATERIAL_ID].iter()) {
+        if let Ok(id) = Uuid::parse_str(text) {
+            set.insert(id);
+        }
+    }
+    set
+}
+
+/// `ArchiveConstants.ASSET_TYPE_TO_EXTENSION` (100–126), the extension each
+/// asset type is stored under, in the order `ArchiveConstants`'s static
+/// initialiser fills them. Every key is distinct, as a
+/// `Dictionary<sbyte, string>` with a repeated key would not be.
+const ASSET_TYPE_TO_EXTENSION: &[(i8, &str)] = &[
+    (ANIMATION, "_animation.bvh"),
+    (BODYPART, "_bodypart.txt"),
+    (CALLING_CARD, "_callingcard.txt"),
+    (CLOTHING, "_clothing.txt"),
+    (FOLDER, "_folder.txt"),
+    (GESTURE, "_gesture.txt"),
+    (IMAGE_JPEG, "_image.jpg"),
+    (IMAGE_TGA, "_image.tga"),
+    (LANDMARK, "_landmark.txt"),
+    (LSL_BYTECODE, "_bytecode.lso"),
+    (LSL_TEXT, "_script.lsl"),
+    (MESH, "_mesh.llmesh"),
+    (NOTECARD, "_notecard.txt"),
+    (OBJECT, "_object.xml"),
+    (SIMSTATE, "_simstate.bin"),
+    (SOUND, "_sound.ogg"),
+    (SOUND_WAV, "_sound.wav"),
+    (TEXTURE, "_texture.jp2"),
+    (TEXTURE_TGA, "_texture.tga"),
+    (OS_MATERIAL, "_material.xml"),
+    (SETTINGS, "_settings.bin"),
+    (MATERIAL, "_prmat.dat"),
+];
+
+/// `ArchiveConstants.ASSET_TYPE_TO_EXTENSION.TryGetValue` (AssetsArchiver.cs
+/// 125).
+fn extension_for(type_code: i8) -> Option<&'static str> {
+    ASSET_TYPE_TO_EXTENSION
+        .iter()
+        .find(|(code, _)| *code == type_code)
+        .map(|(_, extension)| *extension)
+}
+
+/// `AssetsArchiver.WriteData` (120–134): the member an asset is written under.
+///
+/// `ArchiveConstants.ASSETS_PATH` is `assets/`, the name is the asset's
+/// `FullID` and then its type's extension with `ASSET_EXTENSION_SEPARATOR`
+/// (`_`) leading it. A type the table does not know is written with no
+/// extension at all, and the `else` branch (131–133) logs
+/// `[ARCHIVER]: Unrecognized asset type {0} with uuid {1}. This asset will be
+/// saved but may not load` and writes the member anyway, so this answers
+/// `false` beside the path and [`request_assets`] logs the line.
+///
+/// The id is the one the member is named after. `AssetsRequest.Execute`
+/// (152–161) has already replaced a zero `FullID` with the key the id was
+/// gathered under, so a caller passes the repaired id.
+pub fn asset_member_path(id: Uuid, type_code: i8) -> (String, bool) {
+    match extension_for(type_code) {
+        Some(extension) => (format!("assets/{id}{extension}"), true),
+        None => (format!("assets/{id}"), false),
+    }
+}
+
+/// The id an `assets/` member path names, which is the first 36 units after
+/// `ArchiveConstants.ASSETS_PATH` and the extension that follows them.
+///
+/// [`save::member_plan`] builds every `assets/` path from a [`Uuid`] through
+/// [`asset_member_path`], so the text is always the id's own hyphenated form
+/// and `None` means a path that did not come from there. The read side parses
+/// the same shape out of an archive with a looser rule
+/// (`oar::assets::classify`, `UUID.TryParse` over the text before the last
+/// `_`); this is the write side's inverse of its own naming, not a reader.
+pub fn asset_member_id(path: &str) -> Option<Uuid> {
+    let name = path.strip_prefix(super::save::ASSETS_PATH)?;
+    if name.len() < 36 {
+        return None;
+    }
+    Uuid::parse_str(&name[..36]).ok()
+}
+
+/// One asset the gatherer's `GetAsset` (UuidGatherer.cs 775–778) and
+/// `AssetsRequest.Execute` (AssetsRequest.cs 140) answer: the two `AssetBase`
+/// fields both read, `Type` and `Data`.
+#[derive(Clone, Debug)]
+pub struct AssetData {
+    /// `AssetBase.Type`.
+    pub type_code: i8,
+    /// `AssetBase.Data`. An asset the service answers with none is `None` from
+    /// the source, not an empty vector here: `GetAssetUuids` (586–592) counts
+    /// empty data as an error, while `Execute` (146–150) records a null asset
+    /// as not found, and the two are different records.
+    pub data: Vec<u8>,
+}
+
+/// What one save's asset pass recorded.
+///
+/// The pin keeps these in three places and logs each: `UuidGatherer`'s
+/// `GatheredUuids`, `FailedUUIDs` and its three counters (233–238), and
+/// `AssetsRequest`'s `m_foundAssetUuids` and `m_notFoundAssetUuids` (74–79),
+/// whose totals are the log lines at AssetsRequest.cs 188–194. A missing asset
+/// is recorded here and not in the archive: the pin writes no member for it
+/// (146–150) and does not stop the save.
+#[derive(Clone, Debug, Default)]
+pub struct AssetReport {
+    /// `GatheredUuids`, in the order the pin's dictionary enumerates an
+    /// add-only one: first insertion, and a re-assignment replaces the type in
+    /// place. [`request_assets`] plans the members in this order.
+    pub gathered: Vec<(Uuid, i8)>,
+    /// `m_foundAssetUuids`: the ids a member was written for.
+    pub found: Vec<Uuid>,
+    /// `m_notFoundAssetUuids`: the ids the asset service answered with null.
+    pub not_found: Vec<Uuid>,
+    /// `FailedUUIDs`, in the order they were added. The pin's is a
+    /// `HashSet<UUID>` whose order nothing reads — `GatherAll`'s report of it
+    /// (509–521) runs only for its `report` argument, which
+    /// `ArchiveOneRegion` never passes — so this order is Ferroan's.
+    pub failed: Vec<Uuid>,
+    /// `UuidGatherer.ErrorCount`.
+    pub error_count: u64,
+    /// `UuidGatherer.possibleNotAssetCount`.
+    pub possible_not_asset_count: u64,
+    /// `UuidGatherer.AssetGetCount`: the assets the gatherer fetched.
+    pub asset_get_count: u64,
+    /// `AssetsArchiver.m_assetsWritten` (51, 136): the members written.
+    pub assets_written: u64,
+    /// The ids whose type `ArchiveConstants.ASSET_TYPE_TO_EXTENSION` does not
+    /// know, which `AssetsArchiver.WriteData` logs and still writes.
+    pub unrecognized: Vec<Uuid>,
+}
+
+impl AssetReport {
+    /// The gathered ids, in gather order.
+    pub fn gathered_ids(&self) -> Vec<Uuid> {
+        self.gathered.iter().map(|(id, _)| *id).collect()
+    }
+}
+
+/// `UuidGatherer` (49).
+#[derive(Debug)]
+pub struct UuidGatherer {
+    /// `GatheredUuids`, as an ordered vector plus the position of each id.
+    gathered: Vec<(Uuid, i8)>,
+    index: HashMap<Uuid, usize>,
+    /// `FailedUUIDs` (234), as a set and in insertion order.
+    failed: HashSet<Uuid>,
+    failed_order: Vec<Uuid>,
+    /// `UncertainAssetsUUIDs` (235).
+    uncertain: HashSet<Uuid>,
+    /// `m_assetUuidsToInspect` (255).
+    queue: VecDeque<Uuid>,
+    /// The queue's own membership, which `Queue<UUID>.Contains` (311, 343)
+    /// answers by scanning; a set answers the same question in one step and
+    /// the two agree because every enqueue and every dequeue goes through here.
+    queued: HashSet<Uuid>,
+    skip: HashSet<Uuid>,
+    error_count: u64,
+    possible_not_asset_count: u64,
+    asset_get_count: u64,
+}
+
+impl Default for UuidGatherer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl UuidGatherer {
+    /// `new UuidGatherer(assetService)` (264–265): a blank collector and two
+    /// empty sets. The asset service is the source [`gather_all`] is given,
+    /// because the gatherer itself holds no service.
+    pub fn new() -> Self {
+        Self {
+            gathered: Vec::new(),
+            index: HashMap::new(),
+            failed: HashSet::new(),
+            failed_order: Vec::new(),
+            uncertain: HashSet::new(),
+            queue: VecDeque::new(),
+            queued: HashSet::new(),
+            skip: skip_set(),
+            error_count: 0,
+            possible_not_asset_count: 0,
+            asset_get_count: 0,
+        }
+    }
+
+    /// `Complete` (227): is there nothing left to inspect?
+    pub fn complete(&self) -> bool {
+        self.queue.is_empty()
+    }
+
+    /// `ErrorCount` (237).
+    pub fn error_count(&self) -> u64 {
+        self.error_count
+    }
+
+    /// `possibleNotAssetCount` (236).
+    pub fn possible_not_asset_count(&self) -> u64 {
+        self.possible_not_asset_count
+    }
+
+    /// `AssetGetCount` (238).
+    pub fn asset_get_count(&self) -> u64 {
+        self.asset_get_count
+    }
+
+    /// `GatheredUuids` (233), in gather order.
+    pub fn gathered(&self) -> &[(Uuid, i8)] {
+        &self.gathered
+    }
+
+    /// `FailedUUIDs.Count` (284), which `ArchiveWriteRequest.Save` passes to
+    /// `AssetsRequest` as `previousErrorsCount` (192).
+    pub fn failed_count(&self) -> usize {
+        self.failed.len()
+    }
+
+    /// What the gather recorded, for [`request_assets`] to add its own counts to.
+    pub fn report(&self) -> AssetReport {
+        AssetReport {
+            gathered: self.gathered.clone(),
+            found: Vec::new(),
+            not_found: Vec::new(),
+            failed: self.failed_order.clone(),
+            error_count: self.error_count,
+            possible_not_asset_count: self.possible_not_asset_count,
+            asset_get_count: self.asset_get_count,
+            assets_written: 0,
+            unrecognized: Vec::new(),
+        }
+    }
+
+    /// `GatheredUuids.ContainsKey` (309, 341, 552, 658).
+    fn contains_gathered(&self, id: Uuid) -> bool {
+        self.index.contains_key(&id)
+    }
+
+    /// `GatheredUuids[uuid] = type`.
+    fn record(&mut self, id: Uuid, type_code: i8) {
+        match self.index.get(&id).copied() {
+            Some(at) => self.gathered[at].1 = type_code,
+            None => {
+                self.index.insert(id, self.gathered.len());
+                self.gathered.push((id, type_code));
+            }
+        }
+    }
+
+    /// `FailedUUIDs.Add` (565, 572, 590, 640), keeping the insertion order.
+    fn mark_failed(&mut self, id: Uuid) {
+        if self.failed.insert(id) {
+            self.failed_order.push(id);
+        }
+    }
+
+    /// The `FailedUUIDs` branch shared by `AddGathered` (301–308),
+    /// `AddForInspection(uuid)` (333–340), `AddForInspection(uuid, type)`
+    /// (650–657) and `GetAssetUuids` (543–550): an id `UncertainAssetsUUIDs`
+    /// also holds counts as a possible non-asset, and any other counts as an
+    /// error. All four answer `false` and record nothing else.
+    fn note_failed(&mut self, id: Uuid) -> bool {
+        if self.uncertain.contains(&id) {
+            self.possible_not_asset_count += 1;
+        } else {
+            self.error_count += 1;
+        }
+        false
+    }
+
+    /// `AddGathered(uuid, type)` (293–318).
+    pub fn add_gathered(&mut self, id: Uuid, type_code: i8) -> bool {
+        if id.is_nil() {
+            return false;
+        }
+        if self.skip.contains(&id) {
+            return false;
+        }
+        if self.failed.contains(&id) {
+            return self.note_failed(id);
+        }
+        if self.contains_gathered(id) {
+            return false;
+        }
+        if self.queued.contains(&id) {
+            return false;
+        }
+        self.record(id, type_code);
+        true
+    }
+
+    /// `AddForInspection(uuid)` (325–350): queue the id for inspection.
+    pub fn add_for_inspection(&mut self, id: Uuid) -> bool {
+        if id.is_nil() {
+            return false;
+        }
+        if self.skip.contains(&id) {
+            return false;
+        }
+        if self.failed.contains(&id) {
+            return self.note_failed(id);
+        }
+        if self.contains_gathered(id) {
+            return false;
+        }
+        if self.queued.contains(&id) {
+            return false;
+        }
+        self.queue.push_back(id);
+        self.queued.insert(id);
+        true
+    }
+
+    /// `AddForInspection(uuid, type)` (644–687): collect the uuids which
+    /// require further asset fetches, and mark the others as gathered.
+    ///
+    /// The nine types the `switch` (662–679) queues are the ones whose data
+    /// can name another asset; every other type is recorded with the type it
+    /// was reached as. The pin's `catch` (681–686) logs and rethrows, and
+    /// nothing inside the `try` can throw: both branches are a set lookup and
+    /// a dictionary assignment, so there is no rethrow to port.
+    pub fn add_for_inspection_typed(&mut self, id: Uuid, type_code: i8) {
+        if id.is_nil() {
+            return;
+        }
+        if self.failed.contains(&id) {
+            self.note_failed(id);
+            return;
+        }
+        if self.contains_gathered(id) {
+            return;
+        }
+        match type_code {
+            BODYPART | CLOTHING | GESTURE | NOTECARD | LSL_TEXT | OS_MATERIAL | OBJECT
+            | SETTINGS | MATERIAL => {
+                self.add_for_inspection(id);
+            }
+            _ => {
+                self.record(id, type_code);
+            }
+        }
+    }
+
+    /// `AddForInspection(sceneObject)` (361–476): every asset id one scene
+    /// object reaches.
+    ///
+    /// The pin's first line is `if (sceneObject.IsDeleted) return` (365–366).
+    /// Ferroan's caller has already applied [`crate::oar::save_bodies::archivable`],
+    /// which omits a deleted group along with an attached, temporary and
+    /// in-transit one (`ArchiveOneRegion` 232), so a group reaching here is
+    /// not deleted and the test is the caller's.
+    ///
+    /// Each part's own `try`/`catch` (376, 469–472) logs and continues with
+    /// the next part. Ferroan's readers answer an error instead of throwing —
+    /// a texture entry that does not parse becomes the zero entry
+    /// (`prim_appearance::parsed_entry`), and an extra-parameter block that
+    /// does not decode answers no ids — so there is no per-part catch to
+    /// port, and a part whose bytes are wrong contributes what its readable
+    /// fields contribute.
+    pub fn add_for_scene_object(&mut self, group: &ObjectGroup) {
+        for part in &group.parts {
+            self.add_for_part(part);
+        }
+    }
+
+    /// One part of `AddForInspection(sceneObject)` (368–473).
+    fn add_for_part(&mut self, part: &ObjectPart) {
+        // `part.Shape.Textures` (378–397). `Shape.Textures` answers a
+        // `TextureEntry` and never null, so the pin's two null tests are the
+        // entry's own default face and face array; Ferroan's parsed entry
+        // answers `None` for a default face decoded from fewer than 16 bytes
+        // and `None` for a face slot the bytes left out.
+        let entry = parsed_entry(&part.shape.texture);
+        if let Some(default) = entry.default_view() {
+            self.record_texture_entry_ids(&default);
+        }
+        let mut sides = i64::from(number_of_sides(&part.shape));
+        for index in 0..ferroan_types::MAX_FACES {
+            let Some(face) = entry.face_view(index) else {
+                // `if (texture is not null)` (391): a null face is skipped,
+                // and the `--nsides` below still runs, as the pin's does.
+                sides -= 1;
+                if sides <= 0 {
+                    break;
+                }
+                continue;
+            };
+            self.record_texture_entry_ids(&face);
+            sides -= 1;
+            if sides <= 0 {
+                break;
+            }
+        }
+
+        // `part.Shape.SculptTexture` and `ProjectionTextureUUID` (399–403).
+        let (sculpt, projection) = xml::shape_texture_ids(&part.shape.extra_params);
+        if !sculpt.is_nil() {
+            self.record(sculpt, TEXTURE);
+        }
+        if !projection.is_nil() {
+            self.record(projection, TEXTURE);
+        }
+
+        // `part.Shape.RenderMaterials` (405–423). The pin reads `entries` off
+        // the shape's render-materials object, which `PrimitiveBaseShape`
+        // builds from the `0x80` MaterialsEP block of `ExtraParams`, and
+        // `overrides` off the materials object the `MatOvrd` column parses
+        // into; [`xml::material_entries`] and [`ObjectPart::shape`]'s
+        // `materials` are those two.
+        for (_face, material) in xml::material_entries(&part.shape.extra_params) {
+            if !material.is_nil() {
+                self.add_for_inspection_typed(material, MATERIAL);
+            }
+        }
+        if let Some(overrides) = part
+            .shape
+            .materials
+            .as_ref()
+            .and_then(|materials| materials.overrides.as_ref())
+        {
+            for override_ in overrides {
+                if !override_.data.is_empty() {
+                    self.record_embedded_asset_data_text(&override_.data);
+                }
+            }
+        }
+
+        // `part.CollisionSound` (424–426). The pin also skips its own
+        // `invalidCollisionSoundUUID`, `ffffffff-ffff-ffff-ffff-ffffffffffff`
+        // (SceneObjectPart.cs 1666), which `ToSkip` already holds, so the
+        // second test never refuses an id the first would not.
+        if !part.collision_sound.is_nil() && part.collision_sound != INVALID_COLLISION_SOUND {
+            self.record(part.collision_sound, SOUND);
+        }
+
+        // `part.Sound` (428–430).
+        if !part.sound.is_nil() {
+            self.record(part.sound, SOUND);
+        }
+
+        // `part.ParticleSystem` (432–446) is not ported: Ferroan's
+        // `particles.rs` has no reader for a system's bytes. Recorded in
+        // found/Q679.md.
+
+        // `part.TaskInventory.GetItems()` (448–454). `TaskInventoryItem.Type`
+        // is the asset type (TaskInventoryItem.cs 105), which Ferroan keeps as
+        // `asset_type`; the pin's `(sbyte)` cast is the low byte.
+        for item in &part.items {
+            self.add_for_inspection_typed(item.asset_id, item.asset_type as i8);
+        }
+
+        // `part.Animations` (456–465). The pin iterates a
+        // `Dictionary<UUID, ObjectAnimation>`'s keys; Ferroan keeps the
+        // animations in a vector, whose order is the one the pin's insertion
+        // order would be for a part loaded in stored order.
+        if let Some(animations) = part.animations.as_ref() {
+            for animation in animations {
+                if !animation.id.is_nil()
+                    && !self.skip.contains(&animation.id)
+                    && !self.failed.contains(&animation.id)
+                {
+                    self.record(animation.id, ANIMATION);
+                }
+            }
+        }
+
+        // `RecordMaterialsUuids(part)` (467).
+        self.record_materials_uuids(part);
+    }
+
+    /// `RecordTextureEntryAssetUuids` (692–704): one face's texture and its
+    /// material.
+    ///
+    /// The texture is skipped when it is zero, when `ToSkip` holds it or when
+    /// `FailedUUIDs` does — the pin tests `FailedUUIDs` here without counting
+    /// an error, unlike the four methods above. The material goes to
+    /// `AddForInspection(uuid)`, the untyped overload (703), so it is
+    /// fetched and dispatched on the type the asset service answers.
+    fn record_texture_entry_ids(&mut self, face: &ferroan_types::TextureFaceView) {
+        if !face.texture_id.is_nil()
+            && !self.skip.contains(&face.texture_id)
+            && !self.failed.contains(&face.texture_id)
+        {
+            self.record(face.texture_id, TEXTURE);
+        }
+        if !face.material_id.is_nil() {
+            self.add_for_inspection(face.material_id);
+        }
+    }
+
+    /// `RecordMaterialsUuids` (711–766): the normal and specular maps a part's
+    /// `DynAttrs` carry as legacy materials.
+    ///
+    /// The pin reads the `OpenSim` namespace's `Materials` store, takes its
+    /// `Materials` array and walks each element's `Material` map for `NormMap`
+    /// and `SpecMap`, each inside its own `try`/`catch` that logs a warning and
+    /// moves to the next element (733, 759–762). Ferroan's `DynAttrs` is the
+    /// parsed LLSD, so a value of the wrong shape is a missing key rather than
+    /// a throw, and the walk answers nothing for it; the `lock` (717) has no
+    /// counterpart because the frame thread is the only writer.
+    fn record_materials_uuids(&mut self, part: &ObjectPart) {
+        let Some(dyn_attrs) = part.dyn_attrs.as_ref() else {
+            return;
+        };
+        let Some(ferroan_llsd::Llsd::Map(store)) = dyn_attrs.namespaces.get("OpenSim") else {
+            return;
+        };
+        let Some(ferroan_llsd::Llsd::Array(materials)) = store.get("Materials") else {
+            return;
+        };
+        for element in materials {
+            let ferroan_llsd::Llsd::Map(entry) = element else {
+                continue;
+            };
+            let Some(ferroan_llsd::Llsd::Map(material)) = entry.get("Material") else {
+                continue;
+            };
+            for key in ["NormMap", "SpecMap"] {
+                if let Some(id) = material.get(key).and_then(as_uuid)
+                    && !id.is_nil()
+                {
+                    self.record(id, TEXTURE);
+                }
+            }
+        }
+    }
+
+    /// `GatherNext` (482–494): inspect the next queued id.
+    pub fn gather_next<F>(&mut self, source: &mut F) -> bool
+    where
+        F: FnMut(Uuid) -> Option<AssetData>,
+    {
+        if self.complete() {
+            return false;
+        }
+        let Some(next) = self.queue.pop_front() else {
+            return false;
+        };
+        self.queued.remove(&next);
+        self.get_asset_uuids(next, source);
+        !self.queue.is_empty()
+    }
+
+    /// `GatherAll` (500–524), with the pin's `report` argument left false as
+    /// `ArchiveOneRegion` leaves it (264, 280): the `FailedUUIDs` listing at
+    /// 509–521 is not written.
+    pub fn gather_all<F>(&mut self, source: &mut F)
+    where
+        F: FnMut(Uuid) -> Option<AssetData>,
+    {
+        if self.complete() {
+            return;
+        }
+        while self.gather_next(source) {}
+    }
+
+    /// `GetAssetUuids` (538–642): fetch one id and gather what its data names.
+    fn get_asset_uuids<F>(&mut self, id: Uuid, source: &mut F)
+    where
+        F: FnMut(Uuid) -> Option<AssetData>,
+    {
+        if id.is_nil() {
+            return;
+        }
+        if self.failed.contains(&id) {
+            self.note_failed(id);
+            return;
+        }
+        if self.contains_gathered(id) {
+            return;
+        }
+
+        // `GetAsset` (558) inside the pin's `try`/`catch` (556–567). A source
+        // that answers `None` is the pin's null asset (569–578); a source that
+        // fails is Ferroan's own error and is recorded the way the pin records
+        // a throw, which is the same record: an error count and `FailedUUIDs`.
+        let asset = source(id);
+        let Some(asset) = asset else {
+            self.mark_failed(id);
+            if self.uncertain.contains(&id) {
+                self.possible_not_asset_count += 1;
+            } else {
+                self.error_count += 1;
+            }
+            return;
+        };
+
+        self.asset_get_count += 1;
+        self.uncertain.remove(&id);
+
+        if asset.data.is_empty() {
+            self.error_count += 1;
+            self.mark_failed(id);
+            return;
+        }
+
+        self.record(id, asset.type_code);
+
+        // `if (assetBase.Data.Length < 36) return` (597–598).
+        if asset.data.len() < 36 {
+            return;
+        }
+
+        // The pin wraps this `switch` in a `try`/`catch` (600, 634–641) that
+        // logs, removes the id from `GatheredUuids`, counts an error and adds
+        // it to `FailedUUIDs`. No scanner below can throw: every reader answers
+        // an error or a missing key instead, a base64 body that does not decode
+        // is `None` (the pin's `TryGetXMLBinary` catch, 1006–1013) and a
+        // malformed XML document ends the node walk (937–938, 947–950) rather
+        // than raising. The catch therefore has nothing to catch here, and with
+        // it the removal at 638.
+
+        match asset.type_code {
+            BODYPART | CLOTHING => {
+                // `RecordWearableAssetUuids` (604–607) is not ported: it reads
+                // through `osUTF8Slice`. Recorded in found/Q679.md.
+            }
+            GESTURE => {
+                // `RecordGestureAssetUuids` (608–610) is not ported, for the
+                // same reason.
+            }
+            NOTECARD => {
+                // `RecordNoteCardEmbeddedAssetUuids` (611–613) is not ported:
+                // `SLUtil.GetEmbeddedAssetIDs` needs `getField`, `deMoronize`
+                // and `Util.GetUUIDsOnString`. Recorded in found/Q679.md.
+            }
+            LSL_TEXT | SETTINGS | MATERIAL => self.record_embedded_asset_data(&asset.data),
+            OS_MATERIAL => self.record_material_asset_uuids(&asset.data),
+            OBJECT => self.record_scene_object_asset_uuids(&asset.data),
+            _ => {}
+        }
+    }
+
+    /// `RecordEmbeddedAssetDataUuids(AssetBase)` (785–788), which hands the
+    /// asset's bytes to the `osUTF8` overload (790–815).
+    ///
+    /// The byte form scans from index 8 for a `-`, reads the 36 units ending
+    /// two before it as a UUID, and on a parse steps 37 units on and queues
+    /// the id as uncertain; on a failed parse it steps 9. Its `Length < 36`
+    /// guard is commented out in the pin (792–793), so a short buffer scans
+    /// nothing rather than returning, which the loop bound already gives.
+    fn record_embedded_asset_data(&mut self, data: &[u8]) {
+        let total = data.len() as i64;
+        let mut index: i64 = 8;
+        while index < total - 28 {
+            let at = index as usize;
+            if data[at] != b'-' {
+                index += 1;
+                continue;
+            }
+            let start = at - 8;
+            let end = (start + 36).min(data.len());
+            let slice = &data[start..end];
+            match std::str::from_utf8(slice)
+                .ok()
+                .and_then(ferroan_llsd::parse_uuid_str)
+            {
+                Some(id) => {
+                    if !id.is_nil() {
+                        self.uncertain.insert(id);
+                        self.add_for_inspection(id);
+                    }
+                    index += 37;
+                }
+                None => index += 9,
+            }
+        }
+    }
+
+    /// `RecordEmbeddedAssetDataUuids(ReadOnlySpan<char>)` (817–842), the form
+    /// `AddForInspection(sceneObject)` reaches with a material override's text
+    /// (419–420).
+    ///
+    /// This overload does carry the pin's `Length < 36` guard (819–820), which
+    /// counts UTF-16 units as the span does, and parses with `UUID.TryParse`,
+    /// which [`ferroan_llsd::parse_uuid_str`] is. The window at 827 is 36 units
+    /// of that span, so the units are counted here and not in bytes: a
+    /// multi-byte character moves the pin's scan and moves this one with it.
+    fn record_embedded_asset_data_text(&mut self, text: &str) {
+        let units: Vec<u16> = text.encode_utf16().collect();
+        let total = units.len() as i64;
+        if total < 36 {
+            return;
+        }
+        let mut index: i64 = 8;
+        while index < total - 28 {
+            if units[index as usize] != u16::from(b'-') {
+                index += 1;
+                continue;
+            }
+            let from = (index - 8) as usize;
+            let to = (from + 36).min(units.len());
+            let window = String::from_utf16_lossy(&units[from..to]);
+            match ferroan_llsd::parse_uuid_str(&window) {
+                Some(id) => {
+                    if !id.is_nil() {
+                        self.uncertain.insert(id);
+                        self.add_for_inspection(id);
+                    }
+                    index += 37;
+                }
+                None => index += 9,
+            }
+        }
+    }
+
+    /// `RecordMaterialAssetUuids` (1289–1309): the texture ids a material
+    /// asset's `<uuid>` elements name.
+    fn record_material_asset_uuids(&mut self, data: &[u8]) {
+        let mut cursor = NodeCursor { data, at: 0 };
+        while let Some(header) = cursor.next_node() {
+            if header.starts_with('/') {
+                continue;
+            }
+            if !header.starts_with("uuid") {
+                continue;
+            }
+            if header.ends_with('/') {
+                continue;
+            }
+            let Some(text) = cursor.take_until(b'<') else {
+                continue;
+            };
+            if let Some(id) = ferroan_llsd::parse_uuid_str(text.trim())
+                && !id.is_nil()
+            {
+                self.record(id, TEXTURE);
+            }
+        }
+    }
+
+    /// `RecordSceneObjectAssetUuids` (1039–1224): the asset ids a stored
+    /// object asset's XML names, which is how a nested object's textures and
+    /// the items it carries are reached.
+    ///
+    /// Two branches are not ported and are recorded in found/Q679.md:
+    /// `ParticleSystem` (1145–1166), which needs the pin's
+    /// `Primitive.ParticleSystem(byte[], int)` reader, and the notecard scan,
+    /// which this method does not reach.
+    fn record_scene_object_asset_uuids(&mut self, data: &[u8]) {
+        let mut cursor = NodeCursor { data, at: 0 };
+        while let Some(node) = cursor.next_node() {
+            if node.starts_with('/') {
+                continue;
+            }
+            if node.starts_with("SOPAnims") {
+                if node.ends_with('/') {
+                    continue;
+                }
+                if let Some(bytes) = cursor.xml_binary()
+                    && bytes.len() > 16
+                {
+                    self.record_sop_anims(&bytes);
+                }
+            } else if node.starts_with("CollisionSound") {
+                // `if (!nodeName.EndsWith('d')) continue` (1082–1083): only
+                // the opening `<CollisionSound` counts, not a closing tag.
+                if !node.ends_with('d') {
+                    continue;
+                }
+                if let Some(id) = cursor.xml_uuid_value()
+                    && !id.is_nil()
+                {
+                    self.record(id, SOUND);
+                }
+            } else if node.starts_with("SoundID") {
+                if node.ends_with('/') {
+                    continue;
+                }
+                if let Some(id) = cursor.xml_uuid_value()
+                    && !id.is_nil()
+                {
+                    self.record(id, SOUND);
+                }
+            } else if node.starts_with("SculptTexture") {
+                if node.ends_with('/') {
+                    continue;
+                }
+                if let Some(id) = cursor.xml_uuid_value()
+                    && !id.is_nil()
+                {
+                    self.record(id, TEXTURE);
+                }
+            } else if node.starts_with("ExtraParams") {
+                if node.ends_with('/') {
+                    continue;
+                }
+                if let Some(bytes) = cursor.xml_binary()
+                    && bytes.len() > 16
+                {
+                    self.record_extra_params(&bytes);
+                }
+            } else if node.starts_with("ParticleSystem") {
+                // Not ported (1145–1166): no byte reader in Ferroan.
+                continue;
+            } else if node.starts_with("TextureEntry") {
+                if node.ends_with('/') {
+                    continue;
+                }
+                if let Some(bytes) = cursor.xml_binary()
+                    && bytes.len() > 16
+                {
+                    self.record_texture_entry_bytes(&bytes);
+                }
+            } else if node.starts_with("TaskInventory") {
+                if node.ends_with('/') {
+                    continue;
+                }
+                self.record_task_inventory(&mut cursor);
+            } else if node.starts_with("MatOvrd") {
+                if node.ends_with('/') {
+                    continue;
+                }
+                if let Some(bytes) = cursor.xml_binary()
+                    && bytes.len() > 36
+                {
+                    self.record_embedded_asset_data(&bytes);
+                }
+            }
+        }
+    }
+
+    /// The `SOPAnims` branch (1047–1079): the animation ids a coalesced
+    /// object's blob carries.
+    ///
+    /// `Utils.BytesToUInt16(abytes, 0)` is the count, little-endian as the
+    /// blob is written, and each entry is a 16-byte id followed by a one-byte
+    /// name length and that many name bytes. A zero id ends the walk (1063),
+    /// as the pin's `break` does, and the pin's whole branch sits inside a
+    /// `try`/`catch` that swallows a short blob (1054, 1077), so an entry that
+    /// runs past the end stops the walk rather than panicking.
+    fn record_sop_anims(&mut self, bytes: &[u8]) {
+        let Some(count) = bytes
+            .get(..2)
+            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+        else {
+            return;
+        };
+        let mut position = 2usize;
+        for _ in 0..count {
+            let Some(id) = bytes.get(position..position + 16).map(Uuid::from_slice) else {
+                return;
+            };
+            // A 16-byte slice is always a valid UUID; the `Err` is the slice
+            // the `get` above already refused.
+            let Ok(id) = id else {
+                // INFALLIBLE: `Uuid::from_slice` answers `Err` only for a
+                // slice that is not 16 bytes, and `get` above gave it 16.
+                return;
+            };
+            if id.is_nil() {
+                break;
+            }
+            if !self.skip.contains(&id) && !self.failed.contains(&id) {
+                self.record(id, ANIMATION);
+            }
+            position += 16;
+            let Some(length) = bytes.get(position) else {
+                return;
+            };
+            position += 1 + usize::from(*length);
+        }
+    }
+
+    /// The `ExtraParams` branch (1101–1144): the projection texture and the
+    /// render-material entries a stored object's extra parameters name.
+    fn record_extra_params(&mut self, bytes: &[u8]) {
+        let (projection, _sculpt) = xml::shape_texture_ids(bytes);
+        if !projection.is_nil()
+            && !self.skip.contains(&projection)
+            && !self.failed.contains(&projection)
+        {
+            self.record(projection, TEXTURE);
+        }
+        for (_face, material) in xml::material_entries(bytes) {
+            if !material.is_nil() {
+                self.add_for_inspection_typed(material, MATERIAL);
+            }
+        }
+    }
+
+    /// The `TextureEntry` branch (1167–1197). Unlike the part's own pass, this
+    /// one walks every face the entry holds and applies no side count (1186).
+    fn record_texture_entry_bytes(&mut self, bytes: &[u8]) {
+        let entry = parsed_entry(bytes);
+        if let Some(default) = entry.default_view() {
+            self.record_texture_entry_ids(&default);
+        }
+        for index in 0..ferroan_types::MAX_FACES {
+            if let Some(face) = entry.face_view(index) {
+                self.record_texture_entry_ids(&face);
+            }
+        }
+    }
+
+    /// The `TaskInventory` branch (1198–1212): the asset ids the items name,
+    /// each queued through the untyped `AddForInspection` (1207) so the fetch
+    /// answers the type.
+    fn record_task_inventory(&mut self, cursor: &mut NodeCursor<'_>) {
+        while let Some(node) = cursor.next_node() {
+            if node.starts_with("AssetID") {
+                if let Some(id) = cursor.xml_uuid_value()
+                    && !id.is_nil()
+                {
+                    self.add_for_inspection(id);
+                }
+            } else if node.starts_with("/TaskInventory") {
+                break;
+            }
+        }
+    }
+}
+
+/// `OSD.AsUUID()` of one dyn-attribute value: a UUID as it is, a string
+/// through `UUID.TryParse`, and anything else as nothing, which is the pin's
+/// per-element `catch` (759–762) answering no id for that element.
+fn as_uuid(value: &ferroan_llsd::Llsd) -> Option<Uuid> {
+    match value {
+        ferroan_llsd::Llsd::Uuid(id) => Some(*id),
+        ferroan_llsd::Llsd::String(text) => ferroan_llsd::parse_uuid_str(text),
+        _ => None,
+    }
+}
+
+/// `getxmlNode` (927–954) and the two readers built on it, over one asset's
+/// bytes.
+///
+/// The pin's two `while` loops each `break` on their first iteration (931–936
+/// and 941–946), so they are the `if` they read as: an escaped `<` or `>`
+/// advances the slice once and is then taken at face value. The escape
+/// handling's own arithmetic is the pin's — after `SubUTF8Self(st + 1)` the
+/// `st` it increments still names the position in the slice it advanced past —
+/// and is reproduced rather than corrected, because a corrected scan finds
+/// nodes the pin does not.
+struct NodeCursor<'a> {
+    data: &'a [u8],
+    at: usize,
+}
+
+impl<'a> NodeCursor<'a> {
+    fn index_of(&self, byte: u8, from: usize) -> Option<usize> {
+        (from..self.data.len()).find(|&at| self.data[at] == byte)
+    }
+
+    /// `getxmlNode` (927–954): the next node's header, and the cursor left
+    /// just past its `>`. `None` is the pin's `-1`, which ends both callers'
+    /// loops.
+    fn next_node(&mut self) -> Option<&'a str> {
+        let mut st = self.index_of(b'<', self.at)?;
+        if st > 0 && self.data[st - 1] == b'\\' {
+            self.at = st + 1;
+        }
+        st += 1;
+        let mut ed = self.index_of(b'>', st)?;
+        if ed > 0 && self.data[ed - 1] == b'\\' {
+            self.at = ed + 1;
+            ed = self.index_of(b'>', ed + 1)?;
+        }
+        let text = std::str::from_utf8(&self.data[st..ed]).ok()?;
+        self.at = ed + 1;
+        Some(text.trim())
+    }
+
+    /// The text up to the next `byte`, and the cursor left at it.
+    /// `TryGetxmlUUIDValue` (956–991) and `TryGetXMLBinary` (993–1014) both
+    /// read the text before the next `<` and then move the slice to that `<`;
+    /// this is the two together, and it copies because the cursor is borrowed
+    /// mutably across the two steps.
+    fn take_until(&mut self, byte: u8) -> Option<String> {
+        let at = self.index_of(byte, self.at)?;
+        let text = std::str::from_utf8(&self.data[self.at..at])
+            .ok()?
+            .to_string();
+        self.at = at;
+        Some(text)
+    }
+
+    /// `TryGetxmlUUIDValue` (956–991): the UUID inside the element the cursor
+    /// is at. A header that opens with `UUID` or `uuid` and does not end with
+    /// `/` has its text read up to the next `<` and parsed; the pin returns
+    /// `true` with a zero id for a self-closing header (964–965, 978–979),
+    /// which every caller here tests with `IsNotZero` and so reads as nothing.
+    fn xml_uuid_value(&mut self) -> Option<Uuid> {
+        let header = self.peek_header()?;
+        if !header.starts_with("UUID") && !header.starts_with("uuid") {
+            return None;
+        }
+        if header.ends_with('/') {
+            return Some(Uuid::nil());
+        }
+        let at = self.index_of(b'<', self.at)?;
+        let text = std::str::from_utf8(&self.data[self.at..at]).ok()?;
+        self.at = at;
+        ferroan_llsd::parse_uuid_str(text)
+    }
+
+    /// `TryGetXMLBinary` (993–1014): the base64 body of the element the cursor
+    /// is at. A header with nothing before its `<`, or text that is not
+    /// base64, answers `None`, as the pin's `catch` does (1006–1013).
+    fn xml_binary(&mut self) -> Option<Vec<u8>> {
+        let at = self.index_of(b'<', self.at)?;
+        if at == 0 {
+            return None;
+        }
+        let text = std::str::from_utf8(&self.data[self.at..at]).ok()?.trim();
+        self.at = at;
+        if text.is_empty() {
+            return None;
+        }
+        use base64::{Engine as _, engine::general_purpose::STANDARD};
+        STANDARD.decode(text).ok()
+    }
+
+    /// The header of the element the cursor is at, without consuming it. The
+    /// pin's callers read `nodeName` after `getxmlNode` returned it, and both
+    /// readers below re-derive it from the text before the next `<`.
+    fn peek_header(&self) -> Option<&str> {
+        let at = self.index_of(b'<', self.at)?;
+        std::str::from_utf8(&self.data[self.at..at])
+            .ok()
+            .map(str::trim)
+    }
+}
+
+/// `AssetsRequest.Execute` (118–198) over the ids [`UuidGatherer::gathered`]
+/// holds, which `ArchiveWriteRequest.Save` (190–195) hands it.
+///
+/// Every gathered id is fetched once. An asset the source answers with `None`
+/// goes to `not_found` and gets no member (146–150); an asset whose `FullID`
+/// is zero takes the key's id (152–161), which is the id the member is named
+/// after; and the whole loop sits inside a `try`/`catch` per id (137,
+/// 179–182) that logs `[ARCHIVER]: Execute failed with {0}` and goes on, so
+/// one bad asset does not stop the save. `ArchiveWriteRequest.Save` passes no
+/// callback (194), so `PerformAssetsRequestCallback` (208–225) has nothing to
+/// call and is not ported.
+///
+/// `PostProcess` (227–236) rewrites an object asset's XML under the pin's
+/// `--home` option, calling `ExternalRepresentationUtils.RewriteSOP`, which
+/// has no Ferroan counterpart at any of its five declarations; Q677 recorded
+/// that and this row does not add one.
+///
+/// `source` answers `None` for an asset the service does not hold. The pin
+/// caps nothing here: the 90-second timer (128–131, 185) bounds a *fetch*
+/// that never answers, and a source that answers is not slow.
+pub fn request_assets<F>(gathered: &[(Uuid, i8)], source: &mut F) -> (Vec<SavedAsset>, AssetWrite)
+where
+    F: FnMut(Uuid) -> Option<AssetData>,
+{
+    let mut members = Vec::new();
+    let mut write = AssetWrite::default();
+    for &(id, gathered_type) in gathered {
+        // `m_repliesRequired == 0` returns before the timer (122–126), which
+        // an empty gather already does by not entering the loop.
+        let asset = match source(id) {
+            Some(asset) => asset,
+            None => {
+                // `m_notFoundAssetUuids.Add(kvp.Key); continue;` (146–150).
+                write.not_found.push(id);
+                continue;
+            }
+        };
+
+        // `asset.FullID.IsZero()` (152–161): the key's id replaces a zero one.
+        // A key that is itself unparseable or zero is logged and recorded as
+        // not found; Ferroan's keys are `Uuid`s, so that branch cannot be
+        // reached and the repair is the identity.
+        let asset_id = id;
+
+        // `assetType == AssetType.Unknown` (163–168) logs
+        // `[ARCHIVER]: Rewriting broken asset type for {0} to {1}` and keeps
+        // the gathered type, which `SLUtil.AssetTypeFromCode(-1)` names.
+        let type_code = if gathered_type == UNKNOWN {
+            tracing::info!(
+                "[ARCHIVER]: Rewriting broken asset type for {asset_id} to {}",
+                asset_type_name(UNKNOWN)
+            );
+            gathered_type
+        } else {
+            gathered_type
+        };
+
+        write.found.push(asset_id);
+        let (path, recognized) = asset_member_path(asset_id, type_code);
+        if !recognized {
+            tracing::error!(
+                "[ARCHIVER]: Unrecognized asset type {type_code} with uuid {asset_id}. \
+                 This asset will be saved but may not load"
+            );
+            write.unrecognized.push(asset_id);
+        }
+        members.push(SavedAsset {
+            id: asset_id,
+            type_code,
+            path,
+            data: asset.data,
+        });
+        write.assets_written += 1;
+        if write.assets_written % LOG_ASSET_LOAD_NOTIFICATION_INTERVAL == 0 {
+            tracing::info!(
+                "[ARCHIVER]: Added {} assets to archive",
+                write.assets_written
+            );
+        }
+    }
+
+    // The three log lines Execute ends with (188–194). `m_timeout` is false
+    // here: no source Ferroan has can be slow enough for the pin's timer, and
+    // a fetch that never answers is the caller's problem, not this loop's.
+    let total_errors = write.not_found.len() as u64 + write.previous_errors;
+    if total_errors == 0 {
+        tracing::debug!(
+            "[ARCHIVER]: Successfully added all {} assets",
+            write.found.len()
+        );
+    } else {
+        tracing::debug!(
+            "[ARCHIVER]: Successfully added {} assets ({} of total possible assets requested \
+             were not found, were damaged or were not assets)",
+            write.found.len(),
+            total_errors
+        );
+    }
+    (members, write)
+}
+
+/// `AssetsArchiver.LOG_ASSET_LOAD_NOTIFICATION_INTERVAL` (46).
+const LOG_ASSET_LOAD_NOTIFICATION_INTERVAL: u64 = 100;
+
+/// One `assets/` member [`request_assets`] answers, with its bytes.
+#[derive(Clone, Debug)]
+pub struct SavedAsset {
+    /// The id the member is named after, repaired as Execute (152–161) does.
+    pub id: Uuid,
+    /// The type the member's extension comes from.
+    pub type_code: i8,
+    /// `assets/<id><extension>`, or `assets/<id>` for an unrecognized type.
+    pub path: String,
+    /// `AssetBase.Data`.
+    pub data: Vec<u8>,
+}
+
+/// What [`request_assets`] recorded: `AssetsRequest`'s two lists (74–79) and
+/// `AssetsArchiver`'s counter (51).
+#[derive(Clone, Debug, Default)]
+pub struct AssetWrite {
+    /// `m_foundAssetUuids`.
+    pub found: Vec<Uuid>,
+    /// `m_notFoundAssetUuids`.
+    pub not_found: Vec<Uuid>,
+    /// `m_assetsWritten`.
+    pub assets_written: u64,
+    /// The ids whose type has no extension.
+    pub unrecognized: Vec<Uuid>,
+    /// `failedIDs.Count`, which `ArchiveWriteRequest.Save` passes in (192) and
+    /// `Execute` adds to its own not-found count (186).
+    pub previous_errors: u64,
+}
+
+/// `SLUtil.AssetTypeFromCode` (AssetsRequest.cs 166), the name the pin logs for
+/// a broken type.
+fn asset_type_name(type_code: i8) -> &'static str {
+    match type_code {
+        UNKNOWN => "Unknown",
+        TEXTURE => "Texture",
+        SOUND => "Sound",
+        CALLING_CARD => "CallingCard",
+        LANDMARK => "Landmark",
+        CLOTHING => "Clothing",
+        OBJECT => "Object",
+        NOTECARD => "Notecard",
+        FOLDER => "Folder",
+        LSL_TEXT => "LSLText",
+        LSL_BYTECODE => "LSLBytecode",
+        TEXTURE_TGA => "TextureTGA",
+        BODYPART => "Bodypart",
+        SOUND_WAV => "SoundWAV",
+        IMAGE_TGA => "ImageTGA",
+        IMAGE_JPEG => "ImageJPEG",
+        ANIMATION => "Animation",
+        GESTURE => "Gesture",
+        SIMSTATE => "Simstate",
+        MESH => "Mesh",
+        SETTINGS => "Settings",
+        MATERIAL => "Material",
+        OS_MATERIAL => "OSMaterial",
+        _ => "Unknown",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ferroan_types::{TextureEntry, TextureFaceSet};
+
+    fn id(byte: u8) -> Uuid {
+        Uuid::from_u128(u128::from(byte) * 0x0101_0101_0101_0101)
+    }
+
+    /// `ArchiveConstants.ASSET_TYPE_TO_EXTENSION` (105–126), one entry per
+    /// line of the pin's static initialiser, in its order.
+    #[test]
+    fn every_asset_type_names_the_extension_the_pin_names() {
+        let expected: &[(i8, &str)] = &[
+            (20, "_animation.bvh"),
+            (13, "_bodypart.txt"),
+            (2, "_callingcard.txt"),
+            (5, "_clothing.txt"),
+            (8, "_folder.txt"),
+            (21, "_gesture.txt"),
+            (19, "_image.jpg"),
+            (18, "_image.tga"),
+            (3, "_landmark.txt"),
+            (11, "_bytecode.lso"),
+            (10, "_script.lsl"),
+            (49, "_mesh.llmesh"),
+            (7, "_notecard.txt"),
+            (6, "_object.xml"),
+            (22, "_simstate.bin"),
+            (1, "_sound.ogg"),
+            (17, "_sound.wav"),
+            (0, "_texture.jp2"),
+            (12, "_texture.tga"),
+            (-2, "_material.xml"),
+            (56, "_settings.bin"),
+            (57, "_prmat.dat"),
+        ];
+        assert_eq!(ASSET_TYPE_TO_EXTENSION, expected);
+        for (code, extension) in expected {
+            assert_eq!(extension_for(*code), Some(*extension));
+        }
+    }
+
+    /// `AssetsArchiver.WriteData` (127, 133): `assets/` plus the `FullID` plus
+    /// the extension, and no extension at all for a type the table does not
+    /// know.
+    #[test]
+    fn the_member_name_is_the_assets_path_the_id_and_the_extension() {
+        let asset = id(0x11);
+        let (path, recognized) = asset_member_path(asset, TEXTURE);
+        assert!(recognized);
+        assert_eq!(path, format!("assets/{asset}_texture.jp2"));
+
+        let (path, recognized) = asset_member_path(asset, OBJECT);
+        assert!(recognized);
+        assert_eq!(path, format!("assets/{asset}_object.xml"));
+
+        // A type with no row in the table: the pin logs and still writes the
+        // member, with no extension (131–133).
+        let (path, recognized) = asset_member_path(asset, 99);
+        assert!(!recognized);
+        assert_eq!(path, format!("assets/{asset}"));
+
+        // `AssetType.Unknown` is in no row either, so a broken type is written
+        // unextended rather than refused.
+        let (path, recognized) = asset_member_path(asset, UNKNOWN);
+        assert!(!recognized);
+        assert_eq!(path, format!("assets/{asset}"));
+    }
+
+    #[test]
+    fn the_member_id_reads_back_what_the_naming_wrote() {
+        for code in [TEXTURE, OBJECT, LSL_TEXT, UNKNOWN, 99] {
+            let asset = id(0x22);
+            let (path, _recognized) = asset_member_path(asset, code);
+            assert_eq!(asset_member_id(&path), Some(asset), "{path}");
+        }
+        assert_eq!(asset_member_id("objects/x.xml"), None);
+        assert_eq!(asset_member_id("assets/short"), None);
+    }
+
+    /// `ToSkip` (53–222) and `AddGathered`'s first two refusals (295–299).
+    #[test]
+    fn the_skip_list_and_the_zero_id_are_refused() {
+        let mut gatherer = UuidGatherer::new();
+        // `ffffffff-ffff-ffff-ffff-ffffffffffff` is the pin's 166th literal
+        // (220) and `Constants.DefaultMaterialID` the entry after it (221).
+        for text in [
+            "11111111-1111-0000-0000-000100bba000",
+            "ffffffff-ffff-ffff-ffff-ffffffffffff",
+            DEFAULT_MATERIAL_ID,
+        ] {
+            let Some(skipped) = Uuid::parse_str(text).ok() else {
+                panic!("the pin's literal {text} does not parse");
+            };
+            assert!(gatherer.skip.contains(&skipped), "{text}");
+            assert!(!gatherer.add_gathered(skipped, TEXTURE));
+        }
+        assert!(gatherer.gathered().is_empty());
+
+        // The zero id (295–296).
+        assert!(!gatherer.add_gathered(Uuid::nil(), TEXTURE));
+        assert!(!gatherer.add_for_inspection(Uuid::nil()));
+
+        // An id the list does not hold is gathered, with its type (316).
+        let fresh = id(0x33);
+        assert!(gatherer.add_gathered(fresh, TEXTURE));
+        assert_eq!(gatherer.gathered(), &[(fresh, TEXTURE)][..]);
+        // A second call for the same id answers false and keeps the entry
+        // (309–310).
+        assert!(!gatherer.add_gathered(fresh, SOUND));
+        assert_eq!(gatherer.gathered(), &[(fresh, TEXTURE)][..]);
+    }
+
+    /// `AddForInspection(uuid, type)` (644–687): the nine types that need a
+    /// fetch are queued, every other type is gathered as it is.
+    #[test]
+    fn a_typed_id_is_queued_for_the_nine_fetching_types_and_gathered_for_the_rest() {
+        let mut gatherer = UuidGatherer::new();
+        for code in [
+            BODYPART,
+            CLOTHING,
+            GESTURE,
+            NOTECARD,
+            LSL_TEXT,
+            OS_MATERIAL,
+            OBJECT,
+            SETTINGS,
+            MATERIAL,
+        ] {
+            let queued = id(0x40 + u8::try_from(code.abs()).unwrap_or(0));
+            gatherer.add_for_inspection_typed(queued, code);
+            assert!(!gatherer.complete(), "{code} queued nothing");
+            assert!(
+                gatherer.gathered().is_empty(),
+                "{code} was gathered, not queued"
+            );
+        }
+        // Every other type is recorded with the type it was reached as (677).
+        for code in [TEXTURE, SOUND, ANIMATION, IMAGE_JPEG, 99] {
+            let gathered = id(0x60 + u8::try_from(code.abs()).unwrap_or(0));
+            gatherer.add_for_inspection_typed(gathered, code);
+            assert!(gatherer.gathered().contains(&(gathered, code)), "{code}");
+        }
+    }
+
+    /// The three counters and the `FailedUUIDs` branch (301–308, 333–340): an
+    /// uncertain id counts as a possible non-asset and any other as an error.
+    #[test]
+    fn a_failed_id_counts_as_an_error_or_a_possible_non_asset() {
+        let mut gatherer = UuidGatherer::new();
+        let failed = id(0x71);
+        let uncertain = id(0x72);
+        gatherer.mark_failed(failed);
+        gatherer.uncertain.insert(uncertain);
+        gatherer.mark_failed(uncertain);
+
+        assert!(!gatherer.add_gathered(failed, TEXTURE));
+        assert_eq!(gatherer.error_count(), 1);
+        assert!(!gatherer.add_for_inspection(uncertain));
+        assert_eq!(gatherer.possible_not_asset_count(), 1);
+        // The same id again counts again, as the pin's four call sites do.
+        assert!(!gatherer.add_gathered(failed, TEXTURE));
+        assert_eq!(gatherer.error_count(), 2);
+        assert_eq!(gatherer.failed_count(), 2);
+    }
+
+    /// `AddForInspection(sceneObject)` (361–476) over the fields Ferroan's part
+    /// carries: the texture entry's default face and its faces, the two sounds
+    /// and the animations.
+    #[test]
+    fn the_object_pass_gathers_the_ids_the_part_carries() {
+        let default_texture = id(0x81);
+        let face_texture = id(0x82);
+        let face_material = id(0x83);
+        let mut entry = TextureEntry::new(default_texture);
+        entry
+            .apply_face(
+                0,
+                &TextureFaceSet {
+                    texture_id: Some(face_texture),
+                    material_id: Some(face_material),
+                    ..TextureFaceSet::default()
+                },
+            )
+            .ok();
+
+        let mut part = crate::xml::blank_part();
+        part.shape.texture = entry.to_bytes();
+        part.sound = id(0x84);
+        part.collision_sound = id(0x85);
+        part.animations = Some(vec![crate::payloads::ObjectAnimation {
+            id: id(0x86),
+            name: "anim".to_string(),
+            sequence: 0,
+        }]);
+
+        let mut gatherer = UuidGatherer::new();
+        gatherer.add_for_scene_object(&crate::objects::ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        });
+
+        let got = gatherer.gathered().to_vec();
+        assert!(got.contains(&(default_texture, TEXTURE)), "{got:?}");
+        assert!(got.contains(&(face_texture, TEXTURE)), "{got:?}");
+        assert!(got.contains(&(id(0x84), SOUND)), "{got:?}");
+        assert!(got.contains(&(id(0x85), SOUND)), "{got:?}");
+        assert!(got.contains(&(id(0x86), ANIMATION)), "{got:?}");
+        // The face's material goes to the untyped `AddForInspection` (703), so
+        // it is queued for a fetch and not gathered as a texture.
+        assert!(!gatherer.complete());
+        assert!(!got.contains(&(face_material, TEXTURE)), "{got:?}");
+    }
+
+    /// `GetAssetUuids` (538–642): a fetched asset is gathered with the type the
+    /// service answers, a null one is failed and counted, and empty data is an
+    /// error rather than a gather.
+    #[test]
+    fn the_gather_records_what_the_source_answers_and_fails_what_it_does_not() {
+        let found = id(0x91);
+        let missing = id(0x92);
+        let empty = id(0x93);
+        let mut gatherer = UuidGatherer::new();
+        for queued in [found, missing, empty] {
+            gatherer.queue.push_back(queued);
+            gatherer.queued.insert(queued);
+        }
+
+        let mut source = |asked: Uuid| match asked {
+            x if x == found => Some(AssetData {
+                type_code: TEXTURE,
+                data: vec![0u8; 40],
+            }),
+            x if x == empty => Some(AssetData {
+                type_code: TEXTURE,
+                data: Vec::new(),
+            }),
+            _ => None,
+        };
+        gatherer.gather_all(&mut source);
+
+        assert!(gatherer.complete());
+        assert_eq!(gatherer.gathered(), &[(found, TEXTURE)][..]);
+        assert_eq!(gatherer.asset_get_count(), 2);
+        // The null asset (569–578) and the empty one (586–592) are both errors.
+        assert_eq!(gatherer.error_count(), 2);
+        assert_eq!(gatherer.failed_count(), 2);
+        let report = gatherer.report();
+        assert_eq!(report.failed.len(), 2);
+    }
+
+    /// `RecordEmbeddedAssetDataUuids` (790–815): a UUID written inside text is
+    /// queued as uncertain and gathered on the next drain.
+    #[test]
+    fn an_embedded_uuid_in_asset_data_is_queued_as_uncertain() {
+        let embedded = id(0xa1);
+        let text = embedded.hyphenated().to_string();
+        let bytes = text.as_bytes();
+        // The scan starts at index 8 and reads 36 units ending two before the
+        // `-` it finds, so the id has to sit at 8 with room for the whole
+        // window inside the buffer.
+        let mut data = vec![b'x'; 60];
+        data[8..8 + bytes.len()].copy_from_slice(bytes);
+
+        let mut gatherer = UuidGatherer::new();
+        gatherer.record_embedded_asset_data(&data);
+        assert!(gatherer.uncertain.contains(&embedded));
+        assert!(!gatherer.complete());
+
+        // The short-buffer form returns without scanning (819–820).
+        let mut short = UuidGatherer::new();
+        short.record_embedded_asset_data_text(&"a".repeat(35));
+        assert!(short.complete());
+        // The loop bound is `Length - 28` (823), so a `-` at unit 16 of a
+        // 44-unit string is never examined; four more units put it inside.
+        let mut long = UuidGatherer::new();
+        long.record_embedded_asset_data_text(&format!("{}{text}bbbb", "a".repeat(8)));
+        assert!(long.uncertain.contains(&embedded));
+    }
+
+    /// `AssetsRequest.Execute` (118–198): the members in gather order, the
+    /// not-found list, and the unrecognized-type record.
+    #[test]
+    fn the_request_writes_the_found_ids_and_records_the_rest() {
+        let first = id(0xb1);
+        let second = id(0xb2);
+        let third = id(0xb3);
+        let gathered = [(first, TEXTURE), (second, OBJECT), (third, 99)];
+        let mut source = |asked: Uuid| match asked {
+            x if x == second => Some(AssetData {
+                type_code: OBJECT,
+                data: b"<SceneObjectGroup/>".to_vec(),
+            }),
+            x if x == third => Some(AssetData {
+                type_code: 99,
+                data: vec![7u8; 36],
+            }),
+            _ => None,
+        };
+        let (members, write) = request_assets(&gathered, &mut source);
+
+        // The source answers the second and the third and not the first, so
+        // the first is the not-found one and the members follow the gather
+        // order (134).
+        assert_eq!(members.len(), 2);
+        assert_eq!(members[0].path, format!("assets/{second}_object.xml"));
+        assert_eq!(members[0].data, b"<SceneObjectGroup/>");
+        assert_eq!(members[1].path, format!("assets/{third}"));
+        assert_eq!(write.found, vec![second, third]);
+        assert_eq!(write.not_found, vec![first]);
+        assert_eq!(write.assets_written, 2);
+        assert_eq!(write.unrecognized, vec![third]);
+    }
+}
