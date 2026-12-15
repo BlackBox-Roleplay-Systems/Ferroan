@@ -2738,6 +2738,15 @@ fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> SceneAnswer
             owner_ids,
             task_ids,
         } => queued(frame.parcel_return_objects(agent, local_id, return_type, owner_ids, task_ids)),
+        SceneCall::ParcelRelease { local_id } => {
+            queued(frame.parcel_release(agent, local_id))
+        }
+        SceneCall::ParcelReclaim { local_id } => {
+            queued(frame.parcel_reclaim(agent, local_id))
+        }
+        SceneCall::ParcelDeedToGroup { local_id, group_id } => {
+            queued(frame.parcel_deed_to_group(agent, local_id, group_id))
+        }
         SceneCall::ObjectDeselect(local_ids) => queued(frame.object_deselect(local_ids)),
         SceneCall::EconomyDataRequest => queued(frame.economy_data_request(agent)),
         SceneCall::MoneyBalance {
@@ -2973,6 +2982,12 @@ async fn dispatch_circuits(
     // connector and the account service, not the frame. With the module off —
     // the shipped config — the bridge answers no group and no 387 goes out.
     let groups = config.groups.clone();
+    // The same module gates the 207 `ParcelDeedToGroup` packet one layer
+    // earlier: `HandleParcelDeedToGroup` (LLClientView.cs 12126-12133)
+    // returns before decoding while `m_GroupsModule is null`, so the circuit
+    // drops the deed packet unless the module is registered. The flag rides
+    // every later serve; the shipped config leaves it off.
+    circuit.set_groups_module(groups.registered());
     if let Some(frame) = terrain.as_ref() {
         let frame = Arc::clone(frame);
         // The (260) write's gate and capacity, copied out before `staff` and
