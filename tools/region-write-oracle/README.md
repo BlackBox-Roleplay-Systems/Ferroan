@@ -11,12 +11,13 @@ The observations run the pin's own code on the pin's own assemblies:
 - The handler rows invoke the private `EstateSetRegionInfoHandler` through reflection, the same fresh-settings pattern.
 - The gate rows call the real `Scene.Permissions.CanIssueEstateCommand` behind the registered `DefaultPermissionsModule`.
 - The sniff rows call `OSDParser.Deserialize(Stream)` on hand-written forms and on the bytes the pin's own serializers produce, and record the header bytes themselves.
+- The flags rows (Q717) run the real `EstateManagementModule.HandleRegionInfoRequest` (1894-1920) on the same scene, so the recorded `RegionInfoForEstateMenuArgs` is the pin's own build from its own `GetRegionFlags` (134-191) and settings reads, not a transcription of either. The viewer is a `DispatchProxy` `IClientAPI` that records the one `SendRegionInfoToEstateMenu` argument and throws on any other call, so a row that captures nothing fails the run instead of recording a hole. Each case swaps in a fresh `RegionSettings` and a fresh `EstateSettings` carrying the owner and manager the cap rows use; the group restores the scene's own estate settings when it finishes. The case list and the 23 measured words are in [fixtures/region-write/README.md](../../fixtures/region-write/README.md).
 
 Harness choices that keep the recording reproducible:
 
 - The culture is pinned to en-US for the run: the pin's String coercions parse under the current culture, and the fixture records one culture's behaviour.
 - The working directory is set to the application's base directory before the scene is built: the test scene's service connectors load plugin dlls by bare name, which `LoadFrom` resolves from the working directory.
-- The scene has no clients and no covenant subscriber, so the fan-out, the save event and `TriggerRegionInfoChange`'s only subscriber are the no-ops they are on a region no viewer has joined, and the snapshots record only what the write assigned.
+- The scene has no clients and no covenant subscriber, so the fan-out, the save event and `TriggerRegionInfoChange`'s only subscriber are the no-ops they are on a region no viewer has joined, and the snapshots record only what the write assigned. The flags rows' `DispatchProxy` client is passed straight to `HandleRegionInfoRequest` and never registered on the scene, so this holds for them too: the handler sends only to the client it is handed, and the row records that one call.
 - A coercion that throws escapes the call; the row records the exception type and the settings as they stand, which is the half-write the pin leaves behind.
 
 `Program.cs` is new Ferroan code; no C# source is copied.
