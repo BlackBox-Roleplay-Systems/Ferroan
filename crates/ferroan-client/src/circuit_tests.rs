@@ -2791,6 +2791,22 @@ impl HomeSource for StubHome {
     }
 }
 
+/// A home source that counts its reads and answers `Failed` at once: the
+/// count is how a read that should never spawn is observed.
+struct CountingHome {
+    calls: Arc<AtomicUsize>,
+}
+
+impl HomeSource for CountingHome {
+    fn home(
+        &self,
+        _agent: Uuid,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = HomeOutcome> + Send + '_>> {
+        self.calls.fetch_add(1, Ordering::AcqRel);
+        Box::pin(std::future::ready(HomeOutcome::Failed))
+    }
+}
+
 /// A home source whose reads stay in flight until the test releases the
 /// gate: every read counts itself on arrival — synchronously, in the task
 /// the circuit spawned — then subscribes to the gate and waits. The count
@@ -3413,6 +3429,19 @@ async fn the_home_door_refuses_in_transit_and_child_before_the_read() {
     let expect = identity(Uuid::from_u128(1));
     let mut state = State::new(captured_config(), config);
     state.peer = Some(peer());
+    // The seat and a counting source are installed here on purpose: without
+    // either, the missing-source fallback is silent too, and a wiring that
+    // dropped the child guard would fall through to it and still send
+    // nothing. With both installed the only silent path left is the guard
+    // itself, and a read that leaked past it spawns, counts and reddens the
+    // assertion below — the seat also gives the leaked read somewhere to
+    // push its answer, so the door's real path is what runs.
+    let hub = ServerTeleportHub::new();
+    state.teleport_seat = Some(hub.seat(expect.agent_id));
+    let calls = Arc::new(AtomicUsize::new(0));
+    state.home_source = Some(Arc::new(CountingHome {
+        calls: Arc::clone(&calls),
+    }));
     let io = FakeIo::default();
     state
         .server_teleport_command(
@@ -3423,7 +3452,18 @@ async fn the_home_door_refuses_in_transit_and_child_before_the_read() {
         )
         .await
         .unwrap();
+    for _ in 0..1000 {
+        if calls.load(Ordering::Acquire) != 0 {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
     assert!(message_ids(&io).is_empty(), "the child is silent");
+    assert_eq!(
+        calls.load(Ordering::Acquire),
+        0,
+        "the child guard fires before any read spawns"
+    );
 }
 
 #[tokio::test]
