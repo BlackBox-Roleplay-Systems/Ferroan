@@ -1028,7 +1028,7 @@ sealed class LogRecorder : ILoggerFactory
             // A category that matches nothing is a silent hole in the
             // recording, so it says so rather than recording an empty phase.
             if (entries.Count > 0 && !entries.Any(entry => entry.Category == category))
-                Console.Error.WriteLine("environment-module: no entry in category {category}: " +
+                Console.Error.WriteLine($"environment-module: no entry in category {category}: " +
                     string.Join(", ", entries.Select(entry => entry.Category).Distinct()));
             foreach ((string recorded, LogLevel level, string message) in entries)
                 if (recorded == category)
