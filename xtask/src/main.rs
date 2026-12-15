@@ -4,11 +4,16 @@
 //! Repository tasks, run as `cargo xtask <task>`.
 //!
 //! `check` verifies that every Markdown link to a local file resolves and that
-//! every limit id is listed in `docs/LIMITS.md` and named from a call site,
-//! then runs formatting, clippy (warnings denied) and the workspace tests.
+//! every limit id is listed in `docs/limits/` (one file per id, D-Q790) and
+//! named from a call site, then runs formatting, clippy (warnings denied) and
+//! the workspace tests.
 //! It refuses a copyleft SPDX header and a copyleft-only locked dependency
 //! (D162). With `--docs-only` it stops after the Markdown, limit-id,
 //! login-gate, personal-path and licence-header checks.
+//!
+//! `docs <list>` prints the combined view of one of the one-file-per-entry
+//! folders (D-Q790) for reading: `limits`, `notices`, `decisions`, `bugs`
+//! and `testing`. Nothing is written: no generated index is committed.
 //!
 //! `oracle` builds and runs the C# reference oracle: `build`, `generate` and
 //! `verify`. The Linux live workflow runs `verify` against pinned references.
@@ -247,6 +252,7 @@ mod console_client;
 mod console_forms;
 mod diag_fetch;
 mod docker;
+mod docs;
 mod dotnet_ci;
 mod estate;
 mod experience_live;
@@ -313,6 +319,7 @@ const SKIP_DIRS: &[&str] = &[".git", "target", ".scratch"];
 fn usage() -> String {
     const HEAD: &str = "\
 usage: cargo xtask check [--docs-only]
+       cargo xtask docs <list>   (limits|notices|decisions|bugs|testing — combined views of the one-file-per-entry folders, D-Q790)
        cargo xtask oracle build
        cargo xtask oracle generate [fixture-dir]
        cargo xtask oracle verify [fixture-dir]
@@ -464,6 +471,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask parcel-props generate|verify
        cargo xtask parcel-info generate|verify
        cargo xtask return generate|verify
+       cargo xtask land-buy generate|verify
        cargo xtask oar-assets generate|verify
        cargo xtask oar-settings generate|verify
        cargo xtask environment-module generate|verify
@@ -528,6 +536,8 @@ fn main() -> ExitCode {
     }
     match refs.as_slice() {
         ["check"] => check(false),
+        ["docs"] => docs::run(None),
+        ["docs", list] => docs::run(Some(list)),
         ["pin3", "generate"] => pin3_oracle::run(true),
         ["pin3", "verify"] => pin3_oracle::run(false),
         ["script-oracle", "generate"] => {
@@ -606,6 +616,8 @@ fn main() -> ExitCode {
         ["parcel-info", "verify"] => access_oracle::run("parcel-info", "ParcelInfoOracle", false),
         ["return", "generate"] => access_oracle::run("return", "ReturnOracle", true),
         ["return", "verify"] => access_oracle::run("return", "ReturnOracle", false),
+        ["land-buy", "generate"] => access_oracle::run("land-buy", "LandBuyOracle", true),
+        ["land-buy", "verify"] => access_oracle::run("land-buy", "LandBuyOracle", false),
         ["oar-assets", "generate"] => access_oracle::run("oar-assets", "OarAssetsOracle", true),
         ["oar-assets", "verify"] => access_oracle::run("oar-assets", "OarAssetsOracle", false),
         ["oar-settings", "generate"] => {

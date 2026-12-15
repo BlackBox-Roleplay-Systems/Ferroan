@@ -1,0 +1,5 @@
+# TB261
+
+| # | Found | C# file (revision) | What goes wrong | Who depends on it | Ferroan does | Upstream |
+| --- | --- | --- | --- | --- | --- | --- |
+| TB261 | 9 Dec 2026, Q35 | Pin10 `7dbaf74dd6`, `MySQLExperienceData.cs` `GetExperienceInfos` (99–112) and `GetExperiencesForGroups` (256–269), through `ExperienceServerPostHandler.cs` `GetExperienceInfos` and `GetExperiencesForGroups` | Both build `IN (` plus the quoted ids plus `)`. With no ids the SQL is `IN ()`, which MySQL rejects, so `getexperienceinfos` with no `id_0` answers the failure document instead of `<result>null</result>`, and `getexperiencesforgroups` with no ids answers the failure document instead of an empty response. Seen in `fixtures/experience/service-mysql.json` (`infos none`, `groups none`). | `ExperienceServicesConnector.GetExperienceInfos` (112–148) keeps only map values, so it reads the failure document as no experiences. `GetExperiencesForGroups` (288–315) runs `UUID.Parse` on every value, so a region that asks for no groups throws on `Failure`. | Sends the same `IN ()` and answers the same failure document. | Not filed yet |
