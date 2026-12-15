@@ -935,4 +935,58 @@ mod tests {
         // Every pixel is opaque.
         assert!(drawn.as_bytes().chunks(4).all(|p| p[3] == 255));
     }
+
+    #[test]
+    fn the_region_refuses_prims_the_map_holds() {
+        // `PositionIsInCurrentRegion` (`Scene.cs` 3074–3085) compares against
+        // the region's own sizes, and both entry points take the region as a
+        // caller argument, so a direct caller can hand the pass a region that
+        // is not the heightmap's. Every other test passes a region equal to
+        // the map's size, and the fixtures' regions are the pin's 256 metres,
+        // larger than every recorded map, so only a region smaller than the
+        // map tells the argument from the heightmap's bounds. The three
+        // refusals need different shapes: X 12 sits inside the 16x16 map but
+        // at or past the [8, 8] region's bound; X 8 is the bound itself, which
+        // the pin's `>=` refuses and a strict `>` would draw; and X −0.1
+        // truncates to column 0 with a box narrow enough in X that its bounds
+        // still cast into the map, so only the lower bound refuses it — a
+        // scale-2 box at that X is refused by the edge check one filter later
+        // and would prove nothing. All three answer the terrain-only bitmap,
+        // and the controls show the map-size reading draws the first and still
+        // refuses the third.
+        let cells = vec![20.0f32; 256];
+        let land = terrain(&cells, 16, 16);
+        let mut map = Bitmap::new(16, 16).unwrap();
+        for y in 0..16 {
+            for x in 0..16 {
+                map.set_pixel(x, y, Rgba::rgb(20, 100, 20));
+            }
+        }
+        // Inside the map, outside the region.
+        let beyond =
+            draw_object_volume(&land, &map, &[prim(1, [12.0, 12.0, 25.0])], [8, 8]).unwrap();
+        assert_eq!(beyond.as_bytes(), map.as_bytes());
+        // At the bound: the region's own size, refused as the pin refuses it.
+        let at_bound =
+            draw_object_volume(&land, &map, &[prim(2, [8.0, 8.0, 25.0])], [8, 8]).unwrap();
+        assert_eq!(at_bound.as_bytes(), map.as_bytes());
+        // Below the lower bound, with the box's X bounds still casting into
+        // the map: −0.1 ± 0.75 is −0.85 to 0.65, which truncate to column 0.
+        let straddling = |id: u32| {
+            let mut part = prim(id, [-0.1, 4.0, 25.0]);
+            part.scale = [1.5, 2.0, 2.0];
+            part
+        };
+        let negative = draw_object_volume(&land, &map, &[straddling(3)], [8, 8]).unwrap();
+        assert_eq!(negative.as_bytes(), map.as_bytes());
+        // The controls: the same prims under the map's own size. X 12 is
+        // inside, and its dot's centre pixel is (12, 3) — the flip about
+        // width − 1 = 15 puts the world centre row 12 at row 3 — while
+        // X −0.1 is still below zero and still refused.
+        let under =
+            draw_object_volume(&land, &map, &[prim(4, [12.0, 12.0, 25.0])], [16, 16]).unwrap();
+        assert_eq!(under.get_pixel(12, 3), Some(Rgba::rgb(0, 0, 0)));
+        let negative_big = draw_object_volume(&land, &map, &[straddling(5)], [16, 16]).unwrap();
+        assert_eq!(negative_big.as_bytes(), map.as_bytes());
+    }
 }
