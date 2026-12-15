@@ -581,7 +581,7 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         start_chat = Some(chat);
     }
     let mut object_backup = start_object_backup(terrain.as_ref(), &config).await;
-    let region_environment = load_stored_environment(&config).await?;
+    let environment_module = load_environment_module(&config).await?;
     config.resolve_control_plane().await?;
     // Install handlers before registration. A termination received while the
     // bounded grid request is in flight is handled as soon as it completes,
@@ -734,7 +734,7 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     let (accepted, agents) = ferroan_region::simulation::dispatch_queue();
     let mut simulation =
         SimulationState::with_meters(&config, caps.clone(), accepted, meters.clone());
-    simulation.set_region_environment(region_environment);
+    simulation.set_environment(environment_module);
     simulation.bind_circuit(circuit.clone());
     // Child HTTP runs on this task. The scene thread only try_sends a notice.
     // Abort the task on the way out: it holds the frame, and the frame holds
@@ -1648,27 +1648,84 @@ async fn notify_startup(grid_user: &GridUserClient, region: uuid::Uuid) {
     }
 }
 
-async fn load_stored_environment(
+/// `EnvironmentModule.Initialise` and `RegionLoaded` (76-92, 118-205): the
+/// cap gate from the config, then — enabled — the default day asset, the
+/// stored row with its WindLight migration and the clock reset. The asset
+/// fetch is the region's asset client, the read the row names:
+/// `asset.remote-body` bounds its body and `remote_asset` reports a hit
+/// through ferroan-diag. A client that is absent or whose read fails answers
+/// the null-asset branch; `docs/found/Q569c.md` records the pin's throw for
+/// a missing asset service and this part's recorded divergence.
+async fn load_environment_module(
     config: &RegionConfig,
-) -> Result<std::sync::Arc<ferroan_scene::AppliedRegionEnvironment>, RunError> {
-    let Some(store) = config.object_store.as_ref() else {
-        return Ok(std::sync::Arc::new(
-            ferroan_scene::AppliedRegionEnvironment::absent(),
-        ));
+) -> Result<ferroan_scene::EnvironmentModule, RunError> {
+    let mut module = ferroan_scene::EnvironmentModule::new(config.id, config.name.clone());
+    module.initialise(config.environment_settings_cap.as_deref());
+    if !module.enabled() {
+        return Ok(module);
+    }
+    let http = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(30))
+        .build()
+        .ok();
+    let assets = http.and_then(|http| AssetClient::new(&config.asset_server_uri, http));
+    let pool = match config.object_store.as_ref() {
+        Some(store) => {
+            let backend = match store.kind {
+                ferroan_scene::ObjectStoreKind::Sqlite => ferroan_db::Backend::Sqlite,
+                ferroan_scene::ObjectStoreKind::Mysql => ferroan_db::Backend::Mysql,
+                ferroan_scene::ObjectStoreKind::Postgres => ferroan_db::Backend::Postgres,
+            };
+            // SQLite, as `open_region_settings` and the terrain load do: a
+            // missing file stores nothing, and the pool never creates one
+            // (`create_if_missing(false)`), so the module reads no stored row
+            // and runs fresh — the shape an absent store takes. The
+            // console-forms harness deletes the file between its two runs, and
+            // failing the start there hid the module behind a store the rest
+            // of the startup already treats as empty. Every other open
+            // failure — permissions, a wrong schema, a remote store down —
+            // stays fatal.
+            let missing = store.kind == ferroan_scene::ObjectStoreKind::Sqlite
+                && !ferroan_db::sqlite_filename(&store.connection)
+                    .map_err(|error| RunError::Settings(error.to_string()))?
+                    .exists();
+            if missing {
+                None
+            } else {
+                Some(
+                    ferroan_db::Pool::open(backend, &store.connection, &["RegionStore"])
+                        .await
+                        .map_err(|error| RunError::Settings(error.to_string()))?,
+                )
+            }
+        }
+        None => None,
     };
-    let text = ferroan_scene::open_region_environment(&store.connection, store.kind, config.id)
-        .await
-        .map_err(|error| RunError::Settings(error.to_string()))?;
-    let applied = ferroan_scene::apply_region_environment(&text);
-    if applied.applied {
+    let result = module
+        .region_loaded(pool.as_ref(), |id| {
+            let assets = assets.clone();
+            async move {
+                match assets {
+                    Some(client) => client.get(id).await.ok().flatten().map(|asset| asset.data),
+                    None => None,
+                }
+            }
+        })
+        .await;
+    if let Some(pool) = pool {
+        pool.close().await;
+    }
+    result.map_err(|error| RunError::Settings(error.to_string()))?;
+    if module.region_environment().is_some() {
         tracing::info!(
             "ferroan-region: applied region environment version {}",
-            applied.version
+            module.region_environment_version()
         );
     } else {
         tracing::info!("ferroan-region: no region environment is applied");
     }
-    Ok(std::sync::Arc::new(applied))
+    Ok(module)
 }
 
 async fn load_stored_settings(
@@ -5269,10 +5326,14 @@ mod tests {
         );
     }
 
-    /// The region process applies the document stored in a C#-written settings
-    /// file. The scalars are the Pin9 `RegionLoaded` fixture's sample case.
-    #[tokio::test]
-    async fn sqlite_startup_applies_the_stored_region_environment() {
+    /// The settings database with the Pin9 fixture's sample cell stored in
+    /// the test region, the fixture case itself and the database's path. The
+    /// returned directory keeps the database alive for the caller.
+    async fn stored_environment_db() -> (
+        serde_json::Value,
+        ferroan_testkit::TempDir,
+        std::path::PathBuf,
+    ) {
         let fixture: serde_json::Value = serde_json::from_str(
             &std::fs::read_to_string(
                 std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -5286,8 +5347,9 @@ mod tests {
             .unwrap()
             .iter()
             .find(|case| case["name"] == "sample")
-            .unwrap();
-        let text = sample["text"].as_str().unwrap();
+            .unwrap()
+            .clone();
+        let text = sample["text"].as_str().unwrap().to_owned();
         let dir = ferroan_testkit::TempDir::new("ferroan-region-env");
         let path = dir.path().join("settings.db");
         std::fs::copy(
@@ -5311,12 +5373,20 @@ mod tests {
         .await
         .unwrap();
         ferroan_db::close_sqlx_pool(&pool).await;
+        (sample, dir, path)
+    }
+
+    /// The region config for the environment tests, with `cap_lines` — the
+    /// `[ClientStack.LindenCaps]` section or nothing — spliced in ahead of
+    /// the store section.
+    fn environment_test_config(path: &std::path::Path, cap_lines: &str) -> RegionConfig {
         let server = ferroan_config::Config::parse(&format!(
             "[Network]\nhttp_listener_port=9100\nbind_ip_address=127.0.0.2\n\
              [GridService]\nGridServerURI=http://127.0.0.1:8003\n\
              [PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n\
              [GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n\
              [Map]\nGenerateMaptiles=false\n\
+             {cap_lines}\
              [DatabaseService]\nStorageProvider=OpenSim.Data.SQLite.dll\n\
              ConnectionString=\"Data Source={};Version=3\"\n",
             path.display()
@@ -5328,20 +5398,41 @@ mod tests {
              ExternalHostName=127.0.0.1\n",
         )
         .unwrap();
-        let mut config = RegionConfig::from_configs(&server, &regions).unwrap();
+        RegionConfig::from_configs(&server, &regions).unwrap()
+    }
+
+    /// The region process applies the document stored in a C#-written settings
+    /// file. The scalars are the Pin9 `RegionLoaded` fixture's sample case.
+    #[tokio::test]
+    async fn sqlite_startup_applies_the_stored_region_environment() {
+        let (sample, _dir, path) = stored_environment_db().await;
+        let mut config = environment_test_config(
+            &path,
+            "[ClientStack.LindenCaps]\nCap_EnvironmentSettings=localhost\n",
+        );
         assert_eq!(
             config.object_store.as_ref().map(|store| store.kind),
             Some(ferroan_scene::ObjectStoreKind::Sqlite)
         );
         let _settings = load_stored_settings(&mut config).await.unwrap().unwrap();
         assert_eq!(config.handshake.water_height, 42.5);
-        let applied = load_stored_environment(&config).await.unwrap();
-        assert_eq!(applied.applied, sample["applied"].as_bool().unwrap());
+        let module = load_environment_module(&config).await.unwrap();
+        assert!(module.enabled());
+        // The asset client is absent in the test — no asset server URI — so
+        // the default resolves through the null-asset branch to a fresh
+        // environment, which is what the pin's 170 `??=` leaves.
+        let default = module.default_environment().expect("the default resolved");
+        assert_eq!(default.day_length, 14400);
+        assert_eq!(default.day_offset, 57600);
+        let applied = module
+            .region_environment()
+            .expect("the sample cell applies");
+        assert_eq!(sample["applied"].as_bool(), Some(true));
         assert_eq!(
-            i64::from(applied.version),
+            i64::from(module.region_environment_version()),
             sample["version"].as_i64().unwrap()
         );
-        assert_ne!(applied.version, -1);
+        assert_ne!(module.region_environment_version(), -1);
         assert_eq!(
             i64::from(applied.day_length),
             sample["day_length"].as_i64().unwrap()
@@ -5351,7 +5442,6 @@ mod tests {
             sample["day_offset"].as_i64().unwrap()
         );
         assert_eq!(i64::from(applied.flags), sample["flags"].as_i64().unwrap());
-        assert!(!applied.windlight);
         let altitudes = sample["altitudes"].as_array().unwrap();
         for index in 0..3 {
             assert_eq!(
@@ -5360,9 +5450,75 @@ mod tests {
             );
         }
         config.object_store = None;
-        let absent = load_stored_environment(&config).await.unwrap();
-        assert!(!absent.applied);
-        assert_eq!(absent.version, -1);
+        let absent = load_environment_module(&config).await.unwrap();
+        assert!(absent.enabled());
+        assert!(absent.region_environment().is_none());
+        assert_eq!(absent.region_environment_version(), -1);
+    }
+
+    /// A missing SQLite file stores nothing, so the module runs fresh instead
+    /// of failing the start: the pool never creates the file
+    /// (`create_if_missing(false)`), and the console-forms harness deletes it
+    /// between its two runs — PR #767's CI failure, where the region exited
+    /// before `INITIALIZATION COMPLETE` while the settings, terrain and parcel
+    /// loads around it already treated the same missing file as empty. The
+    /// shape is the one an absent store takes: the module stays enabled, the
+    /// default resolves through the null-asset branch, and no stored row
+    /// applies. Every other open failure stays fatal — the test above holds
+    /// the file-present path.
+    #[tokio::test]
+    async fn a_missing_sqlite_file_leaves_the_environment_fresh() {
+        let dir = ferroan_testkit::TempDir::new("ferroan-region-env-missing");
+        let path = dir.path().join("settings.db");
+        assert!(!path.exists());
+        let config = environment_test_config(
+            &path,
+            "[ClientStack.LindenCaps]\nCap_EnvironmentSettings=localhost\n",
+        );
+        assert_eq!(
+            config.object_store.as_ref().map(|store| store.kind),
+            Some(ferroan_scene::ObjectStoreKind::Sqlite)
+        );
+        let module = load_environment_module(&config).await.unwrap();
+        assert!(module.enabled());
+        let default = module.default_environment().expect("the default resolved");
+        assert_eq!(default.day_length, 14400);
+        assert_eq!(default.day_offset, 57600);
+        assert!(module.region_environment().is_none());
+        assert_eq!(module.region_environment_version(), -1);
+    }
+
+    /// The cap gate (76-92): without the `[ClientStack.LindenCaps]` section
+    /// `Initialise` returns without a log line and the module stays
+    /// disabled, and a value other than `localhost` — the empty string the
+    /// absent key reads as included — logs that the module is disabled and
+    /// stays disabled. Both runs have the stored row in place, so the gate,
+    /// not the store, is what leaves the module without an environment.
+    #[tokio::test]
+    async fn the_cap_gate_leaves_the_stored_environment_unapplied() {
+        let (_sample, _dir, path) = stored_environment_db().await;
+        for cap_lines in [
+            "",
+            "[ClientStack.LindenCaps]\n",
+            "[ClientStack.LindenCaps]\nCap_EnvironmentSettings=someother\n",
+            "[ClientStack.LindenCaps]\nCap_EnvironmentSettings=\n",
+        ] {
+            let config = environment_test_config(&path, cap_lines);
+            let module = load_environment_module(&config).await.unwrap();
+            assert!(
+                !module.enabled(),
+                "cap lines {cap_lines:?}: the module stays disabled"
+            );
+            assert!(
+                module.region_environment().is_none(),
+                "cap lines {cap_lines:?}: the stored row does not load"
+            );
+            assert_eq!(module.region_environment_version(), -1);
+            assert!(
+                module.default_environment().is_none(),
+                "cap lines {cap_lines:?}: RegionLoaded never runs"
+            );
+        }
     }
 
     #[tokio::test]

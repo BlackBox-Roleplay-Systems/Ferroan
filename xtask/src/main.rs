@@ -459,6 +459,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask return generate|verify
        cargo xtask oar-assets generate|verify
        cargo xtask oar-settings generate|verify
+       cargo xtask environment-module generate|verify
        cargo xtask sit-oracle verify
        cargo xtask sit-height generate|verify
        cargo xtask wind generate|verify
@@ -604,6 +605,12 @@ fn main() -> ExitCode {
         }
         ["oar-settings", "verify"] => {
             access_oracle::run("oar-settings", "OarSettingsOracle", false)
+        }
+        ["environment-module", "generate"] => {
+            access_oracle::run("environment-module", "EnvironmentModuleOracle", true)
+        }
+        ["environment-module", "verify"] => {
+            access_oracle::run("environment-module", "EnvironmentModuleOracle", false)
         }
         ["region-write", "generate"] => {
             access_oracle::run("region-write", "RegionWriteOracle", true)
