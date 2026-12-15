@@ -43447,6 +43447,14 @@ mod tests {
             .iter()
             .position(|support| support.ground != 0)
             .expect("the drop lands");
+        // The beat's range guard runs before the reads below index
+        // `landed - 1`: a landing found on beat 0 must report its beat, not
+        // panic on the subtraction — or, once the overflow checks are off,
+        // index `usize::MAX`.
+        assert!(
+            (7..=11).contains(&landed),
+            "the drop's landing beat: {landed}"
+        );
         // The before and after the row records: in the air with no ground, then
         // the deck's body. The free fall of 2.6 m at the settings' gravity is a
         // handful of heartbeats; a landing one beat either side is the row's
@@ -43479,10 +43487,6 @@ mod tests {
         assert_eq!(
             replay.support[landed].ground_state, 0,
             "the landing is not on the ground"
-        );
-        assert!(
-            (7..=11).contains(&landed),
-            "the drop's landing beat: {landed}"
         );
     }
 }
