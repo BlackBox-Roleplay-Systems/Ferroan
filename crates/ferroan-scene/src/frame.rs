@@ -4183,11 +4183,20 @@ impl TerrainFrame {
 
     /// `Scene.RegionInfo` with its `RegionSettings` and `EstateSettings`, and
     /// `Scene.ScriptsEnabled` (`Scene.cs` 128-130), read together (Q741). The
-    /// pair is the model and the live scripts value. This is the read the
-    /// region's own log and the two crates' tests make: the estate debug
-    /// request's three flags have to be shown landing on the model the
-    /// `RegionInfo` packet's flags word reads, and that word is built on the
-    /// frame thread.
+    /// pair is the model and the live scripts value, read on the frame thread
+    /// because that is where the model lives and where the `RegionInfo`
+    /// packet's flags word is built.
+    ///
+    /// **No production code reads this pair, and nothing logs it.** The
+    /// estate debug request's own path does not need it:
+    /// [`Self::write_region_debug`] already answers with the four values after
+    /// both halves ran, so the region's `set_region_debug`
+    /// (`crates/ferroan-region/src/main.rs`) holds them and takes no second
+    /// round trip. The only readers are the two crates' tests — this crate's
+    /// estate-debug tests and the region's two (260) packet tests — which read
+    /// the model back to show the three flags landing on it and
+    /// `Scene.ScriptsEnabled` moving with them. The pin's handler logs nothing
+    /// either, and this row adds no log of its own.
     pub fn region_info_state(
         &self,
     ) -> Result<Pending<(crate::region_info::RegionInfoModel, bool)>, TerrainError> {
