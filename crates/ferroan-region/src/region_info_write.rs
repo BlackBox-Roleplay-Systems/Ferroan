@@ -3032,8 +3032,14 @@ mod tests {
 
     /// One `flags` line of `fixtures/region-write/cases.txt`, parsed into its
     /// fields. The file is digest-pinned and re-run by
-    /// `cargo xtask region-write verify`, so what these compares carry is the
-    /// pin's own sender's recorded answer, not a transcription of it.
+    /// `cargo xtask region-write verify`, and the reopen gate now pins it
+    /// itself before the proofs run, so what these compares carry is the
+    /// pin's own sender's recorded answer, not a transcription of it. A token
+    /// without `=` between the arrow and the line's end is refused rather
+    /// than dropped: the pin's `Capture` writes free text (`simName=…`) into
+    /// the line, and a recorded value carrying a space would split into
+    /// tokens a silent parse loses, truncating the field instead of failing
+    /// on it.
     fn flags_row(name: &str) -> Vec<(String, String)> {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../fixtures/region-write/cases.txt");
@@ -3046,7 +3052,10 @@ mod tests {
             .unwrap_or_else(|| panic!("the fixture carries no `flags {name}` line"));
         line[prefix.len()..]
             .split(' ')
-            .filter_map(|part| part.split_once('='))
+            .map(|part| {
+                part.split_once('=')
+                    .unwrap_or_else(|| panic!("the flags {name} line carries a token without `=` — {part:?}: a recorded value with a space in it would split into tokens this parse silently loses, so the line is refused rather than truncated"))
+            })
             .map(|(key, value)| (key.to_owned(), value.to_owned()))
             .collect()
     }
