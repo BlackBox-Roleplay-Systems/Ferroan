@@ -1,0 +1,3301 @@
+{
+  "revision": "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+  "cases": [
+    {
+      "input": {
+        "name": "owner-type-parcel-owner-actor",
+        "actorOwnsLand": true,
+        "actorIsGroupMember": false,
+        "powers": 0,
+        "actorIsEstateManager": false,
+        "actorIsEstateOwner": false,
+        "userLevel": 0,
+        "noPermissionsModule": false,
+        "landHasGroup": true,
+        "landGroupOwned": false,
+        "objects": [
+          {
+            "tag": "agent",
+            "owner": "agent",
+            "group": null,
+            "attachment": false,
+            "offParcel": false
+          },
+          {
+            "tag": "land",
+            "owner": "landOwner",
+            "group": null,
+            "attachment": false,
+            "offParcel": false
+          },
+          {
+            "tag": "stranger",
+            "owner": "stranger",
+            "group": null,
+            "attachment": false,
+            "offParcel": false
+          }
+        ],
+        "returnType": 2,
+        "localId": 1,
+        "ownerTags": null,
+        "taskTags": null,
+        "settings": {
+          "permissionmodules": "DefaultPermissionsModule",
+          "serverside_object_permissions": true,
+          "allow_grid_gods": true,
+          "region_owner_is_god": false,
+          "region_manager_is_god": false,
+          "force_grid_gods_only": false,
+          "automatic_gods": false,
+          "implicit_gods": false,
+          "propagate_permissions": true
+        }
+      },
+      "settings": {
+        "permissionmodules": "DefaultPermissionsModule",
+        "serverside_object_permissions": true,
+        "allow_grid_gods": true,
+        "region_owner_is_god": false,
+        "region_manager_is_god": false,
+        "force_grid_gods_only": false,
+        "automatic_gods": false,
+        "implicit_gods": false,
+        "propagate_permissions": true
+      },
+      "expected": {
+        "calls": [
+          [
+            "00000000-0000-4000-8000-000000000041"
+          ]
+        ],
+        "resolvedGod": false,
+        "thrown": null
+      }
+    },
+    {
+      "input": {
+        "name": "owner-type-stranger-actor-refused",
+        "actorOwnsLand": false,
+        "actorIsGroupMember": false,
+        "powers": 0,
+        "actorIsEstateManager": false,
+        "actorIsEstateOwner": false,
+        "userLevel": 0,
+        "noPermissionsModule": false,
+        "landHasGroup": true,
+        "landGroupOwned": false,
+        "objects": [
+          {
+            "tag": "agent",
+            "owner": "agent",
+            "group": null,
+            "attachment": false,
+            "offParcel": false
+          },
+          {
+            "tag": "land",
+            "owner": "landOwner",
+            "group": null,
+            "attachment": false,
+            "offParcel": false
+          },
+          {
+            "tag": "stranger",
+            "owner": "stranger",
+            "group": null,
+            "attachment": false,
+            "offParcel": false
+          }
+        ],
+        "returnType": 2,
+        "localId": 1,
+        "ownerTags": null,
+        "taskTags": null,
+        "settings": {
+          "permissionmodules": "DefaultPermissionsModule",
+          "serverside_object_permissions": true,
+          "allow_grid_gods": true,
+          "region_owner_is_god": false,
+          "region_manager_is_god": false,
+          "force_grid_gods_only": false,
+          "automatic_gods": false,
+          "implicit_gods": false,
+          "propagate_permissions": true
+        }
+      },
+      "settings": {
+        "permissionmodules": "DefaultPermissionsModule",
+        "serverside_object_permissions": true,
+        "allow_grid_gods": true,
+        "region_owner_is_god": false,
+        "region_manager_is_god": false,
+        "force_grid_gods_only": false,
+        "automatic_gods": false,
+        "implicit_gods": false,
+        "propagate_permissions": true
+      },
+      "expected": {
+        "calls": [],
+        "resolvedGod": false,
+        "thrown": null
+      }
+    },
+    {
+      "input": {
+        "name": "owner-type-estate-manager-keeps",
+        "actorOwnsLand": false,
+        "actorIsGroupMember": false,
+        "powers": 0,
+        "actorIsEstateManager": true,
+        "actorIsEstateOwner": false,
+        "userLevel": 0,
+        "noPermissionsModule": false,
+        "landHasGroup": true,
+        "landGroupOwned": false,
+        "objects": [
+          {
+            "tag": "land",
+            "owner": "landOwner",
+            "group": null,
+            "attachment": false,
+            "offParcel": false
+          },
+          {
+            "tag": "stranger",
+            "owner": "stranger",
+            "group": null,
+            "attachment": false,
+            "offParcel": false
+          }
+        ],
+        "returnType": 2,
+        "localId": 1,
+        "ownerTags": null,
+        "taskTags": null,
+        "settings": {
+          "permissionmodules": "DefaultPermissionsModule",
+          "serverside_object_permissions": true,
+          "allow_grid_gods": true,
+          "region_owner_is_god": false,
+          "region_manager_is_god": false,
+          "force_grid_gods_only": false,
+          "automatic_gods": false,
+          "implicit_gods": false,
+          "propagate_permissions": true
+        }
+      },
+      "settings": {
+        "permissionmodules": "DefaultPermissionsModule",
+        "serverside_object_permissions": true,
+        "allow_grid_gods": true,
+        "region_owner_is_god": false,
+        "region_manager_is_god": false,
+        "force_grid_gods_only": false,
+        "automatic_gods": false,
+        "implicit_gods": false,
+        "propagate_permissions": true
+      },
+      "expected": {
+        "calls": [
+          [
+            "00000000-0000-4000-8000-000000000042"
+          ]
+        ],
+        "resolvedGod": false,
+        "thrown": null
+      }
+    },
+    {
+      "input": {
+        "name": "owner-type-estate-owner-keeps",
+        "actorOwnsLand": false,
+        "actorIsGroupMember": false,
+        "powers": 0,
+        "actorIsEstateManager": false,
+        "actorIsEstateOwner": true,
+        "userLevel": 0,
+        "noPermissionsModule": false,
+        "landHasGroup": true,
+        "landGroupOwned": false,
+        "objects": [
+          {
+            "tag": "land",
+            "owner": "landOwner",
+            "group": null,
+            "attachment": false,
+            "offParcel": false
+          }
+        ],
+        "returnType": 2,
+        "localId": 1,
+        "ownerTags": null,
+        "taskTags": null,
+        "settings": {
+          "permissionmodules": "DefaultPermissionsModule",
+          "serverside_object_permissions": true,
+          "allow_grid_gods": true,
+          "region_owner_is_god": false,
+          "region_manager_is_god": false,
+          "force_grid_gods_only": false,
+          "automatic_gods": false,
+          "implicit_gods": false,
+          "propagate_permissions": true
+        }
+      },
+      "settings": {
+        "permissionmodules": "DefaultPermissionsModule",
+        "serverside_object_permissions": true,
+        "allow_grid_gods": true,
+        "region_owner_is_god": false,
+        "region_manager_is_god": false,
+        "force_grid_gods_only": false,
+        "automatic_gods": false,
+        "implicit_gods": false,
+        "propagate_permissions": true
+      },
+      "expected": {
+        "calls": [
+          [
+            "00000000-0000-4000-8000-000000000042"
+          ]
+        ],
+        "resolvedGod": false,
+        "thrown": null
+      }
+    },
+    {
+      "input": {
+        "name": "owner-type-god-keeps",
+        "actorOwnsLand": false,
+        "actorIsGroupMember": false,
+        "powers": 0,
+        "actorIsEstateManager": false,
+        "actorIsEstateOwner": false,
+        "userLevel": 200,
+        "noPermissionsModule": false,
+        "landHasGroup": true,
+        "landGroupOwned": false,
+        "objects": [
+          {
+            "tag": "land",
+            "owner": "landOwner",
+            "group": null,
+            "attachment": false,
+            "offParcel": false
+          }
+        ],
+        "returnType": 2,
+        "localId": 1,
+        "ownerTags": null,
+        "taskTags": null,
+        "settings": {
+          "permissionmodules": "DefaultPermissionsModule",
+          "serverside_object_permissions": true,
+          "allow_grid_gods": true,
+          "region_owner_is_god": false,
+          "region_manager_is_god": false,
+          "force_grid_gods_only": false,
+          "automatic_gods": true,
+          "implicit_gods": false,
+          "propagate_permissions": true
+        }
+      },
+      "settings": {
+        "permissionmodules": "DefaultPermissionsModule",
+        "serverside_object_permissions": true,
+        "allow_grid_gods": true,
+        "region_owner_is_god": false,
+        "region_manager_is_god": false,
+        "force_grid_gods_only": false,
+        "automatic_gods": true,
+        "implicit_gods": false,
+        "propagate_permissions": true
+      },
+      "expected": {
+        "calls": [
+          [
+            "00000000-0000-4000-8000-000000000042"
+          ]
+        ],
+        "resolvedGod": true,
+        "thrown": null
+      }
+    },
+    {
+      "input": {
+        "name": "group-type-parcel-owner-actor",
+        "actorOwnsLand": true,
+        "actorIsGroupMember": false,
+        "powers": 0,
+        "actorIsEstateManager": false,
+        "actorIsEstateOwner": false,
+        "userLevel": 0,
+        "noPermissionsModule": false,
+        "landHasGroup": true,
+        "landGroupOwned": false,
+        "objects": [
+          {
+            "tag": "set",
+            "owner": "stranger",
+            "group": "group",
+            "attachment": false,
+            "offParcel": false
+          },
+          {
+            "tag": "deeded",
+            "owner": "group",
+            "group": "group",
+            "attachment": false,
+            "offParcel": false
+          },
+          {
+            "tag": "land",
+            "owner": "landOwner",
+            "group": null,
+            "attachment": false,
+            "offParcel": false
+          }
+        ],
+        "returnType": 4,
+        "localId": 1,
+        "ownerTags": null,
+        "taskTags": null,
+        "settings": {
+          "permissionmodules": "DefaultPermissionsModule",
+          "serverside_object_permissions": true,
+          "allow_grid_gods": true,
+          "region_owner_is_god": false,
+          "region_manager_is_god": false,
+          "force_grid_gods_only": false,
+          "automatic_gods": false,
+          "implicit_gods": false,
+          "propagate_permissions": true
+        }
+      },
+      "settings": {
+        "permissionmodules": "DefaultPermissionsModule",
+        "serverside_object_permissions": true,
+        "allow_grid_gods": true,
+        "region_owner_is_god": false,
+        "region_manager_is_god": false,
+        "force_grid_gods_only": false,
+        "automatic_gods": false,
+        "implicit_gods": false,
+        "propagate_permissions": true
+      },
+      "expected": {
+        "calls": [
+          [
+            "00000000-0000-4000-8000-000000000044"
+          ],
+          [
+            "00000000-0000-4000-8000-000000000045"
+          ]
+        ],
+        "resolvedGod": false,
+        "thrown": null
+      }
+    },
+    {
+      "input": {
+        "name": "group-type-parcel-owners-own-group-box-skipped",
+        "actorOwnsLand": true,
+        "actorIsGroupMember": false,
+        "powers": 0,
+        "actorIsEstateManager": false,
+        "actorIsEstateOwner": false,
+        "userLevel": 0,
+        "noPermissionsModule": false,
+        "landHasGroup": true,
+        "landGroupOwned": false,
+        "objects": [
+          {
+            "tag": "ownset",
+            "owner": "agent",
+            "group": "group",
+            "attachment": false,
+            "offParcel": false
+          }
+        ],
+        "returnType": 4,
+        "localId": 1,
+        "ownerTags": null,
+        "taskTags": null,
+        "settings": {
+          "permissionmodules": "DefaultPermissionsModule",
+          "serverside_object_permissions": true,
+          "allow_grid_gods": true,
+          "region_owner_is_god": false,
+          "region_manager_is_god": false,
+          "force_grid_gods_only": false,
+          "automatic_gods": false,
+          "implicit_gods": false,
+          "propagate_permissions": true
+        }
+      },
+      "settings": {
+        "permissionmodules": "DefaultPermissionsModule",
+        "serverside_object_permissions": true,
+        "allow_grid_gods": true,
+        "region_owner_is_god": false,
+        "region_manager_is_god": false,
+        "force_grid_gods_only": false,
+        "automatic_gods": false,
+        "implicit_gods": false,
+        "propagate_permissions": true
+      },
+      "expected": {
+        "calls": [],
+        "resolvedGod": false,
+        "thrown": null
+      }
+    },
+    {
+      "input": {
+        "name": "group-type-parcel-without-group",
+        "actorOwnsLand": true,
+        "actorIsGroupMember": false,
+        "powers": 0,
+        "actorIsEstateManager": false,
+        "actorIsEstateOwner": false,
+        "userLevel": 0,
+        "noPermissionsModule": false,
+        "landHasGroup": false,
+        "landGroupOwned": false,
+        "objects": [
+          {
+            "tag": "deeded",
+            "owner": "group",
+            "group": "group",
+            "attachment": false,
+            "offParcel": false
+          },
+          {
+            "tag": "set",
+            "owner": "stranger",
+            "group": "group",
+            "attachment": false,
+            "offParcel": false
+          },
+          {
+            "tag": "plain",
+            "owner": "stranger",
+            "group": "other",
+            "attachment": false,
+            "offParcel": false
+          }
+        ],
+        "returnType": 4,
+        "localId": 1,
+        "ownerTags": null,
+        "taskTags": null,
+        "settings": {
+          "permissionmodules": "DefaultPermissionsModule",
+          "serverside_object_permissions": true,
+          "allow_grid_gods": true,
+          "region_owner_is_god": false,
+          "region_manager_is_god": false,
+          "force_grid_gods_only": false,
+          "automatic_gods": false,
+          "implicit_gods": false,
+          "propagate_permissions": true
+        }
+      },
+      "settings": {
+        "permissionmodules": "DefaultPermissionsModule",
+        "serverside_object_permissions": true,
+        "allow_grid_gods": true,
+        "region_owner_is_god": false,
+        "region_manager_is_god": false,
+        "force_grid_gods_only": false,
+        "automatic_gods": false,
+        "implicit_gods": false,
+        "propagate_permissions": true
+      },
+      "expected": {
+        "calls": [],
+        "resolvedGod": false,
+        "thrown": null
+      }
+    },
+    {
+      "input": {
+        "name": "group-type-stranger-actor-refused",
+        "actorOwnsLand": false,
+        "actorIsGroupMember": false,
+        "powers": 0,
+        "actorIsEstateManager": false,
+        "actorIsEstateOwner": false,
+        "userLevel": 0,
+        "noPermissionsModule": false,
+        "landHasGroup": true,
+        "landGroupOwned": false,
+        "objects": [
+          {
+            "tag": "set",
+            "owner": "stranger",
+            "group": "group",
+            "attachment": false,
+            "offParcel": false
+          },
+          {
+            "tag": "deeded",
+            "owner": "group",
+            "group": "group",
+            "attachment": false,
+            "offParcel": false
+          }
+        ],
+        "returnType": 4,
+        "localId": 1,
+        "ownerTags": null,
+        "taskTags": null,
+        "settings": {
+          "permissionmodules": "DefaultPermissionsModule",
+          "serverside_object_permissions": true,
+          "allow_grid_gods": true,
+          "region_owner_is_god": false,
+          "region_manager_is_god": false,
+          "force_grid_gods_only": false,
+          "automatic_gods": false,
+          "implicit_gods": false,
+          "propagate_permissions": true
+        }
+      },
+      "settings": {
+        "permissionmodules": "DefaultPermissionsModule",
+        "serverside_object_permissions": true,
+        "allow_grid_gods": true,
+        "region_owner_is_god": false,
+        "region_manager_is_god": false,
+        "force_grid_gods_only": false,
+        "automatic_gods": false,
+        "implicit_gods": false,
+        "propagate_permissions": true
+      },
+      "expected": {
+        "calls": [],
+        "resolvedGod": false,
+        "thrown": null
+      }
+    },
+    {
+      "input": {
+        "name": "group-type-estate-manager-keeps",
+        "actorOwnsLand": false,
+        "actorIsGroupMember": false,
+        "powers": 0,
+        "actorIsEstateManager": true,
+        "actorIsEstateOwner": false,
+        "userLevel": 0,
+        "noPermissionsModule": false,
+        "landHasGroup": true,
+        "landGroupOwned": false,
+        "objects": [
+          {
+            "tag": "set",
+            "owner": "stranger",
+            "group": "group",
+            "attachment": false,
+            "offParcel": false
+          },
+          {
+            "tag": "deeded",
+            "owner": "group",
+            "group": "group",
+            "attachment": false,
+            "offParcel": false
+          }
+        ],
+        "returnType": 4,
+        "localId": 1,
+        "ownerTags": null,
+        "taskTags": null,
+        "settings": {
+          "permissionmodules": "DefaultPermissionsModule",
+          "serverside_object_permissions": true,
+          "allow_grid_gods": true,
+          "region_owner_is_god": false,
+          "region_manager_is_god": false,
+          "force_grid_gods_only": false,
+          "automatic_gods": false,
+          "implicit_gods": false,
+          "propagate_permissions": true
+        }
+      },
+      "settings": {
+        "permissionmodules": "DefaultPermissionsModule",
+        "serverside_object_permissions": true,
+        "allow_grid_gods": true,
+        "region_owner_is_god": false,
+        "region_manager_is_god": false,
+        "force_grid_gods_only": false,
+        "automatic_gods": false,
+        "implicit_gods": false,
+        "propagate_permissions": true
+      },
+      "expected": {
+        "calls": [
+          [
+            "00000000-0000-4000-8000-000000000044"
+          ],
+          [
+            "00000000-0000-4000-8000-000000000045"
+          ]
+        ],
+        "resolvedGod": false,
+        "thrown": null
+      }
+    },
+    {
+      "input": {
+        "name": "other-type-parcel-owner-actor-everyone",
+        "actorOwnsLand": true,
+        "actorIsGroupMember": false,
+        "powers": 0,
+        "actorIsEstateManager": false,
+        "actorIsEstateOwner": false,
+        "userLevel": 0,
+        "noPermissionsModule": false,
+        "landHasGroup": false,
+        "landGroupOwned": false,
+        "objects": [
+          {
+            "tag": "agent",
+            "owner": "agent",
+            "group": null,
+            "attachment": false,
+            "offParcel": false
+          },
+          {
+            "tag": "land",
+            "owner": "landOwner",
+            "group": null,
+            "attachment": false,
+            "offParcel": false
+          },
+          {
+            "tag": "stranger",
+            "owner": "stranger",
+            "group": null,
+            "attachment": false,
+            "offParcel": false
+          },
+          {
+            "tag": "deeded",
+            "owner": "group",
+            "group": "group",
+            "attachment": false,
+            "offParcel": false
+          },
+          {
+            "tag": "set",
+            "owner": "stranger",
+            "group": "group",
+            "attachment": false,
+            "offParcel": false
+          },
+          {
+            "tag": "plain",
+            "owner": "stranger",
+            "group": "other",
+            "attachment": false,
+            "offParcel": false
+          },
+          {
+            "tag": "attach",
+            "owner": "agent",
+            "group": null,
+            "attachment": true,
+            "offParcel": false
+          },
+          {
+            "tag": "off",
+            "owner": "stranger",
+            "group": null,
+            "attachment": false,
+            "offParcel": true
+          }
+        ],
+        "returnType": 8,
+        "localId": 1,
+        "ownerTags": null,
+        "taskTags": null,
+        "settings": {
+          "permissionmodules": "DefaultPermissionsModule",
+          "serverside_object_permissions": true,
+          "allow_grid_gods": true,
+          "region_owner_is_god": false,
+          "region_manager_is_god": false,
+          "force_grid_gods_only": false,
+          "automatic_gods": false,
+          "implicit_gods": false,
+          "propagate_permissions": true
+        }
+      },
+      "settings": {
+        "permissionmodules": "DefaultPermissionsModule",
+        "serverside_object_permissions": true,
+        "allow_grid_gods": true,
+        "region_owner_is_god": false,
+        "region_manager_is_god": false,
+        "force_grid_gods_only": false,
+        "automatic_gods": false,
+        "implicit_gods": false,
+        "propagate_permissions": true
+      },
+      "expected": {
+        "calls": [
+          [
+            "00000000-0000-4000-8000-000000000042"
+          ],
+          [
+            "00000000-0000-4000-8000-000000000043",
+            "00000000-0000-4000-8000-000000000045",
+            "00000000-0000-4000-8000-000000000046"
+          ],
+          [
+            "00000000-0000-4000-8000-000000000044"
+          ]
+        ],
+        "resolvedGod": false,
+        "thrown": null
+      }
+    },
+    {
+      "input": {
+        "name": "other-type-stranger-actor-per-owner",
+        "actorOwnsLand": false,
+        "actorIsGroupMember": false,
+        "powers": 0,
+        "actorIsEstateManager": false,
+        "actorIsEstateOwner": false,
+        "userLevel": 0,
+        "noPermissionsModule": false,
+        "landHasGroup": true,
+        "landGroupOwned": false,
+        "objects": [
+          {
+            "tag": "agent",
+            "owner": "agent",
+            "group": null,
+            "attachment": false,
+            "offParcel": false
+          },
+          {
+            "tag": "land",
+            "owner": "landOwner",
+            "group": null,
+            "attachment": false,
+            "offParcel": false
+          },
+          {
+            "tag": "stranger",
+            "owner": "stranger",
+            "group": null,
+            "attachment": false,
+            "offParcel": false
+          }
+        ],
+        "returnType": 8,
+        "localId": 1,
+        "ownerTags": null,
+        "taskTags": null,
+        "settings": {
+          "permissionmodules": "DefaultPermissionsModule",
+          "serverside_object_permissions": true,
+          "allow_grid_gods": true,
+          "region_owner_is_god": false,
+          "region_manager_is_god": false,
+          "force_grid_gods_only": false,
+          "automatic_gods": false,
+          "implicit_gods": false,
+          "propagate_permissions": true
+        }
+      },
+      "settings": {
+        "permissionmodules": "DefaultPermissionsModule",
+        "serverside_object_permissions": true,
+        "allow_grid_gods": true,
+        "region_owner_is_god": false,
+        "region_manager_is_god": false,
+        "force_grid_gods_only": false,
+        "automatic_gods": false,
+        "implicit_gods": false,
+        "propagate_permissions": true
+      },
+      "expected": {
+        "calls": [
+          [
+            "00000000-0000-4000-8000-000000000041"
+          ]
+        ],
+        "resolvedGod": false,
+        "thrown": null
+      }
+    },
+    {
+      "input": {
+        "name": "other-type-parcel-group-set-excluded",
+        "actorOwnsLand": true,
+        "actorIsGroupMember": false,
+        "powers": 0,
+        "actorIsEstateManager": false,
+        "actorIsEstateOwner": false,
+        "userLevel": 0,
+        "noPermissionsModule": false,
+        "landHasGroup": true,
+        "landGroupOwned": false,
+        "objects": [
+          {
+            "tag": "set",
+            "owner": "stranger",
+            "group": "group",
+            "attachment": false,
+            "offParcel": false
+          },
+          {
+            "tag": "plain",
+            "owner": "stranger",
+            "group": "other",
+            "attachment": false,
+            "offParcel": false
+          },
+          {
+            "tag": "stranger",
+            "owner": "stranger",
+            "group": null,
+            "attachment": false,
+            "offParcel": false
+          }
+        ],
+        "returnType": 8,
+        "localId": 1,
+        "ownerTags": null,
+        "taskTags": null,
+        "settings": {
+          "permissionmodules": "DefaultPermissionsModule",
+          "serverside_object_permissions": true,
+          "allow_grid_gods": true,
+          "region_owner_is_god": false,
+          "region_manager_is_god": false,
+          "force_grid_gods_only": false,
+          "automatic_gods": false,
+          "implicit_gods": false,
+          "propagate_permissions": true
+        }
+      },
+      "settings": {
+        "permissionmodules": "DefaultPermissionsModule",
+        "serverside_object_permissions": true,
+        "allow_grid_gods": true,
+        "region_owner_is_god": false,
+        "region_manager_is_god": false,
+        "force_grid_gods_only": false,
+        "automatic_gods": false,
+        "implicit_gods": false,
+        "propagate_permissions": true
+      },
+      "expected": {
+        "calls": [
+          [
+            "00000000-0000-4000-8000-000000000043",
+            "00000000-0000-4000-8000-000000000046"
+          ]
+        ],
+        "resolvedGod": false,
+        "thrown": null
+      }
+    },
+    {
+      "input": {
+        "name": "other-type-god-keeps",
+        "actorOwnsLand": false,
+        "actorIsGroupMember": false,
+        "powers": 0,
+        "actorIsEstateManager": false,
+        "actorIsEstateOwner": false,
+        "userLevel": 200,
+        "noPermissionsModule": false,
+        "landHasGroup": true,
+        "landGroupOwned": false,
+        "objects": [
+          {
+            "tag": "agent",
+            "owner": "agent",
+            "group": null,
+            "attachment": false,
+            "offParcel": false
+          },
+          {
+            "tag": "stranger",
+            "owner": "stranger",
+            "group": null,
+            "attachment": false,
+            "offParcel": false
+          }
+        ],
+        "returnType": 8,
+        "localId": 1,
+        "ownerTags": null,
+        "taskTags": null,
+        "settings": {
+          "permissionmodules": "DefaultPermissionsModule",
+          "serverside_object_permissions": true,
+          "allow_grid_gods": true,
+          "region_owner_is_god": false,
+          "region_manager_is_god": false,
+          "force_grid_gods_only": false,
+          "automatic_gods": true,
+          "implicit_gods": false,
+          "propagate_permissions": true
+        }
+      },
+      "settings": {
+        "permissionmodules": "DefaultPermissionsModule",
+        "serverside_object_permissions": true,
+        "allow_grid_gods": true,
+        "region_owner_is_god": false,
+        "region_manager_is_god": false,
+        "force_grid_gods_only": false,
+        "automatic_gods": true,
+        "implicit_gods": false,
+        "propagate_permissions": true
+      },
+      "expected": {
+        "calls": [
+          [
+            "00000000-0000-4000-8000-000000000041"
+          ],
+          [
+            "00000000-0000-4000-8000-000000000043"
+          ]
+        ],
+        "resolvedGod": true,
+        "thrown": null
+      }
+    },
+    {
+      "input": {
+        "name": "list-type-parcel-owner-actor",
+        "actorOwnsLand": true,
+        "actorIsGroupMember": false,
+        "powers": 0,
+        "actorIsEstateManager": false,
+        "actorIsEstateOwner": false,
+        "userLevel": 0,
+        "noPermissionsModule": false,
+        "landHasGroup": true,
+        "landGroupOwned": false,
+        "objects": [
+          {
+            "tag": "stranger",
+            "owner": "stranger",
+            "group": null,
+            "attachment": false,
+            "offParcel": false
+          },
+          {
+            "tag": "agent",
+            "owner": "agent",
+            "group": null,
+            "attachment": false,
+            "offParcel": false
+          }
+        ],
+        "returnType": 16,
+        "localId": 1,
+        "ownerTags": [
+          "stranger"
+        ],
+        "taskTags": null,
+        "settings": {
+          "permissionmodules": "DefaultPermissionsModule",
+          "serverside_object_permissions": true,
+          "allow_grid_gods": true,
+          "region_owner_is_god": false,
+          "region_manager_is_god": false,
+          "force_grid_gods_only": false,
+          "automatic_gods": false,
+          "implicit_gods": false,
+          "propagate_permissions": true
+        }
+      },
+      "settings": {
+        "permissionmodules": "DefaultPermissionsModule",
+        "serverside_object_permissions": true,
+        "allow_grid_gods": true,
+        "region_owner_is_god": false,
+        "region_manager_is_god": false,
+        "force_grid_gods_only": false,
+        "automatic_gods": false,
+        "implicit_gods": false,
+        "propagate_permissions": true
+      },
+      "expected": {
+        "calls": [
+          [
+            "00000000-0000-4000-8000-000000000043"
+          ]
+        ],
+        "resolvedGod": false,
+        "thrown": null
+      }
+    },
+    {
+      "input": {
+        "name": "list-type-stranger-box-refused",
+        "actorOwnsLand": false,
+        "actorIsGroupMember": false,
+        "powers": 0,
+        "actorIsEstateManager": false,
+        "actorIsEstateOwner": false,
+        "userLevel": 0,
+        "noPermissionsModule": false,
+        "landHasGroup": true,
+        "landGroupOwned": false,
+        "objects": [
+          {
+            "tag": "stranger",
+            "owner": "stranger",
+            "group": null,
+            "attachment": false,
+            "offParcel": false
+          },
+          {
+            "tag": "agent",
+            "owner": "agent",
+            "group": null,
+            "attachment": false,
+            "offParcel": false
+          }
+        ],
+        "returnType": 16,
+        "localId": 1,
+        "ownerTags": [
+          "stranger"
+        ],
+        "taskTags": null,
+        "settings": {
+          "permissionmodules": "DefaultPermissionsModule",
+          "serverside_object_permissions": true,
+          "allow_grid_gods": true,
+          "region_owner_is_god": false,
+          "region_manager_is_god": false,
+          "force_grid_gods_only": false,
+          "automatic_gods": false,
+          "implicit_gods": false,
+          "propagate_permissions": true
+        }
+      },
+      "settings": {
+        "permissionmodules": "DefaultPermissionsModule",
+        "serverside_object_permissions": true,
+        "allow_grid_gods": true,
+        "region_owner_is_god": false,
+        "region_manager_is_god": false,
+        "force_grid_gods_only": false,
+        "automatic_gods": false,
+        "implicit_gods": false,
+        "propagate_permissions": true
+      },
+      "expected": {
+        "calls": [],
+        "resolvedGod": false,
+        "thrown": null
+      }
+    },
+    {
+      "input": {
+        "name": "list-type-empty-owner-list",
+        "actorOwnsLand": true,
+        "actorIsGroupMember": false,
+        "powers": 0,
+        "actorIsEstateManager": false,
+        "actorIsEstateOwner": false,
+        "userLevel": 0,
+        "noPermissionsModule": false,
+        "landHasGroup": true,
+        "landGroupOwned": false,
+        "objects": [
+          {
+            "tag": "stranger",
+            "owner": "stranger",
+            "group": null,
+            "attachment": false,
+            "offParcel": false
+          }
+        ],
+        "returnType": 16,
+        "localId": 1,
+        "ownerTags": [],
+        "taskTags": null,
+        "settings": {
+          "permissionmodules": "DefaultPermissionsModule",
+          "serverside_object_permissions": true,
+          "allow_grid_gods": true,
+          "region_owner_is_god": false,
+          "region_manager_is_god": false,
+          "force_grid_gods_only": false,
+          "automatic_gods": false,
+          "implicit_gods": false,
+          "propagate_permissions": true
+        }
+      },
+      "settings": {
+        "permissionmodules": "DefaultPermissionsModule",
+        "serverside_object_permissions": true,
+        "allow_grid_gods": true,
+        "region_owner_is_god": false,
+        "region_manager_is_god": false,
+        "force_grid_gods_only": false,
+        "automatic_gods": false,
+        "implicit_gods": false,
+        "propagate_permissions": true
+      },
+      "expected": {
+        "calls": [],
+        "resolvedGod": false,
+        "thrown": null
+      }
+    },
+    {
+      "input": {
+        "name": "list-type-god-keeps",
+        "actorOwnsLand": false,
+        "actorIsGroupMember": false,
+        "powers": 0,
+        "actorIsEstateManager": false,
+        "actorIsEstateOwner": false,
+        "userLevel": 200,
+        "noPermissionsModule": false,
+        "landHasGroup": true,
+        "landGroupOwned": false,
+        "objects": [
+          {
+            "tag": "stranger",
+            "owner": "stranger",
+            "group": null,
+            "attachment": false,
+            "offParcel": false
+          }
+        ],
+        "returnType": 16,
+        "localId": 1,
+        "ownerTags": [
+          "stranger"
+        ],
+        "taskTags": null,
+        "settings": {
+          "permissionmodules": "DefaultPermissionsModule",
+          "serverside_object_permissions": true,
+          "allow_grid_gods": true,
+          "region_owner_is_god": false,
+          "region_manager_is_god": false,
+          "force_grid_gods_only": false,
+          "automatic_gods": true,
+          "implicit_gods": false,
+          "propagate_permissions": true
+        }
+      },
+      "settings": {
+        "permissionmodules": "DefaultPermissionsModule",
+        "serverside_object_permissions": true,
+        "allow_grid_gods": true,
+        "region_owner_is_god": false,
+        "region_manager_is_god": false,
+        "force_grid_gods_only": false,
+        "automatic_gods": true,
+        "implicit_gods": false,
+        "propagate_permissions": true
+      },
+      "expected": {
+        "calls": [
+          [
+            "00000000-0000-4000-8000-000000000043"
+          ]
+        ],
+        "resolvedGod": true,
+        "thrown": null
+      }
+    },
+    {
+      "input": {
+        "name": "list-type-deeded-box-owner-is-the-group",
+        "actorOwnsLand": false,
+        "actorIsGroupMember": false,
+        "powers": 0,
+        "actorIsEstateManager": false,
+        "actorIsEstateOwner": false,
+        "userLevel": 0,
+        "noPermissionsModule": false,
+        "landHasGroup": true,
+        "landGroupOwned": false,
+        "objects": [
+          {
+            "tag": "deeded",
+            "owner": "group",
+            "group": "group",
+            "attachment": false,
+            "offParcel": false
+          }
+        ],
+        "returnType": 16,
+        "localId": 1,
+        "ownerTags": [
+          "group"
+        ],
+        "taskTags": null,
+        "settings": {
+          "permissionmodules": "DefaultPermissionsModule",
+          "serverside_object_permissions": true,
+          "allow_grid_gods": true,
+          "region_owner_is_god": false,
+          "region_manager_is_god": false,
+          "force_grid_gods_only": false,
+          "automatic_gods": false,
+          "implicit_gods": false,
+          "propagate_permissions": true
+        }
+      },
+      "settings": {
+        "permissionmodules": "DefaultPermissionsModule",
+        "serverside_object_permissions": true,
+        "allow_grid_gods": true,
+        "region_owner_is_god": false,
+        "region_manager_is_god": false,
+        "force_grid_gods_only": false,
+        "automatic_gods": false,
+        "implicit_gods": false,
+        "propagate_permissions": true
+      },
+      "expected": {
+        "calls": [],
+        "resolvedGod": false,
+        "thrown": null
+      }
+    },
+    {
+      "input": {
+        "name": "type-zero-selects-nothing",
+        "actorOwnsLand": true,
+        "actorIsGroupMember": false,
+        "powers": 0,
+        "actorIsEstateManager": false,
+        "actorIsEstateOwner": false,
+        "userLevel": 0,
+        "noPermissionsModule": false,
+        "landHasGroup": true,
+        "landGroupOwned": false,
+        "objects": [
+          {
+            "tag": "stranger",
+            "owner": "stranger",
+            "group": null,
+            "attachment": false,
+            "offParcel": false
+          }
+        ],
+        "returnType": 0,
+        "localId": 1,
+        "ownerTags": null,
+        "taskTags": null,
+        "settings": {
+          "permissionmodules": "DefaultPermissionsModule",
+          "serverside_object_permissions": true,
+          "allow_grid_gods": true,
+          "region_owner_is_god": false,
+          "region_manager_is_god": false,
+          "force_grid_gods_only": false,
+          "automatic_gods": false,
+          "implicit_gods": false,
+          "propagate_permissions": true
+        }
+      },
+      "settings": {
+        "permissionmodules": "DefaultPermissionsModule",
+        "serverside_object_permissions": true,
+        "allow_grid_gods": true,
+        "region_owner_is_god": false,
+        "region_manager_is_god": false,
+        "force_grid_gods_only": false,
+        "automatic_gods": false,
+        "implicit_gods": false,
+        "propagate_permissions": true
+      },
+      "expected": {
+        "calls": [],
+        "resolvedGod": false,
+        "thrown": null
+      }
+    },
+    {
+      "input": {
+        "name": "type-sell-selects-nothing",
+        "actorOwnsLand": true,
+        "actorIsGroupMember": false,
+        "powers": 0,
+        "actorIsEstateManager": false,
+        "actorIsEstateOwner": false,
+        "userLevel": 0,
+        "noPermissionsModule": false,
+        "landHasGroup": true,
+        "landGroupOwned": false,
+        "objects": [
+          {
+            "tag": "stranger",
+            "owner": "stranger",
+            "group": null,
+            "attachment": false,
+            "offParcel": false
+          }
+        ],
+        "returnType": 32,
+        "localId": 1,
+        "ownerTags": null,
+        "taskTags": null,
+        "settings": {
+          "permissionmodules": "DefaultPermissionsModule",
+          "serverside_object_permissions": true,
+          "allow_grid_gods": true,
+          "region_owner_is_god": false,
+          "region_manager_is_god": false,
+          "force_grid_gods_only": false,
+          "automatic_gods": false,
+          "implicit_gods": false,
+          "propagate_permissions": true
+        }
+      },
+      "settings": {
+        "permissionmodules": "DefaultPermissionsModule",
+        "serverside_object_permissions": true,
+        "allow_grid_gods": true,
+        "region_owner_is_god": false,
+        "region_manager_is_god": false,
+        "force_grid_gods_only": false,
+        "automatic_gods": false,
+        "implicit_gods": false,
+        "propagate_permissions": true
+      },
+      "expected": {
+        "calls": [],
+        "resolvedGod": false,
+        "thrown": null
+      }
+    },
+    {
+      "input": {
+        "name": "type-unnamed-three-selects-nothing",
+        "actorOwnsLand": true,
+        "actorIsGroupMember": false,
+        "powers": 0,
+        "actorIsEstateManager": false,
+        "actorIsEstateOwner": false,
+        "userLevel": 0,
+        "noPermissionsModule": false,
+        "landHasGroup": true,
+        "landGroupOwned": false,
+        "objects": [
+          {
+            "tag": "stranger",
+            "owner": "stranger",
+            "group": null,
+            "attachment": false,
+            "offParcel": false
+          }
+        ],
+        "returnType": 3,
+        "localId": 1,
+        "ownerTags": null,
+        "taskTags": null,
+        "settings": {
+          "permissionmodules": "DefaultPermissionsModule",
+          "serverside_object_permissions": true,
+          "allow_grid_gods": true,
+          "region_owner_is_god": false,
+          "region_manager_is_god": false,
+          "force_grid_gods_only": false,
+          "automatic_gods": false,
+          "implicit_gods": false,
+          "propagate_permissions": true
+        }
+      },
+      "settings": {
+        "permissionmodules": "DefaultPermissionsModule",
+        "serverside_object_permissions": true,
+        "allow_grid_gods": true,
+        "region_owner_is_god": false,
+        "region_manager_is_god": false,
+        "force_grid_gods_only": false,
+        "automatic_gods": false,
+        "implicit_gods": false,
+        "propagate_permissions": true
+      },
+      "expected": {
+        "calls": [],
+        "resolvedGod": false,
+        "thrown": null
+      }
+    },
+    {
+      "input": {
+        "name": "type-99-selects-nothing",
+        "actorOwnsLand": true,
+        "actorIsGroupMember": false,
+        "powers": 0,
+        "actorIsEstateManager": false,
+        "actorIsEstateOwner": false,
+        "userLevel": 0,
+        "noPermissionsModule": false,
+        "landHasGroup": true,
+        "landGroupOwned": false,
+        "objects": [
+          {
+            "tag": "stranger",
+            "owner": "stranger",
+            "group": null,
+            "attachment": false,
+            "offParcel": false
+          }
+        ],
+        "returnType": 99,
+        "localId": 1,
+        "ownerTags": null,
+        "taskTags": null,
+        "settings": {
+          "permissionmodules": "DefaultPermissionsModule",
+          "serverside_object_permissions": true,
+          "allow_grid_gods": true,
+          "region_owner_is_god": false,
+          "region_manager_is_god": false,
+          "force_grid_gods_only": false,
+          "automatic_gods": false,
+          "implicit_gods": false,
+          "propagate_permissions": true
+        }
+      },
+      "settings": {
+        "permissionmodules": "DefaultPermissionsModule",
+        "serverside_object_permissions": true,
+        "allow_grid_gods": true,
+        "region_owner_is_god": false,
+        "region_manager_is_god": false,
+        "force_grid_gods_only": false,
+        "automatic_gods": false,
+        "implicit_gods": false,
+        "propagate_permissions": true
+      },
+      "expected": {
+        "calls": [],
+        "resolvedGod": false,
+        "thrown": null
+      }
+    },
+    {
+      "input": {
+        "name": "type-owner-group-combined-selects-nothing",
+        "actorOwnsLand": true,
+        "actorIsGroupMember": false,
+        "powers": 0,
+        "actorIsEstateManager": false,
+        "actorIsEstateOwner": false,
+        "userLevel": 0,
+        "noPermissionsModule": false,
+        "landHasGroup": true,
+        "landGroupOwned": false,
+        "objects": [
+          {
+            "tag": "agent",
+            "owner": "agent",
+            "group": null,
+            "attachment": false,
+            "offParcel": false
+          },
+          {
+            "tag": "set",
+            "owner": "stranger",
+            "group": "group",
+            "attachment": false,
+            "offParcel": false
+          }
+        ],
+        "returnType": 6,
+        "localId": 1,
+        "ownerTags": null,
+        "taskTags": null,
+        "settings": {
+          "permissionmodules": "DefaultPermissionsModule",
+          "serverside_object_permissions": true,
+          "allow_grid_gods": true,
+          "region_owner_is_god": false,
+          "region_manager_is_god": false,
+          "force_grid_gods_only": false,
+          "automatic_gods": false,
+          "implicit_gods": false,
+          "propagate_permissions": true
+        }
+      },
+      "settings": {
+        "permissionmodules": "DefaultPermissionsModule",
+        "serverside_object_permissions": true,
+        "allow_grid_gods": true,
+        "region_owner_is_god": false,
+        "region_manager_is_god": false,
+        "force_grid_gods_only": false,
+        "automatic_gods": false,
+        "implicit_gods": false,
+        "propagate_permissions": true
+      },
+      "expected": {
+        "calls": [],
+        "resolvedGod": false,
+        "thrown": null
+      }
+    },
+    {
+      "input": {
+        "name": "unknown-parcel-answers-nothing",
+        "actorOwnsLand": true,
+        "actorIsGroupMember": false,
+        "powers": 0,
+        "actorIsEstateManager": false,
+        "actorIsEstateOwner": false,
+        "userLevel": 0,
+        "noPermissionsModule": false,
+        "landHasGroup": true,
+        "landGroupOwned": false,
+        "objects": [
+          {
+            "tag": "stranger",
+            "owner": "stranger",
+            "group": null,
+            "attachment": false,
+            "offParcel": false
+          }
+        ],
+        "returnType": 2,
+        "localId": 99,
+        "ownerTags": null,
+        "taskTags": null,
+        "settings": {
+          "permissionmodules": "DefaultPermissionsModule",
+          "serverside_object_permissions": true,
+          "allow_grid_gods": true,
+          "region_owner_is_god": false,
+          "region_manager_is_god": false,
+          "force_grid_gods_only": false,
+          "automatic_gods": false,
+          "implicit_gods": false,
+          "propagate_permissions": true
+        }
+      },
+      "settings": {
+        "permissionmodules": "DefaultPermissionsModule",
+        "serverside_object_permissions": true,
+        "allow_grid_gods": true,
+        "region_owner_is_god": false,
+        "region_manager_is_god": false,
+        "force_grid_gods_only": false,
+        "automatic_gods": false,
+        "implicit_gods": false,
+        "propagate_permissions": true
+      },
+      "expected": {
+        "calls": [],
+        "resolvedGod": false,
+        "thrown": null
+      }
+    },
+    {
+      "input": {
+        "name": "group-land-nonmember-refused",
+        "actorOwnsLand": false,
+        "actorIsGroupMember": false,
+        "powers": 0,
+        "actorIsEstateManager": false,
+        "actorIsEstateOwner": false,
+        "userLevel": 0,
+        "noPermissionsModule": false,
+        "landHasGroup": true,
+        "landGroupOwned": true,
+        "objects": [
+          {
+            "tag": "deeded",
+            "owner": "group",
+            "group": "group",
+            "attachment": false,
+            "offParcel": false
+          },
+          {
+            "tag": "set",
+            "owner": "stranger",
+            "group": "group",
+            "attachment": false,
+            "offParcel": false
+          },
+          {
+            "tag": "plain",
+            "owner": "stranger",
+            "group": "other",
+            "attachment": false,
+            "offParcel": false
+          }
+        ],
+        "returnType": 16,
+        "localId": 1,
+        "ownerTags": [
+          "group",
+          "stranger"
+        ],
+        "taskTags": null,
+        "settings": {
+          "permissionmodules": "DefaultPermissionsModule",
+          "serverside_object_permissions": true,
+          "allow_grid_gods": true,
+          "region_owner_is_god": false,
+          "region_manager_is_god": false,
+          "force_grid_gods_only": false,
+          "automatic_gods": false,
+          "implicit_gods": false,
+          "propagate_permissions": true
+        }
+      },
+      "settings": {
+        "permissionmodules": "DefaultPermissionsModule",
+        "serverside_object_permissions": true,
+        "allow_grid_gods": true,
+        "region_owner_is_god": false,
+        "region_manager_is_god": false,
+        "force_grid_gods_only": false,
+        "automatic_gods": false,
+        "implicit_gods": false,
+        "propagate_permissions": true
+      },
+      "expected": {
+        "calls": [],
+        "resolvedGod": false,
+        "thrown": null
+      }
+    },
+    {
+      "input": {
+        "name": "group-land-group-owned-bit",
+        "actorOwnsLand": false,
+        "actorIsGroupMember": true,
+        "powers": 281474976710656,
+        "actorIsEstateManager": false,
+        "actorIsEstateOwner": false,
+        "userLevel": 0,
+        "noPermissionsModule": false,
+        "landHasGroup": true,
+        "landGroupOwned": true,
+        "objects": [
+          {
+            "tag": "deeded",
+            "owner": "group",
+            "group": "group",
+            "attachment": false,
+            "offParcel": false
+          },
+          {
+            "tag": "set",
+            "owner": "stranger",
+            "group": "group",
+            "attachment": false,
+            "offParcel": false
+          },
+          {
+            "tag": "plain",
+            "owner": "stranger",
+            "group": "other",
+            "attachment": false,
+            "offParcel": false
+          }
+        ],
+        "returnType": 16,
+        "localId": 1,
+        "ownerTags": [
+          "group",
+          "stranger"
+        ],
+        "taskTags": null,
+        "settings": {
+          "permissionmodules": "DefaultPermissionsModule",
+          "serverside_object_permissions": true,
+          "allow_grid_gods": true,
+          "region_owner_is_god": false,
+          "region_manager_is_god": false,
+          "force_grid_gods_only": false,
+          "automatic_gods": false,
+          "implicit_gods": false,
+          "propagate_permissions": true
+        }
+      },
+      "settings": {
+        "permissionmodules": "DefaultPermissionsModule",
+        "serverside_object_permissions": true,
+        "allow_grid_gods": true,
+        "region_owner_is_god": false,
+        "region_manager_is_god": false,
+        "force_grid_gods_only": false,
+        "automatic_gods": false,
+        "implicit_gods": false,
+        "propagate_permissions": true
+      },
+      "expected": {
+        "calls": [],
+        "resolvedGod": false,
+        "thrown": null
+      }
+    },
+    {
+      "input": {
+        "name": "group-land-group-set-bit",
+        "actorOwnsLand": false,
+        "actorIsGroupMember": true,
+        "powers": 8589934592,
+        "actorIsEstateManager": false,
+        "actorIsEstateOwner": false,
+        "userLevel": 0,
+        "noPermissionsModule": false,
+        "landHasGroup": true,
+        "landGroupOwned": true,
+        "objects": [
+          {
+            "tag": "deeded",
+            "owner": "group",
+            "group": "group",
+            "attachment": false,
+            "offParcel": false
+          },
+          {
+            "tag": "set",
+            "owner": "stranger",
+            "group": "group",
+            "attachment": false,
+            "offParcel": false
+          },
+          {
+            "tag": "plain",
+            "owner": "stranger",
+            "group": "other",
+            "attachment": false,
+            "offParcel": false
+          }
+        ],
+        "returnType": 16,
+        "localId": 1,
+        "ownerTags": [
+          "group",
+          "stranger"
+        ],
+        "taskTags": null,
+        "settings": {
+          "permissionmodules": "DefaultPermissionsModule",
+          "serverside_object_permissions": true,
+          "allow_grid_gods": true,
+          "region_owner_is_god": false,
+          "region_manager_is_god": false,
+          "force_grid_gods_only": false,
+          "automatic_gods": false,
+          "implicit_gods": false,
+          "propagate_permissions": true
+        }
+      },
+      "settings": {
+        "permissionmodules": "DefaultPermissionsModule",
+        "serverside_object_permissions": true,
+        "allow_grid_gods": true,
+        "region_owner_is_god": false,
+        "region_manager_is_god": false,
+        "force_grid_gods_only": false,
+        "automatic_gods": false,
+        "implicit_gods": false,
+        "propagate_permissions": true
+      },
+      "expected": {
+        "calls": [],
+        "resolvedGod": false,
+        "thrown": null
+      }
+    },
+    {
+      "input": {
+        "name": "group-land-non-group-bit",
+        "actorOwnsLand": false,
+        "actorIsGroupMember": true,
+        "powers": 17179869184,
+        "actorIsEstateManager": false,
+        "actorIsEstateOwner": false,
+        "userLevel": 0,
+        "noPermissionsModule": false,
+        "landHasGroup": true,
+        "landGroupOwned": true,
+        "objects": [
+          {
+            "tag": "deeded",
+            "owner": "group",
+            "group": "group",
+            "attachment": false,
+            "offParcel": false
+          },
+          {
+            "tag": "set",
+            "owner": "stranger",
+            "group": "group",
+            "attachment": false,
+            "offParcel": false
+          },
+          {
+            "tag": "plain",
+            "owner": "stranger",
+            "group": "other",
+            "attachment": false,
+            "offParcel": false
+          }
+        ],
+        "returnType": 16,
+        "localId": 1,
+        "ownerTags": [
+          "group",
+          "stranger"
+        ],
+        "taskTags": null,
+        "settings": {
+          "permissionmodules": "DefaultPermissionsModule",
+          "serverside_object_permissions": true,
+          "allow_grid_gods": true,
+          "region_owner_is_god": false,
+          "region_manager_is_god": false,
+          "force_grid_gods_only": false,
+          "automatic_gods": false,
+          "implicit_gods": false,
+          "propagate_permissions": true
+        }
+      },
+      "settings": {
+        "permissionmodules": "DefaultPermissionsModule",
+        "serverside_object_permissions": true,
+        "allow_grid_gods": true,
+        "region_owner_is_god": false,
+        "region_manager_is_god": false,
+        "force_grid_gods_only": false,
+        "automatic_gods": false,
+        "implicit_gods": false,
+        "propagate_permissions": true
+      },
+      "expected": {
+        "calls": [
+          [
+            "00000000-0000-4000-8000-000000000046"
+          ]
+        ],
+        "resolvedGod": false,
+        "thrown": null
+      }
+    },
+    {
+      "input": {
+        "name": "group-land-all-bits",
+        "actorOwnsLand": false,
+        "actorIsGroupMember": true,
+        "powers": 281500746514432,
+        "actorIsEstateManager": false,
+        "actorIsEstateOwner": false,
+        "userLevel": 0,
+        "noPermissionsModule": false,
+        "landHasGroup": true,
+        "landGroupOwned": true,
+        "objects": [
+          {
+            "tag": "deeded",
+            "owner": "group",
+            "group": "group",
+            "attachment": false,
+            "offParcel": false
+          },
+          {
+            "tag": "set",
+            "owner": "stranger",
+            "group": "group",
+            "attachment": false,
+            "offParcel": false
+          },
+          {
+            "tag": "plain",
+            "owner": "stranger",
+            "group": "other",
+            "attachment": false,
+            "offParcel": false
+          }
+        ],
+        "returnType": 16,
+        "localId": 1,
+        "ownerTags": [
+          "group",
+          "stranger"
+        ],
+        "taskTags": null,
+        "settings": {
+          "permissionmodules": "DefaultPermissionsModule",
+          "serverside_object_permissions": true,
+          "allow_grid_gods": true,
+          "region_owner_is_god": false,
+          "region_manager_is_god": false,
+          "force_grid_gods_only": false,
+          "automatic_gods": false,
+          "implicit_gods": false,
+          "propagate_permissions": true
+        }
+      },
+      "settings": {
+        "permissionmodules": "DefaultPermissionsModule",
+        "serverside_object_permissions": true,
+        "allow_grid_gods": true,
+        "region_owner_is_god": false,
+        "region_manager_is_god": false,
+        "force_grid_gods_only": false,
+        "automatic_gods": false,
+        "implicit_gods": false,
+        "propagate_permissions": true
+      },
+      "expected": {
+        "calls": [
+          [
+            "00000000-0000-4000-8000-000000000044"
+          ],
+          [
+            "00000000-0000-4000-8000-000000000045",
+            "00000000-0000-4000-8000-000000000046"
+          ]
+        ],
+        "resolvedGod": false,
+        "thrown": null
+      }
+    },
+    {
+      "input": {
+        "name": "group-land-owned-and-set-without-nongroup",
+        "actorOwnsLand": false,
+        "actorIsGroupMember": true,
+        "powers": 281483566645248,
+        "actorIsEstateManager": false,
+        "actorIsEstateOwner": false,
+        "userLevel": 0,
+        "noPermissionsModule": false,
+        "landHasGroup": true,
+        "landGroupOwned": true,
+        "objects": [
+          {
+            "tag": "deeded",
+            "owner": "group",
+            "group": "group",
+            "attachment": false,
+            "offParcel": false
+          },
+          {
+            "tag": "set",
+            "owner": "stranger",
+            "group": "group",
+            "attachment": false,
+            "offParcel": false
+          },
+          {
+            "tag": "plain",
+            "owner": "stranger",
+            "group": "other",
+            "attachment": false,
+            "offParcel": false
+          }
+        ],
+        "returnType": 16,
+        "localId": 1,
+        "ownerTags": [
+          "group",
+          "stranger"
+        ],
+        "taskTags": null,
+        "settings": {
+          "permissionmodules": "DefaultPermissionsModule",
+          "serverside_object_permissions": true,
+          "allow_grid_gods": true,
+          "region_owner_is_god": false,
+          "region_manager_is_god": false,
+          "force_grid_gods_only": false,
+          "automatic_gods": false,
+          "implicit_gods": false,
+          "propagate_permissions": true
+        }
+      },
+      "settings": {
+        "permissionmodules": "DefaultPermissionsModule",
+        "serverside_object_permissions": true,
+        "allow_grid_gods": true,
+        "region_owner_is_god": false,
+        "region_manager_is_god": false,
+        "force_grid_gods_only": false,
+        "automatic_gods": false,
+        "implicit_gods": false,
+        "propagate_permissions": true
+      },
+      "expected": {
+        "calls": [],
+        "resolvedGod": false,
+        "thrown": null
+      }
+    },
+    {
+      "input": {
+        "name": "group-land-estate-manager-keeps-all",
+        "actorOwnsLand": false,
+        "actorIsGroupMember": false,
+        "powers": 0,
+        "actorIsEstateManager": true,
+        "actorIsEstateOwner": false,
+        "userLevel": 0,
+        "noPermissionsModule": false,
+        "landHasGroup": true,
+        "landGroupOwned": true,
+        "objects": [
+          {
+            "tag": "deeded",
+            "owner": "group",
+            "group": "group",
+            "attachment": false,
+            "offParcel": false
+          },
+          {
+            "tag": "set",
+            "owner": "stranger",
+            "group": "group",
+            "attachment": false,
+            "offParcel": false
+          },
+          {
+            "tag": "plain",
+            "owner": "stranger",
+            "group": "other",
+            "attachment": false,
+            "offParcel": false
+          }
+        ],
+        "returnType": 16,
+        "localId": 1,
+        "ownerTags": [
+          "group",
+          "stranger"
+        ],
+        "taskTags": null,
+        "settings": {
+          "permissionmodules": "DefaultPermissionsModule",
+          "serverside_object_permissions": true,
+          "allow_grid_gods": true,
+          "region_owner_is_god": false,
+          "region_manager_is_god": false,
+          "force_grid_gods_only": false,
+          "automatic_gods": false,
+          "implicit_gods": false,
+          "propagate_permissions": true
+        }
+      },
+      "settings": {
+        "permissionmodules": "DefaultPermissionsModule",
+        "serverside_object_permissions": true,
+        "allow_grid_gods": true,
+        "region_owner_is_god": false,
+        "region_manager_is_god": false,
+        "force_grid_gods_only": false,
+        "automatic_gods": false,
+        "implicit_gods": false,
+        "propagate_permissions": true
+      },
+      "expected": {
+        "calls": [
+          [
+            "00000000-0000-4000-8000-000000000044"
+          ],
+          [
+            "00000000-0000-4000-8000-000000000045",
+            "00000000-0000-4000-8000-000000000046"
+          ]
+        ],
+        "resolvedGod": false,
+        "thrown": null
+      }
+    },
+    {
+      "input": {
+        "name": "group-land-god-keeps-all",
+        "actorOwnsLand": false,
+        "actorIsGroupMember": false,
+        "powers": 0,
+        "actorIsEstateManager": false,
+        "actorIsEstateOwner": false,
+        "userLevel": 200,
+        "noPermissionsModule": false,
+        "landHasGroup": true,
+        "landGroupOwned": true,
+        "objects": [
+          {
+            "tag": "deeded",
+            "owner": "group",
+            "group": "group",
+            "attachment": false,
+            "offParcel": false
+          },
+          {
+            "tag": "set",
+            "owner": "stranger",
+            "group": "group",
+            "attachment": false,
+            "offParcel": false
+          },
+          {
+            "tag": "plain",
+            "owner": "stranger",
+            "group": "other",
+            "attachment": false,
+            "offParcel": false
+          }
+        ],
+        "returnType": 16,
+        "localId": 1,
+        "ownerTags": [
+          "group",
+          "stranger"
+        ],
+        "taskTags": null,
+        "settings": {
+          "permissionmodules": "DefaultPermissionsModule",
+          "serverside_object_permissions": true,
+          "allow_grid_gods": true,
+          "region_owner_is_god": false,
+          "region_manager_is_god": false,
+          "force_grid_gods_only": false,
+          "automatic_gods": true,
+          "implicit_gods": false,
+          "propagate_permissions": true
+        }
+      },
+      "settings": {
+        "permissionmodules": "DefaultPermissionsModule",
+        "serverside_object_permissions": true,
+        "allow_grid_gods": true,
+        "region_owner_is_god": false,
+        "region_manager_is_god": false,
+        "force_grid_gods_only": false,
+        "automatic_gods": true,
+        "implicit_gods": false,
+        "propagate_permissions": true
+      },
+      "expected": {
+        "calls": [
+          [
+            "00000000-0000-4000-8000-000000000044"
+          ],
+          [
+            "00000000-0000-4000-8000-000000000045",
+            "00000000-0000-4000-8000-000000000046"
+          ]
+        ],
+        "resolvedGod": true,
+        "thrown": null
+      }
+    },
+    {
+      "input": {
+        "name": "attachment-never-leaves-for-its-owner",
+        "actorOwnsLand": true,
+        "actorIsGroupMember": false,
+        "powers": 0,
+        "actorIsEstateManager": false,
+        "actorIsEstateOwner": false,
+        "userLevel": 0,
+        "noPermissionsModule": false,
+        "landHasGroup": true,
+        "landGroupOwned": false,
+        "objects": [
+          {
+            "tag": "attach",
+            "owner": "agent",
+            "group": null,
+            "attachment": true,
+            "offParcel": false
+          }
+        ],
+        "returnType": 16,
+        "localId": 1,
+        "ownerTags": [
+          "agent"
+        ],
+        "taskTags": null,
+        "settings": {
+          "permissionmodules": "DefaultPermissionsModule",
+          "serverside_object_permissions": true,
+          "allow_grid_gods": true,
+          "region_owner_is_god": false,
+          "region_manager_is_god": false,
+          "force_grid_gods_only": false,
+          "automatic_gods": false,
+          "implicit_gods": false,
+          "propagate_permissions": true
+        }
+      },
+      "settings": {
+        "permissionmodules": "DefaultPermissionsModule",
+        "serverside_object_permissions": true,
+        "allow_grid_gods": true,
+        "region_owner_is_god": false,
+        "region_manager_is_god": false,
+        "force_grid_gods_only": false,
+        "automatic_gods": false,
+        "implicit_gods": false,
+        "propagate_permissions": true
+      },
+      "expected": {
+        "calls": [],
+        "resolvedGod": false,
+        "thrown": null
+      }
+    },
+    {
+      "input": {
+        "name": "attachment-never-leaves-for-god",
+        "actorOwnsLand": false,
+        "actorIsGroupMember": false,
+        "powers": 0,
+        "actorIsEstateManager": false,
+        "actorIsEstateOwner": false,
+        "userLevel": 200,
+        "noPermissionsModule": false,
+        "landHasGroup": true,
+        "landGroupOwned": false,
+        "objects": [
+          {
+            "tag": "attach",
+            "owner": "agent",
+            "group": null,
+            "attachment": true,
+            "offParcel": false
+          }
+        ],
+        "returnType": 16,
+        "localId": 1,
+        "ownerTags": [
+          "agent"
+        ],
+        "taskTags": null,
+        "settings": {
+          "permissionmodules": "DefaultPermissionsModule",
+          "serverside_object_permissions": true,
+          "allow_grid_gods": true,
+          "region_owner_is_god": false,
+          "region_manager_is_god": false,
+          "force_grid_gods_only": false,
+          "automatic_gods": true,
+          "implicit_gods": false,
+          "propagate_permissions": true
+        }
+      },
+      "settings": {
+        "permissionmodules": "DefaultPermissionsModule",
+        "serverside_object_permissions": true,
+        "allow_grid_gods": true,
+        "region_owner_is_god": false,
+        "region_manager_is_god": false,
+        "force_grid_gods_only": false,
+        "automatic_gods": true,
+        "implicit_gods": false,
+        "propagate_permissions": true
+      },
+      "expected": {
+        "calls": [],
+        "resolvedGod": true,
+        "thrown": null
+      }
+    },
+    {
+      "input": {
+        "name": "minus-one-own-object-leaves",
+        "actorOwnsLand": false,
+        "actorIsGroupMember": false,
+        "powers": 0,
+        "actorIsEstateManager": false,
+        "actorIsEstateOwner": false,
+        "userLevel": 0,
+        "noPermissionsModule": false,
+        "landHasGroup": true,
+        "landGroupOwned": false,
+        "objects": [
+          {
+            "tag": "agent",
+            "owner": "agent",
+            "group": null,
+            "attachment": false,
+            "offParcel": false
+          }
+        ],
+        "returnType": 1,
+        "localId": -1,
+        "ownerTags": null,
+        "taskTags": [
+          "agent"
+        ],
+        "settings": {
+          "permissionmodules": "DefaultPermissionsModule",
+          "serverside_object_permissions": true,
+          "allow_grid_gods": true,
+          "region_owner_is_god": false,
+          "region_manager_is_god": false,
+          "force_grid_gods_only": false,
+          "automatic_gods": false,
+          "implicit_gods": false,
+          "propagate_permissions": true
+        }
+      },
+      "settings": {
+        "permissionmodules": "DefaultPermissionsModule",
+        "serverside_object_permissions": true,
+        "allow_grid_gods": true,
+        "region_owner_is_god": false,
+        "region_manager_is_god": false,
+        "force_grid_gods_only": false,
+        "automatic_gods": false,
+        "implicit_gods": false,
+        "propagate_permissions": true
+      },
+      "expected": {
+        "calls": [
+          [
+            "00000000-0000-4000-8000-000000000041"
+          ]
+        ],
+        "resolvedGod": false,
+        "thrown": null
+      }
+    },
+    {
+      "input": {
+        "name": "minus-one-stranger-object-refused",
+        "actorOwnsLand": false,
+        "actorIsGroupMember": false,
+        "powers": 0,
+        "actorIsEstateManager": false,
+        "actorIsEstateOwner": false,
+        "userLevel": 0,
+        "noPermissionsModule": false,
+        "landHasGroup": true,
+        "landGroupOwned": false,
+        "objects": [
+          {
+            "tag": "stranger",
+            "owner": "stranger",
+            "group": null,
+            "attachment": false,
+            "offParcel": false
+          }
+        ],
+        "returnType": 1,
+        "localId": -1,
+        "ownerTags": null,
+        "taskTags": [
+          "stranger"
+        ],
+        "settings": {
+          "permissionmodules": "DefaultPermissionsModule",
+          "serverside_object_permissions": true,
+          "allow_grid_gods": true,
+          "region_owner_is_god": false,
+          "region_manager_is_god": false,
+          "force_grid_gods_only": false,
+          "automatic_gods": false,
+          "implicit_gods": false,
+          "propagate_permissions": true
+        }
+      },
+      "settings": {
+        "permissionmodules": "DefaultPermissionsModule",
+        "serverside_object_permissions": true,
+        "allow_grid_gods": true,
+        "region_owner_is_god": false,
+        "region_manager_is_god": false,
+        "force_grid_gods_only": false,
+        "automatic_gods": false,
+        "implicit_gods": false,
+        "propagate_permissions": true
+      },
+      "expected": {
+        "calls": [],
+        "resolvedGod": false,
+        "thrown": "ArgumentOutOfRangeException"
+      }
+    },
+    {
+      "input": {
+        "name": "minus-one-unknown-task-skipped",
+        "actorOwnsLand": false,
+        "actorIsGroupMember": false,
+        "powers": 0,
+        "actorIsEstateManager": false,
+        "actorIsEstateOwner": false,
+        "userLevel": 0,
+        "noPermissionsModule": false,
+        "landHasGroup": true,
+        "landGroupOwned": false,
+        "objects": [
+          {
+            "tag": "agent",
+            "owner": "agent",
+            "group": null,
+            "attachment": false,
+            "offParcel": false
+          }
+        ],
+        "returnType": 1,
+        "localId": -1,
+        "ownerTags": null,
+        "taskTags": [
+          "agent",
+          "unknown"
+        ],
+        "settings": {
+          "permissionmodules": "DefaultPermissionsModule",
+          "serverside_object_permissions": true,
+          "allow_grid_gods": true,
+          "region_owner_is_god": false,
+          "region_manager_is_god": false,
+          "force_grid_gods_only": false,
+          "automatic_gods": false,
+          "implicit_gods": false,
+          "propagate_permissions": true
+        }
+      },
+      "settings": {
+        "permissionmodules": "DefaultPermissionsModule",
+        "serverside_object_permissions": true,
+        "allow_grid_gods": true,
+        "region_owner_is_god": false,
+        "region_manager_is_god": false,
+        "force_grid_gods_only": false,
+        "automatic_gods": false,
+        "implicit_gods": false,
+        "propagate_permissions": true
+      },
+      "expected": {
+        "calls": [
+          [
+            "00000000-0000-4000-8000-000000000041"
+          ]
+        ],
+        "resolvedGod": false,
+        "thrown": null
+      }
+    },
+    {
+      "input": {
+        "name": "minus-one-link-child-task-skipped",
+        "actorOwnsLand": false,
+        "actorIsGroupMember": false,
+        "powers": 0,
+        "actorIsEstateManager": false,
+        "actorIsEstateOwner": false,
+        "userLevel": 0,
+        "noPermissionsModule": false,
+        "landHasGroup": true,
+        "landGroupOwned": false,
+        "objects": [
+          {
+            "tag": "agent",
+            "owner": "agent",
+            "group": null,
+            "attachment": false,
+            "offParcel": false,
+            "child": true
+          }
+        ],
+        "returnType": 1,
+        "localId": -1,
+        "ownerTags": null,
+        "taskTags": [
+          "agentChild"
+        ],
+        "settings": {
+          "permissionmodules": "DefaultPermissionsModule",
+          "serverside_object_permissions": true,
+          "allow_grid_gods": true,
+          "region_owner_is_god": false,
+          "region_manager_is_god": false,
+          "force_grid_gods_only": false,
+          "automatic_gods": false,
+          "implicit_gods": false,
+          "propagate_permissions": true
+        }
+      },
+      "settings": {
+        "permissionmodules": "DefaultPermissionsModule",
+        "serverside_object_permissions": true,
+        "allow_grid_gods": true,
+        "region_owner_is_god": false,
+        "region_manager_is_god": false,
+        "force_grid_gods_only": false,
+        "automatic_gods": false,
+        "implicit_gods": false,
+        "propagate_permissions": true
+      },
+      "expected": {
+        "calls": [],
+        "resolvedGod": false,
+        "thrown": null
+      }
+    },
+    {
+      "input": {
+        "name": "minus-one-link-child-and-own-object",
+        "actorOwnsLand": false,
+        "actorIsGroupMember": false,
+        "powers": 0,
+        "actorIsEstateManager": false,
+        "actorIsEstateOwner": false,
+        "userLevel": 0,
+        "noPermissionsModule": false,
+        "landHasGroup": true,
+        "landGroupOwned": false,
+        "objects": [
+          {
+            "tag": "agent",
+            "owner": "agent",
+            "group": null,
+            "attachment": false,
+            "offParcel": false,
+            "child": true
+          }
+        ],
+        "returnType": 1,
+        "localId": -1,
+        "ownerTags": null,
+        "taskTags": [
+          "agentChild",
+          "agent"
+        ],
+        "settings": {
+          "permissionmodules": "DefaultPermissionsModule",
+          "serverside_object_permissions": true,
+          "allow_grid_gods": true,
+          "region_owner_is_god": false,
+          "region_manager_is_god": false,
+          "force_grid_gods_only": false,
+          "automatic_gods": false,
+          "implicit_gods": false,
+          "propagate_permissions": true
+        }
+      },
+      "settings": {
+        "permissionmodules": "DefaultPermissionsModule",
+        "serverside_object_permissions": true,
+        "allow_grid_gods": true,
+        "region_owner_is_god": false,
+        "region_manager_is_god": false,
+        "force_grid_gods_only": false,
+        "automatic_gods": false,
+        "implicit_gods": false,
+        "propagate_permissions": true
+      },
+      "expected": {
+        "calls": [
+          [
+            "00000000-0000-4000-8000-000000000041"
+          ]
+        ],
+        "resolvedGod": false,
+        "thrown": null
+      }
+    },
+    {
+      "input": {
+        "name": "minus-one-mixed-tasks",
+        "actorOwnsLand": false,
+        "actorIsGroupMember": false,
+        "powers": 0,
+        "actorIsEstateManager": false,
+        "actorIsEstateOwner": false,
+        "userLevel": 0,
+        "noPermissionsModule": false,
+        "landHasGroup": true,
+        "landGroupOwned": false,
+        "objects": [
+          {
+            "tag": "agent",
+            "owner": "agent",
+            "group": null,
+            "attachment": false,
+            "offParcel": false
+          },
+          {
+            "tag": "land",
+            "owner": "landOwner",
+            "group": null,
+            "attachment": false,
+            "offParcel": false
+          },
+          {
+            "tag": "stranger",
+            "owner": "stranger",
+            "group": null,
+            "attachment": false,
+            "offParcel": false
+          }
+        ],
+        "returnType": 1,
+        "localId": -1,
+        "ownerTags": null,
+        "taskTags": [
+          "agent",
+          "stranger",
+          "unknown"
+        ],
+        "settings": {
+          "permissionmodules": "DefaultPermissionsModule",
+          "serverside_object_permissions": true,
+          "allow_grid_gods": true,
+          "region_owner_is_god": false,
+          "region_manager_is_god": false,
+          "force_grid_gods_only": false,
+          "automatic_gods": false,
+          "implicit_gods": false,
+          "propagate_permissions": true
+        }
+      },
+      "settings": {
+        "permissionmodules": "DefaultPermissionsModule",
+        "serverside_object_permissions": true,
+        "allow_grid_gods": true,
+        "region_owner_is_god": false,
+        "region_manager_is_god": false,
+        "force_grid_gods_only": false,
+        "automatic_gods": false,
+        "implicit_gods": false,
+        "propagate_permissions": true
+      },
+      "expected": {
+        "calls": [
+          [
+            "00000000-0000-4000-8000-000000000041"
+          ]
+        ],
+        "resolvedGod": false,
+        "thrown": "ArgumentOutOfRangeException"
+      }
+    },
+    {
+      "input": {
+        "name": "minus-one-wrong-type-refused",
+        "actorOwnsLand": false,
+        "actorIsGroupMember": false,
+        "powers": 0,
+        "actorIsEstateManager": false,
+        "actorIsEstateOwner": false,
+        "userLevel": 0,
+        "noPermissionsModule": false,
+        "landHasGroup": true,
+        "landGroupOwned": false,
+        "objects": [
+          {
+            "tag": "agent",
+            "owner": "agent",
+            "group": null,
+            "attachment": false,
+            "offParcel": false
+          }
+        ],
+        "returnType": 2,
+        "localId": -1,
+        "ownerTags": null,
+        "taskTags": [
+          "agent"
+        ],
+        "settings": {
+          "permissionmodules": "DefaultPermissionsModule",
+          "serverside_object_permissions": true,
+          "allow_grid_gods": true,
+          "region_owner_is_god": false,
+          "region_manager_is_god": false,
+          "force_grid_gods_only": false,
+          "automatic_gods": false,
+          "implicit_gods": false,
+          "propagate_permissions": true
+        }
+      },
+      "settings": {
+        "permissionmodules": "DefaultPermissionsModule",
+        "serverside_object_permissions": true,
+        "allow_grid_gods": true,
+        "region_owner_is_god": false,
+        "region_manager_is_god": false,
+        "force_grid_gods_only": false,
+        "automatic_gods": false,
+        "implicit_gods": false,
+        "propagate_permissions": true
+      },
+      "expected": {
+        "calls": [],
+        "resolvedGod": false,
+        "thrown": null
+      }
+    },
+    {
+      "input": {
+        "name": "minus-one-off-parcel-object-refused",
+        "actorOwnsLand": false,
+        "actorIsGroupMember": false,
+        "powers": 0,
+        "actorIsEstateManager": false,
+        "actorIsEstateOwner": false,
+        "userLevel": 0,
+        "noPermissionsModule": false,
+        "landHasGroup": true,
+        "landGroupOwned": false,
+        "objects": [
+          {
+            "tag": "off",
+            "owner": "stranger",
+            "group": null,
+            "attachment": false,
+            "offParcel": true
+          }
+        ],
+        "returnType": 1,
+        "localId": -1,
+        "ownerTags": null,
+        "taskTags": [
+          "off"
+        ],
+        "settings": {
+          "permissionmodules": "DefaultPermissionsModule",
+          "serverside_object_permissions": true,
+          "allow_grid_gods": true,
+          "region_owner_is_god": false,
+          "region_manager_is_god": false,
+          "force_grid_gods_only": false,
+          "automatic_gods": false,
+          "implicit_gods": false,
+          "propagate_permissions": true
+        }
+      },
+      "settings": {
+        "permissionmodules": "DefaultPermissionsModule",
+        "serverside_object_permissions": true,
+        "allow_grid_gods": true,
+        "region_owner_is_god": false,
+        "region_manager_is_god": false,
+        "force_grid_gods_only": false,
+        "automatic_gods": false,
+        "implicit_gods": false,
+        "propagate_permissions": true
+      },
+      "expected": {
+        "calls": [],
+        "resolvedGod": false,
+        "thrown": "ArgumentOutOfRangeException"
+      }
+    },
+    {
+      "input": {
+        "name": "minus-one-own-object-off-parcel-leaves",
+        "actorOwnsLand": false,
+        "actorIsGroupMember": false,
+        "powers": 0,
+        "actorIsEstateManager": false,
+        "actorIsEstateOwner": false,
+        "userLevel": 0,
+        "noPermissionsModule": false,
+        "landHasGroup": true,
+        "landGroupOwned": false,
+        "objects": [
+          {
+            "tag": "offown",
+            "owner": "agent",
+            "group": null,
+            "attachment": false,
+            "offParcel": true
+          }
+        ],
+        "returnType": 1,
+        "localId": -1,
+        "ownerTags": null,
+        "taskTags": [
+          "offown"
+        ],
+        "settings": {
+          "permissionmodules": "DefaultPermissionsModule",
+          "serverside_object_permissions": true,
+          "allow_grid_gods": true,
+          "region_owner_is_god": false,
+          "region_manager_is_god": false,
+          "force_grid_gods_only": false,
+          "automatic_gods": false,
+          "implicit_gods": false,
+          "propagate_permissions": true
+        }
+      },
+      "settings": {
+        "permissionmodules": "DefaultPermissionsModule",
+        "serverside_object_permissions": true,
+        "allow_grid_gods": true,
+        "region_owner_is_god": false,
+        "region_manager_is_god": false,
+        "force_grid_gods_only": false,
+        "automatic_gods": false,
+        "implicit_gods": false,
+        "propagate_permissions": true
+      },
+      "expected": {
+        "calls": [
+          [
+            "00000000-0000-4000-8000-000000000049"
+          ]
+        ],
+        "resolvedGod": false,
+        "thrown": null
+      }
+    },
+    {
+      "input": {
+        "name": "minus-one-group-land-deeded",
+        "actorOwnsLand": false,
+        "actorIsGroupMember": true,
+        "powers": 281474976710656,
+        "actorIsEstateManager": false,
+        "actorIsEstateOwner": false,
+        "userLevel": 0,
+        "noPermissionsModule": false,
+        "landHasGroup": true,
+        "landGroupOwned": true,
+        "objects": [
+          {
+            "tag": "deeded",
+            "owner": "group",
+            "group": "group",
+            "attachment": false,
+            "offParcel": false
+          }
+        ],
+        "returnType": 1,
+        "localId": -1,
+        "ownerTags": null,
+        "taskTags": [
+          "deeded"
+        ],
+        "settings": {
+          "permissionmodules": "DefaultPermissionsModule",
+          "serverside_object_permissions": true,
+          "allow_grid_gods": true,
+          "region_owner_is_god": false,
+          "region_manager_is_god": false,
+          "force_grid_gods_only": false,
+          "automatic_gods": false,
+          "implicit_gods": false,
+          "propagate_permissions": true
+        }
+      },
+      "settings": {
+        "permissionmodules": "DefaultPermissionsModule",
+        "serverside_object_permissions": true,
+        "allow_grid_gods": true,
+        "region_owner_is_god": false,
+        "region_manager_is_god": false,
+        "force_grid_gods_only": false,
+        "automatic_gods": false,
+        "implicit_gods": false,
+        "propagate_permissions": true
+      },
+      "expected": {
+        "calls": [],
+        "resolvedGod": false,
+        "thrown": "ArgumentOutOfRangeException"
+      }
+    },
+    {
+      "input": {
+        "name": "minus-one-two-owners-one-kept",
+        "actorOwnsLand": false,
+        "actorIsGroupMember": false,
+        "powers": 0,
+        "actorIsEstateManager": false,
+        "actorIsEstateOwner": false,
+        "userLevel": 0,
+        "noPermissionsModule": false,
+        "landHasGroup": true,
+        "landGroupOwned": false,
+        "objects": [
+          {
+            "tag": "agent",
+            "owner": "agent",
+            "group": null,
+            "attachment": false,
+            "offParcel": false
+          },
+          {
+            "tag": "land",
+            "owner": "landOwner",
+            "group": null,
+            "attachment": false,
+            "offParcel": false
+          },
+          {
+            "tag": "stranger",
+            "owner": "stranger",
+            "group": null,
+            "attachment": false,
+            "offParcel": false
+          }
+        ],
+        "returnType": 1,
+        "localId": -1,
+        "ownerTags": null,
+        "taskTags": [
+          "agent",
+          "land"
+        ],
+        "settings": {
+          "permissionmodules": "DefaultPermissionsModule",
+          "serverside_object_permissions": true,
+          "allow_grid_gods": true,
+          "region_owner_is_god": false,
+          "region_manager_is_god": false,
+          "force_grid_gods_only": false,
+          "automatic_gods": false,
+          "implicit_gods": false,
+          "propagate_permissions": true
+        }
+      },
+      "settings": {
+        "permissionmodules": "DefaultPermissionsModule",
+        "serverside_object_permissions": true,
+        "allow_grid_gods": true,
+        "region_owner_is_god": false,
+        "region_manager_is_god": false,
+        "force_grid_gods_only": false,
+        "automatic_gods": false,
+        "implicit_gods": false,
+        "propagate_permissions": true
+      },
+      "expected": {
+        "calls": [
+          [
+            "00000000-0000-4000-8000-000000000041"
+          ]
+        ],
+        "resolvedGod": false,
+        "thrown": "ArgumentOutOfRangeException"
+      }
+    },
+    {
+      "input": {
+        "name": "minus-one-refused-then-kept",
+        "actorOwnsLand": false,
+        "actorIsGroupMember": false,
+        "powers": 0,
+        "actorIsEstateManager": false,
+        "actorIsEstateOwner": false,
+        "userLevel": 0,
+        "noPermissionsModule": false,
+        "landHasGroup": true,
+        "landGroupOwned": false,
+        "objects": [
+          {
+            "tag": "agent",
+            "owner": "agent",
+            "group": null,
+            "attachment": false,
+            "offParcel": false
+          },
+          {
+            "tag": "land",
+            "owner": "landOwner",
+            "group": null,
+            "attachment": false,
+            "offParcel": false
+          },
+          {
+            "tag": "stranger",
+            "owner": "stranger",
+            "group": null,
+            "attachment": false,
+            "offParcel": false
+          }
+        ],
+        "returnType": 1,
+        "localId": -1,
+        "ownerTags": null,
+        "taskTags": [
+          "stranger",
+          "agent"
+        ],
+        "settings": {
+          "permissionmodules": "DefaultPermissionsModule",
+          "serverside_object_permissions": true,
+          "allow_grid_gods": true,
+          "region_owner_is_god": false,
+          "region_manager_is_god": false,
+          "force_grid_gods_only": false,
+          "automatic_gods": false,
+          "implicit_gods": false,
+          "propagate_permissions": true
+        }
+      },
+      "settings": {
+        "permissionmodules": "DefaultPermissionsModule",
+        "serverside_object_permissions": true,
+        "allow_grid_gods": true,
+        "region_owner_is_god": false,
+        "region_manager_is_god": false,
+        "force_grid_gods_only": false,
+        "automatic_gods": false,
+        "implicit_gods": false,
+        "propagate_permissions": true
+      },
+      "expected": {
+        "calls": [],
+        "resolvedGod": false,
+        "thrown": "ArgumentOutOfRangeException"
+      }
+    },
+    {
+      "input": {
+        "name": "bypass-parcel-branch-keeps",
+        "actorOwnsLand": false,
+        "actorIsGroupMember": false,
+        "powers": 0,
+        "actorIsEstateManager": false,
+        "actorIsEstateOwner": false,
+        "userLevel": 0,
+        "noPermissionsModule": false,
+        "landHasGroup": true,
+        "landGroupOwned": false,
+        "objects": [
+          {
+            "tag": "land",
+            "owner": "landOwner",
+            "group": null,
+            "attachment": false,
+            "offParcel": false
+          }
+        ],
+        "returnType": 2,
+        "localId": 1,
+        "ownerTags": null,
+        "taskTags": null,
+        "settings": {
+          "permissionmodules": "DefaultPermissionsModule",
+          "serverside_object_permissions": false,
+          "allow_grid_gods": true,
+          "region_owner_is_god": false,
+          "region_manager_is_god": false,
+          "force_grid_gods_only": false,
+          "automatic_gods": false,
+          "implicit_gods": false,
+          "propagate_permissions": true
+        }
+      },
+      "settings": {
+        "permissionmodules": "DefaultPermissionsModule",
+        "serverside_object_permissions": false,
+        "allow_grid_gods": true,
+        "region_owner_is_god": false,
+        "region_manager_is_god": false,
+        "force_grid_gods_only": false,
+        "automatic_gods": false,
+        "implicit_gods": false,
+        "propagate_permissions": true
+      },
+      "expected": {
+        "calls": [
+          [
+            "00000000-0000-4000-8000-000000000042"
+          ]
+        ],
+        "resolvedGod": false,
+        "thrown": null
+      }
+    },
+    {
+      "input": {
+        "name": "bypass-minus-one-keeps",
+        "actorOwnsLand": false,
+        "actorIsGroupMember": false,
+        "powers": 0,
+        "actorIsEstateManager": false,
+        "actorIsEstateOwner": false,
+        "userLevel": 0,
+        "noPermissionsModule": false,
+        "landHasGroup": true,
+        "landGroupOwned": false,
+        "objects": [
+          {
+            "tag": "stranger",
+            "owner": "stranger",
+            "group": null,
+            "attachment": false,
+            "offParcel": false
+          }
+        ],
+        "returnType": 1,
+        "localId": -1,
+        "ownerTags": null,
+        "taskTags": [
+          "stranger"
+        ],
+        "settings": {
+          "permissionmodules": "DefaultPermissionsModule",
+          "serverside_object_permissions": false,
+          "allow_grid_gods": true,
+          "region_owner_is_god": false,
+          "region_manager_is_god": false,
+          "force_grid_gods_only": false,
+          "automatic_gods": false,
+          "implicit_gods": false,
+          "propagate_permissions": true
+        }
+      },
+      "settings": {
+        "permissionmodules": "DefaultPermissionsModule",
+        "serverside_object_permissions": false,
+        "allow_grid_gods": true,
+        "region_owner_is_god": false,
+        "region_manager_is_god": false,
+        "force_grid_gods_only": false,
+        "automatic_gods": false,
+        "implicit_gods": false,
+        "propagate_permissions": true
+      },
+      "expected": {
+        "calls": [
+          [
+            "00000000-0000-4000-8000-000000000043"
+          ]
+        ],
+        "resolvedGod": false,
+        "thrown": null
+      }
+    },
+    {
+      "input": {
+        "name": "no-permissions-module-parcel-branch",
+        "actorOwnsLand": false,
+        "actorIsGroupMember": false,
+        "powers": 0,
+        "actorIsEstateManager": false,
+        "actorIsEstateOwner": false,
+        "userLevel": 0,
+        "noPermissionsModule": true,
+        "landHasGroup": true,
+        "landGroupOwned": false,
+        "objects": [
+          {
+            "tag": "land",
+            "owner": "landOwner",
+            "group": null,
+            "attachment": false,
+            "offParcel": false
+          }
+        ],
+        "returnType": 2,
+        "localId": 1,
+        "ownerTags": null,
+        "taskTags": null,
+        "settings": {
+          "permissionmodules": "DefaultPermissionsModule",
+          "serverside_object_permissions": true,
+          "allow_grid_gods": true,
+          "region_owner_is_god": false,
+          "region_manager_is_god": false,
+          "force_grid_gods_only": false,
+          "automatic_gods": false,
+          "implicit_gods": false,
+          "propagate_permissions": true
+        }
+      },
+      "settings": {
+        "permissionmodules": "DefaultPermissionsModule",
+        "serverside_object_permissions": true,
+        "allow_grid_gods": true,
+        "region_owner_is_god": false,
+        "region_manager_is_god": false,
+        "force_grid_gods_only": false,
+        "automatic_gods": false,
+        "implicit_gods": false,
+        "propagate_permissions": true
+      },
+      "expected": {
+        "calls": [
+          [
+            "00000000-0000-4000-8000-000000000042"
+          ]
+        ],
+        "resolvedGod": false,
+        "thrown": null
+      }
+    },
+    {
+      "input": {
+        "name": "no-permissions-module-minus-one",
+        "actorOwnsLand": false,
+        "actorIsGroupMember": false,
+        "powers": 0,
+        "actorIsEstateManager": false,
+        "actorIsEstateOwner": false,
+        "userLevel": 0,
+        "noPermissionsModule": true,
+        "landHasGroup": true,
+        "landGroupOwned": false,
+        "objects": [
+          {
+            "tag": "stranger",
+            "owner": "stranger",
+            "group": null,
+            "attachment": false,
+            "offParcel": false
+          }
+        ],
+        "returnType": 1,
+        "localId": -1,
+        "ownerTags": null,
+        "taskTags": [
+          "stranger"
+        ],
+        "settings": {
+          "permissionmodules": "DefaultPermissionsModule",
+          "serverside_object_permissions": true,
+          "allow_grid_gods": true,
+          "region_owner_is_god": false,
+          "region_manager_is_god": false,
+          "force_grid_gods_only": false,
+          "automatic_gods": false,
+          "implicit_gods": false,
+          "propagate_permissions": true
+        }
+      },
+      "settings": {
+        "permissionmodules": "DefaultPermissionsModule",
+        "serverside_object_permissions": true,
+        "allow_grid_gods": true,
+        "region_owner_is_god": false,
+        "region_manager_is_god": false,
+        "force_grid_gods_only": false,
+        "automatic_gods": false,
+        "implicit_gods": false,
+        "propagate_permissions": true
+      },
+      "expected": {
+        "calls": [
+          [
+            "00000000-0000-4000-8000-000000000043"
+          ]
+        ],
+        "resolvedGod": false,
+        "thrown": null
+      }
+    }
+  ]
+}

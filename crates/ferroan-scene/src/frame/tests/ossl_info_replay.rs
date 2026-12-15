@@ -57,6 +57,10 @@ const OSSL_INFO_ROOT: u128 = 0x531_0001;
 const OSSL_INFO_CHILD: u128 = 0x531_0002;
 const OSSL_INFO_ITEM: u128 = 0x531_0010;
 const OSSL_INFO_OWNER: u128 = 0x531_0020;
+/// The creator the gate's item test carries (Q533's review round): the
+/// script item row's own creator, and the uuid a grant names beside it.
+const OSSL_INFO_CREATOR: u128 = 0x531_0030;
+const OSSL_INFO_GRANT_OTHER: u128 = 0x531_0031;
 
 /// The recording's sections, in the order the oracle runs them.
 const OSSL_INFO_SECTIONS: [&str; 18] = [
@@ -477,6 +481,28 @@ fn ossl_info_part(uuid: Uuid, owner: Uuid, flags: u32, item: Option<u128>) -> Ob
         row.running = true;
         part.items.push(row);
     }
+    part
+}
+
+/// One stored part whose script item row carries the creator the OSSL gate's
+/// `Creators_` grant reads (Q533's review round): the row the pin's
+/// `OsslItem` names — `m_host?.Inventory?.GetInventoryItem(m_itemID)`,
+/// `LSLSystemAPI.cs` 11746 at Pin10 — with its `CreatorIdentification` text
+/// set as the pin's `TaskInventoryItem.CreatorID` carries it, and the row's
+/// owner its creator, as the gate oracle's `creators-ok` row carries it
+/// (`fixtures/ossl-gate/cases.txt`): the creator-equals-owner pair the
+/// pin's `creator != owner && Modify` branch then stands aside for.
+fn ossl_info_gated_part(uuid: Uuid, owner: Uuid, item: u128, creator: Uuid) -> ObjectPart {
+    let mut part = crate::xml::blank_part();
+    part.uuid = uuid;
+    part.owner_id = owner;
+    let mut row = crate::xml::blank_item(1);
+    row.item_id = Uuid::from_u128(item);
+    row.inv_type = INV_TYPE_LSL;
+    row.creator_id = creator.to_string();
+    row.owner_id = creator;
+    row.running = true;
+    part.items.push(row);
     part
 }
 
@@ -1105,6 +1131,82 @@ fn the_owner_uuid_grant_reads_the_calling_part() {
     // The grant names another uuid: the caller fails the list, the ceiling
     // refuses the High test, and the answer is the empty string.
     let (outcome, notes) = ossl_info_start(&frame(grant(other)), root, Uuid::nil(), source);
+    assert!(
+        matches!(outcome, RegionScriptOutcome::Started { .. }),
+        "the refused call was stopped: {outcome:?}"
+    );
+    let says = ossl_info_says(&notes);
+    assert_eq!(
+        says.len(),
+        1,
+        "the refused run said {} lines, not one",
+        says.len()
+    );
+    assert_eq!(
+        says[0].message, b"type []",
+        "the refused call did not answer the empty string"
+    );
+}
+
+/// The pin's `OsslItem` on the engine-type read (Q533's review round, on
+/// Q531's handler): the gate's creator grant reads the script's own
+/// inventory row through the region start — the production path, the drive's
+/// context carrying the item (Q476) — so a `Creators_` line naming the row's
+/// creator answers the engine's type, and one naming another answers the
+/// empty string exactly as the pin's refusal does (`LSLSystemAPI.cs` 11829-
+/// 11835, `OsslGate.cs` 242-243 at Pin10). A handler that kept `item: None`
+/// fails the first: the null item refuses the creator grant, and the pin's
+/// own `Test` reads `item.CreatorID` where Ferroan would read nothing.
+#[test]
+fn the_creators_grant_reads_the_scripts_item_end_to_end() {
+    let creator = Uuid::from_u128(OSSL_INFO_CREATOR);
+    let other = Uuid::from_u128(OSSL_INFO_GRANT_OTHER);
+    let source = "default\n\
+        {\n\
+            state_entry()\n\
+            {\n\
+                llSay(0, \"type [\" + osGetPhysicsEngineType() + \"]\");\n\
+            }\n\
+        }\n";
+    let root = Uuid::from_u128(OSSL_INFO_ROOT);
+    let owner = Uuid::from_u128(OSSL_INFO_OWNER);
+
+    let frame = |line: Uuid| {
+        let ini = format!(
+            "[Startup]\nphysics = Jolt\n[OSSL]\nCreators_osGetPhysicsEngineType = {line}\n"
+        );
+        ossl_info_frame(
+            &ini,
+            vec![ossl_info_group(vec![ossl_info_gated_part(
+                root,
+                owner,
+                OSSL_INFO_ITEM,
+                creator,
+            )])],
+        )
+    };
+
+    // The grant names the row's creator: the call runs and answers the type.
+    let (outcome, notes) = ossl_info_start(&frame(creator), root, Uuid::nil(), source);
+    assert!(
+        matches!(outcome, RegionScriptOutcome::Started { .. }),
+        "the granted call was stopped: {outcome:?}"
+    );
+    let says = ossl_info_says(&notes);
+    assert_eq!(
+        says.len(),
+        1,
+        "the granted run said {} lines, not one",
+        says.len()
+    );
+    assert_eq!(
+        says[0].message, b"type [Jolt]",
+        "the granted call did not answer the engine's type"
+    );
+
+    // The grant names another uuid: the row's creator fails the list and
+    // the non-throwing refusal answers the empty string.
+    let (outcome, notes) = ossl_info_start(&frame(other), root, Uuid::nil(), source);
     assert!(
         matches!(outcome, RegionScriptOutcome::Started { .. }),
         "the refused call was stopped: {outcome:?}"
