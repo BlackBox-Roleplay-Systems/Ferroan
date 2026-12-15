@@ -3777,10 +3777,13 @@ mod tests {
         harness.finish().await.unwrap();
     }
 
-    /// The next `AlertMessage` datagram on a socket, its body decoded. The
-    /// loop reads and drops every other packet: an arrival's land packets
-    /// and the throttle's retransmits share the socket with the alert.
-    async fn recv_alert_text(socket: &tokio::net::UdpSocket) -> String {
+    /// The next `AlertMessage` datagram on a socket: the decoded text plus
+    /// the wire header the fixture records beside every alert line — the
+    /// reliability and zero-code bits, the `AlertInfo` block count and the
+    /// packet's own id. The loop reads and drops every other packet: an
+    /// arrival's land packets and the throttle's retransmits share the
+    /// socket with the alert.
+    async fn recv_alert(socket: &tokio::net::UdpSocket) -> (String, bool, bool, usize, MsgId) {
         use ferroan_protocol::msgs::AlertMessage;
         tokio::time::timeout(Duration::from_secs(10), async {
             let mut bytes = [0; 4096];
@@ -3789,12 +3792,52 @@ mod tests {
                 let packet = parse_packet(&bytes[..len]).unwrap();
                 if packet.id == AlertMessage::ID {
                     let alert = packet.decode::<AlertMessage>().unwrap();
-                    return ferroan_protocol::field_str(&alert.alert_data.message);
+                    return (
+                        ferroan_protocol::field_str(&alert.alert_data.message),
+                        packet.reliable(),
+                        packet.flags & ferroan_protocol::PacketFlags::ZEROCODED != 0,
+                        alert.alert_info.len(),
+                        packet.id,
+                    );
                 }
             }
         })
         .await
         .expect("the case answers with an alert")
+    }
+
+    /// The alert header the fixture's line for `case` records: the packet
+    /// id, the reliability and zero-code bits and the `AlertInfo` block
+    /// count, parsed off the line rather than substring-matched.
+    fn fixture_alert_header(recording: &str, case: &str) -> (u16, bool, bool, usize) {
+        let line = recording
+            .lines()
+            .find(|line| line.starts_with(&format!("case {case} ")))
+            .unwrap_or_else(|| panic!("the fixture has no case {case}"));
+        let field = |key: &str| {
+            line.split_whitespace()
+                .find_map(|word| word.strip_prefix(key))
+                .unwrap_or_else(|| panic!("{case}: the line has no {key} field"))
+        };
+        (
+            field("id=").parse().expect("the id parses"),
+            field("reliable=") == "true",
+            field("zerocoded=") == "true",
+            field("info=").parse().expect("the count parses"),
+        )
+    }
+
+    /// One received alert's header against the fixture's line for `case`:
+    /// the reliability and zero-code bits, the `AlertInfo` count and the
+    /// packet id the recording carries for that alert.
+    fn assert_alert_header(recording: &str, case: &str, wire: (bool, bool, usize, MsgId)) {
+        let (want_id, want_reliable, want_zerocoded, want_info) =
+            fixture_alert_header(recording, case);
+        let (reliable, zerocoded, info, id) = wire;
+        assert_eq!(reliable, want_reliable, "{case}: the reliability bit");
+        assert_eq!(zerocoded, want_zerocoded, "{case}: the zero-code bit");
+        assert_eq!(info, want_info, "{case}: the AlertInfo count");
+        assert_eq!(MsgId::Low(want_id), id, "{case}: the packet id");
     }
 
     /// Q740: the (260) `refreshmapvisibility` packet's whole path — the
@@ -3831,12 +3874,24 @@ mod tests {
         message.agent_data.agent_id = owner.agent_id;
         message.agent_data.session_id = owner.session_id;
         send(&socket, &message, 3).await;
-        assert_eq!(recv_alert_text(&socket).await, "Terrain map generated");
+        let (text, reliable, zerocoded, info, id) = recv_alert(&socket).await;
+        assert_eq!(text, "Terrain map generated");
+        assert_alert_header(
+            include_str!("../../../fixtures/map-refresh/cases.txt"),
+            "success-first",
+            (reliable, zerocoded, info, id),
+        );
 
         send(&socket, &message, 4).await;
+        let (text, reliable, zerocoded, info, id) = recv_alert(&socket).await;
         assert_eq!(
-            recv_alert_text(&socket).await,
+            text,
             "Please wait at least 2 minutes between map generation commands"
+        );
+        assert_alert_header(
+            include_str!("../../../fixtures/map-refresh/cases.txt"),
+            "immediate-second",
+            (reliable, zerocoded, info, id),
         );
         harness.finish().await.unwrap();
     }
@@ -3928,17 +3983,23 @@ mod tests {
         message.agent_data.agent_id = owner.agent_id;
         message.agent_data.session_id = owner.session_id;
         send(&socket, &message, 3).await;
-        assert_eq!(
-            recv_alert_text(&socket).await,
-            "Terrain map generator not avaiable"
+        let (text, reliable, zerocoded, info, id) = recv_alert(&socket).await;
+        assert_eq!(text, "Terrain map generator not avaiable");
+        assert_alert_header(
+            include_str!("../../../fixtures/map-refresh/cases.txt"),
+            "module-absent",
+            (reliable, zerocoded, info, id),
         );
         // The misspelling is the text: a second command inside the wait the
         // first did not start still answers the missing module, 11293 before
-        // 11305.
+        // 11305 — the same row's answer, header included.
         send(&socket, &message, 4).await;
-        assert_eq!(
-            recv_alert_text(&socket).await,
-            "Terrain map generator not avaiable"
+        let (text, reliable, zerocoded, info, id) = recv_alert(&socket).await;
+        assert_eq!(text, "Terrain map generator not avaiable");
+        assert_alert_header(
+            include_str!("../../../fixtures/map-refresh/cases.txt"),
+            "module-absent",
+            (reliable, zerocoded, info, id),
         );
         harness.finish().await.unwrap();
     }
@@ -4016,10 +4077,21 @@ mod tests {
                 text,
                 "{name}: the field read"
             );
-            // The header the pin wrote: the `AlertMessage` template's own.
-            for header in ["id=134", "reliable=true", "zerocoded=false", "info=0"] {
-                assert!(line.contains(header), "{name}: the header's {header}");
-            }
+            // The header the pin wrote: the `AlertMessage` template's own,
+            // parsed off the line — the end-to-end tests compare the wire's
+            // own header against these same fields, case by case.
+            let (id, reliable, zerocoded, info) = fixture_alert_header(recording, name);
+            assert_eq!(id, 134, "{name}: the packet id");
+            assert!(reliable, "{name}: the reliability bit");
+            assert!(!zerocoded, "{name}: the zero-code bit");
+            assert_eq!(info, 0, "{name}: the AlertInfo count");
+            // The packet the client builds carries the empty AlertInfo the
+            // recording's count is.
+            assert_eq!(
+                ferroan_client::alert_message(text).alert_info.len(),
+                info,
+                "{name}: the builder's AlertInfo count"
+            );
         }
         assert_eq!(alerts, 13, "the fixture's alert rows");
     }
