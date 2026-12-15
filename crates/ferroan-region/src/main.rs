@@ -1983,6 +1983,22 @@ async fn load_terrain(config: &RegionConfig) -> Result<Option<Arc<TerrainFrame>>
         .wait()
         .await
         .map_err(|error| RunError::Terrain(error.to_string()))?;
+    // The region's grid identity (Q544): `Scene.cs` 948 builds
+    // `SceneGridInfo` from the region's config and `RegionInfo.ServerURI`
+    // before the first script, and the six `osGet*` grid getters read it.
+    // The frame resolved the config side at open with an empty server URI;
+    // the region installs the resolved pair — the same server tree the
+    // frame's own resolution and `RegionConfig.grid_home` read — before
+    // logins, as the pin's constructor runs before the first script.
+    frame
+        .set_grid_info(ferroan_scene::grid_info::GridInfo::from_config(
+            &config.server,
+            &config.server_uri,
+        ))
+        .map_err(|error| RunError::Terrain(error.to_string()))?
+        .wait()
+        .await
+        .map_err(|error| RunError::Terrain(error.to_string()))?;
     frame
         .set_interest(
             config.objects_culling_by_distance,
@@ -4977,6 +4993,164 @@ mod tests {
         let bare_terrain = load_terrain(&bare_config).await.unwrap().unwrap();
         assert!(!bare_terrain.has_map());
         assert_eq!(bare_terrain.parcels().unwrap().parcels().len(), 1);
+    }
+
+    /// The Q544 install test's script: the name and the two URIs, said in
+    /// one fixed order under a ceiling that lets the gated calls through.
+    const WIRING_SCRIPT: &str = concat!(
+        "default\n{\n    state_entry()\n    {\n",
+        "        llSay(0, \"name=[\" + osGetGridName() + \"]\");\n",
+        "        llSay(0, \"home=[\" + osGetGridHomeURI() + \"]\");\n",
+        "        llSay(0, \"gatekeeper=[\" + osGetGridGatekeeperURI() + \"]\");\n",
+        "    }\n}\n",
+    );
+
+    /// Q544: the region installs the resolved grid identity at load — the
+    /// production half of `Scene.cs` 948. The frame's own open-time
+    /// resolution runs with an empty default URI, so without this install a
+    /// running region answers both URI getters the empty string; only this
+    /// wiring carries the region's config tree and the server URI the
+    /// region builds to the frame. The test drives the getters from a real
+    /// script through `start_region_script`, the region start's own entry,
+    /// and pins the name the region's config holds and the two URIs the
+    /// server URI's normalization makes.
+    #[tokio::test]
+    async fn the_region_installs_the_grid_identity_at_load() {
+        // Seed a SQLite store the way the region's backup writer saves one:
+        // a single part holding a single LSL item, so `load_terrain` loads
+        // the group and the frame holds the item the script start re-reads.
+        // The row is exactly what the scene replay's `grid_part` builds —
+        // the item id, the inventory type and the running flag — and the
+        // start drives the same three ids the replay drives.
+        let dir = ferroan_testkit::TempDir::new("ferroan-region-grid-wiring");
+        let path = dir.path().join("store.db");
+        let connection = format!("Data Source={};Version=3", path.display());
+        let region_id = Uuid::parse_str("54400054-4400-4000-8000-000000000544").unwrap();
+        let part_id = Uuid::from_u128(0x5440_0001);
+        let item_id = Uuid::from_u128(0x5440_0011);
+        let asset_id = Uuid::parse_str("00000000-0000-0000-0000-000005440007").unwrap();
+        {
+            // The schema-store fixture, copied the way the environment tests
+            // copy it: the migrations and object tables exist, so `Pool::open`
+            // passes its schema check and `save_groups` writes into a ready
+            // store. The fixture's own rows belong to other region ids, and
+            // the load below filters on this test's.
+            std::fs::copy(
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../fixtures/regionstore/settings.db"),
+                &path,
+            )
+            .unwrap();
+            let pool =
+                ferroan_db::Pool::open(ferroan_db::Backend::Sqlite, &connection, &["RegionStore"])
+                    .await
+                    .unwrap();
+            let mut part = ferroan_scene::blank_part();
+            part.uuid = part_id;
+            let mut row = ferroan_scene::blank_item(1);
+            row.item_id = item_id;
+            row.inv_type = ferroan_scene::INV_TYPE_LSL;
+            row.running = true;
+            part.items.push(row);
+            ferroan_scene::save_groups(
+                &pool,
+                region_id,
+                &[ferroan_scene::ObjectGroup {
+                    from_item_id: Uuid::nil(),
+                    rez_parameter: None,
+                    parts: vec![part],
+                }],
+            )
+            .await
+            .unwrap();
+            pool.close().await;
+        }
+        // The connection string carries `;`, which the ini reader ends a
+        // value at outside a quote, so the value is quoted the way the
+        // store-bearing inis above quote theirs.
+        let server = Config::parse(&format!(
+            "[Network]\nhttp_listener_port=9100\nbind_ip_address=127.0.0.2\n\
+             [GridService]\nGridServerURI=http://127.0.0.1:8003\n\
+             [PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n\
+             [GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n\
+             [Map]\nGenerateMaptiles=false\n\
+             [DatabaseService]\nConnectionString=\"{connection}\"\n\
+             [OSSL]\nOSFunctionThreatLevel = Moderate\n\
+             [GridInfo]\nGridName = Region Installed Grid\n"
+        ))
+        .unwrap();
+        let regions = Config::parse(
+            "[Ferroan Test]\nRegionUUID=54400054-4400-4000-8000-000000000544\n\
+             Location=1000,1001\nInternalAddress=127.0.0.1\nInternalPort=9100\n\
+             ExternalHostName=127.0.0.1\n",
+        )
+        .unwrap();
+        let config = RegionConfig::from_configs(&server, &regions).unwrap();
+        // The store resolution the ini above must produce: a SQLite
+        // connection with no provider is the object store (`config.rs`'s
+        // `provider_kind`), which is what carries the seeded group into the
+        // frame.
+        assert!(config.object_store.is_some());
+        // The server URI the region builds from its own `ExternalHostName`
+        // and listener port (`config.rs` 550), trailing slash and all — the
+        // slash the `OSHHTPHost` normalization cuts.
+        assert_eq!(config.server_uri, "http://127.0.0.1:9100/");
+        let frame = load_terrain(&config).await.unwrap().unwrap();
+        let item = ferroan_scene::RegionScriptItem {
+            item_id,
+            part_id,
+            asset_id,
+        };
+        // The std channel the frame's own request plumbing carries: the
+        // sink runs on the script thread and the test drains it after the
+        // start's reply, with a timeout that shrinks once the first note
+        // lands.
+        let (tx, rx) = std::sync::mpsc::channel();
+        let sink: ferroan_scene::RegionSink = Box::new(move |note| {
+            let _ = tx.send(note);
+        });
+        let outcome = frame
+            .start_region_script(
+                item,
+                WIRING_SCRIPT.as_bytes(),
+                true,
+                sink,
+                ferroan_scene::EngineLayout::new("InWorldz.Phlox"),
+            )
+            .expect("the frame is running")
+            .wait()
+            .await
+            .expect("the frame answered");
+        assert!(
+            matches!(outcome, ferroan_scene::RegionScriptOutcome::Started { .. }),
+            "the wiring script did not start: {outcome:?}"
+        );
+        let mut says = Vec::new();
+        let mut wait = Duration::from_secs(60);
+        while let Ok(note) = rx.recv_timeout(wait) {
+            if let ferroan_scene::RegionNote::Says(driven) = note {
+                says.extend(driven);
+            }
+            wait = Duration::from_millis(250);
+        }
+        let lines: Vec<(i32, String)> = says
+            .iter()
+            .map(|say| {
+                (
+                    say.channel,
+                    String::from_utf8_lossy(&say.message).into_owned(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            lines,
+            vec![
+                (0, "name=[Region Installed Grid]".to_owned()),
+                (0, "home=[http://127.0.0.1:9100]".to_owned()),
+                (0, "gatekeeper=[http://127.0.0.1:9100]".to_owned()),
+            ],
+            "the region did not install the resolved grid identity"
+        );
     }
 
     /// Q625: the instant-message region id is the region's own even when no
