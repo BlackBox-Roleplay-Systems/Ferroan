@@ -9811,6 +9811,44 @@ mod link_runtime_tests {
         // A uuid no layer holds still answers `None`.
         assert!(scene.speaker(Uuid::from_u128(0x5730_02FF)).is_none());
     }
+
+    /// A hidden stored part's say reaches nobody even after the resolution
+    /// widened (Q450b): the stored layer of [`Self::local_of_uuid`] carries
+    /// the same `hidden` check the speaker lookup carried before it, so a
+    /// removed part answers `None` exactly as it did — the widening to the
+    /// runtime set changed nothing about it, and a removed group's runtime
+    /// members leave `runtime.parts` with the removal, so no layer resolves
+    /// a removed part after it either.
+    #[test]
+    fn a_hidden_stored_part_speaks_to_nobody() {
+        let (scene, _root_id, _child_id, solo_id) = scene_with_linkset_and_solo();
+
+        // The solo speaks before its removal: the admitted part is what the
+        // stored layer holds, and the region start's says rode it.
+        assert!(
+            scene.speaker(Uuid::from_u128(3)).is_some(),
+            "the admitted solo speaks before its removal"
+        );
+        assert!(scene.remove_group(solo_id), "the solo's group is removed");
+
+        // The hidden part answers `None`: its uuid still resolves through
+        // the stored map, and the hidden check refuses it — the same answer
+        // the pre-Q450b lookup gave for it.
+        assert!(
+            scene.speaker(Uuid::from_u128(3)).is_none(),
+            "the hidden solo speaks to nobody"
+        );
+
+        // The rest of the scene is untouched by the removal.
+        assert!(
+            scene.speaker(Uuid::from_u128(1)).is_some(),
+            "the root speaks"
+        );
+        assert!(
+            scene.speaker(Uuid::from_u128(2)).is_some(),
+            "the child speaks"
+        );
+    }
 }
 
 #[cfg(test)]
