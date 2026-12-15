@@ -462,6 +462,16 @@ static class Program
         // saturating (int) cast and Skia's size handling make pathological:
         // past the int range and at or below zero, where the metrics answer
         // as at size 1 and the measurement answers 0.
+        //
+        // Then the seven repeated-glyph runs at the sizes where this font's
+        // hinted advance is not the single rounding of the scaled one. Each
+        // separates the two-step rule string_size implements from a rule that
+        // rounds once, and together they separate it from every one-rounding
+        // variant: `cccc` at 10 and `EEEE` at 72 answer 4 pixels past a single
+        // rounding per glyph, `A-B-C-D-E` at 18 answers 3 pixels short of a
+        // ceiling, and `???` at 16, `---` at 18 and `UUU` at 28 each land on a
+        // 26.6 value whose 64th is exactly a half pixel, which rounds up and
+        // not to even.
         var cases = new List<object>
         {
             StringSizeCase(module, fileFace, "hello-14", "Hello", FontFamily, 14),
@@ -475,14 +485,21 @@ static class Program
             StringSizeCase(module, fileFace, "huge-size", "Hello", FontFamily, 2000000000),
             StringSizeCase(module, fileFace, "negative-size", "Hello", FontFamily, -5),
             StringSizeCase(module, fileFace, "zero-size", "Hello", FontFamily, 0),
+            StringSizeCase(module, fileFace, "cccc-10", "cccc", FontFamily, 10),
+            StringSizeCase(module, fileFace, "uuu-28", "UUU", FontFamily, 28),
+            StringSizeCase(module, fileFace, "question-16", "???", FontFamily, 16),
+            StringSizeCase(module, fileFace, "hyphen-18", "---", FontFamily, 18),
+            StringSizeCase(module, fileFace, "quote-20", "'''", FontFamily, 20),
+            StringSizeCase(module, fileFace, "lettered-hyphens-18", "A-B-C-D-E", FontFamily, 18),
+            StringSizeCase(module, fileFace, "eeee-72", "EEEE", FontFamily, 72),
         };
 
-        // The metrics the y size is built from, at the sizes the cases use,
+        // The metrics the y size is built from, at every size the cases use,
         // over the committed file's typeface: Ascent is negative, Descent
         // positive, Spacing Descent - Ascent, all linear in the size and, at
         // a size at or below zero, the size-1 values.
         var metrics = new List<object>();
-        foreach (int size in new[] { 1, 14, 24, 32, 48 })
+        foreach (int size in new[] { 1, 10, 14, 16, 18, 20, 24, 28, 32, 48, 72 })
         {
             using var skFont = new SKFont(fileFace, size);
             SKFontMetrics m = skFont.Metrics;
@@ -500,7 +517,7 @@ static class Program
         }
 
         // The MeasureText probes: the hinted widths the recorded sizes are
-        // built from and the unhinted sums the rounded-advance rule is read
+        // built from and the unhinted sums the two-step advance rule is read
         // against, over whole strings at the two sizes the cases measure.
         var measure = new List<object>();
         foreach (int size in new[] { 14, 24 })
@@ -519,18 +536,43 @@ static class Program
             }
         }
 
+        // The same two columns over the seven repeated-glyph runs at their own
+        // sizes, so each recorded case's width arrives with the unhinted sum
+        // the rule is read against beside it.
+        var repeated = new (string Text, int Size)[]
+        {
+            ("cccc", 10), ("UUU", 28), ("???", 16), ("---", 18),
+            ("'''", 20), ("A-B-C-D-E", 18), ("EEEE", 72),
+        };
+        foreach ((string text, int size) in repeated)
+        {
+            using var hinted = new SKFont(fileFace, size);
+            using var unhinted = new SKFont(fileFace, size) { Hinting = SKFontHinting.None };
+            measure.Add(new Dictionary<string, object>
+            {
+                ["font_size"] = size,
+                ["text"] = text,
+                ["width"] = (double)hinted.MeasureText(text),
+                ["unhinted_width"] = (double)unhinted.MeasureText(text),
+            });
+        }
+
         // The per-glyph probes: every glyph the recorded case and probe
-        // texts name, at all four sizes the string-size cases use, hinted
-        // beside unhinted. The rounded-advance rule string_size implements
-        // is that the hinted width is the rounded unhinted one per glyph;
-        // whole strings only show the rule's sum, this section shows it per
-        // glyph and at the sizes the metrics section records.
+        // texts name, at all ten sizes the string-size cases use, hinted beside
+        // unhinted. The two-step rule string_size implements is that the
+        // hinted width is the 26.6 rounding of the scaled advance and then the
+        // whole-pixel rounding of that; whole strings only show the rule's
+        // sum, this section shows it per glyph and at every size the metrics
+        // section records. A single rounding of the unhinted width answers
+        // differently at six of the ten sizes, so the section is what tells
+        // the two rules apart glyph by glyph.
         var perGlyph = new List<object>();
         // Every glyph the recorded case and probe texts name: "Hello",
-        // "One\nTwo\nThree", "a\r\nb", "ab\n", "WWWWWWWWWW", "iii" and the
-        // probe texts "AV", "To", "yo", "We", "AVWA", distinct, upper first.
-        const string Glyphs = "AHOVTWabehilnorwy";
-        foreach (int size in new[] { 14, 24, 32, 48 })
+        // "One\nTwo\nThree", "a\r\nb", "ab\n", "WWWWWWWWWW", "iii", the seven
+        // repeated-glyph runs and the probe texts "AV", "To", "yo", "We",
+        // "AVWA", distinct, upper first.
+        const string Glyphs = "ABCDUHOVTWEabcehilnorwy?-'";
+        foreach (int size in new[] { 10, 14, 16, 18, 20, 24, 28, 32, 48, 72 })
         {
             using var hinted = new SKFont(fileFace, size);
             using var unhinted = new SKFont(fileFace, size) { Hinting = SKFontHinting.None };

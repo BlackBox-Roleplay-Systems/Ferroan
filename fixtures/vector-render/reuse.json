@@ -199,6 +199,62 @@
         "font_size": 0,
         "x": 0,
         "y": 1
+      },
+      {
+        "name": "cccc-10",
+        "text": "cccc",
+        "font_name": "DejaVu Sans",
+        "font_size": 10,
+        "x": 24,
+        "y": 11
+      },
+      {
+        "name": "uuu-28",
+        "text": "UUU",
+        "font_name": "DejaVu Sans",
+        "font_size": 28,
+        "x": 63,
+        "y": 32
+      },
+      {
+        "name": "question-16",
+        "text": "???",
+        "font_name": "DejaVu Sans",
+        "font_size": 16,
+        "x": 27,
+        "y": 18
+      },
+      {
+        "name": "hyphen-18",
+        "text": "---",
+        "font_name": "DejaVu Sans",
+        "font_size": 18,
+        "x": 21,
+        "y": 20
+      },
+      {
+        "name": "quote-20",
+        "text": "\u0027\u0027\u0027",
+        "font_name": "DejaVu Sans",
+        "font_size": 20,
+        "x": 18,
+        "y": 23
+      },
+      {
+        "name": "lettered-hyphens-18",
+        "text": "A-B-C-D-E",
+        "font_name": "DejaVu Sans",
+        "font_size": 18,
+        "x": 90,
+        "y": 20
+      },
+      {
+        "name": "eeee-72",
+        "text": "EEEE",
+        "font_name": "DejaVu Sans",
+        "font_size": 72,
+        "x": 184,
+        "y": 83
       }
     ],
     "metrics": [
@@ -213,6 +269,16 @@
         "spacing": 1.1640625
       },
       {
+        "font_size": 10,
+        "ascent": -9.2822265625,
+        "descent": 2.3583984375,
+        "top": -12.32421875,
+        "bottom": 4.62890625,
+        "x_height": 5,
+        "cap_height": 7,
+        "spacing": 11.640625
+      },
+      {
         "font_size": 14,
         "ascent": -12.9951171875,
         "descent": 3.3017578125,
@@ -223,6 +289,36 @@
         "spacing": 16.296875
       },
       {
+        "font_size": 16,
+        "ascent": -14.8515625,
+        "descent": 3.7734375,
+        "top": -19.71875,
+        "bottom": 7.40625,
+        "x_height": 9,
+        "cap_height": 12,
+        "spacing": 18.625
+      },
+      {
+        "font_size": 18,
+        "ascent": -16.7080078125,
+        "descent": 4.2451171875,
+        "top": -22.18359375,
+        "bottom": 8.33203125,
+        "x_height": 10,
+        "cap_height": 13,
+        "spacing": 20.953125
+      },
+      {
+        "font_size": 20,
+        "ascent": -18.564453125,
+        "descent": 4.716796875,
+        "top": -24.6484375,
+        "bottom": 9.2578125,
+        "x_height": 11,
+        "cap_height": 15,
+        "spacing": 23.28125
+      },
+      {
         "font_size": 24,
         "ascent": -22.27734375,
         "descent": 5.66015625,
@@ -231,6 +327,16 @@
         "x_height": 13,
         "cap_height": 18,
         "spacing": 27.9375
+      },
+      {
+        "font_size": 28,
+        "ascent": -25.990234375,
+        "descent": 6.603515625,
+        "top": -34.5078125,
+        "bottom": 12.9609375,
+        "x_height": 15,
+        "cap_height": 20,
+        "spacing": 32.59375
       },
       {
         "font_size": 32,
@@ -251,6 +357,16 @@
         "x_height": 26,
         "cap_height": 35,
         "spacing": 55.875
+      },
+      {
+        "font_size": 72,
+        "ascent": -66.83203125,
+        "descent": 16.98046875,
+        "top": -88.734375,
+        "bottom": 33.328125,
+        "x_height": 39,
+        "cap_height": 52,
+        "spacing": 83.8125
       }
     ],
     "measure_text": [
@@ -361,14 +477,236 @@
         "text": "",
         "width": 0,
         "unhinted_width": 0
+      },
+      {
+        "font_size": 10,
+        "text": "cccc",
+        "width": 24,
+        "unhinted_width": 21.9921875
+      },
+      {
+        "font_size": 28,
+        "text": "UUU",
+        "width": 63,
+        "unhinted_width": 61.482421875
+      },
+      {
+        "font_size": 16,
+        "text": "???",
+        "width": 27,
+        "unhinted_width": 25.4765625
+      },
+      {
+        "font_size": 18,
+        "text": "---",
+        "width": 21,
+        "unhinted_width": 19.4853515625
+      },
+      {
+        "font_size": 20,
+        "text": "\u0027\u0027\u0027",
+        "width": 18,
+        "unhinted_width": 16.494140625
+      },
+      {
+        "font_size": 18,
+        "text": "A-B-C-D-E",
+        "width": 90,
+        "unhinted_width": 88.4443359375
+      },
+      {
+        "font_size": 72,
+        "text": "EEEE",
+        "width": 184,
+        "unhinted_width": 181.96875
       }
     ],
     "per_glyph": [
       {
         "char": "A",
+        "font_size": 10,
+        "width": 7,
+        "unhinted_width": 6.8408203125
+      },
+      {
+        "char": "B",
+        "font_size": 10,
+        "width": 7,
+        "unhinted_width": 6.8603515625
+      },
+      {
+        "char": "C",
+        "font_size": 10,
+        "width": 7,
+        "unhinted_width": 6.982421875
+      },
+      {
+        "char": "D",
+        "font_size": 10,
+        "width": 8,
+        "unhinted_width": 7.7001953125
+      },
+      {
+        "char": "U",
+        "font_size": 10,
+        "width": 7,
+        "unhinted_width": 7.3193359375
+      },
+      {
+        "char": "H",
+        "font_size": 10,
+        "width": 8,
+        "unhinted_width": 7.51953125
+      },
+      {
+        "char": "O",
+        "font_size": 10,
+        "width": 8,
+        "unhinted_width": 7.87109375
+      },
+      {
+        "char": "V",
+        "font_size": 10,
+        "width": 7,
+        "unhinted_width": 6.8408203125
+      },
+      {
+        "char": "T",
+        "font_size": 10,
+        "width": 6,
+        "unhinted_width": 6.1083984375
+      },
+      {
+        "char": "W",
+        "font_size": 10,
+        "width": 10,
+        "unhinted_width": 9.8876953125
+      },
+      {
+        "char": "E",
+        "font_size": 10,
+        "width": 6,
+        "unhinted_width": 6.318359375
+      },
+      {
+        "char": "a",
+        "font_size": 10,
+        "width": 6,
+        "unhinted_width": 6.1279296875
+      },
+      {
+        "char": "b",
+        "font_size": 10,
+        "width": 6,
+        "unhinted_width": 6.34765625
+      },
+      {
+        "char": "c",
+        "font_size": 10,
+        "width": 6,
+        "unhinted_width": 5.498046875
+      },
+      {
+        "char": "e",
+        "font_size": 10,
+        "width": 6,
+        "unhinted_width": 6.15234375
+      },
+      {
+        "char": "h",
+        "font_size": 10,
+        "width": 6,
+        "unhinted_width": 6.337890625
+      },
+      {
+        "char": "i",
+        "font_size": 10,
+        "width": 3,
+        "unhinted_width": 2.7783203125
+      },
+      {
+        "char": "l",
+        "font_size": 10,
+        "width": 3,
+        "unhinted_width": 2.7783203125
+      },
+      {
+        "char": "n",
+        "font_size": 10,
+        "width": 6,
+        "unhinted_width": 6.337890625
+      },
+      {
+        "char": "o",
+        "font_size": 10,
+        "width": 6,
+        "unhinted_width": 6.1181640625
+      },
+      {
+        "char": "r",
+        "font_size": 10,
+        "width": 4,
+        "unhinted_width": 4.111328125
+      },
+      {
+        "char": "w",
+        "font_size": 10,
+        "width": 8,
+        "unhinted_width": 8.1787109375
+      },
+      {
+        "char": "y",
+        "font_size": 10,
+        "width": 6,
+        "unhinted_width": 5.91796875
+      },
+      {
+        "char": "?",
+        "font_size": 10,
+        "width": 5,
+        "unhinted_width": 5.3076171875
+      },
+      {
+        "char": "-",
+        "font_size": 10,
+        "width": 4,
+        "unhinted_width": 3.6083984375
+      },
+      {
+        "char": "\u0027",
+        "font_size": 10,
+        "width": 3,
+        "unhinted_width": 2.7490234375
+      },
+      {
+        "char": "A",
         "font_size": 14,
         "width": 10,
         "unhinted_width": 9.5771484375
+      },
+      {
+        "char": "B",
+        "font_size": 14,
+        "width": 10,
+        "unhinted_width": 9.6044921875
+      },
+      {
+        "char": "C",
+        "font_size": 14,
+        "width": 10,
+        "unhinted_width": 9.775390625
+      },
+      {
+        "char": "D",
+        "font_size": 14,
+        "width": 11,
+        "unhinted_width": 10.7802734375
+      },
+      {
+        "char": "U",
+        "font_size": 14,
+        "width": 10,
+        "unhinted_width": 10.2470703125
       },
       {
         "char": "H",
@@ -401,6 +739,12 @@
         "unhinted_width": 13.8427734375
       },
       {
+        "char": "E",
+        "font_size": 14,
+        "width": 9,
+        "unhinted_width": 8.845703125
+      },
+      {
         "char": "a",
         "font_size": 14,
         "width": 9,
@@ -411,6 +755,12 @@
         "font_size": 14,
         "width": 9,
         "unhinted_width": 8.88671875
+      },
+      {
+        "char": "c",
+        "font_size": 14,
+        "width": 8,
+        "unhinted_width": 7.697265625
       },
       {
         "char": "e",
@@ -467,10 +817,520 @@
         "unhinted_width": 8.28515625
       },
       {
+        "char": "?",
+        "font_size": 14,
+        "width": 7,
+        "unhinted_width": 7.4306640625
+      },
+      {
+        "char": "-",
+        "font_size": 14,
+        "width": 5,
+        "unhinted_width": 5.0517578125
+      },
+      {
+        "char": "\u0027",
+        "font_size": 14,
+        "width": 4,
+        "unhinted_width": 3.8486328125
+      },
+      {
+        "char": "A",
+        "font_size": 16,
+        "width": 11,
+        "unhinted_width": 10.9453125
+      },
+      {
+        "char": "B",
+        "font_size": 16,
+        "width": 11,
+        "unhinted_width": 10.9765625
+      },
+      {
+        "char": "C",
+        "font_size": 16,
+        "width": 11,
+        "unhinted_width": 11.171875
+      },
+      {
+        "char": "D",
+        "font_size": 16,
+        "width": 12,
+        "unhinted_width": 12.3203125
+      },
+      {
+        "char": "U",
+        "font_size": 16,
+        "width": 12,
+        "unhinted_width": 11.7109375
+      },
+      {
+        "char": "H",
+        "font_size": 16,
+        "width": 12,
+        "unhinted_width": 12.03125
+      },
+      {
+        "char": "O",
+        "font_size": 16,
+        "width": 13,
+        "unhinted_width": 12.59375
+      },
+      {
+        "char": "V",
+        "font_size": 16,
+        "width": 11,
+        "unhinted_width": 10.9453125
+      },
+      {
+        "char": "T",
+        "font_size": 16,
+        "width": 10,
+        "unhinted_width": 9.7734375
+      },
+      {
+        "char": "W",
+        "font_size": 16,
+        "width": 16,
+        "unhinted_width": 15.8203125
+      },
+      {
+        "char": "E",
+        "font_size": 16,
+        "width": 10,
+        "unhinted_width": 10.109375
+      },
+      {
+        "char": "a",
+        "font_size": 16,
+        "width": 10,
+        "unhinted_width": 9.8046875
+      },
+      {
+        "char": "b",
+        "font_size": 16,
+        "width": 10,
+        "unhinted_width": 10.15625
+      },
+      {
+        "char": "c",
+        "font_size": 16,
+        "width": 9,
+        "unhinted_width": 8.796875
+      },
+      {
+        "char": "e",
+        "font_size": 16,
+        "width": 10,
+        "unhinted_width": 9.84375
+      },
+      {
+        "char": "h",
+        "font_size": 16,
+        "width": 10,
+        "unhinted_width": 10.140625
+      },
+      {
+        "char": "i",
+        "font_size": 16,
+        "width": 4,
+        "unhinted_width": 4.4453125
+      },
+      {
+        "char": "l",
+        "font_size": 16,
+        "width": 4,
+        "unhinted_width": 4.4453125
+      },
+      {
+        "char": "n",
+        "font_size": 16,
+        "width": 10,
+        "unhinted_width": 10.140625
+      },
+      {
+        "char": "o",
+        "font_size": 16,
+        "width": 10,
+        "unhinted_width": 9.7890625
+      },
+      {
+        "char": "r",
+        "font_size": 16,
+        "width": 7,
+        "unhinted_width": 6.578125
+      },
+      {
+        "char": "w",
+        "font_size": 16,
+        "width": 13,
+        "unhinted_width": 13.0859375
+      },
+      {
+        "char": "y",
+        "font_size": 16,
+        "width": 9,
+        "unhinted_width": 9.46875
+      },
+      {
+        "char": "?",
+        "font_size": 16,
+        "width": 9,
+        "unhinted_width": 8.4921875
+      },
+      {
+        "char": "-",
+        "font_size": 16,
+        "width": 6,
+        "unhinted_width": 5.7734375
+      },
+      {
+        "char": "\u0027",
+        "font_size": 16,
+        "width": 4,
+        "unhinted_width": 4.3984375
+      },
+      {
+        "char": "A",
+        "font_size": 18,
+        "width": 12,
+        "unhinted_width": 12.3134765625
+      },
+      {
+        "char": "B",
+        "font_size": 18,
+        "width": 12,
+        "unhinted_width": 12.3486328125
+      },
+      {
+        "char": "C",
+        "font_size": 18,
+        "width": 13,
+        "unhinted_width": 12.568359375
+      },
+      {
+        "char": "D",
+        "font_size": 18,
+        "width": 14,
+        "unhinted_width": 13.8603515625
+      },
+      {
+        "char": "U",
+        "font_size": 18,
+        "width": 13,
+        "unhinted_width": 13.1748046875
+      },
+      {
+        "char": "H",
+        "font_size": 18,
+        "width": 14,
+        "unhinted_width": 13.53515625
+      },
+      {
+        "char": "O",
+        "font_size": 18,
+        "width": 14,
+        "unhinted_width": 14.16796875
+      },
+      {
+        "char": "V",
+        "font_size": 18,
+        "width": 12,
+        "unhinted_width": 12.3134765625
+      },
+      {
+        "char": "T",
+        "font_size": 18,
+        "width": 11,
+        "unhinted_width": 10.9951171875
+      },
+      {
+        "char": "W",
+        "font_size": 18,
+        "width": 18,
+        "unhinted_width": 17.7978515625
+      },
+      {
+        "char": "E",
+        "font_size": 18,
+        "width": 11,
+        "unhinted_width": 11.373046875
+      },
+      {
+        "char": "a",
+        "font_size": 18,
+        "width": 11,
+        "unhinted_width": 11.0302734375
+      },
+      {
+        "char": "b",
+        "font_size": 18,
+        "width": 11,
+        "unhinted_width": 11.42578125
+      },
+      {
+        "char": "c",
+        "font_size": 18,
+        "width": 10,
+        "unhinted_width": 9.896484375
+      },
+      {
+        "char": "e",
+        "font_size": 18,
+        "width": 11,
+        "unhinted_width": 11.07421875
+      },
+      {
+        "char": "h",
+        "font_size": 18,
+        "width": 11,
+        "unhinted_width": 11.408203125
+      },
+      {
+        "char": "i",
+        "font_size": 18,
+        "width": 5,
+        "unhinted_width": 5.0009765625
+      },
+      {
+        "char": "l",
+        "font_size": 18,
+        "width": 5,
+        "unhinted_width": 5.0009765625
+      },
+      {
+        "char": "n",
+        "font_size": 18,
+        "width": 11,
+        "unhinted_width": 11.408203125
+      },
+      {
+        "char": "o",
+        "font_size": 18,
+        "width": 11,
+        "unhinted_width": 11.0126953125
+      },
+      {
+        "char": "r",
+        "font_size": 18,
+        "width": 7,
+        "unhinted_width": 7.400390625
+      },
+      {
+        "char": "w",
+        "font_size": 18,
+        "width": 15,
+        "unhinted_width": 14.7216796875
+      },
+      {
+        "char": "y",
+        "font_size": 18,
+        "width": 11,
+        "unhinted_width": 10.65234375
+      },
+      {
+        "char": "?",
+        "font_size": 18,
+        "width": 10,
+        "unhinted_width": 9.5537109375
+      },
+      {
+        "char": "-",
+        "font_size": 18,
+        "width": 7,
+        "unhinted_width": 6.4951171875
+      },
+      {
+        "char": "\u0027",
+        "font_size": 18,
+        "width": 5,
+        "unhinted_width": 4.9482421875
+      },
+      {
+        "char": "A",
+        "font_size": 20,
+        "width": 14,
+        "unhinted_width": 13.681640625
+      },
+      {
+        "char": "B",
+        "font_size": 20,
+        "width": 14,
+        "unhinted_width": 13.720703125
+      },
+      {
+        "char": "C",
+        "font_size": 20,
+        "width": 14,
+        "unhinted_width": 13.96484375
+      },
+      {
+        "char": "D",
+        "font_size": 20,
+        "width": 15,
+        "unhinted_width": 15.400390625
+      },
+      {
+        "char": "U",
+        "font_size": 20,
+        "width": 15,
+        "unhinted_width": 14.638671875
+      },
+      {
+        "char": "H",
+        "font_size": 20,
+        "width": 15,
+        "unhinted_width": 15.0390625
+      },
+      {
+        "char": "O",
+        "font_size": 20,
+        "width": 16,
+        "unhinted_width": 15.7421875
+      },
+      {
+        "char": "V",
+        "font_size": 20,
+        "width": 14,
+        "unhinted_width": 13.681640625
+      },
+      {
+        "char": "T",
+        "font_size": 20,
+        "width": 12,
+        "unhinted_width": 12.216796875
+      },
+      {
+        "char": "W",
+        "font_size": 20,
+        "width": 20,
+        "unhinted_width": 19.775390625
+      },
+      {
+        "char": "E",
+        "font_size": 20,
+        "width": 13,
+        "unhinted_width": 12.63671875
+      },
+      {
+        "char": "a",
+        "font_size": 20,
+        "width": 12,
+        "unhinted_width": 12.255859375
+      },
+      {
+        "char": "b",
+        "font_size": 20,
+        "width": 13,
+        "unhinted_width": 12.6953125
+      },
+      {
+        "char": "c",
+        "font_size": 20,
+        "width": 11,
+        "unhinted_width": 10.99609375
+      },
+      {
+        "char": "e",
+        "font_size": 20,
+        "width": 12,
+        "unhinted_width": 12.3046875
+      },
+      {
+        "char": "h",
+        "font_size": 20,
+        "width": 13,
+        "unhinted_width": 12.67578125
+      },
+      {
+        "char": "i",
+        "font_size": 20,
+        "width": 6,
+        "unhinted_width": 5.556640625
+      },
+      {
+        "char": "l",
+        "font_size": 20,
+        "width": 6,
+        "unhinted_width": 5.556640625
+      },
+      {
+        "char": "n",
+        "font_size": 20,
+        "width": 13,
+        "unhinted_width": 12.67578125
+      },
+      {
+        "char": "o",
+        "font_size": 20,
+        "width": 12,
+        "unhinted_width": 12.236328125
+      },
+      {
+        "char": "r",
+        "font_size": 20,
+        "width": 8,
+        "unhinted_width": 8.22265625
+      },
+      {
+        "char": "w",
+        "font_size": 20,
+        "width": 16,
+        "unhinted_width": 16.357421875
+      },
+      {
+        "char": "y",
+        "font_size": 20,
+        "width": 12,
+        "unhinted_width": 11.8359375
+      },
+      {
+        "char": "?",
+        "font_size": 20,
+        "width": 11,
+        "unhinted_width": 10.615234375
+      },
+      {
+        "char": "-",
+        "font_size": 20,
+        "width": 7,
+        "unhinted_width": 7.216796875
+      },
+      {
+        "char": "\u0027",
+        "font_size": 20,
+        "width": 6,
+        "unhinted_width": 5.498046875
+      },
+      {
         "char": "A",
         "font_size": 24,
         "width": 16,
         "unhinted_width": 16.41796875
+      },
+      {
+        "char": "B",
+        "font_size": 24,
+        "width": 16,
+        "unhinted_width": 16.46484375
+      },
+      {
+        "char": "C",
+        "font_size": 24,
+        "width": 17,
+        "unhinted_width": 16.7578125
+      },
+      {
+        "char": "D",
+        "font_size": 24,
+        "width": 18,
+        "unhinted_width": 18.48046875
+      },
+      {
+        "char": "U",
+        "font_size": 24,
+        "width": 18,
+        "unhinted_width": 17.56640625
       },
       {
         "char": "H",
@@ -503,6 +1363,12 @@
         "unhinted_width": 23.73046875
       },
       {
+        "char": "E",
+        "font_size": 24,
+        "width": 15,
+        "unhinted_width": 15.1640625
+      },
+      {
         "char": "a",
         "font_size": 24,
         "width": 15,
@@ -513,6 +1379,12 @@
         "font_size": 24,
         "width": 15,
         "unhinted_width": 15.234375
+      },
+      {
+        "char": "c",
+        "font_size": 24,
+        "width": 13,
+        "unhinted_width": 13.1953125
       },
       {
         "char": "e",
@@ -569,10 +1441,208 @@
         "unhinted_width": 14.203125
       },
       {
+        "char": "?",
+        "font_size": 24,
+        "width": 13,
+        "unhinted_width": 12.73828125
+      },
+      {
+        "char": "-",
+        "font_size": 24,
+        "width": 9,
+        "unhinted_width": 8.66015625
+      },
+      {
+        "char": "\u0027",
+        "font_size": 24,
+        "width": 7,
+        "unhinted_width": 6.59765625
+      },
+      {
+        "char": "A",
+        "font_size": 28,
+        "width": 19,
+        "unhinted_width": 19.154296875
+      },
+      {
+        "char": "B",
+        "font_size": 28,
+        "width": 19,
+        "unhinted_width": 19.208984375
+      },
+      {
+        "char": "C",
+        "font_size": 28,
+        "width": 20,
+        "unhinted_width": 19.55078125
+      },
+      {
+        "char": "D",
+        "font_size": 28,
+        "width": 22,
+        "unhinted_width": 21.560546875
+      },
+      {
+        "char": "U",
+        "font_size": 28,
+        "width": 21,
+        "unhinted_width": 20.494140625
+      },
+      {
+        "char": "H",
+        "font_size": 28,
+        "width": 21,
+        "unhinted_width": 21.0546875
+      },
+      {
+        "char": "O",
+        "font_size": 28,
+        "width": 22,
+        "unhinted_width": 22.0390625
+      },
+      {
+        "char": "V",
+        "font_size": 28,
+        "width": 19,
+        "unhinted_width": 19.154296875
+      },
+      {
+        "char": "T",
+        "font_size": 28,
+        "width": 17,
+        "unhinted_width": 17.103515625
+      },
+      {
+        "char": "W",
+        "font_size": 28,
+        "width": 28,
+        "unhinted_width": 27.685546875
+      },
+      {
+        "char": "E",
+        "font_size": 28,
+        "width": 18,
+        "unhinted_width": 17.69140625
+      },
+      {
+        "char": "a",
+        "font_size": 28,
+        "width": 17,
+        "unhinted_width": 17.158203125
+      },
+      {
+        "char": "b",
+        "font_size": 28,
+        "width": 18,
+        "unhinted_width": 17.7734375
+      },
+      {
+        "char": "c",
+        "font_size": 28,
+        "width": 15,
+        "unhinted_width": 15.39453125
+      },
+      {
+        "char": "e",
+        "font_size": 28,
+        "width": 17,
+        "unhinted_width": 17.2265625
+      },
+      {
+        "char": "h",
+        "font_size": 28,
+        "width": 18,
+        "unhinted_width": 17.74609375
+      },
+      {
+        "char": "i",
+        "font_size": 28,
+        "width": 8,
+        "unhinted_width": 7.779296875
+      },
+      {
+        "char": "l",
+        "font_size": 28,
+        "width": 8,
+        "unhinted_width": 7.779296875
+      },
+      {
+        "char": "n",
+        "font_size": 28,
+        "width": 18,
+        "unhinted_width": 17.74609375
+      },
+      {
+        "char": "o",
+        "font_size": 28,
+        "width": 17,
+        "unhinted_width": 17.130859375
+      },
+      {
+        "char": "r",
+        "font_size": 28,
+        "width": 12,
+        "unhinted_width": 11.51171875
+      },
+      {
+        "char": "w",
+        "font_size": 28,
+        "width": 23,
+        "unhinted_width": 22.900390625
+      },
+      {
+        "char": "y",
+        "font_size": 28,
+        "width": 17,
+        "unhinted_width": 16.5703125
+      },
+      {
+        "char": "?",
+        "font_size": 28,
+        "width": 15,
+        "unhinted_width": 14.861328125
+      },
+      {
+        "char": "-",
+        "font_size": 28,
+        "width": 10,
+        "unhinted_width": 10.103515625
+      },
+      {
+        "char": "\u0027",
+        "font_size": 28,
+        "width": 8,
+        "unhinted_width": 7.697265625
+      },
+      {
         "char": "A",
         "font_size": 32,
         "width": 22,
         "unhinted_width": 21.890625
+      },
+      {
+        "char": "B",
+        "font_size": 32,
+        "width": 22,
+        "unhinted_width": 21.953125
+      },
+      {
+        "char": "C",
+        "font_size": 32,
+        "width": 22,
+        "unhinted_width": 22.34375
+      },
+      {
+        "char": "D",
+        "font_size": 32,
+        "width": 25,
+        "unhinted_width": 24.640625
+      },
+      {
+        "char": "U",
+        "font_size": 32,
+        "width": 23,
+        "unhinted_width": 23.421875
       },
       {
         "char": "H",
@@ -605,6 +1675,12 @@
         "unhinted_width": 31.640625
       },
       {
+        "char": "E",
+        "font_size": 32,
+        "width": 20,
+        "unhinted_width": 20.21875
+      },
+      {
         "char": "a",
         "font_size": 32,
         "width": 20,
@@ -615,6 +1691,12 @@
         "font_size": 32,
         "width": 20,
         "unhinted_width": 20.3125
+      },
+      {
+        "char": "c",
+        "font_size": 32,
+        "width": 18,
+        "unhinted_width": 17.59375
       },
       {
         "char": "e",
@@ -671,10 +1753,52 @@
         "unhinted_width": 18.9375
       },
       {
+        "char": "?",
+        "font_size": 32,
+        "width": 17,
+        "unhinted_width": 16.984375
+      },
+      {
+        "char": "-",
+        "font_size": 32,
+        "width": 12,
+        "unhinted_width": 11.546875
+      },
+      {
+        "char": "\u0027",
+        "font_size": 32,
+        "width": 9,
+        "unhinted_width": 8.796875
+      },
+      {
         "char": "A",
         "font_size": 48,
         "width": 33,
         "unhinted_width": 32.8359375
+      },
+      {
+        "char": "B",
+        "font_size": 48,
+        "width": 33,
+        "unhinted_width": 32.9296875
+      },
+      {
+        "char": "C",
+        "font_size": 48,
+        "width": 34,
+        "unhinted_width": 33.515625
+      },
+      {
+        "char": "D",
+        "font_size": 48,
+        "width": 37,
+        "unhinted_width": 36.9609375
+      },
+      {
+        "char": "U",
+        "font_size": 48,
+        "width": 35,
+        "unhinted_width": 35.1328125
       },
       {
         "char": "H",
@@ -707,6 +1831,12 @@
         "unhinted_width": 47.4609375
       },
       {
+        "char": "E",
+        "font_size": 48,
+        "width": 30,
+        "unhinted_width": 30.328125
+      },
+      {
         "char": "a",
         "font_size": 48,
         "width": 29,
@@ -717,6 +1847,12 @@
         "font_size": 48,
         "width": 30,
         "unhinted_width": 30.46875
+      },
+      {
+        "char": "c",
+        "font_size": 48,
+        "width": 26,
+        "unhinted_width": 26.390625
       },
       {
         "char": "e",
@@ -771,6 +1907,180 @@
         "font_size": 48,
         "width": 28,
         "unhinted_width": 28.40625
+      },
+      {
+        "char": "?",
+        "font_size": 48,
+        "width": 25,
+        "unhinted_width": 25.4765625
+      },
+      {
+        "char": "-",
+        "font_size": 48,
+        "width": 17,
+        "unhinted_width": 17.3203125
+      },
+      {
+        "char": "\u0027",
+        "font_size": 48,
+        "width": 13,
+        "unhinted_width": 13.1953125
+      },
+      {
+        "char": "A",
+        "font_size": 72,
+        "width": 49,
+        "unhinted_width": 49.25390625
+      },
+      {
+        "char": "B",
+        "font_size": 72,
+        "width": 49,
+        "unhinted_width": 49.39453125
+      },
+      {
+        "char": "C",
+        "font_size": 72,
+        "width": 50,
+        "unhinted_width": 50.2734375
+      },
+      {
+        "char": "D",
+        "font_size": 72,
+        "width": 55,
+        "unhinted_width": 55.44140625
+      },
+      {
+        "char": "U",
+        "font_size": 72,
+        "width": 53,
+        "unhinted_width": 52.69921875
+      },
+      {
+        "char": "H",
+        "font_size": 72,
+        "width": 54,
+        "unhinted_width": 54.140625
+      },
+      {
+        "char": "O",
+        "font_size": 72,
+        "width": 57,
+        "unhinted_width": 56.671875
+      },
+      {
+        "char": "V",
+        "font_size": 72,
+        "width": 49,
+        "unhinted_width": 49.25390625
+      },
+      {
+        "char": "T",
+        "font_size": 72,
+        "width": 44,
+        "unhinted_width": 43.98046875
+      },
+      {
+        "char": "W",
+        "font_size": 72,
+        "width": 71,
+        "unhinted_width": 71.19140625
+      },
+      {
+        "char": "E",
+        "font_size": 72,
+        "width": 46,
+        "unhinted_width": 45.4921875
+      },
+      {
+        "char": "a",
+        "font_size": 72,
+        "width": 44,
+        "unhinted_width": 44.12109375
+      },
+      {
+        "char": "b",
+        "font_size": 72,
+        "width": 46,
+        "unhinted_width": 45.703125
+      },
+      {
+        "char": "c",
+        "font_size": 72,
+        "width": 40,
+        "unhinted_width": 39.5859375
+      },
+      {
+        "char": "e",
+        "font_size": 72,
+        "width": 44,
+        "unhinted_width": 44.296875
+      },
+      {
+        "char": "h",
+        "font_size": 72,
+        "width": 46,
+        "unhinted_width": 45.6328125
+      },
+      {
+        "char": "i",
+        "font_size": 72,
+        "width": 20,
+        "unhinted_width": 20.00390625
+      },
+      {
+        "char": "l",
+        "font_size": 72,
+        "width": 20,
+        "unhinted_width": 20.00390625
+      },
+      {
+        "char": "n",
+        "font_size": 72,
+        "width": 46,
+        "unhinted_width": 45.6328125
+      },
+      {
+        "char": "o",
+        "font_size": 72,
+        "width": 44,
+        "unhinted_width": 44.05078125
+      },
+      {
+        "char": "r",
+        "font_size": 72,
+        "width": 30,
+        "unhinted_width": 29.6015625
+      },
+      {
+        "char": "w",
+        "font_size": 72,
+        "width": 59,
+        "unhinted_width": 58.88671875
+      },
+      {
+        "char": "y",
+        "font_size": 72,
+        "width": 43,
+        "unhinted_width": 42.609375
+      },
+      {
+        "char": "?",
+        "font_size": 72,
+        "width": 38,
+        "unhinted_width": 38.21484375
+      },
+      {
+        "char": "-",
+        "font_size": 72,
+        "width": 26,
+        "unhinted_width": 25.98046875
+      },
+      {
+        "char": "\u0027",
+        "font_size": 72,
+        "width": 20,
+        "unhinted_width": 19.79296875
       }
     ],
     "kerning": {

@@ -28,16 +28,23 @@
 //!   `usWinAscent`/`usWinDescent` are the same 1901/483, so the recording
 //!   cannot tell hhea from the Windows metrics, and this side names hhea.
 //!   `SKFont.Spacing` is `Descent − Ascent` exactly, at every recorded size.
-//! * **The advances are hinted, and for this font hinted means rounded.**
+//! * **The advances are hinted, and hinted means two roundings.**
 //!   `SKFont.MeasureText` at the default hinting answers the sum of per-glyph
 //!   grid-fitted advances, which are integers: "Hello" at 14 answers 37 where
-//!   the unhinted sum is 35.48535. The recording's `per_glyph` section
-//!   measures every glyph the recorded texts name at 14, 24, 32 and 48, and
-//!   at every one the fitted advance is the rounded unhinted one, so
-//!   [`string_size`] rounds each glyph's scaled advance and sums; a font or size where FreeType's
-//!   grid-fitting moves an advance somewhere other than the nearest integer
-//!   would part from that rule by at most a pixel per glyph, inside the 2-pixel
-//!   budget the row's 27 November 2026 tolerance names.
+//!   the unhinted sum is 35.48535. On the FreeType path a hinted glyph's
+//!   advance is the 26.6 value `FT_MulFix` rounds and then Skia's rounding of
+//!   that value to a whole pixel; [`hinted_advance`] does both steps, half
+//!   away from zero at each. The first step is the one a single rounding of
+//!   the scaled advance misses: it quantises to a 64th of a pixel before the
+//!   pixel rounding, so an advance landing within a 128th below a half pixel
+//!   is lifted onto the half and then up. `c` at 10 scales to 5.498046875,
+//!   whose 26.6 value is 351.875, which rounds to 352 — exactly 5.5 pixels —
+//!   and answers 6, where rounding 5.498046875 once answers 5. Four `c`s at
+//!   10 are therefore 24 pixels and not 20, and the four pixels are past the
+//!   row's 2-pixel budget; the misses add, so a rule that is a pixel short per
+//!   glyph is not a rule that is a pixel short per string. The recording's
+//!   `per_glyph` section measures every glyph the recorded texts name at all
+//!   ten sizes the cases use, and [`string_size`] answers each one exactly.
 //! * **No kerning pair carries any.** The recording's `kerning` section holds
 //!   the scan: every ordered pair of the 52 letters of DejaVu Sans measured
 //!   unhinted at 14, and none whose pair advance differs from the sum of its
@@ -50,7 +57,7 @@
 //! conversion (NaN to 0, out of range to the far bound), which the recording's
 //! size-2000000000 case (x and y both 2147483647) pins.
 //!
-//! The width is the max over the lines of the summed rounded advances, the
+//! The width is the max over the lines of the summed hinted advances, the
 //! height `Descent − Ascent + (lines − 1) × Spacing`, and both the truncated
 //! integers the pin's `(int)` casts answer, as integer-valued `f64`s like the
 //! pin's `out double` parameters.
@@ -123,37 +130,74 @@ impl TextFont {
     }
 }
 
+/// The pin's hinted advance for one glyph, in whole pixels.
+///
+/// Skia's hinted `MeasureText` sums per-glyph grid-fitted advances, and on the
+/// FreeType path a hinted glyph's advance is the 26.6 value `FT_MulFix` rounds
+/// and then Skia's rounding of that value to a whole pixel. Both steps round
+/// half away from zero:
+///
+/// ```text
+/// fixed  = round_half_away_from_zero(advance × size × 64 / units_per_em)
+/// pixels = round_half_away_from_zero(fixed / 64)
+/// ```
+///
+/// The first step is the one a single rounding of the scaled advance misses:
+/// quantising to a 64th of a pixel first lifts an advance that lands within a
+/// 128th below a half pixel onto the half, which the second step then rounds
+/// up. `c` at 10 scales to 5.498046875, whose 26.6 value is 351.875, which
+/// rounds to 352 — exactly 5.5 pixels — and answers 6, where 5.498046875
+/// rounded once answers 5.
+///
+/// The two steps are exact in `f64` for every integral size whose
+/// `advance × size × 64` is representable, which is every size the pin's
+/// `fontSize` parameter at `VectorRenderModule.cs:158` — an `int` — carries for
+/// an advance this font's `hmtx` table holds. A scaled value landing exactly on
+/// a half is then representable too and rounds up rather than to even, and one
+/// merely near a half is at least `1 / (2 × units_per_em)` away from it, a gap
+/// no rounding of the division crosses. A fractional size is outside the pin's
+/// domain and outside the recording, and measured, Skia's hinted advance there
+/// does not follow these two roundings.
+///
+/// A size at or below zero, and a non-finite one, never reach this:
+/// [`string_size`] measures zero wide for both.
+fn hinted_advance(advance: f32, size: f32, units_per_em: f32) -> f64 {
+    let scaled = f64::from(advance) * f64::from(size) * 64.0 / f64::from(units_per_em);
+    let fixed = (scaled + 0.5).floor();
+    (fixed / 64.0 + 0.5).floor()
+}
+
 /// `GetDrawStringSize` (158–175): `(x, y)`, the widest line's advance and the
 /// block height, each the truncated integer the pin's `(int)` casts answer.
 ///
 /// `size` is the pixel size the pin's `int fontSize` parameter becomes; a size
 /// at or below zero measures as zero wide and takes its metrics from size 1,
 /// as the recording holds. The text is [`text_lines`]' split first, and the
-/// width is the max over the lines of the summed per-glyph rounded scaled
-/// advances — the module doc carries what the recording pins about each of
-/// those three rules.
+/// width is the max over the lines of the summed per-glyph hinted advances —
+/// the module doc carries what the recording pins about each of those three
+/// rules.
 pub fn string_size(font: &TextFont, text: &str, size: f32) -> (f64, f64) {
     let lines = text_lines(text);
     let line_count = lines.len() as f32;
 
-    // The width: Skia's hinted per-glyph advances, which for this font and
-    // every recorded size are the rounded unhinted ones. A size at or below
-    // zero measures as zero wide (the recording's negative-size and zero-size
-    // cases), so the sum runs only above it.
-    let width = if size <= 0.0 {
-        0.0f32
-    } else {
-        let scale = size / font.units_per_em;
-        let mut widest = 0.0f32;
+    // The width: Skia's hinted per-glyph advances, [`hinted_advance`]' two
+    // roundings of the scaled advance. The test is `size > 0.0` rather than
+    // `!(size <= 0.0)` so a non-finite size takes this same zero-width path
+    // instead of reaching the sum; the recording's negative-size and zero-size
+    // cases answer zero wide.
+    let width = if size > 0.0 {
+        let mut widest = 0.0f64;
         for line in &lines {
-            let mut sum = 0.0f32;
+            let mut sum = 0.0f64;
             for ch in line.chars() {
                 let advance = font.font.h_advance_unscaled(font.font.glyph_id(ch));
-                sum += (advance * scale).round();
+                sum += hinted_advance(advance, size, font.units_per_em);
             }
             widest = widest.max(sum);
         }
         widest
+    } else {
+        0.0f64
     };
 
     // The metrics: [`TextFont::line_metrics`], hhea-derived and linear in the
@@ -232,6 +276,42 @@ mod tests {
         assert_eq!(font.units_per_em, 2048.0);
         let spacing_at_14 = ((483.0f32 * 14.0 / 2048.0) + (1901.0f32 * 14.0 / 2048.0)) as f64;
         assert!((spacing_at_14 - 16.296875).abs() < 1e-9, "{spacing_at_14}");
+    }
+
+    #[test]
+    fn the_hinted_advance_is_two_roundings_and_not_one() {
+        // The rule's own arithmetic, on the seven glyphs the recording's
+        // repeated-glyph runs name. Each scaled advance lands within a 64th of
+        // a pixel below a half pixel, so the 26.6 step lifts it onto the half
+        // and the pixel step rounds it up; rounding the scaled advance once
+        // answers a pixel less, and the runs' four glyphs each carry that one
+        // pixel into the sum.
+        //
+        // `c` at 10: 1126 × 10 / 2048 = 5.498046875, × 64 = 351.875 → 352,
+        // 352 / 64 = 5.5 → 6. One rounding of 5.498046875 answers 5.
+        assert_eq!(hinted_advance(1126.0, 10.0, 2048.0), 6.0);
+        // `U` at 28: 1499 × 28 / 2048 = 20.494140625 → 1311.5625 → 1312 → 20.5 → 21.
+        assert_eq!(hinted_advance(1499.0, 28.0, 2048.0), 21.0);
+        // `?` at 16: 1087 × 16 / 2048 = 8.4921875 → 543.5, itself a tie the
+        // 26.6 step resolves up to 544 → 8.5 → 9.
+        assert_eq!(hinted_advance(1087.0, 16.0, 2048.0), 9.0);
+        // `-` at 18: 739 × 18 / 2048 = 6.4951171875 → 415.6875 → 416 → 6.5 → 7.
+        assert_eq!(hinted_advance(739.0, 18.0, 2048.0), 7.0);
+        // `'` at 20: 563 × 20 / 2048 = 5.498046875 → 351.875 → 352 → 5.5 → 6.
+        assert_eq!(hinted_advance(563.0, 20.0, 2048.0), 6.0);
+        // `E` at 72: 1294 × 72 / 2048 = 45.4921875 → 2911.5 → 2912 → 45.5 → 46.
+        assert_eq!(hinted_advance(1294.0, 72.0, 2048.0), 46.0);
+        // Where the two roundings agree the rule is the ordinary one: `A` at
+        // 14 is 9.5771484375 → 612.9375 → 613 → 9.578125 → 10.
+        assert_eq!(hinted_advance(1401.0, 14.0, 2048.0), 10.0);
+        // The second step rounds half away from zero, not half to even: `*` at
+        // 1 is 0.5 → 32 → 0.5 → 1, where rounding 0.5 to even answers 0.
+        assert_eq!(hinted_advance(1024.0, 1.0, 2048.0), 1.0);
+        // And it is neither a ceiling nor a floor. `O` at 14 is 11.01953125,
+        // whose ceiling is 12 and whose two-step answer is 11; `H` at 14 is
+        // 10.52734375, whose floor is 10 and whose two-step answer is 11.
+        assert_eq!(hinted_advance(1612.0, 14.0, 2048.0), 11.0);
+        assert_eq!(hinted_advance(1540.0, 14.0, 2048.0), 11.0);
     }
 
     #[test]

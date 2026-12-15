@@ -252,7 +252,7 @@ fn the_cache_facts_are_the_ones_this_module_carries() {
 }
 
 #[test]
-fn the_string_sizes_measure_within_the_rows_two_pixel_tolerance() {
+fn the_string_sizes_match_the_pins_numbers_exactly() {
     let value = fixture();
     let font = committed_font(&value);
     let sizes = &value["string_sizes"];
@@ -263,10 +263,14 @@ fn the_string_sizes_measure_within_the_rows_two_pixel_tolerance() {
         "the sizes were not measured on the committed font"
     );
     let cases = sizes["cases"].as_array().expect("the cases");
-    // The row's tolerance for font text, decided 27 November 2026: within
-    // two pixels when both sides name the same font file. The measurement
-    // rule the module doc names is expected to answer exactly; the tolerance
-    // is the contract, and a case past it is a red test either way.
+    // The row's contract is a two-pixel budget when both sides name the same
+    // font file (decided 27 November 2026). On the committed file the
+    // measurement rule the module doc names answers the pin exactly, so the
+    // assertion is exact and the budget is what a font the recording does not
+    // cover would be allowed. Exact is also what makes the seven
+    // repeated-glyph cases do their work: at a two-pixel tolerance `cccc` at
+    // 10 answers 20 against a recorded 24 and passes, and the rule's one-pixel
+    // per-glyph miss — the one that is the review's finding — stays invisible.
     for case in cases {
         let name = case["name"].as_str().expect("a name");
         let text = case["text"].as_str().expect("text");
@@ -274,13 +278,13 @@ fn the_string_sizes_measure_within_the_rows_two_pixel_tolerance() {
         let (x, y) = string_size(&font, text, size);
         let recorded_x = case["x"].as_f64().expect("x");
         let recorded_y = case["y"].as_f64().expect("y");
-        assert!(
-            (x - recorded_x).abs() <= 2.0,
-            "{name}: the width {x} is past the two-pixel tolerance of the recorded {recorded_x}"
+        assert_eq!(
+            x, recorded_x,
+            "{name}: the width is not the pin's; the row's budget is two pixels"
         );
-        assert!(
-            (y - recorded_y).abs() <= 2.0,
-            "{name}: the height {y} is past the two-pixel tolerance of the recorded {recorded_y}"
+        assert_eq!(
+            y, recorded_y,
+            "{name}: the height is not the pin's; the row's budget is two pixels"
         );
     }
 }
@@ -318,7 +322,7 @@ fn the_metrics_are_hhea_derived_as_recorded() {
 }
 
 #[test]
-fn the_measure_text_probes_are_the_rounded_advances() {
+fn the_measure_text_probes_are_the_two_step_advances() {
     let value = fixture();
     let font = committed_font(&value);
     let probes = value["string_sizes"]["measure_text"]
@@ -333,12 +337,12 @@ fn the_measure_text_probes_are_the_rounded_advances() {
             .as_f64()
             .expect("the unhinted width");
         // Every probe text is one line, so `string_size`'s width is this
-        // text's summed per-glyph advance: the rounded-sum rule must answer
-        // the pin's hinted `MeasureText` exactly.
+        // text's summed per-glyph advance: the two-step rule must answer the
+        // pin's hinted `MeasureText` exactly.
         let (x, _) = string_size(&font, text, size);
         assert_eq!(
             x, hinted,
-            "{text:?} at {size}: the rounded per-glyph sum is not the pin's hinted width"
+            "{text:?} at {size}: the summed per-glyph advance is not the pin's hinted width"
         );
         if (hinted - unhinted).abs() > f64::EPSILON {
             differing += 1;
@@ -354,15 +358,19 @@ fn the_measure_text_probes_are_the_rounded_advances() {
 fn the_per_glyph_and_kerning_probes_hold_the_rules() {
     let value = fixture();
     let font = committed_font(&value);
-    // The per-glyph rule: at every recorded size, the hinted advance is the
-    // rounded unhinted one, per glyph — the rule `string_size` implements —
-    // and `string_size` answers the pin's hinted width exactly for every
-    // single-glyph text.
+    // The per-glyph rule, asserted twice over. First from the recording's own
+    // two columns: the hinted advance is the scaled advance rounded to a 64th
+    // of a pixel and then that value rounded to a whole pixel, which is the
+    // rule `string_size` implements and which a single rounding of the scaled
+    // advance is not. Second from the production path: `string_size` answers
+    // the pin's hinted width exactly for every single-glyph text, so the rule
+    // it runs on ab_glyph's advance is the rule the pin measured.
     let glyphs = value["string_sizes"]["per_glyph"]
         .as_array()
         .expect("the per-glyph probes");
     assert!(!glyphs.is_empty());
     let mut per_size: std::collections::BTreeMap<i64, usize> = std::collections::BTreeMap::new();
+    let mut single_rounding_differed = 0;
     for probe in glyphs {
         let text = probe["char"].as_str().expect("the glyph");
         assert_eq!(text.chars().count(), 1, "{text:?} is not one glyph");
@@ -371,11 +379,19 @@ fn the_per_glyph_and_kerning_probes_hold_the_rules() {
         let unhinted = probe["unhinted_width"]
             .as_f64()
             .expect("the unhinted width");
+        // The recorded unhinted width is `advance × size / units_per_em` exactly
+        // (this font's units per em is 2048, a power of two, and every recorded
+        // size keeps the product inside an f32), so scaling it by 64 recovers
+        // the 26.6 value and both steps are exact here.
+        let fixed = (unhinted * 64.0 + 0.5).floor();
         assert_eq!(
             hinted,
-            unhinted.round(),
-            "the hinted width of {text:?} at {size} is not the rounded unhinted one"
+            (fixed / 64.0 + 0.5).floor(),
+            "the hinted width of {text:?} at {size} is not the two-step rounding of its scaled advance"
         );
+        if hinted != unhinted.round() {
+            single_rounding_differed += 1;
+        }
         let (x, _) = string_size(&font, text, size as f32);
         assert_eq!(
             x, hinted,
@@ -383,12 +399,19 @@ fn the_per_glyph_and_kerning_probes_hold_the_rules() {
         );
         *per_size.entry(size).or_insert(0) += 1;
     }
-    // Every one of the four sizes the metrics section records beyond the
-    // default carries the same glyph set.
+    // The section earns its keep: at least one recorded glyph is one the single
+    // rounding answers differently, so the two rules are told apart here and
+    // not only in the module doc.
+    assert!(
+        single_rounding_differed > 0,
+        "every recorded glyph is the single rounding of its scaled advance, so the per-glyph probes cannot tell the two rules apart"
+    );
+    // Every size the metrics section records beyond 1 carries the same glyph
+    // set.
     assert_eq!(
         per_size.keys().copied().collect::<Vec<_>>(),
-        vec![14, 24, 32, 48],
-        "the per-glyph probes do not cover the four sizes"
+        vec![10, 14, 16, 18, 20, 24, 28, 32, 48, 72],
+        "the per-glyph probes do not cover the ten sizes"
     );
     let counts: std::collections::BTreeSet<usize> = per_size.values().copied().collect();
     assert_eq!(counts.len(), 1, "the sizes do not carry the same glyph set");
