@@ -132,11 +132,12 @@ use oxijolt_sys::{
     JPH_BodyLockWrite, JPH_BodyType_Rigid, JPH_BoxShape_Create, JPH_BroadPhaseLayer,
     JPH_BroadPhaseLayerInterface_Destroy, JPH_BroadPhaseLayerInterfaceTable_Create,
     JPH_BroadPhaseLayerInterfaceTable_MapObjectToBroadPhaseLayer, JPH_CharacterBase_Destroy,
-    JPH_CollideShapeResult, JPH_CollideShapeSettings, JPH_CollideShapeSettings_Init,
-    JPH_CollisionCollectorType_AllHit, JPH_CollisionCollectorType_AllHitSorted,
-    JPH_CollisionEstimationResult, JPH_CollisionEstimationResult_FreeMembers, JPH_ContactListener,
-    JPH_ContactListener_Create, JPH_ContactListener_Destroy, JPH_ContactListener_Procs,
-    JPH_ContactListener_SetProcs, JPH_ContactManifold, JPH_ContactManifold_GetPenetrationDepth,
+    JPH_CharacterContactListener_Destroy, JPH_CollideShapeResult, JPH_CollideShapeSettings,
+    JPH_CollideShapeSettings_Init, JPH_CollisionCollectorType_AllHit,
+    JPH_CollisionCollectorType_AllHitSorted, JPH_CollisionEstimationResult,
+    JPH_CollisionEstimationResult_FreeMembers, JPH_ContactListener, JPH_ContactListener_Create,
+    JPH_ContactListener_Destroy, JPH_ContactListener_Procs, JPH_ContactListener_SetProcs,
+    JPH_ContactManifold, JPH_ContactManifold_GetPenetrationDepth,
     JPH_ContactManifold_GetPointCount, JPH_ContactManifold_GetSubShapeID1,
     JPH_ContactManifold_GetSubShapeID2, JPH_ContactManifold_GetWorldSpaceContactPointOn1,
     JPH_ContactManifold_GetWorldSpaceContactPointOn2, JPH_ContactManifold_GetWorldSpaceNormal,
@@ -171,8 +172,7 @@ use oxijolt_sys::{
     JPH_RotatedTranslatedShapeSettings_CreateShape, JPH_Shape, JPH_Shape_Destroy,
     JPH_Shape_GetCenterOfMass, JPH_Shape_GetInnerRadius, JPH_Shape_GetVolume, JPH_ShapeCastResult,
     JPH_ShapeCastSettings, JPH_ShapeCastSettings_Init, JPH_ShapeSettings_Destroy,
-    JPH_CharacterContactListener_Destroy, JPH_SphereShape_Create, JPH_SubShapeIDPair,
-    JPH_SubShapeIDPair_GetBody1ID,
+    JPH_SphereShape_Create, JPH_SubShapeIDPair, JPH_SubShapeIDPair_GetBody1ID,
     JPH_SubShapeIDPair_GetBody2ID, JPH_TempAllocator, JPH_TempAllocator_Create,
     JPH_TempAllocator_Destroy, JPH_Vec3, JPH_Vec4, JobSystemThreadPoolConfig,
 };
@@ -26163,7 +26163,10 @@ mod tests {
         // (`JoltPhysicsBackend.cs` 3795-3806), which sets the controller's
         // position and `Placed` and leaves the query marker where the step put
         // it. So the two agree on every state but the ones a clamp wrote, and
-        // `placed` is the pin's own mark of those. The recording shows the same
+        // `placed` is the pin's own mark of those. The gate is the recording's
+        // bit and not the port's, which is compared a line above: a port that
+        // reported `placed` where the pin did not would otherwise remove the
+        // check with the very flag it was failing on. The recording shows the
         // split: `avatar-run-mod-4.txt` state 47 holds px 255.99000549316406
         // against a marker of 257.6760559082031 with `placed 1`, and
         // `avatar-push-flood.txt` from state 40 on, where the flood carries the
@@ -26171,7 +26174,7 @@ mod tests {
         // `placed 0`, which is the half this assert still closes; the clamped
         // half is closed by the marker's own compare against the recording
         // below, which is the stronger of the two.
-        if !got.placed {
+        if !want.placed {
             assert_eq!(
                 got.marker.map(f32::to_bits),
                 got.position.map(f32::to_bits),
@@ -26546,7 +26549,6 @@ mod tests {
         Newtons([f32; 3]),
     }
 
-
     /// What the replay measured on the Rust side.
     struct AvatarReplay {
         /// The character's position after each heartbeat — the harness's own
@@ -26875,8 +26877,8 @@ mod tests {
                 // actor as an impulse the backend divides by the avatar's mass
                 // (`JoltCharacter.cs` 466-472, `JoltPhysicsBackend.cs`
                 // 3968-3987). The descriptor carries that mass.
-                let now = (beat as f64) * (1.0 / HEARTBEAT_HZ as f64);
-                let asking = now >= push.from && push.until.map_or(true, |until| now < until);
+                let now = (beat as f64) * (1.0 / HEARTBEAT_HZ);
+                let asking = now >= push.from && push.until.is_none_or(|until| now < until);
                 if asking && !(push.once && pushed) {
                     let impulse = match push.force {
                         AvatarPushForce::Speed(speed) => {
@@ -26885,11 +26887,17 @@ mod tests {
                                 speed[1] * desc.mass,
                                 speed[2] * desc.mass,
                             ];
-                            [force[0] / desc.mass, force[1] / desc.mass, force[2] / desc.mass]
+                            [
+                                force[0] / desc.mass,
+                                force[1] / desc.mass,
+                                force[2] / desc.mass,
+                            ]
                         }
-                        AvatarPushForce::Newtons(force) => {
-                            [force[0] / desc.mass, force[1] / desc.mass, force[2] / desc.mass]
-                        }
+                        AvatarPushForce::Newtons(force) => [
+                            force[0] / desc.mass,
+                            force[1] / desc.mass,
+                            force[2] / desc.mass,
+                        ],
                     };
                     physics
                         .add_scene_character_impulse(handle, impulse)
@@ -27187,8 +27195,10 @@ mod tests {
         }
     }
 
-    /// `PushAvatarSpeed` (Harness.cs 786): the speed the harness's one push
-    /// gives the avatar's own mass.
+    /// `PushAvatarSpeed` (Harness.cs 786): the speed the harness multiplies its
+    /// actor's mass by before it asks, and the speed the ask gives back once
+    /// `AddForce` divides by that mass — which is not the same float, as
+    /// [`AvatarPushForce::Speed`] records.
     const PUSH_AVATAR_SPEED: f32 = 6.0;
 
     /// Q149 (P3.14c): a pushed avatar. Every state line and every sample of the
@@ -27229,10 +27239,12 @@ mod tests {
     /// (3978-3987) and `ApplyPushes` never takes the speed past `max(|before|,
     /// cap)` (4049-4050), so the pin's own numbers bound the run: the fastest
     /// sample the recording holds is read off that run and held against the cap
-    /// the port ships from the same config the driver loads. An implementation
-    /// that let the force through would carry the avatar to about 7e8 m/s on the
-    /// first ask and this is the line that says so; the bit compare already says
-    /// every position, and this says the run is the bounded one it claims to be.
+    /// the port ships from the same config the driver loads. The bit compare
+    /// already says every position; the two assertions below say the run is the
+    /// bounded one it claims to be and that it moved at all, which between them
+    /// take in both errors — a spend of the whole ask that the cap then takes
+    /// back to nothing leaves an avatar that never leaves the ground, and one
+    /// that reached the solver would leave it at 7.2e8 m/s.
     #[test]
     fn avatar_push_flood_matches_the_recording() {
         let replay = run_avatar_channel(push_flood_spec());
@@ -27241,8 +27253,7 @@ mod tests {
             "[Startup]\nphysics = Jolt\n[Jolt]\nPhysicsStepRate = 0\n",
         )
         .expect("ini");
-        let jolt = crate::jolt_config::load(&config, (1.0 / HEARTBEAT_HZ) as f32)
-            .config;
+        let jolt = crate::jolt_config::load(&config, (1.0 / HEARTBEAT_HZ) as f32).config;
         let speed = |sample: &AvatarSample| {
             let v = [
                 f32::from_bits(sample.velocity[0]),
@@ -27284,7 +27295,9 @@ mod tests {
     /// holds the position, it does not stop the intent.
     #[test]
     fn avatar_run_mod_4_is_held_at_the_region_margin() {
-        let spec = run_mod_spec(include_str!("../../../fixtures/jolt-record/avatar-run-mod-4.txt"));
+        let spec = run_mod_spec(include_str!(
+            "../../../fixtures/jolt-record/avatar-run-mod-4.txt"
+        ));
         let fixture = spec.fixture;
         let replay = run_avatar_channel(spec);
         let rec = AvatarRecording::parse(fixture);
@@ -27320,7 +27333,6 @@ mod tests {
             replay.positions[held[0]][0] - replay.positions[0][0]
         );
     }
-
 
     /// Q574 (P3.87): the walk channel at the four non-default speed modifiers
     /// the row names, each one a full recording of the harness scenario of that

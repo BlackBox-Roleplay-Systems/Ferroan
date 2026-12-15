@@ -1148,9 +1148,7 @@ impl Physics {
         handle: u32,
         wants: bool,
     ) -> Result<(), NativeError> {
-        self.with_scene(move |scene| {
-            scene.set_character_wants_contact_events(handle, wants)
-        })
+        self.with_scene(move |scene| scene.set_character_wants_contact_events(handle, wants))
     }
 
     /// `JoltCharacter.AllowOutsideRegion` (`JoltCharacter.cs` 97): an avatar

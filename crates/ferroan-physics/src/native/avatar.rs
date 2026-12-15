@@ -200,8 +200,8 @@
 
 use super::{
     INVALID_BODY, JOLT_COLLISION_TOLERANCE, JOLT_PENETRATION_TOLERANCE, LAYER_AVATAR,
-    LAYER_DYNAMIC, LAYER_QUERY, NativeError, RegionScene, QUERY_AVATAR, QUERY_DYNAMIC,
-    QUERY_STATIC, QUERY_TERRAIN, SWEEP_HIT_CAP, convex_radius, identity_quat, native_vec,
+    LAYER_DYNAMIC, LAYER_QUERY, NativeError, QUERY_AVATAR, QUERY_DYNAMIC, QUERY_STATIC,
+    QUERY_TERRAIN, RegionScene, SWEEP_HIT_CAP, convex_radius, identity_quat, native_vec,
     open_query_filter, quarter_turn_x, system_lock, zero_vec,
 };
 use crate::character::{MarkerDesc, at_least, lesser};
@@ -442,7 +442,9 @@ static CHARACTER_CONTACT_PROCS: JPH_CharacterContactListener_Procs =
 /// `JPH_Init` has succeeded and the system exists. `slot` is boxed by the
 /// caller at that address and stays there until the listener is destroyed and
 /// the slot freed, in that order. The caller owns the returned listener.
-unsafe fn new_character_contact_listener(slot: &mut CharacterSlot) -> *mut JPH_CharacterContactListener {
+unsafe fn new_character_contact_listener(
+    slot: &mut CharacterSlot,
+) -> *mut JPH_CharacterContactListener {
     static INSTALL: Once = Once::new();
     INSTALL.call_once(|| {
         // SAFETY:
@@ -522,9 +524,13 @@ unsafe fn note_character_contact(
     // Threading: the callback runs on the thread that called
     // `JPH_CharacterVirtual_ExtendedUpdate`, the physics thread, under
     // `system_lock`; no step, create or destroy runs during it.
-    // Bounds: the slot's two lists are capped — `contacts` at
-    // [`AVATAR_CONTACT_CAP`], `struck_by` at the same, since a strike names a
-    // body the avatar touched and so is one of its contacts.
+    // Bounds: `contacts` is capped at [`AVATAR_CONTACT_CAP`] and a note past
+    // it drops and counts. `struck_by` is not capped here and does not need
+    // one: a strike names a body the avatar touched in this update, each id is
+    // added once (the `contains` above), the list is cleared every update, and
+    // the bodies that can strike are the scene's own, which `physics.scene-bodies`
+    // bounds. The pin's `StruckBy` is a `HashSet<uint>` with no cap either
+    // (5582); this is a `Vec`, so the scan is over that same bound.
     let slot = &mut *user.cast::<CharacterSlot>();
     // SAFETY:
     // Ownership: the getters take no ownership and copy one value out each.
@@ -532,6 +538,9 @@ unsafe fn note_character_contact(
     // Threading: as above.
     // Bounds: one controller of this scene.
     let ground = unsafe { JPH_CharacterBase_GetGroundBodyId(base(character.cast_mut())) };
+    // SAFETY: as the read above. The same controller of this scene, live for
+    // this call, one value copied out of it, no ownership taken, and this
+    // thread holds `system_lock`, so no step runs against it.
     let ground_state = unsafe { JPH_CharacterBase_GetGroundState(base(character.cast_mut())) };
     let point = [
         (*contact).position.x,
@@ -569,10 +578,9 @@ unsafe fn note_character_contact(
         // SAFETY: `settings` is joltc's for this call; both fields are the two
         // bytes of `JPH_CharacterContactSettings`.
         unsafe {
-            (*settings).canPushCharacter = (phase != ContactPhase::Begin
-                || slot.struck_by.contains(&body)
-                || slot.placed)
-                && normal[2] <= CHARACTER_FEET_NORMAL_Z;
+            (*settings).canPushCharacter =
+                (phase != ContactPhase::Begin || slot.struck_by.contains(&body) || slot.placed)
+                    && normal[2] <= CHARACTER_FEET_NORMAL_Z;
             (*settings).canReceiveImpulses = false;
         }
     }
@@ -1543,12 +1551,8 @@ impl RegionScene {
             // descent are the controls' alone. `forced` stays false: the force
             // fields have no writer here.
             if entry.carry != [0.0; 3] {
-                let across = relax_arrival_carry(
-                    entry,
-                    [entry.desired[0], entry.desired[1], 0.0],
-                    true,
-                    dt,
-                );
+                let across =
+                    relax_arrival_carry(entry, [entry.desired[0], entry.desired[1], 0.0], true, dt);
                 new_vel = [across[0], across[1], entry.desired[2]];
             } else {
                 new_vel = entry.desired;
@@ -1742,8 +1746,7 @@ impl RegionScene {
                 displacement[2] / dt,
             ];
             let mut cleared = false;
-            if (*slot).placed
-                && length(displacement) > length(new_vel) * dt + PLACED_SET_OUT_SLACK
+            if (*slot).placed && length(displacement) > length(new_vel) * dt + PLACED_SET_OUT_SLACK
             {
                 moved = [0.0; 3];
                 let set_out = [
@@ -1883,6 +1886,10 @@ impl RegionScene {
         let largest = velocity_change
             .iter()
             .fold(0.0f32, |acc, v| acc.max(v.abs()));
+        // C# writes `!(largest > 0.0)` at 3977, and the negated form is
+        // the one that takes a NaN through this branch: `!(x > y)` is true
+        // when x is NaN, where `x <= y` would be false.
+        #[allow(clippy::neg_cmp_op_on_partial_ord)]
         if !(largest > 0.0) {
             return Ok(());
         }
@@ -1894,6 +1901,10 @@ impl RegionScene {
         // May be infinite: then the whole allowance is spent.
         let size = length(scaled) * largest;
         let allowed = lesser(size, entry.push_allowance);
+        // C# writes `!(allowed > 0.0)` at 3982, and the negated form is
+        // the one that takes a NaN through this branch: `!(x > y)` is true
+        // when x is NaN, where `x <= y` would be false.
+        #[allow(clippy::neg_cmp_op_on_partial_ord)]
         if !(allowed > 0.0) {
             return Ok(());
         }
@@ -2010,10 +2021,7 @@ impl RegionScene {
                 unsafe {
                     let mut rotation = identity_quat();
                     JPH_CharacterVirtual_GetRotation(entry.character, &mut rotation);
-                    JPH_CharacterVirtual_SetPosition(
-                        entry.character,
-                        &vec3(clamp.position),
-                    );
+                    JPH_CharacterVirtual_SetPosition(entry.character, &vec3(clamp.position));
                     JPH_CharacterVirtual_SetRotation(entry.character, &rotation);
                     (*entry.slot).placed = true;
                 }
@@ -2048,8 +2056,9 @@ impl RegionScene {
         // Lifetime: the entry outlives the call and the slot outlives it.
         // Threading: the physics thread holds `system_lock`; the controller's
         // `ExtendedUpdate` has returned, so no callback is running.
-        // Bounds: the contact list holds at most `AVATAR_CONTACT_CAP` notes and
-        // `struck_by` no more, both capped at the note.
+        // Bounds: the contact list holds at most `AVATAR_CONTACT_CAP` notes;
+        // `struck_by` is cleared here and grows only by strikes, one id per
+        // body the scene holds, which `physics.scene-bodies` bounds.
         let (contacts, drops) = unsafe {
             let contacts: Vec<CharacterBodyContact> = (*slot).contacts.clone();
             (*slot).contacts.clear();
@@ -2105,9 +2114,10 @@ impl RegionScene {
             let dynamic = known
                 && unsafe { JPH_BodyInterface_GetMotionType(self.bodies, jid) }
                     != JPH_MotionType_Static;
-            // SAFETY: `jid` is a body of this system; the three reads copy one
-            // vector each and take no ownership.
             let v_body = if known && dynamic {
+                // SAFETY: `jid` is a body of this system and the three reads
+                // inside copy one vector each; they take no ownership, the
+                // vectors are locals, and this thread holds `system_lock`.
                 unsafe { point_velocity(self.bodies, jid, contact.point) }
             } else {
                 [0.0; 3]
@@ -2128,17 +2138,7 @@ impl RegionScene {
                 held_down = supported && n[2] > CHARACTER_FEET_NORMAL_Z;
                 if strikes(a, b, held_down) {
                     struck = true;
-                    lead = self.strike(
-                        index,
-                        jid,
-                        other_mass,
-                        n,
-                        a,
-                        b,
-                        held_down,
-                        supported,
-                        dt,
-                    );
+                    lead = self.strike(index, jid, other_mass, n, a, b, held_down, supported, dt);
                     // Come to rest on an avatar standing still, it is let fall
                     // asleep there: held up each step against the step's gravity
                     // it would sink and be lifted again, never still
@@ -2163,8 +2163,8 @@ impl RegionScene {
                             // the object x the per-momentum factor, held to the
                             // maximum: running pushes harder than walking, and a
                             // heavier avatar harder than a light one.
-                            let push_force = push_scale
-                                * lesser(push_max_force, mass * ah * push_per_momentum);
+                            let push_force =
+                                push_scale * lesser(push_max_force, mass * ah * push_per_momentum);
                             let target = lesser(ah, bh + push_force * dt / other_mass);
                             // SAFETY: `jid` is a body of this system, held by
                             // the scene; the write adds one impulse to it on the
@@ -2220,19 +2220,30 @@ impl RegionScene {
                 kept.push(id);
                 continue;
             }
-            // SAFETY:
-            // Ownership: the call reads the body's motion type and takes no
-            // ownership.
-            // Lifetime: `id` is a body this scene once held; a body it no
-            // longer holds answers static and is not woken.
-            // Threading: the physics thread holds `system_lock`.
-            // Bounds: one body id.
-            let dynamic = unsafe {
-                JPH_BodyInterface_GetMotionType(self.bodies, id) == JPH_MotionType_Dynamic
+            // The pin reads the record's own motion type, gated on the record
+            // table: `_joltToRecord.TryGetValue(id, out gone) && gone.MotionType
+            // == BodyMotionType.Dynamic` (3307). A body the scene has removed is
+            // not in that table and is not woken, and the native getter asked
+            // about an id the body manager no longer holds is not that answer —
+            // a recycled slot would read as whatever the new occupant is. So
+            // the gate comes first and the motion type is the record's, as the
+            // pin's is; only a body this scene still holds reaches the
+            // interface below.
+            let dynamic = match self.find_held(id) {
+                Some(held) => held.dynamic(),
+                None => false,
             };
             if dynamic {
-                // SAFETY: `id` is a body of this system; the call wakes it on
-                // the physics thread under the lock.
+                // SAFETY:
+                // Ownership: `ActivateBody` takes no ownership; it marks one
+                // body active.
+                // Lifetime: `id` is a body this scene still holds — the
+                // `find_held` above answered for it and the borrow ended at
+                // that statement, so nothing was removed between the two.
+                // Threading: the physics thread holds `system_lock`, so no
+                // create, destroy or update runs alongside.
+                // Bounds: one body id, and the scene's own body table bounds
+                // how many (`physics.scene-bodies`).
                 unsafe { JPH_BodyInterface_ActivateBody(self.bodies, id) };
             }
         }
@@ -2241,6 +2252,9 @@ impl RegionScene {
 
     /// `MoveOutOfCapsule` (3283-3296): hold the body back for this step by what
     /// it would gain on the avatar meanwhile, and left clear of the capsule.
+    /// The pin gives it nine parameters (3283); they are kept as they are, so
+    /// the port's signature answers the C# one line for line.
+    #[allow(clippy::too_many_arguments)]
     fn move_out_of_capsule(
         &mut self,
         ch: *mut JPH_CharacterVirtual,
@@ -2399,7 +2413,7 @@ impl RegionScene {
         let count = self.active_rigid_ids();
         // Copied out first: `strike_avatar_in_the_way` takes `&mut self` and
         // `active_rigid_ids` is the only writer of the scratch the ids come from.
-        let ids: Vec<u32> = self.active_ids[..count].iter().copied().collect();
+        let ids: Vec<u32> = self.active_ids[..count].to_vec();
         for id in ids {
             self.strike_avatar_in_the_way(id, delta_time, thinnest);
         }
@@ -2408,16 +2422,17 @@ impl RegionScene {
     /// `StrikeAvatarInTheWay` (3652-3696): one body's strike, if it would cross
     /// an avatar within this update.
     fn strike_avatar_in_the_way(&mut self, jolt_id: u32, dt: f32, thinnest: f32) {
-        let Some(held) = self.find_held(jolt_id) else {
-            return;
+        // The record's mass and motion type, read under one borrow that ends
+        // at this statement: `Strike` spends the mass (3426) and
+        // `something_nearer` needs `&mut self`, so the native reads below take
+        // the borrow again rather than hold it across them.
+        let (other_mass, dynamic) = match self.find_held(jolt_id) {
+            Some(held) => (held_mass(&held), held.dynamic()),
+            None => (0.0, false),
         };
-        // The record's mass, taken before the borrow below ends: `Strike`
-        // spends it (3426) and `something_nearer` needs `&mut self`.
-        let other_mass = held_mass(&held);
-        if other_mass <= 0.0 || !held.dynamic() {
+        if other_mass <= 0.0 || !dynamic {
             return;
         }
-        drop(held);
         // SAFETY: `jolt_id` is a body of this system and the read copies one
         // layer out; the physics thread holds `system_lock`.
         if unsafe { JPH_BodyInterface_GetObjectLayer(self.bodies, jolt_id) } != LAYER_DYNAMIC {
@@ -2442,6 +2457,10 @@ impl RegionScene {
         };
         let speed = length([velocity.x, velocity.y, velocity.z]);
         let travel = speed * dt;
+        // C# writes `!(travel > thinnest) || shape.is_null()` at 3661, and the negated form is
+        // the one that takes a NaN through this branch: `!(x > y)` is true
+        // when x is NaN, where `x <= y` would be false.
+        #[allow(clippy::neg_cmp_op_on_partial_ord)]
         if !(travel > thinnest) || shape.is_null() {
             return;
         }
@@ -2502,12 +2521,20 @@ impl RegionScene {
         };
         let reach = hit.fraction * travel;
         let mass = self.characters[index].mass;
+        // C# writes `mass <= 0.0 || !(travel - reach > self.characters[index].capsule_radius)` at 3679, and the negated form is
+        // the one that takes a NaN through this branch: `!(x > y)` is true
+        // when x is NaN, where `x <= y` would be false.
+        #[allow(clippy::neg_cmp_op_on_partial_ord)]
         if mass <= 0.0 || !(travel - reach > self.characters[index].capsule_radius) {
             return;
         }
         // PenetrationAxis points from the cast body into the avatar; the normal
         // from the avatar into the body is its negation.
         let axis_length = length(hit.axis);
+        // C# writes `!(axis_length > AXIS_MIN_LENGTH)` at 3683, and the negated form is
+        // the one that takes a NaN through this branch: `!(x > y)` is true
+        // when x is NaN, where `x <= y` would be false.
+        #[allow(clippy::neg_cmp_op_on_partial_ord)]
         if !(axis_length > AXIS_MIN_LENGTH) {
             return;
         }
@@ -2529,7 +2556,9 @@ impl RegionScene {
         {
             return;
         }
-        let lead = self.strike(index, jolt_id, other_mass, n, a, b, held_down, supported, dt);
+        let lead = self.strike(
+            index, jolt_id, other_mass, n, a, b, held_down, supported, dt,
+        );
         // SAFETY:
         // Ownership: `jolt_id` is a body of this system; the write moves it to
         // the touch and wakes it.
@@ -2549,7 +2578,10 @@ impl RegionScene {
 
     /// `SomethingNearer` (3700-3715): whether a surface facing the body's motion
     /// lies in its way nearer than `reach` — then Jolt meets that first. What
-    /// the body only slides along is not in its way.
+    /// the body only slides along is not in its way. The pin gives it eight
+    /// parameters (3700); they are kept as they are, so the port's signature
+    /// answers the C# one line for line.
+    #[allow(clippy::too_many_arguments)]
     fn something_nearer(
         &mut self,
         shape: *const JPH_Shape,
@@ -2636,6 +2668,10 @@ unsafe fn point_velocity(bodies: *mut JPH_BodyInterface, jid: u32, point: [f32; 
     let mut com = zero_vec();
     let mut linear = zero_vec();
     let mut angular = zero_vec();
+    // SAFETY: as this function's `# Safety` above. `bodies` is the scene's own
+    // interface, `jid` a body of it, and the three vectors are locals this
+    // function owns. The caller holds `system_lock`, so the body is neither
+    // moved nor destroyed under the reads.
     unsafe {
         JPH_BodyInterface_GetCenterOfMassPosition(bodies, jid, &mut com);
         JPH_BodyInterface_GetLinearVelocity(bodies, jid, &mut linear);
@@ -2647,7 +2683,11 @@ unsafe fn point_velocity(bodies: *mut JPH_BodyInterface, jid: u32, point: [f32; 
         angular.z * r[0] - angular.x * r[2],
         angular.x * r[1] - angular.y * r[0],
     ];
-    [linear.x + cross[0], linear.y + cross[1], linear.z + cross[2]]
+    [
+        linear.x + cross[0],
+        linear.y + cross[1],
+        linear.z + cross[2],
+    ]
 }
 
 /// `Strikes` (3418): whether a loose object strikes the avatar. It comes at it
@@ -2684,8 +2724,15 @@ unsafe fn carried_velocity(
         {
             continue;
         }
-        let b = dot(point_velocity(bodies, contact.body_jolt_id, contact.point), contact.normal);
+        let b = dot(
+            point_velocity(bodies, contact.body_jolt_id, contact.point),
+            contact.normal,
+        );
         // Not coming at it: the avatar is pushing it, or they part.
+        // C# writes `!(b < 0.0)` at 4362, and the negated form is
+        // the one that takes a NaN through this branch: `!(x > y)` is true
+        // when x is NaN, where `x <= y` would be false.
+        #[allow(clippy::neg_cmp_op_on_partial_ord)]
         if !(b < 0.0) {
             continue;
         }
@@ -2784,6 +2831,11 @@ unsafe fn fade_push(
 /// `settings` is a stack local this caller owns and Jolt fills; it outlives
 /// every cast that reads it.
 unsafe fn default_cast_settings(settings: *mut JPH_ShapeCastSettings) {
+    // SAFETY: as this function's `# Safety` above. `settings` is the stack
+    // local the calling cast owns and Jolt fills, it outlives every read here,
+    // and the writes below touch the seven fields of one such local and nothing
+    // else. No other thread reaches it: the cast that reads it runs on the
+    // physics thread that built it.
     unsafe {
         JPH_ShapeCastSettings_Init(settings);
         let cast = settings;
