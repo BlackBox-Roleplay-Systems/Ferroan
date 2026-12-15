@@ -470,6 +470,12 @@ pub struct HopReturn {
 /// before that ini read (`Scene.cs` lines 863 and 1145 at pin `c401bceecd`).
 pub const FRAME_TIME: f32 = 0.0909;
 
+/// The `client_OnModifyTerrain` block cooldown (Q624): the pin's `finally`
+/// stamps `NextModifyTerrainTime = now + 0.02` seconds (`TerrainModule.cs`
+/// 1537-1541) and a brush arriving before the stamp returns (1369-1370). The
+/// 20 ms is the pin's 0.02 s on the same monotonic clock.
+const TERRAIN_MODIFY_COOLDOWN_MS: u64 = 20;
+
 /// Waiting scene posts. C# `packetInbox` is unbounded. Height queries do not
 /// use this queue.
 pub const SCENE_INBOUND: usize = 256;
@@ -1693,6 +1699,14 @@ pub(crate) enum Request {
         settings: crate::terrain_handshake::TerrainSettings,
         reply: oneshot::Sender<()>,
     },
+    /// The baked terrain row (Q624): `TerrainModule.m_baked`, installed from
+    /// the store's `bakedterrain` before logins. Until it lands the frame
+    /// thread holds the startup map's copy, the pin's `AddRegion` fallback
+    /// (`UpdateBakedMap`, `TerrainModule.cs` 752-758).
+    SetBakedTerrain {
+        baked: Heightmap,
+        reply: oneshot::Sender<()>,
+    },
     /// `LLClientView.SendRegionHandshake`'s packet builder (Q621), installed by
     /// the region once at startup.
     SetHandshakeBuilder {
@@ -2394,6 +2408,21 @@ enum Inbound {
     RefreshMapVisibility {
         agent: Uuid,
     },
+    /// A viewer's `ModifyLand` packet (Q624), one post per packet carrying
+    /// every `ParcelData` block in packet order:
+    /// `HandlerModifyLand` (`LLClientView.cs` 9283-9307) fires
+    /// `OnModifyTerrain` once per block, and the circuit has already applied
+    /// the pin's brush-size rule (the extended block's `BrushSize`, or
+    /// `1 << min(ModifyBlock.BrushSize, 2)` when the packet carries none) and
+    /// its empty-`ParcelData` return. The frame runs each block through
+    /// `client_OnModifyTerrain`'s own cooldown, lock and point branch
+    /// (`TerrainModule.cs` 1365-1431, 1537-1541). One inbound slot, no
+    /// answer: the pin's handler replies to nothing but the viewer's terrain
+    /// patches, which the check frame sends.
+    ModifyTerrain {
+        agent: Uuid,
+        blocks: Vec<crate::terrain_brush::BrushInput>,
+    },
 }
 
 /// `m_reprioritizationBusy` and the last position, draw and tick
@@ -2947,6 +2976,24 @@ struct Scene {
     /// any one handler's borrow of the scene, which is what a holder outside
     /// the frame's own calls needs.
     terrain_modify: Arc<Mutex<()>>,
+    /// `TerrainModule.NextModifyTerrainTime` (`TerrainModule.cs` 1363, Q624):
+    /// the 20 ms cooldown the brush handler's `finally` (1537-1541) stamps
+    /// after every block it took the lock for. A brush that arrives before
+    /// the stamp returns without touching the map (1369-1370), and the stamp
+    /// is a monotonic reading — the pin's `Util.GetTimeStamp` is
+    /// `Stopwatch.GetTimestamp` (Util.cs 3678-3681), so `Instant` is its
+    /// counterpart. `None` before the first brush, as the pin's
+    /// `double.MinValue` leaves every first brush admitted.
+    next_modify_terrain: Option<Instant>,
+    /// `TerrainModule.m_baked` (`TerrainModule.cs` 80, Q624): the pin's
+    /// `Scene.Bakedmap`, the estate-limit baseline (`LimitChannelChanges`
+    /// 1078-1114) and the `Revert` brush's revert map (714). The region
+    /// installs the store's `bakedterrain` row through
+    /// [`TerrainFrame::set_baked_terrain`]; until it lands, and when the
+    /// store has no row, the frame thread holds the startup map's copy — the
+    /// pin's `AddRegion` fallback (`UpdateBakedMap`, 752-758:
+    /// `m_baked = m_channel.MakeCopy()` when `Scene.Bakedmap` is null).
+    baked: Option<Heightmap>,
     /// `Scene.m_update_terrain` (`Scene.cs` 388, 1158): the terrain tick's
     /// period in frames, read from `[Startup] UpdateTerrainEveryNFrames` at
     /// open, default 1000.
@@ -3760,6 +3807,8 @@ impl TerrainFrame {
             _backup_hold: None,
             backup_stopped: false,
             terrain_modify: Arc::new(Mutex::new(())),
+            next_modify_terrain: None,
+            baked: None,
             update_terrain_every_n_frames: update_terrain,
             terrain_tx,
             _terrain_hold: None,
@@ -4608,6 +4657,18 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// Install the baked terrain row (Q624) — the pin's `Scene.Bakedmap`,
+    /// which `TerrainModule.AddRegion` takes as `m_baked` when it is not null
+    /// (`TerrainModule.cs` 243-245) — from the store's `bakedterrain` row,
+    /// before logins and before any brush. The region calls this only when
+    /// the store had a row; without one the frame thread's startup copy
+    /// stands, the pin's `UpdateBakedMap` fallback.
+    pub fn set_baked_terrain(&self, baked: Heightmap) -> Result<Pending<()>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::SetBakedTerrain { baked, reply })?;
+        Ok(answer)
+    }
+
     /// Install `LLClientView.SendRegionHandshake`'s packet builder (Q621). The
     /// region owns the `HandshakeConfig`, the estate owner and the caps
     /// registry, so the packet is built there; the frame only decides which
@@ -5149,6 +5210,17 @@ impl TerrainFrame {
             local_id,
             args,
         })
+    }
+
+    /// A viewer's `ModifyLand` packet's blocks (Q624), in packet order. One
+    /// inbound slot, no answer: the pin's handler writes the heightmap and
+    /// replies through the terrain check's patches, not through a return.
+    pub fn modify_terrain(
+        &self,
+        agent: Uuid,
+        blocks: Vec<crate::terrain_brush::BrushInput>,
+    ) -> Result<(), TerrainError> {
+        self.push(Inbound::ModifyTerrain { agent, blocks })
     }
 
     /// `ParcelSetOtherCleanTime`. One inbound slot, no answer.
@@ -6650,19 +6722,35 @@ fn next_tick(due: Instant, started: Instant) -> Instant {
     if next < started { started } else { next }
 }
 
-fn drain_inbound(rx: &Receiver<Inbound>, wake: &AtomicBool, scene: &mut Scene) {
+fn drain_inbound(
+    rx: &Receiver<Inbound>,
+    wake: &AtomicBool,
+    scene: &mut Scene,
+    mut map: Option<&mut Heightmap>,
+) {
     scene.note_occupancy();
     // Clear before draining. A post that still finds the flag set relies on
     // a wake already sent, and every request drains again on receipt.
     wake.swap(false, Ordering::AcqRel);
     while let Ok(post) = rx.try_recv() {
-        apply(post, scene);
+        apply_inbound(post, scene, map.as_deref_mut());
         // C# sends the pack from the packet handler that changed the set.
         scene.send_animation_packs();
     }
 }
 
+/// The tests' two-argument entry: a post with no heightmap, as every post
+/// but Q624's `ModifyTerrain` takes. A test that writes terrain goes through
+/// [`apply_inbound`] with the map.
+#[cfg(test)]
 fn apply(post: Inbound, scene: &mut Scene) {
+    apply_inbound(post, scene, None);
+}
+
+/// One inbound post, with or without the frame's heightmap. The map rides
+/// only the posts that write terrain (Q624's `ModifyTerrain`); the tests'
+/// posts do not, and [`apply`] is their two-argument entry.
+fn apply_inbound(post: Inbound, scene: &mut Scene, map: Option<&mut Heightmap>) {
     let presences = &mut scene.presences;
     match post {
         Inbound::Child { agent, child } => {
@@ -6792,6 +6880,7 @@ fn apply(post: Inbound, scene: &mut Scene) {
             owner_ids,
             task_ids,
         } => scene.return_objects_in_parcel(agent, local_id, return_type, &owner_ids, &task_ids),
+        Inbound::ModifyTerrain { agent, blocks } => scene.apply_modify_terrain(agent, &blocks, map),
         Inbound::ObjectDeselect { local_ids } => scene.deselect_prims(&local_ids),
         Inbound::ObjectChange { agent, edits } => scene.change_objects(agent, &edits),
         Inbound::PrimAppearance { agent, edits } => scene.apply_appearances(agent, &edits),
@@ -7419,6 +7508,10 @@ fn answer(
         }
         Request::SetTerrainSettings { settings, reply } => {
             scene.terrain = settings;
+            let _ = reply.send(());
+        }
+        Request::SetBakedTerrain { baked, reply } => {
+            scene.baked = Some(baked);
             let _ = reply.send(());
         }
         Request::SetHandshakeBuilder { builder, reply } => {
@@ -9203,6 +9296,14 @@ fn run(
     bridge_tx: Sender<Request>,
 ) {
     let layers = map.as_ref().map(compress::land_layers).unwrap_or_default();
+    // `TerrainModule.UpdateBakedMap` (`TerrainModule.cs` 752-758, Q624): when
+    // `Scene.Bakedmap` is null the pin copies the loaded channel into
+    // `m_baked`. The region installs the store's `bakedterrain` row through
+    // `set_baked_terrain` when it has one; this copy is the no-row baseline
+    // and covers the window before a row lands.
+    if scene.baked.is_none() {
+        scene.baked = map.as_ref().map(Heightmap::baked_copy);
+    }
     // `Scene.Start()` (`Scene.cs` 1657) stamps `m_unixStartTime` before the
     // first frame runs, and `llGetEnv`'s `region_start_time` and
     // `region_up_time` read it (Q460). The top of the run loop is the same
@@ -9309,7 +9410,7 @@ fn run(
     };
     let mut next = Instant::now() + frame_wait();
     loop {
-        drain_inbound(&inbound, &wake, &mut scene);
+        drain_inbound(&inbound, &wake, &mut scene, map.as_mut());
         hand_to_physics(&physics, &mut scene);
         let now = Instant::now();
         let wait = next.saturating_duration_since(now);
@@ -9354,7 +9455,7 @@ fn run(
             Err(RecvTimeoutError::Disconnected) => break,
         };
         // A call sees every post its caller made before it.
-        drain_inbound(&inbound, &wake, &mut scene);
+        drain_inbound(&inbound, &wake, &mut scene, map.as_mut());
         hand_to_physics(&physics, &mut scene);
         // A sample goes to the worker even when the heartbeat is skipped.
         #[cfg(test)]
@@ -20124,19 +20225,178 @@ impl Scene {
     /// Pin10, the same at the Pin8 this row cites). The pin gates on
     /// `_modifyLock` and hands the walk to the thread pool, because the walk
     /// sends the changed patches to clients and is "2 heavy for heartbeat"
-    /// (895). Ferroan's walk is the taint clear alone —
-    /// [`Heightmap::check_terrain_updates`], pure memory on the frame thread,
-    /// the client patch send being another row — so it runs here under the
-    /// same `TryEnter` gate. A gate held skips this round and leaves the
-    /// taints for the next fourth frame, as the pin's skipped check leaves
-    /// them; the pin's second gate, `TerrainCheckUpdatesLock` (905-910),
-    /// exists because two handed-off walks can overlap, and an inline walk
-    /// on one thread cannot.
+    /// (895). Ferroan's walk is inline on the frame thread — the taint clear
+    /// and the patch sends are pure memory, no pool hop — so it runs here
+    /// under the same `TryEnter` gate. A gate held skips this round and
+    /// leaves the taints for the next fourth frame, as the pin's skipped
+    /// check leaves them; the pin's second gate, `TerrainCheckUpdatesLock`
+    /// (905-910), exists because two handed-off walks can overlap, and an
+    /// inline walk on one thread cannot.
+    ///
+    /// Q624 completes the walk's second half: the pin's `Async` (907-943)
+    /// sends every patch the clear finds, and the legacy `SendToClients`
+    /// branch (1126-1165) — `m_sendTerrainUpdatesByViewDistance` defaults
+    /// false (87, read at 232) — folds the index and sends one `SendLayerData`
+    /// patch to every client at once.
     fn terrain_check(&self, map: &mut Heightmap) {
         let Some(_guard) = try_terrain_modify(&self.terrain_modify) else {
             return;
         };
-        map.check_terrain_updates();
+        let patches = map.check_terrain_updates();
+        // The pin's fold (1153-1155): `sx = SizeX / 16`, then
+        // `py = idx / sx` and `px = idx - py * sx`. A map narrower than one
+        // patch divides by zero in C#; no region is that small, and a map
+        // this narrow taints no patch to fold.
+        let columns = map.width() / crate::height::PATCH_SIZE;
+        for index in patches {
+            if columns <= 0 {
+                continue;
+            }
+            let py = index / columns;
+            let px = index - py * columns;
+            let layer = crate::compress::land_patch_layer(map, px, py);
+            // The pin's `ForEachClient` walks the ClientManager (1157);
+            // Ferroan's clients are the open circuits, and each patch rides
+            // the viewer's feed to the circuit's land bucket.
+            for viewer in self.viewers.values() {
+                if !viewer.link.circuit_open.load(Ordering::Acquire) {
+                    continue;
+                }
+                viewer.link.feed.push_terrain_patch(layer.clone());
+            }
+        }
+        // The `shouldTaint` half (932-935): `TriggerTerrainTainted` and
+        // `m_tainted` are the save flag [`Heightmap::check_terrain_updates`]
+        // sets.
+    }
+
+    /// `client_OnModifyTerrain` (`TerrainModule.cs` 1365-1543 at Pin10) for
+    /// one packet's blocks. The pin fires the event once per block
+    /// (`HandlerModifyLand`, `LLClientView.cs` 9283-9307) and returns at the
+    /// top when the packet carries no parcel blocks (9290-9291); the circuit
+    /// applies both halves, so the frame sees the packet's blocks in order
+    /// and nothing else.
+    ///
+    /// The cooldown (1369-1370) is one field on the module, not per viewer,
+    /// and the `finally` (1537-1541) stamps it after every block the handler
+    /// took the lock for: a multi-block packet paints its first block alone,
+    /// the rest arriving inside the window the first stamped, and so does a
+    /// second brush from anyone inside 20 ms. The `TryEnter` (1371) and the
+    /// `double.MaxValue` stamp inside the try (1375) guard the pin's
+    /// concurrent handlers; the frame thread takes one block at a time, and
+    /// the [`Scene::terrain_modify`] gate keeps the pin's shape (Q382's note
+    /// on this field).
+    ///
+    /// The point branch (1380-1431) is [`crate::terrain_brush::point_brush`].
+    /// The flood branch (1433-1534) — a packet whose corners differ — is
+    /// P5.18l (Q728); until it lands, a non-point packet changes nothing.
+    fn apply_modify_terrain(
+        &mut self,
+        agent: Uuid,
+        blocks: &[crate::terrain_brush::BrushInput],
+        map: Option<&mut Heightmap>,
+    ) {
+        // The pin's module never exists without its channel (`AddRegion`
+        // 243-250 fills `m_channel`); a frame without a heightmap has no
+        // terrain to brush, and the blocks are dropped as an empty-parcel
+        // packet's blocks are.
+        let Some(map) = map else {
+            return;
+        };
+        for input in blocks {
+            // `if (now < NextModifyTerrainTime) return;` (1369-1370). The
+            // `continue` is that `return` per block: the pin fires one event
+            // per block, so the return ends one block, not the packet.
+            if let Some(until) = self.next_modify_terrain
+                && Instant::now() < until
+            {
+                continue;
+            }
+            // `if (Monitor.TryEnter(_modifyLock))` (1371): a handler that
+            // finds the lock held is skipped, as this block is.
+            let Some(_guard) = try_terrain_modify(&self.terrain_modify) else {
+                continue;
+            };
+            // `bool god = m_scene.Permissions.IsGod(user);` (1378). The
+            // pin's only `OnIsAdministrator` handler is the permissions
+            // module's own `IsAdministrator` (`PermissionsModule.cs` 257),
+            // so `IsGod` is the administrator fold.
+            let god = self.is_administrator(agent);
+            if input.north == input.south && input.east == input.west {
+                self.paint_point_brush(agent, god, input, &mut *map);
+            }
+            // The `finally` (1537-1541): the stamp reads the clock again
+            // after the block ran, and the guard's drop releases the lock on
+            // every path, an early return included. The pin's clock is
+            // `Util.GetTimeStamp`, a monotonic reading (`Util.cs`
+            // 3678-3681), so `Instant` is its counterpart.
+            self.next_modify_terrain =
+                Some(Instant::now() + Duration::from_millis(TERRAIN_MODIFY_COOLDOWN_MS));
+        }
+    }
+
+    /// The point branch's world (`TerrainModule.cs` 1382-1427): the per-cell
+    /// admission fold, the baked baseline and the estate limits. The pin's
+    /// per-cell lookup is `m_landManagementModule.GetLandObjectClippedXY`
+    /// (`PermissionsModule.cs` 2052) with `z = -1`; Ferroan's parcel map
+    /// answers the clipped cell. A region with no parcel map — the pin's land
+    /// module always exists — answers no parcel, and every cell is refused
+    /// (2055-2056).
+    fn paint_point_brush(
+        &self,
+        agent: Uuid,
+        god: bool,
+        input: &crate::terrain_brush::BrushInput,
+        map: &mut Heightmap,
+    ) {
+        // The pin's `m_baked` is always filled (`UpdateBakedMap` 752-758);
+        // a frame that never installed one has no baseline to enforce or
+        // revert to, and no production path reaches this.
+        let Some(baked) = self.baked.as_ref() else {
+            return;
+        };
+        let groups = self.login_groups(agent);
+        let administrator = self.is_administrator(agent);
+        let estate_staff = self
+            .parcels
+            .as_ref()
+            .is_some_and(|parcels| parcels.is_estate_staff(agent));
+        let block_terraform = self.region_info.settings.block_terraform;
+        // The pin's limits are the RegionSettings doubles read straight into
+        // floats (`TerrainModule.cs` 1081-1082).
+        let raise_limit = self.region_info.settings.terrain_raise_limit as f32;
+        let lower_limit = self.region_info.settings.terrain_lower_limit as f32;
+        let parcels = self.parcels.clone();
+        let permissions = self.permission_mode;
+        let may_terraform = |x: i32, y: i32| -> bool {
+            let parcel = parcels
+                .as_ref()
+                .and_then(|map| map.at_metres_clipped(x as f32, y as f32));
+            crate::parcels::edit::can_terraform_land(
+                agent,
+                &|group| groups.get(&group).copied(),
+                administrator,
+                estate_staff,
+                permissions,
+                parcel,
+                block_terraform,
+            )
+        };
+        let outcome = crate::terrain_brush::point_brush(
+            input,
+            &mut crate::terrain_brush::BrushWorld {
+                map,
+                baked,
+                may_terraform: &may_terraform,
+                god,
+                raise_limit,
+                lower_limit,
+            },
+        );
+        // `m_log.LogDebug("Unknown terrain brush type " + action)` (1430).
+        if !outcome.known_action {
+            tracing::debug!("Unknown terrain brush type {}", input.action);
+        }
     }
 
     /// `EventManager_OnTerrainTick` (`TerrainModule.cs` 949-971 at Pin10,
@@ -20150,9 +20410,10 @@ impl Scene {
     /// copy's flag and stores the row as the tick's `SaveTerrain` does
     /// (`Scene.cs` 2284-2286). The pin's `PhysicsScene.SetTerrain` step has
     /// no Ferroan counterpart: the region's heightfield reaches the physics
-    /// worker once, at startup, and nothing changes the running map yet — no
-    /// terrain editor exists until P5.18k (Q624) — so there is no changed
-    /// field for a tick to push, and the tick stores the row (Q217).
+    /// worker once, at startup. P5.18k (Q624)'s viewer brush now changes the
+    /// running map and taints its cells, but with no `SetTerrain` counterpart
+    /// there is still no changed field for a tick to push, and the tick stores
+    /// the row (Q217).
     ///
     /// A full queue refuses the hand-off and reports `region.terrain-saves`
     /// while the map keeps its flag, as the pin's skipped tick keeps
@@ -21657,6 +21918,8 @@ mod tests {
             _backup_hold: Some(backup_rx),
             backup_stopped: false,
             terrain_modify: Arc::new(Mutex::new(())),
+            next_modify_terrain: None,
+            baked: None,
             update_terrain_every_n_frames: DEFAULT_UPDATE_TERRAIN_FRAMES,
             terrain_tx,
             _terrain_hold: Some(terrain_rx),
@@ -39842,6 +40105,8 @@ mod tests {
             _backup_hold: Some(backup_rx),
             backup_stopped: false,
             terrain_modify: Arc::new(Mutex::new(())),
+            next_modify_terrain: None,
+            baked: None,
             update_terrain_every_n_frames: DEFAULT_UPDATE_TERRAIN_FRAMES,
             terrain_tx,
             _terrain_hold: Some(terrain_rx),
@@ -44241,6 +44506,190 @@ mod tests {
             "the clean tick frames hand nothing off"
         );
         rt.block_on(pool.close());
+    }
+
+    /// A point raise brush at the fixture's default size: strength 4 (the
+    /// pin's `seconds` is the amplitude), size 4, the four corners equal —
+    /// the point branch's test.
+    fn point_raise(at: f32) -> crate::terrain_brush::BrushInput {
+        crate::terrain_brush::BrushInput {
+            action: crate::terrain_brush::effects::RAISE,
+            height: 0.0,
+            strength: 4.0,
+            brush_size: 4.0,
+            north: at,
+            west: at,
+            south: at,
+            east: at,
+        }
+    }
+
+    /// A frame with the 256 m map at 21 and one parcel covering the region
+    /// for `estate`: the pin's region shape for the brush's wiring tests. The
+    /// per-cell permission rule is proved case by case by the fixture replay
+    /// in [`crate::terrain_brush`]; these tests prove the path from a posted
+    /// packet to the viewer's feed.
+    fn brush_frame(estate: Uuid) -> TerrainFrame {
+        let config = Config::parse("[Startup]\nphysics = Jolt\n").unwrap();
+        TerrainFrame::with_object_settings(
+            Some(Heightmap::from_cells(256, 256, vec![21.0; 256 * 256])),
+            Some(crate::parcels::test_parcel_cover(estate, 0)),
+            Arc::default(),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            true,
+            String::new(),
+            config,
+        )
+        .unwrap()
+    }
+
+    /// Q624's closing line at the frame level: a point brush over the
+    /// parcel paints, the check's walk taints the brush's four patches, and
+    /// the observing viewer's feed carries them as `LayerData` bodies — the
+    /// pin's `SendToClients` legacy branch (`TerrainModule.cs` 1126-1165)
+    /// sends `SendLayerData` per patch, and the fixture replay proves the
+    /// body bytes themselves.
+    #[test]
+    fn a_point_brush_reaches_the_open_viewer_as_its_layer_patches() {
+        let estate = Uuid::from_u128(0x624_0001);
+        let frame = brush_frame(estate);
+        let (_local_id, feed, _seeds) = attach(&frame, estate);
+        frame
+            .modify_terrain(estate, vec![point_raise(128.0)])
+            .unwrap();
+        wait_frames(&frame, 5);
+        let layers = feed.take_terrain_patches();
+        assert_eq!(
+            layers.len(),
+            4,
+            "the brush's four patches: (7,7), (8,7), (7,8) and (8,8)"
+        );
+        for layer in &layers {
+            // The layer type the pin computes for a region map
+            // (`LLClientView.cs` 1800-1801: `Land`, not `LandExtended`).
+            assert_eq!(layer.kind, 0x4c);
+            assert!(!layer.data.is_empty(), "the patch carries a body");
+        }
+        assert!(feed.take_terrain_patches().is_empty(), "the queue drains");
+    }
+
+    /// The pin's cooldown is one module-wide field (1369-1370, stamped in the
+    /// `finally` at 1537-1541): a second block of a multi-block packet
+    /// arrives inside the window the first stamped and paints nothing, and a
+    /// brush past the window paints — the guard's drop having released
+    /// `_modifyLock` on every path, an early return included.
+    #[test]
+    fn a_multi_block_packet_paints_its_first_block_and_the_window_releases_the_next() {
+        let estate = Uuid::from_u128(0x624_0002);
+        let frame = brush_frame(estate);
+        let (_local_id, feed, _seeds) = attach(&frame, estate);
+        // Both blocks ride one post, so the frame's drain applies them
+        // microseconds apart — inside the 20 ms window, as the pin's
+        // per-block event fires are.
+        frame
+            .modify_terrain(estate, vec![point_raise(128.0), point_raise(100.0)])
+            .unwrap();
+        wait_frames(&frame, 5);
+        assert_eq!(
+            feed.take_terrain_patches().len(),
+            4,
+            "the first block's patches alone: the second fell inside the window"
+        );
+        // Past the window: the lock is free and the cooldown expired.
+        frame
+            .modify_terrain(estate, vec![point_raise(100.0)])
+            .unwrap();
+        wait_frames(&frame, 5);
+        assert_eq!(
+            feed.take_terrain_patches().len(),
+            1,
+            "the second brush's single patch, (6,6)"
+        );
+    }
+
+    /// `BlockTerraform` (RegionSettings.cs 135-138, read at 2040-2041)
+    /// refuses everyone the estate override did not already admit — and the
+    /// estate override (2035-2036) answers before it, so the estate owner
+    /// paints whatever the parcel and the region say.
+    #[test]
+    fn block_terraform_refuses_the_stranger_and_admits_the_estate_owner() {
+        let estate = Uuid::from_u128(0x624_0003);
+        let stranger = Uuid::from_u128(0x624_0004);
+        let frame = brush_frame(estate);
+        let (_local_id, feed, _seeds) = attach(&frame, estate);
+        frame
+            .write_region_info(crate::region_info::RegionInfoWrite {
+                block_terraform: Some(true),
+                ..Default::default()
+            })
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        frame
+            .modify_terrain(stranger, vec![point_raise(128.0)])
+            .unwrap();
+        wait_frames(&frame, 5);
+        assert!(
+            feed.take_terrain_patches().is_empty(),
+            "every cell of the stranger's brush was refused"
+        );
+        frame
+            .modify_terrain(estate, vec![point_raise(128.0)])
+            .unwrap();
+        wait_frames(&frame, 5);
+        assert_eq!(
+            feed.take_terrain_patches().len(),
+            4,
+            "the estate override answers before BlockTerraform"
+        );
+    }
+
+    /// The unknown action's debug line (1428-1431): the pin logs
+    /// `"Unknown terrain brush type " + action` and changes nothing. The
+    /// apply runs synchronously on the test thread under a capturing
+    /// subscriber, the way the closed-give-queue test drives its drop, so
+    /// the line is asserted rather than claimed.
+    #[test]
+    fn the_frame_logs_the_unknown_terrain_action_and_paints_nothing() {
+        let mut scene = bare_scene();
+        scene.baked = Some(Heightmap::from_cells(32, 32, vec![20.0; 32 * 32]));
+        let agent = Uuid::from_u128(0x624_0005);
+        let mut map = Heightmap::from_cells(32, 32, vec![20.0; 32 * 32]);
+        let mut unknown = point_raise(16.0);
+        unknown.action = 7;
+        let lines = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::DEBUG)
+            .with_writer(CapturedLines(Arc::clone(&lines)))
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            apply_inbound(
+                Inbound::ModifyTerrain {
+                    agent,
+                    blocks: vec![unknown],
+                },
+                &mut scene,
+                Some(&mut map),
+            );
+        });
+        let out = String::from_utf8(
+            lines
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .clone(),
+        )
+        .expect("the subscriber formats UTF-8");
+        assert!(
+            out.contains("Unknown terrain brush type 7"),
+            "the frame logged the pin's line; what it emitted was: {out}"
+        );
+        assert!(
+            map.cells().iter().all(|cell| *cell == 20.0),
+            "the unknown action changed nothing"
+        );
+        assert!(!map.any_patch_tainted(), "and tainted nothing");
     }
 
     /// One list of roots in attach order goes to every open viewer, a child

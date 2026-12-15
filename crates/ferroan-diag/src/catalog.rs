@@ -341,6 +341,15 @@ pub const REGION_APPEARANCE_SAVES: &str = "region.appearance-saves";
 /// runs on its own task (D6), so the hand-off is bounded and a job past the
 /// bound is refused and reported while the map keeps its save flag.
 pub const REGION_TERRAIN_SAVES: &str = "region.terrain-saves";
+/// Terrain patch `LayerData` packets a viewer's terrain check has produced
+/// and the viewer's circuit has not taken yet (`region.terrain-patches`,
+/// Q624). The pin writes each tainted patch straight out
+/// (`SendToClients`' legacy branch, `TerrainModule.cs` 1152-1161); Ferroan
+/// queues them per viewer and the circuit moves them onto its land bucket,
+/// so a viewer that stops acknowledging leaves them here. A push past the
+/// bound refuses the newest patch and reports this limit, as
+/// `region.avatar-packets` does for the avatar queue.
+pub const REGION_TERRAIN_PATCHES: &str = "region.terrain-patches";
 /// The configured `[Startup] UpdateTerrainEveryNFrames` the frame's terrain
 /// tick divides by (`region.terrain-frames`, Q382). Zero would divide by zero
 /// and a value past the bound would space the tick past reason; Ferroan
