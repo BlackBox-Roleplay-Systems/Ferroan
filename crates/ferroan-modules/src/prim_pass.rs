@@ -120,7 +120,9 @@ pub struct Prim {
     pub pcode: u8,
     /// `part.Shape.Textures.DefaultTexture.RGBA`, or `None` for the pin's
     /// null skip. The alpha is read by neither side: the pin takes R, G and B
-    /// only (335–337).
+    /// only (335–337). A channel the pin's `(int)` cast would refuse — NaN or
+    /// outside `int32` once scaled — fails the tile as
+    /// `TileFailure::TextureChannel`, where the pin's cast throws.
     pub texture_rgba: Option<[f32; 4]>,
 }
 
@@ -235,8 +237,9 @@ pub fn draw_object_volume(
             continue;
         };
         // 335–354: the dot is the texture's inverse, or the default grey when
-        // the inverse is white.
-        let colour = dot_colour(texture);
+        // the inverse is white. A channel the pin's cast refuses fails the
+        // tile here, before the position filters, as the pin's throw does.
+        let colour = dot_colour(texture)?;
         // 365–374: the position filters, in the pin's order.
         // `PositionIsInCurrentRegion` (`Scene.cs` 3074–3085) rejects a
         // coordinate below zero or at or past `RegionInfo.RegionSizeX`/`Y`,
@@ -410,23 +413,43 @@ fn raster_map(map: &Bitmap) -> Result<Pixmap, TileFailure> {
 /// texture is black, whose inverse is white — the part keeps the default grey
 /// instead. A white texture inverts to black and is drawn black, as the code
 /// does beside its comment claiming the grey is for white.
-fn dot_colour(texture: [f32; 4]) -> Rgba {
-    let colorr = 255 - (texture[0] * 255.0) as i32;
-    let colorg = 255 - (texture[1] * 255.0) as i32;
-    let colorb = 255 - (texture[2] * 255.0) as i32;
+///
+/// The cast is the pin's own: C#'s `(int)` on a `float` throws
+/// `OverflowException` on a NaN channel or one whose `channel * 255` falls
+/// outside `int32`, and `CreateMapTile`'s catch (137–141) turns the throw into
+/// a null tile, so those channels are answered as
+/// [`TileFailure::TextureChannel`] instead of being cast — Rust's cast
+/// saturates where the pin throws, and `255 - i32::MIN` would overflow. The
+/// pin's subtraction itself is unchecked C# and wraps, so the inverse uses
+/// `wrapping_sub` and the byte casts below wrap as C#'s unchecked byte casts
+/// do; a channel whose `* 255` is inside `int32` is drawn, wrapped, exactly
+/// as the pin draws it.
+fn dot_colour(texture: [f32; 4]) -> Result<Rgba, TileFailure> {
+    let mut cast = [0i32; 3];
+    for (index, channel) in texture.iter().take(3).enumerate() {
+        let scaled = channel * 255.0;
+        // C#'s `(int)` throws unless the value is within [-2^31, 2^31), NaN
+        // included; both bounds are exact in `f32`, and the negated
+        // conjunction catches NaN with the out-of-range values.
+        if !(scaled >= -2147483648.0 && scaled < 2147483648.0) {
+            return Err(TileFailure::TextureChannel { value: *channel });
+        }
+        cast[index] = scaled as i32;
+    }
+    let colorr = 255i32.wrapping_sub(cast[0]);
+    let colorg = 255i32.wrapping_sub(cast[1]);
+    let colorb = 255i32.wrapping_sub(cast[2]);
     if colorr == 255 && colorg == 255 && colorb == 255 {
-        DEFAULT_DOT
+        Ok(DEFAULT_DOT)
     } else {
         // 345: `new SKColor((byte)colorr, (byte)colorg, (byte)colorb)`, the
-        // three-argument constructor whose alpha is 255. The casts wrap as
-        // C#'s unchecked byte casts do; the channels are within 0..=255 for a
-        // texture the pin's own byte round trip produced.
-        Rgba {
+        // three-argument constructor whose alpha is 255.
+        Ok(Rgba {
             red: colorr as u8,
             green: colorg as u8,
             blue: colorb as u8,
             alpha: 255,
-        }
+        })
     }
 }
 
@@ -622,15 +645,60 @@ mod tests {
         // mid tone inverts channel by channel: 0.5 * 255 truncates to 127 and
         // 255 - 127 is 128, 0.25 * 255 to 63 and 255 - 63 is 192, 0.75 * 255
         // to 191 and 255 - 191 is 64.
-        assert_eq!(dot_colour([1.0, 1.0, 1.0, 1.0]), Rgba::rgb(0, 0, 0));
-        assert_eq!(dot_colour([0.0, 0.0, 0.0, 1.0]), DEFAULT_DOT);
-        assert_eq!(dot_colour([0.5, 0.25, 0.75, 1.0]), Rgba::rgb(128, 192, 64));
+        assert_eq!(
+            dot_colour([1.0, 1.0, 1.0, 1.0]).unwrap(),
+            Rgba::rgb(0, 0, 0)
+        );
+        assert_eq!(dot_colour([0.0, 0.0, 0.0, 1.0]).unwrap(), DEFAULT_DOT);
+        assert_eq!(
+            dot_colour([0.5, 0.25, 0.75, 1.0]).unwrap(),
+            Rgba::rgb(128, 192, 64)
+        );
         // The byte round trip the pin's texture entry performs quantises to
         // 1/255 steps; 0.49803925 is 127/255 and inverts to 128.
         assert_eq!(
-            dot_colour([0.49803925, 0.24705884, 0.7490196, 1.0]),
+            dot_colour([0.49803925, 0.24705884, 0.7490196, 1.0]).unwrap(),
             Rgba::rgb(128, 192, 64)
         );
+    }
+
+    #[test]
+    fn a_channel_past_the_pins_int_cast_fails_the_tile() {
+        // C#'s `(int)` throws OverflowException on NaN and on a value outside
+        // int32, and CreateMapTile's catch turns the throw into a null tile;
+        // the port answers the same refusal instead of saturating the cast to
+        // i32::MIN and overflowing the subtraction, which panics in the debug
+        // and overflow-checks profiles.
+        for value in [f32::NEG_INFINITY, f32::INFINITY, -1e10, 1e10] {
+            for position in 0..3 {
+                let mut texture = [0.0f32, 0.0, 0.0, 1.0];
+                texture[position] = value;
+                assert_eq!(
+                    dot_colour(texture).err(),
+                    Some(TileFailure::TextureChannel { value }),
+                    "channel {position} at {value}"
+                );
+            }
+        }
+        // NaN never equals itself, so the NaN case is matched, not compared.
+        let mut texture = [0.0f32, 0.0, 0.0, 1.0];
+        texture[1] = f32::NAN;
+        match dot_colour(texture) {
+            Err(TileFailure::TextureChannel { value }) => assert!(value.is_nan()),
+            other => panic!("the NaN channel answered {other:?}"),
+        }
+        // The bounds are the pin's, but where they bite is set by the f32
+        // product's rounding, not by the decimal: 8421505 * 255 is 2147483775
+        // exactly, and that rounds to +2^31, one past the castable range, so
+        // the positive side refuses at 8421505. The same product negated
+        // rounds to exactly -2^31, which C# casts, so the negative side is in
+        // at -8421505 and refuses only at -8421506, whose product rounds to
+        // -2147483904.
+        assert!(dot_colour([-8421504.0, 0.0, 0.0, 1.0]).is_ok());
+        assert!(dot_colour([8421504.0, 0.0, 0.0, 1.0]).is_ok());
+        assert!(dot_colour([-8421505.0, 0.0, 0.0, 1.0]).is_ok());
+        assert!(dot_colour([8421505.0, 0.0, 0.0, 1.0]).is_err());
+        assert!(dot_colour([-8421506.0, 0.0, 0.0, 1.0]).is_err());
     }
 
     #[test]

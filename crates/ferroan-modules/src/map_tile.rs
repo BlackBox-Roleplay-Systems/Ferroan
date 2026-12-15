@@ -190,7 +190,7 @@ impl MapColours {
 /// Why a tile was not drawn. Each variant is a thing the pin does at the same
 /// point: it throws, and `MapImageModule.CreateMapTile`'s `catch (Exception)` at
 /// 137-141 turns the throw into a null tile with one log line.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum TileFailure {
     /// A colour key that is `#` plus seven characters but not six hex digits.
     /// `ShadedMapTileRenderer.cs` 66-68 and `TexturedMapTileRenderer.cs` 181-183.
@@ -218,6 +218,13 @@ pub enum TileFailure {
     /// (137–141) turns it into a null tile. A real scene's parts have unique
     /// ids, so this is the caller's data, not the scene's.
     DuplicatePrim { local_id: u32 },
+    /// A texture channel the pin's `(int)` cast refuses: `MapImageModule.cs`
+    /// 335–354 casts `channel * 255`, and C#'s cast throws
+    /// `OverflowException` on a NaN channel or one outside `int32`, which
+    /// `CreateMapTile`'s catch (137–141) turns into a null tile. A texture
+    /// the pin's own byte round trip produced cannot reach it; this is the
+    /// throw's structured shape, as `DuplicatePrim` is for the other.
+    TextureChannel { value: f32 },
 }
 
 impl fmt::Display for TileFailure {
@@ -252,6 +259,12 @@ impl fmt::Display for TileFailure {
             }
             TileFailure::DuplicatePrim { local_id } => {
                 write!(formatter, "two prims share the local id {local_id}")
+            }
+            TileFailure::TextureChannel { value } => {
+                write!(
+                    formatter,
+                    "the texture channel {value} is past what the pin's int cast accepts"
+                )
             }
         }
     }
