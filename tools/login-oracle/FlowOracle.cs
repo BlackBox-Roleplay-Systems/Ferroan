@@ -329,6 +329,17 @@ static class FlowOracle
                 .Set("MapTileURL", "   ")
                 );
 
+        // No MessageUrl, so nothing downloads and the configured text is what
+        // 193 replaces: the ini carries the two characters, Nini keeps them as
+        // two characters (the measurement the manifest records for the message
+        // key) and the constructor's replacement at 193 turns them into a
+        // newline. This is the case that says so from the pin rather than from
+        // the port.
+        yield return ("configured-welcome", "no MessageUrl, so the configured text answers and 193 replaces its two-character escape",
+            ini => ini.Required()
+                .Set("WelcomeMessage", "a\\nb")
+                );
+
         yield return ("welcome-downloaded", "the download answers text carrying the two-character escape",
             ini => ini.Required()
                 .Set("WelcomeMessage", "Configured welcome")

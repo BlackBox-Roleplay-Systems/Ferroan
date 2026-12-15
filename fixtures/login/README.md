@@ -38,7 +38,7 @@ cargo xtask login flow generate
 cargo xtask login flow verify
 ```
 
-- `flow/startup.json` — eighteen configs, each constructed by the pin's real
+- `flow/startup.json` — nineteen configs, each constructed by the pin's real
   `LLLoginService`, recording every protected field the constructor's reads land
   in (`LLLoginService.cs` 73–96), the two compiled client patterns as present or
   null, the fourteen plugin slots as loaded or null, and the stored welcome

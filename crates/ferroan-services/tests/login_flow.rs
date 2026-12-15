@@ -481,7 +481,7 @@ async fn the_startup_reads_match_the_recording() {
         }
         checked += 1;
     }
-    assert_eq!(checked, 14, "the startup recording changed shape");
+    assert_eq!(checked, 15, "the startup recording changed shape");
 }
 
 /// The cases whose refusal text is .NET's own and whose point is the order of
@@ -613,7 +613,7 @@ async fn the_required_key_check_runs_where_the_pin_puts_it() {
 /// recorded for every case and not only for the four that download.
 /// The startup cases whose `MessageUrl` names a listener the oracle started and
 /// that answers, so the recording's `downloads` is 1 for them and 0 for the
-/// fourteen that configure no URL, refuse before 174, or point at a dead root.
+/// fifteen that configure no URL, refuse before 174, or point at a dead root.
 const DOWNLOADS_ANSWER: &[&str] = &[
     "welcome-downloaded",
     "welcome-download-empty",
@@ -647,7 +647,7 @@ async fn the_download_runs_before_the_reads_that_follow_it() {
     // `welcome-download-failed` points `MessageUrl` at the same shape of
     // loopback URL on a port nothing listens on: the text cannot tell a listener
     // from a dead root, and the recording's own count is what says which is
-    // which. The other fourteen configure no `MessageUrl` at all, or refuse
+    // which. The other fifteen configure no `MessageUrl` at all, or refuse
     // before 174.
     let mut counted = 0;
     for entry in cases("startup.json") {
@@ -664,7 +664,7 @@ async fn the_download_runs_before_the_reads_that_follow_it() {
         );
         counted += 1;
     }
-    assert_eq!(counted, 18, "the startup recording changed shape");
+    assert_eq!(counted, 19, "the startup recording changed shape");
     assert_eq!(
         DOWNLOADS_ANSWER.len(),
         4,
