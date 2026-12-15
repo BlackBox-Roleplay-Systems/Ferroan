@@ -543,12 +543,13 @@ pub struct LinkMessagePost {
     /// The call's `str`, empty when the pin's caller passed none. At most
     /// [`POST_LINK_TEXT_BYTES`] bytes. Shared, not owned: the frame's fan-out
     /// offers one message to every LSL item of the targeted prim, and a `Vec`
-    /// here would copy the whole text once per item. The cap is enforced
-    /// inside `ScriptThread::post_link_message`, after the fan-out has already
-    /// cloned, so a per-item copy lets one oversized post allocate the cap
-    /// once per item before a single one of them is refused. Cloning this
-    /// field is a reference count, so the walk's cost stays in the items and
-    /// the bound fixes what one fan-out can hold.
+    /// here would copy the whole text once per item. The cap is enforced in
+    /// front of that fan-out — `TerrainFrame::post_link_message` refuses an
+    /// oversized `str` before it walks the prim's items, so one post reads as
+    /// one refusal — and again inside `ScriptThread::post_link_message`, on
+    /// every post that reaches the thread from elsewhere. Cloning this field
+    /// is a reference count, so the walk's cost stays in the items and the
+    /// bound fixes what one fan-out can hold.
     pub text: Arc<[u8]>,
     /// The call's `id`, the zero key when the pin's caller passed none.
     pub key: [u8; 16],
