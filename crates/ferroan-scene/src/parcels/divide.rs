@@ -33,7 +33,8 @@
 //     (ContainsPoint 399-409, Copy 412-419, UpdateGeometryValues 1203-1331,
 //      ForceUpdateLandInfo 1188-1192, SetLandBitmap 1342-1346,
 //      GetSquareLandBitmap 1365-1369, ModifyLandBitmapSquare 1381-1407,
-//      SendLandUpdateToAvatarsOverMe 1002-1026)
+//      SendLandUpdateToClient 995-999, SendLandUpdateToAvatarsOverMe
+//      1002-1005 and 1007-1026)
 //   Source/OpenSim.Region.CoreModules/World/Permissions/PermissionsModule.cs
 //     (CanEditParcelProperties 1405-1411,
 //      GenericParcelOwnerPermission 1138-1152, IsEstateManager 674-681,
@@ -623,6 +624,57 @@ mod tests {
         // The original map is untouched: the frame swaps in the new one.
         assert_eq!(map.parcels().len(), 1);
         assert!(map.contains_point(1, 4, 4));
+    }
+
+    /// The box's Z is the load's and not the grid's: `refresh_box` recomputes
+    /// X and Y from the moved grid and keeps the stored Z, because the pin's Z
+    /// is a `m_scene.Heightmap` sample at each corner (1309, 1327) and the
+    /// frame thread holds the heightmap, which `Scene` has no door to from a
+    /// divide (`docs/found/Q649.md`). The fixture cannot pin it — the oracle's
+    /// scene loads no heightmap, so the pin answers 0 there and the replay
+    /// compares 0 against 0 — so this seeds one, and a port that zeroed the Z,
+    /// or dropped the re-sample, fails here.
+    #[test]
+    fn the_box_keeps_the_z_the_load_stored_while_x_and_y_move() {
+        let seeded = cover();
+        let mut parcel = seeded
+            .by_local_id(1)
+            .expect("the cover holds one parcel")
+            .clone();
+        parcel.aabb_min[2] = 12.5;
+        parcel.aabb_max[2] = 40.0;
+        let map = seeded
+            .replaced(1, parcel)
+            .expect("the seeded parcel replaces the cover's");
+
+        let outcome = divide(&map, OWNER, &OPEN, (0, 0, 128, 256))
+            .expect("the west half of one parcel subdivides");
+
+        // The X and Y are the pin's own for this selection and this cover —
+        // `proper_subset_west_half` records `[128, 0, 0]` to `[256, 256, 0]` for
+        // the parent and `[0, 0, 0]` to `[128, 256, 0]` for the cut — with the
+        // seeded Z in the third slot, which is what `refresh_box` keeps and what
+        // a port that zeroed it, or dropped the re-sample, would fail.
+        assert_eq!(
+            outcome.parent.aabb_min,
+            [128.0, 0.0, 12.5],
+            "the parent's box: the grid's X and Y, the load's Z"
+        );
+        assert_eq!(
+            outcome.parent.aabb_max,
+            [256.0, 256.0, 40.0],
+            "the parent's box"
+        );
+        assert_eq!(
+            outcome.created.aabb_min,
+            [0.0, 0.0, 12.5],
+            "the cut's box: `Copy` carried the Z and the grid moved the rest"
+        );
+        assert_eq!(
+            outcome.created.aabb_max,
+            [128.0, 256.0, 40.0],
+            "the cut's box"
+        );
     }
 
     /// 1275-1282: a fresh `GlobalID`, dwell zero, `ShowDirectory` cleared and
