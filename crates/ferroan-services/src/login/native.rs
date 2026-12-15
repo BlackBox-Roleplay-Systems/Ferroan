@@ -77,7 +77,7 @@ use super::god_kill::{self, Outcome};
 use super::service::LoginRequest;
 use super::startup::{DEFAULT_MAX_AGENT_GROUPS, Startup};
 
-/// `lifetime = 30` at `LLLoginService.cs` 488 and 334: the token lifetime the
+/// `lifetime = 30` at `LLLoginService.cs` 487 and 333: the token lifetime the
 /// login and `SetLevel` both ask for.
 pub const TOKEN_LIFETIME: i32 = 30;
 
@@ -109,7 +109,7 @@ pub trait LoginStores: Send + Sync {
     ) -> super::service::LoginFuture<'_, Result<Option<AccountRow>, Failure>>;
 
     /// `IAuthenticationService.Authenticate(principalID, passwd, 30, out realID)`
-    /// (488 and 334). The pin's fourth argument carries the principal that
+    /// (487 and 333). The pin's fourth argument carries the principal that
     /// authenticated (`PasswordAuthenticationService.cs` 139), so this
     /// answers the token and the real id together.
     fn authenticate(
@@ -137,7 +137,7 @@ pub trait LoginStores: Send + Sync {
         look: &str,
     ) -> super::service::LoginFuture<'_, Result<bool, Failure>>;
 
-    /// `IGridService.GetRegionByUUID(scopeID, regionID)` (1246).
+    /// `IGridService.GetRegionByUUID(scopeID, regionID)` (1245).
     fn region_by_uuid(
         &self,
         scope: Uuid,
@@ -152,7 +152,7 @@ pub trait LoginStores: Send + Sync {
         users: &[String],
     ) -> super::service::LoginFuture<'_, Result<Option<Vec<super::god_kill::Session>>, Failure>>;
 
-    /// `IPresenceService.LogoutAgent(session)` (693), the exception path's
+    /// `IPresenceService.LogoutAgent(session)` (694), the exception path's
     /// cleanup. The pin's `?.` makes a null presence service a no-op.
     fn presence_logout(
         &self,
@@ -163,18 +163,18 @@ pub trait LoginStores: Send + Sync {
 /// `UserAccount`, the three members the admission reads.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AccountRow {
-    /// `PrincipalID` (458, 488, 497).
+    /// `PrincipalID` (458, 487, 497).
     pub principal_id: Uuid,
     /// `ScopeID` (466–477).
     pub scope_id: Uuid,
-    /// `UserLevel` (450, 459).
+    /// `UserLevel` (450, 454).
     pub user_level: i32,
 }
 
 /// The token and the `out realID` of the four-argument `Authenticate`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AuthToken {
-    /// The token, which must parse as a UUID (490–495).
+    /// The token, which must parse as a UUID (489–495).
     pub token: String,
     /// `realID` (`PasswordAuthenticationService.cs` 139).
     pub real_id: Uuid,
@@ -183,9 +183,9 @@ pub struct AuthToken {
 /// `GridUserInfo`, the five members the duplicate-presence branch reads.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GridUserInfoRow {
-    /// `Online` (501, 512).
+    /// `Online` (502, 511).
     pub online: bool,
-    /// `LastRegionID` (501, 512, 509, 519).
+    /// `LastRegionID` (502, 511, 509, 519).
     pub last_region: Uuid,
     /// `LastPosition` (509, 519, 1273).
     pub last_position: String,
@@ -196,7 +196,7 @@ pub struct GridUserInfoRow {
 /// `GridRegion`, the one member the god-kill reads.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RegionRow {
-    /// `ServerURI` (1250).
+    /// `ServerURI` (1249).
     pub server_uri: String,
 }
 
@@ -209,18 +209,18 @@ pub struct Failure;
 /// What a passed admission hands the continuation (P1.13c and P1.13d).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Admitted {
-    /// `session = UUID.Random()` (366).
+    /// `session = UUID.Random()` (367).
     pub session: Uuid,
     /// `secureSession`, the token that parsed (489–495).
     pub secure_session: Uuid,
-    /// `realID`, the principal that authenticated (488).
+    /// `realID`, the principal that authenticated (487).
     pub real_id: Uuid,
     /// The account (442).
     pub account: AccountRow,
     /// The scope the rule at 464–479 settled on.
     pub scope_id: Uuid,
     /// The GridUser record, or `None` when the fetch answered null — which
-    /// 566–594 fabricates an empty one for.
+    /// 592–598 fabricates an empty one for.
     pub grid_user: Option<GridUserInfoRow>,
 }
 
@@ -251,7 +251,7 @@ pub struct LLLoginService {
     startup: Startup,
     stores: Arc<dyn LoginStores>,
     http: Arc<dyn god_kill::GodKillSender>,
-    /// `m_MinLoginLevel` (123), which `login level` and `login reset` change
+    /// `m_MinLoginLevel` (124), which `login level` and `login reset` change
     /// (1204–1215) and `SetLevel` reads.
     min_login_level: Mutex<i32>,
     /// `m_WelcomeMessage` (121, 191), which `login text` changes (1218–1223).
@@ -294,7 +294,7 @@ impl LLLoginService {
     /// its own text; the flow oracle records the reply and the call sequence,
     /// and the log is what tells an operator which rule answered.
     pub async fn admit(&self, request: &LoginRequest) -> Admission {
-        // 366: the session id, random per login.
+        // 367: the session id, random per login.
         let session = Uuid::new_v4();
         match self.admit_inner(request, session).await {
             Ok(admission) => admission,
@@ -450,7 +450,7 @@ impl LLLoginService {
         if !passwd.starts_with("$1$") {
             passwd = format!("$1${}", crate::auth::hash::md5_text(&passwd));
         }
-        // 487: `Remove(0, 3)` — exactly three characters, not a repeated
+        // 486: `Remove(0, 3)` — exactly three characters, not a repeated
         // prefix strip. A password that already carries the marker twice,
         // `$1$$1$abc`, keeps the second one here and loses it to a
         // `trim_start_matches`.
@@ -461,7 +461,7 @@ impl LLLoginService {
             .authenticate(account.principal_id, &passwd, TOKEN_LIFETIME)
             .await
             .map_err(|_| ())?;
-        // 490–495: `string.IsNullOrWhiteSpace(token) || !UUID.TryParse(token,
+        // 489–495: `string.IsNullOrWhiteSpace(token) || !UUID.TryParse(token,
         // out secureSession)`. One test, one reply, one log line.
         // The grammar is the pin's and not the uuid crate's: `TryParse` takes
         // the dashed and the plain 32-hex forms and refuses the braced and the
@@ -613,7 +613,7 @@ impl LLLoginService {
                 );
             }
             Outcome::NoAnswer => {
-                // 63–65: the connector's debug line for a reply with no
+                // 67: the connector's debug line for a reply with no
                 // `success` key.
                 tracing::debug!(
                     "[GRID INSTANT MESSAGE]: No response from {0}",
@@ -667,8 +667,9 @@ impl LLLoginService {
                 return refused();
             }
             Err(_failure) => {
-                // 337–341: the catch answers the same reply, with the
-                // exception's text in the log.
+                // 341–345: the pin's catch answers the same reply and logs
+                // the exception's text at 343; the port's `Failure` carries
+                // none, so the line keeps the pin's prefix.
                 tracing::error!("[LLOGIN SERVICE]: SetLevel failed, exception");
                 return refused();
             }
@@ -677,7 +678,7 @@ impl LLLoginService {
             tracing::info!("[LLOGIN SERVICE]: Set Level failed, reason: user level too low");
             return refused();
         }
-        // 330: "We don't support clear passwords here", so the same `$1$`
+        // 331: "We don't support clear passwords here", so the same `$1$`
         // rule the admission runs, without the prefix strip the admission
         // adds: the pin passes `passwd` as it came.
         let token = match self
@@ -731,7 +732,7 @@ impl LLLoginService {
         match subcommand {
             "level" => {
                 if argv.len() > 2 {
-                    // 1204: Int32.TryParse, whose grammar is the runtime's
+                    // 1205: Int32.TryParse, whose grammar is the runtime's
                     // and not Nini's.
                     match parse_level(argv[2]) {
                         Some(level) => {
@@ -795,7 +796,7 @@ impl LLLoginService {
             .unwrap_or_else(|error| error.into_inner().clone())
     }
 
-    /// `m_MinLoginLevel` (123), which `login level` (1204–1209) and
+    /// `m_MinLoginLevel` (124), which `login level` (1204–1209) and
     /// `login reset` (1210–1213) change and the admission's level rule (450)
     /// reads.
     ///
@@ -822,7 +823,7 @@ impl LLLoginService {
     }
 }
 
-/// `Int32.TryParse` over one console argument (1204): the runtime's grammar,
+/// `Int32.TryParse` over one console argument (1205): the runtime's grammar,
 /// which `ferroan_http::parse_int32` carries and Nini's does not.
 fn parse_level(text: &str) -> Option<i32> {
     ferroan_http::parse_int32(text).ok()
@@ -1110,7 +1111,7 @@ mod tests {
         };
         assert_eq!(admitted.real_id, admitted.account.principal_id);
         assert!(admitted.scope_id.is_nil());
-        // 442, 488, 498: the account, the authentication, the GridUser fetch.
+        // 442, 487, 498: the account, the authentication, the GridUser fetch.
         assert_eq!(
             stores.names(),
             vec!["user_account", "authenticate", "grid_user_info"]
@@ -1128,7 +1129,7 @@ mod tests {
         else {
             panic!("the second call is the authentication");
         };
-        // 484–487: "$1$" + Md5Hash(passwd), then Remove(0, 3).
+        // 484–486: "$1$" + Md5Hash(passwd), then Remove(0, 3).
         assert_eq!(passwd, &crate::auth::hash::md5_text("secret"));
         assert_eq!(*lifetime, TOKEN_LIFETIME);
         // A password that already carries the marker keeps the text and loses
@@ -1411,7 +1412,7 @@ mod tests {
             panic!("a stale flag clears the record and the login goes on");
         };
         assert!(admitted.grid_user.is_some());
-        // 501–509: the presence read, then the clear. No god-kill and no
+        // 502–509: the presence read, then the clear. No god-kill and no
         // refusal.
         assert_eq!(
             stores.names(),
@@ -1502,7 +1503,7 @@ mod tests {
             Some(FailedLoginResponse::already_logged_in_problem())
         );
 
-        // 1250: the POST goes to the row's `ServerURI` exactly as written,
+        // 1249: the POST goes to the row's `ServerURI` exactly as written,
         // trailing slash and all. The connector trims nothing.
         let posts = sender.0.lock().unwrap().clone();
         assert_eq!(posts.len(), 1, "one god-kill, one POST");
@@ -1552,7 +1553,7 @@ mod tests {
         // back from the builder, so dropping, adding or reordering a member
         // in `god_kill_fields` is red here and not only in the unit test
         // beside it. Sixteen members are `ConvertGridInstantMessageToXMLRPC`
-        // (`InstantMessageServiceConnector.cs` 90-104, every one of them a
+        // (`InstantMessageServiceConnector.cs` 88-107, every one of them a
         // `.ToString()` text) and `region_handle` is the seventeenth, the int
         // `SendInstantMessage` adds at 51. The order is ordinal, which is
         // what `XmlRpcResponseSerializer`-side readers and the fold in
@@ -1560,9 +1561,9 @@ mod tests {
         let nil = "00000000-0000-0000-0000-000000000000".to_string();
         let account = stores.account.clone().unwrap();
         let want: Vec<(String, String)> = vec![
-            // base64 of the single zero byte the pin sends (1269).
+            // base64 of the single zero byte the pin sends (1268).
             ("binary_bucket".into(), "AA==".into()),
-            // `dialog = 250, // God kick` (1263), base64 of one byte.
+            // `dialog = 250, // God kick` (1262), base64 of one byte.
             ("dialog".into(), "+g==".into()),
             // `Constants.servicesAgentIDString` (Constants.cs 88), 1257.
             (
@@ -1571,21 +1572,21 @@ mod tests {
             ),
             ("from_agent_name".into(), "GRID".into()),
             ("from_agent_session".into(), nil.clone()),
-            // `fromGroup = false` (1264), which the converter spells "FALSE".
+            // `fromGroup = false` (1263), which the converter spells "FALSE".
             ("from_group".into(), "FALSE".into()),
             // `imSessionID = UUID.Zero.Guid` (1256).
             ("im_session_id".into(), nil.clone()),
             ("message".into(), "New login detected".into()),
-            // `offline = (byte)0` (1265).
+            // `offline = (byte)0` (1264).
             ("offline".into(), "AA==".into()),
-            // `ParentEstateID = 0` (1266).
+            // `ParentEstateID = 0` (1265).
             ("parent_estate_id".into(), "0".into()),
-            // `Position = Vector3.Zero` (1267), three `.ToString()` floats.
+            // `Position = Vector3.Zero` (1266), three `.ToString()` floats.
             ("position_x".into(), "0".into()),
             ("position_y".into(), "0".into()),
             ("position_z".into(), "0".into()),
             ("region_handle".into(), "0".into()),
-            // `RegionID = scopeID.Guid` (1268), and the login's scope is nil.
+            // `RegionID = scopeID.Guid` (1267), and the login's scope is nil.
             ("region_id".into(), nil),
             // 1259 is the one member the clock writes, substituted below and
             // checked for range rather than for an exact second.
