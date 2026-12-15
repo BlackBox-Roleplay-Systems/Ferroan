@@ -731,14 +731,14 @@ mod tests {
                         // The id the test names gets a success status and a
                         // document `decode_asset` refuses on its shape — the
                         // fetch's service failure (Q450b's re-review).
-                        if let Some(invalid) = *services
+                        let invalid = *services
                             .invalid_asset
                             .lock()
-                            .unwrap_or_else(|poison| poison.into_inner())
+                            .unwrap_or_else(|poison| poison.into_inner());
+                        if let Some(invalid) = invalid
+                            && path == invalid.to_string()
                         {
-                            if path == invalid.to_string() {
-                                return (axum::http::StatusCode::OK, b"<NotAnAsset/>".to_vec());
-                            }
+                            return (axum::http::StatusCode::OK, b"<NotAnAsset/>".to_vec());
                         }
                         // The object's own asset — its override when one is
                         // configured — and the configured script asset for
