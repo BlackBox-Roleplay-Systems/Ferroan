@@ -105,6 +105,22 @@
 //! before it stay in memory, nothing is stored and nothing is sent
 //! ([`WriteStage::ModelOnly`]).
 //!
+//! The (260) terrain methods share this queue and this worker (Q621).
+//! [`EstateManagementModule.SetEstateTerrainBaseTexture` 635-683] and
+//! [`SetEstateTerrainTextureHeights` 686-712] assign one corner of the same
+//! `Scene.RegionInfo.RegionSettings` object and then run the same three tail
+//! steps — `Save()`, `TriggerRegionInfoChange()` and
+//! `sendRegionHandshakeToAll()` (681-683, 710-712) — so a region-info write
+//! and a terrain write on two workers would read-modify-write one row and the
+//! later save would carry the earlier one's fields back. One worker keeps the
+//! two serialized, and the pin's own order within a packet: the `foreach` at
+//! `LLClientView.cs` 11059 and 11077 fires one event per parameter block, so
+//! one packet is several writes, each with its own save and handshake, and
+//! [`TERRAIN_BLOCKS_PER_PACKET`] bounds how many one packet may carry onto
+//! this worker. [`RegionWriteJob`] is what the queue carries; the module keeps
+//! its name because the worker, the bound and the row are the region-info
+//! write's.
+//!
 //! # Divergences
 //!
 //! [docs/found/Q616.md](../../../docs/found/Q616.md) records every departure
@@ -116,15 +132,27 @@
 //! HTTP thread) reports `region.info-writes` and answers 500; a store with
 //! no row to modify skips the save; and the `Date` coercion models
 //! `(int)(uint)TotalSeconds` through the measured .NET saturations.
+//! [docs/found/Q621.md](../../../docs/found/Q621.md) adds the terrain tail's
+//! three: `TriggerRegionInfoChange()` is left out of it because the event's
+//! only subscriber is covenant-only and a terrain write does not change the
+//! covenant; the fan-out rides the task outbox because the pin's
+//! `ThrottleOutPacketType.Unknown` (`LLClientView.cs` 1049) is not a category
+//! this circuit models; and a packet past [`TERRAIN_BLOCKS_PER_PACKET`] has
+//! its tail cut and reports `region.terrain-blocks`, where the pin fires one
+//! event per block with no bound beyond the wire.
 
 use std::sync::{Arc, OnceLock};
 
 use axum::http::StatusCode;
-use ferroan_client::{CapAnswer, CapExchange, CapService, SetRegionInfoMessage};
-use ferroan_diag::{Kind, REGION_INFO_WRITES, refuse};
+use ferroan_client::{
+    CapAnswer, CapExchange, CapService, SetRegionInfoMessage, TerrainHeightsMessage,
+    TerrainTextureMessage,
+};
+use ferroan_diag::{Action, Hit, Kind, REGION_INFO_WRITES, REGION_TERRAIN_BLOCKS, hit, refuse};
 use ferroan_llsd::{Llsd, Map, from_binary, from_notation, from_xml};
 use ferroan_scene::{
-    RegionInfoWrite, SettingsSource, TerrainFrame, open_region_settings, store_region_settings_on,
+    RegionInfoWrite, SettingsSource, TerrainApplied, TerrainFrame, TerrainSettings, TerrainWrite,
+    open_region_settings, store_region_settings_on,
 };
 use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
@@ -146,6 +174,61 @@ const DEFAULT_MIME: &str = "text/html;charset=UTF-8";
 /// is refusing writes rather than letting the frame answer drift.
 pub const WRITE_QUEUE: usize = 16;
 
+/// Converted blocks one (260) terrain packet may put on the queue, with the
+/// `region.terrain-blocks` readout (`docs/LIMITS.md`).
+///
+/// [`WRITE_QUEUE`] bounds the *jobs* on this worker and one packet is one job,
+/// so it says nothing about how much work one job carries. The pin's `foreach`
+/// fires one event per parameter block (`LLClientView.cs` 11059, 11077) and
+/// each handler runs `Save()`, `TriggerRegionInfoChange()` and
+/// `sendRegionHandshakeToAll()` (`EstateManagementModule.cs` 681-683,
+/// 710-712), so one packet is N writes, N saves and N fan-outs here too, and
+/// the pin's only bound on N is the wire: `udp.datagram` (4096 bytes) leaves
+/// about 800 converting `textureheights` blocks and about 110 `texturedetail`
+/// ones ([docs/found/Q621.md](../../../docs/found/Q621.md)'s block-count
+/// bullet). Each of Ferroan's blocks costs this worker one settings read and
+/// one settings write ([`save_terrain_row`]) plus one fan-out to every open
+/// viewer, where the pin's `Save()` writes from memory, so the unbounded
+/// packet is the worse of the two and it queues ahead of the region-info
+/// writes behind it.
+///
+/// Both handlers address four corners, 0 to 3, and refuse the rest at their
+/// `default: return;` (`EstateManagementModule.cs` 656-657, 676-677,
+/// 706-707), so a packet a viewer's terrain tool sends carries one block per
+/// corner. This bound is sixteen times that and below both wire worst cases,
+/// so it never reaches a packet a viewer sends and one a hostile estate owner
+/// can send costs a twelfth of what the wire allows. It is Ferroan's own, as
+/// [`WRITE_QUEUE`] is: the pin has no bound here.
+pub const TERRAIN_BLOCKS_PER_PACKET: usize = 64;
+
+/// Cut one packet's converted blocks to [`TERRAIN_BLOCKS_PER_PACKET`], keeping
+/// the packet's order, and report the cut under `region.terrain-blocks`.
+///
+/// The cut runs before the job is queued, so the worker never sees a packet
+/// past the bound and every block a job carries is one it writes, saves and
+/// resends. A packet the bound does not reach is returned untouched and
+/// reports nothing. The readout's observed value is the count the packet
+/// carried rather than the bound, because that is the number the wire put
+/// here, and the action is [`Action::Truncate`]: the packet's prefix survives
+/// and its tail is cut, which is the pin's own prefix semantics at the throw
+/// (`docs/found/Q621.md`'s one-packet-is-several-writes bullet) applied to a
+/// packet the bound refuses to carry whole.
+pub fn cut_terrain_writes(writes: Vec<TerrainWrite>) -> Vec<TerrainWrite> {
+    if writes.len() <= TERRAIN_BLOCKS_PER_PACKET {
+        return writes;
+    }
+    hit(&Hit {
+        id: REGION_TERRAIN_BLOCKS,
+        kind: Kind::Hard,
+        configured: TERRAIN_BLOCKS_PER_PACKET as u64,
+        observed: u64::try_from(writes.len()).unwrap_or(u64::MAX),
+        action: Action::Truncate,
+        route: "terrain",
+        agent_id: None,
+    });
+    writes.into_iter().take(TERRAIN_BLOCKS_PER_PACKET).collect()
+}
+
 /// One queued write.
 pub struct RegionInfoWriteJob {
     /// The fields to move, already clamped and bucketed.
@@ -156,6 +239,27 @@ pub struct RegionInfoWriteJob {
     /// HTTP answer and no retry: the pin's packet queue drops a failed job
     /// with a log line (`JobEngine.cs` 246-250) and the connection lives.
     pub reply: Option<oneshot::Sender<Result<(), String>>>,
+}
+
+/// One job on the region's write queue (Q621): the region-info write Q616
+/// added, or one (260) terrain packet. Both paths mutate the same
+/// `Scene.RegionInfo.RegionSettings` object and persist it, so one worker
+/// serves both and the two cannot interleave a read-modify-write.
+pub enum RegionWriteJob {
+    /// `setregioninfo` (260) or `DispatchRegionInfo`.
+    Info(RegionInfoWriteJob),
+    /// One `texturedetail` or `textureheights` packet (260).
+    Terrain(TerrainWriteJob),
+}
+
+/// One (260) terrain packet: the writes of its parameter blocks, in the
+/// packet's order (Q621). Each block is one event in the pin's `foreach`
+/// (`LLClientView.cs` 11059-11070, 11077-11089), so one packet is several
+/// writes, several saves and several handshakes.
+pub struct TerrainWriteJob {
+    /// The converted blocks, each already carrying the requesting viewer's
+    /// terrain-PBR flag where the pin reads one (640).
+    pub writes: Vec<TerrainWrite>,
 }
 
 /// What a job runs after the model move.
@@ -177,7 +281,7 @@ pub enum WriteStage {
 /// dropped answer.
 pub fn spawn_write_worker(
     frame: Arc<TerrainFrame>,
-    mut inbox: mpsc::Receiver<RegionInfoWriteJob>,
+    mut inbox: mpsc::Receiver<RegionWriteJob>,
     store: Option<ObjectStore>,
     region: Uuid,
 ) -> tokio::task::JoinHandle<()> {
@@ -192,22 +296,107 @@ pub fn spawn_write_worker(
 /// the cap's reply and the (260) path's silence — see the same line.
 async fn run_job(
     frame: &TerrainFrame,
-    job: RegionInfoWriteJob,
+    job: RegionWriteJob,
     store: Option<&ObjectStore>,
     region: Uuid,
 ) {
-    let RegionInfoWriteJob {
-        write,
-        stage,
-        reply,
-    } = job;
-    let outcome = write_job(frame, &write, stage, store, region).await;
-    if let Err(error) = &outcome {
-        tracing::warn!("ferroan-region: the region info write failed: {error}");
+    match job {
+        RegionWriteJob::Info(job) => {
+            let RegionInfoWriteJob {
+                write,
+                stage,
+                reply,
+            } = job;
+            let outcome = write_job(frame, &write, stage, store, region).await;
+            if let Err(error) = &outcome {
+                tracing::warn!("ferroan-region: the region info write failed: {error}");
+            }
+            if let Some(reply) = reply {
+                let _ = reply.send(outcome);
+            }
+        }
+        RegionWriteJob::Terrain(job) => {
+            // The (260) terrain path has no answer: the pin's packet queue
+            // drops a failed job with a log line (`JobEngine.cs` 246-250) and
+            // the connection lives, which is the same silence
+            // [`RegionInfoWriteJob::reply`] documents for `setregioninfo`.
+            if let Err(error) = write_terrain_job(frame, &job, store, region).await {
+                tracing::warn!("ferroan-region: the terrain write failed: {error}");
+            }
+        }
     }
-    if let Some(reply) = reply {
-        let _ = reply.send(outcome);
+}
+
+/// One (260) terrain packet end to end: every block in the packet's order,
+/// each with the pin's own three tail steps (`EstateManagementModule.cs`
+/// 681-683, 710-712). A block the pin refuses — a zero UUID (637-638) or a
+/// corner outside 0 to 3 (656-657, 676-677, 706-707) — runs none of the
+/// three, and the walk goes on, which is what [`TerrainApplied::Ignored`]
+/// answers. A block that lands saves the row and resends the handshake to
+/// every open client before the next block is applied, so a packet of several
+/// corners is several handshakes, as the pin's `foreach` makes it.
+async fn write_terrain_job(
+    frame: &TerrainFrame,
+    job: &TerrainWriteJob,
+    store: Option<&ObjectStore>,
+    region: Uuid,
+) -> Result<(), String> {
+    for write in job.writes.iter().copied() {
+        let applied = frame
+            .write_terrain(write)
+            .map_err(|error| error.to_string())?
+            .wait()
+            .await
+            .map_err(|error| error.to_string())?;
+        let TerrainApplied::Moved(terrain) = applied else {
+            continue;
+        };
+        save_terrain_row(store, region, &terrain).await?;
+        frame
+            .send_region_handshake_to_all(terrain)
+            .map_err(|error| error.to_string())?
+            .wait()
+            .await
+            .map_err(|error| error.to_string())?;
     }
+    Ok(())
+}
+
+/// `RegionSettings.Save()` (681, 710) for the terrain write: the row takes the
+/// four terrain fields the live settings hold. The same read-modify-write as
+/// the region-info save in [`write_job`], on the same worker, and with the
+/// same two refusals — no store configured is the pin's `OnSave?.Invoke` with
+/// no subscriber, and a store with no row for this region has nothing to
+/// modify, so the save is skipped and logged and the handshake below still
+/// goes out (the pin's settings object is never missing).
+async fn save_terrain_row(
+    store: Option<&ObjectStore>,
+    region: Uuid,
+    terrain: &TerrainSettings,
+) -> Result<(), String> {
+    let Some(store) = store else {
+        return Ok(());
+    };
+    let row = match open_region_settings(&store.connection, region, store.kind).await {
+        Ok(SettingsSource::Row(Some(row))) => Some(*row),
+        Ok(SettingsSource::Row(None)) => {
+            tracing::warn!(
+                "ferroan-region: the terrain write skipped its save, the store has no row for {region}"
+            );
+            None
+        }
+        Err(error) => return Err(format!("the settings store read failed: {error}")),
+    };
+    let Some(mut row) = row else {
+        return Ok(());
+    };
+    row.terrain_textures = terrain.textures;
+    row.terrain_pbr = terrain.pbr;
+    row.terrain_start_heights = terrain.start_heights;
+    row.terrain_height_ranges = terrain.height_ranges;
+    store_region_settings_on(&store.connection, store.kind, &row)
+        .await
+        .map_err(|error| format!("the settings store write failed: {error}"))
 }
 
 /// The pin's three tail steps, in the pin's order.
@@ -289,7 +478,7 @@ pub struct RegionInfoWriteCaps {
     /// `Scene.RegionInfo.AgentCapacity`, the clamp's upper bound (598-601).
     agent_capacity: i32,
     /// The write queue. Both write paths share one worker.
-    jobs: mpsc::Sender<RegionInfoWriteJob>,
+    jobs: mpsc::Sender<RegionWriteJob>,
     /// The estate gate, bound after the estate store loads. Unbound, the
     /// handler fails closed to 501: the pin's gate always exists beside the
     /// module, and a region that serves caps before binding it has a wiring
@@ -301,7 +490,7 @@ impl RegionInfoWriteCaps {
     pub fn new(
         frame: Option<Arc<TerrainFrame>>,
         agent_capacity: i32,
-        jobs: mpsc::Sender<RegionInfoWriteJob>,
+        jobs: mpsc::Sender<RegionWriteJob>,
         gate: Arc<OnceLock<StaffGate>>,
     ) -> Self {
         Self {
@@ -387,7 +576,7 @@ impl RegionInfoWriteCaps {
         // after it are never reached, and the job moves the model only.
         let outcome = set_region_info_by_cap(map, self.agent_capacity);
         let (reply, answer) = oneshot::channel();
-        let job = RegionInfoWriteJob {
+        let job = RegionWriteJob::Info(RegionInfoWriteJob {
             write: outcome.write,
             stage: if outcome.threw {
                 WriteStage::ModelOnly
@@ -395,7 +584,7 @@ impl RegionInfoWriteCaps {
                 WriteStage::Full
             },
             reply: Some(reply),
-        };
+        });
         // The pin writes synchronously here; Ferroan queues, and a queue
         // past its bound is refused with the readout. The (260) path drops
         // the same way (main.rs), as the pin's packet queue drops a job.
@@ -878,10 +1067,48 @@ pub fn write_from_message(message: &SetRegionInfoMessage, capacity: i32) -> Regi
     }
 }
 
+/// The (260) `texturedetail` blocks as the writes
+/// `SetEstateTerrainBaseTexture` (`EstateManagementModule.cs` 635-683) runs,
+/// in the packet's order. `pbr` is the requesting viewer's
+/// `ViewerFlags.TPBR` (640), resolved once for the packet because the flag is
+/// the viewer's and not the block's; the corner and the id are already
+/// converted (`LLClientView.cs` 11065-11066), and so is the refusal of a
+/// corner outside 0 to 3, which the estate module answers with its `default:`
+/// (656-657, 676-677) and [`TerrainWrite::apply`] repeats.
+pub fn terrain_texture_writes(textures: &[TerrainTextureMessage], pbr: bool) -> Vec<TerrainWrite> {
+    textures
+        .iter()
+        .map(|texture| TerrainWrite::Texture {
+            corner: i32::from(texture.corner),
+            texture: texture.texture,
+            pbr,
+        })
+        .collect()
+}
+
+/// The (260) `textureheights` blocks as the writes
+/// `SetEstateTerrainTextureHeights` (686-712) runs, in the packet's order.
+/// No viewer flag rides these: the method's `client` parameter (686) is unused
+/// in its body, and the two heights are already converted
+/// (`LLClientView.cs` 11084-11085). The clamp is the elevation property's, not
+/// the method's, and [`TerrainWrite::apply`] runs it.
+pub fn terrain_height_writes(heights: &[TerrainHeightsMessage]) -> Vec<TerrainWrite> {
+    heights
+        .iter()
+        .map(|height| TerrainWrite::Heights {
+            corner: i32::from(height.corner),
+            low: height.low,
+            high: height.high,
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ferroan_client::{CapGrantSet, CapTarget, CapsRegistry};
+    use ferroan_client::{
+        CapGrantSet, CapTarget, CapsRegistry, TerrainHeightsMessage, TerrainTextureMessage,
+    };
     use ferroan_llsd::{Map, to_binary, to_notation, to_xml};
     use ferroan_scene::{
         AvatarLook, AvatarPacket, DeleteRights, ObjectStoreKind, Presence, ViewerLink,
@@ -2184,6 +2411,347 @@ mod tests {
         drop(dir);
     }
 
+    /// One viewer with an open circuit and its feed (Q621): `is_open` is the
+    /// only gate `send_region_handshake_to_all` applies, as
+    /// `Scene.ForEachClient` (`Scene.cs` 5957-5960) has none but the circuit
+    /// `LLClientView` needs before it is one.
+    async fn open_viewer(
+        frame: &Arc<TerrainFrame>,
+        agent: Uuid,
+    ) -> Arc<ferroan_scene::terse::ViewerFeed> {
+        let feed = frame.new_feed();
+        let link = ViewerLink {
+            feed: Arc::clone(&feed),
+            seeds_sent: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            circuit_open: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            look: Arc::new(AvatarLook {
+                first_name: "Terrain".to_owned(),
+                last_name: "Writer".to_owned(),
+                title: String::new(),
+                visual_params: vec![1, 2, 3],
+                texture: vec![4, 5],
+                height: 1.9,
+                hover: 0.0,
+            }),
+            teleport_flags: 1 << 7,
+            rights: DeleteRights::default(),
+            viewer_god: false,
+        };
+        frame.attach(agent, link).unwrap().wait().await.unwrap();
+        feed
+    }
+
+    /// The `RegionHandshake` packets one feed holds, in queue order (Q621).
+    fn handshakes(
+        feed: &ferroan_scene::terse::ViewerFeed,
+    ) -> Vec<ferroan_protocol::msgs::RegionHandshake> {
+        feed.take_avatar_packets(usize::MAX)
+            .into_iter()
+            .filter_map(|packet| match packet {
+                AvatarPacket::RegionHandshake(handshake) => Some(*handshake),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Wait until `collect` answers, polling. The (260) terrain path has no
+    /// answer channel — the pin's packet queue drops a failed job with a log
+    /// line (`JobEngine.cs` 246-250) and the connection lives — so a test waits
+    /// on what the worker's last step leaves rather than on a reply, and a
+    /// barrier posted from the test would race the worker's own first post.
+    async fn wait_for<T>(mut collect: impl FnMut() -> Option<T>) -> T {
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                if let Some(value) = collect() {
+                    return value;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the worker reached its fan-out")
+    }
+
+    /// A (260) terrain packet end to end through the worker (Q621): the blocks
+    /// land on the frame's live terrain, `Save()` (681, 710) puts them on the
+    /// stored row, and every open viewer is offered a `RegionHandshake`
+    /// carrying the post-write state — once per block that assigned, in the
+    /// packet's order, because the pin's `foreach` (11059, 11077) fires one
+    /// event per block and each event runs the three tail steps. Two viewers,
+    /// because `sendRegionHandshakeToAll` (205-208) is a walk and one viewer
+    /// would not tell a walk from a single send.
+    ///
+    /// The first packet is a PBR viewer's: four `texturedetail` blocks, two of
+    /// which the pin refuses — corner 9 is its `default: return;` (656-657,
+    /// 676-677) and the zero UUID is the refusal at 637-638 — so two save and
+    /// two fan out. The second is three `textureheights` blocks, corner 7
+    /// refused (706-707), one of them past both elevation constants, which the
+    /// property clamps (−250 to −100 and 9e6 to 4000).
+    ///
+    /// The builder is a stand-in for the region's `terrain_handshake_for`: it
+    /// marks the packet with the three values the assertions read, which is the
+    /// seam `main.rs` installs and the only part of it a scene test can reach.
+    #[tokio::test]
+    async fn a_terrain_packet_moves_the_row_and_resends_the_handshake() {
+        let (dir, connection) = scratch_store("terrain-row");
+        let store = ObjectStore {
+            connection: connection.clone(),
+            kind: ObjectStoreKind::Sqlite,
+        };
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let feed_one = open_viewer(&frame, Uuid::from_u128(121)).await;
+        let feed_two = open_viewer(&frame, Uuid::from_u128(122)).await;
+
+        // The row as the region loaded it, installed as the live terrain.
+        let SettingsSource::Row(Some(row)) =
+            open_region_settings(&connection, stored_region(), ObjectStoreKind::Sqlite)
+                .await
+                .unwrap()
+        else {
+            panic!("the fixture store carries a row");
+        };
+        let before = *row;
+        frame
+            .set_terrain_settings(TerrainSettings::from_stored(&before))
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        frame
+            .set_handshake_builder(Arc::new(|_agent: Uuid, settings: &TerrainSettings| {
+                let mut packet = ferroan_protocol::msgs::RegionHandshake::default();
+                packet.region_info.terrain_detail0 = settings.pbr[0];
+                packet.region_info.terrain_start_height00 = settings.start_heights[0] as f32;
+                packet.region_info.terrain_height_range11 = settings.height_ranges[3] as f32;
+                packet
+            }))
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+
+        let (jobs, inbox) = mpsc::channel(WRITE_QUEUE);
+        let _worker = spawn_write_worker(Arc::clone(&frame), inbox, Some(store), stored_region());
+
+        let corner_zero = Uuid::from_u128(0x6210);
+        let corner_two = Uuid::from_u128(0x6212);
+        jobs.try_send(RegionWriteJob::Terrain(TerrainWriteJob {
+            writes: terrain_texture_writes(
+                &[
+                    TerrainTextureMessage {
+                        corner: 0,
+                        texture: corner_zero,
+                    },
+                    TerrainTextureMessage {
+                        corner: 9,
+                        texture: Uuid::from_u128(0x6211),
+                    },
+                    TerrainTextureMessage {
+                        corner: 2,
+                        texture: corner_two,
+                    },
+                    TerrainTextureMessage {
+                        corner: 1,
+                        texture: Uuid::nil(),
+                    },
+                ],
+                true,
+            ),
+        }))
+        .unwrap();
+        jobs.try_send(RegionWriteJob::Terrain(TerrainWriteJob {
+            writes: terrain_height_writes(&[
+                TerrainHeightsMessage {
+                    corner: 0,
+                    low: 11.5,
+                    high: 61.25,
+                },
+                TerrainHeightsMessage {
+                    corner: 7,
+                    low: 1.0,
+                    high: 2.0,
+                },
+                TerrainHeightsMessage {
+                    corner: 3,
+                    low: -250.0,
+                    high: 9_000_000.0,
+                },
+            ]),
+        }))
+        .unwrap();
+
+        let mut seen_one = Vec::new();
+        let mut seen_two = Vec::new();
+        wait_for(|| {
+            seen_one.extend(handshakes(&feed_one));
+            seen_two.extend(handshakes(&feed_two));
+            (seen_one.len() == 4 && seen_two.len() == 4).then_some(())
+        })
+        .await;
+
+        // Two per packet: the refused blocks stored and fanned out nothing.
+        for seen in [&seen_one, &seen_two] {
+            assert_eq!(seen.len(), 4, "one handshake per assigning block");
+            assert!(
+                seen.iter()
+                    .all(|packet| packet.region_info.terrain_detail0 == corner_zero),
+                "every packet carries the post-write PBR corner"
+            );
+        }
+        assert_eq!(
+            seen_one[0].region_info.terrain_start_height00, before.terrain_start_heights[0] as f32,
+            "the first packet's handshakes carry the loaded elevation"
+        );
+        assert_eq!(
+            seen_one[3].region_info.terrain_start_height00, 11.5,
+            "the second packet's first assigning block wrote corner 0"
+        );
+        assert_eq!(
+            seen_one[2].region_info.terrain_height_range11, before.terrain_height_ranges[3] as f32,
+            "corner 3 has not been written yet"
+        );
+        assert_eq!(
+            seen_one[3].region_info.terrain_height_range11, 4000.0,
+            "the last block's 9e6 clamped to Constants.MaxTerrainHeightmap"
+        );
+
+        // `Save()` (681, 710) put all of it on the row.
+        let SettingsSource::Row(Some(row)) =
+            open_region_settings(&connection, stored_region(), ObjectStoreKind::Sqlite)
+                .await
+                .unwrap()
+        else {
+            panic!("the store still carries a row");
+        };
+        assert_eq!(row.terrain_pbr[0], corner_zero);
+        assert_eq!(row.terrain_pbr[2], corner_two);
+        assert_eq!(
+            row.terrain_pbr[1], before.terrain_pbr[1],
+            "corner 1 refused"
+        );
+        assert_eq!(row.terrain_pbr[3], before.terrain_pbr[3]);
+        assert_eq!(
+            row.terrain_textures, before.terrain_textures,
+            "a PBR viewer's write leaves the classic set alone"
+        );
+        assert_eq!(row.terrain_start_heights[0], 11.5);
+        assert_eq!(
+            row.terrain_start_heights[3], -100.0,
+            "−250 clamped to Constants.MinTerrainHeightmap"
+        );
+        assert_eq!(
+            row.terrain_start_heights[1],
+            before.terrain_start_heights[1]
+        );
+        assert_eq!(
+            row.terrain_start_heights[2],
+            before.terrain_start_heights[2]
+        );
+        assert_eq!(row.terrain_height_ranges[0], 61.25);
+        assert_eq!(row.terrain_height_ranges[3], 4000.0);
+        assert_eq!(
+            row.terrain_height_ranges[1],
+            before.terrain_height_ranges[1]
+        );
+        drop(dir);
+    }
+
+    /// How many times a limit id has reported in this process, read from
+    /// `ferroan_diag::metrics()`, in the shape the crate's groups tests use
+    /// (`groups.rs`'s own helper). The rendered ring is not the evidence:
+    /// `ferroan_diag` logs at most one line per id per `RATE_INTERVAL` and
+    /// counts the rest as suppressed, while `count_hit` runs before that check
+    /// in `finish_record` and always increments, so a second report of the same
+    /// id leaves no line to find.
+    fn limit_hits(id: &str, action: &str) -> u64 {
+        let needle = format!("ferroan_limit_hits_total{{limit=\"{id}\",action=\"{action}\"}} ");
+        ferroan_diag::metrics()
+            .lines()
+            .find_map(|line| line.strip_prefix(&needle)?.parse().ok())
+            .unwrap_or(0)
+    }
+
+    /// The tests below are the only ones in this crate that move the
+    /// `region.terrain-blocks` counter, and libtest runs their bodies in
+    /// parallel against one process-global diagnostics state, so they share
+    /// this mutex: a cut from one landing between another's `before` snapshot
+    /// and its re-read would satisfy the counter delta even when that read
+    /// never reported. Each holds the guard for its whole body.
+    static TERRAIN_BLOCKS_SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn lock_terrain_blocks_serial() -> std::sync::MutexGuard<'static, ()> {
+        TERRAIN_BLOCKS_SERIAL
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+    }
+
+    /// One converting `textureheights` block, `index` counting from the
+    /// packet's first. The corner cycles over the pin's four, so a cut that
+    /// reordered the packet would be visible in the kept prefix's corners.
+    fn terrain_block(index: usize) -> TerrainWrite {
+        TerrainWrite::Heights {
+            corner: (index % 4) as i32,
+            low: index as f32,
+            high: index as f32 + 1.0,
+        }
+    }
+
+    /// A packet past [`TERRAIN_BLOCKS_PER_PACKET`] is cut to the bound before
+    /// it is queued and the cut reports (Q621, the first-pass review's heights
+    /// finding). The pin's `foreach` (11059, 11077) fires one event per
+    /// parameter block and each handler saves and fans out
+    /// (`EstateManagementModule.cs` 681-683, 710-712), with no bound on the
+    /// count beyond the wire, so one 4096-byte `textureheights` datagram can
+    /// carry about 800 converting blocks and each would cost this worker a
+    /// settings read-modify-write plus a fan-out to every open viewer while the
+    /// region-info writes queued behind it wait. The kept blocks are the
+    /// packet's own prefix in its own order.
+    ///
+    /// The 800 is the wire's own worst case, not an invented one: `"0 0 0"`
+    /// converts at five bytes, so the 4089 bytes a plain 4096-byte datagram
+    /// leaves carry about 800 of them (docs/found/Q621.md bullet 16).
+    #[test]
+    fn a_packet_past_the_block_bound_is_cut_and_reports() {
+        let _serial = lock_terrain_blocks_serial();
+        let packet: Vec<TerrainWrite> = (0..800).map(terrain_block).collect();
+        let expected: Vec<TerrainWrite> =
+            (0..TERRAIN_BLOCKS_PER_PACKET).map(terrain_block).collect();
+        let before = limit_hits(ferroan_diag::REGION_TERRAIN_BLOCKS, "truncate");
+        let kept = cut_terrain_writes(packet);
+        assert_eq!(
+            kept.len(),
+            TERRAIN_BLOCKS_PER_PACKET,
+            "the cut leaves the bound's worth of blocks, not the packet's"
+        );
+        assert_eq!(
+            kept, expected,
+            "the kept blocks are the packet's own prefix in its own order"
+        );
+        assert!(
+            limit_hits(ferroan_diag::REGION_TERRAIN_BLOCKS, "truncate") > before,
+            "the cut reports through region.terrain-blocks"
+        );
+    }
+
+    /// A packet the bound does not reach is kept whole and reports nothing, so
+    /// the bound is a capacity and not a charge every packet pays. The case is
+    /// the bound's own size, which is what an off-by-one cutting at one fewer
+    /// would fail here, and a viewer's four-corner packet is well inside it.
+    #[test]
+    fn a_packet_within_the_block_bound_is_kept_whole_and_silent() {
+        let _serial = lock_terrain_blocks_serial();
+        let packet: Vec<TerrainWrite> = (0..TERRAIN_BLOCKS_PER_PACKET).map(terrain_block).collect();
+        let expected = packet.clone();
+        let before = limit_hits(ferroan_diag::REGION_TERRAIN_BLOCKS, "truncate");
+        let kept = cut_terrain_writes(packet);
+        assert_eq!(kept, expected, "a packet at the bound is kept whole");
+        assert_eq!(
+            limit_hits(ferroan_diag::REGION_TERRAIN_BLOCKS, "truncate"),
+            before,
+            "a packet at the bound reports nothing"
+        );
+    }
+
     /// The pin's `Save()` (565, 628) persists the whole in-memory
     /// `RegionSettings`, so a throwing write's prefix — the keys the model
     /// holds and the store never saw — is stored by the next successful
@@ -2279,11 +2847,11 @@ mod tests {
         );
         // Fill the queue with jobs no worker will take.
         for _ in 0..WRITE_QUEUE {
-            jobs.try_send(RegionInfoWriteJob {
+            jobs.try_send(RegionWriteJob::Info(RegionInfoWriteJob {
                 write: RegionInfoWrite::default(),
                 stage: WriteStage::Full,
                 reply: None,
-            })
+            }))
             .unwrap();
         }
         // The cap's own write is past the bound: refused.

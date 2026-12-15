@@ -28,7 +28,10 @@
 //     58–139, register 141, deregister 207, get_neighbours 224,
 //     get_region_by_uuid 261, get_region_by_position 290,
 //     get_region_by_name 323, get_localregion_by_name 347,
-//     get_regions_by_name 371)
+//     get_regions_by_name 371, get_region_range 414, get_default_regions 463,
+//     get_default_hypergrid_regions 493, get_fallback_regions 523,
+//     get_online_regions 564, get_hyperlinks 611, get_region_flags 641,
+//     get_grid_extra_features 667)
 //   Source/OpenSim.Framework.Servers.HttpServer/BaseStreamHandler.cs (auth 59–69)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a (Pin10)
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
@@ -38,7 +41,7 @@
 //!
 //! The handler answers 200 `application/xml` for every method, including the
 //! failures: `register` and `deregister` answer the indented `Result` document
-//! through `Util.DocToBytes`, and the six `get_*` methods answer the compact
+//! through `Util.DocToBytes`, and the `get_*` methods answer the compact
 //! `BuildXmlResponse` document. A body over [`ferroan_http::MAX_QUERY_BYTES`]
 //! is 413 and reports `http.query-bytes`; the pin reads any size, so the bound
 //! is Ferroan's (docs/LIMITS.md). The `NAME` and `MAX` fields of the three
@@ -67,8 +70,8 @@ use crate::regions::RegionStore;
 
 use super::service::{GridClock, GridService, RegisterOutcome, SystemClock};
 use super::wire::{
-    FAILURE_XML, GridRegion, SUCCESS_XML, failure_xml, region_document, regions_document,
-    try_parse_i32,
+    FAILURE_XML, GridRegion, SUCCESS_XML, failure_xml, flags_document, pairs_document,
+    region_document, regions_document, try_parse_i32,
 };
 
 #[derive(Clone)]
@@ -102,6 +105,13 @@ impl GridHttp {
                 pool,
             }),
         }
+    }
+
+    /// The service behind the router, for the console commands
+    /// (`ferroan-robust` registers them on its remote console) and the
+    /// diagnostics dump.
+    pub fn service(&self) -> &Arc<GridService<dyn RegionStore, SystemClock>> {
+        &self.inner.service
     }
 
     /// A handle that closes the service's pool after the service has moved
@@ -152,7 +162,7 @@ async fn post_grid(State(inner): State<Arc<Inner>>, headers: HeaderMap, body: Bo
 }
 
 /// The dispatcher (`GridServerPostHandler.cs` 73–136): the `METHOD` field
-/// selects one of the eight handlers this build serves, and anything else —
+/// selects one of the handlers this build serves, and anything else —
 /// an absent method, an unknown one, a parse failure, or a handler error —
 /// answers the bare failure document.
 pub async fn dispatch<D: RegionStore + ?Sized, C: GridClock>(
@@ -187,6 +197,14 @@ pub async fn response_for<D: RegionStore + ?Sized, C: GridClock>(
         "get_region_by_name" => region_by_name(service, fields, false).await,
         "get_localregion_by_name" => region_by_name(service, fields, true).await,
         "get_regions_by_name" => get_regions_by_name(service, fields).await,
+        "get_region_range" => get_region_range(service, fields).await,
+        "get_default_regions" => get_default_regions(service, fields).await,
+        "get_default_hypergrid_regions" => get_default_hypergrid_regions(service, fields).await,
+        "get_fallback_regions" => get_fallback_regions(service, fields).await,
+        "get_online_regions" => get_online_regions(service, fields).await,
+        "get_hyperlinks" => get_hyperlinks(service, fields).await,
+        "get_region_flags" => get_region_flags(service, fields).await,
+        "get_grid_extra_features" => get_grid_extra_features(service),
         _ => {
             tracing::debug!("grid handler: unknown method request {method}");
             FAILURE_XML.to_vec()
@@ -363,6 +381,170 @@ async fn get_regions_by_name<D: RegionStore + ?Sized, C: GridClock>(
         Ok(regions) => document(regions_document(&regions), "get_regions_by_name"),
         Err(error) => {
             tracing::debug!("grid handler: get_regions_by_name failed: {error}");
+            FAILURE_XML.to_vec()
+        }
+    }
+}
+
+/// `GetRegionRange` (`GridServerPostHandler.cs` 414–461): the four coordinate
+/// fields read with `ContainsKey` and `Int32.TryParse`, a refusal or an absent
+/// key leaving the declared zero, and the reply the numbered-regions document
+/// answers for the list.
+async fn get_region_range<D: RegionStore + ?Sized, C: GridClock>(
+    service: &GridService<D, C>,
+    fields: &FieldMap,
+) -> Vec<u8> {
+    let scope = scope_id(fields);
+    let xmin = field_text(fields, "XMIN")
+        .map(|text| try_parse_i32(&text))
+        .unwrap_or(0);
+    let xmax = field_text(fields, "XMAX")
+        .map(|text| try_parse_i32(&text))
+        .unwrap_or(0);
+    let ymin = field_text(fields, "YMIN")
+        .map(|text| try_parse_i32(&text))
+        .unwrap_or(0);
+    let ymax = field_text(fields, "YMAX")
+        .map(|text| try_parse_i32(&text))
+        .unwrap_or(0);
+    match service
+        .get_region_range(scope, xmin, xmax, ymin, ymax)
+        .await
+    {
+        Ok(regions) => document(regions_document(&regions), "get_region_range"),
+        Err(error) => {
+            tracing::debug!("grid handler: get_region_range failed: {error}");
+            FAILURE_XML.to_vec()
+        }
+    }
+}
+
+/// `GetDefaultRegions` (`GridServerPostHandler.cs` 463–491).
+async fn get_default_regions<D: RegionStore + ?Sized, C: GridClock>(
+    service: &GridService<D, C>,
+    fields: &FieldMap,
+) -> Vec<u8> {
+    let scope = scope_id(fields);
+    match service.get_default_regions(scope).await {
+        Ok(regions) => document(regions_document(&regions), "get_default_regions"),
+        Err(error) => {
+            tracing::debug!("grid handler: get_default_regions failed: {error}");
+            FAILURE_XML.to_vec()
+        }
+    }
+}
+
+/// `GetDefaultHypergridRegions` (`GridServerPostHandler.cs` 493–521).
+async fn get_default_hypergrid_regions<D: RegionStore + ?Sized, C: GridClock>(
+    service: &GridService<D, C>,
+    fields: &FieldMap,
+) -> Vec<u8> {
+    let scope = scope_id(fields);
+    match service.get_default_hypergrid_regions(scope).await {
+        Ok(regions) => document(regions_document(&regions), "get_default_hypergrid_regions"),
+        Err(error) => {
+            tracing::debug!("grid handler: get_default_hypergrid_regions failed: {error}");
+            FAILURE_XML.to_vec()
+        }
+    }
+}
+
+/// `GetFallbackRegions` (`GridServerPostHandler.cs` 523–562).
+async fn get_fallback_regions<D: RegionStore + ?Sized, C: GridClock>(
+    service: &GridService<D, C>,
+    fields: &FieldMap,
+) -> Vec<u8> {
+    let scope = scope_id(fields);
+    let x = field_text(fields, "X")
+        .map(|text| try_parse_i32(&text))
+        .unwrap_or(0);
+    let y = field_text(fields, "Y")
+        .map(|text| try_parse_i32(&text))
+        .unwrap_or(0);
+    match service.get_fallback_regions(scope, x, y).await {
+        Ok(regions) => document(regions_document(&regions), "get_fallback_regions"),
+        Err(error) => {
+            tracing::debug!("grid handler: get_fallback_regions failed: {error}");
+            FAILURE_XML.to_vec()
+        }
+    }
+}
+
+/// `GetOnlineRegions` (`GridServerPostHandler.cs` 564–609). The service is
+/// called only when `MC` parses above zero (589–590); an absent, zero or
+/// negative `MC` leaves the pin's `rinfos` null and the answer is the
+/// `result = "null"` document, the same one an empty list answers.
+async fn get_online_regions<D: RegionStore + ?Sized, C: GridClock>(
+    service: &GridService<D, C>,
+    fields: &FieldMap,
+) -> Vec<u8> {
+    let scope = scope_id(fields);
+    let x = field_text(fields, "X")
+        .map(|text| try_parse_i32(&text))
+        .unwrap_or(0);
+    let y = field_text(fields, "Y")
+        .map(|text| try_parse_i32(&text))
+        .unwrap_or(0);
+    let max = field_text(fields, "MC")
+        .map(|text| try_parse_i32(&text))
+        .unwrap_or(0);
+    let regions = if max <= 0 {
+        Vec::new()
+    } else {
+        match service.get_online_regions(scope, x, y, max).await {
+            Ok(regions) => regions,
+            Err(error) => {
+                tracing::debug!("grid handler: get_online_regions failed: {error}");
+                return FAILURE_XML.to_vec();
+            }
+        }
+    };
+    document(regions_document(&regions), "get_online_regions")
+}
+
+/// `GetHyperlinks` (`GridServerPostHandler.cs` 611–639).
+async fn get_hyperlinks<D: RegionStore + ?Sized, C: GridClock>(
+    service: &GridService<D, C>,
+    fields: &FieldMap,
+) -> Vec<u8> {
+    let scope = scope_id(fields);
+    match service.get_hyperlinks(scope).await {
+        Ok(regions) => document(regions_document(&regions), "get_hyperlinks"),
+        Err(error) => {
+            tracing::debug!("grid handler: get_hyperlinks failed: {error}");
+            FAILURE_XML.to_vec()
+        }
+    }
+}
+
+/// `GetRegionFlags` (`GridServerPostHandler.cs` 641–665): the flags integer
+/// as the `result` text, -1 for a row the store does not have.
+async fn get_region_flags<D: RegionStore + ?Sized, C: GridClock>(
+    service: &GridService<D, C>,
+    fields: &FieldMap,
+) -> Vec<u8> {
+    let scope = scope_id(fields);
+    let region_id = field_text(fields, "REGIONID")
+        .and_then(|text| parse_uuid(&text))
+        .unwrap_or_else(Uuid::nil);
+    match service.get_region_flags(scope, region_id).await {
+        Ok(flags) => document(flags_document(flags), "get_region_flags"),
+        Err(error) => {
+            tracing::debug!("grid handler: get_region_flags failed: {error}");
+            FAILURE_XML.to_vec()
+        }
+    }
+}
+
+/// `GetGridExtraFeatures` (`GridServerPostHandler.cs` 667–681): no field is
+/// read; the reply is the extra-features dictionary copied key for key.
+fn get_grid_extra_features<D: RegionStore + ?Sized, C: GridClock>(
+    service: &GridService<D, C>,
+) -> Vec<u8> {
+    match pairs_document(service.get_extra_features()) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            tracing::debug!("grid handler: get_grid_extra_features failed: {error}");
             FAILURE_XML.to_vec()
         }
     }
