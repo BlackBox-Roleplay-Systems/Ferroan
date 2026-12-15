@@ -5710,6 +5710,95 @@ impl StoredScene {
         out
     }
 
+    /// World poses per group for the follow path's sight test
+    /// (`SomethingBetween`, `BotManager.cs` 1247–1261, Q634): the pin walks
+    /// `scene.GetSceneObjectGroups()`, skips a deleted, attachment or phantom
+    /// group (`SceneObjectGroup.IsDeleted` and its two flags), and asks each
+    /// group for its closest part hit (`SceneObjectGroup.TestIntersection`,
+    /// `SceneObjectGroup.cs` 2415–2460, no distance bound of its own). The
+    /// walk mirrors [`Self::trace_parts`] — hidden parts and shadowed runtime
+    /// members stay out, a moved stored part poses through its overlay — but
+    /// keeps the parts per group, so the closest-hit rule holds inside each
+    /// group and a low part nearer than a tall one behind it is the hit the
+    /// pin's group answers. A group whose root is removed or phantom is
+    /// skipped whole, as the pin's two group flags skip it, and the runtime
+    /// pass reads the same root-level rule: a hidden member stays out of its
+    /// group and a hidden child never drops the root's live group. Ferroan
+    /// holds no attachment — every `describe` answers false (docs/found/Q629.md)
+    /// — so `sog.IsAttachment` has nothing to skip here.
+    pub(crate) fn sight_groups(&self) -> Vec<Vec<crate::obb::TracePart>> {
+        let hidden = self
+            .removed
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone();
+        let mut out = Vec::new();
+        let (posed, shadowed) = {
+            let runtime = self.runtime();
+            // A runtime linkset is one group under its root and a solo prim a
+            // group of one, as `trace_parts` resolves each part's root.
+            let mut by_root: HashMap<u32, Vec<crate::obb::TracePart>> = HashMap::new();
+            let mut group_root: HashMap<u32, (bool, bool)> = HashMap::new();
+            for (id, prim) in &runtime.parts {
+                let root_id = runtime.link_of.get(id).copied().unwrap_or(*id);
+                let root = if root_id == *id {
+                    &prim.part
+                } else {
+                    runtime.parts.get(&root_id).map_or(&prim.part, |r| &r.part)
+                };
+                let entry = group_root.entry(root_id).or_default();
+                if root_id == *id {
+                    entry.0 |= hidden.contains(id);
+                }
+                entry.1 = root.flags & PHANTOM != 0;
+                if hidden.contains(id) {
+                    // A hidden member stays out of its group and a hidden
+                    // child never drops the group: the skip reads the root's
+                    // own flags, as the pin's two group flags do and as the
+                    // stored walk below reads them.
+                    continue;
+                }
+                by_root
+                    .entry(root_id)
+                    .or_default()
+                    .push(pose_of(&prim.part, root));
+            }
+            let posed = runtime
+                .posed
+                .iter()
+                .map(|(id, posed)| (*id, Arc::clone(&posed.part)))
+                .collect::<HashMap<_, _>>();
+            let shadowed = runtime.parts.keys().copied().collect::<HashSet<_>>();
+            for (root_id, parts) in by_root {
+                let (removed, phantom) = group_root[&root_id];
+                if !removed && !phantom {
+                    out.push(parts);
+                }
+            }
+            (posed, shadowed)
+        };
+        for group in self.groups.iter() {
+            let Some(root) = group.parts.first() else {
+                continue;
+            };
+            if hidden.contains(&root.local_id) || root.flags & PHANTOM != 0 {
+                continue;
+            }
+            let root_part = posed.get(&root.local_id).map(Arc::as_ref).unwrap_or(root);
+            let mut parts = Vec::with_capacity(group.parts.len());
+            for part in &group.parts {
+                if hidden.contains(&part.local_id) || shadowed.contains(&part.local_id) {
+                    // A shadowed part posed through the runtime set above.
+                    continue;
+                }
+                let part_ref = posed.get(&part.local_id).map(Arc::as_ref).unwrap_or(part);
+                parts.push(pose_of(part_ref, root_part));
+            }
+            out.push(parts);
+        }
+        out
+    }
+
     /// World pose of one part, when the scene still has it. A moved stored
     /// part uses the posed overlay, including its root.
     pub(crate) fn trace_of(&self, uuid: Uuid) -> Option<crate::obb::TracePart> {
