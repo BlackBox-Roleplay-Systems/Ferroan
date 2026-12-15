@@ -10041,12 +10041,19 @@ void register_start_timer(lua_State *L, const char *table) {
 // OpenSim-specific `iwGetAgentData` the recording's parked sections call
 // (the pin's compiler declares neither here; the stand-in defers under the
 // pin's default advisor and carries the same failure value, SyscallShim.cs
-// 6916), and `llRequestUsername` is the recording's async call
-// (builtins.txt 371, RunAsync). Both are registered in the `ll` and
-// `llcompat` tables, as Q246's permission functions and Q360's JSON getters
-// are. A region session whose thread has no body registered for the call
-// faults with the lane's own message: the bodies arrive with the service
-// wiring, the same seam the pin's shim bodies sit behind.
+// 6916), `llRequestUsername` is the recording's async call
+// (builtins.txt 371, RunAsync), and `llRequestSimulatorData` (Q460) is the
+// pin's `Defer` call whose advisor always answers yes
+// (`SyscallShim.cs` 3939, shim 290; `LSLSystemAPI.cs` 16844-16904 at Pin10),
+// carrying the same all-zeros key failure value the shim defers with. All
+// are registered in the `ll` and `llcompat` tables, as Q246's permission
+// functions and Q360's JSON getters are. A region session whose thread has
+// no body registered for the call faults with the lane's own message. The
+// `llRequestSimulatorData` body is the region frame's: the frame registers
+// it on the script thread at startup (Q460, the frame's
+// `simulator_data` module), the first production body on the seam. The
+// other two still fault until the service wiring arrives, the same seam the
+// pin's shim bodies sit behind.
 void populate_start(IEnvironment &environment, lua_State *L) {
     populate_memory(environment, L);
     register_start_say(L, "ll");
@@ -10091,6 +10098,8 @@ void populate_start(IEnvironment &environment, lua_State *L) {
     register_lane(L, "llcompat", "llReadKeyValue", "ReadKeyValue");
     register_lane(L, "ll", "llRequestUsername", "RequestUsername");
     register_lane(L, "llcompat", "llRequestUsername", "RequestUsername");
+    register_lane(L, "ll", "llRequestSimulatorData", "RequestSimulatorData");
+    register_lane(L, "llcompat", "llRequestSimulatorData", "RequestSimulatorData");
 }
 
 // `changed(integer)` takes an LSL integer, the same push the memory
