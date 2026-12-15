@@ -194,6 +194,23 @@ impl Guard {
     pub fn console_router(&self) -> Option<axum::Router> {
         self.hub.console.clone().map(console::router)
     }
+
+    /// The words and help XML of every command registered on this process's
+    /// console so far, in registration order — the only observable of the
+    /// registration contract a test outside this crate can read (the pattern
+    /// is `Physics::scene_exists`: a readout where the state is private).
+    pub fn console_service_commands(&self) -> Vec<(&'static [&'static str], &'static str)> {
+        match &self.hub.console {
+            Some(state) => state
+                .service_commands
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .iter()
+                .map(|command| (command.words, command.help_xml))
+                .collect(),
+            None => Vec::new(),
+        }
+    }
 }
 
 pub struct ConsoleListen {
