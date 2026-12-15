@@ -865,6 +865,20 @@ default
         llSay(0, "vector-12001-infinite");
     }
 }
+// == vector-30-infinite ==
+default
+{
+    state_entry()
+    {
+        llSetVehicleType(0);
+        llSetVehicleType(2);
+        vector axes = <(float)"1e999", 0.0, 0.0>;
+        llSetVehicleVectorParam(30, axes);
+        llSay(0, "done");
+        llSay(0, (string)llGetVehicleFlags());
+        llSay(0, "vector-30-infinite");
+    }
+}
 // == vector-invalid-code ==
 default
 {

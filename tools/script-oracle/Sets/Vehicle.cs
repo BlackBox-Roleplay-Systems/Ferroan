@@ -297,11 +297,21 @@ internal static partial class Program
             cases.Add(VehicleOnCar("vector-" + code, "llSetVehicleVectorParam(" + code + ", " + value + ");"));
         }
         // The vector edges: a component that is not a number, a wind efficiency
-        // past its cap with an infinite component, a refused code, and the two
-        // forms of one code leaving the single value and the axes alone.
+        // past its cap with an infinite component, an infinite component to a
+        // per-axis code, a refused code, and the two forms of one code leaving
+        // the single value and the axes alone.
+        //
+        // The last of those three is the one the body's guard cannot reach. The
+        // vector guard tests only for a NaN (2591-2592), so an infinite
+        // component passes it and reaches SetVehicleVectorParam, where PerAxis
+        // (320-323) tests float.IsFinite and stores nothing; the wind efficiency
+        // goes through the same test (309-312). A port that refused only a NaN
+        // would store these and read them back.
         cases.Add(VehicleOnCar("vector-18-nan", "llSetVehicleVectorParam(18, <llSqrt(-1.0), 0.0, 0.0>);"));
         cases.Add(VehicleOnCar("vector-12001-infinite",
             "vector wind = <(float)\"1e999\", 0.0, 0.0>;\n        llSetVehicleVectorParam(12001, wind);"));
+        cases.Add(VehicleOnCar("vector-30-infinite",
+            "vector axes = <(float)\"1e999\", 0.0, 0.0>;\n        llSetVehicleVectorParam(30, axes);"));
         cases.Add(VehicleOnCar("vector-invalid-code", "llSetVehicleVectorParam(99, <1.0, 2.0, 3.0>);"));
         cases.Add(VehicleOnCar("vector-30-keeps-single",
             "llSetVehicleFloatParam(30, 15.5);\n        llSetVehicleVectorParam(30, <2.0, 3.0, 4.0>);"));

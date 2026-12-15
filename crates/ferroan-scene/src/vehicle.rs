@@ -733,7 +733,9 @@ fn capped(value: [f32; 3], cap: f32) -> [f32; 3] {
 }
 
 /// `SOPVehicle.PerAxis` (`SOPVehicle.cs` 320-328): `None` for a vector with a
-/// component that is not a number, and otherwise each axis held to at least
+/// component that is not a finite number — the pin's own `!float.IsFinite`,
+/// which refuses a NaN and both infinities where the comment above its four
+/// cases (282) says "not a number" — and otherwise each axis held to at least
 /// `least`.
 fn per_axis(value: [f32; 3], least: f32) -> Option<[f32; 3]> {
     if !value.iter().all(|axis| axis.is_finite()) {
@@ -747,7 +749,9 @@ fn per_axis(value: [f32; 3], least: f32) -> Option<[f32; 3]> {
 }
 
 /// `SOPVehicle.WindEfficiency` (`SOPVehicle.cs` 309-318): `None` for a vector
-/// with a component that is not a number, and otherwise each axis clamped into
+/// with a component that is not a finite number, the same `!float.IsFinite` at
+/// 311 as [`per_axis`'s is at 322, and neither the "not a number" the comments
+/// beside the two case groups (282 and 297) say — then each axis clamped into
 /// `-10..10`.
 fn wind_efficiency(value: [f32; 3]) -> Option<[f32; 3]> {
     if !value.iter().all(|axis| axis.is_finite()) {
@@ -1047,6 +1051,21 @@ mod tests {
         let held = record.angular_motor_timescale_axes;
         process_vector(&mut record, ANGULAR_MOTOR_TIMESCALE, [f32::NAN, 1.0, 1.0]);
         assert_eq!(record.angular_motor_timescale_axes, held);
+        // An infinite component is refused the same way, and this is the arm a
+        // NaN-only reading of `PerAxis` would miss: the body's guard tests only
+        // for a NaN (`LSLSystemAPI.cs` 2591-2592), so an infinite component
+        // reaches `SetVehicleVectorParam`, and `PerAxis` (`SOPVehicle.cs`
+        // 320-323) tests `float.IsFinite`, whose false leaves the axes at what
+        // they were (283-285 assigns only on a true). The recording's
+        // `vector-30-infinite` case measures the same refusal through the call.
+        let linear_held = record.linear_motor_timescale_axes;
+        assert!(linear_held.is_some(), "the per-axis case above left none");
+        process_vector(
+            &mut record,
+            LINEAR_MOTOR_TIMESCALE,
+            [f32::INFINITY, 1.0, 1.0],
+        );
+        assert_eq!(record.linear_motor_timescale_axes, linear_held);
         process_vector(&mut record, LINEAR_WIND_EFFICIENCY, [50.0, -50.0, 1.0]);
         assert_eq!(record.linear_wind_efficiency, Some([10.0, -10.0, 1.0]),);
         process_vector(&mut record, ANGULAR_WIND_EFFICIENCY, [f32::INFINITY; 3]);

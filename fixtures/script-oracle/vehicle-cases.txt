@@ -65,6 +65,7 @@ vector-12001	llSetVehicleType(0); llSetVehicleType(2); llSetVehicleVectorParam(1
 vector-12002	llSetVehicleType(0); llSetVehicleType(2); llSetVehicleVectorParam(12002, <1.0, 2.0, 3.0>); llSay(0, "done"); llSay(0, (string)llGetVehicleFlags());
 vector-18-nan	llSetVehicleType(0); llSetVehicleType(2); llSetVehicleVectorParam(18, <llSqrt(-1.0), 0.0, 0.0>); llSay(0, "done"); llSay(0, (string)llGetVehicleFlags());
 vector-12001-infinite	llSetVehicleType(0); llSetVehicleType(2); vector wind = <(float)"1e999", 0.0, 0.0>; llSetVehicleVectorParam(12001, wind); llSay(0, "done"); llSay(0, (string)llGetVehicleFlags());
+vector-30-infinite	llSetVehicleType(0); llSetVehicleType(2); vector axes = <(float)"1e999", 0.0, 0.0>; llSetVehicleVectorParam(30, axes); llSay(0, "done"); llSay(0, (string)llGetVehicleFlags());
 vector-invalid-code	llSetVehicleType(0); llSetVehicleType(2); llSetVehicleVectorParam(99, <1.0, 2.0, 3.0>); llSay(0, "done"); llSay(0, (string)llGetVehicleFlags());
 vector-30-keeps-single	llSetVehicleType(0); llSetVehicleType(2); llSetVehicleFloatParam(30, 15.5); llSetVehicleVectorParam(30, <2.0, 3.0, 4.0>); llSay(0, "done"); llSay(0, (string)llGetVehicleFlags());
 rotation-unit	llSetVehicleType(0); llSetVehicleType(2); llSetVehicleRotationParam(44, <0.0, 0.0, 0.0, 1.0>); llSay(0, "done"); llSay(0, (string)llGetVehicleFlags());
