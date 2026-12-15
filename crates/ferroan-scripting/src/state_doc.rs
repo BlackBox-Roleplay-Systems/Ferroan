@@ -2381,14 +2381,14 @@ pub fn write_xml_state(state: &XmlState<'_>) -> Result<String, Failure> {
             count(state.queue.len()),
         ));
     }
-    if let Some(records) = state.detect {
-        if count(records.len()) > STATE_DETECT_RECORDS {
-            return Err(refuse_limit(
-                YENGINE_STATE_DETECTS,
-                STATE_DETECT_RECORDS,
-                count(records.len()),
-            ));
-        }
+    if let Some(records) = state.detect
+        && count(records.len()) > STATE_DETECT_RECORDS
+    {
+        return Err(refuse_limit(
+            YENGINE_STATE_DETECTS,
+            STATE_DETECT_RECORDS,
+            count(records.len()),
+        ));
     }
     for event in state.queue {
         if count(event.params.len()) > STATE_EVENT_PARAMS {
@@ -5242,7 +5242,10 @@ mod write_tests {
         let start = doc.find("<Snapshot>").unwrap() + "<Snapshot>".len();
         let end = doc.rfind("</Snapshot>").unwrap();
         let encoded = &doc[start..end];
-        assert_eq!(encoded.len(), (blob.len() + 2) / 3 * 4);
+        // The base64 length, `div_ceil` for the same `(n + 2) / 3` the
+        // writer charges: four characters per group of three bytes, padding
+        // included.
+        assert_eq!(encoded.len(), blob.len().div_ceil(3) * 4);
         assert_eq!(encoded, STANDARD.encode(&blob).as_str());
         // The encoded text alone is past half the bound — the point the
         // double charge refused — and the whole document still fits under it.

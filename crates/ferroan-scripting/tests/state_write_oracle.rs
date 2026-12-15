@@ -96,7 +96,7 @@ const DIGEST: &str = include_str!("../../../fixtures/script-oracle/snapshot.sha2
 
 /// The eleven slots in `SendArrays`' order: the array, the recording's slot
 /// name, and the element code the blob's SYSARRAY carries.
-const SLOTS: [(GlobalArray, &str, &'static str); 11] = [
+const SLOTS: [(GlobalArray, &str, &str); 11] = [
     (GlobalArray::Arrays, "arr", "xa"),
     (GlobalArray::Chars, "chars", "ch"),
     (GlobalArray::Floats, "floats", "do"),
