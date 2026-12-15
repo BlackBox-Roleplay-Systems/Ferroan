@@ -1952,6 +1952,36 @@ mod tests {
         );
     }
 
+    /// `RegionInfoSettings::from_stored` is the production mapping —
+    /// `RegionInfoModel::new` runs it over the loaded row at region_info.rs:568 —
+    /// that feeds the floater's covenant parameter (`estate_floater.rs:241`) and
+    /// covenant-changed stamp (`:243`, the pin's `(uint)
+    /// RegionSettings.CovenantChangedDateTime`). `settings_fixture`'s covenant is
+    /// nil and its stamp 0, the fresh defaults, and the floater tests set
+    /// `model.settings.covenant` by hand, so nothing else drives these two fields
+    /// through the mapping: one that read a wrong source field would answer nil or
+    /// 0 on every `getinfo` with the suite green. This drives it with values
+    /// distinct from every other field the fixture holds and reads the two back,
+    /// the way `the_stored_row_carries_the_stamps` does for the creation stamps.
+    #[test]
+    fn the_covenant_and_its_stamp_cross_from_stored() {
+        let covenant = Uuid::from_u128(0xC0FF_EE00_0000_0000_0000_0000_0000_0000);
+        let settings = RegionSettings {
+            covenant,
+            covenant_datetime: 1_234_567_890,
+            ..settings_fixture()
+        };
+        let model = RegionInfoModel::new("Covenant", "Basic", 40, 15_000, Some(&settings), None);
+        assert_eq!(
+            model.settings.covenant, covenant,
+            "the covenant UUID does not reach the model through from_stored"
+        );
+        assert_eq!(
+            model.settings.covenant_changed, settings.covenant_datetime,
+            "CovenantChangedDateTime does not reach the model as covenant_changed through from_stored"
+        );
+    }
+
     fn settings_fixture() -> RegionSettings {
         use uuid::Uuid;
         RegionSettings {
