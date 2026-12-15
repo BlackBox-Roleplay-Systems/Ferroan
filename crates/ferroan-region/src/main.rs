@@ -4761,11 +4761,22 @@ mod tests {
             );
             std::thread::sleep(Duration::from_millis(5));
         }
+        // Both ids and nothing else, and deliberately not in this order: which of
+        // the two threads wins the identities lock first decides the order the
+        // commits land in, so an exact comparison here fails on roughly half of
+        // runs and reports a race the documentation above says this test is not.
+        // What the length carries is the lost update this row fixed — two
+        // circuits that both read the empty list leave one id behind, not two —
+        // and the two `contains` carry which ids.
+        let committed = gate.managers();
         assert_eq!(
-            gate.managers(),
-            vec![first, second],
-            "the gate's own list carries both commits"
+            committed.len(),
+            2,
+            "the gate's own list carries exactly the two commits"
         );
+        for (who, user) in [("A", first), ("B", second)] {
+            assert!(committed.contains(&user), "the gate carries {who}'s commit");
+        }
         assert!(
             parcels.is_estate_staff(first) && parcels.is_estate_staff(second),
             "the mirror agrees with the gate"
