@@ -205,7 +205,10 @@ const SECTION_KEYS: [(&str, &[&str]); 4] = [
             "om-inf",
         ],
     ),
-    ("physical-root", &["ph-arm", "ph-weak", "ph-om", "ph-stop", "ph-rot"]),
+    (
+        "physical-root",
+        &["ph-arm", "ph-weak", "ph-om", "ph-stop", "ph-rot"],
+    ),
     ("phantom-root", &["ph-la-chain", "ph-la-down", "pm-om"]),
     ("linkset", &["ls-rot", "ls-omega", "ls-lookat"]),
 ];
@@ -295,13 +298,17 @@ fn lookat_recording() -> LookAtRecording {
             Some("flags") => {
                 let who = words.next().expect("a flags line has no part");
                 let bits = parse_flags(&mut words, "flags");
-                current_part(current_section(&mut sections)).flags.push((who.to_owned(), bits));
+                current_part(current_section(&mut sections))
+                    .flags
+                    .push((who.to_owned(), bits));
             }
             Some("actor") => {
                 let who = words.next().expect("an actor line has no part");
                 let kind = words.next().expect("an actor line has no type");
                 assert!(words.next().is_none(), "an actor line has extra words");
-                current_part(current_section(&mut sections)).actors.push((who.to_owned(), kind.to_owned()));
+                current_part(current_section(&mut sections))
+                    .actors
+                    .push((who.to_owned(), kind.to_owned()));
             }
             Some("script") => {
                 let hash = words
@@ -319,22 +326,30 @@ fn lookat_recording() -> LookAtRecording {
                 let bytes = hex_decode(words.next().expect("a said line has no hex"));
                 assert!(words.next().is_none(), "a said line has extra words");
                 assert_eq!(channel, 0, "the recording holds a say on channel {channel}");
-                current_part(current_section(&mut sections)).says.push(bytes);
+                current_part(current_section(&mut sections))
+                    .says
+                    .push(bytes);
             }
             Some("rot") => {
                 let who = words.next().expect("a rot line has no part");
                 let bits = parse_quat_bits(&mut words, "rot");
-                current_part(current_section(&mut sections)).rot.push((who.to_owned(), bits));
+                current_part(current_section(&mut sections))
+                    .rot
+                    .push((who.to_owned(), bits));
             }
             Some("omega") => {
                 let who = words.next().expect("an omega line has no part");
                 let bits = parse_vec_bits(&mut words, "omega");
-                current_part(current_section(&mut sections)).omega.push((who.to_owned(), bits));
+                current_part(current_section(&mut sections))
+                    .omega
+                    .push((who.to_owned(), bits));
             }
             Some("lookat") => {
                 let who = words.next().expect("a lookat line has no part");
                 let arm = parse_arm(&mut words);
-                current_part(current_section(&mut sections)).lookat.push((who.to_owned(), arm));
+                current_part(current_section(&mut sections))
+                    .lookat
+                    .push((who.to_owned(), arm));
             }
             Some("queue") => {
                 let count: usize = words
@@ -364,7 +379,10 @@ fn lookat_recording() -> LookAtRecording {
     );
     for (index, (name, keys)) in SECTION_KEYS.iter().enumerate() {
         let section = &sections[index];
-        assert_eq!(section.name, *name, "the recording's sections are not the four part states");
+        assert_eq!(
+            section.name, *name,
+            "the recording's sections are not the four part states"
+        );
         assert_eq!(
             section.engine, "InWorldz.Phlox",
             "the {} section was not recorded on the pinned Phlox engine",
@@ -382,9 +400,23 @@ fn lookat_recording() -> LookAtRecording {
             section.name
         );
         for part in &section.parts {
-            assert_eq!(part.says.len(), 1, "the {} part said {} marker lines", part.key, part.says.len());
-            assert_eq!(part.queue, 0, "the {} part left events in the queue", part.key);
-            assert_eq!(part.run_state, "Waiting", "the {} part's script did not settle", part.key);
+            assert_eq!(
+                part.says.len(),
+                1,
+                "the {} part said {} marker lines",
+                part.key,
+                part.says.len()
+            );
+            assert_eq!(
+                part.queue, 0,
+                "the {} part left events in the queue",
+                part.key
+            );
+            assert_eq!(
+                part.run_state, "Waiting",
+                "the {} part's script did not settle",
+                part.key
+            );
             assert_eq!(
                 part.script,
                 lookat_sha256(lookat_source(&part.key).as_bytes()),
@@ -442,7 +474,11 @@ fn lookat_recording() -> LookAtRecording {
             }
             // The state lines cover every part the section holds, exactly once.
             let rot_whos: Vec<&str> = part.rot.iter().map(|(w, _)| w.as_str()).collect();
-            assert_eq!(rot_whos, whos, "the {} part's rot lines are not its parts", part.key);
+            assert_eq!(
+                rot_whos, whos,
+                "the {} part's rot lines are not its parts",
+                part.key
+            );
             let omega_whos: Vec<&str> = part.omega.iter().map(|(w, _)| w.as_str()).collect();
             assert_eq!(
                 omega_whos, whos,
@@ -674,7 +710,11 @@ fn run_solo_section(recording: &LookAtRecording, name: &str) {
     // the actor-holding roots (the null actor's position the GroupPosition
     // getter reports and clobbers with), the stored prim on the actor-less
     // phantom roots.
-    let from = if name == "phantom-root" { PRIM_AT } else { ACTOR_AT };
+    let from = if name == "phantom-root" {
+        PRIM_AT
+    } else {
+        ACTOR_AT
+    };
     let mut groups = Vec::new();
     for part in &section.parts {
         let flags = part
@@ -701,8 +741,7 @@ fn run_solo_section(recording: &LookAtRecording, name: &str) {
     let frame = lookat_frame(groups);
     for part in &section.parts {
         let item = item_of(part.root);
-        let (says, notes) =
-            start_lookat_script(&frame, part.root, item, lookat_source(&part.key));
+        let (says, notes) = start_lookat_script(&frame, part.root, item, lookat_source(&part.key));
         assert_says(&part.key, &says, &part.says);
         assert_says(&format!("{} sink", part.key), &notes, &part.says);
         assert_part_state(&part.key, &frame, part.root, part, "root");
@@ -774,7 +813,9 @@ fn the_linkset_section_matches_the_phlox_recording() {
                 PRIM_AT,
                 [0.0, 0.5, 0.0],
                 2,
-                Some(item_of(part.child.expect("the linkset section records a child"))),
+                Some(item_of(
+                    part.child.expect("the linkset section records a child"),
+                )),
             ),
         ]);
     }
@@ -807,13 +848,7 @@ fn a_gone_part_answers_the_pins_null_host() {
     let live = Uuid::from_u128(0x4670_00f1);
     let gone = Uuid::from_u128(0x4670_00f2);
     let frame = lookat_frame(vec![vec![lookat_part(
-        live,
-        IDENTITY,
-        0,
-        PRIM_AT,
-        [0.0; 3],
-        0,
-        None,
+        live, IDENTITY, 0, PRIM_AT, [0.0; 3], 0, None,
     )]]);
 
     let calls: [(&str, SceneCall); 4] = [
@@ -886,11 +921,13 @@ fn a_gone_part_answers_the_pins_null_host() {
         "the gone part's calls turned the live part"
     );
     assert_eq!(
-        state.angular_velocity,
-        [0.0; 3],
+        state.angular_velocity, [0.0; 3],
         "the gone part's calls spun the live part"
     );
-    assert!(!state.look_at.active, "the gone part's calls armed the live part");
+    assert!(
+        !state.look_at.active,
+        "the gone part's calls armed the live part"
+    );
 }
 
 /// The pin's zero-distance refusal (`LSLSystemAPI.cs` 11276-11277): a target
@@ -906,13 +943,7 @@ fn the_zero_distance_refusal_writes_nothing() {
     let part = Uuid::from_u128(0x4670_00f3);
     let at = [7.5f32, 42.0, 11.0];
     let frame = lookat_frame(vec![vec![lookat_part(
-        part,
-        IDENTITY,
-        0,
-        at,
-        [0.0; 3],
-        0,
-        None,
+        part, IDENTITY, 0, at, [0.0; 3], 0, None,
     )]]);
     let call = |target: [f32; 3]| SceneCall {
         func: SCENE_LOOK_AT,
@@ -1115,12 +1146,14 @@ const LA_NORTH: &str = include_str!("../../../../../fixtures/script-oracle/looka
 const LA_DOWN: &str = include_str!("../../../../../fixtures/script-oracle/lookat-la-down.lsl");
 const LA_UP: &str = include_str!("../../../../../fixtures/script-oracle/lookat-la-up.lsl");
 const LA_EPS: &str = include_str!("../../../../../fixtures/script-oracle/lookat-la-eps.lsl");
-const LA_EPS_EDGE: &str = include_str!("../../../../../fixtures/script-oracle/lookat-la-eps-edge.lsl");
+const LA_EPS_EDGE: &str =
+    include_str!("../../../../../fixtures/script-oracle/lookat-la-eps-edge.lsl");
 const LA_FAR: &str = include_str!("../../../../../fixtures/script-oracle/lookat-la-far.lsl");
 const RL_ROT: &str = include_str!("../../../../../fixtures/script-oracle/lookat-rl-rot.lsl");
 const STOP_NOOP: &str = include_str!("../../../../../fixtures/script-oracle/lookat-stop-noop.lsl");
 const OM_BASIC: &str = include_str!("../../../../../fixtures/script-oracle/lookat-om-basic.lsl");
-const OM_NONUNIT: &str = include_str!("../../../../../fixtures/script-oracle/lookat-om-nonunit.lsl");
+const OM_NONUNIT: &str =
+    include_str!("../../../../../fixtures/script-oracle/lookat-om-nonunit.lsl");
 const OM_GAIN0: &str = include_str!("../../../../../fixtures/script-oracle/lookat-om-gain0.lsl");
 const OM_NEG: &str = include_str!("../../../../../fixtures/script-oracle/lookat-om-neg.lsl");
 const OM_NAN: &str = include_str!("../../../../../fixtures/script-oracle/lookat-om-nan.lsl");
@@ -1130,8 +1163,10 @@ const PH_WEAK: &str = include_str!("../../../../../fixtures/script-oracle/lookat
 const PH_OM: &str = include_str!("../../../../../fixtures/script-oracle/lookat-ph-om.lsl");
 const PH_STOP: &str = include_str!("../../../../../fixtures/script-oracle/lookat-ph-stop.lsl");
 const PH_ROT: &str = include_str!("../../../../../fixtures/script-oracle/lookat-ph-rot.lsl");
-const PH_LA_CHAIN: &str = include_str!("../../../../../fixtures/script-oracle/lookat-ph-la-chain.lsl");
-const PH_LA_DOWN: &str = include_str!("../../../../../fixtures/script-oracle/lookat-ph-la-down.lsl");
+const PH_LA_CHAIN: &str =
+    include_str!("../../../../../fixtures/script-oracle/lookat-ph-la-chain.lsl");
+const PH_LA_DOWN: &str =
+    include_str!("../../../../../fixtures/script-oracle/lookat-ph-la-down.lsl");
 const PM_OM: &str = include_str!("../../../../../fixtures/script-oracle/lookat-pm-om.lsl");
 const LS_ROT: &str = include_str!("../../../../../fixtures/script-oracle/lookat-ls-rot.lsl");
 const LS_OMEGA: &str = include_str!("../../../../../fixtures/script-oracle/lookat-ls-omega.lsl");
@@ -1173,7 +1208,8 @@ fn lookat_source(key: &str) -> &'static str {
 // ── The parse helpers ─────────────────────────────────────────────────────────
 
 fn parse_uuid(word: &str) -> Uuid {
-    Uuid::parse_str(word).unwrap_or_else(|error| panic!("a recorded uuid is not one: {word}: {error}"))
+    Uuid::parse_str(word)
+        .unwrap_or_else(|error| panic!("a recorded uuid is not one: {word}: {error}"))
 }
 
 fn parse_flags<'a>(words: &mut impl Iterator<Item = &'a str>, what: &str) -> (u32, u32, u32) {

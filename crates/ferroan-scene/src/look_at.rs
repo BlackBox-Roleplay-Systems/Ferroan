@@ -211,19 +211,39 @@ fn quad_from_rows(fwd: [f32; 3], left: [f32; 3], up: [f32; 3]) -> [f32; 4] {
     if trace >= 0.0 {
         let s = (1.0 + trace).sqrt();
         let n2 = 0.5 / s;
-        [(m23 - m32) * n2, (m31 - m13) * n2, (m12 - m21) * n2, s * 0.5]
+        [
+            (m23 - m32) * n2,
+            (m31 - m13) * n2,
+            (m12 - m21) * n2,
+            s * 0.5,
+        ]
     } else if m11 >= m22 && m11 >= m33 {
         let s = (1.0 + m11 - m22 - m33).sqrt();
         let n2 = 0.5 / s;
-        [0.5 * s, (m12 + m21) * n2, (m13 + m31) * n2, (m23 - m32) * n2]
+        [
+            0.5 * s,
+            (m12 + m21) * n2,
+            (m13 + m31) * n2,
+            (m23 - m32) * n2,
+        ]
     } else if m22 > m33 {
         let s = (1.0 - m11 + m22 - m33).sqrt();
         let n2 = 0.5 / s;
-        [(m21 + m12) * n2, 0.5 * s, (m32 + m23) * n2, (m31 - m13) * n2]
+        [
+            (m21 + m12) * n2,
+            0.5 * s,
+            (m32 + m23) * n2,
+            (m31 - m13) * n2,
+        ]
     } else {
         let s = (1.0 - m11 - m22 + m33).sqrt();
         let n2 = 0.5 / s;
-        [(m31 + m13) * n2, (m32 + m23) * n2, 0.5 * s, (m12 - m21) * n2]
+        [
+            (m31 + m13) * n2,
+            (m32 + m23) * n2,
+            0.5 * s,
+            (m12 - m21) * n2,
+        ]
     }
 }
 
@@ -291,7 +311,8 @@ pub(crate) fn target_omega(axis: [f32; 3], spinrate: f32, gain: f32) -> [f32; 3]
 /// infinite. The `AngularVelocity` setter (`SceneObjectPart.cs` 1110-1113)
 /// stores the zero vector for such a value.
 pub(crate) fn is_nan_or_infinity(v: [f32; 3]) -> bool {
-    v.iter().any(|component| component.is_nan() || component.is_infinite())
+    v.iter()
+        .any(|component| component.is_nan() || component.is_infinite())
 }
 
 #[cfg(test)]
@@ -476,7 +497,11 @@ mod tests {
         ];
         let got = normalize_vec3(v);
         for (g, w) in got.iter().zip(want) {
-            assert_eq!(g.to_bits(), w.to_bits(), "normalize_vec3 random bits differ");
+            assert_eq!(
+                g.to_bits(),
+                w.to_bits(),
+                "normalize_vec3 random bits differ"
+            );
         }
         assert_eq!(normalize_vec3([1e-20, 0.0, 0.0]), [0.0, 0.0, 0.0]);
         assert_eq!(normalize_vec3([1e20, 1e20, 0.0]), [0.0, 0.0, 0.0]);

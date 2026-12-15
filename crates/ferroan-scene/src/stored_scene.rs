@@ -1000,9 +1000,9 @@ impl EditBack {
                     None
                 }
             }
-            Self::Stored { parts, .. } | Self::Linkset { parts, .. } => parts
-                .iter_mut()
-                .find(|part| part.local_id == local_id),
+            Self::Stored { parts, .. } | Self::Linkset { parts, .. } => {
+                parts.iter_mut().find(|part| part.local_id == local_id)
+            }
         }
     }
 
@@ -2897,9 +2897,13 @@ impl StoredScene {
             update = Arc::clone(&posed.update);
         }
         part.angular_velocity = [0.0; 3];
-        runtime
-            .posed
-            .insert(local_id, PosedPart { part: Arc::new(part), update });
+        runtime.posed.insert(
+            local_id,
+            PosedPart {
+                part: Arc::new(part),
+                update,
+            },
+        );
     }
 
     /// The rotation, spin and look-at state Q467's replay reads back after
