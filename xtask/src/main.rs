@@ -455,6 +455,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask linkset-data generate|verify
        cargo xtask oar-parcels generate|verify
        cargo xtask parcel-props generate|verify
+       cargo xtask return generate|verify
        cargo xtask oar-assets generate|verify
        cargo xtask oar-settings generate|verify
        cargo xtask environment-module generate|verify
@@ -462,6 +463,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask sit-height generate|verify
        cargo xtask wind generate|verify
        cargo xtask region-write generate|verify
+       cargo xtask estate-access generate|verify
        cargo xtask live build
        FERROAN_LIVE_PORT_BASE or --port-base <port> (a multiple of 32 outside the ephemeral range) moves every live port and gives the run its own directory
        cargo xtask live record-twice
@@ -591,6 +593,8 @@ fn main() -> ExitCode {
         ["parcel-props", "verify"] => {
             access_oracle::run("parcel-props", "ParcelPropsOracle", false)
         }
+        ["return", "generate"] => access_oracle::run("return", "ReturnOracle", true),
+        ["return", "verify"] => access_oracle::run("return", "ReturnOracle", false),
         ["oar-assets", "generate"] => access_oracle::run("oar-assets", "OarAssetsOracle", true),
         ["oar-assets", "verify"] => access_oracle::run("oar-assets", "OarAssetsOracle", false),
         ["oar-settings", "generate"] => {
@@ -610,6 +614,12 @@ fn main() -> ExitCode {
         }
         ["region-write", "verify"] => {
             access_oracle::run("region-write", "RegionWriteOracle", false)
+        }
+        ["estate-access", "generate"] => {
+            access_oracle::run("estate-access", "EstateAccessOracle", true)
+        }
+        ["estate-access", "verify"] => {
+            access_oracle::run("estate-access", "EstateAccessOracle", false)
         }
         ["load-oar-options", "generate"] => {
             access_oracle::run("load-oar-options", "LoadOarOptionsOracle", true)

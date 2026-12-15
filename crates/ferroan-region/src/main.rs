@@ -619,6 +619,20 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         region_info_jobs.clone(),
         Arc::clone(&region_info_gate),
     ));
+    // EstateAccessCapModule.RegisterCaps (EstateAccess.cs 127-135) registers
+    // the cap on every accepted agent of a region whose Initialise (54-68)
+    // found Cap_EstateAccess enabled; the shipped defaults enable it
+    // (RegionServerDefaults.ini 924), and caps_policy grants it there. Its
+    // four lists come from the estate row startup loads below and its gate is
+    // the region's staff gate; both bind into one context after that load,
+    // and the cap fails closed to 401 until it does, as the listener does not
+    // serve until after that.
+    let estate_access_context: Arc<OnceLock<ferroan_region::estate_access::EstateContext>> =
+        Arc::new(OnceLock::new());
+    let estate_access_caps = Arc::new(ferroan_region::estate_access::EstateAccessCaps::new(
+        terrain.clone(),
+        Arc::clone(&estate_access_context),
+    ));
     let inventory_caps = ferroan_region::viewer_bakes::compose(bakes.service(), fetch.service());
     // The media capability reads the scene, so it is tried last: its two names
     // are disjoint from the inventory, asset and upload names above.
@@ -629,8 +643,11 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
         Some(ferroan_region::viewer_bakes::compose(
             ferroan_region::viewer_bakes::compose(
                 ferroan_region::viewer_bakes::compose(
-                    parcel_caps.service(),
-                    region_info_caps.service(),
+                    ferroan_region::viewer_bakes::compose(
+                        parcel_caps.service(),
+                        region_info_caps.service(),
+                    ),
+                    estate_access_caps.service(),
                 ),
                 inventory_caps,
             ),
@@ -1003,6 +1020,15 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
             }
         }
     }
+    // The EstateAccess cap's context (Q718): the staff gate and the estate
+    // lists snapshot from the row loaded above — a store that gave nothing
+    // snapshots to the fresh EstateSettings shape, the empty lists the pin's
+    // cap answers on a region without an estate row. Binding happens after
+    // the estate load and before the listener serves, as the gate above is.
+    let _ = estate_access_context.set(ferroan_region::estate_access::EstateContext {
+        gate: simulation.staff_gate(),
+        lists: ferroan_region::estate_access::EstateLists::from_stored(stored_full_estate.as_ref()),
+    });
     if let Some(frame) = &terrain {
         if let Some(map) = frame.parcels() {
             if let Some(access) = stored_estate.as_ref() {
@@ -2290,6 +2316,12 @@ fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> SceneAnswer
         SceneCall::ParcelSetOtherCleanTime { local_id, seconds } => {
             queued(frame.parcel_clean_time(agent, local_id, seconds))
         }
+        SceneCall::ParcelReturnObjects {
+            local_id,
+            return_type,
+            owner_ids,
+            task_ids,
+        } => queued(frame.parcel_return_objects(agent, local_id, return_type, owner_ids, task_ids)),
         SceneCall::ObjectDeselect(local_ids) => queued(frame.object_deselect(local_ids)),
         SceneCall::EconomyDataRequest => queued(frame.economy_data_request(agent)),
         SceneCall::MoneyBalance {
