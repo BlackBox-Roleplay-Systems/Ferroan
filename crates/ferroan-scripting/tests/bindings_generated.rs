@@ -1186,9 +1186,13 @@ fn the_iw_table_carries_the_entries_the_markers_name() {
     // follow, and the only field that says an entry belongs on the second
     // namespace — the (lsl, cfn) pair and the pair whose name prefixes the
     // cut name with `iw`, the full name the compiler imports, and the table
-    // installs where the pure bindings do. Q432d's two `iwGetLinkInventory*`
-    // reads are the convention's first scene entries: `scene_set` lines
-    // beside the pure ones, tied over the same pair.
+    // installs where the pure bindings do. The scene entries come in the
+    // two conventions the merge carries: Q432d's two `iwGetLinkInventory*`
+    // reads are the IW_ convention's first scene entries — `scene_set`
+    // lines beside the pure ones, tied over the same pair — and Q375's four
+    // notecard reads name the table outright instead (`tables=iw`, the lsl
+    // already carrying the prefix, no `IW_` name), each written as the
+    // single `scene_set` line of the stripped name.
     let cpp = executor_cpp();
     let lines: Vec<&str> = cpp.lines().collect();
     let entries = register_iw_entries(&lines);
@@ -1209,6 +1213,21 @@ fn the_iw_table_carries_the_entries_the_markers_name() {
                 // imports is the cut name prefixed with `iw`, and
                 // register_iw binds the same trampoline under it.
                 expected.push((format!("iw{}", marker.lsl), marker.cfn.clone()));
+            } else if marker.tables.iter().any(|table| table == "iw") {
+                // Q375's convention: the marker names the `iw` table
+                // outright and its lsl already carries the prefix, so
+                // register_iw writes the single scene_set line of the
+                // stripped name — one entry, no compiler-import twin. A
+                // marker on that table whose lsl lacks the prefix follows
+                // neither convention, and the tie refuses to guess.
+                let Some(stripped) = marker.lsl.strip_prefix("iw") else {
+                    panic!(
+                        "marker {} names the iw table without an iw-prefixed lsl; neither iw convention covers it",
+                        marker.name
+                    );
+                };
+                iw_names.push(marker.name.as_str());
+                expected.push((stripped.to_string(), marker.cfn.clone()));
             }
         }
     }
