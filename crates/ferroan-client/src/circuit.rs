@@ -102,8 +102,8 @@ use ferroan_protocol::msgs::{
     MultipleObjectUpdate, ObjectAdd, ObjectBuy, ObjectClickAction, ObjectDelink, ObjectDescription,
     ObjectDeselect, ObjectDuplicate, ObjectExtraParams, ObjectFlagUpdate, ObjectImage, ObjectLink,
     ObjectMaterial, ObjectName, ObjectPermissions, ObjectSaleInfo, ObjectSelect, ObjectShape,
-    PacketAck, ParcelOverlay, ParcelPropertiesRequest, ParcelPropertiesUpdate, ParcelReturnObjects,
-    ParcelSetOtherCleanTime, RegionHandshakeReply, RequestMultipleObjects,
+    PacketAck, ParcelInfoRequest, ParcelOverlay, ParcelPropertiesRequest, ParcelPropertiesUpdate,
+    ParcelReturnObjects, ParcelSetOtherCleanTime, RegionHandshakeReply, RequestMultipleObjects,
     RequestObjectPropertiesFamily, RequestPayPrice, RezObject, SetAlwaysRun, SoundTrigger,
     StartPingCheck, TeleportLocal, TeleportLocationRequest, UUIDNameRequest, UseCircuitCode,
     logout_reply, packet_ack, start_ping_check,
@@ -451,6 +451,12 @@ pub enum SceneCall {
     /// `ParcelSetOtherCleanTime` (Q647). One post, no answer. The general id
     /// check already covered the agent and the session.
     ParcelSetOtherCleanTime { local_id: i32, seconds: i32 },
+    /// `ParcelInfoRequest` (Q701b). The requested parcel id, the one field
+    /// `HandleParcelInfoRequest` reads (`LLClientView.cs` 10828-10836); the
+    /// general id check already covered the agent and the session, and the
+    /// answer is the `ParcelInfoReply` on the agent's feed. One post, no
+    /// answer.
+    ParcelInfoRequest(Uuid),
     /// `ParcelReturnObjects` (Q657): the parcel's local id and the packet's
     /// return type, the owner list and the task id list in packet order.
     /// `HandleParcelReturnObjects` (`LLClientView.cs` 10975-10990) reads all
@@ -1485,6 +1491,13 @@ impl State {
                     message.parcel_data.data = data.to_vec();
                     encode_payload(&message)?
                 }
+                // `SendParcelInfo` writes the reply through `OutPacket` on
+                // the land category (`LLClientView.cs` 3868), which is
+                // reliable, and the template marks packet 55 `Zerocoded`, so
+                // `encode_payload`'s two default rules both apply as written.
+                // The category deviation is `ParcelOverlay`'s: the avatar
+                // outbox carries it.
+                AvatarPacket::ParcelInfoReply(packet) => encode_payload(packet.as_ref())?,
                 // `SendTriggeredSound` is `OutPacket` on the task category, and
                 // the generated `SoundTriggerPacket` sets `Header.Reliable`
                 // while leaving `Zerocoded` clear, so `encode_payload`'s
@@ -2430,6 +2443,17 @@ impl State {
                         local_id: request.parcel_data.local_id,
                         seconds: request.parcel_data.other_clean_time,
                     },
+                );
+            }
+        } else if packet.id == ParcelInfoRequest::ID {
+            // HandleParcelInfoRequest reads only `Data.ParcelID`
+            // (`LLClientView.cs` 10828-10836); NeedValidateIDs already
+            // covered the agent and the session. The handler's answer is the
+            // `ParcelInfoReply` on the agent's feed, not a return here.
+            if let Ok(request) = packet.decode::<ParcelInfoRequest>() {
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::ParcelInfoRequest(request.data.parcel_id),
                 );
             }
         } else if packet.id == ParcelReturnObjects::ID {
@@ -5854,6 +5878,7 @@ mod tests {
                 | SceneCall::ObjectBuy { .. }
                 | SceneCall::ParcelPropertiesUpdate { .. }
                 | SceneCall::ParcelSetOtherCleanTime { .. }
+                | SceneCall::ParcelInfoRequest(_)
                 | SceneCall::ParcelReturnObjects { .. }
                 | SceneCall::ObjectDeselect(_)
                 | SceneCall::MultipleObjectUpdate(_)
