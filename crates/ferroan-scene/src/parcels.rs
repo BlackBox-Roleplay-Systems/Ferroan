@@ -45,6 +45,7 @@ pub mod edit;
 pub mod oar;
 mod overlay;
 mod properties;
+pub mod returning;
 pub(crate) mod vector_text;
 
 pub use oar::{OarParcel, OarParcelError, ParcelLoad, ParcelOptions, load_parcels};
@@ -674,6 +675,16 @@ impl ParcelMap {
     pub(crate) fn set_group(&mut self, group: Uuid) {
         if let Some(parcel) = self.parcels.first_mut() {
             parcel.group = group;
+        }
+    }
+
+    /// `AnyAVSounds` and `GroupAVSounds` on the single parcel from
+    /// [`Self::test_cover`], which `LandData` loads as true and true
+    /// (`ScenePresence.ParcelAllowThisAvatarSounds` reads both).
+    pub(crate) fn set_avatar_sounds(&mut self, any: bool, group: bool) {
+        if let Some(parcel) = self.parcels.first_mut() {
+            parcel.any_av_sounds = any;
+            parcel.group_av_sounds = group;
         }
     }
 
