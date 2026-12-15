@@ -80,7 +80,8 @@ use ferroan_diag::{
     REGION_BUY_JOBS, REGION_CHILD_NOTICES, REGION_CROSS_JOBS, REGION_GIVE_JOBS,
     REGION_INVENTORY_REZ_JOBS, REGION_NOTECARD_ASSETS, REGION_NOTECARD_FETCH_JOBS,
     REGION_SCENE_INBOUND, REGION_TAKE_JOBS, REGION_TERRAIN_FRAMES, REGION_TERRAIN_SAVES,
-    SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME, SCRIPT_DATASERVER_POST, SCRIPT_REZ_REQUESTS, hit, refuse,
+    SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME, SCRIPT_DATASERVER_POST, SCRIPT_HTTP_RESPONSE_POST,
+    SCRIPT_REZ_REQUESTS, hit, refuse,
 };
 use ferroan_llsd::{Llsd, format_real};
 use ferroan_physics::{
@@ -121,11 +122,12 @@ use ferroan_scripting::scene_ids::{
     SCENE_VOLUME_DETECT, SCENE_WATER,
 };
 use ferroan_scripting::{
-    CallContext, DataserverPost, EngineLayout, EngineThrottles, ExecError, HostSay, ItemFacts,
-    ListValue, NoWorld, OsslError, OsslGate, POST_DATASERVER_BYTES, RegionClock, RegionSink,
-    RemoteDataPost, RezError, RezRouting, SceneAnswer, SceneBridge, SceneCall, SceneOwner,
-    SceneValue, ScriptThread, SharedRuntime, ThreatLevel, WallNow, WallclockZone, ZoneLookup,
-    date_text, gmt_seconds, lookup_zone, timestamp_text, unix_seconds, wallclock_seconds,
+    CallContext, DataserverPost, EngineLayout, EngineThrottles, ExecError, HostSay,
+    HttpResponsePost, ItemFacts, ListValue, NoWorld, OsslError, OsslGate, POST_DATASERVER_BYTES,
+    POST_HTTP_BODY_BYTES, POST_KEY_BYTES, RegionClock, RegionSink, RemoteDataPost, RezError,
+    RezRouting, SceneAnswer, SceneBridge, SceneCall, SceneOwner, SceneValue, ScriptThread,
+    SharedRuntime, ThreatLevel, WallNow, WallclockZone, ZoneLookup, date_text, gmt_seconds,
+    lookup_zone, timestamp_text, unix_seconds, wallclock_seconds,
 };
 use glam::Vec3;
 use tokio::sync::oneshot;
@@ -9645,6 +9647,26 @@ fn pump_remote_data(scene: &mut Scene) {
     }
 }
 
+/// The fan-out's bound check, as the thread's own `(configured, observed)`
+/// pair, or `None` when both ride through. The thread's `post_http_response`
+/// checks the same two bounds per post (`thread.rs` 4259-4283) and keeps them
+/// as the backstop for a post that reaches it another way; the fan-out checks
+/// them once for the prim before it copies the post per script, so one
+/// over-bound answer reports once and not once per script. The request id is
+/// read first, in the thread's own order, so a post over both reports the id's
+/// pair. The test is `frame/tests/http_post_bound.rs`.
+fn over_post_bound(post: &HttpResponsePost) -> Option<(u64, u64)> {
+    let id = post.request_id.len() as u64;
+    if id > POST_KEY_BYTES as u64 {
+        return Some((POST_KEY_BYTES as u64, id));
+    }
+    let body = post.body.len() as u64;
+    if body > POST_HTTP_BODY_BYTES as u64 {
+        return Some((POST_HTTP_BODY_BYTES as u64, body));
+    }
+    None
+}
+
 /// The frame's half of the pin's pump (`AsyncCommand/Plugins/HttpRequest.cs`
 /// 58-115): drain the door's completed queue and fan each response out to
 /// the prim the request was made from, the way `PostObjectEvent` does
@@ -9653,14 +9675,18 @@ fn pump_remote_data(scene: &mut Scene) {
 /// the post not waiting. A gone part posts nothing, as `PostObjectEvent`
 /// answers false for a null part (1970-1971), and a response whose script
 /// was reset or removed never reaches the drain: the door's ownership check
-/// (`HttpRequest.cs` 149-224) dropped it there.
+/// (`HttpRequest.cs` 149-224) dropped it there. An empty prim posts nothing
+/// and reports nothing either, as the notecard fan-out does.
 ///
-/// Two divergences the pin does not have, recorded in `docs/found/Q372.md`:
-/// the fan-out order — the pin iterates the task inventory in dictionary
-/// order with no sort, Ferroan in the stored inventory's order — and the
-/// caps, which the thread enforces per post rather than the prim once (the
-/// notecard fan-out's shape), so an over-bound response refuses per script
-/// with its own readout.
+/// Two divergences the pin does not have: the fan-out order, which
+/// `docs/found/Q372.md` records as its divergence (10) — the pin clones the
+/// task inventory and enumerates it with no sort (`PhloxEngine.cs`
+/// 2036-2042 at Pin10), Ferroan in the stored inventory's order — and the
+/// caps, which the pin has none of here, its module having already cut the
+/// response at `read_body` (`HttpRequestModule.cs` 386-393). Ferroan refuses
+/// an over-bound one once for the prim, as the notecard fan-out refuses an
+/// over-bound card (`script.dataserver-post-bytes`' row in `docs/LIMITS.md`),
+/// and divergence (5) records where that refusal lands.
 fn pump_http_response(scene: &mut Scene) {
     let Some(door) = scene.http_request.as_ref() else {
         // The pin's pump returns on the null module: the plugin's
@@ -9677,11 +9703,32 @@ fn pump_http_response(scene: &mut Scene) {
             // pump ignores it (1970-1971, 102-103).
             continue;
         };
-        for item in part
+        let items: Vec<_> = part
             .items
             .iter()
             .filter(|item| item.asset_type == ASSET_TYPE_LSL_TEXT)
-        {
+            .collect();
+        if items.is_empty() {
+            continue;
+        }
+        if let Some((configured, observed)) = over_post_bound(&post) {
+            // Once for the prim, before the fan-out copies the post per
+            // script, so one over-bound answer raises one readout and not one
+            // per script — the notecard fan-out's shape, which
+            // `script.dataserver-post-bytes`' row in `docs/LIMITS.md` states.
+            refuse(
+                SCRIPT_HTTP_RESPONSE_POST,
+                Kind::Hard,
+                configured,
+                observed,
+                "http-response-post",
+            );
+            log::warn!(
+                "ferroan-scene: an http_response over the post cap was refused before the fan-out; no script of the prim hears it"
+            );
+            continue;
+        }
+        for item in items {
             if let Err(error) = thread.post_http_response(item.item_id, post.clone()) {
                 log::warn!(
                     "ferroan-scene: an http_response event did not reach the script thread: {error}"
@@ -22202,6 +22249,7 @@ mod tests {
     mod grid_info_replay;
     mod ground_replay;
     mod health_damage;
+    mod http_post_bound;
     mod http_pressure;
     mod inertia_replay;
     mod keyframed_replay;
