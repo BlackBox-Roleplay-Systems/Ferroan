@@ -391,8 +391,10 @@ impl SharedRuntime {
                 // `int` at `MemoryInfo.cs` 29), so it wraps past `i32::MAX`
                 // instead of trapping; the frame's code-11 arm wraps its
                 // product the same way. `running` stays a plain `+= 1`: it
-                // counts the loop's own iterations over the items slice,
-                // which the loaded bounds hold in the thousands.
+                // counts the loop's own iterations over the items slice, and
+                // the bounds allow a group 100,000,000 of those — 10,000 prims
+                // at 10,000 items each — which is short of `i32`'s 2.15e9. The
+                // count cannot reach the width where the product can.
                 totals.memory_used = totals.memory_used.wrapping_add(mark.memory_used);
             }
         }

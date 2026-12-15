@@ -16955,10 +16955,13 @@ impl Scene {
                     // sides reach; the recording's stopped section is the case
                     // that tells the two apart (docs/found/Q772.md). The
                     // product wraps the way the pin's unchecked `int`
-                    // accumulation wraps, and the loaded bounds
-                    // (`object.task-items` 10,000 per part,
-                    // `region.linkset-prims` 10,000) hold it far below the
-                    // width in any region a store can load.
+                    // accumulation wraps, and the wrap is load-bearing rather
+                    // than a formality no region reaches: the two bounds are
+                    // per part (`object.task-items` 10,000) and per group
+                    // (`region.linkset-prims` 10,000), so one group can hold
+                    // 100,000,000 LSL items and the product 1.31e13 against
+                    // `i32::MAX`'s 2.15e9. It first passes the width at
+                    // 16,384 items — 2^31 over `MAX_SCRIPT_MEMORY`'s 2^17.
                     Self::DETAIL_SCRIPT_MEMORY => {
                         ListValue::Int((items.len() as i32).wrapping_mul(Self::MAX_SCRIPT_MEMORY))
                     }
