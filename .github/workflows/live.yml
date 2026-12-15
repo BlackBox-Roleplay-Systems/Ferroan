@@ -53,13 +53,6 @@ jobs:
     needs: scope
     if: needs.scope.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
-    # The verify battery plus the live harness runs reach about fifty minutes
-    # on a warm cache, and the Tranquillity cache has no restore fallback — a
-    # run whose cache-key inputs changed rebuilds the pinned region from
-    # scratch. The 60-minute cap cancelled those runs (the 13 December
-    # scheduled run, and both of PR #759's runs), and the gate then correctly
-    # failed on the cancellation: a cancelled scenarios job means the live
-    # harness never finished.
     timeout-minutes: 90
     steps:
       - name: Check out source
