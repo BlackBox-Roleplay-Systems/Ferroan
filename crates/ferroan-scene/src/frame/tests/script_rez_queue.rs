@@ -53,10 +53,8 @@ fn object_item() -> crate::objects::InventoryItem {
 /// thread admits into.
 ///
 /// The prim carries the name the pin's failure text quotes (`m_host.ParentGroup`
-/// at Scene.Inventory.cs 3472) and the region carries the one parcel the item's
-/// owner holds: `can_rez_at` answers false with no parcel map at all
-/// (frame.rs 13347–13349), so without one the placement refuses before it ever
-/// reads the asset.
+/// at Scene.Inventory.cs 3472); the parcel the placement needs is
+/// [`scene_with_parts`]'s.
 fn rez_scene() -> (Scene, ScriptRezQueue) {
     let mut prim = cube(HOST, AT);
     prim.parts[0].shape.pcode = 9;
@@ -97,9 +95,10 @@ fn scene_with_parts(parts: Vec<crate::ObjectPart>) -> (Scene, ScriptRezQueue) {
         }],
         crate::culling::settings(true, false, 5000.0, 32.0),
     );
-    // The region carries the one parcel the item's owner holds: `can_rez_at`
-    // answers false with no parcel map at all (frame.rs 13347–13349), so
-    // without one the placement refuses before it ever reads the asset.
+    // The region carries the one parcel the item's owner holds: `Scene::can_rez_at`
+    // (frame.rs 13357) answers false with no parcel map at all, its guard at
+    // 13370–13372, so without one the placement refuses before it reads the
+    // asset. Line numbers move; the symbol is the citation.
     scene.parcels = Some(Arc::new(crate::parcels::test_parcel_cover(
         Uuid::from_u128(OWNER),
         0,
