@@ -20249,14 +20249,19 @@ impl Scene {
                 .objects
                 .view(candidate.root)
                 .map(|view| view.part.uuid);
-            // The pin's line (3278-3279), then `DeRezObjects`' null-client
-            // route. The `AddReturn` record between them stays deferred
-            // (docs/found/Q707.md).
-            tracing::debug!(
-                "ferroan-scene: Returning object {} due to parcel autoreturn",
-                uuid.map_or_else(|| "?".to_string(), |uuid| uuid.to_string())
-            );
-            self.return_objects(Uuid::nil(), std::slice::from_ref(&candidate));
+            // The pin's line (3278-3279) fires ahead of `DeRezObjects`, and
+            // the pin's deleter queue is unbounded, so there the line is the
+            // outcome. Ferroan's bound can refuse the job, so the line rides
+            // the admission: a refused pass reports the bound (`region.take-
+            // jobs`) and retries the next due frame without claiming a
+            // return. The `AddReturn` record between the pin's two stays
+            // deferred (docs/found/Q707.md).
+            if self.return_objects(Uuid::nil(), std::slice::from_ref(&candidate)) {
+                tracing::debug!(
+                    "ferroan-scene: Returning object {} due to parcel autoreturn",
+                    uuid.map_or_else(|| "?".to_string(), |uuid| uuid.to_string())
+                );
+            }
         }
     }
 
@@ -20777,20 +20782,21 @@ impl Scene {
     /// adjust's queued full update, as `SendKillObject` drops the queued
     /// updates. A TakeCopy leaves the prim and its revised full update for the
     /// viewer. A refused send leaves the prims in the world; the slot frees on
-    /// the return.
+    /// the return. The bool answers whether the job rode: false when the
+    /// reservation refused, nothing was kept, or the send failed.
     fn enqueue_derez_copies(
         &mut self,
         agent: Uuid,
         action: crate::take::DerezAction,
         destination: Uuid,
         admitted: Vec<u32>,
-    ) {
+    ) -> bool {
         // The slot is reserved before any group is copied: a full queue
         // refuses here, so a refused caller allocates nothing. The adjust's
         // full updates above are already queued, as C#'s per-candidate work
         // runs before its enqueue.
         let Some(slot) = TakeSlot::take(&self.take_waiting) else {
-            return;
+            return false;
         };
         // The snapshot carries the narrowed mask the worker serializes. A root
         // that vanished between the check and the snapshot is skipped whole:
@@ -20805,7 +20811,7 @@ impl Scene {
         }
         if kept.is_empty() {
             // Nothing was sent: dropping the slot frees it.
-            return;
+            return false;
         }
         let roots: Vec<u32> = kept.iter().map(|(root, _)| *root).collect();
         let job = crate::take::TakeJob {
@@ -20840,7 +20846,7 @@ impl Scene {
                     "take",
                 );
                 drop(job);
-                return;
+                return false;
             }
             Err(tokio::sync::mpsc::error::TrySendError::Closed(job)) => {
                 // No copy worker holds the receiver: a missing inventory or
@@ -20853,7 +20859,7 @@ impl Scene {
                     "ferroan-scene: the take queue is closed; the admitted derez job was dropped without a copy worker"
                 );
                 drop(job);
-                return;
+                return false;
             }
         }
         if action != crate::take::DerezAction::TakeCopy {
@@ -20895,6 +20901,7 @@ impl Scene {
                 }
             }
         }
+        true
     }
 
     /// `LandManagementModule.ReturnObjectsInParcel` (1994–2055, Q657): the
@@ -21051,11 +21058,15 @@ impl Scene {
     /// roots ride one job to the copy worker the way `takeDeleteGroups`
     /// rides `DeleteToInventory` (2985–2987): the Return action carries the
     /// Lost and Found copy, the item owner and the reply routing.
+    /// Whether the return rode: false when no candidate passed the describe
+    /// guards, or when the queue bound refused the job. The autoreturn sweep
+    /// logs its line only on the true side, so a refused pass reports the
+    /// bound and not a return.
     fn return_objects(
         &mut self,
         agent: Uuid,
         objects: &[crate::parcels::returning::ReturnCandidate],
-    ) {
+    ) -> bool {
         let mut admitted: Vec<u32> = Vec::new();
         for object in objects {
             let Some(facts) = self.objects.describe(object.root) else {
@@ -21071,18 +21082,19 @@ impl Scene {
             self.offer_flag_effect(&effect);
             admitted.push(root);
         }
-        if !admitted.is_empty() {
-            // `Scene.returnObjects` passes `UUID.Zero` as the destination
-            // (3557), and a Return never reads one: the folder decision
-            // answers Lost and Found on the item owner's principal
-            // (CreateItemForObject 807–811).
-            self.enqueue_derez_copies(
-                agent,
-                crate::take::DerezAction::Return,
-                Uuid::nil(),
-                admitted,
-            );
+        if admitted.is_empty() {
+            return false;
         }
+        // `Scene.returnObjects` passes `UUID.Zero` as the destination
+        // (3557), and a Return never reads one: the folder decision
+        // answers Lost and Found on the item owner's principal
+        // (CreateItemForObject 807–811).
+        self.enqueue_derez_copies(
+            agent,
+            crate::take::DerezAction::Return,
+            Uuid::nil(),
+            admitted,
+        )
     }
 
     /// `PermissionsModule.CanDeleteObject` (1256–1292) for a live client: god,
