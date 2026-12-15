@@ -125,12 +125,12 @@
 //! first 1000 UTF-16 code units past 1100 (`ChatModule.cs` 260–261), and the
 //! cut only runs past 1100, so what it emits is at most 1100 code units — a
 //! line of 1100 or fewer arrives whole — and one code unit carries at most
-//! three UTF-8 bytes (U+0800–U+D7FF; an astral pair is two units for four), so
-//! at most 3300. The viewer's packet writer truncates further still, to 1024
-//! bytes (`LLClientView.cs` 1137). 4096 sits above all of it, so the bound
-//! never shortens a line it admits. A line past it is one the pin would have
-//! cut and delivered, and refusing it is the divergence
-//! [`NpcChatRaised::PastBound`] records.
+//! three UTF-8 bytes (a BMP code point above U+07FF is three; an astral pair
+//! is two units for four), so at most 3300. The viewer's packet writer
+//! truncates further still, to 1024 bytes (`LLClientView.cs` 1137). 4096 sits
+//! above all of it, so the bound never shortens a line it admits. A line past
+//! it is one the pin would have cut and delivered, and refusing it is the
+//! divergence [`NpcChatRaised::PastBound`] records.
 
 use ferroan_diag::{Kind, NPC_CAP};
 use uuid::Uuid;

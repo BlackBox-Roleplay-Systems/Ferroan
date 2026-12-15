@@ -183,9 +183,10 @@ pub const NPC_NAME_BYTES: &str = "region.npc-name-bytes";
 /// 1100 (`ChatModule.cs` 260–261), the cut Ferroan's viewer path applies too.
 /// The cut only runs past 1100, so a line of 1100 units or fewer arrives whole
 /// and what the module emits is at most 1100 code units. One code unit carries
-/// at most three UTF-8 bytes — U+0800–U+D7FF is three, and an astral pair is
-/// two units for four — so that is at most 3300 bytes, the cut alone leaving at
-/// most 1000 units and 3000. What a viewer receives is narrower still:
+/// at most three UTF-8 bytes — a BMP code point above U+07FF is three, and an
+/// astral pair is two units for four — so that is at most 3300 bytes, the cut
+/// alone leaving at most 1000 units and 3000. What a viewer receives is
+/// narrower still:
 /// `SendChatMessage` writes the line through `Util.StringToBytes1024`
 /// (`LLClientView.cs` 1137, `Util.cs` 2905–2916), truncated to 1024 bytes, and
 /// Ferroan's `chat_packet` caps the same field (`chat.rs` 587–590). 4096 sits
