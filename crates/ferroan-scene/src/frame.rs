@@ -18983,6 +18983,18 @@ impl Scene {
     /// Ferroan bounds the name before the fold and the maps take it, and bounds
     /// the number of entries the owner holds, as the bot create door does and
     /// reporting both under this door's route; the pin reads no cap on either.
+    ///
+    /// The name is owned before either bound is charged, because each is charged
+    /// on the string the fold and the hash read and `String::from_utf8_lossy` is
+    /// what turns the bridge's bytes into one: bounding the raw bytes would
+    /// measure a different quantity wherever an invalid sequence changes length
+    /// under the replacement. The copy is a temporary that every refusal drops,
+    /// and the bytes it copies are already capped — the trampoline reads the
+    /// argument through `pure_string`, which refuses a string past
+    /// `script.chunk-bytes` (1,048,576 bytes,
+    /// [docs/LIMITS.md](../../../docs/LIMITS.md)) before the call crosses the
+    /// bridge, the same cap `region.animation-overrides`'s row cites for its own
+    /// state text.
     fn save_outfit(&mut self, owner: Uuid, name: &[u8], function: &'static str) -> SceneAnswer {
         let name = String::from_utf8_lossy(name).into_owned();
         if !self.presence_is_root(owner) {
