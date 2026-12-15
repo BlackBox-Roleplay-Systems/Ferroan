@@ -47519,7 +47519,7 @@ mod tests {
         assert!(!frame.objects.in_transit(roots[0]));
         wait_frames(&frame, 3);
 
-        let mut jobs = return_jobs(&mut inbox);
+        let jobs = return_jobs(&mut inbox);
         assert_eq!(jobs.len(), 1, "the kept box leaves once the crossing ends");
         {
             let job = &jobs[0];
@@ -47566,6 +47566,91 @@ mod tests {
         assert!(return_jobs(&mut inbox).is_empty());
         assert_eq!(take_kills(&feed, roots[0]), (0, 0));
         assert!(frame.objects.describe(roots[0]).is_some());
+    }
+
+    /// The queue bound's retry shape — the one shape the pin cannot produce,
+    /// its deleter queue being unbounded (`docs/found/Q657.md`): sixteen
+    /// viewer TakeCopy calls fill `region.take-jobs`, and the due backup pass
+    /// over the aged stranger box refuses at the reservation — before any
+    /// snapshot, kill or removal — with the bound reporting each retry. The
+    /// refused root stays in the scene and eligible; the inbox taking the
+    /// sixteen jobs back frees the slots, and the next due pass carries the
+    /// box out.
+    #[test]
+    fn the_full_take_queue_holds_the_box_until_a_slot_frees() {
+        let _limits = crate::parcels::limits_lock();
+        let owner = Uuid::from_u128(R_OWNER);
+        let stranger = Uuid::from_u128(R_STRANGER);
+        let viewer = Uuid::from_u128(R_ACTOR);
+        // One box for the sweep and sixteen young decoys for the viewer's
+        // TakeCopy calls to fill the queue with — young, so the sweep passes
+        // them over while it fills.
+        let mut boxes: Vec<(u128, Uuid, Uuid, Uuid)> =
+            vec![(0x7078, stranger, Uuid::nil(), stranger)];
+        boxes.extend((0..TAKE_JOBS as u128).map(|i| {
+            (0x7080 + i, viewer, Uuid::nil(), viewer)
+        }));
+        let (frame, feed, mut inbox, _viewer, roots) =
+            autoreturn_scene(30, owner, Uuid::nil(), &boxes);
+        let target = roots[0];
+        for (i, decoy) in roots[1..].iter().enumerate() {
+            frame
+                .derez_take(viewer, true, Uuid::nil(), vec![*decoy])
+                .unwrap();
+            let _ = frames(&frame);
+            assert_eq!(
+                frame.take_waiting.load(Ordering::Acquire),
+                i + 1,
+                "the take reserves its slot before the snapshot"
+            );
+        }
+        let prepared = frame.objects.take_prepared();
+        age_box(&frame, target, 40);
+        let before = crate::parcels::limit_hits("region.take-jobs", "refuse");
+        // The due passes retry and report; none admits a job, and the
+        // refusal lands at the reservation, before any group is snapshotted —
+        // the prepared count is the fillers' alone.
+        wait_frames(&frame, 3);
+        assert!(
+            crate::parcels::limit_hits("region.take-jobs", "refuse") > before,
+            "each due pass retried and reported the bound"
+        );
+        assert_eq!(
+            frame.take_waiting.load(Ordering::Acquire),
+            TAKE_JOBS,
+            "the refused pass reserved no slot"
+        );
+        assert_eq!(
+            frame.objects.take_prepared(),
+            prepared,
+            "the refused pass snapshotted no group"
+        );
+        assert!(frame.objects.describe(target).is_some());
+        assert_eq!(take_kills(&feed, target), (0, 0));
+        // The sixteen jobs on the queue are the fillers' alone — TakeCopy
+        // jobs for the decoys, no sweep job among them — and taking them
+        // back frees every reserved slot.
+        for _ in 0..TAKE_JOBS {
+            let job = inbox.try_recv().expect("the sixteen fillers ride out");
+            assert_eq!(job.action, crate::take::DerezAction::TakeCopy);
+            assert_eq!(job.agent, viewer);
+        }
+        assert_eq!(frame.take_waiting.load(Ordering::Acquire), 0);
+        assert!(inbox.try_recv().is_err());
+        // The freed slots admit the retry: the same aged box leaves on the
+        // next due pass.
+        wait_frames(&frame, 3);
+        let jobs = return_jobs(&mut inbox);
+        assert_eq!(jobs.len(), 1, "one eligible root, one job");
+        {
+            let job = &jobs[0];
+            assert_eq!(job.agent, Uuid::nil(), "the sweep is nobody");
+            assert_eq!(job.action, crate::take::DerezAction::Return);
+            assert_eq!(job.destination, Uuid::nil());
+            assert_eq!(job_roots(job), vec![target]);
+        }
+        assert_eq!(take_kills(&feed, target), (1, 1));
+        assert!(frame.objects.describe(target).is_none());
     }
 
     /// The sitter keeps the group (3265-3275): a live viewer avatar sitting on
