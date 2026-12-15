@@ -632,11 +632,20 @@ fn bounded_text(config: &Config, key: &str) -> Result<String, LoginError> {
     Ok(value)
 }
 
-/// A transport failure with every line break flattened and the text cut to
-/// the 500 characters `ferroan_http::error::scrub` allows, so a warning
-/// carries the reason and never a reply body or a request URL.
+/// A transport failure with every line break flattened and the text cut to the
+/// 500 **bytes** `ferroan_http::error::scrub` allows — its own test asserts
+/// `scrub(&"x".repeat(800)).len() == 500` — and that `god_kill::failed` cuts to
+/// beside it, the cut walking back to a character boundary. 500 characters of
+/// three-byte text would be 1500 bytes, three times the cap this is meant to
+/// enforce, so a warning stays bounded and carries the reason and never a reply
+/// body or a request URL.
 fn scrub(text: &str) -> String {
-    text.replace(['\n', '\r'], " ").chars().take(500).collect()
+    let flattened = text.replace(['\n', '\r'], " ");
+    let mut end = flattened.len().min(500);
+    while end > 0 && !flattened.is_char_boundary(end) {
+        end -= 1;
+    }
+    flattened[..end].to_string()
 }
 
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -800,5 +809,28 @@ mod tests {
         assert!(reads(&config).unwrap().require_inventory);
         config.set("LoginService", "RequireInventory", "\u{A0}true");
         assert!(reads(&config).is_err());
+    }
+
+    /// The cap is the two sibling scrubbers' 500 bytes and not 500 characters,
+    /// and the cut walks back to a character boundary: 166 three-byte
+    /// characters are 498 bytes, and the two bytes a 500-byte cut would have
+    /// taken in the middle of a character are not taken. The flattening is
+    /// pinned beside it, which nothing else in the crate does.
+    #[test]
+    fn the_scrub_cap_is_bytes_and_cuts_on_a_character_boundary() {
+        let text = "\u{4e16}".repeat(600);
+        let scrubbed = scrub(&text);
+        assert_eq!(scrubbed.chars().count(), 166);
+        assert_eq!(scrubbed.len(), 498);
+        assert!(
+            text.starts_with(&scrubbed),
+            "the scrubbed text is not a prefix of the original"
+        );
+        assert_eq!(
+            scrub("a\nb\r\nc"),
+            "a b  c",
+            "the line breaks are not flattened"
+        );
+        assert_eq!(scrub("ok"), "ok", "a short reason is not padded or cut");
     }
 }
