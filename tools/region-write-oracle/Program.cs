@@ -5,6 +5,14 @@
 // permissions gate, parser sniff and the client-stack parameter helpers. The
 // row names these C# sites; every observation here runs the pin's own code.
 //
+// Q621 (P5.18a) adds the `terrain260` group: the pinned
+// EstateManagementModule.SetEstateTerrainBaseTexture (635-683) and
+// SetEstateTerrainTextureHeights (686-712) on a fresh RegionSettings per case
+// with a viewer whose ViewerFlags the oracle sets through the real property,
+// and the conversions the (260) texturedetail and textureheights walks run
+// (LLClientView.cs 11056-11091): string.Split(' '), Convert.ToInt16,
+// Convert.ToSingle under the en-US NumberFormatInfo and new UUID(string).
+//
 // The observations run the pin's own code: EstateManagementModule's
 // SetRegionInfobyCap (571-631) and its private EstateSetRegionInfoHandler
 // (540-568) through reflection, DefaultPermissionsModule's
@@ -117,6 +125,8 @@ public static class Program
         CapCases(cases, world);
         HandlerCases(cases, world);
         GateCases(cases, world);
+        TerrainCases(cases, world);
+        TerrainConvertCases(cases);
         SniffCases(cases);
 
         string text = string.Join("\n", cases) + "\n";
@@ -919,6 +929,286 @@ public static class Program
         cases.Add($"gate manager -> {world.Scene.Permissions.CanIssueEstateCommand(ManagerId, false)}");
         cases.Add($"gate stranger -> {world.Scene.Permissions.CanIssueEstateCommand(StrangerId, false)}");
         cases.Add($"gate nil -> {world.Scene.Permissions.CanIssueEstateCommand(UUID.Zero, false)}");
+    }
+
+    /// Q621 (P5.18a): the two viewer terrain writes, the pin's own
+    /// `EstateManagementModule.SetEstateTerrainBaseTexture` (635-683) and
+    /// `SetEstateTerrainTextureHeights` (686-712), on a fresh seeded
+    /// `RegionSettings` per case. The scene has no clients, so each call's
+    /// `Save()`, `TriggerRegionInfoChange()` and `sendRegionHandshakeToAll()`
+    /// are the no-ops they are on a region no viewer has joined and the
+    /// snapshot below is the whole observable.
+    static void TerrainCases(List<string> cases, World world)
+    {
+        void Set(string name, IClientAPI client, int level, UUID texture)
+        {
+            var settings = TerrainSeed();
+            world.Scene.RegionInfo.RegionSettings = settings;
+            cases.Add($"terrain260 set {name} -> {Safe(() =>
+            {
+                world.Estate.SetEstateTerrainBaseTexture(client, level, texture);
+                return TerrainSnapshot(settings);
+            })}");
+        }
+
+        void Heights(string name, int corner, float low, float high)
+        {
+            var settings = TerrainSeed();
+            world.Scene.RegionInfo.RegionSettings = settings;
+            cases.Add($"terrain260 heights {name} -> {Safe(() =>
+            {
+                world.Estate.SetEstateTerrainTextureHeights(null, corner, low, high);
+                return TerrainSnapshot(settings);
+            })}");
+        }
+
+        UUID Texture(int n) => UUID.Parse($"00000000-0000-0000-0000-0000000000{n:D2}");
+
+        // 642-658 and 662-678: level 0 to 3 are the four corners of the set
+        // the viewer flag chose, and the `default: return;` at 656-657 and
+        // 676-677 leaves the settings and the tail alone.
+        Set("classic_null_level0", null, 0, Texture(1));
+        Set("classic_null_level1", null, 1, Texture(2));
+        Set("classic_null_level2", null, 2, Texture(3));
+        Set("classic_null_level3", null, 3, Texture(4));
+        Set("classic_null_level4", null, 4, Texture(1));
+        Set("classic_null_level_negative", null, -1, Texture(1));
+        Set("classic_null_level_max", null, int.MaxValue, Texture(1));
+        // 637-638: the zero id is the first statement, so it returns before
+        // the corner is read and before the tail runs.
+        Set("classic_null_zero_level0", null, 0, UUID.Zero);
+        Set("classic_null_zero_level9", null, 9, UUID.Zero);
+        // 640: the flag is `(remoteClient.ViewerFlags & ViewerFlags.TPBR) != 0`
+        // and TPBR is 0x20000 (IClientAPI.cs 603-612).
+        Set("pbr_level0", Viewer(0x20000), 0, Texture(1));
+        Set("pbr_level1", Viewer(0x20000), 1, Texture(2));
+        Set("pbr_level2", Viewer(0x20000), 2, Texture(3));
+        Set("pbr_level3", Viewer(0x20000), 3, Texture(4));
+        Set("pbr_level4", Viewer(0x20000), 4, Texture(1));
+        Set("pbr_zero", Viewer(0x20000), 0, UUID.Zero);
+        // The other bits the word carries, and the word without TPBR: neither
+        // selects the PBR set. `SentTPBR` (0x40000) is the bit
+        // `SendRegionHandshake` sets when it sends the PBR set (982), so a row
+        // carrying it alone proves the predicate reads TPBR and no other bit.
+        Set("pbr_with_every_bit", Viewer(0x7F000), 2, Texture(3));
+        Set("no_pbr_sent_only", Viewer(0x40000), 2, Texture(3));
+        Set("no_pbr_zero_word", Viewer(0), 2, Texture(3));
+        Set("no_pbr_pbr_bit_only", Viewer(0x10000), 2, Texture(3));
+
+        // 688-708: corner 0 is SW, 1 NW, 2 SE and 3 NE, in both the
+        // Elevation1 and the Elevation2 field, and the `default: return;`
+        // leaves the settings alone. The method clamps nothing itself; the
+        // elevation properties do (RegionSettings.cs 286-339).
+        Heights("corner0", 0, 11.5f, 61.25f);
+        Heights("corner1", 1, -20.0f, 80.0f);
+        Heights("corner2", 2, 0.0f, 0.0f);
+        Heights("corner3", 3, 12.0f, -3.5f);
+        Heights("corner4", 4, 1.0f, 2.0f);
+        Heights("corner_negative", -1, 1.0f, 2.0f);
+        Heights("corner_max", int.MaxValue, 1.0f, 2.0f);
+        // The two clamps: MinTerrainHeightmap -100 and MaxTerrainHeightmap
+        // 4000 (Constants.cs 60-61).
+        Heights("low_below", 0, -5000.0f, 10.0f);
+        Heights("low_above", 0, 5000.0f, 10.0f);
+        Heights("high_below", 1, 10.0f, -5000.0f);
+        Heights("high_above", 1, 10.0f, 9.0e8f);
+        Heights("low_at_bounds", 2, -100.0f, 4000.0f);
+        Heights("order_not_checked", 3, 90.0f, 10.0f);
+        // A non-finite value the property's clamp has to rank. The (260) path
+        // can produce one: `Convert.ToSingle` under Float | AllowThousands
+        // takes the culture's `nan` symbol word and saturates past the `float`
+        // range, which the `terrain260 single` rows `[NaN]` and `[1e400]`
+        // measure, so a field of `nan` or `1e400` reaches the property here.
+        // These two rows are the property's own answer, which `clamp_csharp`
+        // already models for the settings load.
+        Heights("low_nan", 0, float.NaN, 10.0f);
+        Heights("high_infinite", 1, 10.0f, float.PositiveInfinity);
+    }
+
+    /// An `IClientAPI` whose `ViewerFlags` word the case sets, so the pin's
+    /// `(remoteClient.ViewerFlags & ViewerFlags.TPBR) != 0` (640) reads a real
+    /// `LLClientView` property (352) rather than a transcription. The instance
+    /// is created without its constructor, which needs a socket, a scene and a
+    /// circuit code; the one backing field the method under test reads is set
+    /// and every other member stays at its default, which nothing in the
+    /// path touches. `null` is the other client the pin passes (330-332), and
+    /// the method's `remoteClient is not null` guard makes that the classic
+    /// branch.
+    static IClientAPI Viewer(uint flags)
+    {
+        const string Name = "OpenSim.Region.ClientStack.LindenUDP.LLClientView";
+        Type type = typeof(OpenSim.Region.ClientStack.LindenUDP.LLClientView);
+        if (type.FullName != Name)
+        {
+            throw new InvalidOperationException($"{Name} is not the loaded client stack");
+        }
+        var view = System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(type);
+        PropertyInfo property = type.GetProperty("ViewerFlags");
+        if (property == null)
+        {
+            throw new InvalidOperationException("LLClientView has no ViewerFlags property");
+        }
+        MethodInfo setter = property.GetSetMethod(nonPublic: true);
+        if (setter == null)
+        {
+            throw new InvalidOperationException("LLClientView.ViewerFlags has no private setter");
+        }
+        setter.Invoke(view, new object[] { Enum.ToObject(property.PropertyType, flags) });
+        return (IClientAPI)view;
+    }
+
+    /// A seeded `RegionSettings`: the four classic ids, the four PBR ids and
+    /// the eight elevations each distinct, so a snapshot names the one field a
+    /// write moved. A fresh `RegionSettings` starts every terrain id at zero
+    /// (225-282), which a snapshot could not tell apart from a write that
+    /// assigned nothing.
+    static RegionSettings TerrainSeed()
+    {
+        var settings = new RegionSettings();
+        settings.TerrainTexture1 = UUID.Parse("00000000-0000-0000-0000-0000000000b1");
+        settings.TerrainTexture2 = UUID.Parse("00000000-0000-0000-0000-0000000000b2");
+        settings.TerrainTexture3 = UUID.Parse("00000000-0000-0000-0000-0000000000b3");
+        settings.TerrainTexture4 = UUID.Parse("00000000-0000-0000-0000-0000000000b4");
+        settings.TerrainPBR1 = UUID.Parse("00000000-0000-0000-0000-0000000000c1");
+        settings.TerrainPBR2 = UUID.Parse("00000000-0000-0000-0000-0000000000c2");
+        settings.TerrainPBR3 = UUID.Parse("00000000-0000-0000-0000-0000000000c3");
+        settings.TerrainPBR4 = UUID.Parse("00000000-0000-0000-0000-0000000000c4");
+        settings.Elevation1SW = 11;
+        settings.Elevation1NW = 12;
+        settings.Elevation1SE = 13;
+        settings.Elevation1NE = 14;
+        settings.Elevation2SW = 21;
+        settings.Elevation2NW = 22;
+        settings.Elevation2SE = 23;
+        settings.Elevation2NE = 24;
+        return settings;
+    }
+
+    /// The sixteen fields the two writes move, in the pin's declaration order,
+    /// with the invariant culture for the doubles.
+    static string TerrainSnapshot(RegionSettings settings)
+    {
+        string Height(double value) => value.ToString("R", CultureInfo.InvariantCulture);
+        return $"texture=[{settings.TerrainTexture1} {settings.TerrainTexture2} " +
+            $"{settings.TerrainTexture3} {settings.TerrainTexture4}] " +
+            $"pbr=[{settings.TerrainPBR1} {settings.TerrainPBR2} " +
+            $"{settings.TerrainPBR3} {settings.TerrainPBR4}] " +
+            $"elev1=[{Height(settings.Elevation1SW)} {Height(settings.Elevation1NW)} " +
+            $"{Height(settings.Elevation1SE)} {Height(settings.Elevation1NE)}] " +
+            $"elev2=[{Height(settings.Elevation2SW)} {Height(settings.Elevation2NW)} " +
+            $"{Height(settings.Elevation2SE)} {Height(settings.Elevation2NE)}]";
+    }
+
+    /// Q621: the conversions the two (260) cases run on each parameter block
+    /// (`LLClientView.cs` 11056-11073 and 11074-11091) — the field split, the
+    /// corner's `Convert.ToInt16`, the two heights' `Convert.ToSingle` under
+    /// the pin's own `Culture.NumberFormatInfo`, and the texture's
+    /// `new UUID(string)`. Every row runs the pin's own assembly; Ferroan's
+    /// decoder mirrors the grammar.
+    static void TerrainConvertCases(List<string> cases)
+    {
+        // 11084-11085 pass `Culture.NumberFormatInfo`, which is
+        // `new CultureInfo("en-US", false).NumberFormat` (`Culture.cs` 84-89):
+        // the framework's own object. `GetCultureInfo` takes user overrides, so
+        // re-deriving the provider would measure these rows against whatever
+        // the running host's locale settings say rather than against what the
+        // pin passes. The file's other two groups predate this row and still
+        // re-derive stock en-US; they are not this row's to change.
+        var numberFormat = OpenSim.Framework.Culture.NumberFormatInfo;
+        string Label(string s) => s
+            .Replace("\\", "\\\\")
+            .Replace("\t", "\\t")
+            .Replace("\n", "\\n")
+            .Replace("\r", "\\r")
+            .Replace("\0", "\\0")
+            .Replace("\u000B", "\\u000B")
+            .Replace("\u000C", "\\u000C")
+            .Replace("\u0085", "\\u0085")
+            .Replace("\u00A0", "\\u00A0")
+            .Replace("\u2003", "\\u2003")
+            .Replace("\u3000", "\\u3000");
+
+        // The split the handler runs: `s.Split(' ')` keeps every empty field,
+        // so `"0  1"` is three and the case is skipped, and `" 0 1"` is three
+        // with an empty first field whose conversion throws.
+        foreach (var s in new[]
+        {
+            "0 b8d3965aad78bf43699bbff8eca6c975",
+            "0  1", " 0 1", "0", "0 1 2", "",
+        })
+        {
+            string[] fields = s.Split(' ');
+            cases.Add($"terrain260 split [{Label(s)}] -> {fields.Length}" +
+                string.Concat(fields.Select((field, index) => $" [{index}]\"{Label(field)}\"")));
+        }
+
+        // The corner: `Convert.ToInt16(splitField[0])`, the single-argument
+        // culture conversion, the same form parameter 6 of `setregioninfo`
+        // runs (11037).
+        foreach (var s in new[]
+        {
+            "0", "1", "2", "3", "4", "-1", "007", " 1 ", "\t2", "+2", "1.0",
+            "2.0", "32767", "32768", "-32768", "-32769", "two", "", " ", "5-",
+            "1,000", "0x10", "\u00A01", "\u2003 2",
+        })
+        {
+            cases.Add($"terrain260 corner [{Label(s)}] -> {Safe(() =>
+                Convert.ToInt16(s).ToString(CultureInfo.InvariantCulture))}");
+        }
+
+        // The two heights: `Convert.ToSingle(splitField[n],
+        // Culture.NumberFormatInfo)` (11084-11085), which is
+        // `NumberStyles.Float | AllowThousands` under en-US and then a cast to
+        // `float`. The trailing sign, the group commas, the exponent, the
+        // overflow to infinity and the symbol words are the rows that decide
+        // Ferroan's grammar.
+        foreach (var s in new[]
+        {
+            "0", "10.5", "-3.25", "1e2", "1E2", "1e-2", "1,000", "1,00", ",100",
+            " 5 ", "\t5", "5-", "-5-", "+5", "NaN", "nan", "Infinity", "inf",
+            "-Infinity", "1e400", "-1e400", "", " ", "abc", "0x10", "1.5.5",
+            "1.0000000000000000000000000000001", "3.4028236e38", "3.4028237e38",
+            "\u00A05", "5\u2003", "\u30005",
+            // The culture's symbol words on the path `textureheights` runs.
+            // The `coerce real String` rows above measure them for the OSD
+            // coercion, not for `Convert.ToSingle`, and Ferroan's
+            // `parse_symbol_word` carries the retry over from that grammar, so
+            // these rows decide whether the retry belongs on this path at all.
+            "\u221E", "-\u221E", "+\u221E", "\u221E\u221E",
+            "\u00A0NaN", "NaN\u3000", "\u00A0-nan", "-\u00A0nan",
+        })
+        {
+            cases.Add($"terrain260 single [{Label(s)}] -> {Safe(() =>
+                Convert.ToSingle(s, numberFormat)
+                    .ToString("R", CultureInfo.InvariantCulture))}");
+        }
+
+        // The texture id: `new(splitField[1])`, the OpenMetaverse constructor,
+        // which reads its head and ignores what follows. The spellings are the
+        // ones `fixtures/xmlrpc/literals.json` records for the same
+        // constructor, plus the shapes a viewer's panel can produce.
+        foreach (var s in new[]
+        {
+            "b8d3965aad78bf43699bbff8eca6c975",
+            "B8D3965A-AD78-BF43-699B-BFF8ECA6C975",
+            "b8d3965a-ad78-bf43-699b-bff8eca6c975",
+            "00000000-0000-0000-0000-000000000000",
+            "00000000000000000000000000000000",
+            " b8d3965aad78bf43699bbff8eca6c975",
+            "b8d3965aad78bf43699bbff8eca6c975 trailing",
+            "b8d3965aad78bf43699bbff8eca6c97",
+            "b8d3965aad78bf43699bbff8eca6c9755",
+            "{b8d3965a-ad78-bf43-699b-bff8eca6c975}",
+            "urn:uuid:b8d3965a-ad78-bf43-699b-bff8eca6c975",
+            "b8d3965a-ad78 bf43-699b-bff8eca6c975",
+            "zzd3965aad78bf43699bbff8eca6c975",
+            "",
+            " ",
+            "not a uuid",
+        })
+        {
+            cases.Add($"terrain260 uuid [{Label(s)}] -> {Safe(() => new UUID(s).ToString())}");
+        }
     }
 
     /// The pin's header sniff, on the forms it compares ordinally, on the

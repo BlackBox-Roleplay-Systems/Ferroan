@@ -102,7 +102,7 @@ use ferroan_protocol::msgs::{
     MultipleObjectUpdate, ObjectAdd, ObjectBuy, ObjectClickAction, ObjectDelink, ObjectDescription,
     ObjectDeselect, ObjectDuplicate, ObjectExtraParams, ObjectFlagUpdate, ObjectImage, ObjectLink,
     ObjectMaterial, ObjectName, ObjectPermissions, ObjectSaleInfo, ObjectSelect, ObjectShape,
-    PacketAck, ParcelDivide, ParcelInfoRequest, ParcelOverlay, ParcelPropertiesRequest,
+    PacketAck, ParcelBuy, ParcelDivide, ParcelInfoRequest, ParcelOverlay, ParcelPropertiesRequest,
     ParcelPropertiesUpdate, ParcelReturnObjects, ParcelSetOtherCleanTime, RegionHandshakeReply,
     RequestMultipleObjects, RequestObjectPropertiesFamily, RequestPayPrice, RezObject,
     SetAlwaysRun, SoundTrigger, StartPingCheck, TeleportLocal, TeleportLocationRequest,
@@ -448,6 +448,12 @@ pub enum SceneCall {
         local_id: i32,
         args: ferroan_scene::parcels::edit::LandUpdateArgs,
     },
+    /// `ParcelBuy` (Q659). The packet's buy fields as `LandBuyArgs`, with the
+    /// circuit's own agent id the way `HandleParcelBuyRequest`
+    /// (`LLClientView.cs` 8958-8966) passes it; the five fields no input
+    /// carries keep `LandBuyArgs`' defaults, the pin's field initializers
+    /// (`EventManager.cs` 1115-1146). One post, no answer.
+    ParcelBuy(ferroan_scene::parcels::buy::LandBuyArgs),
     /// `ParcelSetOtherCleanTime` (Q647). One post, no answer. The general id
     /// check already covered the agent and the session.
     ParcelSetOtherCleanTime { local_id: i32, seconds: i32 },
@@ -542,6 +548,16 @@ pub enum SceneCall {
     /// post, no answer. The region gates it, writes the settings, stores the
     /// row and fans the packet out; a refused post waits on nothing.
     SetRegionInfo(crate::estate_owner_message::SetRegionInfoMessage),
+    /// `EstateOwnerMessage` with the method `texturedetail` (Q621), one post
+    /// per packet carrying every parameter block the pin's `foreach`
+    /// (LLClientView.cs 11059–11070) converted, in order. The region gates the
+    /// post, reads the requesting viewer's terrain-PBR flag and writes each
+    /// block; an empty post is never made, because the pin's walk fires no
+    /// event for no blocks.
+    SetTerrainTextures(Vec<crate::estate_owner_message::TerrainTextureMessage>),
+    /// `EstateOwnerMessage` with the method `textureheights` (Q621), the same
+    /// shape for 11077–11089.
+    SetTerrainHeights(Vec<crate::estate_owner_message::TerrainHeightsMessage>),
     /// `EstateOwnerMessage` with the method `refreshmapvisibility`
     /// (LLClientView.cs 11290–11316), which reads no field of the packet
     /// beyond the method name. One post, no answer. The region gates it on
@@ -1466,6 +1482,16 @@ impl State {
                     stamped.agent_data.session_id = self.viewer_session;
                     encode_payload(&stamped)?
                 }
+                // `SendRegionHandshake` (Q621) writes the same packet the
+                // login send does, from `RegionHandshakeHeader`
+                // (`LLClientView.cs` 921–927: reliable and zero-coded, id 148)
+                // and `m_udpServer.SendUDPPacket` at 1049, so
+                // `encode_payload`'s two rules give the wire's bytes. The
+                // packet carries no `AgentData`, so there is no session to
+                // stamp. The pin's throttle category is `Unknown`, which this
+                // circuit does not model; the task outbox carries it as it
+                // carries `CreateUpdate` and `BulkUpdate` (Q213, Q683).
+                AvatarPacket::RegionHandshake(packet) => encode_payload(packet.as_ref())?,
                 // `SendHealth` writes the `HealthMessage` through `OutPacket`,
                 // which is reliable, and the template declares it zerocoded.
                 AvatarPacket::Health(health) => {
@@ -2461,6 +2487,29 @@ impl State {
                     },
                 );
             }
+        } else if packet.id == ParcelBuy::ID {
+            // HandleParcelBuyRequest (LLClientView.cs 8958-8966) reads the
+            // Data and ParcelData blocks and passes the circuit's own agent
+            // id; the general id check already covered the packet's
+            // AgentData, and the handler hardcodes `authenticated` false
+            // (8965). The blocks carry no text, so the S32 price and area
+            // are the only values, and i32 bounds them.
+            if let Ok(request) = packet.decode::<ParcelBuy>() {
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::ParcelBuy(ferroan_scene::parcels::buy::LandBuyArgs {
+                        agent_id: expect.agent_id,
+                        group_id: request.data.group_id,
+                        final_: request.data.final_,
+                        group_owned: request.data.is_group_owned,
+                        remove_contribution: request.data.remove_contribution,
+                        parcel_local_id: request.data.local_id,
+                        parcel_area: request.parcel_data.area,
+                        parcel_price: request.parcel_data.price,
+                        ..Default::default()
+                    }),
+                );
+            }
         } else if packet.id == ParcelSetOtherCleanTime::ID {
             // HandleParcelSetOtherCleanTime reads no AgentData id;
             // NeedValidateIDs already did.
@@ -3036,13 +3085,29 @@ impl State {
             // blocks, or a conversion that throws posts nothing: the pin's
             // job queue logs the exception and continues (JobEngine.cs
             // 246–250) and the connection lives, and the switch's `default`
-            // (11329–11341) logs an unknown method and answers nothing. The
-            // other method names (`getinfo`, the estate terrain and access
-            // cases) are later rows.
+            // (11329–11341) logs an unknown method and answers nothing.
+            // `texturecommit` (11092–11094) is Q623 and `setregionterrain`
+            // (11095+) is Q622; `getinfo` and the access cases are later rows.
             if let Ok(message) = packet.decode::<EstateOwnerMessage>() {
                 if let Some(write) = crate::estate_owner_message::set_region_info(&message) {
                     self.post_scene(expect.agent_id, SceneCall::SetRegionInfo(write));
-                } else if crate::estate_owner_message::refresh_map_visibility(&message) {
+                }
+                // Q621: the two terrain methods walk every parameter block and
+                // fire one event per block (11056–11073 and 11074–11091), so
+                // one packet posts one call carrying the converted prefix. A
+                // packet with no block that converts posts nothing, as the
+                // pin's walk fires no event.
+                if let Some(textures) = crate::estate_owner_message::terrain_textures(&message)
+                    && !textures.is_empty()
+                {
+                    self.post_scene(expect.agent_id, SceneCall::SetTerrainTextures(textures));
+                }
+                if let Some(heights) = crate::estate_owner_message::terrain_heights(&message)
+                    && !heights.is_empty()
+                {
+                    self.post_scene(expect.agent_id, SceneCall::SetTerrainHeights(heights));
+                }
+                if crate::estate_owner_message::refresh_map_visibility(&message) {
                     self.post_scene(expect.agent_id, SceneCall::RefreshMapVisibility);
                 }
             }
@@ -5933,7 +5998,10 @@ mod tests {
                 | SceneCall::SitRequest { .. }
                 | SceneCall::AgentSit
                 | SceneCall::ObjectDuplicate { .. }
+                | SceneCall::ParcelBuy(_)
                 | SceneCall::SetRegionInfo(_)
+                | SceneCall::SetTerrainTextures(_)
+                | SceneCall::SetTerrainHeights(_)
                 | SceneCall::RefreshMapVisibility
                 | SceneCall::SoundTrigger { .. } => Ok(SceneReply::Applied),
                 SceneCall::AgentDataUpdateRequest => Ok(SceneReply::Missing),
