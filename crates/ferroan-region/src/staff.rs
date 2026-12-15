@@ -999,8 +999,12 @@ mod tests {
             want,
             "the nil is dropped and the list stops at the cap, in arrival order"
         );
-        // The cap counts slots, not survivors: a nil does not free one, so a list
-        // of nothing but nils leaves nothing and not `MAX_ESTATE_MANAGERS` of them.
+        // The filter runs before the cap, so a nil is dropped and never occupies a
+        // slot. This leg shows only that nils are never kept: every id it hands in
+        // is nil, so a take-then-filter order would end empty here too. The leg
+        // above is what pins the order: of 22 ids carrying one nil, this order
+        // keeps 20 ending at 120 and the other keeps 19 ending at 119, measured by
+        // swapping the two combinators.
         gate.set_managers(vec![Uuid::nil(); MAX_ESTATE_MANAGERS + 5]);
         assert!(gate.managers().is_empty(), "every id handed in was nil");
     }
