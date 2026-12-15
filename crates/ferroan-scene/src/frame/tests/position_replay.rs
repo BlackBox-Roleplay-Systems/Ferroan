@@ -1158,6 +1158,83 @@ fn the_parcel_crossing_rez_check_refuses_a_stranger_and_allows_the_owner() {
     );
 }
 
+/// The root's `llSetLocalRot` stores the written `NormalizedRot` output — the
+/// pin's own root read of the identical write. `llSetLocalRot` runs
+/// `m_host.UpdateRotation(NormalizedRot(rot))` (2023), and on the root
+/// `m_host` is the root part: the very call `UpdateGroupRotationR` makes for
+/// `llSetRot` (`SceneObjectGroup.cs` 5973-5976), so the two handlers make the
+/// identical write and store the identical value (docs/found/Q497.md). The
+/// recording's `root-rot after` for `llSetRot(<0, 0, 2, 2>)` fixes that
+/// write's bits: `0 0 0.70710677 0.70710677`, `0x3F3504F3` in z and w. The
+/// input is the recording's own case-15 rotation, and it is the one that
+/// tells the two normalise forms apart at the root — the setter's second
+/// normalise pass, the form `pin_normalize` and the child branch carry,
+/// rounds the same vector one ulp up to `0x3F3504F4` (the second assertion
+/// below pins that the difference is still there) — so a root branch that
+/// re-normalises fails here where every recorded case passes. The recording
+/// cannot carry the case itself: case 14's read is the engine's
+/// five-fractional-digit `(string)` cast, which cannot tell the two forms
+/// apart, and case 15's `llSetRot` overwrites the root before the bit-exact
+/// after-read — so the scene-call channel drives it beside the replay, as it
+/// drives the gone part and the refusals.
+#[test]
+fn the_root_local_rot_stores_the_written_normalised_rotation() {
+    let root = Uuid::from_u128(POSITION_ROOT_UUID);
+    let frame = position_frame(vec![position_part(
+        root,
+        POSITION_ROOT_AT,
+        POSITION_IDENTITY,
+        [0.0; 3],
+        0,
+        None,
+    )]);
+
+    let answer = scene_call_answer(
+        &frame,
+        SceneCall {
+            func: SCENE_SET_LOCAL_ROT,
+            session: SessionId::Item(Uuid::nil()),
+            owner: SceneOwner::Part(root),
+            item: None,
+            args: SceneArgs {
+                rotations: vec![[0.0, 0.0, 2.0, 2.0]],
+                ..SceneArgs::default()
+            },
+        },
+    );
+    assert_eq!(
+        answer,
+        SceneAnswer::Value(SceneValue::Void),
+        "the root's llSetLocalRot is not the pin's void answer"
+    );
+
+    // The recording's root read of the identical llSetRot write: z and w at
+    // 0x3F3504F3, one ulp below the second normalise pass.
+    let written = [
+        0.0f32,
+        0.0,
+        f32::from_bits(0x3F35_04F3),
+        f32::from_bits(0x3F35_04F3),
+    ];
+    let stored = read_pose(&frame, root).local_rotation;
+    assert!(
+        same_rot(stored, written),
+        "the root's llSetLocalRot stored {}, the recording's root read of the \
+         identical write is (0, 0, 0.70710677, 0.70710677)",
+        rot_text(stored)
+    );
+
+    // The compare above kills a re-normalising revert only while the two
+    // forms really differ at this input: assert the difference is still
+    // there, so a later arithmetic change that collapses the forms cannot
+    // turn the test into one that cannot fail.
+    assert!(
+        !same_rot(pin_normalize(normalized_rot([0.0, 0.0, 2.0, 2.0])), written),
+        "the second normalise pass no longer differs from the written output \
+         at <0, 0, 2, 2>; the compare above stops killing the revert"
+    );
+}
+
 /// One rotation as the recording's R text names it, for a failure message.
 fn rot_text(rot: [f32; 4]) -> String {
     format!("({}, {}, {}, {})", rot[0], rot[1], rot[2], rot[3])

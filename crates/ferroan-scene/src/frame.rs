@@ -17044,7 +17044,11 @@ impl Scene {
     /// `(string)` cast, which cannot tell the two forms apart, and the root's
     /// stored value is overwritten by case 15's `llSetRot` before the
     /// bit-exact after-read — so the consistency rests on the two handlers
-    /// sharing one write path (docs/found/Q497.md). The frame applies it
+    /// sharing one write path, which the scene-call test beside the replay now
+    /// pins at the recording's own bits: `the_root_local_rot_stores_the_written_normalised_rotation`
+    /// drives the root with case 15's `<0, 0, 2, 2>` — the rotation that
+    /// tells the two forms apart, one ulp — and compares the stored bits
+    /// (docs/found/Q497.md). The frame applies it
     /// through the stored scene's own change path (D39).
     fn scene_set_local_rot(&self, call: &SceneCall) -> SceneAnswer {
         let gone = SceneAnswer::Value(SceneValue::Void);
