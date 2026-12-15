@@ -39704,16 +39704,48 @@ mod tests {
         );
     }
 
+    /// `llWater`'s answer through the frame's own request channel, the shape
+    /// `FrameBridge::deliver` uses (Q457). This is the **scene's** stored
+    /// height, `RegionSettings.WaterHeight` at the pin and the field `scene_water`
+    /// answers from; [`TerrainFrame::scene_water_height`] is the physics
+    /// worker's copy, and with 747's gate closed the two part company, which is
+    /// what the test below reads them both for.
+    fn stored_water(frame: &TerrainFrame) -> f32 {
+        use ferroan_scripting::{SceneArgs, SessionId};
+        let (reply, answer) = std::sync::mpsc::channel();
+        frame
+            .request(Request::ScriptScene {
+                call: SceneCall {
+                    func: SCENE_WATER,
+                    session: SessionId::Item(Uuid::nil()),
+                    owner: SceneOwner::Part(Uuid::nil()),
+                    item: None,
+                    args: SceneArgs::default(),
+                },
+                reply,
+            })
+            .expect("the frame is running");
+        match answer.recv().expect("the frame did not answer") {
+            SceneAnswer::Value(SceneValue::Float(height)) => height,
+            other => panic!("llWater answered {other:?}"),
+        }
+    }
+
     /// 747-748 through the frame, and `ChangeWaterHeight` (2313-2325).
     ///
-    /// The level is read back from the physics worker, as the Q114 test reads
-    /// it: the gate decides whether `water_pending` is stored at all, and the
-    /// hand-off is what pushes it. The second half is the row's other cited
-    /// method — `ChangeWaterHeight` forwards the height it was given and the
-    /// region's two stored limits, cast `(float)` at 2316 and 2318, so a
-    /// stored limit outside the method's range is clamped by a call that meant
-    /// to move only the water. That is the fixture's
-    /// `water260 change stored_limits_out_of_range` row.
+    /// The level is read back twice, because the pin has two objects that move
+    /// apart. [`TerrainFrame::scene_water_height`] reads the physics worker's
+    /// copy, as the Q114 test reads it: the gate decides whether `water_pending`
+    /// is stored at all, and the hand-off is what pushes it. [`stored_water`]
+    /// reads the scene's own, which 736 assigns whatever the gate says and which
+    /// `llWater` answers — so with physics off the two part, and a port that
+    /// guarded both behind the gate would leave `llWater` reporting the
+    /// pre-write height. The second half is the row's other cited method —
+    /// `ChangeWaterHeight` forwards the height it was given and the region's two
+    /// stored limits, cast `(float)` at 2316 and 2318, so a stored limit outside
+    /// the method's range is clamped by a call that meant to move only the
+    /// water. That is the fixture's `water260 change stored_limits_out_of_range`
+    /// row.
     #[test]
     fn the_water_level_reaches_the_worker_only_through_the_gate() {
         let frame = TerrainFrame::start_without_map().unwrap();
@@ -39765,6 +39797,14 @@ mod tests {
             30.0,
             "747's first half is off, so SetWaterLevel does not run"
         );
+        // The scene's own copy still moved: 736 assigns it whatever the gate
+        // says, and `llWater` reads it, so a region with physics off reports the
+        // new height to its scripts while the worker keeps the old level.
+        assert_eq!(
+            stored_water(&frame),
+            40.0,
+            "736 assigned the scene's height with the gate closed"
+        );
 
         // `ChangeWaterHeight` with physics back on. The two writes above moved
         // the stored limits to 50 and -50, so the seed goes back first: 2316
@@ -39800,6 +39840,11 @@ mod tests {
         );
         assert!(done.water_level, "21.5 became 30.0 with physics on");
         assert_eq!(worker_water(), 30.0);
+        assert_eq!(
+            stored_water(&frame),
+            30.0,
+            "736 moved the scene's copy back"
+        );
 
         // A non-finite height is refused the same way, and the stored limits
         // stay where the last write left them.
@@ -39812,6 +39857,11 @@ mod tests {
             crate::region_info::WaterApplied::Refused
         );
         assert_eq!(worker_water(), 30.0);
+        assert_eq!(
+            stored_water(&frame),
+            30.0,
+            "728-729 returned before 736, so neither copy moved"
+        );
     }
 
     /// `CompleteMovement` sends the newcomer's full update, then its
