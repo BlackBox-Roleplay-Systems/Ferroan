@@ -52,7 +52,8 @@
 //     (convertParamStringToBool 6491–6500, HandleEstateOwnerMessage
 //      11017–11042, the `setregioninfo` case at 11030–11039, the
 //      `texturedetail` case at 11056–11073, the `textureheights` case at
-//      11074–11091 and the `refreshmapvisibility` case at 11290–11316)
+//      11074–11091, the `texturecommit` case at 11092–11094 and the
+//      `refreshmapvisibility` case at 11290–11316)
 //   Source/OpenSim.Framework/IClientAPI.cs (SetEstateFlagsRequest 347–349)
 //   Source/OpenSim.Framework/Culture.cs (NumberFormatInfo 84–88)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
@@ -71,7 +72,9 @@
 
 //! The estate owner message (260) methods this crate decodes, converted at the circuit:
 //! `setregioninfo` (Q616), the two terrain methods `texturedetail` and `textureheights`
-//! (Q621), and `refreshmapvisibility` (Q740).
+//! (Q621), `refreshmapvisibility` (Q740) and `texturecommit` (Q623). The last two read
+//! nothing beyond the method name; `texturecommit`'s handler is empty, so the commit
+//! changes no setting and resends no handshake.
 //! `HandleEstateOwnerMessage` (LLClientView.cs 11017–11341) reads the
 //! method name and, for `setregioninfo`, gates on `CanIssueEstateCommand`
 //! and then converts the nine parameter blocks into the `SetEstateFlagsRequest`
@@ -279,6 +282,25 @@ fn split_fields(field: &[u8]) -> Vec<String> {
 /// answers nothing.
 pub fn refresh_map_visibility(message: &msgs::EstateOwnerMessage) -> bool {
     bytes_to_string(&message.method_data.method) == "refreshmapvisibility"
+}
+
+/// Whether a (260) message carries the `texturecommit` method
+/// (LLClientView.cs 11092–11094). The case reads no parameter block and no
+/// other field of the message: the method name, decoded by [`bytes_to_string`]
+/// like every other case's, is the whole input. Unlike `setregioninfo` (11031),
+/// `texturedetail` (11057) and `textureheights` (11075), which gate on
+/// `CanIssueEstateCommand` first, the case carries no gate, so any client's
+/// commit reaches the handler. The pin fires
+/// `OnCommitEstateTerrainTextureRequest`, whose only subscriber is
+/// `HandleCommitEstateTerrainTextureRequest` (EstateManagementModule.cs
+/// 715–718, subscribed at 2339): an empty handler whose one line is the
+/// commented-out `sendRegionHandshakeToAll()` (717). The commit therefore
+/// changes no setting and resends no handshake; the region's arm is that empty
+/// handler (Q623, P5.18d). A name that differs by case, by a second trailing
+/// NUL or by any other byte is another method: the pin's `switch` falls to its
+/// `default` (11329–11341), which logs the unknown method and answers nothing.
+pub fn commit_estate_terrain_texture(message: &msgs::EstateOwnerMessage) -> bool {
+    bytes_to_string(&message.method_data.method) == "texturecommit"
 }
 
 /// `Utils.BytesToString` (UtilsConversions.cs 1894–1902): the empty field is
@@ -794,9 +816,10 @@ fn parse_uuid_ctor(text: &str) -> Option<Uuid> {
 mod tests {
     use super::{
         ConversionError, Decimal, SetRegionInfoMessage, TerrainHeightsMessage,
-        TerrainTextureMessage, bytes_to_string, convert_param_string_to_bool, decimal_en_us,
-        int16_from_text, parse_uuid_ctor, refresh_map_visibility, set_region_info, single_en_us,
-        split_fields, terrain_heights, terrain_textures, to_int16_plain,
+        TerrainTextureMessage, bytes_to_string, commit_estate_terrain_texture,
+        convert_param_string_to_bool, decimal_en_us, int16_from_text, parse_uuid_ctor,
+        refresh_map_visibility, set_region_info, single_en_us, split_fields, terrain_heights,
+        terrain_textures, to_int16_plain,
     };
     use ferroan_protocol::msgs;
     use uuid::Uuid;
@@ -1359,6 +1382,54 @@ mod tests {
         ] {
             assert!(
                 !refresh_map_visibility(&message(other.as_bytes(), &[])),
+                "{other:?} is another method"
+            );
+        }
+    }
+
+    /// The `texturecommit` name match (Q623): the case at LLClientView.cs
+    /// 11092–11094 reads nothing beyond the method name, so the recognizer is
+    /// the exact decoded string and nothing else decides it. The two gated
+    /// terrain methods are other names — `texturecommit` is its own case, not a
+    /// prefix or a variant of `texturedetail` or `textureheights`.
+    #[test]
+    fn commit_estate_terrain_texture_matches_only_its_name() {
+        assert!(commit_estate_terrain_texture(&message(
+            b"texturecommit",
+            &[]
+        )));
+        // The case reads no parameter block: none, one or many all match.
+        assert!(commit_estate_terrain_texture(&message(
+            b"texturecommit",
+            &[b"anything", b"at all"]
+        )));
+        // One trailing NUL drops (Utils.BytesToString); two do not.
+        assert!(commit_estate_terrain_texture(&message(
+            b"texturecommit\0",
+            &[]
+        )));
+        assert!(!commit_estate_terrain_texture(&message(
+            b"texturecommit\0\0",
+            &[]
+        )));
+        // The switch compares the decoded string exactly: case, padding, a
+        // prefix and a suffix are other names.
+        for other in [
+            "TextureCommit",
+            "texturecommit ",
+            " texturecommit",
+            "texturecommi",
+            "texturecommitx",
+            "texturedetail",
+            "textureheights",
+            "setregionterrain",
+            "setregioninfo",
+            "getinfo",
+            "refreshmapvisibility",
+            "",
+        ] {
+            assert!(
+                !commit_estate_terrain_texture(&message(other.as_bytes(), &[])),
                 "{other:?} is another method"
             );
         }
