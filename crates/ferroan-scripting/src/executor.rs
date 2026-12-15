@@ -328,6 +328,10 @@ pub enum RanEvent {
     LandCollision,
     /// A posted `land_collision_end` ran to completion (Q272).
     LandCollisionEnd,
+    /// A posted `dataserver` event ran to completion (Q375): the fetch
+    /// answer the region's notecard fan-out posted, the asker's own copy or
+    /// another script's marked one alike.
+    Dataserver,
 }
 
 /// The ran-event codes of the two stimuli the region posts (P4.10), equal to
@@ -359,13 +363,14 @@ impl RanEvent {
             | Self::Changed
             | Self::Timer
             | Self::Listen
-            | Self::RemoteData => return None,
+            | Self::RemoteData
+            | Self::Dataserver => return None,
         })
     }
 
     /// The event a wire code names. `None` for a code the shim never writes
-    /// (the drive's own completion list only carries these fifteen). The
-    /// codes are `ferroan_executor.h`'s ran-event codes.
+    /// (the drive's own completion list only carries these sixteen). The codes
+    /// are `ferroan_executor.h`'s ran-event codes.
     fn from_code(code: i32) -> Option<Self> {
         match code {
             1 => Some(Self::StateEntry),
@@ -383,6 +388,7 @@ impl RanEvent {
             13 => Some(Self::LandCollisionStart),
             14 => Some(Self::LandCollision),
             15 => Some(Self::LandCollisionEnd),
+            16 => Some(Self::Dataserver),
             _ => None,
         }
     }
@@ -406,6 +412,7 @@ impl fmt::Display for RanEvent {
             Self::LandCollisionStart => "LAND_COLLISION_START",
             Self::LandCollision => "LAND_COLLISION",
             Self::LandCollisionEnd => "LAND_COLLISION_END",
+            Self::Dataserver => "DATASERVER",
         })
     }
 }
@@ -1882,9 +1889,9 @@ fn region_continue_inner(
     let mut url_dropped = 0u64;
     let mut err = [0u8; 512];
     // The posted head: the front of the session's queue, handed to the drive
-    // to deliver. The listen and remote_data payloads stay in the queue for
-    // the call's duration; the shim reads them only while the engine sets up
-    // the handler's arguments.
+    // to deliver. The listen, remote_data and dataserver payloads stay in
+    // the queue for the call's duration; the shim reads them only while the
+    // engine sets up the handler's arguments.
     let (
         head_kind,
         head_channel,
@@ -1906,6 +1913,9 @@ fn region_continue_inner(
         head_pos_x,
         head_pos_y,
         head_pos_z,
+        head_ds_key,
+        head_ds_data,
+        head_ds_data_len,
     );
     match head {
         Some(crate::events::PostRef::Listen(listen)) => {
@@ -1929,6 +1939,9 @@ fn region_continue_inner(
             head_pos_x = 0.0;
             head_pos_y = 0.0;
             head_pos_z = 0.0;
+            head_ds_key = core::ptr::null();
+            head_ds_data = core::ptr::null();
+            head_ds_data_len = 0;
         }
         Some(crate::events::PostRef::Timer) => {
             head_kind = 1;
@@ -1951,6 +1964,9 @@ fn region_continue_inner(
             head_pos_x = 0.0;
             head_pos_y = 0.0;
             head_pos_z = 0.0;
+            head_ds_key = core::ptr::null();
+            head_ds_data = core::ptr::null();
+            head_ds_data_len = 0;
         }
         Some(crate::events::PostRef::RemoteData(remote)) => {
             head_kind = 3;
@@ -1973,6 +1989,9 @@ fn region_continue_inner(
             head_pos_x = 0.0;
             head_pos_y = 0.0;
             head_pos_z = 0.0;
+            head_ds_key = core::ptr::null();
+            head_ds_data = core::ptr::null();
+            head_ds_data_len = 0;
         }
         // The touch and collision events carry the engine event index, the
         // integer argument (`num_detected`, the detect record count) and the
@@ -1998,6 +2017,34 @@ fn region_continue_inner(
             head_pos_x = object.pos[0];
             head_pos_y = object.pos[1];
             head_pos_z = object.pos[2];
+            head_ds_key = core::ptr::null();
+            head_ds_data = core::ptr::null();
+            head_ds_data_len = 0;
+        }
+        Some(crate::events::PostRef::Dataserver(ds)) => {
+            head_kind = 5;
+            head_channel = 0;
+            head_name = core::ptr::null();
+            head_name_len = 0;
+            head_key = core::ptr::null();
+            head_message = core::ptr::null();
+            head_message_len = 0;
+            head_rd_type = 0;
+            head_rd_channel = core::ptr::null();
+            head_rd_channel_len = 0;
+            head_rd_message = core::ptr::null();
+            head_rd_message_len = 0;
+            head_rd_idata = 0;
+            head_rd_sdata = core::ptr::null();
+            head_rd_sdata_len = 0;
+            head_ds_key = ds.key.as_ptr();
+            head_ds_data = ds.data.as_ptr();
+            head_ds_data_len = ds.data.len();
+            head_event = 0;
+            head_count = 0;
+            head_pos_x = 0.0;
+            head_pos_y = 0.0;
+            head_pos_z = 0.0;
         }
         None => {
             head_kind = 0;
@@ -2020,6 +2067,9 @@ fn region_continue_inner(
             head_pos_x = 0.0;
             head_pos_y = 0.0;
             head_pos_z = 0.0;
+            head_ds_key = core::ptr::null();
+            head_ds_data = core::ptr::null();
+            head_ds_data_len = 0;
         }
     }
     // SAFETY:
@@ -2039,10 +2089,11 @@ fn region_continue_inner(
     // record cap the shim packs into. `err.len()` is the capacity the shim
     // writes. The head's lengths are at the caps the shim refuses a longer
     // event at (`POST_NAME_BYTES`, `POST_MESSAGE_BYTES` for a listen,
-    // `POST_KEY_BYTES` and `POST_DATA_BYTES` for a remote_data, Q443),
-    // checked when the event was posted. An object head's `head_count` is the
-    // detect record count (bounded by `POST_DETECT_RECORDS` when posted,
-    // Q272) and `head_event` is one the shim checks against the engine's
+    // `POST_KEY_BYTES` and `POST_DATA_BYTES` for a remote_data, Q443,
+    // `POST_DATASERVER_BYTES` for a dataserver, Q375), checked when the
+    // event was posted. An object head's `head_count` is the detect record
+    // count (bounded by `POST_DETECT_RECORDS` when posted, Q272) and
+    // `head_event` is one the shim checks against the engine's
     // touch-to-land-collision range; the three `head_pos_*` floats are the
     // post's vector argument and hold finite values the post checked.
     // `ran_codes` is the ran-event array,
@@ -2077,6 +2128,9 @@ fn region_continue_inner(
             head_pos_x,
             head_pos_y,
             head_pos_z,
+            head_ds_key,
+            head_ds_data,
+            head_ds_data_len,
             says.as_mut_ptr(),
             says.len(),
             &mut says_len,
@@ -4421,6 +4475,9 @@ unsafe extern "C" {
         head_pos_x: f32,
         head_pos_y: f32,
         head_pos_z: f32,
+        head_ds_key: *const u8,
+        head_ds_data: *const u8,
+        head_ds_data_len: usize,
         says: *mut u8,
         says_cap: usize,
         says_len: *mut usize,
@@ -5478,7 +5535,12 @@ pub(crate) struct FerroanSceneList {
 
 /// The result slot [`ferroan_scene_call`] writes, mirroring
 /// `FerroanSceneResult` in `executor.cpp`. The shim zero-fills it; the
-/// status the call returns says which fields carry the answer.
+/// status the call returns says which fields carry the answer. The pause
+/// fields (Q375) ride every value status: `sleep_ms` the milliseconds the
+/// pin's `ScriptSleep` leaves on the script — 0 leaves it alone — and the
+/// `shout` block the pin's `ShoutError` runs inside the call, already cut
+/// and prefixed as the pin cuts and prefixes it; the shim frees it with
+/// [`ferroan_scene_free_result`] after it spoke it, the way the text block.
 #[repr(C)]
 pub(crate) struct FerroanSceneResult {
     pub integer: c_int,
@@ -5489,6 +5551,10 @@ pub(crate) struct FerroanSceneResult {
     pub text_len: usize,
     pub text_cap: usize,
     pub list: *mut FerroanSceneList,
+    pub sleep_ms: c_int,
+    pub shout_ptr: *mut u8,
+    pub shout_len: usize,
+    pub shout_cap: usize,
 }
 
 /// The status codes [`ferroan_scene_call`] returns. A text, key or list
@@ -5539,6 +5605,24 @@ pub(crate) const SCENE_KIND_LIST: c_int = 7;
 // most one block anyway.
 thread_local! {
     static SCENE_BLOCKS_IN_FLIGHT: Cell<u64> = const { Cell::new(0) };
+}
+
+/// The pause a [`SceneAnswer::ValueDelayed`] answer carried (Q375): the
+/// sleep's milliseconds and the shout's bytes. The generated arm is a
+/// pass-through expression with no room to answer twice, so the slot the
+/// [`scene_arm`] sets carries the pause to [`ferroan_scene_call`], which
+/// reads it back into the result slot right after the dispatch — the
+/// thread's own, as [`SCENE_BLOCKS_IN_FLIGHT`] is, and safe on the same
+/// rule: one call is in flight per thread ([`SceneBridge`] refuses a
+/// second concurrent caller), and the drive-facts pattern
+/// ([`set_drive_facts`]) covers the same shape.
+struct ScenePause {
+    sleep_ms: u32,
+    shout: Option<Vec<u8>>,
+}
+
+thread_local! {
+    static SCENE_PAUSE: RefCell<Option<ScenePause>> = const { RefCell::new(None) };
 }
 
 /// Test-only: the blocks this thread handed to the shim and not yet freed,
@@ -5602,6 +5686,10 @@ pub unsafe extern "C" fn ferroan_scene_call(
     // readers produced. The shim calls this on the script thread and blocks
     // in it, so no other thread writes the block while this reads it.
     let args = unsafe { &*args };
+    // The pause slot belongs to the call in flight: a previous call on this
+    // thread left nothing in it, and the arm below sets it only for a
+    // `ValueDelayed` answer this call reads back below.
+    SCENE_PAUSE.with(|slot| *slot.borrow_mut() = None);
     // The thread's host context: the bridge the region frame installed and
     // the part the driven session belongs to. A script the region did not
     // start on a part — an eval, a quanta session, a restored script until
@@ -5626,7 +5714,19 @@ pub unsafe extern "C" fn ferroan_scene_call(
         return SCENE_INTERNAL;
     };
     match answer {
-        Ok(value) => encode_scene_result(value, result, err, err_cap),
+        Ok(value) => {
+            let status = encode_scene_result(value, result, err, err_cap);
+            // A value status carries the answer's pause when the bridge's
+            // answer set one (Q375): the sleep's milliseconds and the shout's
+            // block into the slot the shim reads next. A refusal — the key
+            // cap, the malformed argument — fails the call loudly and leaves
+            // the pause behind: the pin's call did not return a key to pause
+            // for either.
+            if (SCENE_VOID..=SCENE_LIST).contains(&status) {
+                write_scene_pause(result);
+            }
+            status
+        }
         Err(status) => status,
     }
 }
@@ -5681,6 +5781,33 @@ fn scene_arm(
     }) {
         SceneAnswer::Value(value) if value.expect() == expect => Ok(value),
         SceneAnswer::Value(_) => {
+            write_err(
+                err,
+                err_cap,
+                "scene call answered a value the binding does not name",
+            );
+            Err(SCENE_INTERNAL)
+        }
+        // Q375's notecard answers: the value rides as its own kind does, and
+        // the pause the pin's body runs inside the call — its `ScriptSleep`
+        // and its `ShoutError` — goes to the thread's slot, which
+        // [`ferroan_scene_call`] reads back into the result slot right after
+        // the dispatch. A value the binding does not name is the refusal
+        // below's, pause and all: nothing of it reaches the script.
+        SceneAnswer::ValueDelayed {
+            value,
+            sleep_ms,
+            shout,
+        } if value.expect() == expect => {
+            SCENE_PAUSE.with(|slot| {
+                *slot.borrow_mut() = Some(ScenePause {
+                    sleep_ms,
+                    shout: shout.map(String::into_bytes),
+                });
+            });
+            Ok(value)
+        }
+        SceneAnswer::ValueDelayed { .. } => {
             write_err(
                 err,
                 err_cap,
@@ -5915,6 +6042,43 @@ fn encode_scene_result(
     }
 }
 
+/// Fills the result slot with the pause the call's answer carried (Q375):
+/// the sleep's milliseconds and, when the answer had one, the shout's heap
+/// block — written the way [`write_scene_text`] writes a text answer's, and
+/// freed by the shim with [`ferroan_scene_free_result`] after it spoke the
+/// shout. The slot the thread's arm set is taken here, so a second read of
+/// it finds nothing. The result slot is the one [`encode_scene_result`]
+/// just wrote a value status into: it checked the null itself, and a null
+/// slot answered [`SCENE_INTERNAL`], outside the range this runs for.
+fn write_scene_pause(result: *mut FerroanSceneResult) {
+    let Some(pause) = SCENE_PAUSE.with(|slot| slot.borrow_mut().take()) else {
+        return;
+    };
+    let sleep_ms = i32::try_from(pause.sleep_ms).unwrap_or(i32::MAX);
+    // SAFETY: the caller passes the writable result slot of the call that is
+    // in flight, and the shim reads the slot and frees the shout block with
+    // `ferroan_scene_free_result` on this same thread. The call runs on the
+    // script thread alone, so no other thread reads or frees the slot while
+    // this writes it.
+    unsafe {
+        (*result).sleep_ms = sleep_ms;
+        if let Some(shout) = pause.shout {
+            let mut block = std::mem::ManuallyDrop::new(shout);
+            // The free rebuilds a Vec from the recorded pointer, so an empty
+            // shout reserves a byte the way an empty text answer does; the
+            // pin's shout texts are never empty, and the reservation keeps
+            // the empty case from crossing a dangling pointer either way.
+            if block.is_empty() {
+                block.reserve(1);
+            }
+            (*result).shout_ptr = block.as_mut_ptr();
+            (*result).shout_len = block.len();
+            (*result).shout_cap = block.capacity();
+            SCENE_BLOCKS_IN_FLIGHT.with(|count| count.set(count.get() + 1));
+        }
+    }
+}
+
 /// Writes a text or key answer as the heap block the shim frees with
 /// [`ferroan_scene_free_result`] after its push copied the bytes.
 fn write_scene_text(bytes: Vec<u8>, result: *mut FerroanSceneResult, status: c_int) -> c_int {
@@ -6072,6 +6236,17 @@ pub unsafe extern "C" fn ferroan_scene_free_result(result: *mut FerroanSceneResu
             slot.text_ptr = ptr::null_mut();
             slot.text_len = 0;
             slot.text_cap = 0;
+            SCENE_BLOCKS_IN_FLIGHT.with(|count| count.set(count.get() - 1));
+        }
+        if !slot.shout_ptr.is_null() {
+            drop(Vec::from_raw_parts(
+                slot.shout_ptr,
+                slot.shout_len,
+                slot.shout_cap,
+            ));
+            slot.shout_ptr = ptr::null_mut();
+            slot.shout_len = 0;
+            slot.shout_cap = 0;
             SCENE_BLOCKS_IN_FLIGHT.with(|count| count.set(count.get() - 1));
         }
         if !slot.list.is_null() {
@@ -10887,6 +11062,10 @@ seen = 1
                 text_len: 0,
                 text_cap: 0,
                 list: ptr::null_mut(),
+                sleep_ms: 0,
+                shout_ptr: ptr::null_mut(),
+                shout_len: 0,
+                shout_cap: 0,
             };
             let mut err = [0 as c_char; 512];
             let got = encode_scene_result(answer, &mut result, err.as_mut_ptr(), err.len());
@@ -10953,6 +11132,10 @@ seen = 1
             text_len: 0,
             text_cap: 0,
             list: ptr::null_mut(),
+            sleep_ms: 0,
+            shout_ptr: ptr::null_mut(),
+            shout_len: 0,
+            shout_cap: 0,
         };
         let mut err = [0 as c_char; 512];
         let over = vec![
@@ -11110,6 +11293,10 @@ seen = 1
             text_len: 0,
             text_cap: 0,
             list: ptr::null_mut(),
+            sleep_ms: 0,
+            shout_ptr: ptr::null_mut(),
+            shout_len: 0,
+            shout_cap: 0,
         };
         let mut err = [0 as c_char; 512];
         // SAFETY: this test thread installs no scene context, which is the

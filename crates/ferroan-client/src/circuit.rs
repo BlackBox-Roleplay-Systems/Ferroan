@@ -527,6 +527,13 @@ pub enum SceneCall {
     /// post, no answer. The region gates it, writes the settings, stores the
     /// row and fans the packet out; a refused post waits on nothing.
     SetRegionInfo(crate::estate_owner_message::SetRegionInfoMessage),
+    /// `EstateOwnerMessage` with the method `refreshmapvisibility`
+    /// (LLClientView.cs 11290–11316), which reads no field of the packet
+    /// beyond the method name. One post, no answer. The region gates it on
+    /// the estate command, then the frame runs the world map module check,
+    /// the shared two-minute cooldown and the regeneration, answering with
+    /// the case's alert to this client; a refused post waits on nothing.
+    RefreshMapVisibility,
     /// `EstateOwnerMessage` with the method `estateaccessdelta`, the invoice,
     /// access type and target user converted at the circuit (LLClientView.cs
     /// 11148–11152, Q617). One post, no answer. The region runs the gates,
@@ -2982,25 +2989,27 @@ impl State {
                 self.request_agent_data_update(expect, &request)?;
             }
         } else if packet.id == EstateOwnerMessage::ID {
-            // `HandleEstateOwnerMessage` (LLClientView.cs 11017–11042) reads
-            // the method name and, for `setregioninfo`, gates on
+            // `HandleEstateOwnerMessage` (LLClientView.cs 11017–11341) reads
+            // the method name and switches on it. `setregioninfo` gates on
             // `CanIssueEstateCommand` and converts the nine parameter blocks
             // into the `SetEstateFlagsRequest` arguments; for
             // `estateaccessdelta` (11148–11152, Q617) it gates on the same
-            // call and converts the access type and the target user. The
-            // conversion runs here, as the pin runs it inside the client
-            // stack; the gate runs on the region side, where the staff state
-            // lives, and a gate failure is silent — no alert, no write —
-            // exactly as a post the region refuses. The packet's ids already
-            // matched this circuit: `valid_packet_ids` ran first, as the
-            // pin's `NeedValidateIDs` check (LLUDPServer.cs 1327–1331) runs
-            // it before the handler. A method the pin does not act on, fewer
-            // parameter blocks than the case reads, or a conversion that
-            // throws posts nothing: the pin's job queue logs the exception
-            // and continues (JobEngine.cs 246–250) and the connection lives.
-            // The other method names (`getinfo`, the estate terrain cases)
-            // and the delta's other bits (allow, groups, bans) are later
-            // rows.
+            // call and converts the access type and the target user, and for
+            // `refreshmapvisibility` (11290–11316, Q740) it reads nothing
+            // beyond the name. The decoding runs here, as the pin runs it
+            // inside the client stack; the gates run on the region side,
+            // where the staff state lives, and a gate failure is silent — no
+            // alert, no write — exactly as a post the region refuses. The
+            // packet's ids already matched this circuit: `valid_packet_ids`
+            // ran first, as the pin's `NeedValidateIDs` check
+            // (LLUDPServer.cs 1327–1331) runs it before the handler. A
+            // method the pin does not act on, fewer parameter blocks than
+            // the case reads, or a conversion that throws posts nothing: the
+            // pin's job queue logs the exception and continues (JobEngine.cs
+            // 246–250) and the connection lives, and the switch's `default`
+            // (11329–11341) logs an unknown method and answers nothing. The
+            // other method names (`getinfo`, the estate terrain cases) and
+            // the delta's other bits (allow, groups, bans) are later rows.
             if let Ok(message) = packet.decode::<EstateOwnerMessage>() {
                 if let Some(write) = crate::estate_owner_message::set_region_info(&message) {
                     self.post_scene(expect.agent_id, SceneCall::SetRegionInfo(write));
@@ -3008,6 +3017,8 @@ impl State {
                     crate::estate_owner_message::estate_access_delta(&message)
                 {
                     self.post_scene(expect.agent_id, SceneCall::EstateAccessDelta(delta));
+                } else if crate::estate_owner_message::refresh_map_visibility(&message) {
+                    self.post_scene(expect.agent_id, SceneCall::RefreshMapVisibility);
                 }
             }
         } else if packet.id == UseCircuitCode::ID {
@@ -5885,6 +5896,7 @@ mod tests {
                 | SceneCall::AgentSit
                 | SceneCall::ObjectDuplicate { .. }
                 | SceneCall::SetRegionInfo(_)
+                | SceneCall::RefreshMapVisibility
                 | SceneCall::EstateAccessDelta(_)
                 | SceneCall::SoundTrigger { .. } => Ok(SceneReply::Applied),
                 SceneCall::AgentDataUpdateRequest => Ok(SceneReply::Missing),
