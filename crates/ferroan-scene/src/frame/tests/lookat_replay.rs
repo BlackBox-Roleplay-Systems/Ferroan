@@ -1264,6 +1264,83 @@ fn an_attachment_rides_the_writes_as_the_full_word() {
     );
 }
 
+/// `llLookAt` on a physics-flagged prim — the row's oracle clause's "each
+/// call on a physical and a non-physical prim" combination the recording does
+/// not carry: the physical section's five parts run `llRotLookAt`,
+/// `llTargetOmega` and `llStopLookAt`, and no `llLookAt`. The combination's
+/// shape is the handler's: the levelling rotation computed from the stored
+/// group position and rotation reaches the physical branch's arm
+/// (`apply_rot_look_at` → `arm_look_at`), and no rotation write happens at
+/// all — the recording's `ph-rot` carries the same fact for `llRotLookAt`,
+/// its built quarter turn standing through a levelling target. The
+/// self-review round's finding names this frame-level proof as the fix when
+/// the fixture cannot be re-run in the turn: a recording case would need a
+/// `cargo xtask script-oracle generate` re-run over every set, larger than
+/// this round, and [docs/found/Q467.md] records the half that stays pending.
+/// The target bits are the probe's `identity-east` answer — the levelling
+/// quaternion the library answers for the east target from the prim's
+/// position — not the raw target and not the identity the part is built at.
+#[test]
+fn a_lookat_on_a_physical_part_arms_the_levelled_rotation() {
+    // The f0 block, past the recording's parts and the frame tests' ids.
+    let part = Uuid::from_u128(0x4670_00f9);
+    let frame = lookat_frame(vec![vec![lookat_part(
+        part,
+        IDENTITY,
+        LOOKAT_PHYSICS,
+        PRIM_AT,
+        [0.0; 3],
+        0,
+        None,
+    )]]);
+
+    let answer = scene_call_answer(
+        &frame,
+        SceneCall {
+            func: SCENE_LOOK_AT,
+            session: SessionId::Item(Uuid::nil()),
+            owner: SceneOwner::Part(part),
+            item: None,
+            args: SceneArgs {
+                vectors: vec![[17.5, 40.0, 23.0]],
+                floats: vec![1.5, 0.25],
+                ..SceneArgs::default()
+            },
+        },
+    );
+    assert_eq!(
+        answer,
+        SceneAnswer::Value(SceneValue::Void),
+        "the physical look-at did not answer the pin's shape"
+    );
+
+    let state = read_lookat_state(&frame, part);
+    assert!(
+        state.look_at.active,
+        "the physical look-at did not arm the APID fields"
+    );
+    assert_eq!(
+        state.look_at.target.map(f32::to_bits),
+        [0u32, 0x3F35_04F4, 0u32, 0x3F35_04F4],
+        "the arm did not hold the levelling quaternion's bits"
+    );
+    assert_eq!(
+        state.look_at.strength.to_bits(),
+        1.5f32.to_bits(),
+        "the arm's strength is not the call's"
+    );
+    assert_eq!(
+        state.look_at.damping.to_bits(),
+        0.25f32.to_bits(),
+        "the arm's damping is not the call's"
+    );
+    assert_eq!(
+        state.rotation.map(f32::to_bits),
+        IDENTITY.map(f32::to_bits),
+        "the physical look-at wrote a rotation the pin's branch never writes"
+    );
+}
+
 /// One `llTargetOmega` call on the frame's request channel: the axis, the
 /// spin rate and the gain, the shape the generated arm sends.
 fn omega_call(owner: Uuid, axis: [f32; 3], spinrate: f32, gain: f32) -> SceneCall {
