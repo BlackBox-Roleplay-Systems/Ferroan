@@ -271,7 +271,12 @@ pub fn draw_object_volume(
             continue;
         }
         let index = (cell_y as usize) * (terrain.width as usize) + (cell_x as usize);
-        if !(pos[2] < terrain.cells[index] + 256.0) {
+        // The pin's own shape (377–387): `isBelow256AboveTerrain` starts
+        // false, the comparison sets it — NaN included, where every
+        // comparison is false and it stays false — and the pin draws only on
+        // true. The `continue` is that false.
+        let below_256 = pos[2] < terrain.cells[index] + 256.0;
+        if !below_256 {
             continue;
         }
         // 389–409: the rotated half-extents and the bounding-box numbers.
@@ -388,13 +393,13 @@ pub fn draw_object_volume(
 ///
 /// `IntSize::from_wh` refuses a zero side and `Pixmap::from_vec` refuses a
 /// buffer whose length does not match the size. A `Bitmap`'s sides are
-/// positive and at most `MAX_EDGE` and its buffer is exactly `width * height
-/// * 4` bytes, so neither refusal can fire; the branches answer the same
-/// `Dimensions` the heightmap's own sizing answers, because a size the
-/// rasterizer will not take is a size that cannot draw a tile. The pin's
-/// `SKSurface.Create` answers null for an invalid `SKImageInfo` and the null
-/// dereference reaches `CreateMapTile`'s catch, so a failed tile is the pin's
-/// shape for it too.
+/// positive and at most `MAX_EDGE`, and its buffer holds exactly the
+/// `width * height * 4` bytes, so neither refusal can fire; the branches
+/// answer the same `Dimensions` the heightmap's own sizing answers, because a
+/// size the rasterizer will not take is a size that cannot draw a tile. The
+/// pin's `SKSurface.Create` answers null for an invalid `SKImageInfo` and the
+/// null dereference reaches `CreateMapTile`'s catch, so a failed tile is the
+/// pin's shape for it too.
 fn raster_map(map: &Bitmap) -> Result<Pixmap, TileFailure> {
     let size = IntSize::from_wh(map.width() as u32, map.height() as u32).ok_or(
         TileFailure::Dimensions {
@@ -429,9 +434,10 @@ fn dot_colour(texture: [f32; 4]) -> Result<Rgba, TileFailure> {
     for (index, channel) in texture.iter().take(3).enumerate() {
         let scaled = channel * 255.0;
         // C#'s `(int)` throws unless the value is within [-2^31, 2^31), NaN
-        // included; both bounds are exact in `f32`, and the negated
-        // conjunction catches NaN with the out-of-range values.
-        if !(scaled >= -2147483648.0 && scaled < 2147483648.0) {
+        // included: the NaN test comes first because every comparison against
+        // NaN is false, and the two bounds — exact in `f32` — are the
+        // refusals written out directly.
+        if scaled.is_nan() || scaled < -2147483648.0 || scaled >= 2147483648.0 {
             return Err(TileFailure::TextureChannel { value: *channel });
         }
         cast[index] = scaled as i32;
