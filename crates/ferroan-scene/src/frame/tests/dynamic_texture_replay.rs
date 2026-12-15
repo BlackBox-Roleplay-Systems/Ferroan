@@ -51,7 +51,10 @@ fn recording() -> serde_json::Value {
 }
 
 fn unhex(text: &str) -> Vec<u8> {
-    assert!(text.len().is_multiple_of(2), "the recorded hex has a half byte");
+    assert!(
+        text.len().is_multiple_of(2),
+        "the recorded hex has a half byte"
+    );
     (0..text.len() / 2)
         .map(|index| u8::from_str_radix(&text[index * 2..index * 2 + 2], 16).expect("a hex byte"))
         .collect()
