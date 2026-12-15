@@ -1,0 +1,3 @@
+### Instant messages, dialogs and object mail
+
+Instant messages are decided for a local root, or for a child when the send is not root-only. A muted recipient stores nothing. Another region records the `grid_instant_message` decision; the XML-RPC client is still to come. An undelivered agent dialog can call a handler. Dialogs 25 and 250 trust loopback and the published address set. Offline storage and the viewer packet are later. Object mail is queued for a local prim and recorded for SMTP. A braced local part is not a prim id. A full throttle map drops keys idle for an hour before it refuses a new key. A prim that is not in this instance is the pin's unfinished cross-region arm. Script calls are later.
