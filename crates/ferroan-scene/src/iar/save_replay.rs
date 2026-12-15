@@ -82,7 +82,16 @@ fn the_iar_save_matches_the_pin10_fixture() {
         run_grammar(line, name);
     }
     // Both halves have to cover the cases the row names, or the recording could
-    // be regenerated around a hole and still pass.
+    // be regenerated around a hole and still pass. Four case names are guarded and
+    // each is the only case carrying something the row would otherwise lose:
+    // `default-tree` is the plain walk and the default file name, `home-version` is
+    // the `--home` control-file version and the `CreatorData` tail, `special-chars`
+    // is the pin's content escape set — the one case whose member bodies carry `<`,
+    // `>`, both quotes, a CR/LF pair and two non-ASCII characters — and
+    // `noassets-skipbadassets` is the only case whose line carries `--noassets` and
+    // `--skipbadassets` together, so it is the only case that tells the combined
+    // `SaveAssets` derivation below apart from `!no_assets`: drop it and keying the
+    // asset-line allowance to `no_assets` alone passes every test in this file.
     assert!(
         seen.contains("default-tree"),
         "the fixture lost its default case"
@@ -90,6 +99,14 @@ fn the_iar_save_matches_the_pin10_fixture() {
     assert!(
         seen.contains("home-version"),
         "the fixture lost the --home version case"
+    );
+    assert!(
+        seen.contains("special-chars"),
+        "the fixture lost the escape-set case"
+    );
+    assert!(
+        seen.contains("noassets-skipbadassets"),
+        "the fixture lost the both-flags case that makes the asset allowance killable"
     );
     assert!(
         grammar_seen.contains("short-bundle-value"),
