@@ -771,6 +771,7 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             | SceneCall::ObjectBuy { .. }
             | SceneCall::ParcelPropertiesUpdate { .. }
             | SceneCall::ParcelSetOtherCleanTime { .. }
+            | SceneCall::ParcelReturnObjects { .. }
             | SceneCall::ObjectDeselect(_)
             | SceneCall::MultipleObjectUpdate(_)
             | SceneCall::PrimAppearance(_)
@@ -785,6 +786,7 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             | SceneCall::AgentSit
             | SceneCall::ObjectDuplicate { .. }
             | SceneCall::SetRegionInfo(_)
+            | SceneCall::RefreshMapVisibility
             | SceneCall::SoundTrigger { .. } => Ok(SceneReply::Applied),
             SceneCall::Departure => Ok(SceneReply::Departure(crate::circuit::SceneDeparture {
                 flying: false,
@@ -4277,6 +4279,156 @@ async fn the_parcel_packets_forward_and_the_update_bounds_its_text() {
     assert_eq!(calls.len(), 3, "the clean-time mismatch posted nothing");
 }
 
+/// The return-objects packet forwards both Variable lists in wire order with
+/// the parcel's two fields (Q657): the `LocalID == -1` shape carries the task
+/// ids and an empty owner list, the parcel shape carries both, and a
+/// mismatched session drops the packet at the generic id check before the arm
+/// runs (LLClientView.cs 10975-10990).
+#[tokio::test]
+async fn the_return_objects_packet_forwards_both_lists() {
+    let expect = identity(Uuid::from_u128(1));
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let store = Arc::clone(&seen);
+    state.login_scene = Some(Arc::new(move |_agent, call| {
+        store
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(call);
+        Ok(SceneReply::Applied).into()
+    }));
+    let io = FakeIo::default();
+
+    // The parcel shape: a local id, a return type, two task ids and two
+    // owner ids, each list in wire order.
+    let mut full = ferroan_protocol::msgs::ParcelReturnObjects::default();
+    full.agent_data.agent_id = expect.agent_id;
+    full.agent_data.session_id = expect.session_id;
+    full.parcel_data.local_id = 7;
+    full.parcel_data.return_type = 16;
+    full.task_i_ds
+        .push(ferroan_protocol::msgs::parcel_return_objects::TaskIDs {
+            task_id: Uuid::from_u128(0x41),
+        });
+    full.task_i_ds
+        .push(ferroan_protocol::msgs::parcel_return_objects::TaskIDs {
+            task_id: Uuid::from_u128(0x42),
+        });
+    full.owner_i_ds
+        .push(ferroan_protocol::msgs::parcel_return_objects::OwnerIDs {
+            owner_id: Uuid::from_u128(0xa1),
+        });
+    full.owner_i_ds
+        .push(ferroan_protocol::msgs::parcel_return_objects::OwnerIDs {
+            owner_id: Uuid::from_u128(0xb1),
+        });
+    let bytes = wire(&full, 5, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    {
+        let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+        assert_eq!(calls.len(), 1);
+        match &calls[0] {
+            SceneCall::ParcelReturnObjects {
+                local_id,
+                return_type,
+                owner_ids,
+                task_ids,
+            } => {
+                assert_eq!(*local_id, 7);
+                assert_eq!(*return_type, 16);
+                assert_eq!(
+                    task_ids.iter().map(Uuid::as_u128).collect::<Vec<_>>(),
+                    vec![0x41, 0x42],
+                    "the task list keeps wire order"
+                );
+                assert_eq!(
+                    owner_ids.iter().map(Uuid::as_u128).collect::<Vec<_>>(),
+                    vec![0xa1, 0xb1],
+                    "the owner list keeps wire order"
+                );
+            }
+            other => panic!("expected a return post, got {other:?}"),
+        }
+    }
+
+    // The `-1` shape: the viewer's Top Colliders and Top Scripts return
+    // carries the task ids and no owners.
+    let mut specific = ferroan_protocol::msgs::ParcelReturnObjects::default();
+    specific.agent_data.agent_id = expect.agent_id;
+    specific.agent_data.session_id = expect.session_id;
+    specific.parcel_data.local_id = -1;
+    specific.parcel_data.return_type = 1;
+    specific
+        .task_i_ds
+        .push(ferroan_protocol::msgs::parcel_return_objects::TaskIDs {
+            task_id: Uuid::from_u128(0x43),
+        });
+    let bytes = wire(&specific, 6, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    {
+        let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+        assert_eq!(calls.len(), 2);
+        match &calls[1] {
+            SceneCall::ParcelReturnObjects {
+                local_id,
+                return_type,
+                owner_ids,
+                task_ids,
+            } => {
+                assert_eq!(*local_id, -1);
+                assert_eq!(*return_type, 1);
+                assert!(owner_ids.is_empty(), "the -1 shape carries no owners");
+                assert_eq!(
+                    task_ids.iter().map(Uuid::as_u128).collect::<Vec<_>>(),
+                    vec![0x43]
+                );
+            }
+            other => panic!("expected a return post, got {other:?}"),
+        }
+    }
+
+    // The mismatch: the generic id check drops the packet before the arm,
+    // as the clean time's does.
+    let mut foreign = ferroan_protocol::msgs::ParcelReturnObjects::default();
+    foreign.agent_data.agent_id = expect.agent_id;
+    foreign.agent_data.session_id = Uuid::from_u128(98);
+    foreign.parcel_data.local_id = 7;
+    foreign.parcel_data.return_type = 2;
+    foreign
+        .owner_i_ds
+        .push(ferroan_protocol::msgs::parcel_return_objects::OwnerIDs {
+            owner_id: Uuid::from_u128(0xa1),
+        });
+    let bytes = wire(&foreign, 7, &[]);
+    let packet = parse_packet(&bytes).unwrap();
+    assert!(!valid_packet_ids(&packet, &expect));
+    state
+        .handle(&io, peer(), &expect, &packet, bytes.len())
+        .await
+        .unwrap();
+    let calls = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert_eq!(calls.len(), 2, "the return mismatch posted nothing");
+}
+
 fn animation_blocks(expect: &CircuitExpect, sequence: u32, blocks: &[(u128, bool)]) -> Vec<u8> {
     let mut message = ferroan_protocol::msgs::AgentAnimation::default();
     message.agent_data.agent_id = expect.agent_id;
@@ -4677,6 +4829,113 @@ async fn estate_owner_message_set_region_info_posts_converted_arguments() {
     assert_eq!(write.mature_level, 20);
     assert!(write.restrict_push_object);
     assert!(write.allow_parcel_changes);
+}
+
+/// The 260 `refreshmapvisibility` packet (Q740) posts the parameterless
+/// call: `HandleEstateOwnerMessage`'s case (LLClientView.cs 11290–11316)
+/// reads no field of the packet beyond the method name, so the packet
+/// carries no parameter blocks at all. A packet whose AgentData does not
+/// name this circuit is dropped before the handler, and another method
+/// name posts nothing — the switch's `default` (11329–11341) logs the
+/// unknown method and answers nothing.
+#[tokio::test]
+async fn estate_owner_message_refresh_map_visibility_posts_the_call() {
+    let expect = identity(Uuid::from_u128(1));
+    let mut state = State::new(captured_config(), ArrivalConfig::default());
+    state.peer = Some(peer());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let store = Arc::clone(&seen);
+    state.login_scene = Some(Arc::new(move |_agent, call| {
+        store
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .push(call);
+        Ok(SceneReply::Applied).into()
+    }));
+    let io = FakeIo::default();
+    let mut message = ferroan_protocol::msgs::EstateOwnerMessage::default();
+    message.method_data.method = b"refreshmapvisibility".to_vec();
+    // The case reads no parameter block: none travel with the packet.
+    message.agent_data.agent_id = Uuid::nil();
+    message.agent_data.session_id = Uuid::nil();
+    // A mismatched AgentData never reaches the handler.
+    let bytes = wire(&message, 4, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    assert!(
+        seen.lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .is_empty()
+    );
+    // The matching packet posts the call, ids and all.
+    message.agent_data.agent_id = expect.agent_id;
+    message.agent_data.session_id = expect.session_id;
+    let bytes = wire(&message, 5, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    // One trailing NUL drops with the name (Utils.BytesToString); two do
+    // not, and the doubled name posts nothing.
+    message.method_data.method = b"refreshmapvisibility\0".to_vec();
+    let bytes = wire(&message, 6, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    message.method_data.method = b"refreshmapvisibility\0\0".to_vec();
+    let bytes = wire(&message, 7, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    // Another method name posts nothing.
+    message.method_data.method = b"getinfo".to_vec();
+    let bytes = wire(&message, 8, &[]);
+    state
+        .handle(
+            &io,
+            peer(),
+            &expect,
+            &parse_packet(&bytes).unwrap(),
+            bytes.len(),
+        )
+        .await
+        .unwrap();
+    let seen = seen.lock().unwrap_or_else(|poison| poison.into_inner());
+    assert_eq!(
+        seen.len(),
+        2,
+        "the matching and the NUL-dropped packets post"
+    );
+    assert!(matches!(seen[0], SceneCall::RefreshMapVisibility));
+    assert!(matches!(seen[1], SceneCall::RefreshMapVisibility));
 }
 
 /// `ObjectSaleInfo` posts every block in packet order, and a packet whose
