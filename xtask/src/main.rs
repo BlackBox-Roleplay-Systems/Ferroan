@@ -457,6 +457,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask linkset-data generate|verify
        cargo xtask oar-parcels generate|verify
        cargo xtask parcel-props generate|verify
+       cargo xtask parcel-info generate|verify
        cargo xtask return generate|verify
        cargo xtask oar-assets generate|verify
        cargo xtask oar-settings generate|verify
@@ -596,6 +597,8 @@ fn main() -> ExitCode {
         ["parcel-props", "verify"] => {
             access_oracle::run("parcel-props", "ParcelPropsOracle", false)
         }
+        ["parcel-info", "generate"] => access_oracle::run("parcel-info", "ParcelInfoOracle", true),
+        ["parcel-info", "verify"] => access_oracle::run("parcel-info", "ParcelInfoOracle", false),
         ["return", "generate"] => access_oracle::run("return", "ReturnOracle", true),
         ["return", "verify"] => access_oracle::run("return", "ReturnOracle", false),
         ["oar-assets", "generate"] => access_oracle::run("oar-assets", "OarAssetsOracle", true),
@@ -1242,6 +1245,37 @@ mod tests {
         let macos = macos.split("\n  checks-").next().unwrap();
         assert!(macos.contains(
             "if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'"
+        ));
+        // A queued batch runs the same required checks on its merge commit:
+        // the trigger carries no branch filter, so this holds for a batch on
+        // any branch the merge queue is enabled on (today, main only). Both
+        // workflows trigger on merge_group, and the scope steps take the
+        // batch base when there is no pull request base. The macOS check
+        // stays skipped and reported as passed on a batch, so the queue is
+        // not blocked.
+        for workflow in [&live, &ci] {
+            assert!(workflow.contains("merge_group:"));
+            assert!(workflow.contains("types: [checks_requested]"));
+        }
+        assert_eq!(
+            ci.matches("github.event.pull_request.base.sha || github.event.merge_group.base_sha")
+                .count(),
+            2
+        );
+        assert_eq!(
+            live.matches("github.event.pull_request.base.sha || github.event.merge_group.base_sha")
+                .count(),
+            1
+        );
+        // Each batch's concurrency group carries the merge group's head sha,
+        // so no push or later batch cancels a running batch and stalls the
+        // queue. The sha is empty on every other event, leaving those groups
+        // and their cancellation unchanged.
+        assert!(ci.contains(
+            "group: ci-${{ github.workflow }}-${{ github.ref }}-${{ github.event.merge_group.head_sha }}"
+        ));
+        assert!(live.contains(
+            "group: live-${{ github.workflow }}-${{ github.ref }}-${{ github.event.merge_group.head_sha }}"
         ));
         assert_eq!(live.matches("cargo xtask docker smoke").count(), 2);
         assert_eq!(

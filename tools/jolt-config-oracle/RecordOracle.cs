@@ -113,6 +113,9 @@
 // force, the angular push and the ordinary angular impulse), and a free-fall
 // box takes an ordinary angular request past LimitTorque's cut (
 // PushScaleOracle.cs).
+// It also writes boat.txt (Q161, P3.20b): the harness boat scenario at physics
+// rate 0 with the shipped [Jolt] section - the vehicle envelope's C# side, the
+// integrated channel and the pin's own summary figures (BoatOracle.cs).
 // The pinned checkout is not modified.
 
 using System.Globalization;
@@ -316,6 +319,7 @@ static partial class RecordOracle
         // Q109b (P3.13a2): the marker after the bind — the open table's query
         // marker and the full table's refusal, the backend driven directly.
         manifest.Append("avatar-marker").Append('\n');
+        manifest.Append("boat").Append('\n');
         File.WriteAllText(Path.Combine(directory, "manifest.txt"), manifest.ToString());
         string caseDir = Path.Combine(directory, ScenarioName);
         Directory.CreateDirectory(caseDir);
@@ -544,6 +548,10 @@ static partial class RecordOracle
         string avatarMarker = AvatarMarkerText();
         RejectMachinePaths(avatarMarker, reference);
         File.WriteAllText(Path.Combine(directory, "avatar-marker.txt"), avatarMarker);
+        // Q161 (P3.20b): the boat channel, the vehicle envelope's C# side.
+        string boat = BoatText();
+        RejectMachinePaths(boat, reference);
+        File.WriteAllText(Path.Combine(directory, "boat.txt"), boat);
     }
 
 
