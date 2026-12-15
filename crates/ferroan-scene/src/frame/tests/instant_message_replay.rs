@@ -594,6 +594,22 @@ fn im_run(
     prim_name: &str,
     door: Option<Arc<dyn InstantMessageDoor>>,
 ) -> (RegionScriptOutcome, Vec<RegionNote>) {
+    // The handler's cut charges `script.instant-message-bytes`, and that
+    // counter is process-global for the whole test binary: this module and
+    // `crate::instant_message`'s tests are one binary, cargo runs its tests in
+    // parallel threads, and `the_two_cuts_report_their_own_bounds` there reads
+    // exact deltas on it across `crate::parcels::limits_lock`. The two cut
+    // sections are over the 1023-byte cap, so this test's frame raises the id
+    // twice per run of `the_cut_sections_match_the_phlox_recording` while
+    // holding no lock, and either of that test's two assertions then fails on a
+    // schedule alone, with no behaviour wrong. The lock is taken here, at the
+    // one funnel every replay run passes through, and held across the run and
+    // the note drain, because the charge lands while the frame processes the
+    // call and not when the start answers. The two tests that reach the handler
+    // through `im_scene_call` rather than a region start cannot raise it: one
+    // sends no texts and is refused before the cut, the other sends "hello",
+    // five bytes under the cap.
+    let _limits = crate::parcels::limits_lock();
     let frame = im_frame(section, prim_name, door);
     let (tx, rx) = mpsc::channel();
     let sink: RegionSink = Box::new(move |note| {
