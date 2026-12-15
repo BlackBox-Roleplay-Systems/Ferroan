@@ -217,6 +217,15 @@ pub const GROUPS_NOTICE_REPLY_BYTES: &str = "groups.notice-reply-bytes";
 pub const GROUPS_GATHER_PENDING: &str = "groups.gather-pending";
 pub const REGION_PARCEL_ACCESS: &str = "region.parcel-access";
 pub const REGION_PARCEL_BYTES: &str = "region.parcel-bytes";
+/// Entries the `ParcelInfoRequest` reply cache holds (Q701b). One entry is
+/// one parcel id's snapshot of the land, its parsed x/y and the region access
+/// the miss captured; the pin's cache is unbounded, so the bound is Ferroan's.
+pub const REGION_PARCEL_INFO_CACHE: &str = "region.parcel-info-cache";
+/// The text bytes the `ParcelInfoRequest` reply cache's entries retain
+/// (Q701b). One entry's charge is its snapshot's Name and Description UTF-8
+/// lengths; the pin's entries hold a reference to the live `LandData` and
+/// never duplicate the text, so the bound is Ferroan's.
+pub const REGION_PARCEL_INFO_TEXT_BYTES: &str = "region.parcel-info-text-bytes";
 pub const REGION_OBJECTS: &str = "region.objects";
 pub const REGION_TAKE_JOBS: &str = "region.take-jobs";
 /// Buy jobs the frame's queue holds (`region.buy-jobs`, Q711). One job is one
@@ -252,6 +261,19 @@ pub const REGION_LINKSET_PRIMS: &str = "region.linkset-prims";
 /// Most bytes a `prims.linksetdata` cell can carry and still load into a
 /// store (Q667).
 pub const REGION_LINKSET_COLUMN_BYTES: &str = "region.linkset-column-bytes";
+/// The parsed notecards one region's notecard cache holds (Q375). The pin's
+/// `PhloxNotecardCache` has no bound; a card over the bound is answered from
+/// its fetch and not cached.
+pub const REGION_NOTECARD_CACHE_ENTRIES: &str = "region.notecard-cache-entries";
+/// The bytes one region's notecard cache holds: the stored cards' text plus
+/// 32 bytes per line (Q375). The pin's cache has no bound; a card over the
+/// bound is answered from its fetch and not cached.
+pub const REGION_NOTECARD_CACHE_BYTES: &str = "region.notecard-cache-bytes";
+/// The notecard fetch jobs one region's queue holds and the region's notecard
+/// worker has not taken yet (Q375). The pin queues every miss on the process-wide
+/// thread pool with no bound; a full queue answers the read the fetch-failure
+/// shape — the query key, the fetch's pause and the miss shout — and reports here.
+pub const REGION_NOTECARD_FETCH_JOBS: &str = "region.notecard-fetch-jobs";
 /// Maximum root and child prims retained for one linkset (D42).
 pub const MAX_LINKSET_PRIMS: u64 = 10_000;
 pub const OBJECT_COALESCED_PRIMS: &str = "object.coalesced-prims";
@@ -381,6 +403,12 @@ pub const PARCEL_TEXT: &str = "parcel.text";
 /// Bytes one `Variable` string of an inbound `ParcelPropertiesUpdate` may
 /// carry before the update is refused (Q647).
 pub const PARCEL_UPDATE_TEXT: &str = "parcel.update-text";
+/// Bytes one text field of the `ParcelInfoReply` may carry before the cut
+/// reports it (Q701b): 63 for the name, 255 for the description and 255 for
+/// the sim name. The pin's own two-argument `StringToBytes` cut reports the
+/// first two; the sim name's bound is Ferroan's cut where the pin writes the
+/// whole text under a truncating length byte (TB354).
+pub const PARCEL_INFO_TEXT: &str = "parcel.info-text";
 pub const OAR_OWNER_LOOKUPS: &str = "oar.owner-lookups";
 pub const OAR_PARCELS: &str = "oar.parcels";
 pub const OAR_PARCEL_XML_BYTES: &str = "oar.parcel-xml-bytes";
@@ -525,6 +553,14 @@ pub const SCRIPT_LISTEN_TEXT_BYTES: &str = "script.listen-text-bytes";
 /// data under the module's own member-value cap. Ferroan's own bound — the
 /// pin's pump passes all three uncapped — refused before the copy.
 pub const SCRIPT_REMOTE_DATA_POST: &str = "script.remote-data-post-bytes";
+/// The bytes a posted `dataserver` event's answer text may carry (Q375).
+/// Ferroan's own bound — the pin's fan-out posts the answer's text whole
+/// (`PhloxEngine.cs` 2137-2163 at Pin10) — refused before the command
+/// queues: 1 MiB, above sixteen times the largest line a region's notecard
+/// reader answers (`NotecardLineReadCharsMax`'s 65,535 cap) and every
+/// count answer and EOF marker, so only a segment of a card whose single
+/// line runs past the bound is refused where the pin would carry it whole.
+pub const SCRIPT_DATASERVER_POST: &str = "script.dataserver-post-bytes";
 pub const SCRIPT_START_SAYS: &str = "script.start-says";
 pub const SCRIPT_START_CHAT_QUEUE: &str = "script.start-chat-queue";
 pub const SCRIPT_REGION_START_SLICES: &str = "script.region-start-slices";
@@ -692,6 +728,12 @@ pub const IMAGE_DIMENSION: &str = "modules.image-dimension";
 
 /// Bytes in the URL one image fetch is asked for.
 pub const IMAGE_URL_BYTES: &str = "modules.image-url-bytes";
+
+/// Samples in one bitmap a vector draw encodes to a JPEG 2000 codestream.
+pub const VECTOR_CODESTREAM_SAMPLES: &str = "modules.vector-codestream-samples";
+
+/// Pixels in one glyph's coverage pixmap a vector draw's text rasterises.
+pub const VECTOR_GLYPH_SAMPLES: &str = "modules.vector-glyph-samples";
 
 /// Wind volumes alive at one time in one region.
 pub const WIND_VOLUMES_REGION: &str = "wind.volumes-region";

@@ -960,7 +960,7 @@ fn blank_shape() -> ObjectShape {
     }
 }
 
-pub(crate) fn blank_item(now: u32) -> InventoryItem {
+pub fn blank_item(now: u32) -> InventoryItem {
     InventoryItem {
         item_id: Uuid::nil(),
         parent_part_id: Uuid::nil(),

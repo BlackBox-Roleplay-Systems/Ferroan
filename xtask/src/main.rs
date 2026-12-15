@@ -363,6 +363,8 @@ usage: cargo xtask check [--docs-only]
        cargo xtask experience service-generate|service-verify
        cargo xtask experience connector-generate|connector-verify
        cargo xtask experience reply-generate|reply-verify
+       cargo xtask experience connector-kv-generate|connector-kv-verify
+       cargo xtask experience reply-kv-generate|reply-kv-verify
        cargo xtask friends service-generate|service-verify
        cargo xtask friends parse-generate|parse-verify
        cargo xtask mutelist service-generate|service-verify
@@ -459,14 +461,17 @@ usage: cargo xtask check [--docs-only]
        cargo xtask linkset-data generate|verify
        cargo xtask oar-parcels generate|verify
        cargo xtask parcel-props generate|verify
+       cargo xtask parcel-info generate|verify
        cargo xtask return generate|verify
        cargo xtask oar-assets generate|verify
        cargo xtask oar-settings generate|verify
+       cargo xtask environment-module generate|verify
        cargo xtask sit-oracle verify
        cargo xtask sit-height generate|verify
        cargo xtask wind generate|verify
        cargo xtask region-write generate|verify
        cargo xtask estate-access generate|verify
+       cargo xtask map-refresh generate|verify   (the estate map refresh command, Q740)
        cargo xtask live build
        FERROAN_LIVE_PORT_BASE or --port-base <port> (a multiple of 32 outside the ephemeral range) moves every live port and gives the run its own directory
        cargo xtask live record-twice
@@ -596,6 +601,8 @@ fn main() -> ExitCode {
         ["parcel-props", "verify"] => {
             access_oracle::run("parcel-props", "ParcelPropsOracle", false)
         }
+        ["parcel-info", "generate"] => access_oracle::run("parcel-info", "ParcelInfoOracle", true),
+        ["parcel-info", "verify"] => access_oracle::run("parcel-info", "ParcelInfoOracle", false),
         ["return", "generate"] => access_oracle::run("return", "ReturnOracle", true),
         ["return", "verify"] => access_oracle::run("return", "ReturnOracle", false),
         ["oar-assets", "generate"] => access_oracle::run("oar-assets", "OarAssetsOracle", true),
@@ -605,6 +612,12 @@ fn main() -> ExitCode {
         }
         ["oar-settings", "verify"] => {
             access_oracle::run("oar-settings", "OarSettingsOracle", false)
+        }
+        ["environment-module", "generate"] => {
+            access_oracle::run("environment-module", "EnvironmentModuleOracle", true)
+        }
+        ["environment-module", "verify"] => {
+            access_oracle::run("environment-module", "EnvironmentModuleOracle", false)
         }
         ["region-write", "generate"] => {
             access_oracle::run("region-write", "RegionWriteOracle", true)
@@ -618,6 +631,8 @@ fn main() -> ExitCode {
         ["estate-access", "verify"] => {
             access_oracle::run("estate-access", "EstateAccessOracle", false)
         }
+        ["map-refresh", "generate"] => access_oracle::run("map-refresh", "MapRefreshOracle", true),
+        ["map-refresh", "verify"] => access_oracle::run("map-refresh", "MapRefreshOracle", false),
         ["load-oar-options", "generate"] => {
             access_oracle::run("load-oar-options", "LoadOarOptionsOracle", true)
         }
@@ -838,6 +853,10 @@ fn main() -> ExitCode {
         ["experience", "connector-verify"] => asset_oracle::experience_connector(false),
         ["experience", "reply-generate"] => asset_oracle::experience_reply(true),
         ["experience", "reply-verify"] => asset_oracle::experience_reply(false),
+        ["experience", "connector-kv-generate"] => asset_oracle::experience_connector_kv(true),
+        ["experience", "connector-kv-verify"] => asset_oracle::experience_connector_kv(false),
+        ["experience", "reply-kv-generate"] => asset_oracle::experience_reply_kv(true),
+        ["experience", "reply-kv-verify"] => asset_oracle::experience_reply_kv(false),
         ["friends", "service-generate"] => friends_oracle::friends_service(true),
         ["friends", "service-verify"] => friends_oracle::friends_service(false),
         ["friends", "parse-generate"] => friends_oracle::parse(true),
