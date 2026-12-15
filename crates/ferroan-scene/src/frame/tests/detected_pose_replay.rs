@@ -597,11 +597,7 @@ fn start_pose_script(
         .blocking_wait()
         .expect("the region start answered");
     let says = match outcome {
-        RegionScriptOutcome::Started {
-            says,
-            finished,
-            ..
-        } => {
+        RegionScriptOutcome::Started { says, finished, .. } => {
             // Whether the start's own event ran a handler is the caller's to
             // check, not this helper's: the pose script carries a `state_entry`
             // and says its ten reads, and the grab script carries none and says
@@ -842,7 +838,7 @@ fn the_detected_pose_recording_carries_the_rows_four_cases() {
         "s ",
         &DetectRecord::default(),
         &surface.says[..10],
-        "the state_entry reads",
+        "state_entry reads",
     );
     pose_expect_reads("", record, &surface.says[10..20], "surface");
 
@@ -873,7 +869,7 @@ fn the_detected_pose_recording_carries_the_rows_four_cases() {
         "s ",
         &DetectRecord::default(),
         &nosurface.says[..10],
-        "the state_entry reads",
+        "state_entry reads",
     );
     pose_expect_reads("", bare, &nosurface.says[10..20], "no-surface");
 
@@ -1001,7 +997,7 @@ fn the_surface_section_matches_the_phlox_recording() {
     // and does not refuse. This is the row's one reading that runs before any
     // post, so it is the one that turns a fallback into a refusal red.
     let start: Vec<Vec<u8>> = says.iter().map(|say| say.message.clone()).collect();
-    pose_compare(&start, &section.says[..10], "the state_entry reads");
+    pose_compare(&start, &section.says[..10], "state_entry reads");
 
     pose_post(&thread, pose_touch_start(&record), "surface touch");
     pose_pump(&thread, item, POSE_BASE_MS, "surface touch");
@@ -1036,7 +1032,7 @@ fn the_nosurface_section_matches_the_phlox_recording() {
         .expect("the clock froze");
     let (says, rx) = start_pose_script(&frame, "pose");
     let start: Vec<Vec<u8>> = says.iter().map(|say| say.message.clone()).collect();
-    pose_compare(&start, &section.says[..10], "the state_entry reads");
+    pose_compare(&start, &section.says[..10], "state_entry reads");
 
     pose_post(&thread, pose_touch_start(&record), "no-surface touch");
     pose_pump(&thread, item, POSE_BASE_MS, "no-surface touch");
