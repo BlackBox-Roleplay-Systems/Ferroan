@@ -35703,6 +35703,80 @@ mod tests {
         assert!(replayed > 0, "the fixture replays at least one case");
     }
 
+    /// The round-8 self-review's ask: the fixture's off verdicts carry no
+    /// parcels — the lookup misses there with or without the guard — and
+    /// every case that carries a parcel installs the module on, so deleting
+    /// the guard would turn the pin's silence into a reply with nothing
+    /// reddening. The pin answers only through the registered module: a
+    /// region whose `[Dwell]` section is absent registers no `IDwellModule`,
+    /// so `ClientOnParcelDwellRequest` never runs and a live parcel stays
+    /// silent (`DwellModule.cs` 52-63, 92-106). This drives the guard's
+    /// false branch on the production path against the same live parcel the
+    /// control answers: module on is the pin's reply — the recorded
+    /// full-cover fake id at the parcel's dwell — and module off is the
+    /// pin's silence, so deleting the guard reddens the second half and
+    /// inverting it reddens the first (and the replay's `dwell-sent`).
+    #[tokio::test]
+    async fn the_dwell_off_module_silences_a_live_parcel() {
+        let parcels = [crate::parcels::DwellCase {
+            local_id: 1,
+            dwell: 90.0,
+            rects: vec![(0, 0, 63, 63)],
+        }];
+        let agent = Uuid::from_u128(0xd11e_2222);
+        let handle = 281_474_976_776_192_u64;
+
+        // The control: the same live parcel with the module on answers the
+        // pin's recorded full-cover reply, so the silence below is the
+        // guard's and not the map's.
+        let mut scene = scene_with(&Arc::new(crate::parcels::test_dwell_map(&parcels)));
+        scene.dwell_module = true;
+        scene.region_handle = handle;
+        let (feed, _) = open_viewer_flags(&mut scene, agent, true, 1 << 7);
+        apply(
+            Inbound::ParcelDwellRequest { agent, local_id: 1 },
+            &mut scene,
+        );
+        let replies: Vec<ferroan_protocol::msgs::ParcelDwellReply> = feed
+            .take_avatar_packets(usize::MAX)
+            .into_iter()
+            .filter_map(|packet| match packet {
+                AvatarPacket::ParcelDwellReply(reply) => Some(reply),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(replies.len(), 1, "the on control answers once");
+        assert_eq!(
+            replies[0].data.parcel_id.to_string(),
+            "00000100-0000-0100-fc00-0000fc000000",
+            "the pin's dwell-sent parcel id: the full cover's last cell"
+        );
+        assert_eq!(replies[0].data.dwell, 90.0, "the parcel's stored dwell");
+
+        // The asked half: the same parcel, the same request, the off verdict.
+        let mut scene = scene_with(&Arc::new(crate::parcels::test_dwell_map(&parcels)));
+        scene.dwell_module = false;
+        scene.region_handle = handle;
+        let (feed, _) = open_viewer_flags(&mut scene, agent, true, 1 << 7);
+        apply(
+            Inbound::ParcelDwellRequest { agent, local_id: 1 },
+            &mut scene,
+        );
+        let replies: Vec<ferroan_protocol::msgs::ParcelDwellReply> = feed
+            .take_avatar_packets(usize::MAX)
+            .into_iter()
+            .filter_map(|packet| match packet {
+                AvatarPacket::ParcelDwellReply(reply) => Some(reply),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            replies.is_empty(),
+            "the off module sends nothing for a live parcel, the frame sent {}",
+            replies.len()
+        );
+    }
+
     /// The fixture replay answers `contains` from the case's own `cells`
     /// string, so this drives the production `ParcelMap::contains_point`
     /// through the real edit path — the closure `apply_parcel_properties`
