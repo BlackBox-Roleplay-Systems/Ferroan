@@ -131,7 +131,7 @@ use uuid::Uuid;
 use crate::detect::DetectVars;
 use crate::events::{
     ControlPost, DataserverPost, EVENT_QUEUE_DEPTH, EventQueue, ListenPost, ObjectEvent,
-    ObjectPost, POST_DATASERVER_BYTES, POST_DATA_BYTES, POST_DETECT_KEY_BYTES,
+    ObjectPost, POST_DATA_BYTES, POST_DATASERVER_BYTES, POST_DETECT_KEY_BYTES,
     POST_DETECT_NAME_BYTES, POST_DETECT_RECORDS, POST_KEY_BYTES, POST_MESSAGE_BYTES,
     POST_NAME_BYTES, PostRef, Posted, PostedEvent, PostedQueue, RemoteDataPost, SessionPost,
 };

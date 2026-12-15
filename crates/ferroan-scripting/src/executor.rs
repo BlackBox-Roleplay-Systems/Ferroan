@@ -11960,8 +11960,7 @@ seen = 1
                 .expect("the error slot is valid UTF-8")
         };
         assert_eq!(
-            text,
-            "scene call answered a value the binding does not name",
+            text, "scene call answered a value the binding does not name",
             "the refusal is not the contract's text"
         );
         // The refused answer's pause never crossed: the entry cleared the

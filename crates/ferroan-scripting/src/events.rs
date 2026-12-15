@@ -634,9 +634,7 @@ impl SessionPost {
             | Self::RemoteData(_)
             | Self::Object(_)
             | Self::Changed(_)
-            | Self::Control(_) => {
-                Posted::Ordinary
-            }
+            | Self::Control(_) => Posted::Ordinary,
             Self::Dataserver(post) => {
                 if post.other_script {
                     Posted::OtherAnswer
