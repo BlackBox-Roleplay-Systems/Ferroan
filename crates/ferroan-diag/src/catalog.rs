@@ -407,6 +407,11 @@ pub const PARCEL_UPDATE_TEXT: &str = "parcel.update-text";
 /// first two; the sim name's bound is Ferroan's cut where the pin writes the
 /// whole text under a truncating length byte (TB354).
 pub const PARCEL_INFO_TEXT: &str = "parcel.info-text";
+/// The rule the divide's metre walk runs under (Q649): the packet's four
+/// bounds inside the region, so the walk visits at most the region's square
+/// metres. The refusal reports the four bounds measured and the count that
+/// broke the rule.
+pub const PARCEL_DIVIDE_WALK: &str = "parcel.divide-walk";
 pub const OAR_OWNER_LOOKUPS: &str = "oar.owner-lookups";
 pub const OAR_PARCELS: &str = "oar.parcels";
 pub const OAR_PARCEL_XML_BYTES: &str = "oar.parcel-xml-bytes";

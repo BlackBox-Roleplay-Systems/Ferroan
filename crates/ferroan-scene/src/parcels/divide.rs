@@ -61,6 +61,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use ferroan_diag::{Kind, PARCEL_DIVIDE_WALK};
 use uuid::Uuid;
 
 use crate::client_flags::PermissionMode;
@@ -223,16 +224,27 @@ impl ParcelMap {
         // grid counting fours. No cap of Ferroan's sits on top of the region's
         // side: a span cap would refuse divides the pin admits, and the pin
         // walks the same selection at the same cost, so `terrain.edge` is the
-        // whole of the bound.
+        // whole of the bound. The refusal itself reports `parcel.divide-walk`
+        // under the rule convention — the four bounds measured, the count that
+        // broke the rule — so a refused divide leaves a readout where the
+        // pin's walk catch leaves silence.
         //
         // The start-point read above put west and south inside already; the
-        // four terms are the whole rectangle in one predicate.
+        // four terms are the whole rectangle in one predicate, counted rather
+        // than short-circuited so the readout carries how many broke it.
         let (size_x, size_y) = shape(self)?;
-        if i64::from(west) < 0
-            || i64::from(south) < 0
-            || i64::from(east) > size_x
-            || i64::from(north) > size_y
-        {
+        let outside = usize::from(i64::from(west) < 0)
+            + usize::from(i64::from(south) < 0)
+            + usize::from(i64::from(east) > size_x)
+            + usize::from(i64::from(north) > size_y);
+        if outside > 0 {
+            ferroan_diag::refuse(
+                PARCEL_DIVIDE_WALK,
+                Kind::Hard,
+                4,
+                outside as u64,
+                "parcel-divide",
+            );
             return None;
         }
 
