@@ -2465,7 +2465,11 @@ mod tests {
             Some(pin),
             "{command} ran at another pin"
         );
-        assert_eq!(dump["region"].as_str(), Some(region), "{command} read another region");
+        assert_eq!(
+            dump["region"].as_str(),
+            Some(region),
+            "{command} read another region"
+        );
         dump
     }
 
@@ -2584,7 +2588,12 @@ mod tests {
             .await
             .unwrap();
         let feed = attach_open_viewer(&frame, viewer, "Re", "Open").await;
-        frame.send_region_info_to_all().unwrap().wait().await.unwrap();
+        frame
+            .send_region_info_to_all()
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
         take_one_region_info(&feed)
     }
 
@@ -2713,7 +2722,10 @@ mod tests {
         let redirect_x: i32 = flags_number(&flags, "redirectGridX").parse().unwrap();
         let redirect_y: i32 = flags_number(&flags, "redirectGridY").parse().unwrap();
         let billable: f32 = flags_number(&flags, "billableFactor").parse().unwrap();
-        assert_eq!(after.region_info.region_flags, region_flags, "the flags word");
+        assert_eq!(
+            after.region_info.region_flags, region_flags,
+            "the flags word"
+        );
         assert_eq!(after.region_info.sim_access, sim_access);
         assert_eq!(after.region_info.max_agents, max_agents);
         assert_eq!(after.region_info2.max_agents32, max_agents32);
@@ -2759,28 +2771,61 @@ mod tests {
 
         // Ferroan's reader sees the same row: every field the packet carries.
         let row = reopen_row(&connection, region).await;
-        assert_eq!(row.block_terraform, dump["block_terraform"].as_bool().unwrap());
+        assert_eq!(
+            row.block_terraform,
+            dump["block_terraform"].as_bool().unwrap()
+        );
         assert_eq!(row.block_fly, dump["block_fly"].as_bool().unwrap());
         assert_eq!(row.allow_damage, dump["allow_damage"].as_bool().unwrap());
-        assert_eq!(row.restrict_pushing, dump["restrict_pushing"].as_bool().unwrap());
-        assert_eq!(row.allow_land_resell, dump["allow_land_resell"].as_bool().unwrap());
+        assert_eq!(
+            row.restrict_pushing,
+            dump["restrict_pushing"].as_bool().unwrap()
+        );
+        assert_eq!(
+            row.allow_land_resell,
+            dump["allow_land_resell"].as_bool().unwrap()
+        );
         assert_eq!(
             row.allow_land_join_divide,
             dump["allow_land_join_divide"].as_bool().unwrap()
         );
-        assert_eq!(row.block_show_in_search, dump["block_show_in_search"].as_bool().unwrap());
+        assert_eq!(
+            row.block_show_in_search,
+            dump["block_show_in_search"].as_bool().unwrap()
+        );
         assert_eq!(row.sandbox, dump["sandbox"].as_bool().unwrap());
         assert_eq!(row.casino, dump["casino"].as_bool().unwrap());
-        assert_eq!(row.god_block_search, dump["god_block_search"].as_bool().unwrap());
-        assert_eq!(row.disable_scripts, dump["disable_scripts"].as_bool().unwrap());
-        assert_eq!(row.disable_collisions, dump["disable_collisions"].as_bool().unwrap());
-        assert_eq!(row.disable_physics, dump["disable_physics"].as_bool().unwrap());
-        assert_eq!(row.agent_limit, dump["agent_limit"].as_i64().unwrap() as i32);
+        assert_eq!(
+            row.god_block_search,
+            dump["god_block_search"].as_bool().unwrap()
+        );
+        assert_eq!(
+            row.disable_scripts,
+            dump["disable_scripts"].as_bool().unwrap()
+        );
+        assert_eq!(
+            row.disable_collisions,
+            dump["disable_collisions"].as_bool().unwrap()
+        );
+        assert_eq!(
+            row.disable_physics,
+            dump["disable_physics"].as_bool().unwrap()
+        );
+        assert_eq!(
+            row.agent_limit,
+            dump["agent_limit"].as_i64().unwrap() as i32
+        );
         assert_eq!(row.object_bonus, dump["object_bonus"].as_f64().unwrap());
         assert_eq!(row.maturity, dump["maturity"].as_i64().unwrap() as i32);
         assert_eq!(row.water_height, dump["water_height"].as_f64().unwrap());
-        assert_eq!(row.terrain_raise_limit, dump["terrain_raise_limit"].as_f64().unwrap());
-        assert_eq!(row.terrain_lower_limit, dump["terrain_lower_limit"].as_f64().unwrap());
+        assert_eq!(
+            row.terrain_raise_limit,
+            dump["terrain_raise_limit"].as_f64().unwrap()
+        );
+        assert_eq!(
+            row.terrain_lower_limit,
+            dump["terrain_lower_limit"].as_f64().unwrap()
+        );
         // The decoy survived its setters and the round trip (the Q225
         // oracle's own assertion), so these are the decoy's numbers and not
         // clamped or defaulted ones.
@@ -2800,7 +2845,10 @@ mod tests {
         let terrain_lower: f32 = flags_number(&flags, "terrainLowerLimit").parse().unwrap();
         let estate_id: u32 = flags_number(&flags, "estateID").parse().unwrap();
         let parent_estate_id: u32 = flags_number(&flags, "parentEstateID").parse().unwrap();
-        assert_eq!(packet.region_info.region_flags, region_flags, "the flags word");
+        assert_eq!(
+            packet.region_info.region_flags, region_flags,
+            "the flags word"
+        );
         assert_eq!(
             packet.region_info.sim_access, sim_access,
             "maturity 18 is access level 0"

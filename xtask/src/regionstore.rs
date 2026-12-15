@@ -1190,7 +1190,9 @@ pub fn reopen() -> ExitCode {
                 print!("{stdout}");
                 ExitCode::SUCCESS
             } else {
-                eprintln!("{LABEL}: the reopen proofs did not run — their output lacks a test's own line, a run sentinel or the two-pass count:");
+                eprintln!(
+                    "{LABEL}: the reopen proofs did not run — their output lacks a test's own line, a run sentinel or the two-pass count:"
+                );
                 eprint!("{stdout}");
                 ExitCode::FAILURE
             }
