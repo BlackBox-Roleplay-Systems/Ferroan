@@ -18980,9 +18980,9 @@ impl Scene {
     ///
     /// The write is the session's two maps under the owner's entry
     /// (1611-1622), replaced per key, which is [`crate::bot::OutfitStore::store_outfit`].
-    /// Ferroan bounds the name before the fold and the maps take it, as the bot
-    /// create door does, and reports that bound under this door's route; the pin
-    /// reads no cap.
+    /// Ferroan bounds the name before the fold and the maps take it, and bounds
+    /// the number of entries the owner holds, as the bot create door does and
+    /// reporting both under this door's route; the pin reads no cap on either.
     fn save_outfit(&mut self, owner: Uuid, name: &[u8], function: &'static str) -> SceneAnswer {
         let name = String::from_utf8_lossy(name).into_owned();
         if !self.presence_is_root(owner) {
@@ -19000,25 +19000,29 @@ impl Scene {
             // wrong appearance rather than a refused save.
             return Self::null_key_answer();
         };
-        // The bound the create door charges (`BotManager.cs` 323-327's hash input
-        // and 1611-1622's map keys), under this door's own route so the readout
-        // names the call that hit it. `store_outfit` charges the same bound with
-        // the create route, so the check here runs first and its answer is the
-        // one the region reports.
+        // The two bounds the create door charges (`BotManager.cs` 323-327's hash
+        // input and 1611-1622's map keys, whose number the pin reads no cap on),
+        // each under this door's own route so the readout names the call that hit
+        // it. `store_outfit` charges both with the create route, so the checks
+        // here run first and their answer is the one the region reports.
         if !crate::bot::outfit_name_within_bound(&name, crate::bot::SAVE_ROUTE) {
             return Self::null_key_answer();
         }
-        // `store_outfit` refuses only on that bound, which passed, so its answer
-        // cannot be false here; the branch keeps the call honest rather than
-        // dropping a value the pin's `out reason` never carries.
+        let key = crate::bot::outfit_key(owner, &name);
+        if !self
+            .bots
+            .outfits()
+            .outfit_entries_within_bound(owner, key, crate::bot::SAVE_ROUTE)
+        {
+            return Self::null_key_answer();
+        }
+        // `store_outfit` refuses only on the two bounds, which passed, so its
+        // answer cannot be false here; the branch keeps the call honest rather
+        // than dropping a value the pin's `out reason` never carries.
         if !self.bots.outfits_mut().store_outfit(owner, &name, look) {
             return Self::null_key_answer();
         }
-        SceneAnswer::Value(SceneValue::Key(
-            crate::bot::outfit_key(owner, &name)
-                .to_string()
-                .into_bytes(),
-        ))
+        SceneAnswer::Value(SceneValue::Key(key.to_string().into_bytes()))
     }
 
     /// `llGetObjectDetails` (Q496): `LSLSystemAPI.cs` 11418-11489, with the

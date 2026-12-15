@@ -183,6 +183,16 @@ pub const NPC_NAME_BYTES: &str = "region.npc-name-bytes";
 /// there, `Util.cs` 2880-2883). Charged before the name is folded, hashed or
 /// kept, under the route `bot.create`.
 pub const BOT_OUTFIT_NAME_BYTES: &str = "region.bot-outfit-name-bytes";
+/// Outfit entries one owner may hold in the region's bot session (Q515). The
+/// name bound above bounds each entry's text and not their number, and the pin
+/// reads no count cap at all: `BotManager.cs` 1611-1622 inserts under the owner's
+/// entry for the folded key with no test on how many it holds, so a script that
+/// varies the name grows both maps and a copy of the owner's look with every
+/// entry. 1024 is the class `region.bot-nav-points` keeps and is far past any
+/// avatar's wardrobe. An owner already holding the key is replacing an entry and
+/// is never refused. Charged before the write, under the route `bot.create` by
+/// the store and `bot.save-appearance` by the two `os*SaveAppearance` doors.
+pub const BOT_OUTFIT_ENTRIES: &str = "region.bot-outfit-entries";
 /// Waypoints one `SetBotNavigationPoints` call may carry (Q634). The pin reads
 /// no cap: `BotManager.cs` 628 keeps the list as given and the nav poll walks
 /// it (749–837). The parallel travel-mode list (629, read per index at

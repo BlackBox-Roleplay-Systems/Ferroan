@@ -553,6 +553,19 @@ fn outfit_names(frame: &TerrainFrame, owner: Uuid) -> Vec<String> {
         .expect("the frame answered the store")
 }
 
+/// The counter reading the limit-counter assertions takes, so a process-global
+/// counter is read across the lock (`crate::parcels::limits_lock`), as `bot.rs`'s
+/// own bound tests read it.
+fn limit_hits(id: &str) -> u64 {
+    let prefix = format!("ferroan_limit_hits_total{{limit=\"{id}\",action=\"refuse\"}} ");
+    for line in ferroan_diag::metrics().lines() {
+        if let Some(rest) = line.strip_prefix(&prefix) {
+            return rest.parse().expect("the counter is a number");
+        }
+    }
+    0
+}
+
 /// One section's full drive and compare: the frame on the section's own ini, the
 /// recorded owner and seated avatars, the script the recording's hash names, the
 /// says and then the state and status.
@@ -1237,6 +1250,101 @@ fn a_presence_that_has_not_arrived_is_the_pins_child_agent() {
         outfit_names(&frame, owner),
         vec!["OUTFIT".to_owned()],
         "the arrived seat's two writes did not leave the fold's last name"
+    );
+}
+
+#[test]
+fn an_unparseable_agent_key_answers_the_all_zeros_key_with_no_shout() {
+    // The pin's first refusal is `!UUID.TryParse(avatarKey, out agentId)`, which
+    // answers `UUID.Zero.ToString()` with no shout (`LSLSystemAPI.cs`
+    // 12201-12202). A script cannot reach it — the first argument is declared
+    // `key` (`Defaults.cs` 6859, read through `ConvToString` at
+    // `SyscallShim.cs` 7414) so LSL hands the body a UUID-formatted text or the
+    // engine's own nil — but Ferroan's binding reads the argument as text and its
+    // handler parses it, so the branch is reachable from a direct drive and is
+    // driven here rather than left as an untested refusal. The undelayed shape is
+    // what tells it from the presence refusal beside it: an agent that parses and
+    // is not seated answers `ValueDelayed` with the shout at 12204.
+    let ini = "[Startup]\nphysics = Jolt\n[OSSL]\nOSFunctionThreatLevel = VeryHigh\n";
+    let owner = Uuid::parse_str(SAVE_APPEARANCE_OWNER).expect("the owner");
+    let avatar = Uuid::parse_str(SAVE_APPEARANCE_AVATAR).expect("the avatar");
+    let frame = save_appearance_frame(ini, owner);
+    seat(&frame, avatar);
+
+    for text in ["not-a-key", "", "00000000-0000-0000-0000-00000000000"] {
+        match save_appearance_call(&frame, text, "outfit") {
+            SceneAnswer::Value(SceneValue::Key(key)) => assert_eq!(
+                String::from_utf8_lossy(&key),
+                NULL_KEY_TEXT,
+                "the unparseable key {text:?} answered a key of its own"
+            ),
+            other => panic!(
+                "the unparseable key {text:?} answered {other:?}, not the undelayed all-zeros key"
+            ),
+        }
+    }
+    assert_eq!(
+        outfit_names(&frame, avatar).len(),
+        0,
+        "an unparseable key stored an outfit"
+    );
+}
+
+#[test]
+fn the_entry_cap_refuses_at_the_door_and_reports_it() {
+    // The pin reads no count cap: `BotManager.cs` 1611-1622 inserts under the
+    // owner's entry for the folded key with no test on how many it already
+    // holds, so a script that varies the name grows both maps and a copy of the
+    // owner's look with every entry. Ferroan charges `region.bot-outfit-entries`
+    // before the write, under this door's route, and the refusal is the
+    // all-zeros key the pin answers on its own reason. Driven through the door
+    // and not through the store, because the claim is about the call a script can
+    // make: the cap's own entries are silent and stored, the one past it answers
+    // the all-zeros key, reports once, and leaves the store as it was.
+    let ini = "[Startup]\nphysics = Jolt\n[OSSL]\nOSFunctionThreatLevel = VeryHigh\n";
+    let owner = Uuid::parse_str(SAVE_APPEARANCE_OWNER).expect("the owner");
+    let avatar = Uuid::parse_str(SAVE_APPEARANCE_AVATAR).expect("the avatar");
+    let frame = save_appearance_frame(ini, owner);
+    seat(&frame, avatar);
+    let _lock = crate::parcels::limits_lock();
+    let before = limit_hits(ferroan_diag::BOT_OUTFIT_ENTRIES);
+
+    let cap = crate::bot::OUTFIT_ENTRIES_CAP;
+    for index in 0..cap {
+        let name = format!("outfit-{index}");
+        let answer = save_appearance_call(&frame, SAVE_APPEARANCE_AVATAR, &name);
+        assert!(
+            matches!(answer, SceneAnswer::Value(SceneValue::Key(_))),
+            "entry {index} of {cap} answered {answer:?}, not a key"
+        );
+    }
+    assert_eq!(
+        limit_hits(ferroan_diag::BOT_OUTFIT_ENTRIES),
+        before,
+        "the cap's own entries are silent"
+    );
+    assert_eq!(outfit_names(&frame, avatar).len(), cap);
+
+    let over = format!("outfit-{cap}");
+    match save_appearance_call(&frame, SAVE_APPEARANCE_AVATAR, &over) {
+        SceneAnswer::Value(SceneValue::Key(key)) => assert_eq!(
+            String::from_utf8_lossy(&key),
+            NULL_KEY_TEXT,
+            "the entry past the cap answered a key of its own"
+        ),
+        other => {
+            panic!("the entry past the cap answered {other:?}, not the undelayed all-zeros key")
+        }
+    }
+    assert_eq!(
+        limit_hits(ferroan_diag::BOT_OUTFIT_ENTRIES),
+        before + 1,
+        "the breach reports once"
+    );
+    assert_eq!(
+        outfit_names(&frame, avatar).len(),
+        cap,
+        "the refused write stored an entry"
     );
 }
 

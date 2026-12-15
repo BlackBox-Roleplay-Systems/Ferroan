@@ -135,6 +135,20 @@ pub(crate) const SAVE_ROUTE: &str = "bot.save-appearance";
 /// is hashed or kept, as [`crate::npc::NAME_BYTES`] is at the NPC create.
 pub(crate) const OUTFIT_NAME_BYTES: usize = 255;
 
+/// Outfit entries one owner may hold in the store (Q515,
+/// `region.bot-outfit-entries`). The name bound above bounds each entry's text
+/// and not their number, and the pin reads no count cap at all:
+/// `BotManager.cs` 1611-1622 inserts under the owner's entry for the folded key
+/// with no test on how many it holds, so a script that varies the name — up to
+/// [`OUTFIT_NAME_BYTES`] each — grows both maps and a copy of the owner's look
+/// with every entry. 1024 is the class [`NAV_POINTS_CAP`] keeps, a hundred times
+/// past any avatar's wardrobe, and it bounds the store at a number the pin's own
+/// listing (`GetBotOutfitsByOwner` 1693-1702, which answers the owner's names as
+/// a list) would still carry whole. Charged before the write, under
+/// [`CREATE_ROUTE`] by the store and [`SAVE_ROUTE`] by the save doors, as the
+/// name bound is.
+pub(crate) const OUTFIT_ENTRIES_CAP: usize = 1024;
+
 /// `string.ToLowerInvariant()`, written as a per-code-point simple mapping:
 /// lower one `char` at a time and keep the character when its lowercase is not
 /// exactly one `char`.
@@ -675,10 +689,10 @@ impl OutfitStore {
     /// create's outfit branch was reachable only from a test. Q515's
     /// `save_outfit` is the first production caller, reached through the pin's
     /// `SaveOutfitToDatabase` (1594-1625) by the four `os*SaveAppearance` forms,
-    /// and it charges the bound itself under [`SAVE_ROUTE`] before this runs so
-    /// the report names the door that hit it. The answer is whether the entry was
-    /// stored, the shape the pin's `out reason` gives; the bound is the same one
-    /// the create door charges and reports under [`CREATE_ROUTE`].
+    /// and it charges the bounds themselves under [`SAVE_ROUTE`] before this runs
+    /// so the report names the door that hit it. The answer is whether the entry
+    /// was stored, the shape the pin's `out reason` gives; both bounds are the
+    /// ones the create door charges and reports under [`CREATE_ROUTE`].
     pub fn store_outfit(
         &mut self,
         owner: Uuid,
@@ -689,6 +703,9 @@ impl OutfitStore {
             return false;
         }
         let key = outfit_key(owner, outfit_name);
+        if !self.outfit_entries_within_bound(owner, key, CREATE_ROUTE) {
+            return false;
+        }
         self.appearances
             .entry(owner)
             .or_default()
@@ -697,6 +714,29 @@ impl OutfitStore {
             .entry(owner)
             .or_default()
             .insert(key, outfit_name.to_string());
+        true
+    }
+
+    /// Whether `owner` may take one more entry (Q515,
+    /// `region.bot-outfit-entries`). An owner already holding `key` is replacing
+    /// an entry and not adding one, so the cap never refuses a re-save under a
+    /// name the store already holds — which is the fold's own shape, two names
+    /// differing only in case being one entry. The count reported is the entries
+    /// held, as [`NAV_POINTS_CAP`]'s refusal reports the length that breached.
+    pub(crate) fn outfit_entries_within_bound(&self, owner: Uuid, key: Uuid, route: &str) -> bool {
+        let entries = self.appearances.get(&owner);
+        let held = entries.is_some_and(|map| map.contains_key(&key));
+        let count = entries.map_or(0, |map| map.len());
+        if !held && count >= OUTFIT_ENTRIES_CAP {
+            ferroan_diag::refuse(
+                ferroan_diag::BOT_OUTFIT_ENTRIES,
+                ferroan_diag::Kind::Hard,
+                OUTFIT_ENTRIES_CAP as u64,
+                count as u64,
+                route,
+            );
+            return false;
+        }
         true
     }
 }
@@ -1116,6 +1156,82 @@ mod tests {
             limit_hits(ferroan_diag::BOT_OUTFIT_NAME_BYTES),
             before + 2,
             "the write charges the same bound"
+        );
+    }
+
+    /// The entry cap (Q515, `region.bot-outfit-entries`): the pin reads no count
+    /// at all, so a script that varies the name grows both maps and a copy of the
+    /// owner's look with every entry. The owner's own entries fill to the cap and
+    /// the one past it is refused and reported once per refusal; a re-save under
+    /// a name the store already holds replaces an entry and is never refused,
+    /// which is the fold's shape, two spellings of one key being one entry; and
+    /// another owner's entries are not this owner's count.
+    #[test]
+    fn the_outfit_entry_cap_refuses_past_the_cap_and_reports_it() {
+        let _lock = crate::parcels::limits_lock();
+        let before = limit_hits(ferroan_diag::BOT_OUTFIT_ENTRIES);
+        let mut store = OutfitStore::new();
+        let owner = Uuid::new_v4();
+        let stranger = Uuid::new_v4();
+        for index in 0..OUTFIT_ENTRIES_CAP {
+            let name = format!("outfit-{index}");
+            assert!(
+                store.store_outfit(owner, &name, empty_appearance()),
+                "entry {index} was refused inside the cap"
+            );
+        }
+        assert_eq!(
+            limit_hits(ferroan_diag::BOT_OUTFIT_ENTRIES),
+            before,
+            "the cap's own entries are silent"
+        );
+        assert_eq!(store.names(owner).len(), OUTFIT_ENTRIES_CAP);
+
+        // A key the owner already holds is a replacement, not an addition.
+        assert!(
+            store.outfit_entries_within_bound(owner, outfit_key(owner, "outfit-0"), SAVE_ROUTE),
+            "a key the owner already holds is a replacement"
+        );
+        assert!(store.store_outfit(owner, "OUTFIT-0", empty_appearance()));
+        assert_eq!(
+            store.names(owner).len(),
+            OUTFIT_ENTRIES_CAP,
+            "the fold's replacement added an entry"
+        );
+
+        // The one past it is refused, and reports once under the route named.
+        assert!(!store.outfit_entries_within_bound(
+            owner,
+            outfit_key(owner, "outfit-cap"),
+            SAVE_ROUTE
+        ));
+        assert_eq!(
+            limit_hits(ferroan_diag::BOT_OUTFIT_ENTRIES),
+            before + 1,
+            "the breach reports once"
+        );
+        assert!(!store.store_outfit(
+            owner,
+            &format!("outfit-{}", OUTFIT_ENTRIES_CAP),
+            empty_appearance()
+        ));
+        assert_eq!(
+            limit_hits(ferroan_diag::BOT_OUTFIT_ENTRIES),
+            before + 2,
+            "the write charges the same cap"
+        );
+        assert_eq!(
+            store.names(owner).len(),
+            OUTFIT_ENTRIES_CAP,
+            "the refused write left the store as it was"
+        );
+
+        // Another owner's entries are not this owner's count.
+        assert!(store.store_outfit(stranger, "outfit-0", empty_appearance()));
+        assert_eq!(
+            limit_hits(ferroan_diag::BOT_OUTFIT_ENTRIES),
+            before + 2,
+            "a second owner is silent"
         );
     }
 
