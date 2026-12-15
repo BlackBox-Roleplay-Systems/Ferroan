@@ -363,6 +363,162 @@ pub const POST_KEY_BYTES: usize = 64;
 /// `script.remote-data-post-bytes` before the copy.
 pub const POST_DATA_BYTES: usize = 8192;
 
+/// The nine object events a touch or a collision post carries (Q272, P4.20).
+/// Phlox raises them from three doors: the region's grab path posts
+/// `touch_start`, `touch` (a grab update, which the scheduler may fold) and
+/// `touch_end` (`PhloxEngine.cs` 1115-1156 at Pin10 `7dbaf74dd6`, the posts
+/// at 1126, 1144 and 1155); the scene's collision triggers post the three
+/// collision kinds with the filtered collider count (1229-1247); and the
+/// land triggers post the three land kinds with the ground position and the
+/// empty detect array (1292-1310). The engine's event table declares the
+/// nine handlers (`builtins.txt` 1615-1623 at the pinned slua), and the
+/// engine's own event numbers — the `LSLEvent` indices in
+/// `LSLBuiltins.h`'s `LUAU_LSL_EVENTS`, `touch_start` third — are what the
+/// head crosses the boundary with ([`ObjectEvent::index`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ObjectEvent {
+    /// `touch_start`: the region's grab path's first post (1125).
+    TouchStart,
+    /// `touch`: the `touch()` repeat's post, or a grab update the scheduler
+    /// did not fold (1144, the scheduler's fire at
+    /// `PhloxExecutionScheduler.cs` 1609-1620).
+    Touch,
+    /// `touch_end`: the region's degrab post (1155).
+    TouchEnd,
+    /// `collision_start` (1233).
+    CollisionStart,
+    /// `collision` (1240).
+    Collision,
+    /// `collision_end` (1247).
+    CollisionEnd,
+    /// `land_collision_start` (1295).
+    LandCollisionStart,
+    /// `land_collision` (1302).
+    LandCollision,
+    /// `land_collision_end` (1309).
+    LandCollisionEnd,
+}
+
+impl ObjectEvent {
+    /// The engine's event index: the `LSLEvent` number the head carries
+    /// (3 `touch_start` through 11 `land_collision_end`,
+    /// `LSLBuiltins.h`'s `LUAU_LSL_EVENTS` in file order from 1). The C
+    /// boundary refuses an index outside the nine. Constant so the handler
+    /// mask's touch bit can name the same index (Q272).
+    pub const fn index(self) -> i32 {
+        match self {
+            Self::TouchStart => 3,
+            Self::Touch => 4,
+            Self::TouchEnd => 5,
+            Self::CollisionStart => 6,
+            Self::Collision => 7,
+            Self::CollisionEnd => 8,
+            Self::LandCollisionStart => 9,
+            Self::LandCollision => 10,
+            Self::LandCollisionEnd => 11,
+        }
+    }
+
+    /// The event's name as the recording's trace spells it: the Phlox event
+    /// type the tap's `Done.Type` prints (`SupportedEventList.Events`'
+    /// names, which the harness's `EventTap.Log` writes).
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::TouchStart => "TOUCH_START",
+            Self::Touch => "TOUCH",
+            Self::TouchEnd => "TOUCH_END",
+            Self::CollisionStart => "COLLISION_START",
+            Self::Collision => "COLLISION",
+            Self::CollisionEnd => "COLLISION_END",
+            Self::LandCollisionStart => "LAND_COLLISION_START",
+            Self::LandCollision => "LAND_COLLISION",
+            Self::LandCollisionEnd => "LAND_COLLISION_END",
+        }
+    }
+
+    /// True for the three land kinds: the vector argument and the empty
+    /// detect array (`PhloxEngine.cs` 1292-1310 post `detobj.posVector` with
+    /// `s_emptyDetectParams`).
+    pub fn is_land(self) -> bool {
+        matches!(
+            self,
+            Self::LandCollisionStart | Self::LandCollision | Self::LandCollisionEnd
+        )
+    }
+
+    /// True for the three touch kinds: the state machine the pin's scheduler
+    /// keeps beside the queue (`CheckAndResetTouchWait`,
+    /// `PhloxExecutionScheduler.cs` 1634-1668) acts on them.
+    pub fn is_touch(self) -> bool {
+        matches!(self, Self::TouchStart | Self::Touch | Self::TouchEnd)
+    }
+}
+
+/// One posted object event and the data it carries (Q272): the event, the
+/// ground position the three land kinds post, and the detect records the
+/// event rides — one for a touch, the collider records for a collision, the
+/// empty array for a land event (`PhloxEngine.cs` 1214's
+/// `s_emptyDetectParams`, the land posts at 1292-1310).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ObjectPost {
+    /// The event the pin's subscription raises.
+    pub event: ObjectEvent,
+    /// True for a grab update posted as a `touch`: the scheduler decides at
+    /// dispatch whether it is data on the repeat already waiting or an event
+    /// of its own (`PostGrabUpdate`, `PhloxExecutionScheduler.cs` 762-770;
+    /// `FoldGrabUpdate`, 1691-1699).
+    pub grab_update: bool,
+    /// The ground position the land kinds post as their only argument
+    /// (`detobj.posVector`, `PhloxEngine.cs` 1292-1310). Zero for the other
+    /// six, which post the count.
+    pub pos: [f32; 3],
+    /// The detect records the event carries: `DetectVariables[]` on Phlox's
+    /// `PostedEvent` (`PostedEvent.cs` 22), filled by `ConvertDetectParams`
+    /// (`PhloxEngine.cs` 2477-2510) from what the grab path or the physics
+    /// dispatch saw.
+    pub detect: DetectVars,
+}
+
+impl ObjectPost {
+    /// The integer argument the engine posts with the event: the detect
+    /// record count. The pin posts the touch kinds with their one record's
+    /// count (`PostTouchEvent`'s `new object[] { 1 }`,
+    /// `PhloxEngine.cs` 1189-1190; `GrabUpdateParams`' the same, 1193-1196)
+    /// and the collision kinds with the filtered collider count
+    /// (`new object[] { det.Length }`, the posts at 1233, 1240 and 1247).
+    /// The land kinds post the position and no count; zero is that
+    /// argument's stand-in, which the drive never pushes for them.
+    pub fn count(&self) -> i32 {
+        if self.event.is_land() {
+            0
+        } else {
+            // The record count is at [`POST_DETECT_RECORDS`], refused past
+            // it before the copy, so the cast cannot overflow.
+            i32::try_from(self.detect.len()).unwrap_or(i32::MAX)
+        }
+    }
+}
+
+/// The detect records one touch or collision post may carry (Q272).
+/// Ferroan's own bound, not the pin's: `FilteredColliders` builds one record
+/// per collider with no cap (`PhloxEngine.cs` 1257-1276), and the touch posts
+/// carry one. The number is the crate's per-event count convention — the
+/// listen cap, the lane's event cap and the permission log's all ride 64 —
+/// and it sits above every count the recording and the pin's own dispatch
+/// produce for one prim. A post past it is refused before the copy and
+/// reported under `script.object-post-detect`.
+pub const POST_DETECT_RECORDS: usize = 64;
+
+/// The cap on the texts one detect record carries (Q272), as Ferroan's own
+/// bounds: the key, owner and group at [`POST_KEY_BYTES`] — UUID text on
+/// every path that fills them (`ConvertDetectParams` stores `Key.ToString()`,
+/// `Owner.ToString()` and `Group.ToString()`, `PhloxEngine.cs` 2486-2490) —
+/// and the name at [`POST_NAME_BYTES`], the pin's chat name field the agent
+/// name and the prim name already ride under. A longer field refuses the
+/// whole post before the copy, under `script.object-post-detect`.
+pub const POST_DETECT_KEY_BYTES: usize = POST_KEY_BYTES;
+pub const POST_DETECT_NAME_BYTES: usize = POST_NAME_BYTES;
+
 /// The two values one posted `dataserver` event carries: the query key and
 /// the answer's text, as the region's notecard fan-out posts them to every
 /// script of the prim once a fetch answer lands (`PostDataserverToPrim`,
@@ -400,9 +556,10 @@ pub const POST_DATASERVER_BYTES: usize = 1024 * 1024;
 
 /// One event posted to a held session's queue: a fired timer's `TIMER`, a
 /// listen event with its four arguments, a `remote_data` event with the
-/// module's five (Q443), or a `dataserver` event with the query key and the
-/// answer's text (Q375).
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// module's five (Q443), a touch or collision event with its detect records
+/// (Q272), or a `dataserver` event with the query key and the answer's text
+/// (Q375).
+#[derive(Clone, Debug, PartialEq)]
 pub enum SessionPost {
     /// The `timer` a fired timer wake posts (`PhloxExecutionScheduler.cs`
     /// 1591-1596), with no arguments.
@@ -413,6 +570,10 @@ pub enum SessionPost {
     /// reads (Q443): the module's pump posts the drained requests and answers,
     /// and the open's own body posts the opened channel.
     RemoteData(RemoteDataPost),
+    /// A touch or collision event, with the detect records it rides
+    /// (Q272): the grab path's posts, the collision triggers' posts and the
+    /// `touch()` repeat a fired touch wake posts.
+    Object(ObjectPost),
     /// A `dataserver` event, with the values its `dataserver()` handler
     /// reads (Q375): the region's notecard fan-out posts the fetch answer to
     /// every script of the prim, the asker's copy ordinary and the others'
@@ -423,14 +584,14 @@ pub enum SessionPost {
 
 impl SessionPost {
     /// The admission kind Phlox queues this event under: `timer` is an
-    /// overflow kind, a listen event, a `remote_data` event and the asker's
-    /// own `dataserver` copy ordinary ones, and a `dataserver` copy marked
-    /// as another script's answer the other-answer kind the half-depth
-    /// pre-check drops (`PhloxExecutionScheduler.cs` 1787, 1822).
+/// overflow kind, a listen event, a `remote_data` event, an object event and
+/// the asker's own `dataserver` copy ordinary ones, and a `dataserver` copy
+/// marked as another script's answer the other-answer kind the half-depth
+/// pre-check drops (`PhloxExecutionScheduler.cs` 1787, 1822).
     fn posted(&self) -> Posted {
         match self {
             Self::Timer => Posted::Timer,
-            Self::Listen(_) | Self::RemoteData(_) => Posted::Ordinary,
+            Self::Listen(_) | Self::RemoteData(_) | Self::Object(_) => Posted::Ordinary,
             Self::Dataserver(post) => {
                 if post.other_script {
                     Posted::OtherAnswer
@@ -444,19 +605,21 @@ impl SessionPost {
 
 /// The payload beside a [`PostedQueue`] kind, in the queue's parallel deque.
 /// A timer's slot holds none.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 enum PostPayload {
     /// A listen event's four arguments.
     Listen(ListenPost),
     /// A `remote_data` event's five values (Q443).
     Remote(RemoteDataPost),
+    /// A touch or collision event with its detect records (Q272).
+    Object(ObjectPost),
     /// A `dataserver` event's two values (Q375).
     Dataserver(DataserverPost),
 }
 
 /// The front of a [`PostedQueue`], by reference: what one drive is handed to
 /// deliver.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum PostRef<'a> {
     /// A fired timer's `TIMER`, with no arguments.
     Timer,
@@ -464,6 +627,8 @@ pub enum PostRef<'a> {
     Listen(&'a ListenPost),
     /// A `remote_data` event, with its five values (Q443).
     RemoteData(&'a RemoteDataPost),
+    /// A touch or collision event, with its detect records (Q272).
+    Object(&'a ObjectPost),
     /// A `dataserver` event, with its two values (Q375).
     Dataserver(&'a DataserverPost),
 }
@@ -474,14 +639,16 @@ pub enum PostRef<'a> {
 /// `script.event-retain` readouts), and a posted event's arguments ride a
 /// parallel deque kept in lockstep, so every operation moves both or neither:
 /// a `Timer` kind's slot holds no payload, a `Listen` kind's holds the
-/// listen's arguments, a `RemoteData` kind's holds the event's values and a
+/// listen's arguments, a `RemoteData` kind's holds the event's values, an
+/// `Object` kind's holds the event's detect records (Q272) and a
 /// `Dataserver` kind's holds the query key and the answer's text (Q375).
 ///
 /// This is the queue a fired timer's `TIMER` waits in while its script sleeps
 /// and a listen event waits in while its script is busy (P4.6), the queue a
-/// `remote_data` event waits in the same way (Q443), and the queue a
-/// `dataserver` answer waits in while its script sleeps on the reader's own
-/// pause (Q375). Delivery takes the front, as that queue runs.
+/// `remote_data` event waits in the same way (Q443), the queue a touch or
+/// collision event waits in while its script sleeps or runs (Q272), and the
+/// queue a `dataserver` answer waits in while its script sleeps on the
+/// reader's own pause (Q375). Delivery takes the front, as that queue runs.
 #[derive(Debug, Default)]
 pub struct PostedQueue {
     kinds: EventQueue,
@@ -513,6 +680,7 @@ impl PostedQueue {
             Some(None) => Some(PostRef::Timer),
             Some(Some(PostPayload::Listen(listen))) => Some(PostRef::Listen(listen)),
             Some(Some(PostPayload::Remote(remote))) => Some(PostRef::RemoteData(remote)),
+            Some(Some(PostPayload::Object(object))) => Some(PostRef::Object(object)),
             Some(Some(PostPayload::Dataserver(ds))) => Some(PostRef::Dataserver(ds)),
             None => None,
         }
@@ -528,6 +696,7 @@ impl PostedQueue {
             SessionPost::Timer => None,
             SessionPost::Listen(listen) => Some(PostPayload::Listen(listen)),
             SessionPost::RemoteData(remote) => Some(PostPayload::Remote(remote)),
+            SessionPost::Object(object) => Some(PostPayload::Object(object)),
             SessionPost::Dataserver(ds) => Some(PostPayload::Dataserver(ds)),
         };
         self.payloads.push_back(payload);
@@ -542,8 +711,21 @@ impl PostedQueue {
             None => Some(SessionPost::Timer),
             Some(PostPayload::Listen(listen)) => Some(SessionPost::Listen(listen)),
             Some(PostPayload::Remote(remote)) => Some(SessionPost::RemoteData(remote)),
+            Some(PostPayload::Object(object)) => Some(SessionPost::Object(object)),
             Some(PostPayload::Dataserver(ds)) => Some(SessionPost::Dataserver(ds)),
         }
+    }
+
+    /// True when a `touch()` event waits in the queue (Q272): what the pin's
+    /// `ResetTouchInterval` checks before it arms the next repeat, so a busy
+    /// script gets the next repeat when it takes the waiting one and not as
+    /// a backlog (`PhloxExecutionScheduler.cs` 1671-1684, the
+    /// `IsEventQueued(TOUCH)` guard at 1675). A grab update the
+    /// scheduler did not fold waits as this same event kind.
+    pub fn queued_touch(&self) -> bool {
+        self.payloads
+            .iter()
+            .any(|payload| matches!(payload, Some(PostPayload::Object(object)) if object.event == ObjectEvent::Touch))
     }
 
     /// Remove the oldest queued timer event, if one waits (pin9
@@ -559,16 +741,17 @@ impl PostedQueue {
     }
 
     /// The waiting kinds' names, front first, for the recorded queue phrase:
-    /// `TIMER` for a fired timer's event, `LISTEN` for a listen event,
-    /// `REMOTE_DATA` for a remote-data event (Q443) and `DATASERVER` for a
-    /// dataserver event (Q375), as the harness's `QueueText` spells the
-    /// event types (`SupportedEventList.cs`'s `DATASERVER`, the pin's enum
-    /// member at 32).
+/// `TIMER` for a fired timer's event, `LISTEN` for a listen event,
+/// `REMOTE_DATA` for a remote-data event (Q443), the event's own name for a
+/// touch or collision event (Q272) and `DATASERVER` for a dataserver event
+/// (Q375), as the harness's `QueueText` spells the event types
+/// (`SupportedEventList.cs`'s `DATASERVER`, the pin's enum member at 32).
     pub fn kind_names(&self) -> impl Iterator<Item = &'static str> + '_ {
         self.payloads.iter().map(|payload| match payload {
             None => "TIMER",
             Some(PostPayload::Listen(_)) => "LISTEN",
             Some(PostPayload::Remote(_)) => "REMOTE_DATA",
+            Some(PostPayload::Object(object)) => object.event.name(),
             Some(PostPayload::Dataserver(_)) => "DATASERVER",
         })
     }
