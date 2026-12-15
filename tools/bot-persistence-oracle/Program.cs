@@ -124,6 +124,23 @@ static class BotPersistenceOracle
     const string EmptyDatabaseFile = "";
     const string TrailingSeparatorDatabaseFile = "data/";
 
+    // The six classes of configured `DatabaseFile` the connect-string scenario
+    // runs, as (fixture label, the ini value text an operator writes, the
+    // configured name Nini is expected to hand the manager). The last column is
+    // cross-checked against the manager's own `m_databasePath` at generation
+    // time rather than assumed: `;` starts a comment in Nini, so the unquoted
+    // case never reaches the path and the quoted one does, and which of the two
+    // an operator's text is is Nini's answer, not this file's.
+    static readonly (string Label, string IniText, string Configured)[] ConnectCases =
+    {
+        ("question", "bots?v2.db", "bots?v2.db"),
+        ("percent", "50%2Ff.db", "50%2Ff.db"),
+        ("hash", "bots#v2.db", "bots#v2.db"),
+        ("badescape", "50%off.db", "50%off.db"),
+        ("semicolon", "bots;x.db", "bots"),
+        ("quotedsemicolon", "\"bots;x.db\"", "bots;x.db"),
+    };
+
     /// <summary>
     /// The four columns the run draws at runtime. They are recorded as relations by
     /// `ttl` and `appearance-data` and never as literals, so `row-columns` skips
@@ -315,6 +332,7 @@ static class BotPersistenceOracle
         Removal(lines);
         RowColumns(lines);
         FileNameSplit(lines);
+        ConnectString(lines);
         SchemaColumns(lines);
         CapsDefaults(lines);
         CapsConfigured(lines);
@@ -716,6 +734,94 @@ static class BotPersistenceOracle
         lines.Value("trailingsep_file", TrailingSeparatorDatabaseFile);
         lines.Value("trailingsep_dirname", SeparatorDirname);
         lines.Value("trailingsep_filename", SeparatorFilename);
+    }
+
+    /// <summary>
+    /// Scenario 7f: which file the pin's <c>Data Source={dbPath}</c> (172) really
+    /// opens for the characters a configured <c>DatabaseFile</c> can carry, and
+    /// whether persistence stays on for it.
+    /// </summary>
+    /// <remarks>
+    /// The pin hands the joined path to System.Data.SQLite as a connection-string
+    /// keyword value, so the answer here is the engine's and not this file's: for
+    /// <c>?</c>, a valid <c>%</c> escape and <c>#</c> it opens the literal file
+    /// the name says, and for a <c>;</c> that survives Nini's comment rule the
+    /// parse throws, the catch at 162-166 logs it, sets <c>m_gridEnabled</c> false
+    /// and leaves persistence off with no file. <c>configured</c> is the
+    /// manager's own <c>m_databasePath</c>, so the recording says what Nini
+    /// delivered rather than what this file expected, and the expectation is
+    /// cross-checked against it at generation time.
+    /// <para>
+    /// <c>file_created</c> is a literal <c>File.Exists</c> over the path 147-152
+    /// builds and not <c>Rig.FileCreated</c>, whose glob would treat the <c>?</c>
+    /// in a search pattern as a one-character wildcard and could answer for a file
+    /// the name does not say. <c>stray</c> counts the base directory's entries the
+    /// run added beyond that file and its <c>-wal</c> and <c>-shm</c> pair, so a
+    /// name that decoded into a subdirectory shows up as a stray and not as
+    /// nothing at all.
+    /// </para>
+    /// </remarks>
+    static void ConnectString(Lines lines)
+    {
+        lines.Scenario("connect-string");
+        foreach ((string label, string iniText, string configured) in ConnectCases)
+        {
+            string section =
+                "[BotPersistence]\n    Enabled = true\n    DatabaseFile = " + iniText + "\n";
+            string[] before = BaseDirectoryEntries();
+            using Rig rig = NewRig(section, configured);
+            string[] after = BaseDirectoryEntries();
+            string basename = Path.GetFileName(ResolveDbPath(configured));
+            string resolved = rig.ReadString("m_databasePath");
+            Require(
+                string.Equals(resolved, configured, StringComparison.Ordinal),
+                $"Nini handed the manager {resolved ?? "<null>"} for the ini text {iniText}, not {configured}");
+            lines.Value(label + "_ini_text", Escape(iniText));
+            lines.Value(label + "_configured", resolved);
+            lines.Flag(label + "_enabled", rig.Enabled);
+            lines.Flag(label + "_initialized", rig.Initialized);
+            lines.Flag(label + "_file_created", File.Exists(ResolveDbPath(configured)));
+            lines.Value(label + "_basename", basename);
+            lines.Value(label + "_stray", StrayCount(before, after, basename));
+        }
+    }
+
+    /// <summary>The base directory's entry names, sorted ordinally.</summary>
+    /// <remarks>
+    /// Taken immediately before and after one <c>Initialize</c>, so the difference
+    /// is that one run's and nothing else's. The names carry the region id, which
+    /// is a literal of this tool, and no absolute path, which is a runtime value.
+    /// </remarks>
+    static string[] BaseDirectoryEntries()
+    {
+        List<string> names = new();
+        foreach (string path in Directory.GetFileSystemEntries(AppDomain.CurrentDomain.BaseDirectory))
+        {
+            names.Add(Path.GetFileName(path));
+        }
+
+        names.Sort(StringComparer.Ordinal);
+        return names.ToArray();
+    }
+
+    /// <summary>
+    /// How many base directory entries the run added beyond one database file and
+    /// its <c>-wal</c> and <c>-shm</c> pair.
+    /// </summary>
+    static int StrayCount(string[] before, string[] after, string basename)
+    {
+        HashSet<string> seen = new(before);
+        HashSet<string> kept = new() { basename, basename + "-wal", basename + "-shm" };
+        int stray = 0;
+        foreach (string name in after)
+        {
+            if (!seen.Contains(name) && !kept.Contains(name))
+            {
+                stray++;
+            }
+        }
+
+        return stray;
     }
 
     /// <summary>
