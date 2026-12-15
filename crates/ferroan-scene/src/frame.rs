@@ -407,6 +407,30 @@ const REGION_SIZE: [u32; 2] = [256, 256];
 /// recording's pressure section measures (63 queued reads 48 ms, 39 reads
 /// 1 ms, 38 reads none).
 const MAX_EVENT_QUEUE_SIZE: usize = 64;
+/// The park that fraction costs a script in front of a call:
+/// `HttpQueuePressureSleep` (`LSLSystemAPI.cs` 15225-15236) sleeps once the
+/// script's own event queue is 60% or more full, growing to 50 ms as it fills.
+/// `queued` is the depth the script thread published at the drive's start, and
+/// `None` is the reading the pin answers for a script the engine does not run
+/// (`PhloxEngine.cs` 235-243: 1.0 free for one it does not run, 0.0 free at 64
+/// or more queued, else `1 - queued/64`), so an empty queue and a missing
+/// publication both cost nothing. The answer is the pin's float arithmetic —
+/// `(int)((1.0f - free / 0.4f) * 50)`, truncating — and `None` where the pin's
+/// `ScriptSleep` answers for a delay of zero or less (243). The sleeps
+/// recording's pressure section carries three figures, and they are the test's
+/// own three (`frame/tests/http_pressure.rs`).
+fn queue_pressure_sleep(queued: Option<usize>) -> Option<u32> {
+    let free: f32 = match queued {
+        None => 1.0,
+        Some(depth) if depth >= MAX_EVENT_QUEUE_SIZE => 0.0,
+        Some(depth) => 1.0 - depth as f32 / MAX_EVENT_QUEUE_SIZE as f32,
+    };
+    if free > 0.4 {
+        return None;
+    }
+    let delay = ((1.0 - free / 0.4) * 50.0) as i32;
+    u32::try_from(delay).ok().filter(|delay| *delay > 0)
+}
 /// The six `REGION_FLAG_*` bits `llGetRegionFlags` ORs for the region
 /// settings it holds (`LSL_Constants.cs` 617-625 at Pin10 `7dbaf74dd6`, the
 /// same six `SlConst.cs` 355-360 declares, and the six
@@ -16202,31 +16226,19 @@ impl Scene {
 
         if back_pressure {
             // `HttpQueuePressureSleep` (15225-15236): the script's own event
-            // queue 60% or more full sleeps, growing to 50 ms as it fills.
-            // The pin reads the scheduler's queue at the call
-            // (`PhloxEngine.cs` 235-243: a script the engine does not run
-            // reads 1.0, 64 or more queued reads 0.0, else `1 - queued/64`);
-            // the frame reads the depth the thread published at the drive's
-            // start (`SharedRuntime::queue_depth`), the queue's own less the
-            // head the drive delivers. A self-post before the call is not
-            // counted — `docs/found/Q372.md`.
-            let free: f32 = match self
-                .script_runtime
-                .as_ref()
-                .and_then(|runtime| runtime.queue_depth(call.session))
-            {
-                None => 1.0,
-                Some(queued) if queued >= MAX_EVENT_QUEUE_SIZE => 0.0,
-                Some(queued) => 1.0 - queued as f32 / 64.0,
-            };
-            if free <= 0.4 {
-                // The pin's float arithmetic: `(int)((1.0f - free / 0.4f) *
-                // 50)`, truncating, and `ScriptSleep` answers for a delay of
-                // zero or less (243).
-                let delay = ((1.0 - free / 0.4) * 50.0) as i32;
-                if delay > 0 {
-                    sleep_ms = u32::try_from(delay).unwrap_or(0);
-                }
+            // queue 60% or more full sleeps, growing to 50 ms as it fills. The
+            // depth is the thread's publication at the drive's start
+            // (`SharedRuntime::queue_depth`), the queue's own less the head the
+            // drive delivers, and a self-post before the call is not counted —
+            // `docs/found/Q372.md` records the two ways that reading differs
+            // from the pin's. The arithmetic and the pin's reading for a depth
+            // it has none of are [`queue_pressure_sleep`].
+            if let Some(pressure) = queue_pressure_sleep(
+                self.script_runtime
+                    .as_ref()
+                    .and_then(|runtime| runtime.queue_depth(call.session)),
+            ) {
+                sleep_ms = pressure;
             }
         }
 
@@ -22190,6 +22202,7 @@ mod tests {
     mod grid_info_replay;
     mod ground_replay;
     mod health_damage;
+    mod http_pressure;
     mod inertia_replay;
     mod keyframed_replay;
     mod make_notecard_replay;
