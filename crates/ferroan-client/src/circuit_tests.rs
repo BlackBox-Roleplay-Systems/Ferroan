@@ -3013,6 +3013,7 @@ async fn complete_movement_send_path_matches_captured_csharp_arrival() {
         teleport: None,
         source_hop: None,
         return_slot: None,
+        movement: None,
         updates: None,
         bake: None,
     };

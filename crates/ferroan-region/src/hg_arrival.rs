@@ -1,0 +1,1138 @@
+// Copyright (c) Contributors, http://opensimulator.org/
+// See CONTRIBUTORS.TXT for a full list of copyright holders.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//     * Redistributions of source code must retain the above copyright
+//       notice, this list of conditions and the following disclaimer.
+//     * Redistributions in binary form must reproduce the above copyright
+//       notice, this list of conditions and the following disclaimer in the
+//       documentation and/or other materials provided with the distribution.
+//     * Neither the name of the OpenSimulator Project nor the
+//       names of its contributors may be used to endorse or promote products
+//       derived from this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE DEVELOPERS ``AS IS'' AND ANY
+// EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+// WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE CONTRIBUTORS BE LIABLE FOR ANY
+// DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+// (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+// LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+// ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+// (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+// SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// Ported to Rust for Ferroan from
+//   Addons/OpenSim.Addons.Groups/Hypergrid/GroupsServiceHGConnectorModule.cs
+//     (Initialise 64-84, Name 86-88, AddRegion 96-106 with its per-client
+//      subscription at 105, RegionLoaded's two module handles at 125-126,
+//      OnNewClient 160-163 and OnCompleteMovementToRegion 165-179, the
+//      firing this module arms; the handler's decision core is hg_groups.rs)
+//   Addons/OpenSim.Addons.OfflineIM/OfflineIMRegionModule.cs
+//     (Initialise 50-81, the AddRegion registration at 88 and Name 132-134:
+//      the offline module's selection gate)
+//   Addons/OpenSim.Addons.OfflineIM/Remote/OfflineIMServiceRemoteConnector.cs
+//     (the config constructor 56-77, GetMessages 82-104 and MakeRequest
+//      161-176: the fetch path this module's client ports)
+//   Addons/OpenSim.Addons.OfflineIM/Service/OfflineIMService.cs
+//     (GetMessages 99-117, read for the fetch's read-then-delete contract
+//      and not re-ported; the compiled pin records it in
+//      fixtures/offlineim/service.json)
+//   Source/OpenSim.Region.CoreModules/Avatar/InstantMessage/MessageTransferModule.cs
+//     (Initialise 70-89: the transfer module's selection gate; the decision
+//      core this module forwards through is Q331's instant_message.rs)
+//   Source/OpenSim.Region.ClientStack.LindenUDP/LLClientView.cs
+//     (HandleCompleteAgentMovement 9456-9463, read for the event's firing
+//      site: every CompleteAgentMovement whose circuit code matches, with no
+//      root-or-child guard and no dedup)
+//   Source/OpenSim.ApplicationPlugins.RegionModulesController/RegionModulesControllerPlugin.cs
+//     (154-158, the loader's `Setup_<Module>` disabled skip)
+//   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+// Ferroan changes: Copyright (c) 2026 Ferroan contributors,
+// SPDX-License-Identifier: MIT
+
+//! The Hypergrid groups connector's production wiring (P5.23j, Q756).
+//!
+//! [`hg_groups`] is the handler's decision core; this module is what makes a
+//! running region reach it. The pin loads the connector on `[Groups] Enabled`
+//! plus `ServicesConnectorModule` equal to its name, and the loader skips it
+//! when `[Modules] Setup_GroupsServiceHGConnectorModule` is `disabled`
+//! (`GroupsServiceHGConnectorModule.Initialise` 64–84,
+//! `RegionModulesControllerPlugin.cs` 154–158). At `RegionLoaded` the
+//! connector takes its two module handles off the scene — the region's
+//! `IOfflineIMService` and the `IMessageTransferModule` (125–126) — and
+//! subscribes the handler per client (105, 160–163), so every
+//! `CompleteAgentMovement` whose circuit code matches raises it
+//! (`LLClientView.cs` 9456–9463): a view child's packet and a second root
+//! packet raise it too. Ferroan's circuit raises the region's listener per
+//! matching packet (`ArrivalConfig::movement`), and this module runs the
+//! handler's gates, the fetch and the forwarding for that firing.
+//!
+//! The two handles come from the config the pin's modules read:
+//!
+//! - the offline-IM handle: `[Messaging] OfflineMessageModule` equal to
+//!   `Offline Message Module V2` (`OfflineIMRegionModule.cs` 50–81, 132–134)
+//!   selects the module, and a non-empty `[Messaging] OfflineMessageURL`
+//!   selects its remote connector. The client posts `METHOD=GET` with the
+//!   `PrincipalID` to `{OfflineMessageURL}/offlineim` exactly as the pin's
+//!   `OfflineIMServiceRemoteConnector.GetMessages` (82–104, 161–176) does,
+//!   and decodes each answered message with the store's own pinned grammar
+//!   (`ferroan_services`' `StoredMessage::from_fields`, the
+//!   `OfflineIMDataUtils.GridInstantMessage` reader). An empty URL is a
+//!   divergence, not the pin's local-service selection: the pin's
+//!   `OfflineIMRegionModule` would open the local store in the region process
+//!   there, and opening the grid database from the region is P6.29's and
+//!   P6.50's decision (`docs/plans/PHASE6-VOICE-SEARCH-IM.md`: "This row does
+//!   not open a SQLite offline store"). With no handle the pin's null-module
+//!   gate closes and nothing is fetched, nothing forwarded and nothing
+//!   consumed; the startup warns so the empty URL is not silent.
+//! - the transfer handle: `[Messaging] MessageTransferModule` set to any name
+//!   other than `MessageTransferModule` turns the module off
+//!   (`MessageTransferModule.Initialise` 70–89); otherwise the handle carries
+//!   the module's `MessageKey` (82).
+//!
+//! A firing runs the core's gates in the pin's order — the frame's seat for
+//! the agent is the pin's `client.SceneAgent is ScenePresence` test (167; a
+//! presence the frame has removed is not returned, and the firing's agent has
+//! just completed movement), the NPC test (169) is false because a seated NPC
+//! gets no viewer circuit (`crates/ferroan-scene`'s `npc.rs`), the circuit
+//! word is the accepted login's `teleport_flags` (171–172) — and only an open
+//! gate fetches, so a closed gate never consumes the stored set. The fetch is
+//! the service's read-then-delete (`OfflineIMService.cs` 107–117): the first
+//! firing delivers, and a later one is answered the empty list. Each message
+//! of the answer is forwarded through a [`MessageTransfer`] carrying the
+//! visitor's own seat as its one presence page: the store keys its rows by the
+//! recipient (`store_message` counts and writes `im.toAgentID`), so every
+//! answered message is addressed to this visitor and the pin's
+//! `GetScenePresence` lookup can find no one else here. The pin's
+//! `SendInstantMessage` viewer packet and its XML-RPC grid transport are Q331's
+//! later rows, so a send here is the decision core's report, logged beside the
+//! message it carried; the pin's callback ignores the result either way.
+//!
+//! The reply bound is the region's existing service-call allowance
+//! (`http.response-bytes` at 1 MiB, `docs/LIMITS.md`); the pin's connector
+//! reads the whole reply. A stored set whose reply crosses the bound is
+//! refused after the service has already deleted the rows, logged through the
+//! limit's readout, and forwarded as nothing — a Ferroan divergence for the
+//! offline-IM delivery rows to revisit. The channel the circuit fires on is
+//! bounded and drops on full: the listener's fetch consumes the stored set, so
+//! a firing queued behind an in-flight one would find the list empty anyway.
+//!
+//! No new bound of its own: the fetch reply is bounded by the read above and
+//! the store's own reads (`offlineim.get-bytes`), each message is bounded
+//! again by the transfer module's caps, and the circuit's packet bound is the
+//! client crate's.
+
+use uuid::Uuid;
+
+use ferroan_config::Config;
+use ferroan_http::{Field, FieldMap};
+use ferroan_scene::TerrainFrame;
+use ferroan_services::offlineim::{ParseFailure, StoredMessage};
+
+use crate::config::{RegionConfigError, boolean};
+use crate::grid::{GridError, service_form};
+use crate::hg_groups::{self, Arrival, ArrivalCircuit, ArrivalReport};
+use crate::instant_message::{GridInstantMessage, MessageTransfer, SceneAgent};
+
+/// `[Messaging] OfflineMessageModule`'s selecting value: the
+/// `OfflineIMRegionModule.Name` (132–134).
+const OFFLINE_MODULE: &str = "Offline Message Module V2";
+/// `[Messaging] MessageTransferModule`'s selecting value
+/// (`MessageTransferModule.cs` 77).
+const TRANSFER_MODULE: &str = "MessageTransferModule";
+/// The loader's skip key for the connector (`GroupsServiceHGConnectorModule`'s
+/// plugin id, read as `Setup_<id>` at `RegionModulesControllerPlugin.cs`
+/// 154–158).
+const HG_SETUP_KEY: &str = "Setup_GroupsServiceHGConnectorModule";
+
+/// Why the fetch answered nothing. The pin's connector turns a failed request
+/// into the empty list; the region logs the failure instead of swallowing it,
+/// and forwards nothing either way.
+#[derive(Debug, thiserror::Error)]
+pub enum ArrivalFetchError {
+    /// The service call itself failed: transport, a refused status, or a reply
+    /// over the region's bound.
+    #[error(transparent)]
+    Http(#[from] GridError),
+    /// The service answered a message map a pinned parser refuses. The pin's
+    /// connector throws here and forwards nothing; the rows are already
+    /// deleted, as they are for the transport failure.
+    #[error("a stored message the service answered could not be decoded: {0}")]
+    Decode(#[from] ParseFailure),
+}
+
+/// The pin's `OfflineIMServiceRemoteConnector` (56–176), its `GET` path only:
+/// `STORE` and `DELETE` stay with P6.50, and so does the connector's
+/// `BasicHttpAuthentication` — the shipped route does not read it.
+#[derive(Clone)]
+pub struct OfflineImClient {
+    endpoint: String,
+}
+
+impl OfflineImClient {
+    /// `{OfflineMessageURL}/offlineim`, the URL the pin's `MakeRequest` posts
+    /// to (161–176).
+    pub fn new(base_uri: &str) -> Self {
+        Self {
+            endpoint: format!("{base_uri}/offlineim"),
+        }
+    }
+
+    /// `OfflineIMServiceRemoteConnector.GetMessages` (82–104): `METHOD=GET`
+    /// with the `PrincipalID`, and the reply's `RESULT`. A missing `RESULT`, a
+    /// `NULL` or `false` (case-insensitive) string, and any non-map result are
+    /// the pin's empty list; a map is decoded entry by entry, each value that
+    /// is itself a map becoming one message and each other value skipped
+    /// (100–103). The service deletes the rows inside this call
+    /// (`OfflineIMService.cs` 116–117), so the first firing delivers and a
+    /// later one is answered the empty list.
+    pub async fn get_messages(
+        &self,
+        principal: Uuid,
+    ) -> Result<Vec<GridInstantMessage>, ArrivalFetchError> {
+        let mut fields = FieldMap::new();
+        fields.insert("METHOD".to_string(), Field::Str("GET".to_string()));
+        fields.insert("PrincipalID".to_string(), Field::Str(principal.to_string()));
+        let reply = service_form(&self.endpoint, &fields).await?;
+        Ok(match reply.get("RESULT") {
+            Some(Field::Map(list)) => {
+                let mut messages = Vec::new();
+                for value in list.values() {
+                    let Field::Map(message) = value else {
+                        // The pin adds only the values that are dictionaries.
+                        continue;
+                    };
+                    messages.push(to_grid_message(&StoredMessage::from_fields(message)?));
+                }
+                messages
+            }
+            Some(Field::Str(result)) => {
+                // `NULL` and `false` (case-insensitive) are the pin's logged
+                // failures; any other string falls through to the empty list
+                // exactly as the connector's `if`/`else if` does.
+                if result == "NULL" || result.eq_ignore_ascii_case("false") {
+                    let reason = match reply.get("REASON") {
+                        Some(Field::Str(text)) => text.clone(),
+                        _ => "Unknown error".to_string(),
+                    };
+                    tracing::debug!(
+                        "ferroan-region: offline IM get for {principal} failed: {reason}"
+                    );
+                }
+                Vec::new()
+            }
+            // A missing `RESULT`, and a result that is neither a map nor a
+            // string, answer the empty list.
+            _ => Vec::new(),
+        })
+    }
+}
+
+/// One stored row as the region's message. The fields are the pin's
+/// `GridInstantMessage`, read by the same grammar at both ends.
+fn to_grid_message(stored: &StoredMessage) -> GridInstantMessage {
+    GridInstantMessage {
+        from_agent_id: stored.from_agent_id,
+        from_agent_name: stored.from_agent_name.clone(),
+        to_agent_id: stored.to_agent_id,
+        dialog: stored.dialog,
+        from_group: stored.from_group,
+        message: stored.message.clone(),
+        im_session_id: stored.im_session_id,
+        offline: stored.offline,
+        position: [stored.position.0, stored.position.1, stored.position.2],
+        binary_bucket: stored.binary_bucket.clone(),
+        parent_estate_id: stored.parent_estate_id,
+        region_id: stored.region_id,
+        timestamp: stored.timestamp,
+    }
+}
+
+/// The transfer module's handle: its config gate passed and its `MessageKey`
+/// (`MessageTransferModule.cs` 77, 82). The key travels with every outbound
+/// message; with no grid transport here it is carried and nothing more.
+#[derive(Clone, Debug)]
+struct TransferHandle {
+    message_key: String,
+}
+
+/// The region's Hypergrid arrival wiring, read once at startup.
+#[derive(Clone)]
+pub struct HgArrival {
+    /// The connector's load gate: `[Groups] Enabled`, the connector name, and
+    /// the loader's skip (`GroupsServiceHGConnectorModule.cs` 64–88,
+    /// `RegionModulesControllerPlugin.cs` 154–158). An inactive wiring arms no
+    /// listener, exactly as an unloaded module subscribes no client.
+    connector: bool,
+    /// The transfer module's handle, `None` when its gate is off.
+    transfer: Option<TransferHandle>,
+    /// The offline-IM handle, `None` when the module is not selected or its
+    /// URL is empty (the divergence recorded above).
+    offline: Option<OfflineImClient>,
+}
+
+impl HgArrival {
+    /// The three modules' selection gates, read off the same ini keys the pin
+    /// reads. A malformed `[Groups] Enabled` stops startup, as every other
+    /// boolean reader here does.
+    pub fn from_config(config: &Config) -> Result<Self, RegionConfigError> {
+        let connector = boolean(config, "Groups", "Enabled")?
+            && config.get("Groups", "ServicesConnectorModule") == Some(hg_groups::NAME)
+            && config.get("Modules", HG_SETUP_KEY) != Some("disabled");
+        let messaging = config.section_names().any(|name| name == "Messaging");
+        let transfer = if messaging
+            && config
+                .get("Messaging", "MessageTransferModule")
+                .is_some_and(|value| value != TRANSFER_MODULE)
+        {
+            None
+        } else {
+            Some(TransferHandle {
+                message_key: if messaging {
+                    config
+                        .get("Messaging", "MessageKey")
+                        .unwrap_or_default()
+                        .to_owned()
+                } else {
+                    String::new()
+                },
+            })
+        };
+        let offline = match config.get("Messaging", "OfflineMessageModule") {
+            Some(OFFLINE_MODULE) => match config.get("Messaging", "OfflineMessageURL") {
+                Some(url) if !url.is_empty() => Some(OfflineImClient::new(url)),
+                _ => {
+                    // The pin selects its local service here and opens the
+                    // store in the region process (OfflineIMRegionModule.cs
+                    // 58–76); Ferroan does not open the grid database from the
+                    // region, so the handle stays absent and the warning keeps
+                    // the empty URL from being silent. P6.29 and P6.50 own the
+                    // selection's other half.
+                    tracing::warn!(
+                        "ferroan-region: OfflineMessageModule selects the offline module but OfflineMessageURL is empty; the Hypergrid arrival fetch is unavailable until a URL is set"
+                    );
+                    None
+                }
+            },
+            _ => None,
+        };
+        if connector {
+            tracing::debug!(
+                "ferroan-region: Hypergrid arrival wired: offline IM {}, transfer module {}",
+                if offline.is_some() {
+                    "selected"
+                } else {
+                    "absent"
+                },
+                if transfer.is_some() {
+                    "selected"
+                } else {
+                    "absent"
+                },
+            );
+        }
+        Ok(Self {
+            connector,
+            transfer,
+            offline,
+        })
+    }
+
+    /// Whether the region armed a listener for this circuit's completed
+    /// moves: the connector's load gate. An inactive wiring arms none, as the
+    /// pin's unloaded module subscribes no client (105).
+    pub fn active(&self) -> bool {
+        self.connector
+    }
+
+    /// The pin's `OnCompleteMovementToRegion` (165–179) with live inputs, for
+    /// one movement-complete firing of one circuit. `frame` is the region's
+    /// scene, `None` in a test or a region without one; `agent_id` and
+    /// `teleport_flags` are the accepted login's, which is what the pin reads
+    /// off `GetAgentCircuitData(client.AgentId)` (171).
+    ///
+    /// The answer is the core's report, or `None` when a gate closed, the
+    /// fetch failed or the seat could not be read — nothing fetched, nothing
+    /// forwarded, and the stored set left in place, in every one of those
+    /// cases. The report is logged here; the caller drops it.
+    pub async fn on_movement_complete(
+        &self,
+        frame: Option<&TerrainFrame>,
+        agent_id: Uuid,
+        teleport_flags: u32,
+    ) -> Option<ArrivalReport> {
+        // An unloaded connector subscribes nothing (105).
+        if !self.connector {
+            return None;
+        }
+        // 167: `client.SceneAgent is ScenePresence sp`. The frame's seat is
+        // the region's presence record for the agent.
+        let seat = match frame {
+            Some(frame) => match frame.seated(agent_id) {
+                Ok(pending) => match pending.wait().await {
+                    Ok(seat) => seat,
+                    Err(error) => {
+                        tracing::debug!("ferroan-region: the arrival seat query failed: {error}");
+                        None
+                    }
+                },
+                Err(error) => {
+                    tracing::debug!("ferroan-region: the arrival seat query was refused: {error}");
+                    None
+                }
+            },
+            None => None,
+        };
+        let Some(seat) = seat else {
+            // The pin's null `SceneAgent`: no presence, no fetch, no forward.
+            return None;
+        };
+        // 169: the NPC test. A circuit-carrying agent is a viewer agent — a
+        // seated NPC gets no viewer circuit — so a live firing cannot carry
+        // one; the core still tests the flag because the row names it.
+        // 171–172: the accepted login's circuit data.
+        let circuit = ArrivalCircuit {
+            agent_id,
+            teleport_flags,
+        };
+        // 173: the two module handles.
+        let offline_im = self.offline.is_some();
+        let messaging = self.transfer.is_some();
+        // The gate the core documents for its caller: a closed gate never
+        // reaches the fetch, so the stored set stays in place.
+        let probe = Arrival {
+            scene_agent: true,
+            npc: false,
+            circuit: Some(&circuit),
+            offline_im,
+            messaging,
+            messages: None,
+        };
+        if !hg_groups::reaches_fetch(&probe) {
+            return None;
+        }
+        // 175: `GetMessages`. The service reads the set, decodes it and only
+        // then deletes the rows, so a fetch that failed leaves the set in
+        // place; a fetch that answered consumed it.
+        let Some(client) = self.offline.as_ref() else {
+            // Unreachable behind `reaches_fetch`; the binding keeps the types
+            // honest without an unwrap on a value the gate just proved.
+            return None;
+        };
+        let messages = match client.get_messages(agent_id).await {
+            Ok(messages) => messages,
+            Err(error) => {
+                tracing::error!(
+                    "ferroan-region: the Hypergrid arrival fetch for {agent_id} failed: {error}"
+                );
+                return None;
+            }
+        };
+        // 176–178: forward each message, in the answer's order, through a
+        // transfer module carrying the visitor's own seat. The store keys its
+        // rows by the recipient, so every answered message is addressed to
+        // this visitor; a presence the frame has removed is not returned by
+        // the seat query, and the firing's agent has just completed movement.
+        let handle = self.transfer.as_ref()?;
+        let mut transfer = MessageTransfer {
+            message_key: handle.message_key.clone(),
+            scenes: vec![vec![SceneAgent {
+                agent: agent_id,
+                child: seat.child,
+                deleted: false,
+            }]],
+            ..MessageTransfer::default()
+        };
+        let report = hg_groups::on_complete_movement(
+            &Arrival {
+                scene_agent: true,
+                npc: false,
+                circuit: Some(&circuit),
+                offline_im,
+                messaging,
+                messages: Some(&messages),
+            },
+            &mut transfer,
+        );
+        if !report.forwarded.is_empty() {
+            tracing::info!(
+                "ferroan-region: the Hypergrid arrival forwarded {} stored message(s) to {agent_id}",
+                report.forwarded.len(),
+            );
+            for row in &report.forwarded {
+                // The pin's callback ignores each send's result; the report is
+                // the readout, and a refused cap is logged beside the message
+                // that crossed it (the core's `send` reports through diag).
+                match &row.send {
+                    Ok(send) => tracing::debug!(
+                        "ferroan-region: arrival message from {} to {}: delivery {:?}, result {:?}",
+                        row.message.from_agent_id,
+                        row.message.to_agent_id,
+                        send.delivery,
+                        send.result,
+                    ),
+                    Err(error) => tracing::error!(
+                        "ferroan-region: the arrival message from {} was refused by the transfer cap: {error:?}",
+                        row.message.from_agent_id,
+                    ),
+                }
+            }
+        }
+        Some(report)
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::instant_message::Delivery;
+    use ferroan_http::{build_xml_response, post_form};
+    use ferroan_scene::Presence;
+    use ferroan_services::offlineim::OfflineImHttp;
+    use std::net::SocketAddr;
+    use std::path::PathBuf;
+    use std::sync::Arc;
+
+    /// The visitor the stored messages are addressed to, as the store keys
+    /// them: `PrincipalID` is the recipient.
+    const VISITOR: u128 = 0x756;
+
+    fn uuid(n: u128) -> Uuid {
+        Uuid::from_u128(n)
+    }
+
+    fn base(extra: &str) -> Config {
+        Config::parse(&format!(
+            "[Groups]\nEnabled=true\nServicesConnectorModule=Groups HG Service Connector\n{extra}"
+        ))
+        .expect("the ini")
+    }
+
+    #[test]
+    fn the_connector_gate_reads_the_pins_keys() {
+        assert!(
+            HgArrival::from_config(&base(""))
+                .expect("the config")
+                .active()
+        );
+        for ini in [
+            "[Groups]\nEnabled=false\nServicesConnectorModule=Groups HG Service Connector\n",
+            "[Groups]\nEnabled=true\nServicesConnectorModule=Some Other Connector\n",
+            "[Groups]\nEnabled=true\nServicesConnectorModule=Groups HG Service Connector\n[Modules]\nSetup_GroupsServiceHGConnectorModule=disabled\n",
+            "[Network]\nbind_ip_address=127.0.0.1\n",
+        ] {
+            let config = Config::parse(ini).expect("the ini");
+            assert!(
+                !HgArrival::from_config(&config)
+                    .expect("the config")
+                    .active(),
+                "{ini}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_malformed_groups_enabled_stops_startup() {
+        let config = Config::parse(
+            "[Groups]\nEnabled=perhaps\nServicesConnectorModule=Groups HG Service Connector\n",
+        )
+        .expect("the ini");
+        assert!(matches!(
+            HgArrival::from_config(&config),
+            Err(RegionConfigError::Value { .. })
+        ));
+    }
+
+    #[test]
+    fn the_transfer_gate_and_key_follow_the_pins_initialise() {
+        // No `[Messaging]` section: the module loads with the default key.
+        let wiring = HgArrival::from_config(&base("")).expect("the config");
+        assert_eq!(
+            wiring.transfer.as_ref().expect("the handle").message_key,
+            ""
+        );
+        // The section without the key loads with the default too.
+        let wiring =
+            HgArrival::from_config(&base("[Messaging]\nMaxOfflineIMs=25\n")).expect("the config");
+        assert_eq!(
+            wiring.transfer.as_ref().expect("the handle").message_key,
+            ""
+        );
+        // The key set to the module's own name loads, with the message key.
+        let wiring = HgArrival::from_config(&base(
+            "[Messaging]\nMessageTransferModule=MessageTransferModule\nMessageKey=k\n",
+        ))
+        .expect("the config");
+        assert_eq!(
+            wiring.transfer.as_ref().expect("the handle").message_key,
+            "k"
+        );
+        // Any other name turns the module off.
+        let wiring = HgArrival::from_config(&base("[Messaging]\nMessageTransferModule=Other\n"))
+            .expect("the config");
+        assert!(wiring.transfer.is_none());
+    }
+
+    #[test]
+    fn the_offline_gate_needs_the_module_name_and_a_url() {
+        for extra in [
+            "",
+            "[Messaging]\nOfflineMessageModule=Other\n",
+            "[Messaging]\nOfflineMessageModule=Offline Message Module V2\nOfflineMessageURL=\n",
+        ] {
+            let wiring = HgArrival::from_config(&base(extra)).expect("the config");
+            assert!(wiring.offline.is_none(), "{extra}");
+        }
+        let wiring = HgArrival::from_config(&base(
+            "[Messaging]\nOfflineMessageModule=Offline Message Module V2\nOfflineMessageURL=http://127.0.0.1:9\n",
+        ))
+        .expect("the config");
+        assert_eq!(
+            wiring.offline.as_ref().expect("the client").endpoint,
+            "http://127.0.0.1:9/offlineim"
+        );
+    }
+
+    /// A stub of the service's route, answering one canned reply body. It is
+    /// routed on the path the real service routes, so a client whose endpoint
+    /// drifts is answered 404 rather than the canned body on a path nothing
+    /// serves.
+    async fn stub(body: String) -> (SocketAddr, tokio::task::JoinHandle<()>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let task = tokio::spawn(async move {
+            let app = axum::Router::new().route(
+                "/offlineim",
+                axum::routing::post(move || {
+                    let body = body.clone();
+                    async move {
+                        (
+                            axum::http::StatusCode::OK,
+                            [(axum::http::header::CONTENT_TYPE, "application/xml")],
+                            body,
+                        )
+                    }
+                }),
+            );
+            axum::serve(listener, app).await.unwrap()
+        });
+        (addr, task)
+    }
+
+    fn message_map(id: u128, text: &str) -> FieldMap {
+        let mut message = FieldMap::new();
+        message.insert("FromAgentID".to_string(), Field::Str(uuid(id).to_string()));
+        message.insert("Message".to_string(), Field::Str(text.to_string()));
+        message
+    }
+
+    fn reply(result: Field) -> String {
+        let mut map = FieldMap::new();
+        map.insert("RESULT".to_string(), result);
+        build_xml_response(&map).expect("the document")
+    }
+
+    /// Twelve answered messages in the document's order. A reply that sorted
+    /// the `im-N` keys lexicographically would answer `m10` and `m11` between
+    /// `m1` and `m2`, so the order test catches it; twelve is the smallest
+    /// count whose spellings diverge.
+    #[tokio::test]
+    async fn the_client_decodes_every_answered_message_in_order() {
+        let mut list = FieldMap::new();
+        for index in 0..12u128 {
+            list.insert(
+                format!("im-{index}"),
+                Field::Map(message_map(0x100 + index, &format!("m{index}"))),
+            );
+        }
+        let (addr, server) = stub(reply(Field::Map(list))).await;
+        let client = OfflineImClient::new(&format!("http://{addr}"));
+        let messages = client.get_messages(uuid(VISITOR)).await.expect("the get");
+        assert_eq!(
+            messages
+                .iter()
+                .map(|message| message.from_agent_id)
+                .collect::<Vec<Uuid>>(),
+            (0..12)
+                .map(|index| uuid(0x100 + index))
+                .collect::<Vec<Uuid>>()
+        );
+        assert_eq!(
+            messages
+                .iter()
+                .map(|message| message.message.as_str())
+                .collect::<Vec<&str>>(),
+            [
+                "m0", "m1", "m2", "m3", "m4", "m5", "m6", "m7", "m8", "m9", "m10", "m11"
+            ]
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn the_client_reads_every_stored_field() {
+        let mut message = FieldMap::new();
+        message.insert("BinaryBucket".to_string(), Field::Str("AB CD".to_string()));
+        message.insert("Dialog".to_string(), Field::Str("7".to_string()));
+        message.insert(
+            "FromAgentID".to_string(),
+            Field::Str(uuid(0xA1).to_string()),
+        );
+        message.insert(
+            "FromAgentName".to_string(),
+            Field::Str("Sender Resident".to_string()),
+        );
+        message.insert("FromGroup".to_string(), Field::Str("True".to_string()));
+        message.insert("SessionID".to_string(), Field::Str(uuid(0xB2).to_string()));
+        message.insert("Message".to_string(), Field::Str("hello grid".to_string()));
+        message.insert("Offline".to_string(), Field::Str("1".to_string()));
+        message.insert("EstateID".to_string(), Field::Str("42".to_string()));
+        message.insert(
+            "Position".to_string(),
+            Field::Str("<1.5, 2.5, 3.5>".to_string()),
+        );
+        message.insert("RegionID".to_string(), Field::Str(uuid(0xC3).to_string()));
+        message.insert(
+            "Timestamp".to_string(),
+            Field::Str("1700000000".to_string()),
+        );
+        message.insert(
+            "ToAgentID".to_string(),
+            Field::Str(uuid(VISITOR).to_string()),
+        );
+        let mut list = FieldMap::new();
+        list.insert("im-0".to_string(), Field::Map(message));
+        let (addr, server) = stub(reply(Field::Map(list))).await;
+        let client = OfflineImClient::new(&format!("http://{addr}"));
+        let messages = client.get_messages(uuid(VISITOR)).await.expect("the get");
+        assert_eq!(
+            messages,
+            vec![GridInstantMessage {
+                from_agent_id: uuid(0xA1),
+                from_agent_name: "Sender Resident".to_string(),
+                to_agent_id: uuid(VISITOR),
+                dialog: 7,
+                from_group: true,
+                message: "hello grid".to_string(),
+                im_session_id: uuid(0xB2),
+                offline: 1,
+                position: [1.5, 2.5, 3.5],
+                binary_bucket: vec![0xAB, 0xCD],
+                parent_estate_id: 42,
+                region_id: uuid(0xC3),
+                timestamp: 1_700_000_000,
+            }]
+        );
+        server.abort();
+    }
+
+    /// `RESULT` absent, `NULL`, `False` (either case), another string and a
+    /// non-map value inside `RESULT` are each the pin's empty answer; a
+    /// `RESULT` value that is not a map is skipped beside the maps. The
+    /// client's neither-map-nor-string arm is wire-unreachable — the reply
+    /// parser reads every non-string result as a map — so it stays a
+    /// defensive branch and carries no stub case of its own.
+    #[tokio::test]
+    async fn the_pin_answers_for_null_false_and_missing_results() {
+        for result in [
+            Field::Str("NULL".to_string()),
+            Field::Str("False".to_string()),
+            Field::Str("false".to_string()),
+            // `null` is neither `"NULL"` nor a map: the connector's `if` and
+            // `else if` both pass it and it answers the empty list.
+            Field::Str("null".to_string()),
+            Field::Str("Success".to_string()),
+        ] {
+            let (addr, server) = stub(reply(result.clone())).await;
+            let client = OfflineImClient::new(&format!("http://{addr}"));
+            assert!(
+                client
+                    .get_messages(uuid(VISITOR))
+                    .await
+                    .expect("the get")
+                    .is_empty(),
+                "{result:?}"
+            );
+            server.abort();
+        }
+        // A missing `RESULT` key.
+        let (addr, server) =
+            stub(build_xml_response(&FieldMap::new()).expect("the document")).await;
+        let client = OfflineImClient::new(&format!("http://{addr}"));
+        assert!(
+            client
+                .get_messages(uuid(VISITOR))
+                .await
+                .expect("the get")
+                .is_empty()
+        );
+        server.abort();
+        // A value inside `RESULT` that is not a map is skipped.
+        let mut list = FieldMap::new();
+        list.insert("im-0".to_string(), Field::Map(message_map(1, "kept")));
+        list.insert("im-1".to_string(), Field::Str("skipped".to_string()));
+        let (addr, server) = stub(reply(Field::Map(list))).await;
+        let client = OfflineImClient::new(&format!("http://{addr}"));
+        let messages = client.get_messages(uuid(VISITOR)).await.expect("the get");
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].message, "kept");
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn a_refused_uuid_fails_the_whole_fetch() {
+        let mut message = message_map(1, "kept");
+        message.insert(
+            "FromAgentID".to_string(),
+            Field::Str("not-a-uuid".to_string()),
+        );
+        let mut list = FieldMap::new();
+        list.insert("im-0".to_string(), Field::Map(message));
+        let (addr, server) = stub(reply(Field::Map(list))).await;
+        let client = OfflineImClient::new(&format!("http://{addr}"));
+        assert!(matches!(
+            client.get_messages(uuid(VISITOR)).await,
+            Err(ArrivalFetchError::Decode(ParseFailure::Guid))
+        ));
+        server.abort();
+    }
+
+    /// A failed service call is an error, not the empty list: the checked
+    /// policy refuses the non-2xx status before the body is read, and the
+    /// caller distinguishes a failure from an answered empty set. The stub is
+    /// live rather than a closed port on purpose — a dropped listener's port
+    /// can be re-bound by a concurrent test's stub under parallel runs, and
+    /// then the call is answered instead of refused.
+    #[tokio::test]
+    async fn a_failed_service_call_is_an_error_not_an_empty_list() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let app = axum::Router::new().fallback(|| async {
+                (axum::http::StatusCode::INTERNAL_SERVER_ERROR, "no service")
+            });
+            axum::serve(listener, app).await.unwrap()
+        });
+        let client = OfflineImClient::new(&format!("http://{addr}"));
+        assert!(matches!(
+            client.get_messages(uuid(VISITOR)).await,
+            Err(ArrivalFetchError::Http(_))
+        ));
+        server.abort();
+    }
+
+    struct World {
+        #[allow(dead_code)]
+        dir: ferroan_testkit::TempDir,
+        database: PathBuf,
+        addr: SocketAddr,
+        server: tokio::task::JoinHandle<()>,
+        client: OfflineImClient,
+    }
+
+    impl Drop for World {
+        fn drop(&mut self) {
+            self.server.abort();
+        }
+    }
+
+    /// The real Robust-side service on a temporary copy of the fixture
+    /// schema, so the fetch, the decode and the delete-on-read are the ones
+    /// `fixtures/offlineim/service.json` records.
+    async fn world() -> World {
+        let dir = ferroan_testkit::TempDir::new("ferroan-hg-arrival");
+        let database = dir.path().join("IM_Store.db");
+        std::fs::copy(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/db/sqlite/IM_Store.db"),
+            &database,
+        )
+        .expect("the schema fixture");
+        let service = Config::parse(&format!(
+            "[DatabaseService]\nStorageProvider = OpenSim.Data.SQLite.dll\nConnectionString = Data Source={};Version=3\n",
+            database.display()
+        ))
+        .expect("the service ini");
+        let http = OfflineImHttp::open(&service).await.expect("the service");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server =
+            tokio::spawn(async move { axum::serve(listener, http.into_router()).await.unwrap() });
+        let client = OfflineImClient::new(&format!("http://{addr}"));
+        World {
+            dir,
+            database,
+            addr,
+            server,
+            client,
+        }
+    }
+
+    /// One stored message through the service's own `STORE` method.
+    async fn seed(world: &World, to: Uuid, from: u128, message: &str) {
+        let mut fields = FieldMap::new();
+        fields.insert("METHOD".to_string(), Field::Str("STORE".to_string()));
+        fields.insert("ToAgentID".to_string(), Field::Str(to.to_string()));
+        fields.insert(
+            "FromAgentID".to_string(),
+            Field::Str(uuid(from).to_string()),
+        );
+        fields.insert(
+            "FromAgentName".to_string(),
+            Field::Str("Sender Resident".to_string()),
+        );
+        fields.insert("Message".to_string(), Field::Str(message.to_string()));
+        let reply = post_form(&format!("http://{}/offlineim", world.addr), &fields)
+            .await
+            .expect("the store");
+        assert_eq!(
+            reply.get("RESULT"),
+            Some(&Field::Str("True".to_string())),
+            "the store answered {reply:?}"
+        );
+    }
+
+    /// The rows the store holds for `principal`, read over a second
+    /// connection so the read cannot consume them.
+    async fn stored_rows(world: &World, principal: Uuid) -> i64 {
+        let pool = ferroan_db::open_sqlite_file(&world.database, &["IM_Store"])
+            .await
+            .expect("the probe pool");
+        let (count,) =
+            sqlx::query_as::<_, (i64,)>("SELECT COUNT(*) FROM im_offline WHERE PrincipalID = ?")
+                .bind(principal.to_string())
+                .fetch_one(pool.sqlite().expect("the sqlite pool"))
+                .await
+                .expect("the count");
+        pool.close().await;
+        count
+    }
+
+    /// The region's wiring pointed at the world's service.
+    fn wiring(world: &World) -> HgArrival {
+        let config = Config::parse(&format!(
+            "[Groups]\nEnabled=true\nServicesConnectorModule=Groups HG Service Connector\n[Messaging]\nOfflineMessageModule=Offline Message Module V2\nOfflineMessageURL=http://{}\n",
+            world.addr
+        ))
+        .expect("the ini");
+        HgArrival::from_config(&config).expect("the config")
+    }
+
+    async fn seated_frame(agent: Uuid, child: bool) -> Arc<TerrainFrame> {
+        let frame = Arc::new(TerrainFrame::start_without_map().expect("the frame"));
+        let pose = Presence {
+            position: [128.0, 128.0, 30.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            velocity: [0.0; 3],
+            control_flags: 0,
+            draw_distance: 255.0,
+        };
+        frame
+            .arrive(agent, pose, [0.0, 1.0, 0.0])
+            .expect("the seat")
+            .wait()
+            .await
+            .expect("the frame seated");
+        if child {
+            frame
+                .make_child(agent)
+                .expect("the demotion")
+                .wait()
+                .await
+                .expect("the child flag");
+        }
+        frame
+    }
+
+    /// The row's close, end to end through the real components: an open gate
+    /// fetches the visitor's set from the compiled-behaviour service, forwards
+    /// every message in the answer's order through the transfer core, and the
+    /// service's delete-on-read leaves no row behind.
+    #[tokio::test]
+    async fn an_open_gate_fetches_forwards_and_consumes_the_stored_set() {
+        let world = world().await;
+        seed(&world, uuid(VISITOR), 0xF1, "first").await;
+        seed(&world, uuid(VISITOR), 0xF2, "second").await;
+        let frame = seated_frame(uuid(VISITOR), false).await;
+        let report = wiring(&world)
+            .on_movement_complete(
+                Some(frame.as_ref()),
+                uuid(VISITOR),
+                crate::hg_groups::VIA_HG_LOGIN,
+            )
+            .await
+            .expect("the firing ran");
+        assert!(report.fetched);
+        assert_eq!(report.forwarded.len(), 2);
+        assert_eq!(
+            report
+                .forwarded
+                .iter()
+                .map(|row| row.message.from_agent_id)
+                .collect::<Vec<Uuid>>(),
+            vec![uuid(0xF1), uuid(0xF2)]
+        );
+        assert_eq!(
+            report
+                .forwarded
+                .iter()
+                .map(|row| row.message.message.as_str())
+                .collect::<Vec<&str>>(),
+            ["first", "second"]
+        );
+        for row in &report.forwarded {
+            let send = row.send.as_ref().expect("no cap refused a stored message");
+            assert_eq!(send.result, Some(true));
+            assert_eq!(send.delivery, Delivery::Root);
+        }
+        assert_eq!(stored_rows(&world, uuid(VISITOR)).await, 0);
+        assert!(
+            world
+                .client
+                .get_messages(uuid(VISITOR))
+                .await
+                .expect("the get")
+                .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_child_seat_forwards_to_the_child() {
+        let world = world().await;
+        seed(&world, uuid(VISITOR), 0xF1, "first").await;
+        let frame = seated_frame(uuid(VISITOR), true).await;
+        let report = wiring(&world)
+            .on_movement_complete(
+                Some(frame.as_ref()),
+                uuid(VISITOR),
+                crate::hg_groups::VIA_HG_LOGIN,
+            )
+            .await
+            .expect("the firing ran");
+        assert!(report.fetched);
+        assert_eq!(report.forwarded.len(), 1);
+        assert_eq!(
+            report.forwarded[0]
+                .send
+                .as_ref()
+                .expect("the send")
+                .delivery,
+            Delivery::Child
+        );
+    }
+
+    /// Every closed gate — no frame, an unseated agent, a circuit word without
+    /// the bit, the connector off, the transfer module off, the offline module
+    /// unselected — forwards nothing and consumes nothing.
+    #[tokio::test]
+    async fn a_closed_gate_never_fetches_and_never_consumes() {
+        let world = world().await;
+        seed(&world, uuid(VISITOR), 0xF1, "first").await;
+        seed(&world, uuid(VISITOR), 0xF2, "second").await;
+        let frame = seated_frame(uuid(VISITOR), false).await;
+        let empty = Arc::new(TerrainFrame::start_without_map().expect("the frame"));
+        // 167: no scene presence — no frame at all, and a frame without the
+        // visitor's seat.
+        assert!(
+            wiring(&world)
+                .on_movement_complete(None, uuid(VISITOR), crate::hg_groups::VIA_HG_LOGIN)
+                .await
+                .is_none()
+        );
+        assert!(
+            wiring(&world)
+                .on_movement_complete(
+                    Some(empty.as_ref()),
+                    uuid(VISITOR),
+                    crate::hg_groups::VIA_HG_LOGIN
+                )
+                .await
+                .is_none()
+        );
+        // 172: the word without the bit.
+        assert!(
+            wiring(&world)
+                .on_movement_complete(Some(frame.as_ref()), uuid(VISITOR), 1 << 7)
+                .await
+                .is_none()
+        );
+        // The connector's load gate.
+        let off =
+            HgArrival::from_config(&Config::parse("[Groups]\nEnabled=false\n").expect("the ini"))
+                .expect("the config");
+        assert!(!off.active());
+        assert!(
+            off.on_movement_complete(
+                Some(frame.as_ref()),
+                uuid(VISITOR),
+                crate::hg_groups::VIA_HG_LOGIN
+            )
+            .await
+            .is_none()
+        );
+        // 173: the transfer module off.
+        let no_transfer = HgArrival::from_config(
+            &Config::parse(&format!(
+                "[Groups]\nEnabled=true\nServicesConnectorModule=Groups HG Service Connector\n[Messaging]\nOfflineMessageModule=Offline Message Module V2\nOfflineMessageURL=http://{}\nMessageTransferModule=Other\n",
+                world.addr
+            ))
+            .expect("the ini"),
+        )
+        .expect("the config");
+        assert!(
+            no_transfer
+                .on_movement_complete(
+                    Some(frame.as_ref()),
+                    uuid(VISITOR),
+                    crate::hg_groups::VIA_HG_LOGIN
+                )
+                .await
+                .is_none()
+        );
+        // 173: the offline module unselected.
+        let no_offline = HgArrival::from_config(&base("")).expect("the config");
+        assert!(
+            no_offline
+                .on_movement_complete(
+                    Some(frame.as_ref()),
+                    uuid(VISITOR),
+                    crate::hg_groups::VIA_HG_LOGIN
+                )
+                .await
+                .is_none()
+        );
+        assert_eq!(stored_rows(&world, uuid(VISITOR)).await, 2);
+    }
+
+    /// The pin's repeated-firing semantics: the first firing delivers because
+    /// `GetMessages` deletes the rows before it returns, and a later firing is
+    /// answered the empty list (OfflineIMService.cs 116–117, 104–105).
+    #[tokio::test]
+    async fn a_later_firing_is_answered_the_empty_list() {
+        let world = world().await;
+        seed(&world, uuid(VISITOR), 0xF1, "first").await;
+        seed(&world, uuid(VISITOR), 0xF2, "second").await;
+        let frame = seated_frame(uuid(VISITOR), false).await;
+        let first = wiring(&world)
+            .on_movement_complete(
+                Some(frame.as_ref()),
+                uuid(VISITOR),
+                crate::hg_groups::VIA_HG_LOGIN,
+            )
+            .await
+            .expect("the first firing ran");
+        assert!(first.fetched);
+        assert_eq!(first.forwarded.len(), 2);
+        let second = wiring(&world)
+            .on_movement_complete(
+                Some(frame.as_ref()),
+                uuid(VISITOR),
+                crate::hg_groups::VIA_HG_LOGIN,
+            )
+            .await
+            .expect("the second firing ran");
+        assert!(second.fetched);
+        assert!(second.forwarded.is_empty());
+        assert_eq!(stored_rows(&world, uuid(VISITOR)).await, 0);
+    }
+}

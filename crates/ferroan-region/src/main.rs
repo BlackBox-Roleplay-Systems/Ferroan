@@ -3141,6 +3141,12 @@ async fn dispatch<T, F, R>(
     }
 }
 
+/// How many movement-complete events one circuit may queue for the region's
+/// Hypergrid arrival listener before a full channel drops one. The wiring's
+/// fetch consumes the stored set, so a dropped firing would find the list
+/// empty anyway; the UDP loop never waits on the listener.
+const MOVEMENT_LISTENER_DEPTH: usize = 4;
+
 async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
     let DispatchCtx {
         circuit,
@@ -3323,6 +3329,20 @@ async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
         });
         arrival.return_slot = Some(agent.return_slot.clone());
         let mut promotions = agent.return_slot.take_promotions();
+        // The region's Hypergrid arrival listener (`hg_arrival.rs`), armed
+        // only while the connector's load gate is open: the pin's connector
+        // subscribes its handler per client only when the module loaded
+        // (`GroupsServiceHGConnectorModule.cs` 105, 160–163). The circuit
+        // raises one event per `CompleteAgentMovement` packet whose circuit
+        // code matches, with no root-or-child guard and no dedup, as the pin
+        // raises `OnCompleteMovementToRegion` (`LLClientView.cs` 9456–9463).
+        let mut movement_listener = if config.hg_arrival.active() {
+            let (sender, receiver) = mpsc::channel(MOVEMENT_LISTENER_DEPTH);
+            arrival.movement = Some(sender);
+            Some(receiver)
+        } else {
+            None
+        };
         // A different session already staged the previous root's children.
         // The closes go out on a separate task with the old session id.
         // This login does not wait on them.
@@ -3506,6 +3526,50 @@ async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {
                         }
                     };
                     token.complete();
+                    if let Some(result) = ended {
+                        match result {
+                            Ok(()) => tracing::info!("ferroan-region: LogoutReply sent"),
+                            Err(error) => {
+                                tracing::error!("ferroan-region: circuit ended: {error}")
+                            }
+                        }
+                        break;
+                    }
+                }
+                event = async {
+                    match movement_listener.as_mut() {
+                        Some(listener) => listener.recv().await,
+                        None => std::future::pending().await,
+                    }
+                }, if movement_listener.is_some() => {
+                    if event.is_none() {
+                        // The circuit ended and took its sender with it.
+                        movement_listener = None;
+                        continue;
+                    }
+                    // The pin raises the handler for this packet
+                    // (`LLClientView.cs` 9456–9463). The wiring's fetch and
+                    // forwarding run to completion before the circuit is
+                    // dropped, as the root-arrival arm does for its service
+                    // work, and the report is logged inside the wiring.
+                    let firing = async {
+                        config
+                            .hg_arrival
+                            .on_movement_complete(
+                                terrain.as_deref(),
+                                agent.expect.agent_id,
+                                agent.teleport_flags,
+                            )
+                            .await;
+                    };
+                    tokio::pin!(firing);
+                    let ended = tokio::select! {
+                        _ = &mut firing => None,
+                        result = &mut serving => {
+                            firing.await;
+                            Some(result)
+                        }
+                    };
                     if let Some(result) = ended {
                         match result {
                             Ok(()) => tracing::info!("ferroan-region: LogoutReply sent"),
@@ -4922,6 +4986,168 @@ mod tests {
                 .is_err(),
             "a refused agent queues nothing"
         );
+        harness.finish().await.unwrap();
+    }
+
+    /// The real offline-IM service on a temporary copy of the fixture schema,
+    /// as `hg_arrival.rs`'s own tests run it: the harness points the region's
+    /// `[Messaging] OfflineMessageURL` at its address, so the arrival wiring's
+    /// fetch is the served endpoint's read-then-delete, not a stub.
+    struct OfflineService {
+        // Held for its Drop, which removes the directory; no test reads it.
+        #[allow(dead_code)]
+        dir: ferroan_testkit::TempDir,
+        database: std::path::PathBuf,
+        addr: SocketAddr,
+        server: tokio::task::JoinHandle<()>,
+    }
+
+    impl Drop for OfflineService {
+        fn drop(&mut self) {
+            self.server.abort();
+        }
+    }
+
+    async fn offline_service() -> OfflineService {
+        let dir = ferroan_testkit::TempDir::new("ferroan-q756-offline");
+        let database = dir.path().join("IM_Store.db");
+        std::fs::copy(
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../../fixtures/db/sqlite/IM_Store.db"),
+            &database,
+        )
+        .expect("the schema fixture");
+        let service = Config::parse(&format!(
+            "[DatabaseService]\nStorageProvider = OpenSim.Data.SQLite.dll\nConnectionString = Data Source={};Version=3\n",
+            database.display()
+        ))
+        .expect("the service ini");
+        let http = ferroan_services::offlineim::OfflineImHttp::open(&service)
+            .await
+            .expect("the service");
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server =
+            tokio::spawn(async move { axum::serve(listener, http.into_router()).await.unwrap() });
+        OfflineService {
+            dir,
+            database,
+            addr,
+            server,
+        }
+    }
+
+    /// One stored message through the service's own `STORE` method, addressed
+    /// to `to` — the principal the fetch's `PrincipalID` names.
+    async fn seed_message(service: &OfflineService, to: Uuid, from: u128, message: &str) {
+        let mut fields = FieldMap::new();
+        fields.insert("METHOD".to_string(), Field::Str("STORE".to_string()));
+        fields.insert("ToAgentID".to_string(), Field::Str(to.to_string()));
+        fields.insert(
+            "FromAgentID".to_string(),
+            Field::Str(Uuid::from_u128(from).to_string()),
+        );
+        fields.insert(
+            "FromAgentName".to_string(),
+            Field::Str("Sender Resident".to_string()),
+        );
+        fields.insert("Message".to_string(), Field::Str(message.to_string()));
+        let reply = ferroan_http::post_form(&format!("http://{}/offlineim", service.addr), &fields)
+            .await
+            .expect("the store");
+        assert_eq!(
+            reply.get("RESULT"),
+            Some(&Field::Str("True".to_string())),
+            "the store answered {reply:?}"
+        );
+    }
+
+    /// The rows the store holds for `principal`, read over a second connection
+    /// so the read cannot consume them.
+    async fn stored_message_count(service: &OfflineService, principal: Uuid) -> i64 {
+        let pool = ferroan_db::open_sqlite_file(&service.database, &["IM_Store"])
+            .await
+            .expect("the probe pool");
+        let (count,) =
+            sqlx::query_as::<_, (i64,)>("SELECT COUNT(*) FROM im_offline WHERE PrincipalID = ?")
+                .bind(principal.to_string())
+                .fetch_one(pool.sqlite().expect("the sqlite pool"))
+                .await
+                .expect("the count");
+        pool.close().await;
+        count
+    }
+
+    /// The row's close on the real path (Q756's review fix): an HG visitor's
+    /// `CompleteAgentMovement` packet raises the circuit's movement event —
+    /// the pin's `OnCompleteMovementToRegion` scope, `LLClientView.cs`
+    /// 9456–9463 — the region's select arm runs the arrival wiring against the
+    /// scene frame, and the wiring's fetch is the real service's
+    /// read-then-delete (`OfflineIMService.cs` 107–117): the visitor's two
+    /// stored rows drain. The seat the wiring reads is the one the serve setup
+    /// posted through `attach_chat`; the frame answers requests in order, so a
+    /// query behind that post sees the seat.
+    #[tokio::test]
+    async fn a_completed_hg_movement_consumes_the_stored_messages() {
+        let service = offline_service().await;
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness =
+            Harness::with_hg_arrival(Some(Arc::clone(&frame)), format!("http://{}", service.addr))
+                .await;
+        let visitor = harness.admit_hypergrid().await;
+        seed_message(&service, visitor.agent_id, 0xF1, "first").await;
+        seed_message(&service, visitor.agent_id, 0xF2, "second").await;
+        let socket = open(&harness, visitor).await;
+        movement(&socket, visitor, 2).await;
+        wait_arrival(&socket).await;
+        // The firing runs on the region's select arm after the packet; the
+        // rows drain on that fetch, so the probe polls to zero inside the
+        // bound. A firing that never ran leaves the rows counted.
+        let drained = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                if stored_message_count(&service, visitor.agent_id).await == 0 {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await;
+        assert!(drained.is_ok(), "the stored set was not consumed");
+        harness.finish().await.unwrap();
+    }
+
+    /// The same packet on a plain arrival: the event fires — the circuit arms
+    /// the listener per circuit, not per login — and the wiring's gate closes
+    /// at the pin's bit test (`Constants.cs` 152,
+    /// `GroupsServiceHGConnectorModule.cs` 171–172), so the fetch never runs
+    /// and the stored set stays
+    /// in place for a later HG arrival. The window is the positive test's
+    /// polling loop run backwards: three seconds past the arrival with the
+    /// rows still counted.
+    #[tokio::test]
+    async fn a_completed_movement_without_the_hg_bit_consumes_nothing() {
+        let service = offline_service().await;
+        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
+        let mut harness =
+            Harness::with_hg_arrival(Some(Arc::clone(&frame)), format!("http://{}", service.addr))
+                .await;
+        let visitor = harness.admit(false, false).await;
+        seed_message(&service, visitor.agent_id, 0xF1, "first").await;
+        seed_message(&service, visitor.agent_id, 0xF2, "second").await;
+        let socket = open(&harness, visitor).await;
+        movement(&socket, visitor, 2).await;
+        wait_arrival(&socket).await;
+        let drained = tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                if stored_message_count(&service, visitor.agent_id).await == 0 {
+                    panic!("the rows drained without the ViaHGLogin bit");
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await;
+        assert!(drained.is_err(), "the polling loop exited on its own");
+        assert_eq!(stored_message_count(&service, visitor.agent_id).await, 2);
         harness.finish().await.unwrap();
     }
 
@@ -8455,6 +8681,52 @@ mod tests {
             scene: Option<Arc<TerrainFrame>>,
             god_account: bool,
         ) -> Self {
+            Self::with_scene_and_settings(
+                short_timeout,
+                fail_grid_user,
+                fail_arrival,
+                report_gate,
+                login_wait,
+                scene,
+                god_account,
+                String::new(),
+            )
+            .await
+        }
+
+        /// The Hypergrid arrival harness (Q756): the connector's load gate
+        /// open, the offline module selected against `offline_url`, and
+        /// whatever scene frame the arrival wiring reads its seat from.
+        async fn with_hg_arrival(scene: Option<Arc<TerrainFrame>>, offline_url: String) -> Self {
+            Self::with_scene_and_settings(
+                false,
+                false,
+                false,
+                None,
+                Duration::from_secs(120),
+                scene,
+                false,
+                format!(
+                    "[Groups]\nEnabled=true\nServicesConnectorModule=Groups HG Service Connector\n[Messaging]\nOfflineMessageModule=Offline Message Module V2\nOfflineMessageURL={offline_url}\n"
+                ),
+            )
+            .await
+        }
+
+        /// [`Harness::with_scene`] with ini sections appended after the god
+        /// settings, for a test whose wiring reads keys the fixed ini does not
+        /// carry.
+        #[allow(clippy::too_many_arguments)]
+        async fn with_scene_and_settings(
+            short_timeout: bool,
+            fail_grid_user: bool,
+            fail_arrival: bool,
+            report_gate: Option<Arc<tokio::sync::Semaphore>>,
+            login_wait: Duration,
+            scene: Option<Arc<TerrainFrame>>,
+            god_account: bool,
+            extra_settings: String,
+        ) -> Self {
             let requests = Arc::new(Mutex::new(Vec::new()));
             let seen = requests.clone();
             let presence_missing = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -8524,7 +8796,7 @@ mod tests {
                 String::new()
             };
             let config = Config::parse(&format!(
-                "[Network]\nhttp_listener_port=9000\nbind_ip_address=127.0.0.1\n[GridService]\nGridServerURI={service}\n[PresenceService]\nPresenceServerURI={service}\n[GridUserService]\nGridUserServerURI={service}\n[Map]\nGenerateMaptiles=false\n[Estates]\nDefaultEstateOwnerUUID=00000000-0000-4000-8000-000000000001\n{god_settings}"
+                "[Network]\nhttp_listener_port=9000\nbind_ip_address=127.0.0.1\n[GridService]\nGridServerURI={service}\n[PresenceService]\nPresenceServerURI={service}\n[GridUserService]\nGridUserServerURI={service}\n[Map]\nGenerateMaptiles=false\n[Estates]\nDefaultEstateOwnerUUID=00000000-0000-4000-8000-000000000001\n{god_settings}{extra_settings}"
             )).unwrap();
             let regions = Config::parse("[Fixture Region]\nRegionUUID=00000000-0000-4000-8000-000000000002\nLocation=1000,1000\nInternalAddress=127.0.0.1\nInternalPort=9000\nExternalHostName=127.0.0.1\n").unwrap();
             let mut config = RegionConfig::from_configs(&config, &regions).unwrap();
@@ -8718,6 +8990,58 @@ mod tests {
             body["child"] = json!(true);
             body["teleport_flags"] = json!("16");
             body["caps_path"] = json!(Uuid::from_u128(30).to_string());
+            let session_id = body["session_id"].as_str().unwrap().to_owned();
+            let agent_id = body["agent_id"].as_str().unwrap().to_owned();
+            self.sessions.lock().unwrap().insert(session_id.clone());
+            self.users.lock().unwrap().insert(session_id, agent_id);
+            self.online
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+            let started = self.started.count.load(Ordering::Acquire);
+            let response = reqwest::Client::builder()
+                .timeout(Duration::from_secs(3))
+                .build()
+                .unwrap()
+                .post(format!(
+                    "{}/agent/{}/",
+                    self.base,
+                    body["agent_id"].as_str().unwrap()
+                ))
+                .header("content-type", "application/json")
+                .body(body.to_string())
+                .send()
+                .await
+                .unwrap();
+            assert!(response.status().is_success(), "{}", response.status());
+            let value: Value = serde_json::from_str(&response.text().await.unwrap()).unwrap();
+            assert_eq!(value["success"], true, "{value}");
+            tokio::time::timeout(Duration::from_secs(2), async {
+                while self.started.count.load(Ordering::Acquire) == started {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
+            CircuitExpect {
+                agent_id: body["agent_id"].as_str().unwrap().parse().unwrap(),
+                session_id: body["session_id"].as_str().unwrap().parse().unwrap(),
+                circuit_code: body["circuit_code"].as_str().unwrap().parse().unwrap(),
+                region_id: "00000000-0000-4000-8000-000000000002".parse().unwrap(),
+            }
+        }
+
+        /// The Hypergrid visitor (Q756): the fixture's login with the
+        /// `ViaHGLogin` bit added to the teleport word
+        /// (`Constants.cs` 152), the bit the connector's circuit test reads.
+        /// The arrival packets are the plain fixture's: both words are
+        /// nonzero, and the client's landing tests read the word, not the
+        /// bit (`crates/ferroan-client`'s `land_at_complete`).
+        async fn admit_hypergrid(&self) -> CircuitExpect {
+            let mut body: Value = serde_json::from_str(include_str!(
+                "../../../fixtures/region-login/create-agent.request.json"
+            ))
+            .unwrap();
+            // The fixture's 4224 with `ViaHGLogin` (1 << 30) added.
+            body["teleport_flags"] = json!((4224u32 | (1 << 30)).to_string());
             let session_id = body["session_id"].as_str().unwrap().to_owned();
             let agent_id = body["agent_id"].as_str().unwrap().to_owned();
             self.sessions.lock().unwrap().insert(session_id.clone());

@@ -593,6 +593,93 @@ async fn a_view_child_completes_movement_without_a_root_report() {
     assert!(slot.is_view());
 }
 
+/// The pin raises `OnCompleteMovementToRegion` for every
+/// `CompleteAgentMovement` whose circuit code matches — `LLClientView.cs`
+/// 9456–9463 carries no root-or-child guard and no dedup — so the region's
+/// arrival listener sees a second root packet too, and a packet with another
+/// circuit code raises nothing.
+#[tokio::test]
+async fn the_arrival_listener_fires_on_every_matching_complete_movement() {
+    let (tx, mut rx) = mpsc::channel(4);
+    let arrival = ArrivalConfig {
+        movement: Some(tx),
+        ..ArrivalConfig::default()
+    };
+    let mut state = State::new(HandshakeConfig::for_region(identity().region_id), arrival);
+    let io = RecordedIo::default();
+    connect(&mut state, &io).await;
+    for sequence in [2, 3] {
+        state
+            .handle(&io, peer(), &identity(), &wire(&movement(), sequence), 0)
+            .await
+            .unwrap();
+        assert_eq!(rx.try_recv(), Ok(MovementComplete));
+    }
+    let mut other = movement();
+    other.agent_data.circuit_code += 1;
+    state
+        .handle(&io, peer(), &identity(), &wire(&other, 4), 0)
+        .await
+        .unwrap();
+    assert!(matches!(
+        rx.try_recv(),
+        Err(mpsc::error::TryRecvError::Empty)
+    ));
+}
+
+/// A view child's and a staged child's completed movement fire the listener
+/// as well: the pin's event has no root-or-child guard, so a Hypergrid
+/// visitor's arrival on either circuit kind reaches the handler.
+#[tokio::test]
+async fn a_view_child_and_a_child_complete_movement_fire_the_arrival_listener() {
+    for slot in [
+        crate::return_hop::ReturnSlot::new_view(),
+        crate::return_hop::ReturnSlot::new(true),
+    ] {
+        let (tx, mut rx) = mpsc::channel(4);
+        let arrival = ArrivalConfig {
+            return_slot: Some(slot.clone()),
+            movement: Some(tx),
+            ..ArrivalConfig::default()
+        };
+        let mut state = State::new(HandshakeConfig::for_region(identity().region_id), arrival);
+        let io = RecordedIo::default();
+        connect(&mut state, &io).await;
+        state
+            .handle(&io, peer(), &identity(), &wire(&movement(), 2), 0)
+            .await
+            .unwrap();
+        assert_eq!(rx.try_recv(), Ok(MovementComplete));
+    }
+}
+
+/// A full listener channel drops the event and the packet loop moves on: the
+/// listener's fetch consumes the stored set, so a firing queued behind an
+/// in-flight one would find the list empty anyway.
+#[tokio::test]
+async fn a_full_listener_channel_drops_without_stalling_the_packet_loop() {
+    let (tx, mut rx) = mpsc::channel(1);
+    let arrival = ArrivalConfig {
+        movement: Some(tx),
+        ..ArrivalConfig::default()
+    };
+    let mut state = State::new(HandshakeConfig::for_region(identity().region_id), arrival);
+    let io = RecordedIo::default();
+    connect(&mut state, &io).await;
+    for sequence in [2, 3] {
+        state
+            .handle(&io, peer(), &identity(), &wire(&movement(), sequence), 0)
+            .await
+            .unwrap();
+    }
+    assert_eq!(rx.try_recv(), Ok(MovementComplete));
+    assert!(matches!(
+        rx.try_recv(),
+        Err(mpsc::error::TryRecvError::Empty)
+    ));
+    assert!(state.arrived);
+}
+
 #[tokio::test]
 async fn a_parked_circuit_returns_with_one_handshake_and_the_update_pose() {
     let (mut state, slot, notification) = child_state(false);

@@ -136,6 +136,12 @@ pub struct RegionConfig {
     pub presence_server_uri: String,
     pub grid_user_server_uri: String,
     pub groups: crate::groups::GroupsClient,
+    /// The Hypergrid groups connector's arrival wiring (P5.23j, Q756): the
+    /// connector's load gate, the offline-IM and transfer module handles, and
+    /// the firing the circuit raises per `CompleteAgentMovement` packet whose
+    /// circuit code matches. `serve_agent` arms the listener only while
+    /// [`HgArrival::active`](crate::hg_arrival::HgArrival::active).
+    pub hg_arrival: crate::hg_arrival::HgArrival,
     /// Remote user aliases. Disabled unless `[Modules] UserAliasServices` is
     /// `RemoteUserAliasServicesConnector` and `[UserAliasService]` is present.
     pub alias: crate::alias::AliasClient,
@@ -723,6 +729,7 @@ impl RegionConfig {
             implicit_gods,
             user_account_server_uri,
             groups: crate::groups::GroupsClient::from_config(server)?,
+            hg_arrival: crate::hg_arrival::HgArrival::from_config(server)?,
             alias: crate::alias::AliasClient::from_config(server)?,
             experience: crate::experience::ExperienceClient::off(),
             grid_home,
@@ -834,6 +841,9 @@ impl RegionConfig {
             teleport: None,
             source_hop: None,
             return_slot: None,
+            // `serve_agent` arms the region's movement listener from the
+            // Hypergrid arrival wiring when the connector is configured.
+            movement: None,
             updates: None,
             bake: None,
         }

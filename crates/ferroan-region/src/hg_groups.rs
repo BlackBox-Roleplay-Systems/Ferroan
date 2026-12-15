@@ -38,10 +38,13 @@
 //! Enabled` is true and `[Groups] ServicesConnectorModule` equals that name
 //! (64–84), and the module loader skips it when
 //! `[Modules] Setup_GroupsServiceHGConnectorModule` is `disabled`
-//! (`RegionModulesControllerPlugin.cs` 154–158). The shipped region does not
-//! load it: [`GroupsClient::from_config`](crate::groups::GroupsClient::from_config)
-//! refuses startup on that pair until the connector's group-service half lands,
-//! and this file ports only the arrival path the row names.
+//! (`RegionModulesControllerPlugin.cs` 154–158). The shipped region reads the
+//! same gate for the arrival wiring
+//! ([`HgArrival`](crate::hg_arrival::HgArrival)); the membership side of the
+//! pair is not ported, so [`GroupsClient::from_config`]
+//! ([`GroupsClient::from_config`](crate::groups::GroupsClient::from_config))
+//! starts the region with no membership source on that pair instead of
+//! refusing it, and this file ports only the arrival path the row names.
 //!
 //! On a completed move (`OnCompleteMovementToRegion`, 162–179 — the event
 //! `LLClientView.HandleCompleteAgentMovement` raises for a
@@ -67,16 +70,16 @@
 //! place for a later arrival.
 //!
 //! This is the decision core, the shape P4.30 (Q331) gave
-//! `IMessageTransferModule`: the fetch is an input, because the region's
-//! `IOfflineIMService` is a later row (P6.29 selects the module, P6.50 the
-//! remote connector), and the forwarding rides Q331's [`MessageTransfer`],
-//! whose live transport is also a later row. No production code calls this
-//! core yet, so a shipped region runs nothing on an arrival: the row that
-//! installs the handles calls [`reaches_fetch`] before its fetch and this
-//! function after, at the region's completed-move notification
-//! (`notify_root_arrival` in `main.rs`, the root-arrival and promotion arms),
-//! and with both handles missing that is the pin's null-module case — nothing
-//! fetched, nothing forwarded, nothing consumed.
+//! `IMessageTransferModule`: the fetch is an input and the forwarding rides
+//! Q331's [`MessageTransfer`], whose live transport and viewer packet are
+//! later rows. The production caller is the region's arrival wiring
+//! ([`HgArrival::on_movement_complete`](crate::hg_arrival::HgArrival::on_movement_complete)):
+//! it runs [`reaches_fetch`] before its fetch and this function after, on the
+//! circuit's per-packet movement listener — the pin's event scope, every
+//! `CompleteAgentMovement` whose circuit code matches, with no root-or-child
+//! guard (`LLClientView.cs` 9456–9463) — and with either handle missing that
+//! is the pin's null-module case: nothing fetched, nothing forwarded, nothing
+//! consumed.
 //! [docs/found/Q756.md](../../../docs/found/Q756.md) records the chain and
 //! what is still missing.
 //!
