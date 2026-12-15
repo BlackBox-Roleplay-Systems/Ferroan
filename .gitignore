@@ -89,3 +89,5 @@ tools/sit-oracle/bin/
 tools/sit-oracle/obj/
 tools/dwell-oracle/bin/
 tools/dwell-oracle/obj/
+tools/vector-codestream-oracle/bin/
+tools/vector-codestream-oracle/obj/
