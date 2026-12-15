@@ -7,10 +7,13 @@
 // Ported to Rust for Ferroan from
 //   Source/OpenSim.Region.PhysicsModules.Jolt.Backend/JoltPhysicsBackend.cs
 //   (CreateCharacter 3024-3138, IsFinite/IsUsable 2033-2041,
-//   SupportRadiusOf 3170, MakeCharacterSettings 3172-3183,
+//   SupportRadiusOf 3170, MakeCharacterSettings 3172-3187,
 //   LooseObjectInStep 3255-3281, BuildStandingCapsule 3744-3758,
-//   RemoveCharacter 3760-3793, SetCharacterMovement 3954-3966,
-//   ApplyPushes 4031-4062, StepCharacter 4102-4319, SetClear 4335-4343,
+//   RemoveCharacter 3760-3793, CharacterShapeMaxPenetrationDepth 3862,
+//   SetShapeWithoutScratch 3864-3865, SetCharacterShape 3867-3902,
+//   SetCharacterMass 3904-3912, ReplaceCharacterForSupportRadius
+//   3917-3932, SetCharacterMovement 3954-3966, ApplyPushes 4031-4062,
+//   StepCharacter 4102-4319, SetClear 4335-4343,
 //   SetCharacterBuoyancy 4428-4434, DefaultCollideSettings 4734-4745,
 //   OverlapBox 4776-4799, CollectUniqueBodies 4894-4912, the Step phase 1
 //   at 5131-5147 and the record at 5530-5589),
@@ -1879,7 +1882,7 @@ pub(crate) fn character_settings(
     )
 }
 
-/// The same six fields the pin's `MakeCharacterSettings` (3172-3186) writes,
+/// The same six fields the pin's `MakeCharacterSettings` (3172-3187) writes,
 /// over the values a caller holds rather than over a descriptor. The create
 /// reaches it through [`character_settings`] (3043);
 /// `ReplaceCharacterForSupportRadius` (3920) reaches it over a record, whose
