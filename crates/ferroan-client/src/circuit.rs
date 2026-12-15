@@ -417,9 +417,15 @@ pub enum SceneCall {
     /// inventory. One post, no answer.
     RezObject(InventoryRez),
     /// `ImprovedInstantMessage` whose dialog is `InventoryOffered` (4)
-    /// (Q625). One post, no answer. The other dialogs belong to modules this
-    /// row does not port and post nothing.
+    /// (Q625). One post, no answer. The module's other dialogs are
+    /// [`Self::InventoryResponse`] (Q665) and the rest post nothing, as the
+    /// pin's `switch` falls through for them.
     InventoryOffer(ferroan_scene::inventory_transfer::OfferPacket),
+    /// `ImprovedInstantMessage` whose dialog is one of the module's other
+    /// three arms — `InventoryAccepted` (5), `InventoryDeclined` (6),
+    /// `TaskInventoryAccepted` (10) or `TaskInventoryDeclined` (11) (Q665).
+    /// One post, no answer.
+    InventoryResponse(ferroan_scene::inventory_transfer::ResponsePacket),
     /// `ObjectName`. One post, no answer.
     ObjectName(Vec<(u32, String)>),
     /// `ObjectDescription`. One post, no answer.
@@ -2676,33 +2682,61 @@ impl State {
             // own: `valid_packet_ids` above ran the template's `NeedValidateIDs`
             // check, which is what `LLClientView.ValidIDs` does, so the sender
             // is `expect.agent_id` and the packet's own agent id is the same
-            // value. Only the InventoryOffered dialog has a Ferroan path; the
-            // module's other dialogs are later rows and post nothing, as the
-            // pin's `switch` falls through for them.
-            if let Ok(request) = packet.decode::<ImprovedInstantMessage>()
-                && request.message_block.dialog
-                    == ferroan_scene::inventory_transfer::DIALOG_INVENTORY_OFFERED
-            {
+            // value. The offer (Q625) and the module's three other arms
+            // (Q665: accept 5, decline 6, task accept 10, task decline 11) have
+            // a Ferroan path; the module's remaining dialogs post nothing, as
+            // the pin's `switch` falls through for them.
+            if let Ok(request) = packet.decode::<ImprovedInstantMessage>() {
                 let block = &request.message_block;
-                self.post_scene(
-                    expect.agent_id,
-                    SceneCall::InventoryOffer(ferroan_scene::inventory_transfer::OfferPacket {
-                        recipient: block.to_agent_id,
-                        // `Util.FieldToString` for the name (9132): the last
-                        // byte goes, then the cut at the first NUL, CR or LF,
-                        // and a field with any byte outside printable ASCII,
-                        // tab, CR, LF or NUL becomes a hex dump of the whole
-                        // field (`Util.cs` 1680-1740). The recipient's packet
-                        // carries what that returns, written back at 1206.
-                        from_name: ferroan_protocol::field_to_string(&block.from_agent_name),
-                        // `Utils.BytesToString` for the message, which keeps an
-                        // embedded NUL and drops one trailing one.
-                        message: message_str(&block.message),
-                        position: block.position.to_array(),
-                        from_group: block.from_group,
-                        bucket: block.binary_bucket.clone(),
-                    }),
-                );
+                let dialog = block.dialog;
+                if dialog == ferroan_scene::inventory_transfer::DIALOG_INVENTORY_OFFERED {
+                    self.post_scene(
+                        expect.agent_id,
+                        SceneCall::InventoryOffer(ferroan_scene::inventory_transfer::OfferPacket {
+                            recipient: block.to_agent_id,
+                            // `Util.FieldToString` for the name (9132): the
+                            // last byte goes, then the cut at the first NUL, CR
+                            // or LF, and a field with any byte outside printable
+                            // ASCII, tab, CR, LF or NUL becomes a hex dump of
+                            // the whole field (`Util.cs` 1680-1740). The
+                            // recipient's packet carries what that returns,
+                            // written back at 1206.
+                            from_name: ferroan_protocol::field_to_string(&block.from_agent_name),
+                            // `Utils.BytesToString` for the message, which
+                            // keeps an embedded NUL and drops one trailing one.
+                            message: message_str(&block.message),
+                            position: block.position.to_array(),
+                            from_group: block.from_group,
+                            bucket: block.binary_bucket.clone(),
+                        }),
+                    );
+                } else if dialog == ferroan_scene::inventory_transfer::DIALOG_INVENTORY_ACCEPTED
+                    || dialog == ferroan_scene::inventory_transfer::DIALOG_INVENTORY_DECLINED
+                    || dialog
+                        == ferroan_scene::inventory_transfer::DIALOG_TASK_INVENTORY_ACCEPTED
+                    || dialog
+                        == ferroan_scene::inventory_transfer::DIALOG_TASK_INVENTORY_DECLINED
+                {
+                    // Q665: the acceptor answers an offer. `MessageBlock.ID` is
+                    // the session id the offer's message set to the copy's id
+                    // (243) and the viewer echoes back; the offline byte is the
+                    // viewer's own, which the forward carries unchanged where
+                    // the offer's rewrite forces 0 (256, 262).
+                    self.post_scene(
+                        expect.agent_id,
+                        SceneCall::InventoryResponse(ferroan_scene::inventory_transfer::ResponsePacket {
+                            giver: block.to_agent_id,
+                            dialog,
+                            from_name: ferroan_protocol::field_to_string(&block.from_agent_name),
+                            message: message_str(&block.message),
+                            position: block.position.to_array(),
+                            from_group: block.from_group,
+                            offline: block.offline,
+                            session: block.id,
+                            bucket: block.binary_bucket.clone(),
+                        }),
+                    );
+                }
             }
         } else if packet.id == ObjectName::ID {
             // HandleObjectName does not check AgentData. NeedValidateIDs already did.
@@ -5924,6 +5958,7 @@ mod tests {
                 }
                 SceneCall::AgentUpdate(_)
                 | SceneCall::InventoryOffer(_)
+                | SceneCall::InventoryResponse(_)
                 | SceneCall::AlwaysRun(_)
                 | SceneCall::AgentAnimation(_)
                 | SceneCall::SetAppearance(_)

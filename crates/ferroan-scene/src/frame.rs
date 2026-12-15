@@ -79,8 +79,9 @@ use ferroan_diag::{
     Action, Hit, Kind, OBJECT_TASK_ITEMS, PHYSICS_REQUEST_QUEUE, REGION_APPEARANCE_SAVES,
     REGION_BUY_JOBS, REGION_CHILD_NOTICES, REGION_CROSS_JOBS, REGION_GIVE_JOBS,
     REGION_INVENTORY_REZ_JOBS, REGION_NOTECARD_ASSETS, REGION_NOTECARD_FETCH_JOBS,
-    REGION_SCENE_INBOUND, REGION_TAKE_JOBS, REGION_TERRAIN_FRAMES, REGION_TERRAIN_SAVES,
-    SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME, SCRIPT_DATASERVER_POST, SCRIPT_REZ_REQUESTS, hit, refuse,
+    REGION_RESPONSE_JOBS, REGION_SCENE_INBOUND, REGION_TAKE_JOBS, REGION_TERRAIN_FRAMES,
+    REGION_TERRAIN_SAVES, SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME, SCRIPT_DATASERVER_POST,
+    SCRIPT_REZ_REQUESTS, hit, refuse,
 };
 use ferroan_llsd::{Llsd, format_real};
 use ferroan_physics::{
@@ -1518,6 +1519,22 @@ pub(crate) enum Request {
     GiveDone {
         job: inventory_transfer::GiveJob,
         outcome: inventory_transfer::GiveOutcome,
+    },
+    /// An `InventoryAccepted` the frame decided to forward (Q665): the Scene
+    /// checks the giver's presence (280) and hands the message over (283), or
+    /// logs the off-region send P5.35 owns. No worker — the arm reads no
+    /// inventory service — so this rides the request channel like
+    /// [`Self::GiveAlert`] does.
+    ResponseForward {
+        job: inventory_transfer::ResponseJob,
+    },
+    /// One admitted decline or task accept's answer, posted by the region's
+    /// response worker with the job it took (Q665). The frame seats the move's
+    /// packets and the user decline's forward; the worker does not wait, as
+    /// [`Self::GiveDone`] does not.
+    ResponseDone {
+        job: inventory_transfer::ResponseJob,
+        outcome: inventory_transfer::ResponseOutcome,
     },
     /// One notecard fetch job's answer, posted by the region's notecard
     /// worker with the job it took (Q375). The frame caches the card and
@@ -3133,6 +3150,16 @@ pub const INVENTORY_REZ_JOBS: usize = 16;
 /// frame thread does no I/O and the inventory service calls need a worker.
 pub const GIVE_JOBS: usize = 16;
 
+/// Accepts and declines waiting for the region's response worker
+/// (`region.response-jobs`, Q665). C# runs the module's three other arms to
+/// completion on the packet's own handler thread
+/// (`InventoryTransferModule.cs` 274-401), so this is a Ferroan bound like
+/// [`GIVE_JOBS`]: the frame thread does no I/O and the decline's trash move
+/// and the task accept's move need a worker. An `InventoryAccepted` never
+/// queues — its arm reads no service — so the queue holds only the dialogs
+/// that move.
+pub const RESPONSE_JOBS: usize = 16;
+
 /// Notecard fetch jobs the frame has accepted and the region's notecard
 /// worker has not taken yet (`region.notecard-fetch-jobs`, Q375). One job is
 /// one cache-missed notecard read; the pin queues every miss on the
@@ -3430,6 +3457,12 @@ pub struct TerrainFrame {
     /// has not taken yet, bounded by [`GIVE_JOBS`].
     give_tx: tokio::sync::mpsc::Sender<inventory_transfer::GiveJob>,
     give_rx: Mutex<Option<tokio::sync::mpsc::Receiver<inventory_transfer::GiveJob>>>,
+    /// Accepts and declines the frame has admitted and the region's response
+    /// worker has not taken yet, bounded by [`RESPONSE_JOBS`] (Q665). An
+    /// `InventoryAccepted` never queues — its arm reads no service — so this
+    /// holds only the dialogs that move a copy.
+    response_tx: tokio::sync::mpsc::Sender<inventory_transfer::ResponseJob>,
+    response_rx: Mutex<Option<tokio::sync::mpsc::Receiver<inventory_transfer::ResponseJob>>>,
     /// Take jobs the frame has accepted and the copy worker has not taken
     /// yet — the `region.take-jobs` count, shared with the frame's
     /// [`Scene::take_waiting`] and handed to [`Self::take_inbox`].
@@ -3693,6 +3726,7 @@ impl TerrainFrame {
             tokio::sync::mpsc::channel(NOTECARD_ASSET_JOBS);
         let (inventory_rez_tx, inventory_rez_rx) = tokio::sync::mpsc::channel(INVENTORY_REZ_JOBS);
         let (give_tx, give_rx) = tokio::sync::mpsc::channel(GIVE_JOBS);
+        let (response_tx, response_rx) = tokio::sync::mpsc::channel(RESPONSE_JOBS);
         let (save_tx, save_rx) = appearance_channel();
         let (terrain_tx, terrain_rx) = terrain_channel();
         let take_waiting = Arc::new(AtomicUsize::new(0));
@@ -3865,6 +3899,8 @@ impl TerrainFrame {
             inventory_rez_rx: Mutex::new(Some(inventory_rez_rx)),
             give_tx,
             give_rx: Mutex::new(Some(give_rx)),
+            response_tx,
+            response_rx: Mutex::new(Some(response_rx)),
             take_waiting,
             buy_waiting,
             notecard_waiting,
@@ -5065,6 +5101,139 @@ impl TerrainFrame {
         outcome: inventory_transfer::GiveOutcome,
     ) -> Result<(), TerrainError> {
         self.request(Request::GiveDone { job, outcome })
+    }
+
+    /// An `ImprovedInstantMessage` whose dialog is one of the module's three
+    /// other arms (Q665, `InventoryTransferModule.cs` 274-401), as the circuit
+    /// decoded it. `agent` is the acceptor — the circuit's authenticated agent,
+    /// the offer's recipient, whose inventory holds the copy.
+    ///
+    /// The accept (274-291) reads no inventory service — its
+    /// `IInventoryService invService = scene.InventoryService` (279) is
+    /// assigned and never used — so the frame forwards it at once through
+    /// [`Request::ResponseForward`], which checks the giver's presence (280)
+    /// on the frame thread. A decline (344-401) and a task accept (294-342)
+    /// each move a copy through the service, so they wait on the region's
+    /// response worker, which posts the answer back through
+    /// [`Self::response_done`]. A full queue refuses the job and reports
+    /// [`ferroan_diag::REGION_RESPONSE_JOBS`]; a closed one, with no worker,
+    /// drops it with a log line. Either way nothing moves and nobody is told.
+    pub fn response_item(
+        &self,
+        agent: Uuid,
+        packet: inventory_transfer::ResponsePacket,
+    ) -> Result<(), TerrainError> {
+        match inventory_transfer::plan_response(&packet) {
+            // 276-278, 296-301 and the module's fall-through: nothing happens.
+            inventory_transfer::Response::AcceptZero
+            | inventory_transfer::Response::TaskSkip
+            | inventory_transfer::Response::Unhandled => {}
+            inventory_transfer::Response::Accept => {
+                // The second this was admitted, which is when the pin stamped
+                // its own `GridInstantMessage` (`GridInstantMessage.cs`
+                // 101-102, `addTimestamp` true); the forward carries it.
+                let timestamp = self.offer_timestamp();
+                self.request(Request::ResponseForward {
+                    job: inventory_transfer::ResponseJob {
+                        actor: agent,
+                        giver: packet.giver,
+                        dialog: packet.dialog,
+                        session: packet.session,
+                        destination: None,
+                        forward: Some(inventory_transfer::ForwardMessage {
+                            from_name: packet.from_name,
+                            message: packet.message,
+                            position: packet.position,
+                            from_group: packet.from_group,
+                            offline: packet.offline,
+                            bucket: packet.bucket,
+                            timestamp,
+                        }),
+                    },
+                })?;
+            }
+            inventory_transfer::Response::Decline { user } => {
+                let timestamp = self.offer_timestamp();
+                // 387: only the user decline forwards; the task decline shares
+                // the trash move and does not.
+                let forward = user.then(|| inventory_transfer::ForwardMessage {
+                    from_name: packet.from_name,
+                    message: packet.message,
+                    position: packet.position,
+                    from_group: packet.from_group,
+                    offline: packet.offline,
+                    bucket: packet.bucket,
+                    timestamp,
+                });
+                self.enqueue_response(inventory_transfer::ResponseJob {
+                    actor: agent,
+                    giver: packet.giver,
+                    dialog: packet.dialog,
+                    session: packet.session,
+                    destination: None,
+                    forward,
+                });
+            }
+            inventory_transfer::Response::TaskMove { destination } => {
+                self.enqueue_response(inventory_transfer::ResponseJob {
+                    actor: agent,
+                    giver: packet.giver,
+                    dialog: packet.dialog,
+                    session: packet.session,
+                    destination: Some(destination),
+                    forward: None,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// Hand one admitted decline or task accept to the region's response
+    /// worker. A full queue refuses it and reports
+    /// [`ferroan_diag::REGION_RESPONSE_JOBS`]; a closed one, with no worker,
+    /// drops it with a log line. Either way nothing moves and nobody is told.
+    fn enqueue_response(&self, job: inventory_transfer::ResponseJob) {
+        match self.response_tx.try_send(job) {
+            Ok(()) => {}
+            Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {
+                refuse(
+                    REGION_RESPONSE_JOBS,
+                    Kind::Hard,
+                    RESPONSE_JOBS as u64,
+                    RESPONSE_JOBS as u64 + 1,
+                    "response",
+                );
+            }
+            Err(tokio::sync::mpsc::error::TrySendError::Closed(job)) => {
+                tracing::warn!(
+                    "ferroan-scene: no response worker; the dialog {} for {} was not answered",
+                    job.dialog,
+                    job.actor
+                );
+            }
+        }
+    }
+
+    /// The region's response worker takes this once.
+    pub fn response_inbox(
+        &self,
+    ) -> Option<tokio::sync::mpsc::Receiver<inventory_transfer::ResponseJob>> {
+        self.response_rx
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .take()
+    }
+
+    /// One admitted decline or task accept's answer, posted by the region's
+    /// response worker with the job it took. The frame seats the move's
+    /// packets on the acceptor's viewer and the user decline's forward on the
+    /// giver's; the worker does not wait. A stopped frame refuses the post.
+    pub fn response_done(
+        &self,
+        job: inventory_transfer::ResponseJob,
+        outcome: inventory_transfer::ResponseOutcome,
+    ) -> Result<(), TerrainError> {
+        self.request(Request::ResponseDone { job, outcome })
     }
 
     /// One fetch job's answer, posted by the region's notecard worker with the
@@ -7643,6 +7812,12 @@ fn answer(
         }
         Request::GiveDone { job, outcome } => {
             scene.deliver_give(job, outcome);
+        }
+        Request::ResponseForward { job } => {
+            scene.deliver_response_forward(&job);
+        }
+        Request::ResponseDone { job, outcome } => {
+            scene.deliver_response(job, outcome);
         }
         Request::NotecardFetched { job, fetch } => {
             scene.notecard_fetched(job, fetch);
@@ -13039,6 +13214,81 @@ impl Scene {
                 element.len(),
                 agent
             ),
+        }
+    }
+
+    /// An `InventoryAccepted`'s forward (Q665, `InventoryTransferModule.cs`
+    /// 280-290): the giver's presence decides the branch, as the pin's
+    /// `scene.GetScenePresence(new UUID(im.toAgentID))` does. A giver in the
+    /// region gets the message unchanged and the copy is never touched — the
+    /// accept leaves it where the offer put it. A giver outside needs the
+    /// region instant-message sender (P4.30, P5.35), which this row does not
+    /// have, so it is logged and nothing is sent — as the pin does when it has
+    /// no transfer module either.
+    fn deliver_response_forward(&self, job: &inventory_transfer::ResponseJob) {
+        let Some(forward) = job.forward.as_ref() else {
+            // An accept always carries the forward; a job without one has
+            // nothing to hand over.
+            return;
+        };
+        if !self.presences.contains_key(&job.giver) {
+            tracing::info!(
+                "ferroan-scene: {} answered an offer but {} is not in the region; the off-region send is P5.35",
+                job.actor,
+                job.giver
+            );
+            return;
+        }
+        let message = inventory_transfer::response_message(
+            job,
+            forward,
+            self.im_region_id,
+            self.im_parent_estate_id,
+        );
+        self.send(&job.giver, AvatarPacket::InstantMessage(Box::new(message)));
+    }
+
+    /// One admitted decline or task accept's answer (Q665). The move's packets
+    /// go to the acceptor's own viewer — the item's create-update (371, 325) or
+    /// the folder's bulk walk (384, 339) — and then, for a user decline whose
+    /// giver is a presence there (387-392), the forward. An alert ends the arm:
+    /// no move and no forward, as the pin's `return` after 351 and 358 does.
+    fn deliver_response(
+        &self,
+        job: inventory_transfer::ResponseJob,
+        outcome: inventory_transfer::ResponseOutcome,
+    ) {
+        match outcome {
+            inventory_transfer::ResponseOutcome::Alert(text) => {
+                self.send(&job.actor, AvatarPacket::AgentAlert(text));
+            }
+            inventory_transfer::ResponseOutcome::Moved {
+                create_update,
+                bulk,
+            } => {
+                if let Some(item) = create_update {
+                    // 371, 325: `client.SendInventoryItemCreateUpdate(item, 0)`
+                    // on the acceptor's own client, with no presence gate —
+                    // unlike Q213's copy reply, whose owner gate is
+                    // `CopyBundleToInventory`'s and not this module's.
+                    self.send(
+                        &job.actor,
+                        AvatarPacket::CreateUpdate(Box::new(
+                            crate::create_update::create_update_packet(job.actor, &item),
+                        )),
+                    );
+                }
+                for packet in bulk {
+                    self.send(&job.actor, AvatarPacket::BulkUpdate(Box::new(packet)));
+                }
+                if job.forward.is_some() {
+                    self.deliver_response_forward(&job);
+                }
+            }
+            // The folder branch's walk stopped on a refused collection: the
+            // pin's throw skips the packets and the forward (384-399), and the
+            // move the service took stays.
+            inventory_transfer::ResponseOutcome::Stopped => {}
         }
     }
 
@@ -50087,6 +50337,454 @@ mod tests {
         frame.offer_item(sender, offer(99)).unwrap();
         assert_eq!(
             crate::parcels::limit_hits("region.give-jobs", "refuse"),
+            hits,
+            "a closed queue is not this bound"
+        );
+    }
+
+    /// Q665: the whole accept and decline path at the frame — the accept's
+    /// forward at once (274-291, the arm that reads no service), the zero
+    /// accept's nothing (276-278), the decline's queued job and the worker's
+    /// answer with the create-update on the acceptor's own feed and the
+    /// forward on the giver's (387-399), the refusal alert alone (351, 358),
+    /// the absent giver's log line with the move's packets still arriving,
+    /// and the task accept's bulk packet with no message (294-342).
+    #[test]
+    fn an_inventory_response_travels_from_the_queue_to_the_viewer() {
+        use crate::create_update::CreateUpdateItem;
+        use crate::inventory_transfer::{
+            DIALOG_INVENTORY_ACCEPTED, DIALOG_INVENTORY_DECLINED, DIALOG_TASK_INVENTORY_ACCEPTED,
+            ITEM_OR_FOLDER_NOT_FOUND,
+        };
+
+        let giver = Uuid::from_u128(0x625_0001);
+        let acceptor = Uuid::from_u128(0x625_0002);
+        let absent = Uuid::from_u128(0x625_0003);
+        let copy = Uuid::from_u128(0x625_00a0);
+        let trash = Uuid::from_u128(0x625_00a1);
+        let dest = Uuid::from_u128(0x625_00a2);
+        let region = Uuid::from_u128(0x625_0060);
+        let frame = TerrainFrame::with_object_settings(
+            None,
+            Some(estate(giver)),
+            Arc::default(),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            String::new(),
+            default_jolt_config().unwrap(),
+        )
+        .unwrap();
+        let (_giver_id, giver_feed, _) = attach(&frame, giver);
+        let (_acceptor_id, acceptor_feed, _) = attach(&frame, acceptor);
+        login(&frame, giver, pose_at([128.0, 128.0, 25.0]));
+        login(&frame, acceptor, pose_at([130.0, 128.0, 25.0]));
+        frame
+            .set_im_region(region)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        // A login queues its own packets; both feeds start empty.
+        giver_feed.take_avatar_packets(64);
+        acceptor_feed.take_avatar_packets(64);
+
+        let packet = |dialog: u8, giver: Uuid, session: Uuid, bucket: Vec<u8>| {
+            inventory_transfer::ResponsePacket {
+                giver,
+                dialog,
+                from_name: "Acceptor Resident".into(),
+                message: "thanks".into(),
+                position: [120.0, 130.0, 25.0],
+                from_group: false,
+                offline: 1,
+                session,
+                bucket,
+            }
+        };
+        let plain_bucket = vec![0x06, 0xAA, 0xBB];
+        let mut dest_bucket = vec![0u8; 16];
+        dest_bucket.copy_from_slice(dest.as_bytes());
+
+        // 274-291: the accept forwards at once — no queue slot, no job.
+        frame
+            .response_item(
+                acceptor,
+                packet(DIALOG_INVENTORY_ACCEPTED, giver, copy, plain_bucket.clone()),
+            )
+            .unwrap();
+        let accepted = wait_for_give("the accept's forward", || {
+            giver_feed
+                .take_avatar_packets(64)
+                .into_iter()
+                .find_map(|p| match p {
+                    AvatarPacket::InstantMessage(m) => Some(m.as_ref().clone()),
+                    _ => None,
+                })
+        });
+        assert_eq!(
+            accepted.agent_data.agent_id, acceptor,
+            "the acceptor sent it"
+        );
+        assert!(
+            accepted.agent_data.session_id.is_nil(),
+            "LLClientView.cs 1183"
+        );
+        assert_eq!(accepted.message_block.to_agent_id, giver);
+        assert_eq!(
+            accepted.message_block.dialog, DIALOG_INVENTORY_ACCEPTED,
+            "the message's own dialog"
+        );
+        assert_eq!(
+            accepted.message_block.id, copy,
+            "the session id is carried, not rewritten"
+        );
+        assert_eq!(
+            accepted.message_block.offline, 1,
+            "the viewer's byte passes through where the offer's rewrite forces 0"
+        );
+        assert_eq!(
+            accepted.message_block.binary_bucket, plain_bucket,
+            "the bucket is forwarded unchanged"
+        );
+        assert_eq!(
+            accepted.message_block.region_id, region,
+            "the region installed it"
+        );
+        assert!(
+            accepted.message_block.timestamp > 0,
+            "the frame stamps the forward it admitted"
+        );
+        assert_eq!(
+            accepted.message_block.from_agent_name,
+            b"Acceptor Resident\0".to_vec()
+        );
+        assert_eq!(accepted.message_block.message, b"thanks\0".to_vec());
+
+        // 276-278: a zero-session accept posts nothing at all.
+        frame
+            .response_item(
+                acceptor,
+                packet(
+                    DIALOG_INVENTORY_ACCEPTED,
+                    giver,
+                    Uuid::nil(),
+                    plain_bucket.clone(),
+                ),
+            )
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(
+            giver_feed.take_avatar_packets(64).is_empty(),
+            "the zero accept is not forwarded"
+        );
+
+        // 344-401: the decline queues the job that carries the forward (387),
+        // and the worker's answer seats the create-update on the acceptor's
+        // own feed and the forward on the giver's.
+        frame
+            .response_item(
+                acceptor,
+                packet(DIALOG_INVENTORY_DECLINED, giver, copy, plain_bucket.clone()),
+            )
+            .unwrap();
+        let mut inbox = frame
+            .response_inbox()
+            .expect("the frame holds a response queue");
+        let job = inbox.try_recv().expect("the admitted decline is queued");
+        assert_eq!(job.actor, acceptor, "the circuit's authenticated agent");
+        assert_eq!(job.giver, giver);
+        assert_eq!(job.dialog, DIALOG_INVENTORY_DECLINED);
+        assert_eq!(job.session, copy);
+        assert_eq!(
+            job.destination, None,
+            "the decline's destination is the trash the worker reads (348)"
+        );
+        assert!(job.forward.is_some(), "the user decline owes the forward");
+        frame
+            .response_done(
+                job.clone(),
+                inventory_transfer::ResponseOutcome::Moved {
+                    create_update: Some(CreateUpdateItem {
+                        item_id: copy,
+                        asset_id: Uuid::from_u128(0x625_0041),
+                        folder: trash,
+                        creator_id: Uuid::from_u128(0x625_0004),
+                        owner_id: acceptor,
+                        group_id: Uuid::nil(),
+                        group_owned: false,
+                        base_mask: 0x0009_e000,
+                        owner_mask: 0x0009_e000,
+                        group_mask: 0,
+                        everyone_mask: 0,
+                        next_owner_mask: 0x0008_2000,
+                        asset_type: 6,
+                        inv_type: 6,
+                        flags: 0,
+                        sale_type: 0,
+                        sale_price: 0,
+                        name: "Copy".into(),
+                        description: "a description".into(),
+                        creation_date: 1_700_000_000,
+                    }),
+                    bulk: vec![],
+                },
+            )
+            .unwrap();
+        let moved = wait_for_give("the moved item's create-update", || {
+            acceptor_feed
+                .take_avatar_packets(64)
+                .into_iter()
+                .find_map(|p| match p {
+                    AvatarPacket::CreateUpdate(update) => Some(update.as_ref().clone()),
+                    _ => None,
+                })
+        });
+        assert_eq!(
+            moved.inventory_data[0].item_id, copy,
+            "the acceptor's own viewer is owed the move's packet"
+        );
+        let forwarded = wait_for_give("the decline's forward", || {
+            giver_feed
+                .take_avatar_packets(64)
+                .into_iter()
+                .find_map(|p| match p {
+                    AvatarPacket::InstantMessage(m) => Some(m.as_ref().clone()),
+                    _ => None,
+                })
+        });
+        assert_eq!(
+            forwarded.message_block.dialog, DIALOG_INVENTORY_DECLINED,
+            "387: the user decline forwards"
+        );
+        assert_eq!(forwarded.message_block.to_agent_id, giver);
+        assert_eq!(forwarded.message_block.id, copy);
+
+        // 356-360: the alert ends the arm — the acceptor is told, the giver
+        // is not.
+        frame
+            .response_item(
+                acceptor,
+                packet(
+                    DIALOG_INVENTORY_DECLINED,
+                    giver,
+                    Uuid::nil(),
+                    plain_bucket.clone(),
+                ),
+            )
+            .unwrap();
+        let job = inbox
+            .try_recv()
+            .expect("the zero-session decline is queued");
+        frame
+            .response_done(
+                job,
+                inventory_transfer::ResponseOutcome::Alert(ITEM_OR_FOLDER_NOT_FOUND.into()),
+            )
+            .unwrap();
+        let alert = wait_for_give("the refusal alert", || {
+            acceptor_feed
+                .take_avatar_packets(64)
+                .into_iter()
+                .find_map(|p| match p {
+                    AvatarPacket::AgentAlert(text) => Some(text),
+                    _ => None,
+                })
+        });
+        assert_eq!(alert, ITEM_OR_FOLDER_NOT_FOUND);
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(
+            giver_feed.take_avatar_packets(64).is_empty(),
+            "the alert ends the arm before the forward (359)"
+        );
+
+        // The giver outside the region: the move's packets still arrive and
+        // the forward logs and drops (392-400's presence gate).
+        frame
+            .response_item(
+                acceptor,
+                packet(
+                    DIALOG_INVENTORY_DECLINED,
+                    absent,
+                    copy,
+                    plain_bucket.clone(),
+                ),
+            )
+            .unwrap();
+        let job = inbox
+            .try_recv()
+            .expect("the absent-giver decline is queued");
+        let walk = ferroan_protocol::msgs::BulkUpdateInventory::default();
+        frame
+            .response_done(
+                job,
+                inventory_transfer::ResponseOutcome::Moved {
+                    create_update: None,
+                    bulk: vec![walk.clone()],
+                },
+            )
+            .unwrap();
+        let arrived = wait_for_give("the absent giver's walk packet", || {
+            acceptor_feed
+                .take_avatar_packets(64)
+                .into_iter()
+                .find_map(|p| match p {
+                    AvatarPacket::BulkUpdate(packet) => Some(packet.as_ref().clone()),
+                    _ => None,
+                })
+        });
+        assert_eq!(arrived, walk, "the move's packet reaches the acceptor");
+
+        // 294-342: the task accept queues without a forward, and its bulk
+        // packet arrives with no message anywhere.
+        frame
+            .response_item(
+                acceptor,
+                packet(DIALOG_TASK_INVENTORY_ACCEPTED, giver, copy, dest_bucket),
+            )
+            .unwrap();
+        let job = inbox.try_recv().expect("the task accept is queued");
+        assert_eq!(
+            job.destination,
+            Some(dest),
+            "the bucket's destination (300)"
+        );
+        assert!(job.forward.is_none(), "the task accept forwards nothing");
+        frame
+            .response_done(
+                job,
+                inventory_transfer::ResponseOutcome::Moved {
+                    create_update: None,
+                    bulk: vec![walk.clone()],
+                },
+            )
+            .unwrap();
+        let arrived = wait_for_give("the task accept's walk packet", || {
+            acceptor_feed
+                .take_avatar_packets(64)
+                .into_iter()
+                .find_map(|p| match p {
+                    AvatarPacket::BulkUpdate(packet) => Some(packet.as_ref().clone()),
+                    _ => None,
+                })
+        });
+        assert_eq!(arrived, walk);
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(
+            giver_feed.take_avatar_packets(64).is_empty(),
+            "the task accept sends no message"
+        );
+    }
+
+    /// Q665: the frame's own bound on admitted responses. C# has no queue —
+    /// the module runs each arm to completion on the packet's own handler
+    /// thread — so this is Ferroan's, and `docs/LIMITS.md` carries it as
+    /// `region.response-jobs`. The pure dialogs take no slot at all.
+    #[test]
+    fn the_response_queue_binds_at_sixteen_and_reports_the_bound() {
+        use crate::inventory_transfer::{
+            DIALOG_INVENTORY_ACCEPTED, DIALOG_INVENTORY_DECLINED, DIALOG_TASK_INVENTORY_ACCEPTED,
+        };
+        // The bound the docs carry: `docs/LIMITS.md` documents sixteen jobs
+        // for `region.response-jobs`. The fills below run from the literal so
+        // a constant that drifts off the documented sixteen fails here.
+        assert_eq!(RESPONSE_JOBS, 16, "docs/LIMITS.md documents sixteen");
+        let _limits = crate::parcels::limits_lock();
+        let frame = TerrainFrame::with_object_settings(
+            None,
+            None,
+            Arc::default(),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            String::new(),
+            default_jolt_config().unwrap(),
+        )
+        .unwrap();
+        let acceptor = Uuid::from_u128(0x625_0002);
+        let giver = Uuid::from_u128(0x625_0001);
+        let mut inbox = frame.response_inbox().expect("the frame holds a queue");
+        // The pure dialogs: a zero accept (276-278) and a short-bucket task
+        // accept (296-297) take no slot.
+        frame
+            .response_item(
+                acceptor,
+                inventory_transfer::ResponsePacket {
+                    giver,
+                    dialog: DIALOG_INVENTORY_ACCEPTED,
+                    from_name: String::new(),
+                    message: String::new(),
+                    position: [0.0; 3],
+                    from_group: false,
+                    offline: 0,
+                    session: Uuid::nil(),
+                    bucket: vec![0x06],
+                },
+            )
+            .unwrap();
+        frame
+            .response_item(
+                acceptor,
+                inventory_transfer::ResponsePacket {
+                    giver,
+                    dialog: DIALOG_TASK_INVENTORY_ACCEPTED,
+                    from_name: String::new(),
+                    message: String::new(),
+                    position: [0.0; 3],
+                    from_group: false,
+                    offline: 0,
+                    session: Uuid::from_u128(0x625_00a0),
+                    bucket: vec![0x06, 0xAA],
+                },
+            )
+            .unwrap();
+        assert!(
+            matches!(
+                inbox.try_recv(),
+                Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+            ),
+            "the pure dialogs queue nothing"
+        );
+        let decline = |id: u128| inventory_transfer::ResponsePacket {
+            giver,
+            dialog: DIALOG_INVENTORY_DECLINED,
+            from_name: String::new(),
+            message: String::new(),
+            position: [0.0; 3],
+            from_group: false,
+            offline: 0,
+            session: Uuid::from_u128(id),
+            bucket: vec![0x06],
+        };
+        let before = crate::parcels::limit_hits("region.response-jobs", "refuse");
+        for id in 1..=16u128 {
+            frame.response_item(acceptor, decline(id)).unwrap();
+        }
+        // The seventeenth refuses at the queue and reports the bound.
+        frame.response_item(acceptor, decline(17)).unwrap();
+        assert_eq!(
+            crate::parcels::limit_hits("region.response-jobs", "refuse"),
+            before + 1,
+            "the refusal reports the bound"
+        );
+        // The sixteen that rode are the first sixteen, in order; the
+        // seventeenth is not among them.
+        for id in 1..=16u128 {
+            let queued = inbox.try_recv().expect("the decline is queued");
+            assert_eq!(queued.session, Uuid::from_u128(id));
+        }
+        assert!(matches!(
+            inbox.try_recv(),
+            Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+        ));
+        // The closed queue: the worker's receiver gone, the job drops with
+        // its own log line and is not this bound.
+        drop(inbox);
+        let hits = crate::parcels::limit_hits("region.response-jobs", "refuse");
+        frame.response_item(acceptor, decline(99)).unwrap();
+        assert_eq!(
+            crate::parcels::limit_hits("region.response-jobs", "refuse"),
             hits,
             "a closed queue is not this bound"
         );

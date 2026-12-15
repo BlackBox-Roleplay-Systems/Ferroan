@@ -7,6 +7,8 @@
       "inventoryAccepted": 5,
       "inventoryDeclined": 6,
       "taskInventoryOffered": 9,
+      "taskInventoryAccepted": 10,
+      "taskInventoryDeclined": 11,
       "messageFromAgent": 0,
       "messageFromObject": 19
     },
@@ -6430,6 +6432,1042 @@
           }
         ],
         "bulkFolder": null
+      }
+    }
+  ],
+  "responses": [
+    {
+      "input": {
+        "name": "decline-item",
+        "dialog": 6,
+        "giverPresent": true,
+        "copyIsFolder": false,
+        "missingCopy": false,
+        "alreadyInPlace": false,
+        "missingTrash": false,
+        "zeroSession": false,
+        "missingDestination": false,
+        "zeroDestination": false,
+        "shortBucket": false,
+        "copyOwnedByOther": false
+      },
+      "expected": {
+        "calls": [
+          "folderForType:14",
+          "getItem",
+          "moveItems",
+          "createUpdate",
+          "recipientMessage"
+        ],
+        "agentAlerts": [],
+        "moved": [
+          "moveItems:00000000-0000-4000-8000-000000000002:00000000-0000-4000-8000-0000000000a0:00000000-0000-4000-8000-0000000000a1"
+        ],
+        "createUpdates": [
+          {
+            "item_id": "00000000-0000-4000-8000-0000000000a0",
+            "asset_id": "00000000-0000-4000-8000-000000000041",
+            "creator_id": "00000000-0000-4000-8000-000000000004",
+            "folder": "00000000-0000-4000-8000-0000000000a1",
+            "owner": "00000000-0000-4000-8000-000000000002",
+            "group_id": "00000000-0000-0000-0000-000000000000",
+            "group_owned": false,
+            "name": "Copy",
+            "description": "a description",
+            "inv_type": 6,
+            "asset_type": 6,
+            "sale_type": 0,
+            "sale_price": 0,
+            "base_mask": 647168,
+            "owner_mask": 647168,
+            "everyone_mask": 0,
+            "next_mask": 532480,
+            "group_mask": 0,
+            "flags": 0,
+            "creation_date": 1700000000
+          }
+        ],
+        "callbackIds": [
+          0
+        ],
+        "bulkTransaction": null,
+        "bulkFolder": null,
+        "forwarded": [
+          {
+            "fromAgentId": "00000000-0000-4000-8000-000000000002",
+            "fromAgentName": "Fixture Acceptor",
+            "toAgentId": "00000000-0000-4000-8000-000000000001",
+            "dialog": 6,
+            "fromGroup": false,
+            "message": "here",
+            "sessionId": "00000000-0000-4000-8000-0000000000a0",
+            "offline": 0,
+            "position": [
+              120,
+              130,
+              25
+            ],
+            "binaryBucket": "06AABB",
+            "bucketLength": 3,
+            "parentEstateId": 4242,
+            "regionId": "00000000-0000-4000-8000-000000000060",
+            "timestampSet": true
+          }
+        ],
+        "transferred": []
+      }
+    },
+    {
+      "input": {
+        "name": "accept-item",
+        "dialog": 5,
+        "giverPresent": true,
+        "copyIsFolder": false,
+        "missingCopy": false,
+        "alreadyInPlace": false,
+        "missingTrash": false,
+        "zeroSession": false,
+        "missingDestination": false,
+        "zeroDestination": false,
+        "shortBucket": false,
+        "copyOwnedByOther": false
+      },
+      "expected": {
+        "calls": [
+          "recipientMessage"
+        ],
+        "agentAlerts": [],
+        "moved": [],
+        "createUpdates": [],
+        "callbackIds": [],
+        "bulkTransaction": null,
+        "bulkFolder": null,
+        "forwarded": [
+          {
+            "fromAgentId": "00000000-0000-4000-8000-000000000002",
+            "fromAgentName": "Fixture Acceptor",
+            "toAgentId": "00000000-0000-4000-8000-000000000001",
+            "dialog": 5,
+            "fromGroup": false,
+            "message": "here",
+            "sessionId": "00000000-0000-4000-8000-0000000000a0",
+            "offline": 0,
+            "position": [
+              120,
+              130,
+              25
+            ],
+            "binaryBucket": "06AABB",
+            "bucketLength": 3,
+            "parentEstateId": 4242,
+            "regionId": "00000000-0000-4000-8000-000000000060",
+            "timestampSet": true
+          }
+        ],
+        "transferred": []
+      }
+    },
+    {
+      "input": {
+        "name": "task-decline-item",
+        "dialog": 11,
+        "giverPresent": true,
+        "copyIsFolder": false,
+        "missingCopy": false,
+        "alreadyInPlace": false,
+        "missingTrash": false,
+        "zeroSession": false,
+        "missingDestination": false,
+        "zeroDestination": false,
+        "shortBucket": false,
+        "copyOwnedByOther": false
+      },
+      "expected": {
+        "calls": [
+          "folderForType:14",
+          "getItem",
+          "moveItems",
+          "createUpdate"
+        ],
+        "agentAlerts": [],
+        "moved": [
+          "moveItems:00000000-0000-4000-8000-000000000002:00000000-0000-4000-8000-0000000000a0:00000000-0000-4000-8000-0000000000a1"
+        ],
+        "createUpdates": [
+          {
+            "item_id": "00000000-0000-4000-8000-0000000000a0",
+            "asset_id": "00000000-0000-4000-8000-000000000041",
+            "creator_id": "00000000-0000-4000-8000-000000000004",
+            "folder": "00000000-0000-4000-8000-0000000000a1",
+            "owner": "00000000-0000-4000-8000-000000000002",
+            "group_id": "00000000-0000-0000-0000-000000000000",
+            "group_owned": false,
+            "name": "Copy",
+            "description": "a description",
+            "inv_type": 6,
+            "asset_type": 6,
+            "sale_type": 0,
+            "sale_price": 0,
+            "base_mask": 647168,
+            "owner_mask": 647168,
+            "everyone_mask": 0,
+            "next_mask": 532480,
+            "group_mask": 0,
+            "flags": 0,
+            "creation_date": 1700000000
+          }
+        ],
+        "callbackIds": [
+          0
+        ],
+        "bulkTransaction": null,
+        "bulkFolder": null,
+        "forwarded": [],
+        "transferred": []
+      }
+    },
+    {
+      "input": {
+        "name": "task-accept-item",
+        "dialog": 10,
+        "giverPresent": true,
+        "copyIsFolder": false,
+        "missingCopy": false,
+        "alreadyInPlace": false,
+        "missingTrash": false,
+        "zeroSession": false,
+        "missingDestination": false,
+        "zeroDestination": false,
+        "shortBucket": false,
+        "copyOwnedByOther": false
+      },
+      "expected": {
+        "calls": [
+          "getFolder",
+          "getItem",
+          "moveItems",
+          "createUpdate"
+        ],
+        "agentAlerts": [],
+        "moved": [
+          "moveItems:00000000-0000-4000-8000-000000000002:00000000-0000-4000-8000-0000000000a0:00000000-0000-4000-8000-0000000000a2"
+        ],
+        "createUpdates": [
+          {
+            "item_id": "00000000-0000-4000-8000-0000000000a0",
+            "asset_id": "00000000-0000-4000-8000-000000000041",
+            "creator_id": "00000000-0000-4000-8000-000000000004",
+            "folder": "00000000-0000-4000-8000-0000000000a2",
+            "owner": "00000000-0000-4000-8000-000000000002",
+            "group_id": "00000000-0000-0000-0000-000000000000",
+            "group_owned": false,
+            "name": "Copy",
+            "description": "a description",
+            "inv_type": 6,
+            "asset_type": 6,
+            "sale_type": 0,
+            "sale_price": 0,
+            "base_mask": 647168,
+            "owner_mask": 647168,
+            "everyone_mask": 0,
+            "next_mask": 532480,
+            "group_mask": 0,
+            "flags": 0,
+            "creation_date": 1700000000
+          }
+        ],
+        "callbackIds": [
+          0
+        ],
+        "bulkTransaction": null,
+        "bulkFolder": null,
+        "forwarded": [],
+        "transferred": []
+      }
+    },
+    {
+      "input": {
+        "name": "decline-folder",
+        "dialog": 6,
+        "giverPresent": true,
+        "copyIsFolder": true,
+        "missingCopy": false,
+        "alreadyInPlace": false,
+        "missingTrash": false,
+        "zeroSession": false,
+        "missingDestination": false,
+        "zeroDestination": false,
+        "shortBucket": false,
+        "copyOwnedByOther": false
+      },
+      "expected": {
+        "calls": [
+          "folderForType:14",
+          "getItem",
+          "getFolder",
+          "moveFolder",
+          "bulkUpdate",
+          "bulkUpdateFolder",
+          "getFolderContent",
+          "recipientMessage"
+        ],
+        "agentAlerts": [],
+        "moved": [
+          "moveFolder:00000000-0000-4000-8000-0000000000a0:00000000-0000-4000-8000-0000000000a1:00000000-0000-4000-8000-000000000002"
+        ],
+        "createUpdates": [],
+        "callbackIds": [],
+        "bulkTransaction": "00000000-0000-4000-8000-0000000000a0",
+        "bulkFolder": [
+          {
+            "agent": "00000000-0000-4000-8000-000000000002",
+            "transaction": "00000000-0000-4000-8000-0000000000a0",
+            "folders": [
+              {
+                "id": "00000000-0000-4000-8000-0000000000a0",
+                "parent": "00000000-0000-4000-8000-0000000000a1",
+                "type": 6,
+                "name": "Q29weSBGb2xkZXIA",
+                "name_len": 12
+              }
+            ],
+            "items": [],
+            "b64": "wAAAAAAA//8BGQAAAAAAAEAAgAAAAAAAAAIAAAAAAABAAIAAAAAAAACgAQAAAAAAAEAAgAAAAAAAAKAAAAAAAABAAIAAAAAAAAChBgxDb3B5IEZvbGRlcgAA"
+          }
+        ],
+        "forwarded": [
+          {
+            "fromAgentId": "00000000-0000-4000-8000-000000000002",
+            "fromAgentName": "Fixture Acceptor",
+            "toAgentId": "00000000-0000-4000-8000-000000000001",
+            "dialog": 6,
+            "fromGroup": false,
+            "message": "here",
+            "sessionId": "00000000-0000-4000-8000-0000000000a0",
+            "offline": 0,
+            "position": [
+              120,
+              130,
+              25
+            ],
+            "binaryBucket": "06AABB",
+            "bucketLength": 3,
+            "parentEstateId": 4242,
+            "regionId": "00000000-0000-4000-8000-000000000060",
+            "timestampSet": true
+          }
+        ],
+        "transferred": []
+      }
+    },
+    {
+      "input": {
+        "name": "task-accept-folder",
+        "dialog": 10,
+        "giverPresent": true,
+        "copyIsFolder": true,
+        "missingCopy": false,
+        "alreadyInPlace": false,
+        "missingTrash": false,
+        "zeroSession": false,
+        "missingDestination": false,
+        "zeroDestination": false,
+        "shortBucket": false,
+        "copyOwnedByOther": false
+      },
+      "expected": {
+        "calls": [
+          "getFolder",
+          "getItem",
+          "getFolder",
+          "moveFolder",
+          "bulkUpdate",
+          "bulkUpdateFolder",
+          "getFolderContent"
+        ],
+        "agentAlerts": [],
+        "moved": [
+          "moveFolder:00000000-0000-4000-8000-0000000000a0:00000000-0000-4000-8000-0000000000a2:00000000-0000-4000-8000-000000000002"
+        ],
+        "createUpdates": [],
+        "callbackIds": [],
+        "bulkTransaction": "00000000-0000-4000-8000-0000000000a0",
+        "bulkFolder": [
+          {
+            "agent": "00000000-0000-4000-8000-000000000002",
+            "transaction": "00000000-0000-4000-8000-0000000000a0",
+            "folders": [
+              {
+                "id": "00000000-0000-4000-8000-0000000000a0",
+                "parent": "00000000-0000-4000-8000-0000000000a2",
+                "type": 6,
+                "name": "Q29weSBGb2xkZXIA",
+                "name_len": 12
+              }
+            ],
+            "items": [],
+            "b64": "wAAAAAAA//8BGQAAAAAAAEAAgAAAAAAAAAIAAAAAAABAAIAAAAAAAACgAQAAAAAAAEAAgAAAAAAAAKAAAAAAAABAAIAAAAAAAACiBgxDb3B5IEZvbGRlcgAA"
+          }
+        ],
+        "forwarded": [],
+        "transferred": []
+      }
+    },
+    {
+      "input": {
+        "name": "decline-no-trash",
+        "dialog": 6,
+        "giverPresent": true,
+        "copyIsFolder": false,
+        "missingCopy": false,
+        "alreadyInPlace": false,
+        "missingTrash": true,
+        "zeroSession": false,
+        "missingDestination": false,
+        "zeroDestination": false,
+        "shortBucket": false,
+        "copyOwnedByOther": false
+      },
+      "expected": {
+        "calls": [
+          "folderForType:14",
+          "agentAlert"
+        ],
+        "agentAlerts": [
+          "Trash folder not found"
+        ],
+        "moved": [],
+        "createUpdates": [],
+        "callbackIds": [],
+        "bulkTransaction": null,
+        "bulkFolder": null,
+        "forwarded": [],
+        "transferred": []
+      }
+    },
+    {
+      "input": {
+        "name": "decline-zero-session",
+        "dialog": 6,
+        "giverPresent": true,
+        "copyIsFolder": false,
+        "missingCopy": false,
+        "alreadyInPlace": false,
+        "missingTrash": false,
+        "zeroSession": true,
+        "missingDestination": false,
+        "zeroDestination": false,
+        "shortBucket": false,
+        "copyOwnedByOther": false
+      },
+      "expected": {
+        "calls": [
+          "folderForType:14",
+          "agentAlert"
+        ],
+        "agentAlerts": [
+          "Item or folder not found"
+        ],
+        "moved": [],
+        "createUpdates": [],
+        "callbackIds": [],
+        "bulkTransaction": null,
+        "bulkFolder": null,
+        "forwarded": [],
+        "transferred": []
+      }
+    },
+    {
+      "input": {
+        "name": "decline-no-trash-zero-session",
+        "dialog": 6,
+        "giverPresent": true,
+        "copyIsFolder": false,
+        "missingCopy": false,
+        "alreadyInPlace": false,
+        "missingTrash": true,
+        "zeroSession": true,
+        "missingDestination": false,
+        "zeroDestination": false,
+        "shortBucket": false,
+        "copyOwnedByOther": false
+      },
+      "expected": {
+        "calls": [
+          "folderForType:14",
+          "agentAlert"
+        ],
+        "agentAlerts": [
+          "Trash folder not found"
+        ],
+        "moved": [],
+        "createUpdates": [],
+        "callbackIds": [],
+        "bulkTransaction": null,
+        "bulkFolder": null,
+        "forwarded": [],
+        "transferred": []
+      }
+    },
+    {
+      "input": {
+        "name": "accept-zero-session",
+        "dialog": 5,
+        "giverPresent": true,
+        "copyIsFolder": false,
+        "missingCopy": false,
+        "alreadyInPlace": false,
+        "missingTrash": false,
+        "zeroSession": true,
+        "missingDestination": false,
+        "zeroDestination": false,
+        "shortBucket": false,
+        "copyOwnedByOther": false
+      },
+      "expected": {
+        "calls": [],
+        "agentAlerts": [],
+        "moved": [],
+        "createUpdates": [],
+        "callbackIds": [],
+        "bulkTransaction": null,
+        "bulkFolder": null,
+        "forwarded": [],
+        "transferred": []
+      }
+    },
+    {
+      "input": {
+        "name": "decline-item-already-in-trash",
+        "dialog": 6,
+        "giverPresent": true,
+        "copyIsFolder": false,
+        "missingCopy": false,
+        "alreadyInPlace": true,
+        "missingTrash": false,
+        "zeroSession": false,
+        "missingDestination": false,
+        "zeroDestination": false,
+        "shortBucket": false,
+        "copyOwnedByOther": false
+      },
+      "expected": {
+        "calls": [
+          "folderForType:14",
+          "getItem",
+          "recipientMessage"
+        ],
+        "agentAlerts": [],
+        "moved": [],
+        "createUpdates": [],
+        "callbackIds": [],
+        "bulkTransaction": null,
+        "bulkFolder": null,
+        "forwarded": [
+          {
+            "fromAgentId": "00000000-0000-4000-8000-000000000002",
+            "fromAgentName": "Fixture Acceptor",
+            "toAgentId": "00000000-0000-4000-8000-000000000001",
+            "dialog": 6,
+            "fromGroup": false,
+            "message": "here",
+            "sessionId": "00000000-0000-4000-8000-0000000000a0",
+            "offline": 0,
+            "position": [
+              120,
+              130,
+              25
+            ],
+            "binaryBucket": "06AABB",
+            "bucketLength": 3,
+            "parentEstateId": 4242,
+            "regionId": "00000000-0000-4000-8000-000000000060",
+            "timestampSet": true
+          }
+        ],
+        "transferred": []
+      }
+    },
+    {
+      "input": {
+        "name": "task-accept-item-already-in-destination",
+        "dialog": 10,
+        "giverPresent": true,
+        "copyIsFolder": false,
+        "missingCopy": false,
+        "alreadyInPlace": true,
+        "missingTrash": false,
+        "zeroSession": false,
+        "missingDestination": false,
+        "zeroDestination": false,
+        "shortBucket": false,
+        "copyOwnedByOther": false
+      },
+      "expected": {
+        "calls": [
+          "getFolder",
+          "getItem"
+        ],
+        "agentAlerts": [],
+        "moved": [],
+        "createUpdates": [],
+        "callbackIds": [],
+        "bulkTransaction": null,
+        "bulkFolder": null,
+        "forwarded": [],
+        "transferred": []
+      }
+    },
+    {
+      "input": {
+        "name": "decline-folder-already-in-trash",
+        "dialog": 6,
+        "giverPresent": true,
+        "copyIsFolder": true,
+        "missingCopy": false,
+        "alreadyInPlace": true,
+        "missingTrash": false,
+        "zeroSession": false,
+        "missingDestination": false,
+        "zeroDestination": false,
+        "shortBucket": false,
+        "copyOwnedByOther": false
+      },
+      "expected": {
+        "calls": [
+          "folderForType:14",
+          "getItem",
+          "getFolder",
+          "bulkUpdate",
+          "bulkUpdateFolder",
+          "getFolderContent",
+          "recipientMessage"
+        ],
+        "agentAlerts": [],
+        "moved": [],
+        "createUpdates": [],
+        "callbackIds": [],
+        "bulkTransaction": "00000000-0000-4000-8000-0000000000a0",
+        "bulkFolder": [
+          {
+            "agent": "00000000-0000-4000-8000-000000000002",
+            "transaction": "00000000-0000-4000-8000-0000000000a0",
+            "folders": [
+              {
+                "id": "00000000-0000-4000-8000-0000000000a0",
+                "parent": "00000000-0000-4000-8000-0000000000a1",
+                "type": 6,
+                "name": "Q29weSBGb2xkZXIA",
+                "name_len": 12
+              }
+            ],
+            "items": [],
+            "b64": "wAAAAAAA//8BGQAAAAAAAEAAgAAAAAAAAAIAAAAAAABAAIAAAAAAAACgAQAAAAAAAEAAgAAAAAAAAKAAAAAAAABAAIAAAAAAAAChBgxDb3B5IEZvbGRlcgAA"
+          }
+        ],
+        "forwarded": [
+          {
+            "fromAgentId": "00000000-0000-4000-8000-000000000002",
+            "fromAgentName": "Fixture Acceptor",
+            "toAgentId": "00000000-0000-4000-8000-000000000001",
+            "dialog": 6,
+            "fromGroup": false,
+            "message": "here",
+            "sessionId": "00000000-0000-4000-8000-0000000000a0",
+            "offline": 0,
+            "position": [
+              120,
+              130,
+              25
+            ],
+            "binaryBucket": "06AABB",
+            "bucketLength": 3,
+            "parentEstateId": 4242,
+            "regionId": "00000000-0000-4000-8000-000000000060",
+            "timestampSet": true
+          }
+        ],
+        "transferred": []
+      }
+    },
+    {
+      "input": {
+        "name": "decline-item-missing",
+        "dialog": 6,
+        "giverPresent": true,
+        "copyIsFolder": false,
+        "missingCopy": true,
+        "alreadyInPlace": false,
+        "missingTrash": false,
+        "zeroSession": false,
+        "missingDestination": false,
+        "zeroDestination": false,
+        "shortBucket": false,
+        "copyOwnedByOther": false
+      },
+      "expected": {
+        "calls": [
+          "folderForType:14",
+          "getItem",
+          "getFolder",
+          "recipientMessage"
+        ],
+        "agentAlerts": [],
+        "moved": [],
+        "createUpdates": [],
+        "callbackIds": [],
+        "bulkTransaction": null,
+        "bulkFolder": null,
+        "forwarded": [
+          {
+            "fromAgentId": "00000000-0000-4000-8000-000000000002",
+            "fromAgentName": "Fixture Acceptor",
+            "toAgentId": "00000000-0000-4000-8000-000000000001",
+            "dialog": 6,
+            "fromGroup": false,
+            "message": "here",
+            "sessionId": "00000000-0000-4000-8000-0000000000a0",
+            "offline": 0,
+            "position": [
+              120,
+              130,
+              25
+            ],
+            "binaryBucket": "06AABB",
+            "bucketLength": 3,
+            "parentEstateId": 4242,
+            "regionId": "00000000-0000-4000-8000-000000000060",
+            "timestampSet": true
+          }
+        ],
+        "transferred": []
+      }
+    },
+    {
+      "input": {
+        "name": "task-accept-missing-destination",
+        "dialog": 10,
+        "giverPresent": true,
+        "copyIsFolder": false,
+        "missingCopy": false,
+        "alreadyInPlace": false,
+        "missingTrash": false,
+        "zeroSession": false,
+        "missingDestination": true,
+        "zeroDestination": false,
+        "shortBucket": false,
+        "copyOwnedByOther": false
+      },
+      "expected": {
+        "calls": [
+          "getFolder"
+        ],
+        "agentAlerts": [],
+        "moved": [],
+        "createUpdates": [],
+        "callbackIds": [],
+        "bulkTransaction": null,
+        "bulkFolder": null,
+        "forwarded": [],
+        "transferred": []
+      }
+    },
+    {
+      "input": {
+        "name": "task-accept-zero-session",
+        "dialog": 10,
+        "giverPresent": true,
+        "copyIsFolder": false,
+        "missingCopy": false,
+        "alreadyInPlace": false,
+        "missingTrash": false,
+        "zeroSession": true,
+        "missingDestination": false,
+        "zeroDestination": false,
+        "shortBucket": false,
+        "copyOwnedByOther": false
+      },
+      "expected": {
+        "calls": [
+          "getFolder"
+        ],
+        "agentAlerts": [],
+        "moved": [],
+        "createUpdates": [],
+        "callbackIds": [],
+        "bulkTransaction": null,
+        "bulkFolder": null,
+        "forwarded": [],
+        "transferred": []
+      }
+    },
+    {
+      "input": {
+        "name": "task-accept-short-bucket",
+        "dialog": 10,
+        "giverPresent": true,
+        "copyIsFolder": false,
+        "missingCopy": false,
+        "alreadyInPlace": false,
+        "missingTrash": false,
+        "zeroSession": false,
+        "missingDestination": false,
+        "zeroDestination": false,
+        "shortBucket": true,
+        "copyOwnedByOther": false
+      },
+      "expected": {
+        "calls": [],
+        "agentAlerts": [],
+        "moved": [],
+        "createUpdates": [],
+        "callbackIds": [],
+        "bulkTransaction": null,
+        "bulkFolder": null,
+        "forwarded": [],
+        "transferred": []
+      }
+    },
+    {
+      "input": {
+        "name": "task-accept-zero-destination",
+        "dialog": 10,
+        "giverPresent": true,
+        "copyIsFolder": false,
+        "missingCopy": false,
+        "alreadyInPlace": false,
+        "missingTrash": false,
+        "zeroSession": false,
+        "missingDestination": false,
+        "zeroDestination": true,
+        "shortBucket": false,
+        "copyOwnedByOther": false
+      },
+      "expected": {
+        "calls": [],
+        "agentAlerts": [],
+        "moved": [],
+        "createUpdates": [],
+        "callbackIds": [],
+        "bulkTransaction": null,
+        "bulkFolder": null,
+        "forwarded": [],
+        "transferred": []
+      }
+    },
+    {
+      "input": {
+        "name": "decline-item-giver-absent",
+        "dialog": 6,
+        "giverPresent": false,
+        "copyIsFolder": false,
+        "missingCopy": false,
+        "alreadyInPlace": false,
+        "missingTrash": false,
+        "zeroSession": false,
+        "missingDestination": false,
+        "zeroDestination": false,
+        "shortBucket": false,
+        "copyOwnedByOther": false
+      },
+      "expected": {
+        "calls": [
+          "folderForType:14",
+          "getItem",
+          "moveItems",
+          "createUpdate",
+          "transferSend"
+        ],
+        "agentAlerts": [],
+        "moved": [
+          "moveItems:00000000-0000-4000-8000-000000000002:00000000-0000-4000-8000-0000000000a0:00000000-0000-4000-8000-0000000000a1"
+        ],
+        "createUpdates": [
+          {
+            "item_id": "00000000-0000-4000-8000-0000000000a0",
+            "asset_id": "00000000-0000-4000-8000-000000000041",
+            "creator_id": "00000000-0000-4000-8000-000000000004",
+            "folder": "00000000-0000-4000-8000-0000000000a1",
+            "owner": "00000000-0000-4000-8000-000000000002",
+            "group_id": "00000000-0000-0000-0000-000000000000",
+            "group_owned": false,
+            "name": "Copy",
+            "description": "a description",
+            "inv_type": 6,
+            "asset_type": 6,
+            "sale_type": 0,
+            "sale_price": 0,
+            "base_mask": 647168,
+            "owner_mask": 647168,
+            "everyone_mask": 0,
+            "next_mask": 532480,
+            "group_mask": 0,
+            "flags": 0,
+            "creation_date": 1700000000
+          }
+        ],
+        "callbackIds": [
+          0
+        ],
+        "bulkTransaction": null,
+        "bulkFolder": null,
+        "forwarded": [],
+        "transferred": [
+          {
+            "fromAgentId": "00000000-0000-4000-8000-000000000002",
+            "fromAgentName": "Fixture Acceptor",
+            "toAgentId": "00000000-0000-4000-8000-000000000001",
+            "dialog": 6,
+            "fromGroup": false,
+            "message": "here",
+            "sessionId": "00000000-0000-4000-8000-0000000000a0",
+            "offline": 0,
+            "position": [
+              120,
+              130,
+              25
+            ],
+            "binaryBucket": "06AABB",
+            "bucketLength": 3,
+            "parentEstateId": 4242,
+            "regionId": "00000000-0000-4000-8000-000000000060",
+            "timestampSet": true
+          }
+        ]
+      }
+    },
+    {
+      "input": {
+        "name": "decline-item-owned-by-other",
+        "dialog": 6,
+        "giverPresent": true,
+        "copyIsFolder": false,
+        "missingCopy": false,
+        "alreadyInPlace": false,
+        "missingTrash": false,
+        "zeroSession": false,
+        "missingDestination": false,
+        "zeroDestination": false,
+        "shortBucket": false,
+        "copyOwnedByOther": true
+      },
+      "expected": {
+        "calls": [
+          "folderForType:14",
+          "getItem",
+          "moveItems",
+          "createUpdate",
+          "recipientMessage"
+        ],
+        "agentAlerts": [],
+        "moved": [
+          "moveItems:00000000-0000-4000-8000-000000000003:00000000-0000-4000-8000-0000000000a0:00000000-0000-4000-8000-0000000000a1"
+        ],
+        "createUpdates": [
+          {
+            "item_id": "00000000-0000-4000-8000-0000000000a0",
+            "asset_id": "00000000-0000-4000-8000-000000000041",
+            "creator_id": "00000000-0000-4000-8000-000000000004",
+            "folder": "00000000-0000-4000-8000-0000000000a1",
+            "owner": "00000000-0000-4000-8000-000000000003",
+            "group_id": "00000000-0000-0000-0000-000000000000",
+            "group_owned": false,
+            "name": "Copy",
+            "description": "a description",
+            "inv_type": 6,
+            "asset_type": 6,
+            "sale_type": 0,
+            "sale_price": 0,
+            "base_mask": 647168,
+            "owner_mask": 647168,
+            "everyone_mask": 0,
+            "next_mask": 532480,
+            "group_mask": 0,
+            "flags": 0,
+            "creation_date": 1700000000
+          }
+        ],
+        "callbackIds": [
+          0
+        ],
+        "bulkTransaction": null,
+        "bulkFolder": null,
+        "forwarded": [
+          {
+            "fromAgentId": "00000000-0000-4000-8000-000000000002",
+            "fromAgentName": "Fixture Acceptor",
+            "toAgentId": "00000000-0000-4000-8000-000000000001",
+            "dialog": 6,
+            "fromGroup": false,
+            "message": "here",
+            "sessionId": "00000000-0000-4000-8000-0000000000a0",
+            "offline": 0,
+            "position": [
+              120,
+              130,
+              25
+            ],
+            "binaryBucket": "06AABB",
+            "bucketLength": 3,
+            "parentEstateId": 4242,
+            "regionId": "00000000-0000-4000-8000-000000000060",
+            "timestampSet": true
+          }
+        ],
+        "transferred": []
+      }
+    },
+    {
+      "input": {
+        "name": "task-accept-folder-owned-by-other",
+        "dialog": 10,
+        "giverPresent": true,
+        "copyIsFolder": true,
+        "missingCopy": false,
+        "alreadyInPlace": false,
+        "missingTrash": false,
+        "zeroSession": false,
+        "missingDestination": false,
+        "zeroDestination": false,
+        "shortBucket": false,
+        "copyOwnedByOther": true
+      },
+      "expected": {
+        "calls": [
+          "getFolder",
+          "getItem",
+          "getFolder",
+          "moveFolder",
+          "bulkUpdate",
+          "bulkUpdateFolder",
+          "getFolderContent"
+        ],
+        "agentAlerts": [],
+        "moved": [
+          "moveFolder:00000000-0000-4000-8000-0000000000a0:00000000-0000-4000-8000-0000000000a2:00000000-0000-4000-8000-000000000003"
+        ],
+        "createUpdates": [],
+        "callbackIds": [],
+        "bulkTransaction": "00000000-0000-4000-8000-0000000000a0",
+        "bulkFolder": [
+          {
+            "agent": "00000000-0000-4000-8000-000000000002",
+            "transaction": "00000000-0000-4000-8000-0000000000a0",
+            "folders": [
+              {
+                "id": "00000000-0000-4000-8000-0000000000a0",
+                "parent": "00000000-0000-4000-8000-0000000000a2",
+                "type": 6,
+                "name": "Q29weSBGb2xkZXIA",
+                "name_len": 12
+              }
+            ],
+            "items": [],
+            "b64": "wAAAAAAA//8BGQAAAAAAAEAAgAAAAAAAAAIAAAAAAABAAIAAAAAAAACgAQAAAAAAAEAAgAAAAAAAAKAAAAAAAABAAIAAAAAAAACiBgxDb3B5IEZvbGRlcgAA"
+          }
+        ],
+        "forwarded": [],
+        "transferred": []
       }
     }
   ]
