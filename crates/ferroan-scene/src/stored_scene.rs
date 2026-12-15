@@ -5285,6 +5285,141 @@ impl StoredScene {
         TaskItemAdd::Added
     }
 
+    /// `osMakeNotecard`'s item write (`SceneObjectPartInventory.cs`
+    /// 1072-1108 `AddInventoryItem` with `allowedDrop` false, at Pin10): the
+    /// addressed part's own task inventory gains one notecard item, the
+    /// requested name taking [`crate::notecard::find_available_name`]'s next
+    /// free `"name 1"` through `"name 255"` when the prim already holds it,
+    /// and nothing at all when the resolved name is empty — the pin's
+    /// `if (name.Length == 0) return;` (1074-1076), the one check that
+    /// refuses both an empty request the prim does not hold and the
+    /// exhausted scan, with the call still answering void and the asset the
+    /// pin stored before the add staying orphaned there exactly as it stays
+    /// here.
+    ///
+    /// The write follows [`Self::set_object_perm_mask`]'s shape — hidden
+    /// check, views, `with_edits` clones, the addressed part mutated, revised
+    /// blocks, runtime write, stamp — with the pin's own zero
+    /// `ScheduleFullUpdate` count as the CRC steps: `AddInventoryItem`
+    /// schedules nothing, its `TriggerScriptChangedEvent` (1101-1104) reaching
+    /// scripts and no wire, and `AggregateInnerPerms` and
+    /// `InvalidateDeepEffectivePerms` (1108 and `SceneObjectPart.cs`
+    /// 2661-2680) flipping cached aggregates Ferroan caches none of
+    /// (`client_flags::LinksetPermissions::from_parts` folds on read). The
+    /// addressed part's stored update block rebuilds from it — the part's
+    /// inventory serial steps once per add (1093), wrapping as the pin's
+    /// unchecked increment does, the way [`Self::remove_task_items`] steps it
+    /// per removal — and the persistence window is stamped so the change is
+    /// saved. The frame offers nothing, as the pin sends nothing.
+    ///
+    /// The item's fields are the pin's `TaskInventoryItem` initializer
+    /// (`OSSL_Api.cs` 2289-2310, `LSLSystemAPI.cs` 12256-12276) with
+    /// `AddInventoryItem`'s own overrides (1078-1081) and `ResetIDs`
+    /// (`TaskInventoryItem.cs` 163-170): a random item id where the pin draws
+    /// `UUID.Random()`, the part's uuid as parent and parent-part, the
+    /// notecard type codes, the description the call passes, the part's owner
+    /// as owner and creator and the part's group, and `All|Export` for base
+    /// and current with `All` for next. `running: true` is the pin's
+    /// constructor's, not a Ferroan default: `TaskInventoryItem`'s
+    /// parameterless constructor (`TaskInventoryItem.cs` 172-176) sets
+    /// `ScriptRunning = true` and the initializer never touches `Running` or
+    /// `ScriptRunning` — no mention of either occurs in `OSSL_Api.cs` — so
+    /// the pin's notecard items carry `ScriptRunning = true` too. `None` is
+    /// the gone or hidden part, which the pin's null-host return
+    /// (`LSLSystemAPI.cs` 12237) covers, and the full name scan.
+    pub(crate) fn add_notecard_item(
+        &self,
+        local_id: u32,
+        spec: &crate::notecard::NotecardSpec,
+    ) -> Option<crate::notecard::AddedNotecard> {
+        if local_id == 0 || self.hidden(local_id) {
+            return None;
+        }
+        let ids = self.group_local_ids(local_id)?;
+        let views = ids
+            .iter()
+            .map(|id| self.view(*id))
+            .collect::<Option<Vec<_>>>()?;
+        let mut parts: Vec<ObjectPart> = views
+            .iter()
+            .map(|view| (*self.with_edits(Arc::clone(&view.part))).clone())
+            .collect();
+        let before = parts.clone();
+        // The pin adds to `m_host`, the part the call addresses, so the item
+        // lands on the addressed part and not the group's root.
+        let addressed = parts.iter_mut().find(|part| part.local_id == local_id)?;
+        let owner_id = addressed.owner_id;
+        let group_id = addressed.group_id;
+        let names = addressed.items.iter().map(|item| item.name.as_str());
+        let name = crate::notecard::find_available_name(names, &spec.name)?;
+        let item_id = Uuid::new_v4();
+        addressed.items.push(InventoryItem {
+            item_id,
+            parent_part_id: addressed.uuid,
+            asset_id: spec.asset_id,
+            parent_id: addressed.uuid,
+            inv_type: crate::notecard::INV_TYPE_NOTECARD,
+            asset_type: crate::notecard::ASSET_TYPE_NOTECARD,
+            name: name.clone(),
+            description: spec.description.clone(),
+            creation_date: spec.creation_date,
+            creator_id: owner_id.to_string(),
+            xml_creator_data: None,
+            owner_id,
+            last_owner_id: Uuid::nil(),
+            group_id,
+            next_permissions: ferroan_types::PERM_ALL,
+            current_permissions: ferroan_types::PERM_ALL_AND_EXPORT,
+            base_permissions: ferroan_types::PERM_ALL_AND_EXPORT,
+            everyone_permissions: 0,
+            group_permissions: 0,
+            flags: 0,
+            experience_id: Uuid::nil(),
+            running: true,
+            perms_granter: Uuid::nil(),
+            perms_mask: 0,
+        });
+        // The serial steps once per add (1093), and the wire reading of an
+        // unset serial over items is the 1 the C# counter reaches after its
+        // first step from zero, as the removals read it.
+        addressed.inventory_serial = Some(addressed.inventory_serial.unwrap_or(0).wrapping_add(1));
+        let root = ids[0];
+        let (root_part, children) = parts.split_first()?;
+        let linkset = LinksetUpdateFlags::from_parts(root_part, children);
+        let is_attachment = self.is_attachment(root);
+        for (view, (part, previous)) in views.iter().zip(parts.iter().zip(before.iter())) {
+            if part == previous {
+                continue;
+            }
+            let revised = match view.update.as_ref() {
+                Ok(block) => block.revise_steps(part, &linkset, root, 0, is_attachment),
+                Err(err) => Err(copy_update_error(err)),
+            };
+            let revised = Arc::new(revised);
+            let mut runtime = self.runtime();
+            if let Some(prim) = runtime.parts.get_mut(&part.local_id) {
+                prim.part = part.clone();
+                prim.update = revised;
+            } else if self.by_local_id.contains_key(&part.local_id) {
+                runtime.posed.insert(
+                    part.local_id,
+                    PosedPart {
+                        part: Arc::new(part.clone()),
+                        update: revised,
+                    },
+                );
+            }
+        }
+        let window = self.persist_sample();
+        self.stamp_changed(&mut self.runtime(), root, window);
+        Some(crate::notecard::AddedNotecard {
+            item_id,
+            name,
+            owner_id,
+            group_id,
+        })
+    }
+
     /// The `CopyBundleToInventory` preparation for one admitted group
     /// (`InventoryAccessModule.cs` 538–545): narrow the root's next-owner mask
     /// to Copy, Transfer, Modify and Export plus Move, and snapshot the group
@@ -5760,6 +5895,95 @@ impl StoredScene {
                 let part_ref = posed.get(&part.local_id).map(Arc::as_ref).unwrap_or(part);
                 out.push(pose_of(part_ref, root_part));
             }
+        }
+        out
+    }
+
+    /// World poses per group for the follow path's sight test
+    /// (`SomethingBetween`, `BotManager.cs` 1247–1261, Q634): the pin walks
+    /// `scene.GetSceneObjectGroups()`, skips a deleted, attachment or phantom
+    /// group (`SceneObjectGroup.IsDeleted` and its two flags), and asks each
+    /// group for its closest part hit (`SceneObjectGroup.TestIntersection`,
+    /// `SceneObjectGroup.cs` 2415–2460, no distance bound of its own). The
+    /// walk mirrors [`Self::trace_parts`] — hidden parts and shadowed runtime
+    /// members stay out, a moved stored part poses through its overlay — but
+    /// keeps the parts per group, so the closest-hit rule holds inside each
+    /// group and a low part nearer than a tall one behind it is the hit the
+    /// pin's group answers. A group whose root is removed or phantom is
+    /// skipped whole, as the pin's two group flags skip it, and the runtime
+    /// pass reads the same root-level rule: a hidden member stays out of its
+    /// group and a hidden child never drops the root's live group. Ferroan
+    /// holds no attachment — every `describe` answers false (docs/found/Q629.md)
+    /// — so `sog.IsAttachment` has nothing to skip here.
+    pub(crate) fn sight_groups(&self) -> Vec<Vec<crate::obb::TracePart>> {
+        let hidden = self
+            .removed
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .clone();
+        let mut out = Vec::new();
+        let (posed, shadowed) = {
+            let runtime = self.runtime();
+            // A runtime linkset is one group under its root and a solo prim a
+            // group of one, as `trace_parts` resolves each part's root.
+            let mut by_root: HashMap<u32, Vec<crate::obb::TracePart>> = HashMap::new();
+            let mut group_root: HashMap<u32, (bool, bool)> = HashMap::new();
+            for (id, prim) in &runtime.parts {
+                let root_id = runtime.link_of.get(id).copied().unwrap_or(*id);
+                let root = if root_id == *id {
+                    &prim.part
+                } else {
+                    runtime.parts.get(&root_id).map_or(&prim.part, |r| &r.part)
+                };
+                let entry = group_root.entry(root_id).or_default();
+                if root_id == *id {
+                    entry.0 |= hidden.contains(id);
+                }
+                entry.1 = root.flags & PHANTOM != 0;
+                if hidden.contains(id) {
+                    // A hidden member stays out of its group and a hidden
+                    // child never drops the group: the skip reads the root's
+                    // own flags, as the pin's two group flags do and as the
+                    // stored walk below reads them.
+                    continue;
+                }
+                by_root
+                    .entry(root_id)
+                    .or_default()
+                    .push(pose_of(&prim.part, root));
+            }
+            let posed = runtime
+                .posed
+                .iter()
+                .map(|(id, posed)| (*id, Arc::clone(&posed.part)))
+                .collect::<HashMap<_, _>>();
+            let shadowed = runtime.parts.keys().copied().collect::<HashSet<_>>();
+            for (root_id, parts) in by_root {
+                let (removed, phantom) = group_root[&root_id];
+                if !removed && !phantom {
+                    out.push(parts);
+                }
+            }
+            (posed, shadowed)
+        };
+        for group in self.groups.iter() {
+            let Some(root) = group.parts.first() else {
+                continue;
+            };
+            if hidden.contains(&root.local_id) || root.flags & PHANTOM != 0 {
+                continue;
+            }
+            let root_part = posed.get(&root.local_id).map(Arc::as_ref).unwrap_or(root);
+            let mut parts = Vec::with_capacity(group.parts.len());
+            for part in &group.parts {
+                if hidden.contains(&part.local_id) || shadowed.contains(&part.local_id) {
+                    // A shadowed part posed through the runtime set above.
+                    continue;
+                }
+                let part_ref = posed.get(&part.local_id).map(Arc::as_ref).unwrap_or(part);
+                parts.push(pose_of(part_ref, root_part));
+            }
+            out.push(parts);
         }
         out
     }
