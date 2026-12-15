@@ -128,7 +128,7 @@ use ferroan_diag::{
     IAR_SAVE_MEMBERS, IAR_SAVE_PATH_BYTES, IAR_SAVE_RETAINED_BYTES, Kind,
 };
 
-use super::ospa::{NULL_REFERENCE, make_ospa};
+use super::ospa::{NULL_REFERENCE, make_ospa, make_ospa_len};
 use super::path::{
     char_last_index_of, create_archive_folder_name, create_archive_item_name, find_folders_by_path,
     find_item_by_path, truncate_at,
@@ -940,7 +940,7 @@ fn serialize_item(
     // `WriteString(null)` between the start and end elements leaves the writer
     // to close it on its own: the fixture's `unknown-creator` case records
     // `<CreatorUUID />`, not an empty pair of tags.
-    match ospa_for(creator, inventory) {
+    match ospa_for(&out, creator, inventory)? {
         Some(ospa) => xml_element(&mut out, 1, "CreatorUUID", &ospa)?,
         None => xml_empty(&mut out, 1, "CreatorUUID")?,
     }
@@ -1004,13 +1004,37 @@ fn creator_tail(
         return Ok(());
     };
     if let Some(account) = inventory.get_account(creator) {
-        let name = format!("{} {}", account.first, account.last);
+        let home = home.as_deref().unwrap_or_default();
         // `CalcCreatorData(homeURL, uuid, name)` is `homeURL + "/" + uuid + ";" +
         // name`, the three-argument overload the serializer reaches, and C#
         // concatenates a null string as the empty string — so a null home URL
         // writes `/uuid;name` and the element begins with the separator.
-        let home = home.as_deref().unwrap_or_default();
-        let data = format!("{home}/{creator};{name}");
+        //
+        // `iar.save-control-bytes` refuses this element, and the charge lands
+        // here rather than only inside `xml_element` so a long value is refused
+        // before the copy exists. Of the three parts `home` is the one that
+        // arrives from outside, as the `--home` console argument; the other two
+        // are the account's own names and the creator id. The figure charged is
+        // the one `xml_element` charges for the same element — the same
+        // overhead expression and the element's exact text length — so which
+        // inputs are refused is unchanged and only the point of the refusal
+        // moves earlier.
+        let creator_text = creator.to_string();
+        let raw_len = home.len()
+            + 1
+            + creator_text.len()
+            + 1
+            + account.first.len()
+            + 1
+            + account.last.len();
+        let overhead = 2 * "CreatorData".len() as u64 + 6;
+        room(
+            out,
+            1,
+            overhead + u64::try_from(raw_len).unwrap_or(u64::MAX),
+        )?;
+        let name = format!("{} {}", account.first, account.last);
+        let data = format!("{home}/{creator_text};{name}");
         xml_element(out, 1, "CreatorData", &data)?;
     }
     match item.creator_id.as_deref() {
@@ -1025,10 +1049,26 @@ fn creator_tail(
 
 /// `OspResolver.MakeOspa(userId, userService)` 59–79: the account's OSPA when
 /// the account exists, and nothing when it does not.
-fn ospa_for(creator: Uuid, inventory: &mut impl IarSaveInventory) -> Option<String> {
+fn ospa_for(
+    out: &str,
+    creator: Uuid,
+    inventory: &mut impl IarSaveInventory,
+) -> Result<Option<String>, IarSaveError> {
     match inventory.get_account(creator) {
-        Some(account) => Some(make_ospa(&account.first, &account.last)),
-        None => None,
+        Some(account) => {
+            // `iar.save-control-bytes` refuses this element, and the charge
+            // lands here rather than only inside `xml_element` so a long name
+            // is refused before the copy exists. The figure charged is the one
+            // `xml_element` charges for the same element — the same overhead
+            // expression and the element's exact text length — so which inputs
+            // are refused is unchanged and only the point of the refusal moves
+            // earlier. `make_ospa_len` is that length, computed without
+            // building the string.
+            let overhead = 2 * "CreatorUUID".len() as u64 + 6;
+            room(out, 1, overhead + make_ospa_len(&account.first, &account.last))?;
+            Ok(Some(make_ospa(&account.first, &account.last)))
+        }
+        None => Ok(None),
     }
 }
 
@@ -1479,6 +1519,77 @@ mod tests {
         let error = result
             .err()
             .unwrap_or_else(|| panic!("the save wrote a body past the control cap"));
+        assert!(
+            matches!(error, IarSaveError::ControlBytes { observed } if observed > 8 * 1024 * 1024),
+            "the save failed with something else: {error}"
+        );
+        assert_eq!(
+            hits(IAR_SAVE_CONTROL_BYTES),
+            before + 1,
+            "the refusal left no readout under its id"
+        );
+    }
+
+    /// `iar.save-control-bytes` on the `CreatorData` element, and the one bound in
+    /// this file whose input arrives as a console argument rather than from the
+    /// store: `--home` is the value [`creator_tail`] concatenates, so the cap has to
+    /// refuse it before the `format!` that builds the element and not only inside
+    /// [`xml_element`] afterwards. The refusal is the same error and the same
+    /// readout under the same id as the description cap's, which is what makes
+    /// charging the element earlier behaviour-neutral: the figure charged is the one
+    /// `xml_element` charges for the same element, so no input moves from refused to
+    /// written or back.
+    #[test]
+    fn the_control_cap_refuses_a_home_argument_past_eight_mebibytes() {
+        let _guard = LIMIT_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        let user = test_user();
+        // The element is written only for an item whose creator resolves to an
+        // account, so the seed carries one and points the item at it.
+        let creator = Uuid::from_u128(0x686f);
+        let seeded = || {
+            let mut inventory = MemoryInventory::new();
+            inventory.seed_folder(root_of(&user));
+            inventory.seed_account(IarUser {
+                id: creator,
+                first: "Percy".to_string(),
+                last: "Shelley".to_string(),
+            });
+            let mut item = item_of("home".to_owned(), 2, user.id, user.id, String::new());
+            item.creator_id = Some(creator.to_string());
+            inventory.seed_item(item);
+            inventory
+        };
+        // The positive leg runs first, on its own copy of the seed: the same tree
+        // with a short home writes the element, so the refusal below is the home's
+        // length and not the seed's shape. Without it this test would also pass on
+        // a tree that never reaches `creator_tail`, or on a save the control file's
+        // own charge refused before any item was serialized.
+        let short = IarSaveOptions {
+            home: Some(Some("https://example.test".to_string())),
+            ..Default::default()
+        };
+        let mut out = Vec::new();
+        let report = save_iar(&mut out, &short, &user, "/", &mut seeded())
+            .unwrap_or_else(|error| panic!("the short home was refused with {error}"));
+        let want = b"<CreatorData>".to_vec();
+        assert!(
+            report
+                .members
+                .iter()
+                .any(|member| member.body.windows(want.len()).any(|window| window == want.as_slice())),
+            "the short home wrote no CreatorData element, so the leg below proves nothing"
+        );
+        let long = IarSaveOptions {
+            home: Some(Some("h".repeat(9_000_000))),
+            ..Default::default()
+        };
+        let before = hits(IAR_SAVE_CONTROL_BYTES);
+        let mut out = Vec::new();
+        let result = save_iar(&mut out, &long, &user, "/", &mut seeded());
+        let error =
+            result.err().unwrap_or_else(|| {
+                panic!("the save wrote a CreatorData element past the control cap")
+            });
         assert!(
             matches!(error, IarSaveError::ControlBytes { observed } if observed > 8 * 1024 * 1024),
             "the save failed with something else: {error}"

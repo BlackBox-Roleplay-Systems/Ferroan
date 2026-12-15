@@ -141,6 +141,21 @@ pub(super) fn make_ospa(first: &str, last: &str) -> String {
     format!("{PREFIX}{NAME_KEY}{PAIR_SEPARATOR}{first}{NAME_VALUE_SEPARATOR}{last}")
 }
 
+/// The byte length of [`make_ospa`]'s result, so a caller can charge
+/// `iar.save-control-bytes` for the element before the copy exists rather than
+/// after it. UTF-8 concatenation adds and the two separators are counted with
+/// `len_utf8`, so this is the formatted string's exact length and not an upper
+/// bound on it — the same arithmetic [`non_tuple_bytes`] does over a warning.
+pub(super) fn make_ospa_len(first: &str, last: &str) -> u64 {
+    let len = PREFIX.len()
+        + NAME_KEY.len()
+        + PAIR_SEPARATOR.len_utf8()
+        + first.len()
+        + NAME_VALUE_SEPARATOR.len_utf8()
+        + last.len();
+    u64::try_from(len).unwrap_or(u64::MAX)
+}
+
 /// The byte length of the pin's non-tuple warning for these two texts: its
 /// fixed parts, the component and the whole OSPA string it embeds. UTF-8
 /// concatenation adds, so this is the formatted message's exact length.
