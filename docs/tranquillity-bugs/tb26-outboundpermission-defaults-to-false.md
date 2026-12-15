@@ -1,0 +1,5 @@
+# TB26
+
+| # | Found | C# file | What went wrong | Fixed in | Pin that brought it in | Regenerated |
+| --- | --- | --- | --- | --- | --- | --- |
+| TB26 | 21 Nov 2026, Hypergrid content probe (hg-rig, Ferrobot `hg-content`) | `Source/OpenSim.Region.CoreModules/Framework/InventoryAccess/HGInventoryAccessModule.cs` `PostInventoryAsset`, and `GridCommon.ini.example` / `StandaloneCommon.ini.example` `[HGInventoryAccessModule]` (`f67db54399`; unchanged at Pin5 `c70fee205f`) | `OutboundPermission` defaults to false (changed in July 2026), so a visitor's taken, uploaded or edited content is not posted home, except landmarks. The item is still written to the home inventory, so at home the object does not rez ("Could not find asset") and the notecard does not open; the visitor is told nothing. With `OutboundPermission = true` on the visited grid both work. The example files still say the default is true | `#487`, merge `792695eb5c` on `develop` | `1d7abb8337` (Pin6, `dev-build`); `1052cbae82` (Pin7, `develop`) | No fixture. Hypergrid inventory is not ported (D28) |

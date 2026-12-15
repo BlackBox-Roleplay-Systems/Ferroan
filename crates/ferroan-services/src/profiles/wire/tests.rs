@@ -1002,20 +1002,24 @@ fn a_default_model_answers_only_what_the_writer_keeps() {
     assert_eq!(notes, "{}", "a null note is an undef the writer drops");
 }
 
-/// The value `docs/LIMITS.md` states for one limit id, read from the document.
+/// The value one limit id's entry file states, read from the entry.
 ///
 /// `cargo xtask check`'s limit gate pins that every id in the diagnostics catalog
-/// is listed and has a call site, and not the value a row states, so a row could
-/// drift from the constant it describes and nothing would say so. This layer's two
-/// rows state their bound as a bare count or as a binary megabyte, and those are
-/// the two forms read here.
+/// holds its own entry under `docs/limits/` and has a call site, and not the value
+/// an entry states, so an entry could drift from the constant it describes and
+/// nothing would say so. This layer's two entries state their bound as a bare
+/// count or as a binary megabyte, and those are the two forms read here.
 fn documented_value(id: &str) -> usize {
-    let table = include_str!("../../../../../docs/LIMITS.md");
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../docs/limits")
+        .join(format!("{id}.md"));
+    let table = std::fs::read_to_string(&path)
+        .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
     let prefix = format!("| `{id}` |");
     let row = table
         .lines()
         .find(|line| line.starts_with(prefix.as_str()))
-        .unwrap_or_else(|| panic!("docs/LIMITS.md carries a row for {id}"));
+        .unwrap_or_else(|| panic!("docs/limits/{id}.md carries a row for {id}"));
     // The value column, indexed from the header row: id, value, where, and so on.
     let value = row
         .split('|')
@@ -1027,13 +1031,13 @@ fn documented_value(id: &str) -> usize {
             mebibytes
                 .trim()
                 .parse::<usize>()
-                .unwrap_or_else(|error| panic!("docs/LIMITS.md's {id} row states {value}: {error}"))
+                .unwrap_or_else(|error| panic!("docs/limits/{id}.md states {value}: {error}"))
                 * 1024
                 * 1024
         }
         None => value
             .parse()
-            .unwrap_or_else(|error| panic!("docs/LIMITS.md's {id} row states {value}: {error}")),
+            .unwrap_or_else(|error| panic!("docs/limits/{id}.md states {value}: {error}")),
     }
 }
 
@@ -1042,12 +1046,12 @@ fn the_request_bounds_refuse_instead_of_reading() {
     assert_eq!(
         MAX_RPC_BODY_BYTES,
         documented_value("profiles.rpc-bytes"),
-        "docs/LIMITS.md's profiles.rpc-bytes row states the body bound this layer enforces"
+        "the profiles.rpc-bytes entry states the body bound this layer enforces"
     );
     assert_eq!(
         MAX_RPC_DEPTH,
         documented_value("profiles.rpc-depth"),
-        "docs/LIMITS.md's profiles.rpc-depth row states the nesting bound this layer enforces"
+        "the profiles.rpc-depth entry states the nesting bound this layer enforces"
     );
 
     let registry = JsonRpcRegistry::new();

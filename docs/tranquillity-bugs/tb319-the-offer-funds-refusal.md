@@ -1,0 +1,5 @@
+# TB319
+
+| # | Found | C# file (revision) | What goes wrong | Who depends on it | Ferroan does | Upstream |
+| --- | --- | --- | --- | --- | --- | --- |
+| TB319 | 11 Dec 2026, Q708 | Pin10 `7dbaf74dd6`, `Source/OpenSim.Region.ClientStack.LindenCaps/BunchOfCaps/BunchOfCaps.cs` 573, against the completion's 694 | The offer's funds refusal spells the message "Insuficient funds" — no final `f`, no period — where the completion's refusal spells the same condition "Insufficient funds." Both strings reach the viewer: the offer's inside the `state: "error"` reply's error map, the completion's inside the `state: "failed"` reply's. | A viewer or tooling that matches the refusal text carries the offer-time misspelling; a grid that fixed one side would answer differently from the other, so Ferroan keeps both as the pin spells them. | Matches the pin: both spellings are reproduced byte for byte (`upload_error_funds` and `upload_failed_funds` in `crates/ferroan-region/src/fetch_caps.rs`), each refusal test asserts its own, and a pin move that fixes the typo regenerates the string and the test with it. | Not filed. |

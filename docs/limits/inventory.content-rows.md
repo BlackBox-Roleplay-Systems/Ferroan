@@ -1,0 +1,5 @@
+# `inventory.content-rows`
+
+| id | value | where | soft or hard | configurable | C# at the pin |
+| --- | --- | --- | --- | --- | --- |
+| `inventory.content-rows` | 10,000 rows | `crates/ferroan-region/src/inventory.rs` | hard | no | No matching cap. The pin's connector reads every folder and item row the service's `GetFolderContent` answer carries (`XInventoryServicesConnector.cs` 201–236), and the buyer's root folder gains one folder per contents buy and never loses one, so the read and the descendents fan-out its rows produce grow across the region's life. Ferroan counts the rows one `GETFOLDERCONTENT` reply carries — folder rows and item rows together — and refuses the read past 10,000, the same bound as `object.task-items` and the same shape as the reply's byte ceiling (`inventory.reply`), which refuses a larger document before the rows are read. A refused read sends nothing: the folder's update does not ride and the move's rest continues, as a transport failure's does. The readout's observed value is the row count the reply carried. |
