@@ -5197,14 +5197,38 @@ mod tests {
                 "AvatarServerURI",
             ]
         );
-        // The published example carries the one `GridServerURI` the rewrite
-        // replaces, under `[GridService]`, and the rewrite lands on it.
-        let example =
-            "[GridService]\n    GridServerURI = \"${Const|PrivURL}:${Const|PrivatePort}\"\n";
-        let pointed = rewrite_named_server_uri(example, "GridServerURI", "http://127.0.0.1:9")
+        // The published example: with `FERROAN_REF` set, the real file from
+        // the reference checkout is read and the witness runs against it —
+        // exactly one `GridServerURI` assignment, under `[GridService]`, and
+        // the rewrite landing on that line alone (the example's other keys
+        // carry the same placeholders). Without the variable the typed
+        // literal stands in and the test says so, so a CI run without the
+        // checkout still witnesses the rewrite function.
+        let example = match std::env::var_os("FERROAN_REF").filter(|value| !value.is_empty()) {
+            Some(reference) => {
+                let path = Path::new(&reference).join("OpenSim-Tranquillity/Source/OpenSim.Server.RegionServer/AppData/config-include/GridCommon.ini.example");
+                let text = fs::read_to_string(&path)
+                    .unwrap_or_else(|error| panic!("could not read {}: {error}", path.display()));
+                let (count, section) = grid_server_uri_place(&text);
+                assert_eq!(
+                    count, 1,
+                    "the published example carries one GridServerURI assignment"
+                );
+                assert_eq!(section, "GridService");
+                text
+            }
+            None => {
+                eprintln!(
+                    "grid rewrite example: skipped the reference checkout (FERROAN_REF unset); the typed literal stands in"
+                );
+                "[GridService]\n    GridServerURI = \"${Const|PrivURL}:${Const|PrivatePort}\"\n"
+                    .to_string()
+            }
+        };
+        let pointed = rewrite_named_server_uri(&example, "GridServerURI", "http://127.0.0.1:9")
             .expect("the example's one GridServerURI");
         assert!(pointed.contains("GridServerURI = \"http://127.0.0.1:9\""));
-        assert!(!pointed.contains("${Const|PrivURL}"));
+        assert!(!pointed.contains("GridServerURI = \"${Const|PrivURL}"));
         // The comment in Grid.ini's section is not an assignment, and a
         // doubled key is refused.
         assert!(
@@ -5215,6 +5239,29 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    /// The number of `GridServerURI` assignments in an ini text and the
+    /// section the first sits under; a comment line is not an assignment.
+    #[cfg(target_os = "linux")]
+    fn grid_server_uri_place(text: &str) -> (usize, String) {
+        let mut section = String::new();
+        let mut count = 0;
+        let mut first = String::new();
+        for line in text.lines() {
+            let trimmed = line.trim();
+            if trimmed.starts_with('[') && trimmed.ends_with(']') && trimmed.len() > 1 {
+                section = trimmed[1..trimmed.len() - 1].to_string();
+            } else if let Some(rest) = trimmed.strip_prefix("GridServerURI")
+                && rest.trim_start().starts_with('=')
+            {
+                count += 1;
+                if count == 1 {
+                    first = section.clone();
+                }
+            }
+        }
+        (count, first)
     }
 
     #[cfg(target_os = "linux")]
