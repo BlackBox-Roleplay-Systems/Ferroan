@@ -462,6 +462,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask wind generate|verify
        cargo xtask region-write generate|verify
        cargo xtask estate-access generate|verify
+       cargo xtask map-refresh generate|verify   (the estate map refresh command, Q740)
        cargo xtask live build
        FERROAN_LIVE_PORT_BASE or --port-base <port> (a multiple of 32 outside the ephemeral range) moves every live port and gives the run its own directory
        cargo xtask live record-twice
@@ -611,6 +612,8 @@ fn main() -> ExitCode {
         ["estate-access", "verify"] => {
             access_oracle::run("estate-access", "EstateAccessOracle", false)
         }
+        ["map-refresh", "generate"] => access_oracle::run("map-refresh", "MapRefreshOracle", true),
+        ["map-refresh", "verify"] => access_oracle::run("map-refresh", "MapRefreshOracle", false),
         ["load-oar-options", "generate"] => {
             access_oracle::run("load-oar-options", "LoadOarOptionsOracle", true)
         }
