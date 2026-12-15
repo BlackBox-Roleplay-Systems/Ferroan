@@ -3122,7 +3122,13 @@ async fn the_home_door_lands_its_found_with_the_pins_flags() {
     let packet = parse_packet(&bytes).unwrap();
     let local = packet.decode::<TeleportLocal>().unwrap();
     assert_eq!(local.info.position.to_array(), [40.0, 200.0, 30.0]);
-    let flags = crate::teleport::SET_LAST_TO_TARGET | crate::teleport::VIA_HOME;
+    // The pin's own flag bits: `Constants.TeleportFlags.SetLastToTarget`
+    // (`Constants.cs` 116 at Pin10) and `ViaHome` (124), the pair
+    // `EntityTransferModule.TeleportHome` passes to its final `Teleport`
+    // (1753-1754) — 34, the byte the captured C# home leg carries. Literals
+    // here, so the constants the production sends are checked against them
+    // rather than assumed by them, as the refusal sentences are.
+    let flags = (1u32 << 1) | (1u32 << 5);
     assert_eq!(local.info.teleport_flags, flags);
     assert_eq!(state.arrival.position, [40.0, 200.0, 30.0]);
     assert_eq!(*shared.lock().unwrap(), [40.0, 200.0, 30.0]);
