@@ -481,13 +481,26 @@ fn pose_sha256(bytes: &[u8]) -> String {
         .collect()
 }
 
+/// One recorded `said` line's hex, decoded over the **bytes** and not over
+/// string offsets. A byte-offset slice into a `str` panics with "not a char
+/// boundary" when an offset lands inside a multi-byte character, which names
+/// nothing about the token; the tool writes these as the hex of the say's own
+/// bytes, so ASCII is what they are by construction and anything else is a
+/// damaged fixture that should say so.
 fn pose_hex_decode(text: &str) -> Vec<u8> {
+    let bytes = text.as_bytes();
     assert!(
-        text.len().is_multiple_of(2),
+        bytes.len().is_multiple_of(2),
         "the hex in the recording has a half byte"
     );
-    (0..text.len() / 2)
-        .map(|i| u8::from_str_radix(&text[2 * i..2 * i + 2], 16).expect("hex"))
+    bytes
+        .chunks(2)
+        .map(|pair| {
+            let pair = std::str::from_utf8(pair)
+                .unwrap_or_else(|error| panic!("the recording's hex is not ASCII: {error}"));
+            u8::from_str_radix(pair, 16)
+                .unwrap_or_else(|error| panic!("the recording's hex is not a byte: {error}"))
+        })
         .collect()
 }
 
@@ -1154,4 +1167,32 @@ fn the_grab_section_matches_the_phlox_recording() {
         grab_line, "g grab <1.50000, -2.50000, 3.50000>",
         "the second repeat's grab is not the folded offset"
     );
+}
+
+/// The decoder's three failure modes, each a message that names the token and
+/// not a panic that does not. The fourth case, a multi-byte character, is the
+/// one the byte-offset slice this replaced could not survive: an odd length
+/// trips the parity assert first, but a three-byte character followed by one
+/// ASCII byte is four bytes, passes it, and lands the pairing inside the
+/// character, where a slice panics on the boundary and says nothing.
+#[test]
+#[should_panic(expected = "half byte")]
+fn an_odd_length_hex_token_fails_with_its_own_message() {
+    pose_hex_decode("abc");
+}
+
+#[test]
+#[should_panic(expected = "not a byte")]
+fn a_non_digit_hex_token_fails_with_its_own_message() {
+    pose_hex_decode("zz");
+}
+
+#[test]
+#[should_panic(expected = "not ASCII")]
+fn a_multi_byte_hex_token_fails_with_its_own_message() {
+    // A euro sign, three bytes, then one ASCII byte: four bytes, so the
+    // parity assert passes and the first pair is the character's first two
+    // bytes. Written as an escape because the point is the byte shape and not
+    // the glyph.
+    pose_hex_decode("\u{20ac}a");
 }
