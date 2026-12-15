@@ -454,6 +454,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask creator-name generate|verify
        cargo xtask skywater generate|verify
        cargo xtask vector-render generate|verify
+       cargo xtask dynamic-texture generate|verify
        cargo xtask linkset-data generate|verify
        cargo xtask oar-parcels generate|verify
        cargo xtask parcel-props generate|verify
@@ -582,6 +583,12 @@ fn main() -> ExitCode {
         }
         ["vector-render", "verify"] => {
             access_oracle::run("vector-render", "VectorRenderOracle", false)
+        }
+        ["dynamic-texture", "generate"] => {
+            access_oracle::run("dynamic-texture", "DynamicTextureOracle", true)
+        }
+        ["dynamic-texture", "verify"] => {
+            access_oracle::run("dynamic-texture", "DynamicTextureOracle", false)
         }
         ["linkset-data", "generate"] => {
             access_oracle::run("linkset-data", "LinksetDataOracle", true)
