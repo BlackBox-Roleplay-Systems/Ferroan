@@ -117,8 +117,16 @@ fn write_docs_only(docs_only: bool) -> Result<(), String> {
     Ok(())
 }
 
-const LIVE_JOBS: [&str; 7] = [
-    "SCENARIOS",
+/// The direct dependencies of the required live gate, one entry per parallel
+/// work job. Q591c split the old `scenarios` job into `scenarios_region`,
+/// `scenarios_services` and `scenarios_harness`; the gate env names are the
+/// job ids upper-cased, which is the pairing
+/// `the_required_gate_reads_each_result_and_the_services_blocks_are_disjoint`
+/// checks against the workflow.
+const LIVE_JOBS: [&str; 9] = [
+    "SCENARIOS_REGION",
+    "SCENARIOS_SERVICES",
+    "SCENARIOS_HARNESS",
     "FERROBOT",
     "MEMORY",
     "SERVICES_REGION",
@@ -370,6 +378,78 @@ mod tests {
                 assert!((1024..=32736).contains(&base) && base.is_multiple_of(crate::ports::SPAN));
                 assert!(bases.insert(base), "reused port base {base}");
             }
+        }
+    }
+
+    /// Q591c split the old single `scenarios` job into `scenarios_region`,
+    /// `scenarios_services` and `scenarios_harness`. The split must keep
+    /// every check of the old job: no `cargo xtask` command runs twice
+    /// across the family, the two live-run steps and the CAPS polls stay
+    /// together in the harness job in their original order, and each job
+    /// keeps the scope dependency and the documentation-only guard. The
+    /// command list is not pinned: a new row adds its verify command to the
+    /// area job that owns it, and this test must not be the floor that
+    /// makes every such PR edit a shared list.
+    #[test]
+    fn the_scenarios_split_keeps_every_check_exactly_once() {
+        let workflow = include_str!("../../.github/workflows/live.yml");
+        for job in [
+            "scenarios_region",
+            "scenarios_services",
+            "scenarios_harness",
+        ] {
+            let (_, rest) = workflow
+                .split_once(&format!("\n  {job}:\n"))
+                .unwrap_or_else(|| panic!("job {job} is gone from live.yml"));
+            let head = rest.split_once("\n\n").unwrap().0;
+            assert!(head.contains("needs: scope"), "{job} lost its scope");
+            assert!(
+                head.contains("if: needs.scope.outputs.docs_only != 'true'"),
+                "{job} lost its documentation-only guard"
+            );
+            assert!(head.contains("timeout-minutes:"), "{job} has no limit");
+        }
+        let (_, rest) = workflow.split_once("\n  scenarios_region:\n").unwrap();
+        let (family, _) = rest.split_once("\n  ferrobot:\n").unwrap();
+        let commands: Vec<&str> = family
+            .lines()
+            .map(str::trim)
+            .filter(|line| line.starts_with("cargo xtask "))
+            .collect();
+        let mut seen = std::collections::BTreeSet::new();
+        for command in &commands {
+            assert!(
+                seen.insert(*command),
+                "the split runs {command} in more than one job"
+            );
+        }
+        // The harness job keeps the old job's two run steps whole, in order.
+        let harness = {
+            let (_, rest) = workflow.split_once("\n  scenarios_harness:\n").unwrap();
+            rest.split_once("\n  ferrobot:\n").unwrap().0
+        };
+        let runs: Vec<&str> = harness
+            .lines()
+            .map(str::trim)
+            .filter(|line| line.starts_with("cargo xtask "))
+            .collect();
+        let expected = [
+            "cargo xtask live build",
+            "cargo xtask live record-twice",
+            "cargo xtask live run all",
+            "cargo xtask live run all grid",
+            "cargo xtask live run neighbour grid",
+            "cargo xtask live run uploads",
+            "cargo xtask live run caps grid",
+            "cargo xtask live run caps grid --region ferroan",
+        ];
+        let mut at = 0;
+        for want in expected {
+            let found = runs[at..]
+                .iter()
+                .position(|line| *line == want)
+                .unwrap_or_else(|| panic!("the harness job lost {want}"));
+            at += found + 1;
         }
     }
 
