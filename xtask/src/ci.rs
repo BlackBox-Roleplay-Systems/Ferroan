@@ -4,9 +4,11 @@
 //! Pull-request scope, the live-job gate, and the sqlite3 install step.
 //!
 //! `cargo xtask ci scope` writes `docs_only=true` or `docs_only=false` to
-//! `GITHUB_OUTPUT` (or stdout when that variable is unset). A push, a
-//! schedule, a manual run, a missing base, and a fetch or diff failure are
-//! not documentation-only, so the full suite still runs.
+//! `GITHUB_OUTPUT` (or stdout when that variable is unset). A `pull_request`
+//! and a `merge_group` batch are classified the same way, each against the
+//! base the event carries. A push, a schedule, a manual run, a missing base,
+//! and a fetch or diff failure are not documentation-only, so the full suite
+//! still runs.
 //!
 //! `cargo xtask ci gate` is the required check `live (ubuntu-latest)`. It
 //! fails unless every parallel live job succeeded. A documentation-only run
@@ -58,10 +60,11 @@ pub(crate) fn paths_are_docs_only(paths: &str) -> bool {
     found
 }
 
-/// `pull_request` plus a base revision can be documentation-only. Anything
-/// else, including a diff that could not be read, is not.
+/// A `pull_request` or a `merge_group` batch plus a base revision can be
+/// documentation-only. Anything else, including a diff that could not be
+/// read, is not.
 pub(crate) fn documentation_only(event: &str, base_sha: &str, diff: Result<&str, ()>) -> bool {
-    if event != "pull_request" || !is_full_sha(base_sha) {
+    if !matches!(event, "pull_request" | "merge_group") || !is_full_sha(base_sha) {
         return false;
     }
     match diff {
@@ -77,7 +80,8 @@ fn is_full_sha(text: &str) -> bool {
 pub(crate) fn scope() -> ExitCode {
     let event = env::var("EVENT_NAME").unwrap_or_default();
     let base = env::var("BASE_SHA").unwrap_or_default();
-    let docs_only = if event == "pull_request" && is_full_sha(&base) {
+    let scoped = matches!(event.as_str(), "pull_request" | "merge_group") && is_full_sha(&base);
+    let docs_only = if scoped {
         match changed_paths(&base) {
             Ok(paths) => documentation_only(&event, &base, Ok(&paths)),
             Err(error) => {
@@ -96,7 +100,10 @@ pub(crate) fn scope() -> ExitCode {
 }
 
 /// `--no-renames` lists a renamed source file under its old name, so a rename
-/// from code to Markdown does not look like a documentation-only change.
+/// from code to Markdown does not look like a documentation-only change. On a
+/// `merge_group` run the checkout is the batch merge commit, so `HEAD` is the
+/// batch head (`github.event.merge_group.head_sha`) and `base HEAD` is the
+/// batch diff.
 fn changed_paths(base: &str) -> Result<String, String> {
     let fetch = Command::new("git")
         .args(["fetch", "--no-tags", "--depth=1", "origin", base])
@@ -336,6 +343,20 @@ mod tests {
         assert!(!documentation_only("pull_request", "", Ok(paths)));
         assert!(!documentation_only("pull_request", &sha, Err(())));
         assert!(documentation_only("pull_request", &sha, Ok(paths)));
+    }
+
+    #[test]
+    fn a_merge_group_batch_is_classified_like_a_pull_request() {
+        let paths = "docs/TESTING.md\n";
+        let sha = "a".repeat(40);
+        assert!(documentation_only("merge_group", &sha, Ok(paths)));
+        assert!(!documentation_only("merge_group", "", Ok(paths)));
+        assert!(!documentation_only("merge_group", &sha, Err(())));
+        assert!(!documentation_only(
+            "merge_group",
+            &sha,
+            Ok("docs/TESTING.md\nxtask/src/ci.rs\n")
+        ));
     }
 
     #[test]

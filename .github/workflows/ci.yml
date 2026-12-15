@@ -4,6 +4,12 @@ on:
   push:
     branches: [main]
   pull_request:
+  # A queued batch runs the same required checks on its merge commit; the
+  # trigger carries no branch filter, so it fires for a batch on whichever
+  # branch the merge queue is enabled on (today, main only). Without this
+  # trigger the merge queue would hang.
+  merge_group:
+    types: [checks_requested]
   schedule:
     # Nightly: the only automatic macOS run (see checks-macos).
     - cron: "41 6 * * *"
@@ -13,7 +19,11 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  # The batch's head sha makes its group unique to it, so no push and no
+  # later batch can cancel a running batch before its required checks report,
+  # which would stall the queue. The sha is empty on every other event, so
+  # those groups still cancel each other as before.
+  group: ci-${{ github.workflow }}-${{ github.ref }}-${{ github.event.merge_group.head_sha }}
   cancel-in-progress: true
 
 jobs:
@@ -39,7 +49,7 @@ jobs:
         id: scope
         env:
           EVENT_NAME: ${{ github.event_name }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
         run: cargo xtask ci scope
 
   checks-windows:
@@ -137,7 +147,7 @@ jobs:
         id: scope
         env:
           EVENT_NAME: ${{ github.event_name }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
         run: cargo xtask ci scope
       - name: Load Tranquillity schemas
         if: steps.scope.outputs.docs_only != 'true'

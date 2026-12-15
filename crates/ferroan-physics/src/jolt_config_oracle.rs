@@ -330,14 +330,20 @@ fn enum_payload(name: &str) -> String {
     format!("enum\t{name}")
 }
 
-fn preset_name(value: VehiclePresetSet) -> &'static str {
+/// The pin's own spelling of a preset set. `pub(crate)` because the boat
+/// recording's captured word is compared against it (`native.rs`'s
+/// `boat_configure`): the recording carries what the C# run's scene said, and
+/// this is the name this crate's setting answers under the same spelling.
+pub(crate) fn preset_name(value: VehiclePresetSet) -> &'static str {
     match value {
         VehiclePresetSet::Documented => "Documented",
         VehiclePresetSet::Legacy => "Legacy",
     }
 }
 
-fn behaviour_name(value: VehicleBehaviour) -> &'static str {
+/// The pin's own spelling of a vehicle behaviour, for the same comparison as
+/// [`preset_name`].
+pub(crate) fn behaviour_name(value: VehicleBehaviour) -> &'static str {
     match value {
         VehicleBehaviour::SecondLife => "SecondLife",
         VehicleBehaviour::InWorldz => "InWorldz",

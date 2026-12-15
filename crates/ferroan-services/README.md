@@ -38,7 +38,7 @@ A people-search query is one split pass and one UTF-16 count per word: linear in
 
 A deterministic bounded fuzz (`tests/grid_estates_fuzz.rs`, Q578) drives the regions Null provider, the estate and Experience connectors over Robust and the two form constructors over seeded and edge-case inputs: every store and router operation runs under a wall-clock bound, and every answer is checked against the published `regions.fields`, `regions.row-bytes`, `regions.results`, `estate.list-rows`, `estate.text-bytes` and `http.query-bytes` figures. The pin's Experience store is MySQL only, so the fuzz's pool refuses every store call and `experience.list-rows` stays with the gated MySQL replay. It found no panic, hang or growth past a bound ([found record](../../docs/found/Q578.md)).
 
-Grid login, hypergrid and the money server are still planned. Assets, user accounts, the grid-user service, the grid service's registration, id lookups and name lookups, the Groups service reads and writes, the Presence service on Null, MySQL and PostgreSQL, the agent preferences, friends and mute-list services on SQLite, MySQL and PostgreSQL, the inventory stores on SQLite, MySQL and PostgreSQL, and the inventory service reads and writes and their `POST /xinventory` forms on SQLite are implemented.
+Grid login, hypergrid and the money server are still planned. Assets, user accounts, the grid-user service, the grid service's registration, lookups, region lists, flags, extra features and console commands, the Groups service reads and writes, the Presence service on Null, MySQL and PostgreSQL, the agent preferences, friends and mute-list services on SQLite, MySQL and PostgreSQL, the inventory stores on SQLite, MySQL and PostgreSQL, and the inventory service reads and writes and their `POST /xinventory` forms on SQLite are implemented.
 
 ### Avatars and appearance
 
@@ -132,8 +132,9 @@ stored, and `regions.field-types`, the PostgreSQL realm's field-type map.
 ### Grid service
 
 The grid service serves `POST /grid` over the regions store above:
-registration, deregistration, the three id lookups and the three name
-lookups. `register` and
+registration, deregistration, the three id lookups, the three name
+lookups, the region lists, the range box, the flags scalar and the extra
+features. `register` and
 `deregister` answer the indented `Result` document through `Util.DocToBytes`,
 and the `get_*` methods answer the compact `BuildXmlResponse` document, all
 200 `application/xml`. The dictionary constructor keeps the pin's failure
@@ -161,7 +162,7 @@ this section with the latter overwriting as the pin's
 the pin's `ServiceAuth.cs` 51-63 switch has no default arm and installs no
 authenticator for `""` as it does for `None`, while an empty boolean value
 does refuse, the pin's `GetBoolean` throwing on it. The region lists, the
-flags, the extra features and the console commands are later parts of P1.6.
+flags, the extra features and the console commands follow below.
 
 The three name lookups (`get_region_by_name`, `get_localregion_by_name` and
 `get_regions_by_name`, the middle one spelled without a separator between
@@ -202,6 +203,44 @@ gate's recording beside them, and `cargo xtask grid host-names-verify`
 regenerates it through the case list in `xtask/src/host_names.rs` and the
 reader in `tools/host-name-oracle` and compares it byte for byte, so the
 runtime it names and every answer are checked by a command.
+
+The eight list, flag and extra-feature methods — `get_region_range`,
+`get_default_regions`, `get_default_hypergrid_regions`,
+`get_fallback_regions`, `get_online_regions`, `get_hyperlinks`,
+`get_region_flags` and `get_grid_extra_features` — answer the same compact
+document. The range box snaps each coordinate toward zero to its 256 m cell
+and Ferroan bounds it past the pin with `grid.range-area` (1024 × 1024
+cells, the area computed in `i64`), refusing before the store is asked and
+reporting through `ferroan_diag`; an inverted or negative area passes as the
+pin's no-check does. The fallback and online lists sort by
+`RegionDataDistanceCompare` ahead of the filter — the pin's `List.Sort` is
+unstable and its tie order undefined, the recording avoids ties, and the
+port sorts stably — and the online list cuts at the pin's
+`ret.Count >= maxCount` comparison, which trips after the first row for a
+count at or below zero while the handler only calls it with a positive `MC`.
+The flags scalar answers -1 for an absent row, and a missing or
+unconvertible `flags` cell is the bare failure as the pin's exception is.
+`get_grid_extra_features` answers the pairs `SetExtraServiceURLs` builds,
+dead section name and trailing comma included (TB359, TB352). The six
+console commands — `deregister region id`, `show regions`, `show region
+name`, `show region at`, `show grid size` and `set region flags` — are
+registered on the remote console by `ferroan-robust` unless
+`[GridService] SuppressConsoleCommands` is true; the handlers and both
+display formats are in `grid/console.rs`, in the pin's registration order,
+and the replay compares the table's words against the registrations both
+service fixtures record from the pin's own run — the words, the module,
+the shared flag and the three help strings — rebuilding each help XML
+fragment from the recorded fields, because the oracle's console double
+captures no rendered XML (its `GetXml` answers an empty `<Commands>`
+element): the fragment shape is a transcription pinned by the test's
+independent rebuild beside the typed table, and the found record carries
+the gap. Where a pin handler throws, the
+exception escapes the dispatcher and the recording captures the pre-throw
+lines and the type name; the Ferroan closure logs and answers those lines
+([found record](../../docs/found/Q29e.md)). The grid info surface — the
+three REST routes and the root XML-RPC `get_grid_info` — is served by
+`ferroan-robust` and recorded in `fixtures/grid/gridinfo.json`; its row is
+the robust crate's README.
 
 ### Authorization and authentication
 
