@@ -3056,6 +3056,11 @@ impl State {
             // job queue logs the exception and continues (JobEngine.cs
             // 246–250) and the connection lives, and the switch's `default`
             // (11329–11341) logs an unknown method and answers nothing.
+            // Ferroan reproduces the answer and not the log: the crate
+            // carries no logging facade, and a method the switch does not
+            // act on posts nothing here with nothing written. The divergence
+            // `docs/found/Q715.md` records, and it has no wire effect on a
+            // viewer either way.
             // `texturecommit` (11092–11094) is Q623 and `setregionterrain`
             // (11095+) is Q622; the access cases are later rows.
             //
