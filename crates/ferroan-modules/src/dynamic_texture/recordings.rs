@@ -741,30 +741,60 @@ fn the_reuse_timelines_answer_as_recorded() {
                     );
                 }
                 AddPlan::Generate { disp: plan_disp } => {
-                    // 243–244 ran on the caller's flags.
+                    // 243–244 ran on the caller's flags: every recorded call
+                    // asks for DISP_EXPIRE | DISP_TEMP (the recording's disp 3),
+                    // and the pin drops the expire request only under reuse, so
+                    // the pin's answer is the literal DISP_TEMP with reuse on
+                    // and the flags untouched with reuse off. A literal and not
+                    // a second call into disp_for_add: that function's rule is
+                    // pinned against literals by
+                    // reuse_drops_the_expire_flag_and_nothing_else, and this
+                    // assertion's job is that plan_add applied 243–244 at all,
+                    // which a raw pass-through of the caller's flags fails.
+                    let want_disp = if reuse { DISP_TEMP } else { disp };
                     assert_eq!(
-                        plan_disp,
-                        disp_for_add(disp, reuse),
+                        plan_disp, want_disp,
                         "{name} call {call_index}: the disp did not come through 243–244"
                     );
                     let store = store_key(request.data, request.extra_params);
+                    // The held arm reads this module's cache: the recording
+                    // holds no per-call held-at-store-time field, the module's
+                    // cache count is pinned against the recording's for every
+                    // non-deviation call below, and the expired case's
+                    // documented deviation is a held-arm divergence, so a
+                    // recording-sourced held would contradict it.
                     let held = cache.get(&store, now).is_some();
                     let id = id_for(index, call_index);
                     let finish =
                         finish_generated(&mut cache, &cfg, request, &Rendered { id, ..facts }, now);
                     // The gate at 125–132 in the pin's order, then the
-                    // first-wins rule and the cap.
+                    // first-wins rule and the cap. The size arm and its
+                    // threshold come from the recording and from literals, not
+                    // from the module's own functions: the predicate is the
+                    // recording's size_reuse.result — which
+                    // the_recorded_keys_and_size_rule_match_this_modules pins
+                    // equal to the module's answer for these very facts — and
+                    // the threshold is the pin's ceiling arithmetic (155) as
+                    // literals for the two canvases the recording carries, the
+                    // rule itself pinned by
+                    // the_size_threshold_is_the_pins_ceiling_arithmetic.
+                    let recorded_size_reuseable = case["size_reuse"]["result"]
+                        .as_bool()
+                        .expect("the size rule's answer");
+                    let want_threshold = match (facts.width, facts.height) {
+                        (256, 256) => 2048i64,
+                        (1024, 1024) => 32768,
+                        (w, h) => panic!("unrecorded canvas {w}x{h}"),
+                    };
                     let expected = if !reuse {
                         Finish::Declined(StoreGate::ReuseOff)
                     } else if blending {
                         Finish::Declined(StoreGate::Blending)
                     } else if !facts.is_reusable {
                         Finish::Declined(StoreGate::NotReusable)
-                    } else if !low_data
-                        && !is_data_size_reuseable(facts.width, facts.height, facts.data_len)
-                    {
+                    } else if !low_data && !recorded_size_reuseable {
                         Finish::Declined(StoreGate::DataTooSmall {
-                            threshold: super::size_threshold(facts.width, facts.height),
+                            threshold: want_threshold,
                             data_len: facts.data_len,
                         })
                     } else if held {
