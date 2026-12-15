@@ -30,6 +30,15 @@
 //! read `GetBotOutfitsByOwner` (1693-1702) gives: a key alone could come from a
 //! call that stored nothing, and the names cannot.
 //!
+//! The run's end state is read back as well, through the script thread's
+//! observation seam as `grid_info_replay.rs` reads its six: the three sections
+//! the gate lets through hold their session and answer the recorded `state` and
+//! `queue` lines, and the six it refuses release it, which is Ferroan's answer
+//! to the `state Killed`, `on-run-queue false` and `queue 0` death lines. The
+//! `status` record is the pin harness's own string and Ferroan does not build
+//! one, so those two figures are held to the section's kind instead, and the
+//! comment at the comparison says which is which.
+//!
 //! The keys are the pin's literals. The set computes every one it asserts with
 //! `BotManagerModule.OutfitKey` — the pin's own static, over the OpenMetaverse
 //! build's `Utils.MD5String` and `UUID.Parse` — and `Require`s it against the
@@ -553,6 +562,29 @@ fn outfit_names(frame: &TerrainFrame, owner: Uuid) -> Vec<String> {
         .expect("the frame answered the store")
 }
 
+/// Ferroan's own read-back of what the run left on its script thread: the held
+/// region-start session's run state by name and its posted queue's depth, or
+/// `None` when the run released the session. The pin's harness reads the same
+/// three facts off its own scheduler (`SchedulerHarness.RunStateOf`, the posted
+/// `EventQueue` count and `IsOnRunQueue`), and `grid_info_replay.rs` reads them
+/// back for its six sections the same way. Ferroan answers the run-queue and
+/// queued-events half with one fact rather than two counts: a released session
+/// is off the run queue and holds no events, which is what the pin's `state
+/// Killed`, `on-run-queue false` and `queue 0` death lines record, and a held
+/// one is read between executes, so it rests off the queue too.
+fn save_appearance_session(frame: &TerrainFrame) -> Option<(String, usize)> {
+    let thread = frame
+        .script_thread_handle()
+        .expect("the frame is running")
+        .blocking_wait()
+        .expect("the frame answered")
+        .expect("the frame's worker started no script thread");
+    thread
+        .session_state(Uuid::from_u128(SAVE_APPEARANCE_ITEM))
+        .expect("the thread answers the read-back")
+        .map(|state| (state.runstate.name().to_owned(), state.queue.len()))
+}
+
 /// The counter reading the limit-counter assertions takes, so a process-global
 /// counter is read across the lock (`crate::parcels::limits_lock`), as `bot.rs`'s
 /// own bound tests read it.
@@ -634,10 +666,41 @@ fn assert_section(sections: &[SaveAppearanceSection], name: &str) -> TerrainFram
         );
     }
     assert_says(name, &sink_says(&run.notes), section);
-    // Every figure the pin's status record carries, on both sides of the gate:
-    // the script is off the run queue and the run left nothing queued, whichever
-    // way the gate went. A section that stopped one line later than the pin's,
-    // or that left its last event queued, reads as a different figure here.
+    // The run figures Ferroan can answer, read back off its own script thread
+    // and compared with the recording's, as `grid_info_replay.rs` reads its six
+    // back. A gate's kill releases the region-start session, so a refused
+    // section's `state Killed`, `on-run-queue false` and `queue 0` death lines
+    // answer as nothing held; a section that ran keeps its session, and the held
+    // one answers the recorded run state by name and the leftover queue depth by
+    // count. A run Ferroan left in a different state, or with an event still
+    // posted, fails here rather than passing on the recording's own line below.
+    if section.refused() {
+        let held = save_appearance_session(&frame);
+        assert!(
+            held.is_none(),
+            "the {name} section's recording says the script died and left nothing, \
+             and Ferroan still holds it: {held:?}"
+        );
+    } else {
+        let (runstate, queue) = save_appearance_session(&frame)
+            .unwrap_or_else(|| panic!("the {name} section's Ferroan run left no held session"));
+        assert_eq!(
+            Some(runstate.as_str()),
+            section.state.as_deref(),
+            "the {name} section's Ferroan run state is not the recorded one"
+        );
+        assert_eq!(
+            Some(queue),
+            section.queue,
+            "the {name} section's Ferroan run left a different queue depth"
+        );
+    }
+    // The two figures Ferroan answers with the released-or-held fact above and
+    // not with a count of its own — off the run queue, and nothing queued — are
+    // the recording's, and so is the `status` record, which the pin's harness
+    // builds and Ferroan does not. They are held to the section's own kind, so a
+    // recording that carried a refused section's lines under an allowed name
+    // fails here before any key is compared.
     assert_eq!(
         section.on_run_queue.as_deref(),
         Some("false"),
@@ -648,9 +711,6 @@ fn assert_section(sections: &[SaveAppearanceSection], name: &str) -> TerrainFram
         Some(0),
         "the {name} section left events queued"
     );
-    // The state and the status agree with the section's own kind, so a recording
-    // that carried a refused section's lines under an allowed name fails here
-    // before any key is compared.
     if section.refused() {
         let status = section
             .status
