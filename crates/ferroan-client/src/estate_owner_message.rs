@@ -2027,6 +2027,16 @@ mod tests {
         // The four `convertParamStringToBool` parameters cannot throw: an
         // unaccepting field is false and the conversion goes on, so a junk one
         // converts and the write still happens.
+        //
+        // The five blocks this case does not touch are spelled out from the
+        // fixture's own words rather than read back through
+        // `set_region_terrain`: an expected value taken from the function under
+        // test is the same number on both sides of the comparison, so a wrong
+        // index or a swapped conversion in any of the five would pass here.
+        // 11106–11108 and 11111, 11114 run `Convert.ToSingle` over blocks 0, 1,
+        // 2, 5 and 8 of the same nine, which is what the first assertion above
+        // measures; repeating those literals here costs nothing and leaves this
+        // assertion standing on its own.
         let mut junk = nine.to_vec();
         junk[3] = b"abc".to_vec();
         junk[4] = Vec::new();
@@ -2035,12 +2045,15 @@ mod tests {
         assert_eq!(
             set_region_terrain(&message(b"setregionterrain", &fields(&junk))),
             Some(RegionTerrainMessage {
+                water_height: 21.5,
+                terrain_raise_limit: 111.5,
+                terrain_lower_limit: -111.5,
                 use_estate_sun: false,
                 use_fixed_sun: false,
+                sun_hour: 7.5,
                 use_global: false,
                 estate_fixed_sun: false,
-                ..set_region_terrain(&message(b"setregionterrain", &fields(&nine)))
-                    .expect("the nine convert")
+                estate_sun_hour: 19.25,
             }),
             "a junk boolean field is false and the rest still convert"
         );
