@@ -195,6 +195,17 @@ static class Program
         new("buy-not-for-sale-objects-bit-only",
             Flags: BaseFlags | (uint)ParcelFlags.SellParcelObjects,
             StartSalePrice: 500, Price: 500),
+        // The family's other object bit on its own: `ForSaleObjects` (128),
+        // the bit `llSetParcelForSale`'s PARCEL_SALE_OBJECTS option sets
+        // beside `ForSale` (LSLSystemAPI.cs 10502) and the transfer mask
+        // clears (LandObject.cs 760). The validate term reads `ForSale`
+        // alone (1845), so this refuses too — the validate-side decoy
+        // beside `buy-clears-all-four-bits`'s transfer-side mask: a port
+        // that widens the term to the family fails the replay here. The
+        // money half still charges; nothing transfers.
+        new("buy-not-for-sale-for-sale-objects-bit-only",
+            Flags: BaseFlags | (uint)ParcelFlags.ForSaleObjects,
+            StartSalePrice: 500, Price: 500),
         // The same refusal with no sale bit at all.
         new("buy-not-for-sale-plain", Flags: BaseFlags, StartSalePrice: 500, Price: 500),
         // 1854: an authorised buyer other than the requester refuses.

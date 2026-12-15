@@ -1,6 +1,6 @@
 # Land-buy observations from Pin10
 
-`observations.json` records what the pinned land buy produces for 30 inputs:
+`observations.json` records what the pinned land buy produces for 31 inputs:
 `Scene.ProcessParcelBuy` (`Source/OpenSim.Region.Framework/Scenes/Scene.PacketHandlers.cs`
 301-313 at Tranquillity `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) through the
 real `TriggerValidateLandBuy` and `TriggerLandBuy` (`EventManager.cs` 2339-2359,
@@ -41,7 +41,8 @@ put on the console.
 ## Case design
 
 - The row's named cases are all here. The same inputs Pin9 sees — not
-  `ForSale` (`buy-not-for-sale-objects-bit-only`, `buy-not-for-sale-plain`),
+  `ForSale` (`buy-not-for-sale-objects-bit-only`,
+  `buy-not-for-sale-for-sale-objects-bit-only`, `buy-not-for-sale-plain`),
   price short (`buy-price-short`, and the signed comparison's
   `buy-negative-price`), wrong authorised buyer
   (`buy-wrong-authorised-buyer`), resale blocked (`buy-resale-blocked`), group
@@ -115,7 +116,11 @@ put on the console.
   LandData.cs 60-64) plus the sale bits it needs, so the stored flags show the
   four-bit clear (760) against those seven; `buy-not-for-sale-objects-bit-only`
   carries `SellParcelObjects` alone, the bit the viewer's "Cancel land sale"
-  leaves set (1842-1845), and records the refusal.
+  leaves set (1842-1845), and `buy-not-for-sale-for-sale-objects-bit-only`
+  carries `ForSaleObjects` alone — the bit `llSetParcelForSale`'s
+  `PARCEL_SALE_OBJECTS` option sets beside `ForSale` (LSLSystemAPI.cs 10502) —
+  and both record the refusal, so each object bit of the family the transfer
+  clears has a validate-side decoy beside the transfer mask's.
 - The stored parcel records what `UpdateLandSold` writes and leaves alone:
   `claimPrice` is the offered price (757, `buy-price-above-sale` at 700),
   `salePrice` and `authBuyerID` clear (758-759), the `AuctionID` write is

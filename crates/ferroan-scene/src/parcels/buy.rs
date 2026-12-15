@@ -1056,7 +1056,7 @@ mod tests {
     fn every_recorded_case_matches_the_pin() {
         let fixture = fixture();
         assert!(
-            fixture.cases.len() >= 30,
+            fixture.cases.len() >= 31,
             "the fixture carries {} cases",
             fixture.cases.len()
         );
