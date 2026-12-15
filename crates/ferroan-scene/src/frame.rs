@@ -60206,16 +60206,17 @@ mod tests {
     /// injected the way Q571a's attach path writes it —
     /// `StoredScene::set_attachment`, the registry the sibling trigger test
     /// drives, because the production attach path (P2.13c) is its caller — at
-    /// point 4, outside the measured private range 31–38
-    /// (`.scratch/attachment-point-probe.log`), so the pin's fan-out half is
-    /// the one that would apply were a wearer tracked. Culling is off in the
-    /// test frame and an attachment bypasses the distance test whatever it
-    /// says (`cull_dequeued`, terse.rs 1418), so the 150 m viewer holds the
-    /// update too. The control half lifts the mark and repeats: the audience
-    /// is mark-blind, which is the deviation — a mutant that gave an attached
-    /// part `trigger_sound`'s guard, returning without offering as the pin's
-    /// unresolvable-wearer case sends nothing, empties both feeds and turns
-    /// the first half red. (docs/found/Q612.md F9.)
+    /// point 4, outside the private range 31–38 that the `attachment_points`
+    /// section of `fixtures/sound/geometry.json` records (docs/found/Q612.md
+    /// F9), so the pin's fan-out half is the one that would apply were a
+    /// wearer tracked. Culling is off in the test frame and an attachment
+    /// bypasses the distance test whatever it says (`cull_dequeued`,
+    /// terse.rs 1418), so the 150 m viewer holds the update too. The control
+    /// half lifts the mark and repeats: the audience is mark-blind, which is
+    /// the deviation — a mutant that gave an attached part `trigger_sound`'s
+    /// guard, returning without offering as the pin's unresolvable-wearer
+    /// case sends nothing, empties both feeds and turns the first half red.
+    /// (docs/found/Q612.md F9.)
     #[test]
     fn a_loop_sound_offers_an_attachment_full_update_to_every_viewer() {
         let (frame, prim, _owner) = sound_frame(100.0, 0x102_0000_0009u64, false, 0.0);

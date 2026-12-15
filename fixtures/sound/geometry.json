@@ -1878,5 +1878,102 @@
       "payload_hex": "ff0e0000000000000000000000000000000500000080"
     }
   ],
+  "attachment_points": {
+    "underlying_type": "Byte",
+    "points": {
+      "Default": 0,
+      "Chest": 1,
+      "Skull": 2,
+      "LeftShoulder": 3,
+      "RightShoulder": 4,
+      "LeftHand": 5,
+      "RightHand": 6,
+      "LeftFoot": 7,
+      "RightFoot": 8,
+      "Spine": 9,
+      "Pelvis": 10,
+      "Mouth": 11,
+      "Chin": 12,
+      "LeftEar": 13,
+      "RightEar": 14,
+      "LeftEyeball": 15,
+      "RightEyeball": 16,
+      "Nose": 17,
+      "RightUpperArm": 18,
+      "RightForearm": 19,
+      "LeftUpperArm": 20,
+      "LeftForearm": 21,
+      "RightHip": 22,
+      "RightUpperLeg": 23,
+      "RightLowerLeg": 24,
+      "LeftHip": 25,
+      "LeftUpperLeg": 26,
+      "LeftLowerLeg": 27,
+      "Stomach": 28,
+      "LeftPec": 29,
+      "RightPec": 30,
+      "HUDCenter2": 31,
+      "HUDTopRight": 32,
+      "HUDTop": 33,
+      "HUDTopLeft": 34,
+      "HUDCenter": 35,
+      "HUDBottomLeft": 36,
+      "HUDBottom": 37,
+      "HUDBottomRight": 38,
+      "Neck": 39,
+      "Root": 40,
+      "Center": 40,
+      "LefHandRing1": 41,
+      "RightHandRing1": 42,
+      "TailBase": 43,
+      "TailTip": 44,
+      "LeftWing": 45,
+      "RightWing": 46,
+      "FaceJaw": 47,
+      "FaceLeftEar": 48,
+      "FaceRightEar": 49,
+      "FaceLeftEye": 50,
+      "FaceRightEye": 51,
+      "FaceTongue": 52,
+      "Groin": 53,
+      "HIndLeftFoot": 54,
+      "HindRightFoot": 55,
+      "LastValid": 55
+    },
+    "private_from": 31,
+    "private_to": 38
+  },
+  "utils_clamp_overloads": {
+    "assembly": "OpenMetaverse.Types, Version=1.2.0.0, Culture=neutral, PublicKeyToken=null",
+    "overloads": [
+      {
+        "parameters": [
+          "Double",
+          "Double",
+          "Double"
+        ],
+        "returns": "Double"
+      },
+      {
+        "parameters": [
+          "Int32",
+          "Int32",
+          "Int32"
+        ],
+        "returns": "Int32"
+      },
+      {
+        "parameters": [
+          "Single",
+          "Single",
+          "Single"
+        ],
+        "returns": "Single"
+      }
+    ],
+    "probe_arguments": "0.5, 0, 1",
+    "probe_returns": "Double",
+    "probe_value": "0.5"
+  },
   "revision": "7dbaf74dd6d4c520d31875b7e37a31fade29323a"
 }

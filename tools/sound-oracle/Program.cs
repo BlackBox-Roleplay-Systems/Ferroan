@@ -23,6 +23,7 @@
 //   cargo xtask sound verify     rebuilds it and requires the same bytes
 
 using System.Globalization;
+using System.Reflection;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -110,6 +111,8 @@ static class Program
         document["sound_flags"] = SoundFlags();
         document["volume_clamp"] = VolumeClamp();
         document["gain_change_packet"] = GainChangePackets();
+        document["attachment_points"] = AttachmentPoints();
+        document["utils_clamp_overloads"] = UtilsClampOverloads();
         return document;
     }
 
@@ -745,5 +748,123 @@ static class Program
             ["zerocoded"] = packet.Header.Zerocoded,
             ["payload_hex"] = Convert.ToHexString(payload).ToLowerInvariant(),
         };
+    }
+
+    /// <summary>
+    /// <c>OpenMetaverse.AttachmentPoint</c>, the enum
+    /// <c>SceneObjectGroup.HasPrivateAttachmentPoint</c> (467–474) orders
+    /// against: the private range runs <c>HUDCenter2</c> through
+    /// <c>HUDBottomRight</c>, and Q612's F9 records that range as the private
+    /// half of the attachment full-update divergence — the pin's
+    /// <c>SendAttachmentUpdate</c> sends a private attachment's full update to
+    /// its wearer alone. The whole enum is recorded by name - all 58 names,
+    /// the package's two alias pairs (Root/Center, HindRightFoot/LastValid)
+    /// included, because <c>GetValues</c> would collapse them - with its
+    /// underlying type, so the Rust side reads the range, and the point 4
+    /// (<c>RightShoulder</c>) the F9 frame test marks with, from the same
+    /// document instead of restating either. The program throws unless the
+    /// range is non-empty, so the section cannot record a "private" set that
+    /// excludes everything.
+    /// </summary>
+    static JsonObject AttachmentPoints()
+    {
+        var type = typeof(OpenMetaverse.AttachmentPoint);
+        var points = new JsonObject();
+        // By name, not by value: GetValues collapses the package's two alias
+        // pairs (Root and Center at 40, HindRightFoot and LastValid at 55),
+        // and the record is the whole enum - every name the package ships,
+        // the aliases in it visible as the aliases they are.
+        foreach (string name in Enum.GetNames(type))
+        {
+            points[name] = (byte) (OpenMetaverse.AttachmentPoint) Enum.Parse(type, name);
+        }
+        byte from = (byte) OpenMetaverse.AttachmentPoint.HUDCenter2;
+        byte to = (byte) OpenMetaverse.AttachmentPoint.HUDBottomRight;
+        if (from > to)
+        {
+            throw new InvalidOperationException(
+                "HUDCenter2 is above HUDBottomRight, so the private range is empty");
+        }
+        return new JsonObject
+        {
+            ["underlying_type"] = type.GetEnumUnderlyingType().Name,
+            ["points"] = points,
+            ["private_from"] = from,
+            ["private_to"] = to,
+        };
+    }
+
+    /// <summary>
+    /// The <c>OpenMetaverse.Utils.Clamp</c> overload list behind
+    /// <c>SendSound</c> 380 and 407's spelling, and the assembly that carries
+    /// it. Q612's F1 records that the symbol resolves to this package and not
+    /// to <c>OpenSim.Framework.Util.Clamp&lt;T&gt;</c>; <c>volume_clamp</c>
+    /// records the two clamps' differing answers, and this section records the
+    /// identity half the resolution claim rests on: the assembly's full name,
+    /// the three overloads with their parameter and return types, and the probe
+    /// below — 380's own argument spellings, a <c>double</c> against two
+    /// <c>int</c> literals — whose runtime return type says which overload
+    /// bound: <c>Double</c>, where the <c>Single</c> and <c>Int32</c> overloads
+    /// answer <c>Float</c> and <c>Int32</c>. The program throws unless exactly
+    /// three overloads exist and the probe binds the <c>Double</c> one, so the
+    /// section cannot record a package that changed under the claim.
+    /// </summary>
+    static JsonObject UtilsClampOverloads()
+    {
+        var collected = new List<(string signature, JsonObject json)>();
+        foreach (
+            MethodInfo method
+            in typeof(Utils).GetMethods(BindingFlags.Public | BindingFlags.Static)
+        )
+        {
+            if (method.Name != "Clamp")
+            {
+                continue;
+            }
+            string[] names = Array.ConvertAll(method.GetParameters(), p => p.ParameterType.Name);
+            var parameters = new JsonArray();
+            foreach (string name in names)
+            {
+                parameters.Add(name);
+            }
+            collected.Add((
+                string.Join(",", names) + "->" + method.ReturnType.Name,
+                new JsonObject
+                {
+                    ["parameters"] = parameters,
+                    ["returns"] = method.ReturnType.Name,
+                }
+            ));
+        }
+        // GetMethods' order is not guaranteed, and verify compares bytes.
+        collected.Sort((a, b) => string.CompareOrdinal(a.signature, b.signature));
+        var overloads = new JsonArray();
+        foreach (var entry in collected)
+        {
+            overloads.Add(entry.json);
+        }
+        // 380's own spellings: a double volume against two int literals.
+        double bound = Utils.Clamp(0.5, 0, 1);
+        var document = new JsonObject
+        {
+            ["assembly"] = typeof(Utils).Assembly.FullName,
+            ["overloads"] = overloads,
+            ["probe_arguments"] = "0.5, 0, 1",
+            ["probe_returns"] = bound.GetType().Name,
+            ["probe_value"] = bound.ToString("R", CultureInfo.InvariantCulture),
+        };
+        if (overloads.Count != 3)
+        {
+            throw new InvalidOperationException(
+                "OpenMetaverse.Utils carries " + overloads.Count
+                + " Clamp overloads; F1 recorded three");
+        }
+        if (bound.GetType().Name != "Double")
+        {
+            throw new InvalidOperationException(
+                "the probe bound " + bound.GetType().Name
+                + ", not the Double overload 380 resolves to");
+        }
+        return document;
     }
 }

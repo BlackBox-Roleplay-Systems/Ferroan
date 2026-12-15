@@ -950,4 +950,108 @@ mod tests {
         );
         assert_ne!(loop_sound_radius(0.0, 0.1), Some(0.1f64));
     }
+
+    /// The private attachment range [docs/found/Q612.md](../../../docs/found/Q612.md)
+    /// F9 records, read back from the fixture the sound oracle writes:
+    /// `HUDCenter2` through `HUDBottomRight`, and the point the attachment
+    /// full-update test marks a part with (4, `RightShoulder`) outside it. The
+    /// oracle throws unless the range is non-empty, and this test is what makes
+    /// the recorded range load-bearing: a package that moved the endpoints or
+    /// added members under the claim turns it red, as `cargo xtask sound
+    /// verify` re-runs the C# and requires the same bytes. Q613's private-
+    /// attachment rule ports against this section.
+    #[test]
+    fn the_private_attachment_range_is_recorded_and_the_sound_point_is_outside() {
+        let document = recorded();
+        let section = &document["attachment_points"];
+        assert_eq!(
+            section["underlying_type"].as_str().expect("string"),
+            "Byte",
+            "the enum the pin's AttachmentPoint getter reads"
+        );
+        let points = section["points"]
+            .as_object()
+            .unwrap_or_else(|| panic!("the fixture has no attachment_points points"));
+        let from = section["private_from"].as_u64().expect("private_from");
+        let to = section["private_to"].as_u64().expect("private_to");
+        assert!(from <= to, "the recorded private range is empty");
+        assert_eq!(
+            (from, to),
+            (31, 38),
+            "F9 records HUDCenter2..HUDBottomRight as 31..38"
+        );
+        let shoulder = points["RightShoulder"]
+            .as_u64()
+            .unwrap_or_else(|| panic!("the enum carries no RightShoulder"));
+        assert_eq!(shoulder, 4, "the F9 frame test marks with point 4");
+        assert!(
+            shoulder < from || shoulder > to,
+            "the F9 frame test's point is private, so the pin's fan-out half would not apply"
+        );
+        assert_eq!(
+            points.len(),
+            58,
+            "the enum is recorded whole: every name at the pin's package"
+        );
+    }
+
+    /// The overload list and binding [docs/found/Q612.md](../../../docs/found/Q612.md)
+    /// F1's resolution claim rests on, read back from the same fixture: the
+    /// assembly that carries `Utils`, its three `Clamp` overloads, and the
+    /// runtime type 380's own argument spellings bind to. The oracle throws
+    /// unless the list is three long and the probe binds `Double`; this test
+    /// ties the recorded assembly and binding to the claim, so a regeneration
+    /// from a changed package cannot pass unnoticed under a document that
+    /// never reads them.
+    #[test]
+    fn the_utils_clamp_overload_list_is_the_pins_package_and_the_double_binds() {
+        let document = recorded();
+        let section = &document["utils_clamp_overloads"];
+        let assembly = section["assembly"].as_str().expect("string");
+        assert!(
+            assembly.starts_with("OpenMetaverse.Types, Version=1.2.0.0"),
+            "F1 records the assembly the pin's build resolves: {assembly}"
+        );
+        let overloads = section["overloads"]
+            .as_array()
+            .unwrap_or_else(|| panic!("the fixture has no utils_clamp_overloads overloads"));
+        assert_eq!(overloads.len(), 3, "F1 recorded three Clamp overloads");
+        let mut signatures: Vec<String> = overloads
+            .iter()
+            .map(|entry| {
+                let parameters = entry["parameters"]
+                    .as_array()
+                    .expect("parameters")
+                    .iter()
+                    .map(|name| name.as_str().expect("type name").to_string())
+                    .collect::<Vec<_>>()
+                    .join(",");
+                let returns = entry["returns"].as_str().expect("return");
+                format!("{parameters}->{returns}")
+            })
+            .collect();
+        signatures.sort();
+        assert_eq!(
+            signatures,
+            [
+                "Double,Double,Double->Double",
+                "Int32,Int32,Int32->Int32",
+                "Single,Single,Single->Single",
+            ],
+            "the three overloads F1 recorded"
+        );
+        assert_eq!(
+            section["probe_returns"].as_str().expect("string"),
+            "Double",
+            "380's spellings bind the Double overload"
+        );
+        assert_eq!(
+            number(
+                section.get("probe_value").expect("probe_value"),
+                "probe_value"
+            ),
+            0.5,
+            "the probe's answer is the input, inside the limits"
+        );
+    }
 }
