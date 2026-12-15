@@ -773,6 +773,9 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             | SceneCall::ParcelSetOtherCleanTime { .. }
             | SceneCall::ParcelInfoRequest(_)
             | SceneCall::ParcelReturnObjects { .. }
+            | SceneCall::ParcelRelease { .. }
+            | SceneCall::ParcelReclaim { .. }
+            | SceneCall::ParcelDeedToGroup { .. }
             | SceneCall::ObjectDeselect(_)
             | SceneCall::MultipleObjectUpdate(_)
             | SceneCall::PrimAppearance(_)
@@ -3838,6 +3841,7 @@ async fn a_full_inbox_does_not_starve_a_stop() {
                 login_scene: None,
                 names: None,
                 world_map: None,
+                groups_module: false,
                 throttles: None,
                 seated: None,
             },
