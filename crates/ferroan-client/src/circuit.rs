@@ -3490,20 +3490,26 @@ impl State {
             }
             let _slot = Slot(home_reads);
             let outcome = home.home(agent).await;
-            if tx
-                .try_send(ServerTeleportCommand::Resolved(outcome))
-                .is_err()
-            {
+            match tx.try_send(ServerTeleportCommand::Resolved(outcome)) {
+                Ok(()) => {}
+                // The queue is full of commands or answers the loop has not
+                // drained: the limit, and the readout for it.
+                Err(mpsc::error::TrySendError::Full(_)) => {
+                    ferroan_diag::drop_bound(
+                        ferroan_diag::CLIENT_SERVER_TELEPORT_QUEUE,
+                        Kind::Hard,
+                        crate::server_teleport::SERVER_TELEPORT_QUEUE as u64,
+                        crate::server_teleport::SERVER_TELEPORT_QUEUE as u64 + 1,
+                        "server teleport",
+                    );
+                }
                 // The seat ended while the read ran: the serve is over, and
                 // with it the agent's place here. C#'s answer would land on a
-                // scene that dropped the presence; this drops the same way.
-                ferroan_diag::drop_bound(
-                    ferroan_diag::CLIENT_SERVER_TELEPORT_QUEUE,
-                    Kind::Hard,
-                    crate::server_teleport::SERVER_TELEPORT_QUEUE as u64,
-                    crate::server_teleport::SERVER_TELEPORT_QUEUE as u64 + 1,
-                    "server teleport",
-                );
+                // scene that dropped the presence; this drops the same way,
+                // and silently — the ended seat is the lifecycle, not the
+                // queue's limit, and `deliver`'s Closed arm answers it the
+                // same way.
+                Err(mpsc::error::TrySendError::Closed(_)) => {}
             }
         });
         Ok(())

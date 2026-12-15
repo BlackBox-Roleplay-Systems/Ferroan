@@ -2815,6 +2815,21 @@ async fn send_home_command(state: &mut State, io: &FakeIo, expect: &CircuitExpec
         .unwrap();
 }
 
+/// The `client.server-teleport-queue` drops the process-wide metrics carry,
+/// read the way the region's counter-reading tests read theirs. The shared
+/// [`crate::server_teleport::TELEPORT_METRICS`] mutex holds the tests that
+/// fire this counter out of each other's window.
+fn queue_drop_count(metrics: &str) -> u64 {
+    let prefix = format!(
+        "ferroan_limit_hits_total{{limit=\"{}\",action=\"drop\"}} ",
+        ferroan_diag::CLIENT_SERVER_TELEPORT_QUEUE
+    );
+    metrics
+        .lines()
+        .find_map(|line| line.strip_prefix(&prefix)?.parse().ok())
+        .unwrap_or(0)
+}
+
 impl HomeSource for HeldHome {
     fn home(
         &self,
@@ -3248,6 +3263,113 @@ async fn the_home_door_bounds_its_concurrent_reads() {
         state.home_reads.load(Ordering::Acquire),
         0,
         "every read freed its slot"
+    );
+}
+
+/// The push-back's two failures, told apart as `deliver` tells them: a full
+/// queue is the limit and reports it at the cap plus one; the ended seat —
+/// the serve ended while the read ran — is the lifecycle, and the answer
+/// drops silently, as the pin's answer onto a dropped presence does and as
+/// `deliver`'s Closed arm does. A reporting that conflated the two would
+/// count every seat-lifetime drop as a queue-cap hit.
+#[tokio::test]
+async fn the_home_door_pushback_tells_full_from_ended_seat() {
+    let _hold = crate::server_teleport::TELEPORT_METRICS
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
+    let region = crate::teleport::TeleportRegion::flat([128.0, 128.0, 25.0]);
+    let (mut state, expect, io) = seated_teleport(region);
+    let hub = ServerTeleportHub::new();
+    state.teleport_seat = Some(hub.seat(expect.agent_id));
+    let (gate, _receiver) = tokio::sync::broadcast::channel::<()>(16);
+    let home = Arc::new(HeldHome {
+        calls: Arc::new(AtomicUsize::new(0)),
+        gate: gate.clone(),
+    });
+    let calls = Arc::clone(&home.calls);
+    state.home_source = Some(home);
+    let agent = expect.agent_id;
+
+    // The full half: the read is in flight, and the seat's queue fills with
+    // sixteen requests behind it. The answer then finds the queue full.
+    send_home_command(&mut state, &io, &expect).await;
+    for _ in 0..1000 {
+        if calls.load(Ordering::Acquire) >= 1 {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(calls.load(Ordering::Acquire), 1, "the read arrived");
+    for _ in 0..crate::server_teleport::SERVER_TELEPORT_QUEUE {
+        assert!(hub.deliver(agent, ferroan_scene::ServerTeleport::Home));
+    }
+    let before = queue_drop_count(&ferroan_diag::metrics());
+    gate.send(()).unwrap();
+    for _ in 0..1000 {
+        if queue_drop_count(&ferroan_diag::metrics()) > before {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        queue_drop_count(&ferroan_diag::metrics()),
+        before + 1,
+        "the full queue reports once"
+    );
+    // The answer is gone: the queue still carries exactly the sixteen
+    // requests, and nothing follows them.
+    let mut requests = 0;
+    while let Ok(command) = state
+        .teleport_seat
+        .as_mut()
+        .expect("the seat")
+        .rx
+        .try_recv()
+    {
+        assert!(matches!(
+            command,
+            ServerTeleportCommand::Request(ferroan_scene::ServerTeleport::Home)
+        ));
+        requests += 1;
+    }
+    assert_eq!(
+        requests,
+        crate::server_teleport::SERVER_TELEPORT_QUEUE,
+        "sixteen requests and no answer"
+    );
+
+    // The ended half: a second read, then the serve's seat goes away before
+    // the answer. The answer drops, the read frees its slot, and the queue's
+    // counter stands still.
+    send_home_command(&mut state, &io, &expect).await;
+    for _ in 0..1000 {
+        if calls.load(Ordering::Acquire) >= 2 {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(calls.load(Ordering::Acquire), 2, "the second read arrived");
+    state.teleport_seat = None;
+    let before = queue_drop_count(&ferroan_diag::metrics());
+    gate.send(()).unwrap();
+    for _ in 0..1000 {
+        if state.home_reads.load(Ordering::Acquire) == 0 {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    for _ in 0..100 {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(
+        state.home_reads.load(Ordering::Acquire),
+        0,
+        "the ended read freed its slot"
+    );
+    assert_eq!(
+        queue_drop_count(&ferroan_diag::metrics()),
+        before,
+        "the ended seat does not report the queue's limit"
     );
 }
 

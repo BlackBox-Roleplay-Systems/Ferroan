@@ -245,6 +245,14 @@ impl Drop for SeatGuard {
     }
 }
 
+/// Serialises the tests in this crate's two modules that fire or read
+/// `client.server-teleport-queue`'s counter: the metrics string is
+/// process-wide, and a parallel test's drop would land inside another's
+/// window. `a_full_queue_drops_and_reports` and
+/// `the_home_door_pushback_tells_full_from_ended_seat` hold it.
+#[cfg(test)]
+pub(crate) static TELEPORT_METRICS: Mutex<()> = Mutex::new(());
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -274,6 +282,9 @@ mod tests {
 
     #[test]
     fn a_full_queue_drops_and_reports() {
+        let _hold = TELEPORT_METRICS
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
         let hub = ServerTeleportHub::new();
         let agent = Uuid::from_u128(9);
         let seat = hub.seat(agent);
