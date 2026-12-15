@@ -1383,28 +1383,40 @@ mod tests {
 
     /// The region and position forms compose the lookup with the geometry:
     /// a stored cell whose one-entry sky track names one sky frame answers
-    /// that frame's rotation exactly (the single-frame arm, so no blend) and
-    /// a direction that is not zero. The track format is the pin's: slot 0
-    /// the water track, slot 1 the sky track (`ViewerDaycycle.cs` 227-275).
+    /// that frame's rotations exactly (the single-frame arm, so no blend)
+    /// and a direction that is not zero. The cell's two rotations differ,
+    /// so every round trip names its own path. The track format is the
+    /// pin's: slot 0 the water track, slot 1 the sky track
+    /// (`ViewerDaycycle.cs` 227-275).
     #[tokio::test]
     async fn the_region_and_position_forms_compose_the_lookup() {
         let _sink = sink_guard();
-        let rotation = [
+        // The sun turns 90 degrees about Z and the moon 90 degrees about X,
+        // and both sit away from the refusal default's identity: a moon
+        // getter reaching for the sun's field, or for the default, answers
+        // a rotation this test never wrote to it and reddens below.
+        let sun_rotation = [
             0.0,
             0.0,
             std::f32::consts::FRAC_1_SQRT_2,
             std::f32::consts::FRAC_1_SQRT_2,
         ];
+        let moon_rotation = [
+            std::f32::consts::FRAC_1_SQRT_2,
+            0.0,
+            0.0,
+            std::f32::consts::FRAC_1_SQRT_2,
+        ];
         let cell = format!(
             r#"{{"day_cycle":{{"name":"T","frames":{{"dawn":{{"type":"sky","sun_rotation":[{},{},{},{}],"moon_rotation":[{},{},{},{}]}}}},"tracks":[[],[{{"key_keyframe":0.0,"key_name":"dawn"}}]]}},"day_length":14400,"day_offset":0,"env_version":3}}"#,
-            rotation[0],
-            rotation[1],
-            rotation[2],
-            rotation[3],
-            rotation[0],
-            rotation[1],
-            rotation[2],
-            rotation[3],
+            sun_rotation[0],
+            sun_rotation[1],
+            sun_rotation[2],
+            sun_rotation[3],
+            moon_rotation[0],
+            moon_rotation[1],
+            moon_rotation[2],
+            moon_rotation[3],
         );
         let store = CopiedStore::new("regionstore/objects.db");
         let pool = Pool::open(Backend::Sqlite, &store.connection(), &["RegionStore"])
@@ -1423,7 +1435,7 @@ mod tests {
         let sun_rot = module
             .get_region_sun_rot(500.0, 0.0)
             .expect("the region environment");
-        assert_eq!(sun_rot, rotation);
+        assert_eq!(sun_rot, sun_rotation);
         let sun_dir = module
             .get_region_sun_dir(500.0, 0.0)
             .expect("the region environment");
@@ -1431,20 +1443,27 @@ mod tests {
         let moon_rot = module
             .get_region_moon_rot(500.0, 0.0)
             .expect("the region environment");
-        assert_eq!(moon_rot, rotation);
+        assert_eq!(moon_rot, moon_rotation);
         let moon_dir = module
             .get_region_moon_dir(500.0, 0.0)
             .expect("the region environment");
-        // The two rotations coincide in this cell, so an equality between
-        // the two directions is trivial and proves nothing; the recording's
-        // moon rows — region-moondir and pos-moondir on a cell whose sun and
-        // moon rotations differ — are what pin the moon paths.
+        // The directions' values are the recordings': the moon rows on a
+        // cell whose sun and moon rotations differ — region-moondir,
+        // pos-moondir and pos-moonrot in the getter-region-forms case —
+        // pin the moon paths against the pin. This cell's job is the
+        // composition: the round trips above name each path with the
+        // rotation written to it, and the equivalences below tie the
+        // position forms to the region forms they delegate to.
         // The position forms: an empty map has no parcel, so the lookup
         // falls to the region environment, and Z is the altitude.
         let map = ParcelMap::empty([256, 256]).unwrap();
         assert_eq!(
             module.get_sun_rot_at(&map, [5.0, 0.0, 500.0], 0.0),
-            Some(rotation)
+            Some(sun_rotation)
+        );
+        assert_eq!(
+            module.get_moon_rot_at(&map, [5.0, 0.0, 500.0], 0.0),
+            Some(moon_rotation)
         );
         assert_eq!(module.get_day_length_at(&map, [5.0, 0.0, 0.0]), Some(14400));
         assert_eq!(module.get_day_offset_at(&map, [5.0, 0.0, 0.0]), Some(0));
