@@ -2140,9 +2140,11 @@ fn set_terrain_heights(
 /// A full queue drops the job as the pin's packet queue drops one when it is
 /// full (`JobEngine.cs` 206-214) and reports the bound under the id the
 /// region-info write already reports (`region.info-writes`, `docs/LIMITS.md`):
-/// the two share one queue and one worker, so one bound covers both. A worker
-/// that is gone logs and the packet is dropped, which is the pin's own silence
-/// for a failed job (`JobEngine.cs` 246-250).
+/// the two share one queue and one worker, so one bound covers both. The
+/// readout's route label is `terrain` rather than the region-info path's, so
+/// a tripped terrain queue does not read as a `setregioninfo` refusal. A
+/// worker that is gone logs and the packet is dropped, which is the pin's own
+/// silence for a failed job (`JobEngine.cs` 246-250).
 fn queue_terrain_writes(
     jobs: mpsc::Sender<ferroan_region::region_info_write::RegionWriteJob>,
     writes: Vec<ferroan_scene::TerrainWrite>,
@@ -2158,7 +2160,7 @@ fn queue_terrain_writes(
                 ferroan_diag::Kind::Hard,
                 ferroan_region::region_info_write::WRITE_QUEUE as u64,
                 ferroan_region::region_info_write::WRITE_QUEUE as u64 + 1,
-                "region-info",
+                "terrain",
             );
         }
         Err(mpsc::error::TrySendError::Closed(_)) => {
