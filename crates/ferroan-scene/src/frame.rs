@@ -17552,10 +17552,14 @@ impl Scene {
     /// host with nothing run (2558 and 2565). A type outside 0 to 5 and
     /// InWorldz's 10001 and 10002 (`VehicleTypeValid`, 2550) shouts
     /// `llSetVehicleType(<type>) is not valid.` and stores nothing. `TYPE_NONE`
-    /// nulls the store, as `SetVehicleType` does at 3876-3883, and every other
-    /// type builds a fresh record and runs that type's row over it (3884-3885)
-    /// — the pin assigns a new `SOPVehicle`, so a record a previous type left
-    /// is not carried over. The worker takes the code on a root with physics.
+    /// nulls the store and returns, as `SetVehicleType` does at 3876 and
+    /// 3878-3886, and every other type builds a fresh record and runs that
+    /// type's row over it (3887-3888) — the pin nulls `m_vehicleParams` before
+    /// either path and then assigns a new `SOPVehicle`, whose constructor runs
+    /// the none row (`SOPVehicle.cs` 90-94), so a record a previous type left
+    /// is not carried over, and
+    /// `a_type_change_over_a_store_discards_it` is the test that holds it.
+    /// The worker takes the code on a root with physics.
     fn scene_set_vehicle_type(
         &mut self,
         call: &SceneCall,

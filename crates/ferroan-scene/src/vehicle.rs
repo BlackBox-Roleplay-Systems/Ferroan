@@ -218,14 +218,14 @@ pub fn rotation_param_valid(code: i32) -> bool {
 
 /// A record as `SetVehicleType` builds one: a fresh `SOPVehicle`, whose
 /// constructor runs `ProcessTypeChange(TYPE_NONE)` (`SOPVehicle.cs` 90-94),
-/// with the script's type run over it (`SceneObjectPart.cs` 3884-3885). A type
+/// with the script's type run over it (`SceneObjectPart.cs` 3887-3888). A type
 /// the switch has no case for keeps the constructor's record and takes that
 /// type's code, as the C# switch's missing default does.
 #[must_use]
 pub fn fresh(kind: i32) -> Vehicle {
     let mut record = Vehicle::blank();
     // The constructor's own row first (`SOPVehicle.cs` 90-94), then the
-    // script's type (`SceneObjectPart.cs` 3884-3885). The order is not a
+    // script's type (`SceneObjectPart.cs` 3887-3888). The order is not a
     // detail: a type row names only some of the record and leaves the rest at
     // whatever ran before it, and SLED names neither vertical attraction field,
     // so a sled carries the none row's 0 and 1000 there and not the record's

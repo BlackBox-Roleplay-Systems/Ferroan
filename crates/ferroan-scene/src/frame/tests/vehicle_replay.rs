@@ -1078,6 +1078,124 @@ fn a_part_that_is_not_a_vehicle_stores_nothing() {
     }
 }
 
+/// A type change over a store that is already there discards it, and the new
+/// record is the type's own row over the none row and not the old record with
+/// the new row run over it. The pin's `SetVehicleType` nulls `m_vehicleParams`
+/// on every path before it builds anything (`SceneObjectPart.cs` 3874-3888:
+/// 3876 nulls it, 3878-3886 returns for `TYPE_NONE` with the store still null,
+/// and 3887-3888 is `new SOPVehicle()` — whose constructor runs the none row,
+/// `SOPVehicle.cs` 90-94 — and then the new type's row), so a script's earlier
+/// writes are gone and not carried into the new type.
+///
+/// No case of the recording reaches that: each opens with `llSetVehicleType(0)`
+/// on a part that holds nothing yet and then makes one type, so the pin is
+/// never asked to change type over a store, and `vehicle.rs`'s own
+/// `a_type_change_clears_what_the_previous_type_held` calls `process_type_change`
+/// directly rather than this handler. The plausible wrong implementation — take
+/// the part's record and run the new type's row over it, the shape every other
+/// `Process*` arm in the pin has — passes every test the row held when this was
+/// written, all thirteen of them and the first draft of this one too, which
+/// measured a car and a boat. What makes a pair of types measure it is narrow,
+/// and the test below says which: the second type's row and `process_type_change`'s
+/// common head together have to leave out a field the first type's row names. A
+/// car and a boat do not — the boat's row names everything the car's does apart
+/// from the two disable-motor fields, which the head resets — while the sled's
+/// row names neither vertical-attraction field, the same gap the none-row
+/// finding in [docs/found/Q472.md](../../../../../docs/found/Q472.md) records.
+/// This drives the calls on the frame's request channel, so the handler is what
+/// is measured and not the port beside it.
+#[test]
+fn a_type_change_over_a_store_discards_it() {
+    let plain = Uuid::from_u128(VEHICLE_ROOT_UUID);
+    let frame = vehicle_groups(vec![vec![vehicle_part(plain, 0, 0)]]);
+    let local = frame.objects.local_id_of_uuid(plain).expect("the root");
+    let store = || {
+        frame
+            .part_vehicle(local)
+            .unwrap()
+            .blocking_wait()
+            .unwrap()
+            .flatten()
+    };
+    let set_type = |code: i32| {
+        let answer = vehicle_call(
+            &frame,
+            local,
+            ferroan_scripting::scene_ids::SCENE_SET_VEHICLE_TYPE,
+            vehicle_args(vec![code], Vec::new(), Vec::new(), Vec::new()),
+        );
+        assert_eq!(
+            answer,
+            SceneAnswer::Value(SceneValue::Void),
+            "llSetVehicleType({code}) did not answer the pin's void"
+        );
+    };
+
+    // The pair that measures the discard is a car and then a sled, and the
+    // field is the vertical attraction the sled's row does not name. The car's
+    // row sets both of them (1.0 and 10.0), the script writes the efficiency,
+    // and neither `process_type_change`'s common head nor the sled's row touches
+    // either, so a fresh sled carries the none row's 0.0 and 1000.0 while a
+    // reused store carries the car's and the script's. A car and a boat would
+    // not have measured it: the boat's row names every field the car's does
+    // apart from the two disable-motor ones, and the head resets those, so the
+    // two implementations agree on all forty-three tokens there. This is the
+    // same pair and the same two fields the none-row finding in
+    // [docs/found/Q472.md](../../../../../docs/found/Q472.md) names, reached
+    // here through the handler and not through the port.
+    set_type(crate::vehicle::TYPE_CAR);
+    let answer = vehicle_call(
+        &frame,
+        local,
+        ferroan_scripting::scene_ids::SCENE_SET_VEHICLE_FLOAT_PARAM,
+        vehicle_args(vec![36], vec![0.3], Vec::new(), Vec::new()),
+    );
+    assert_eq!(
+        answer,
+        SceneAnswer::Value(SceneValue::Void),
+        "llSetVehicleFloatParam(36, 0.3) did not answer the pin's void"
+    );
+    let car = store().expect("llSetVehicleType(2) left no store");
+    assert_eq!(
+        (
+            car.vertical_attraction_efficiency,
+            car.vertical_attraction_timescale
+        ),
+        (0.3, 10.0),
+        "the car's row and the script's write did not land together"
+    );
+
+    set_type(crate::vehicle::TYPE_SLED);
+    let sled = store().expect("llSetVehicleType(1) left no store");
+    assert_ne!(
+        vehicle_tokens(&car),
+        vehicle_tokens(&sled),
+        "the car and the sled records are identical, so no comparison below \
+         could detect a reused store"
+    );
+    assert_eq!(
+        (
+            sled.vertical_attraction_efficiency,
+            sled.vertical_attraction_timescale
+        ),
+        (0.0, 1000.0),
+        "the sled's vertical attraction is not the none row's: the car's {} \
+         and {} survived the type change, so the handler ran the sled's row \
+         over the store instead of building a fresh one",
+        car.vertical_attraction_efficiency,
+        car.vertical_attraction_timescale
+    );
+    assert_eq!(
+        vehicle_tokens(&sled),
+        vehicle_tokens(&crate::vehicle::fresh(crate::vehicle::TYPE_SLED)),
+        "a type change over a store kept what the car's row and the float write left"
+    );
+    assert!(
+        vehicle_forwarded(&frame).is_empty(),
+        "a nonphysical root forwarded a type change or a float write to the worker"
+    );
+}
+
 /// A type the validity gate refuses is shouted on DEBUG_CHANNEL and leaves no
 /// store, and the shout is the pin's `LSLError` text (LSLSystemAPI.cs 277):
 /// `Script error: LSL Runtime Error: ...`. The recording's root section carries
