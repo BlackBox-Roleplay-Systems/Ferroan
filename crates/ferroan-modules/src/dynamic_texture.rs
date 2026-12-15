@@ -54,11 +54,14 @@
 //!   same data and parameters return the cached id inside 24 hours and a new
 //!   id after it", and [`ReuseCache::get`] answers exactly that: an entry at
 //!   or past its expiry is removed and misses. The store side carries the same
-//!   cleanness: the pin's `Store` runs the sweep before its contains test
-//!   (Cache.cs 447), so an expired entry never blocks a re-store there, and
-//!   [`ReuseCache::store`] replaces an entry it finds at or past its expiry
-//!   rather than answering [`StoreOutcome::AlreadyPresent`] for an id the
-//!   cache will never answer. The pin's race window depends on the sweep
+//!   cleanness, as a departure and not a copy: the pin's `Store` calls
+//!   `Expire` before its contains test (Cache.cs 449, 451), but `Expire`
+//!   sweeps only when `m_nextExpire` is due (493–496, the 30-second gap at
+//!   215), so inside the window between sweeps an expired entry still blocks a
+//!   re-store there. [`ReuseCache::store`] replaces an entry it finds at or
+//!   past its expiry rather than answering [`StoreOutcome::AlreadyPresent`]
+//!   for an id the cache will never answer — the row's sentence, on a clock
+//!   this module does not carry. The pin's race window depends on the sweep
 //!   clock, not on anything a script can observe deterministically.
 //! * **The count is capped where the pin's is not.** The Conservative strategy
 //!   expires by TTL only; `Cache.Size`'s nominal 1024 (Cache.cs 212) is never
@@ -353,11 +356,14 @@ impl ReuseCache {
     }
 
     /// `Cache.Store` (Cache.cs 442–476) over the store key: first value wins
-    /// when the key is already held **and live** — the pin's `Store` runs the
-    /// sweep before its contains test (447), so an expired entry never blocks
-    /// a re-store there, and the clean rule [`ReuseCache::get`] applies at the
+    /// when the key is already held **and live** — the pin's `Store` calls
+    /// `Expire` before its contains test (449, 451), but `Expire` sweeps only
+    /// when `m_nextExpire` is due (493–496, the 30-second gap at 215), so
+    /// inside the window between sweeps an expired entry still blocks a
+    /// re-store there, and the clean rule [`ReuseCache::get`] applies at the
     /// get applies here too: an entry at or past its expiry is replaced rather
-    /// than answered `AlreadyPresent` for an id the cache will never answer.
+    /// than answered `AlreadyPresent` for an id the cache will never answer —
+    /// the row's sentence, on a clock this module does not carry.
     /// Past the cap the expired entries are evicted and, when they free
     /// nothing, the store is refused and the refusal reported. The entry
     /// expires [`CACHE_TTL`] after `now`.
@@ -804,12 +810,14 @@ mod tests {
 
     #[test]
     fn an_expired_entry_never_blocks_the_store_that_replaces_it() {
-        // The self-review's round-two finding: the pin's Store runs the sweep
-        // before its contains test (Cache.cs 447), so an aged entry never
-        // blocks a re-store there — and this module has no sweep clock, so the
-        // clean rule must hold at the store as well as at the get. A re-store
-        // at or past the expiry replaces the aged entry and carries a fresh
-        // TTL, with no get in between; one second inside the old expiry still
+        // The self-review's round-two finding: the pin's Store calls Expire
+        // before its contains test (Cache.cs 449, 451), but Expire sweeps only
+        // when m_nextExpire is due (493–496, the 30-second gap at 215), so
+        // inside the window between sweeps an aged entry still blocks a
+        // re-store there — and this module has no sweep clock, so the clean
+        // rule must hold at the store as well as at the get. A re-store at or
+        // past the expiry replaces the aged entry and carries a fresh TTL,
+        // with no get in between; one second inside the old expiry still
         // answers first-wins.
         let mut cache = ReuseCache::new();
         let first = Uuid::new_v4();
