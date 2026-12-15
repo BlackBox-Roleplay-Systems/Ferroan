@@ -522,14 +522,10 @@ impl RegionInfoModel {
     /// `Util.ConvertMaturityToAccessLevel((uint)RegionSettings.Maturity)`
     /// (`Util.cs` 2669-2687): 0 is 13, 1 is 21, 2 is 42 and every other value
     /// is 0. A negative maturity casts to a huge `uint` in C# and so lands on
-    /// the same 0.
+    /// the same 0. The single port lives in [`crate::parcels::info`], which
+    /// the `ParcelInfoReply` chain reads as well (Q701b).
     pub fn sim_access(&self) -> u8 {
-        match u32::try_from(self.settings.maturity) {
-            Ok(0) => 13,
-            Ok(1) => 21,
-            Ok(2) => 42,
-            Ok(_) | Err(_) => 0,
-        }
+        crate::parcels::info::maturity_to_access(self.settings.maturity)
     }
 
     /// `LLClientView.SendRegionInfoToEstateMenu` (6635-6677) fed by

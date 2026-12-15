@@ -183,6 +183,14 @@ pub const NPC_NAME_BYTES: &str = "region.npc-name-bytes";
 /// there, `Util.cs` 2880-2883). Charged before the name is folded, hashed or
 /// kept, under the route `bot.create`.
 pub const BOT_OUTFIT_NAME_BYTES: &str = "region.bot-outfit-name-bytes";
+/// Waypoints one `SetBotNavigationPoints` call may carry (Q634). The pin reads
+/// no cap: `BotManager.cs` 628 keeps the list as given and the nav poll walks
+/// it (749–837). The parallel travel-mode list (629, read per index at
+/// 706–708) rides the same script input and is charged against the same bound;
+/// Ferroan refuses either list past the cap before any of it is kept. 1024 is
+/// far past any patrolled route and bounds the teleport chain's recursion
+/// (713–720) at the same number. Charged under the route `bot.navigation`.
+pub const BOT_NAV_POINTS: &str = "region.bot-nav-points";
 pub const REGION_PENDING_UPLOADS: &str = "region.pending-uploads";
 pub const REGION_AGENT_UPLOADS: &str = "region.agent-uploads";
 pub const REGION_CAP_BODY_BYTES: &str = "region.cap-body-bytes";
@@ -215,12 +223,30 @@ pub const GROUPS_MAX_BANS: &str = "groups.max-bans";
 pub const GROUPS_BAN_ENTRIES: &str = "groups.ban-entries";
 pub const REGION_PARCEL_ACCESS: &str = "region.parcel-access";
 pub const REGION_PARCEL_BYTES: &str = "region.parcel-bytes";
+/// Entries the `ParcelInfoRequest` reply cache holds (Q701b). One entry is
+/// one parcel id's snapshot of the land, its parsed x/y and the region access
+/// the miss captured; the pin's cache is unbounded, so the bound is Ferroan's.
+pub const REGION_PARCEL_INFO_CACHE: &str = "region.parcel-info-cache";
+/// The text bytes the `ParcelInfoRequest` reply cache's entries retain
+/// (Q701b). One entry's charge is its snapshot's Name and Description UTF-8
+/// lengths; the pin's entries hold a reference to the live `LandData` and
+/// never duplicate the text, so the bound is Ferroan's.
+pub const REGION_PARCEL_INFO_TEXT_BYTES: &str = "region.parcel-info-text-bytes";
 pub const REGION_OBJECTS: &str = "region.objects";
 pub const REGION_TAKE_JOBS: &str = "region.take-jobs";
 /// Buy jobs the frame's queue holds (`region.buy-jobs`, Q711). One job is one
 /// admitted `ObjectBuy` block whose sale type sends the item to the inventory
 /// or asset services (a Copy or a Contents buy); an Original buy never queues.
 pub const REGION_BUY_JOBS: &str = "region.buy-jobs";
+/// Notecard assets the frame's queue holds (`region.notecard-assets`, Q537).
+/// One job is one admitted `osMakeNotecard` whose asset is on its way to the
+/// asset service's `Store`. The pin stores synchronously inside the deferred
+/// call and cannot queue; Ferroan's frame thread does no I/O (D6), so the
+/// hand-off is bounded and a job past the bound is refused and reported while
+/// the inventory item still lands — the pin's own store failure leaves the
+/// item pointing at an asset the service never took, and this leaves it the
+/// same way.
+pub const REGION_NOTECARD_ASSETS: &str = "region.notecard-assets";
 pub const REGION_CROSS_JOBS: &str = "region.cross-jobs";
 pub const REGION_CROSS_POST_BYTES: &str = "region.cross-post-bytes";
 pub const REGION_INVENTORY_REZ_JOBS: &str = "region.inventory-rez-jobs";
@@ -392,6 +418,12 @@ pub const PARCEL_TEXT: &str = "parcel.text";
 /// Bytes one `Variable` string of an inbound `ParcelPropertiesUpdate` may
 /// carry before the update is refused (Q647).
 pub const PARCEL_UPDATE_TEXT: &str = "parcel.update-text";
+/// Bytes one text field of the `ParcelInfoReply` may carry before the cut
+/// reports it (Q701b): 63 for the name, 255 for the description and 255 for
+/// the sim name. The pin's own two-argument `StringToBytes` cut reports the
+/// first two; the sim name's bound is Ferroan's cut where the pin writes the
+/// whole text under a truncating length byte (TB354).
+pub const PARCEL_INFO_TEXT: &str = "parcel.info-text";
 pub const OAR_OWNER_LOOKUPS: &str = "oar.owner-lookups";
 pub const OAR_PARCELS: &str = "oar.parcels";
 pub const OAR_PARCEL_XML_BYTES: &str = "oar.parcel-xml-bytes";
