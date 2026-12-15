@@ -2497,7 +2497,7 @@ struct Scene {
     /// How many regenerations the `refreshmapvisibility` case has run
     /// (Q740): the readout of the seam [`Self::regenerate_maptile`] is. The
     /// pin's regeneration draws and stores the tile (Scene.cs 6427-6431,
-    /// WorldMapModule.cs 1557 onward); the tile bytes are part 2, P5.58
+    /// WorldMapModule.cs 1526 onward); the tile bytes are part 2, P5.58
     /// (Q674), and this count stands in for them until that row fills the
     /// seam. It grows by one per completed regeneration, at most once per
     /// cooldown per process, and nothing refuses on it.
@@ -9238,7 +9238,7 @@ impl Scene {
     /// the pin's `Scene.RegenerateMaptileAndReregister` (Scene.cs
     /// 6481-6499) draws and stores the tile through the world map module
     /// (`RegenerateMaptile`, 6427-6431, into `WorldMapModule.GenerateMaptile`,
-    /// WorldMapModule.cs 1557 onward), compacts the heap, re-registers the
+    /// WorldMapModule.cs 1526 onward), compacts the heap, re-registers the
     /// region so the grid learns the new tile's id, and restarts the
     /// generation timer. The tile bytes are part 2, P5.58 (Q674), and this
     /// seam is where that row lands them; until then the regeneration runs
