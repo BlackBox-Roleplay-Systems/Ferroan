@@ -134,12 +134,14 @@ impl TextFont {
 ///
 /// Skia's hinted `MeasureText` sums per-glyph grid-fitted advances, and on the
 /// FreeType path a hinted glyph's advance is the 26.6 value `FT_MulFix` rounds
-/// and then Skia's rounding of that value to a whole pixel. Both steps round
-/// half away from zero:
+/// and then Skia's rounding of that value to a whole pixel. Both steps round a
+/// half upward, which over the non-negative values this reaches — a positive
+/// size, a non-negative advance and a positive `units_per_em` — is the same as
+/// rounding it away from zero:
 ///
 /// ```text
-/// fixed  = round_half_away_from_zero(advance × size × 64 / units_per_em)
-/// pixels = round_half_away_from_zero(fixed / 64)
+/// fixed  = round_half_up(advance × size × 64 / units_per_em)
+/// pixels = round_half_up(fixed / 64)
 /// ```
 ///
 /// The first step is the one a single rounding of the scaled advance misses:

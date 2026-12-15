@@ -267,10 +267,11 @@ fn the_string_sizes_match_the_pins_numbers_exactly() {
     // font file (decided 27 November 2026). On the committed file the
     // measurement rule the module doc names answers the pin exactly, so the
     // assertion is exact and the budget is what a font the recording does not
-    // cover would be allowed. Exact is also what makes the seven
-    // repeated-glyph cases do their work: at a two-pixel tolerance `cccc` at
-    // 10 answers 20 against a recorded 24 and passes, and the rule's one-pixel
-    // per-glyph miss — the one that is the review's finding — stays invisible.
+    // cover would be allowed. The seven repeated-glyph runs are what make the
+    // recording tell the rules apart at all: `cccc` at 10 answers 20 under
+    // the single rounding against a recorded 24, and the per-glyph section
+    // carries the same six glyphs at the six sizes where the two rules part,
+    // one pixel at a time.
     for case in cases {
         let name = case["name"].as_str().expect("a name");
         let text = case["text"].as_str().expect("text");
