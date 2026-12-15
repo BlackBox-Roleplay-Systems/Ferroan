@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
-// script-rez.txt: Q450d (P4.G6.4d), the script-rez production flow. Four
+// script-rez.txt: Q450d (P4.G6.4d), the script-rez production flow. Five
 // runs of one scene that can rez, each its own harness:
 //
 // - rez: a full-permission object item, the scene's own bypass answer (true
@@ -21,6 +21,14 @@
 // - missing: a name the prim's inventory does not hold. `RezChecked` 6472-6477
 //   shouts the not-found text and sleeps; the recording holds the shout and
 //   nothing rezzed.
+// - noasset: the same item under the same name, but naming an asset id the
+//   service holds nothing under. `GetRezReadySceneObjects` 1241-1254 reads the
+//   asset before anything else and answers false, `Scene.RezObject` 3354-3355
+//   returns null, and `RezChecked` 6490-6495 shouts the one text of the six that
+//   quotes a position — so the recording holds the pin's own `(int)Math.Round`
+//   of each coordinate and its bare comma between them. It also holds the absence
+//   of the three questions: `CanRezObject`, `BypassPermissions` and
+//   `PropagatePermissions` are all asked after that read, so `noasset` asks none.
 //
 // The scene that can rez is the first deliverable of the row, and the reason
 // this set exists is that the harness scene already answers it. Every path that
@@ -60,10 +68,13 @@ internal static partial class Program
         {
             var sb = new StringBuilder();
             Line(sb, "pin " + revision);
-            AppendScriptRez(sb, yengine, "rez", RezSource, fullPerm: true, bypass: true, voidEdge: false);
-            AppendScriptRez(sb, yengine, "nocopy", RezSource, fullPerm: false, bypass: false, voidEdge: false);
-            AppendScriptRez(sb, yengine, "edge", RezSource, fullPerm: true, bypass: true, voidEdge: true);
-            AppendScriptRez(sb, yengine, "missing", MissingSource, fullPerm: true, bypass: true, voidEdge: false);
+            AppendScriptRez(sb, yengine, "rez", RezSource, fullPerm: true, bypass: true, voidEdge: false, storeAsset: true);
+            AppendScriptRez(sb, yengine, "nocopy", RezSource, fullPerm: false, bypass: false, voidEdge: false, storeAsset: true);
+            AppendScriptRez(sb, yengine, "edge", RezSource, fullPerm: true, bypass: true, voidEdge: true, storeAsset: true);
+            AppendScriptRez(sb, yengine, "missing", MissingSource, fullPerm: true, bypass: true, voidEdge: false, storeAsset: true);
+            // The same script and the same item name as `rez`: only the asset id
+            // the item names changes, so the run reaches the rez and fails there.
+            AppendScriptRez(sb, yengine, "noasset", RezSource, fullPerm: true, bypass: true, voidEdge: false, storeAsset: false);
             return sb.ToString();
         }
 
@@ -75,11 +86,16 @@ internal static partial class Program
             };
     }
 
-    // The object item the three runs store, by name and id. The asset id is the
-    // helper's own (`TestHelpers.ParseTail(0x10)`, TaskInventoryHelpers.cs
-    // 204), fixed because each run stores one item in one harness.
+    // The object item the four runs that call the helper store, by name and id.
+    // The asset id is the helper's own (`TestHelpers.ParseTail(0x10)`,
+    // TaskInventoryHelpers.cs 204), fixed because each run stores one item in one
+    // harness.
     private const string ItemName = "box";
     private static readonly UUID RezItemId = new("00000000-0000-0000-0000-000000004501");
+
+    // The `noasset` run replaces the item's asset id with one nothing was stored
+    // under, so its asset read answers null.
+    private static readonly UUID UnstoredAssetId = new("00000000-0000-0000-0000-000000004502");
 
     /// <summary>
     /// One run of a script rez. <paramref name="fullPerm"/> gives the stored item
@@ -87,6 +103,8 @@ internal static partial class Program
     /// scene's `Permissions.BypassPermissions()` answer, subscribed here so the
     /// recording can say which one ran. The object is placed where the calling
     /// script asks, inside the 10 m rule of `RezChecked` 6466-6469.
+    /// <paramref name="storeAsset"/> false leaves the item naming an asset the
+    /// service holds nothing under, which is the `noasset` run.
     /// </summary>
     private static void AppendScriptRez(
         StringBuilder sb,
@@ -95,7 +113,8 @@ internal static partial class Program
         string source,
         bool fullPerm,
         bool bypass,
-        bool voidEdge)
+        bool voidEdge,
+        bool storeAsset)
     {
         using var h = new SchedulerHarness(cfg => cfg.AddConfig("Chat"), withYEngine: yengine);
         RequireEngines(h, yengine);
@@ -127,6 +146,15 @@ internal static partial class Program
         const uint Full = 0x7FFF_FFFF;
         item.CurrentPermissions =
             fullPerm ? Full : Full & ~(uint)OpenSim.Framework.PermissionMask.Copy;
+        if (!storeAsset)
+        {
+            // The item keeps the helper's own type, name and permissions and
+            // names an asset id nothing was stored under, so
+            // `GetRezReadySceneObjects` reads it at 1241 and answers null at
+            // 1243-1254 and the rez fails there. The asset the helper did store
+            // stays in the harness's local service, named by no item.
+            item.AssetID = UnstoredAssetId;
+        }
         part.Inventory.UpdateInventoryItem(item);
         // Read before the pump: `GetRezReadySceneObjects` writes the item's own
         // owner fields, so the values the section states are the ones the call
