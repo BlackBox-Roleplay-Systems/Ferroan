@@ -106,6 +106,7 @@ mod estate_store;
 pub mod features;
 mod frame;
 mod gltf;
+pub mod grid_info;
 pub mod health;
 mod height;
 pub mod iar;
@@ -154,6 +155,7 @@ mod sky;
 pub mod sound;
 mod store;
 mod stored_scene;
+pub mod terrain_handshake;
 mod viewer_cache;
 mod viewer_environment;
 pub use stored_scene::{
@@ -210,6 +212,7 @@ pub use ferroan_physics::CameraReply;
 pub use region_info::{
     EstateInfo, RegionDebugState, RegionInfoModel, RegionInfoSettings, RegionInfoWrite,
 };
+pub use terrain_handshake::{HandshakeBuilder, TerrainApplied, TerrainSettings, TerrainWrite};
 // The frame's script-thread types cross to the region walk through the
 // scene's own API (`RegionScriptOutcome`), so the walk names them here and
 // the engine stays linked through the scene alone (P4.17, D123). The frame's

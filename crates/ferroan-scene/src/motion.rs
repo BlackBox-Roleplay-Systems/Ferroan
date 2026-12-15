@@ -818,6 +818,27 @@ impl Body {
         self.motion.always_run = always_run;
     }
 
+    /// `ScenePresence.SetAlwaysRun`'s getter (`ScenePresence.cs` 736–755):
+    /// the actor's flag when it has one, the stored flag when it does not.
+    /// The follow path reads it off its target to decide running
+    /// (`BotManager.cs` 1238, Q634); Ferroan's stand-in keeps the flag the
+    /// movement wrote.
+    pub(crate) fn always_run(&self) -> bool {
+        self.motion.always_run
+    }
+
+    /// `ScenePresence.IsColliding` (`ScenePresence.cs` 338–341): the actor's
+    /// contact. Ferroan's stand-in keeps the last kinematic step's contact and
+    /// a fresh presence has none, so a bot that never stepped and one that
+    /// stepped off the ground both answer false; a seated presence keeps its
+    /// last contact here where the pin's null actor answers false
+    /// (docs/found/Q629.md), which the follow path's jump gate is the only
+    /// reader of and the jump impulse is a no-op on the stand-in
+    /// (docs/found/Q634.md).
+    pub(crate) fn is_colliding(&self) -> bool {
+        self.colliding
+    }
+
     /// `ScenePresence.SpeedModifier = value` (`ScenePresence.cs`
     /// 1149-1153), the plain field write the pin's property is: no guard and
     /// no clamp, so a NaN and every value the script hands it land as they
