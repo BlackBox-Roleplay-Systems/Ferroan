@@ -1,0 +1,5 @@
+# TB254
+
+| # | Found | C# file (revision) | What goes wrong | Who depends on it | Ferroan does | Upstream |
+| --- | --- | --- | --- | --- | --- | --- |
+| TB254 | 7 Dec 2026, Q407 | libopenmetaverse `a3596616c1`, `OpenMetaverse/Primitives/TextureEntry.cs` `FromBytes` and `OpenMetaverse/Primitives/Primitive.cs` `SetExtraParamsFromBytes` with `FlexibleData` / `SculptData`, through `Utils.BytesToUInt16`, `BytesToFloat`, `BytesToInt16`, `Vector3(byte[], int)` and `UUID(byte[], int)` (`OpenMetaverse.Types/UtilsConversions.cs`, `Vector3.cs`, `UUID.cs`) | These readers use `Unsafe.ReadUnaligned` with no bounds check, so a short or malformed texture entry or extra-parameter blob reads memory after (or, with a declared length of 2^31 or more, before) the array. The result depends on what lies there; the C# probe process was killed by `AccessViolationException` on 5,529 of 37,938 extra-parameter inputs (three seeds, mostly malformed) and returned unchecked values on others. | Nobody: a well-formed blob never reads outside the array. | Returns `WireError::Short`, what a bounds-checked reader would do. | Not filed |

@@ -1,0 +1,1 @@
+TB4 was removed on 18 November 2026: the four trailing `ImprovedInstantMessage` bytes are the viewer-defined `EstateBlock`. The lossless capture failure was a gap in Ferroan's template, not a C# bug. Q10c/P0.10j corrects that gap; the source comparison and captured evidence are in [PROTOCOL.md](../PROTOCOL.md). No upstream fix or pin move is needed.
