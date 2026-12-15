@@ -2172,9 +2172,13 @@ extern "C" {
 /// One scene-call function call. The Rust side reads the argument block for
 /// the duration of the call and writes the answer to the result slot; every
 /// heap block it writes is the shim's to free with `ferroan_scene_free_result`
-/// after the push copied its bytes.
+/// after the push copied its bytes. `used_memory` is the calling script's
+/// `Script::getUsedMemory` sampled by `scene_invoke` at the call (Q772), the
+/// figure the pin's `ScriptTotal` reads live from `MemInfo.MemoryUsed` behind
+/// the four object-detail accounting codes; the Rust side publishes it for the
+/// session before it answers, and a state with no script samples zero.
 int32_t ferroan_scene_call(int32_t func, const FerroanSceneArgs *args,
-                           FerroanSceneResult *result, char *err, size_t err_cap);
+                           int32_t used_memory, FerroanSceneResult *result, char *err, size_t err_cap);
 /// The list arenas this thread's registry holds: the calls' in-flight arenas
 /// plus any the engine's own raises left for a later entry's clear. A test
 /// reads it back to its baseline to prove a refused or raised call freed what
@@ -2862,7 +2866,17 @@ int scene_invoke(lua_State *L, int32_t func, const FerroanSceneArgs &args) {
     // push fires: the block is not allocated until the answer arrives.
     int top = lua_gettop(L);
     lua_pushcfunction(L, scene_push_entry, "scene_push_entry");
-    int32_t status = ferroan_scene_call(func, &args, &result, err, sizeof(err));
+    // The live VM memory sample the accounting codes read (Q772), taken at
+    // the call the way the pin's `ScriptTotal` reads `MemInfo.MemoryUsed`
+    // at the call it answers: the frame's four answers cross the boundary
+    // only after this entry publishes the sample, so a script mid its own
+    // first drive reads the memory its running frame and its built values
+    // have charged, as the pin's does. A state with no script — the shim's
+    // own calls outside a script — samples zero, the answer
+    // `ll_get_used_memory` gives there.
+    auto *sample_script = Script::fromLuaState(L);
+    int32_t used_memory = sample_script == nullptr ? 0 : sample_script->getUsedMemory();
+    int32_t status = ferroan_scene_call(func, &args, used_memory, &result, err, sizeof(err));
     // A value status may carry the answer's pause (Q375): the shout and the
     // sleep run inside the call, the way the pin's bodies run them, before
     // the result pushes.
