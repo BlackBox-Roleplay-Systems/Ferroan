@@ -2723,7 +2723,12 @@ void scene_list(lua_State *L, int idx, FerroanSceneArgs &args, int slot, SceneAr
 // shares the scene walk whole — its charging, its arena, its limits
 // (`script.scene-list-bytes`, `script.scene-list-depth`) — so a list
 // argument costs the same budget on either path, and the walk names the
-// path in its refusals.
+// path in its refusals. The charging is per list argument on both paths,
+// the scene path's own two-list shape (`llSetKeyframedMotion`'s frames and
+// options) included: a marker carrying two lists — the polygon rows' x and
+// y — charges each against its own budget, and the block's two list slots
+// bound one call's aggregate at twice the budget, as the
+// `script.scene-list-bytes` row in docs/LIMITS.md states.
 //
 // The list reader's arena discipline is the scene reader's, down to the
 // registry: the trampoline drains at its entry, owns the arena and frees it
