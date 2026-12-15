@@ -93,7 +93,7 @@ fn mirror_world(world: &Value) -> ParcelMap {
     let mut map = test_parcel_bands(&bands);
     for (index, music_url) in music.into_iter().enumerate() {
         let mut parcel = map.parcels()[index].clone();
-        parcel.music_url = music_url;
+        parcel.music_url = music_url.into();
         map = map
             .replaced(parcel.local_id, parcel)
             .expect("the band parcel");
@@ -165,7 +165,7 @@ async fn the_recorded_reset_cases_write_what_the_pin_writes() {
     let cases = recorded["cases"].as_array().expect("the cases");
     // An empty or short section would satisfy every assert below while
     // comparing nothing, so the count is asserted first.
-    assert_eq!(cases.len(), 45, "the fixture carries 45 reset cases");
+    assert_eq!(cases.len(), 49, "the fixture carries 49 reset cases");
     for case in cases {
         let label = case["label"].as_str().expect("a label");
         assert!(
@@ -264,7 +264,7 @@ async fn the_recorded_reset_cases_write_what_the_pin_writes() {
                 "{label}: group"
             );
             assert_eq!(
-                parcel.music_url,
+                &*parcel.music_url,
                 record["music_url"].as_str().expect("a music url"),
                 "{label}: music_url"
             );
@@ -279,5 +279,56 @@ async fn the_recorded_reset_cases_write_what_the_pin_writes() {
                 "{label}: is_group_owned"
             );
         }
+    }
+}
+
+/// The frame-less region (Q696's self-review): a body with no frame behind it
+/// skips the pin's scene loop entirely — the reply is the `success` true the
+/// pin wrote for every recorded case, and the region's own map stands
+/// untouched, the pin's server whose scene manager holds none
+/// (docs/found/Q696.md records the path).
+#[tokio::test]
+async fn a_region_without_a_frame_answers_the_reply_and_writes_nothing() {
+    let recorded = fixture();
+    let world = &recorded["world"];
+    let cases = recorded["cases"].as_array().expect("the cases");
+    // An empty or short section would satisfy every assert below while
+    // comparing nothing, so the count is asserted first.
+    assert_eq!(cases.len(), 49, "the fixture carries 49 reset cases");
+    for case in cases {
+        let label = case["label"].as_str().expect("a label");
+        let frame = Arc::new(
+            TerrainFrame::start_region(None, Some(mirror_world(world)))
+                .unwrap_or_else(|error| panic!("{label}: {error}")),
+        );
+        // The region's own map as it stands, startup geometry included: a
+        // second mirror would differ from this map in the fresh v4 ids and in
+        // the boxes `update_geometry` filled at startup, and prove nothing
+        // about the write.
+        let before = frame
+            .parcels()
+            .expect("the region holds a map")
+            .parcels()
+            .to_vec();
+        let admin = RemoteAdmin::new(&settings("s3cret-pass"), None)
+            .unwrap_or_else(|error| panic!("{label}: {error}"));
+        let request = case["request"].as_str().expect("a request");
+        let caller = "127.0.0.1".parse().expect("the recorded caller");
+        let reply = admin.handle(request.as_bytes(), caller, false);
+        let Reply::Xml { body, cors: true } = reply else {
+            panic!("{label}: the frame-less body answers the same XML reply");
+        };
+        assert_eq!(
+            body,
+            hex(case["reply_hex"].as_str().expect("hex")),
+            "{label}: the frame-less body answers the reply the pin wrote"
+        );
+        // The region's own parcels stand: no frame, no write.
+        let held = frame.parcels().expect("the region holds a map");
+        assert_eq!(
+            held.parcels(),
+            before.as_slice(),
+            "{label}: the map stands untouched"
+        );
     }
 }

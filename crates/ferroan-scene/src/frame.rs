@@ -22549,6 +22549,37 @@ mod tests {
         assert!(pose.stock_box.is_none());
     }
 
+    /// The reset door's refusal (P5.76b, Q696): with the frame thread stopped
+    /// the request channel's receiver is gone and the door answers
+    /// `TerrainError::Stopped` — the state the ported body answers with the
+    /// pin's throw shape for a reset that cannot reach its parcels
+    /// (docs/found/Q696.md). The region's own stop path drops every handle,
+    /// the listener's included, so a stopped frame under a serving listener
+    /// is a dead thread; this is the door's half of that refusal.
+    #[test]
+    fn the_reset_door_refuses_a_stopped_frame() {
+        let mut frame = TerrainFrame::start_without_map().unwrap();
+        // Stop the loop the way the drop does, then let the thread finish so
+        // the receiver is gone before the door is asked.
+        frame.tx.send(Request::Stop).unwrap();
+        if let Some(thread) = frame.thread.take() {
+            thread.join().unwrap();
+        }
+        // The Ok half holds a `Pending` whose answer type carries no `Debug`,
+        // so the refusal is matched rather than printed.
+        assert!(
+            matches!(
+                frame.reset_land(crate::parcels::ResetLand {
+                    group: None,
+                    music: None,
+                    flags: None,
+                }),
+                Err(TerrainError::Stopped)
+            ),
+            "a stopped frame refuses the door"
+        );
+    }
+
     /// The frame keeps the stock pose from the heartbeat reply and matches
     /// the Pin9 sample for that step. Dropping the field fails this test.
     #[test]
@@ -40819,7 +40850,7 @@ mod tests {
             user_location: current.location,
             user_look_at: current.look_at,
             landing_type: current.landing_type,
-            music_url: current.music_url.clone(),
+            music_url: current.music_url.to_string(),
             media_url: current.media_url.clone(),
             media_id: current.media_id,
             media_auto_scale: current.media_auto_scale,

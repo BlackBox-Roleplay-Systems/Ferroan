@@ -489,10 +489,11 @@ impl RemoteAdmin {
     /// answering false leaves the field at its initial value and the parcel
     /// untouched (the pin records the failure in its log line and carries on —
     /// it is not an error reply), and `music` as the text however it came. An
-    /// empty `<string></string>` member is no write on either side: the
-    /// deserializer boxes it as the null the guard skips (`Value::parse`
-    /// records the mechanism, and `reset-land.json`'s empty-member cases
-    /// record the skip). The writes reach the scene through
+    /// empty or all-whitespace `<string></string>` member is no write on
+    /// either side: the reader captures no text for it and the deserializer
+    /// boxes the null the guard skips (`Value::parse` records the mechanism,
+    /// and `reset-land.json`'s empty and whitespace faces record the skip).
+    /// The writes reach the scene through
     /// [`TerrainFrame::reset_land`], the frame thread's door for this request;
     /// the pin's `ForEachScene` loop (2291-2305) runs them synchronously on its
     /// own thread, and the ordering that leaves is recorded in
@@ -690,17 +691,28 @@ impl RemoteAdmin {
 /// The member's value when the request struct holds it and it is not null: the
 /// pin's `Contains(name) && requestData[name] != null` guard (2274, 2276, 2283)
 /// in one place. The null is the deserializer's — a `<nil/>` boxes as null, and
-/// so does an empty `<string></string>` or an empty bare `<value></value>`,
-/// which fire no text node; [`Value::parse`] records the mechanism and
-/// `reset-land.json`'s empty-member cases record the skip. A repeated member
-/// name never reaches here — [`MethodCall::parse`] refuses the body the way the
-/// pin's deserializer does — so the first hit is the only hit.
+/// so does a member whose text is empty or all whitespace ([`uncaptured_text`]
+/// records the rule); [`Value::parse`] carries the boxings and
+/// `reset-land.json`'s empty and whitespace faces record the skip. A repeated
+/// member name never reaches here — [`MethodCall::parse`] refuses the body the
+/// way the pin's deserializer does — so the first hit is the only hit.
 fn member_value<'a>(members: &'a [(String, Value)], name: &str) -> Option<&'a Value> {
     members
         .iter()
         .find(|(key, _)| key == name)
         .map(|(_, value)| value)
         .filter(|value| !matches!(value, Value::Nil))
+}
+
+/// Whether a member's text fires no captured text node: empty, or made only
+/// of the characters XML calls whitespace (#x20, #x9, #xD, #xA). The pinned
+/// reader captures none for such content, so the deserializer boxes the
+/// member as the null it still holds — the faces `reset-land.json` records —
+/// while a non-breaking space is not a character XML calls whitespace, is
+/// captured, and is a write of itself.
+fn uncaptured_text(text: &str) -> bool {
+    text.chars()
+        .all(|character| matches!(character, ' ' | '\t' | '\r' | '\n'))
 }
 
 /// The pin's request line (2286-2289) rendered as the pin renders it: the
@@ -1099,26 +1111,31 @@ impl Value {
 
     fn parse(element: &Element) -> Result<Self, String> {
         // A bare `<value>text</value>` is a string, as the spec and the
-        // deserializer both read it. The empty bare `<value></value>` is not:
-        // no text node fires, the deserializer's `</value>` arm assigns the
+        // deserializer both read it. The bare `<value></value>` — and one
+        // whose text is all whitespace — is not: the pinned reader captures
+        // no text for either, the deserializer's `</value>` arm assigns the
         // null `_text` still holds, and the value boxes as null
-        // (`Library/xmlrpc.dll`, `XmlRpcDeserializer.DeserializeNode`).
+        // (`Library/xmlrpc.dll`, `XmlRpcDeserializer.DeserializeNode`;
+        // `reset-land.json` records both faces).
         let Some(kind) = element.elements().next() else {
             let text = element.text();
-            return Ok(if text.is_empty() {
+            return Ok(if uncaptured_text(&text) {
                 Self::Nil
             } else {
                 Self::String(text)
             });
         };
         Ok(match kind.name.as_str() {
-            // The same null for `<string></string>`: no text node fires, the
-            // deserializer's `string` end arm assigns the null `_text` still
-            // holds, and the member boxes as null. `reset-land.json` records
-            // the empty faces as unchanged requests ("the music member is
-            // empty" writes no music), and `auth.json` records "the password
-            // is empty" against the null the password check reads.
-            "string" if kind.text().is_empty() => Self::Nil,
+            // The same null for `<string></string>` and for a `<string>`
+            // whose text is all whitespace: no text is captured for either,
+            // the member boxes as null, and the pin's `!= null` guard skips
+            // it. `reset-land.json` records the empty, single-space and
+            // whitespace-only bare faces as unchanged requests, the
+            // non-breaking-space face as a write of that character (XML does
+            // not call it whitespace, so the reader captures it) and the
+            // space-padded face as a verbatim write; `auth.json` records "the
+            // password is empty" against the null the password check reads.
+            "string" if uncaptured_text(&kind.text()) => Self::Nil,
             "string" => Self::String(kind.text()),
             // Int32 is the pinned width: `http.json` records the member past
             // it answering 404, and the whitespace, `+` and leading-zero

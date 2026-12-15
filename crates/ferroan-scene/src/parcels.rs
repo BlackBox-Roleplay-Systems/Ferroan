@@ -95,6 +95,18 @@ pub struct LandAccess {
     pub expires: i32,
 }
 
+/// The `music_url` field's test-only reader: the JSON text into one shared
+/// allocation, the type the field carries.
+#[cfg(test)]
+fn music_url_from_json<'de, D>(deserializer: D) -> Result<Arc<str>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Arc::from(
+        <String as serde::Deserialize>::deserialize(deserializer)?.as_str(),
+    ))
+}
+
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(test, derive(serde::Deserialize))]
 pub struct Parcel {
@@ -119,7 +131,13 @@ pub struct Parcel {
     pub media_auto_scale: u8,
     pub media_id: Uuid,
     pub media_url: String,
-    pub music_url: String,
+    /// The music URL. A reset writes one shared allocation to every parcel of
+    /// the region, the way the pin assigns one `string` reference to every
+    /// `LandData` (`RemoteAdminPlugin.cs` 2276-2281, 2296-2297;
+    /// docs/found/Q696.md), so the stored text does not scale with the parcel
+    /// count the way a per-parcel copy would.
+    #[cfg_attr(test, serde(deserialize_with = "music_url_from_json"))]
+    pub music_url: Arc<str>,
     pub pass_hours: f32,
     pub pass_price: i32,
     pub snapshot: Uuid,
@@ -179,7 +197,7 @@ impl Parcel {
             media_auto_scale: 0,
             media_id: Uuid::nil(),
             media_url: String::new(),
-            music_url: String::new(),
+            music_url: Arc::from(""),
             pass_hours: 0.0,
             pass_price: 0,
             snapshot: Uuid::nil(),
@@ -258,11 +276,11 @@ impl EstateBan {
 /// remote-admin listener before it reaches the frame. A field is `Some` only
 /// when the request carried the member and its text parsed: `group` is the
 /// `UUID.TryParse` result (2274-2275), `music` the member's text however it
-/// came (2276-2281 — an empty string member never arrives: the deserializer
-/// boxes it as the null the guard skips, which `reset-land.json` records;
-/// `Some("")` stays representable because the pin's setter stores the text
-/// any caller hands it), and `flags` the `UInt32.TryParse` result
-/// (2283-2284).
+/// came (2276-2281 — an empty or all-whitespace member's text never arrives:
+/// the reader captures none for it, the deserializer boxes the null the guard
+/// skips, which `reset-land.json` records; `Some("")` stays representable
+/// because the pin's setter stores the text any caller hands it), and `flags`
+/// the `UInt32.TryParse` result (2283-2284).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResetLand {
     /// `LandData.GroupID` (LandData.cs 350-360), which the pin writes whether
@@ -549,10 +567,14 @@ impl ParcelMap {
     /// written `LandData`; the pin swaps each `LandData` for a copy of itself
     /// here, which reads the same to every caller but this map.
     pub fn reset_land(&self, reset: &ResetLand) -> ParcelMap {
+        // One allocation for the whole region's write, the way the pin assigns
+        // one `string` reference to every `LandData` (2296-2297): the stored
+        // text is not multiplied by the parcel count (docs/found/Q696.md).
+        let music = reset.music.as_deref().map(Arc::from);
         let mut parcels = self.parcels.clone();
         for parcel in &mut parcels {
-            if let Some(music) = &reset.music {
-                parcel.music_url = music.clone();
+            if let Some(shared) = &music {
+                parcel.music_url = Arc::clone(shared);
             }
             if let Some(group) = reset.group {
                 parcel.group = group;
@@ -1330,7 +1352,7 @@ fn build_land_data(row: &SqliteRow) -> Result<Parcel, ParcelError> {
         media_auto_scale: integer(row, "MediaAutoScale")?,
         media_id: uuid(row, "MediaTextureUUID")?,
         media_url: required(row, "MediaURL")?,
-        music_url: required(row, "MusicURL")?,
+        music_url: Arc::from(required::<String>(row, "MusicURL")?.as_str()),
         pass_hours: required::<f64>(row, "PassHours")? as f32,
         pass_price: integer(row, "PassPrice")?,
         snapshot: uuid(row, "SnapshotUUID")?,
@@ -1526,7 +1548,7 @@ fn remote_parcel(
                 .map_err(|_| ParcelError::Column("MediaAutoScale"))?,
             media_id: remote_uuid(row, "MediaTextureUUID")?,
             media_url: remote_text(row, "MediaURL")?,
-            music_url: remote_text(row, "MusicURL")?,
+            music_url: Arc::from(remote_text(row, "MusicURL")?.as_str()),
             pass_hours: remote_f32(row, "PassHours")?,
             pass_price: remote_i32(row, "PassPrice")?,
             snapshot: remote_uuid(row, "SnapshotUUID")?,
@@ -2144,7 +2166,7 @@ mod tests {
             .enumerate()
         {
             let mut parcel = map.parcels()[index].clone();
-            parcel.music_url = music.to_owned();
+            parcel.music_url = Arc::from(music);
             map = map
                 .replaced(parcel.local_id, parcel)
                 .expect("the band parcel");
@@ -2173,7 +2195,7 @@ mod tests {
         });
         for parcel in next.parcels() {
             assert_eq!(parcel.group, group);
-            assert_eq!(parcel.music_url, "http://reset.test/stream");
+            assert_eq!(&*parcel.music_url, "http://reset.test/stream");
             assert_eq!(parcel.flags, 305419896);
         }
         // Everything the request does not carry stands, per parcel.
@@ -2201,7 +2223,7 @@ mod tests {
         // The map the reset started from is untouched: the writes go into a
         // new parcel vector.
         assert_eq!(map.parcels()[0].group, Uuid::from_u128(0xb1));
-        assert_eq!(map.parcels()[0].music_url, "http://west.test/stream");
+        assert_eq!(&*map.parcels()[0].music_url, "http://west.test/stream");
         assert_eq!(map.parcels()[2].flags, 0x404);
 
         // One field alone: the music write lands, and the group and flags the
@@ -2224,7 +2246,7 @@ mod tests {
         let seeded_flags: Vec<u32> = only_music.parcels().iter().map(|p| p.flags).collect();
         assert_eq!(seeded_flags, vec![0x101, 0x202, 0x404]);
         for parcel in only_music.parcels() {
-            assert_eq!(parcel.music_url, "");
+            assert_eq!(&*parcel.music_url, "");
         }
 
         // An empty reset reads the same everywhere: the pin swaps each

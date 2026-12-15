@@ -1622,9 +1622,24 @@ static class Program
         yield return ("the flags are Unicode digits", Str("flags", "١٢٣"), false);
 
         // The music's faces: any member that is present and not null is a
-        // write (2276-2281), its text however the deserializer boxed it.
+        // write (2276-2281), its text however the deserializer boxed it — and
+        // the empty element above is not one, the deserializer boxing it as
+        // the null the guard skips (docs/found/Q696.md).
         yield return ("the music member is empty", Str("music", ""), false);
         yield return ("the music member is nil", Raw("music", "<nil/>"), false);
+        // The whitespace faces beside the empty ones: the deserializer
+        // captures text only from Text nodes, and the recording shows the
+        // pinned reader capturing none for whitespace-only content — these
+        // members box null exactly as the empty one does. The
+        // non-breaking-space face pins the whitespace set (a character XML
+        // does not call whitespace is captured, and the member is a write of
+        // it), and the padded face pins the capture as verbatim.
+        yield return ("the music member is a single space", Str("music", " "), false);
+        yield return ("the music member is whitespace bare value",
+            Raw("music", "  "), false);
+        yield return ("the music member is a non-breaking space",
+            Str("music", "\u00a0"), false);
+        yield return ("the music member is space-padded text", Str("music", " x "), false);
         yield return ("the music is a boolean member", Raw("music", "<boolean>0</boolean>"), false);
         yield return ("the music is an integer member", Raw("music", "<i4>5</i4>"), false);
         yield return ("the music is a double member", Raw("music", "<double>2.5</double>"), false);
