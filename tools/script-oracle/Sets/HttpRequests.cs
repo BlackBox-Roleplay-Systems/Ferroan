@@ -788,12 +788,16 @@ internal static partial class Program
                     client.SendTimeout = 10000;
                     NetworkStream stream = client.GetStream();
                     string? head = ReadHead(stream);
-                    if (head == null)
+                    CapturedRequest? captured = head == null ? null : ParseRequest(head, stream);
+                    if (captured == null)
                     {
+                        // A head past its cap, a peer gone away, or a body past
+                        // the cap: nothing is captured and the client goes, so
+                        // the section's own count assertion is what fails rather
+                        // than an allocation.
                         client.Close();
                         continue;
                     }
-                    CapturedRequest captured = ParseRequest(head, stream);
                     captured.Index = Interlocked.Increment(ref m_index) - 1;
                     m_captured.Enqueue(captured);
                     CannedResponse plan = m_plan(captured.Path);
@@ -874,6 +878,17 @@ internal static partial class Program
             }
         }
 
+        /// <summary>
+        /// The ceiling both halves of the reader allocate under: the request
+        /// head up to its blank line, and the body a `Content-Length` claims.
+        /// The peer is the engine running this set's own scripts on the
+        /// loopback ports, and nothing it sends comes near the figure — the
+        /// recording's `sent-body` lengths run to 12 bytes — so a claim
+        /// past it comes from a stray or mis-sized peer rather than from a
+        /// section, and the request is refused rather than allocated for.
+        /// </summary>
+        private const int ReaderBytesCap = 65536;
+
         /// <summary>The request head up to its blank line, or null when the peer went away.</summary>
         private static string? ReadHead(NetworkStream stream)
         {
@@ -889,12 +904,16 @@ internal static partial class Program
                 int n = bytes.Count;
                 if (n >= 4 && bytes[n - 4] == '\r' && bytes[n - 3] == '\n' && bytes[n - 2] == '\r' && bytes[n - 1] == '\n')
                     break;
-                if (n > 65536) return null;
+                if (n > ReaderBytesCap) return null;
             }
             return Encoding.UTF8.GetString(bytes.ToArray(), 0, bytes.Count - 4);
         }
 
-        private static CapturedRequest ParseRequest(string head, NetworkStream stream)
+        /// <summary>
+        /// One captured request as sent, or null when the peer claimed a body
+        /// past <see cref="ReaderBytesCap"/> and the reader refused it.
+        /// </summary>
+        private static CapturedRequest? ParseRequest(string head, NetworkStream stream)
         {
             var request = new CapturedRequest();
             string[] lines = head.Split("\r\n");
@@ -913,6 +932,7 @@ internal static partial class Program
                     && int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsed))
                     contentLength = parsed;
             }
+            if (contentLength > ReaderBytesCap) return null;
             if (contentLength > 0)
             {
                 var buf = new byte[contentLength];
