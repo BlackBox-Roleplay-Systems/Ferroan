@@ -443,7 +443,7 @@ fn the_dispatch_arms_carry_a_call_and_the_workers_asset() {
 #[test]
 fn a_linked_or_coalesced_asset_answers_the_failure_text_and_places_nothing() {
     for case in ["linked-single", "took-coalesced"] {
-        let (mut scene, mut queue) = rez_scene();
+        let (scene, mut queue) = rez_scene();
         scene.objects.set_bypass_permissions(false);
         let before = scene.objects.live_prim_count();
         let (tx, _rx) = oneshot_pair();
