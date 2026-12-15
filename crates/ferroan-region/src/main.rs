@@ -734,6 +734,7 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     let mut cross_drive = None;
     let mut rez_drive = None;
     let mut give_drive = None;
+    let mut notecard_drive = None;
     let mut region_write_drive = None;
     if let Some(frame) = &terrain {
         media.bind_scene(Arc::clone(frame));
@@ -973,6 +974,40 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
             }
             None => {
                 tracing::warn!("ferroan-region: the give queue was already taken");
+            }
+        }
+        // The notecard fetch worker (Q375). The frame's notecard reads queue
+        // their misses here, as the pin queues every miss on the thread pool
+        // (`AnswerNotecardRead`, `LSLSystemAPI.cs` 415-439), and the worker
+        // runs the asset GET the frame thread may not (D39). A missing asset
+        // service URI leaves the queue without a worker: the inbox drops with
+        // this block, the frame's queue closes, and every read answers the
+        // fetch-failure shape with the frame's own log line — the row's one
+        // refusal, and not `region.notecard-fetch-jobs`, which bounds the
+        // queue only while a worker holds it open.
+        match frame.notecard_inbox() {
+            Some(inbox) => {
+                let http = reqwest::Client::builder()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .timeout(Duration::from_secs(30))
+                    .build()
+                    .ok();
+                let assets = http.and_then(|http| AssetClient::new(&config.asset_server_uri, http));
+                match assets {
+                    Some(assets) => {
+                        notecard_drive = Some(ferroan_region::notecard_drive::spawn(
+                            Arc::clone(frame),
+                            inbox,
+                            assets,
+                        ));
+                    }
+                    None => tracing::warn!(
+                        "ferroan-region: notecard fetches will not run; the asset service URI is missing"
+                    ),
+                }
+            }
+            None => {
+                tracing::warn!("ferroan-region: the notecard queue was already taken");
             }
         }
         let caps_out = caps.clone();
@@ -1260,6 +1295,12 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
             task.abort();
             let _ = task.await;
         }
+        // The notecard fetch worker goes with it (Q375): a fetch in flight is
+        // abandoned the way the buy worker's is.
+        if let Some(task) = notecard_drive.as_mut() {
+            task.abort();
+            let _ = task.await;
+        }
         let _ = stop_http.send(());
         http.abort();
         let _ = http.await;
@@ -1385,6 +1426,13 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     // row or fan-out — is abandoned the way the appearance save worker's row
     // write is, and the queued jobs' answer channels drop.
     if let Some(task) = region_write_drive.as_mut() {
+        task.abort();
+        let _ = task.await;
+    }
+    // The notecard fetch worker goes with it (Q375): a fetch in flight is
+    // abandoned the way the buy worker's is, and the reads it owed are left
+    // without their events as the pin leaves them.
+    if let Some(task) = notecard_drive.as_mut() {
         task.abort();
         let _ = task.await;
     }
