@@ -1,0 +1,1388 @@
+// Copyright (c) Contributors, http://opensimulator.org/
+// See CONTRIBUTORS.TXT for a full list of copyright holders.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//     * Redistributions of source code must retain the above copyright
+//       notice, this list of conditions and the following disclaimer.
+//     * Redistributions in binary form must reproduce the above copyright
+//       notice, this list of conditions and the following disclaimer in the
+//       documentation and/or other materials provided with the distribution.
+//     * Neither the name of the OpenSimulator Project nor the
+//       names of its contributors may be used to endorse or promote products
+//       derived from this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE DEVELOPERS ``AS IS'' AND ANY
+// EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+// WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE CONTRIBUTORS BE LIABLE FOR ANY
+// DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+// (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+// LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+// ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+// (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+// SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// Ported to Rust for Ferroan from
+//   Source/OpenSim.Region.CoreModules/World/Terrain/FileLoaders/GenericSystemDrawing.cs
+//     (LoadStream 102-110, LoadBitmap 112-130, CreateGrayscaleBitmapFromMap 269-304)
+//   Source/OpenSim.Region.CoreModules/World/Terrain/FileLoaders/TIFF.cs
+//     (the class 38-91, SaveStream 59-68)
+//   Source/OpenSim.Region.CoreModules/World/Terrain/FileLoaders/JPEG.cs
+//     (LoadStream 52-55, SaveStream 73-82, CreateBitmapFromMap 187-216)
+//   Source/OpenSim.Region.CoreModules/World/Terrain/TerrainModule.cs
+//     (the loader table 739-740 and 744-745, LoadFromStream 450-478)
+//   Source/OpenSim.Framework/TerrainData.cs (the constructor 482-497, the indexer 99-112)
+//   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+// Ferroan changes: Copyright (c) 2026 Ferroan contributors,
+// SPDX-License-Identifier: MIT
+
+//! The terrain JPEG and TIFF loaders (Q730, P5.18n).
+//!
+//! The pin registers four extensions here and none of them is a format of its
+//! own. `TerrainModule.InstallDefaultEffects` (735–745) puts one `JPEG`
+//! instance at `.jpg` and the same instance at `.jpeg`, and one `TIFF` at
+//! `.tif` and the same at `.tiff`, and both loaders derive from
+//! `GenericSystemDrawing`.
+//!
+//! What each one does, and what this module ports:
+//!
+//! * **A `.tif` load is not a TIFF load.** `TIFF` overrides only the save side
+//!   (`TIFF.cs` 40–68) and inherits `GenericSystemDrawing.LoadStream`
+//!   (102–110), which decodes with `SKBitmap.Decode`. The Skia the pin builds
+//!   against carries no TIFF codec — [D187](../../../docs/DECISIONS.md)
+//!   measured `SkiaSharp.NativeAssets.Linux` 4.157.0's `libSkiaSharp.so` and
+//!   found `SkPngCodec`, `SkJpegCodec`, `SkWebpCodec`, `SkBmpCodec`,
+//!   `SkIcoCodec`, `SkWbmpCodec` and `SkWuffsCodec`, and no `SkTiffCodec` — so
+//!   a conformant TIFF body answers null and the load throws
+//!   `IOException("Failed to decode image from stream")`. What loads under a
+//!   `.tif` name is the PNG the pin's own saver wrote. [`load_terrain_image`]
+//!   decodes exactly those six formats, which is the set D187 measured against
+//!   `SKImage.FromEncodedData`, the same codec registry `SKBitmap.Decode`
+//!   reads.
+//! * **A `.tif` save is a PNG save.** `TIFF.SaveStream` (59–68) encodes
+//!   `CreateGrayscaleBitmapFromMap` as `SKEncodedImageFormat.Png` at quality
+//!   100, because SkiaSharp carries no TIFF encoder. [`save_terrain_image`]
+//!   writes the same grayscale bitmap as PNG. The bytes are not the pin's
+//!   bytes: a PNG's payload depends on the deflate implementation and the
+//!   filter choice, and this repository has no Skia. What is proved is the
+//!   bitmap — [`save_terrain_image`] and the pin answer the same pixels for
+//!   the same map — and that the pin's own loader reads a file either wrote
+//!   back to the same heightmap. [D263](../../../docs/DECISIONS.md) records
+//!   the divergence.
+//! * **A `.jpg` save needs a file neither pin ships.**
+//!   `JPEG.CreateBitmapFromMap` (187–216) decodes `defaultstripe.png` from the
+//!   process working directory to get its palette, and that file is in neither
+//!   pin's tree: it is absent at Pin10 `7dbaf74dd6` and at Pin9
+//!   `41f18f983b` alike. `SKBitmap.Decode` answers null for a file that is not
+//!   there, and `gradientmapLd.Height` at 195 throws
+//!   `NullReferenceException`, so the pin's JPEG terrain save is dead at both
+//!   and the oracle measures that throw. [TB391](../../../docs/TRANQUILLITY_BUGS.md)
+//!   files it. [`save_terrain_jpeg`] supplies the palette from the historical
+//!   `bin/defaultstripe.png`, recovered byte-identical from this repository's
+//!   own object store, and [D263](../../../docs/DECISIONS.md) records that the
+//!   pin throws where Ferroan writes.
+//! * **A `.jpg` load is save-only.** `JPEG.LoadStream` (52–55) throws
+//!   `NotImplementedException`, which `TerrainModule.LoadFromStream` catches at
+//!   465 and turns into the `TerrainException` at 468, after logging 467.
+//!   [`load_terrain_jpeg`] is that refusal, and the loader table's row that
+//!   waits on it is P5.18i (Q733).
+//!
+//! * **The load answers a channel, and a translucent one goes through a round
+//!   trip first.** `LoadBitmap` (112–130) flips the row, weighs
+//!   `0.299 R + 0.587 G + 0.114 B` over 255 and scales by 128. Skia stores a
+//!   decoded bitmap premultiplied and `GetPixel` answers unpremultiplied, so on a
+//!   translucent body the colour it weighs has been through a lossy round trip;
+//!   [`read_channels`] puts that back with the rule measured against all 256
+//!   pixels the fixture records, and the residual is six cells of one channel
+//!   step. [D263](../../../docs/DECISIONS.md) records it.
+//!
+//! The loader table itself, `LoadFromStream`'s `Merge` and `SaveToStream`'s
+//! `SupportedHeight > MaxHeight()` gate are P5.18i (Q733), and the download and
+//! upload that feed these bytes are P5.18e (Q737) and P5.18g (Q738). Nothing
+//! here calls them and nothing here is called by production yet, as
+//! [`crate::raw32::load_raw32_section`] is not.
+
+use std::io::Cursor;
+
+use ferroan_diag::{Kind, TERRAIN_IMAGE_BYTES, TERRAIN_IMAGE_EDGE, refuse};
+use image::{
+    DynamicImage, ExtendedColorType, ImageBuffer, ImageEncoder, ImageFormat, ImageReader, Limits,
+    Rgba, codecs::jpeg::JpegEncoder,
+};
+
+use crate::error::TerrainError;
+use crate::height::{Heightmap, MAX_EDGE};
+
+/// The route name a terrain image refusal readout carries.
+const ROUTE: &str = "terrain.image";
+
+/// The most bytes one terrain image body may hold (`terrain.image-bytes`).
+///
+/// The pin bounds nothing: `LoadFromStream` (440–478) hands the stream it was
+/// given to the loader, and the loader hands it to `SKBitmap.Decode`. The value
+/// is the 16 MiB [docs/LIMITS.md](../../../docs/LIMITS.md) gives
+/// `asset.remote-body` and `modules.image-fetched-bytes`, the other two bodies
+/// this repository reads from outside.
+pub const IMAGE_BYTES: usize = 16 * 1024 * 1024;
+
+/// The largest edge a decoded terrain image may have (`terrain.image-edge`).
+///
+/// 4096 is `Constants.MaximumRegionSize`, the side `terrain.edge` gives the
+/// heightmap itself. The lower bound is 16, `Constants.TerrainPatchSize`:
+/// `TerrainData` sizes its taint array `SizeX / 16 * SizeY / 16` bits
+/// (`TerrainData.cs` 486–493) and `TerrainTaintsArray.calclen` answers zero
+/// words for zero bits, so the pin's own indexer throws
+/// `IndexOutOfRangeException` on the first cell of an image either edge under
+/// 16. A side that is not a multiple of 16 is accepted, as the pin accepts it.
+pub const MAX_IMAGE_EDGE: i32 = MAX_EDGE;
+
+/// The smallest edge a decoded terrain image may have (`terrain.image-edge`).
+pub const MIN_IMAGE_EDGE: i32 = 16;
+
+/// `GenericSystemDrawing.CreateGrayscaleBitmapFromMap`'s palette size (273).
+const GRAY_PALETTE: i32 = 256;
+
+/// `JPEG.CreateBitmapFromMap`'s divisor (211): "512 is the largest possible
+/// height before colours clamp". The palette it indexes has 512 rows, the
+/// height of the `defaultstripe.png` the file names, so one row is one metre.
+const JPEG_HEIGHT_CLAMP: f32 = 512.0;
+
+/// `GenericSystemDrawing.LoadBitmap`'s scale (125): brightness runs 0..1 and
+/// the height is `brightness * 128`.
+const LOAD_SCALE: f32 = 128.0;
+
+/// `JPEG.SaveStream`'s quality (79): `new SKJpegEncoderOptions(90)`.
+pub const JPEG_QUALITY: u8 = 90;
+
+/// `TIFF.SaveStream`'s quality (63): `bitmap.Encode(SKEncodedImageFormat.Png,
+/// 100)`.
+const PNG_QUALITY: u8 = 100;
+
+/// The loader table's JPEG entries: `m_loaders[".jpg"]` and `m_loaders[".jpeg"]`
+/// are one `JPEG` instance (`TerrainModule.cs` 739–740).
+///
+/// The pin matches with `String.EndsWith`, which is culture-sensitive; Ferroan
+/// matches the suffix ordinally and refuses a name that matches only through an
+/// ICU ignorable code point, as [`crate::raw32::is_raw32_name`] does for
+/// `.r32` (TB214, D153).
+pub fn is_jpeg_name(filename: &str) -> bool {
+    filename.ends_with(".jpg") || filename.ends_with(".jpeg")
+}
+
+/// The loader table's TIFF entries: `m_loaders[".tif"]` and `m_loaders[".tiff"]`
+/// are one `TIFF` instance (`TerrainModule.cs` 744–745). Ordinal, as
+/// [`is_jpeg_name`] is.
+pub fn is_tiff_name(filename: &str) -> bool {
+    filename.ends_with(".tif") || filename.ends_with(".tiff")
+}
+
+/// `GenericSystemDrawing.LoadStream` (102–110) over `LoadBitmap` (112–130).
+///
+/// The body is refused past [`IMAGE_BYTES`] before a pixel is allocated and
+/// the decoded edge past [`MAX_IMAGE_EDGE`] or under [`MIN_IMAGE_EDGE`] before
+/// the cell buffer is; both report through `terrain.image-bytes` and
+/// `terrain.image-edge`. A body no codec in the set reads answers
+/// [`TerrainError::ImageDecode`], which is the pin's
+/// `IOException("Failed to decode image from stream")`.
+///
+/// The cells are `brightness * 128` with the row flipped, `y` counting from the
+/// bottom of the image as `LoadBitmap`'s `bitmap.Height - y - 1` does, and the
+/// brightness is the pin's `(0.299 R + 0.587 G + 0.114 B) / 255` over the three
+/// colour channels of the pixel `GetPixel` returns. Alpha is never weighed, but
+/// it is not ignored: Skia stores a decoded bitmap premultiplied and `GetPixel`
+/// answers unpremultiplied, so a translucent pixel's colour has been through a
+/// lossy round trip before `LoadBitmap` sees it, and [`read_channels`] puts
+/// that round trip back. For an opaque body it is the identity.
+///
+/// The channel the pin builds starts at zero, because `TerrainChannel(w, h)`
+/// reaches `TerrainData(int, int, int)`, which calls `ClearLand(0f)`
+/// (`TerrainData.cs` 496); every cell is then overwritten, so the base never
+/// shows. Ferroan's [`Heightmap`] starts untainted where the pin's channel
+/// comes out tainted, the difference [`crate::height`]'s `taint_patch`
+/// documents and [`crate::raw32::load_raw32`] shares.
+pub fn load_terrain_image(bytes: &[u8]) -> Result<Heightmap, TerrainError> {
+    if bytes.len() > IMAGE_BYTES {
+        refuse(
+            TERRAIN_IMAGE_BYTES,
+            Kind::Hard,
+            IMAGE_BYTES as u64,
+            bytes.len() as u64,
+            ROUTE,
+        );
+        return Err(TerrainError::ImageDecode);
+    }
+    let (width, height) = probe(bytes)?;
+    check_image_edge(width, height)?;
+    let decoded = decode(bytes, width, height)?;
+    // `check_image_edge` has put both edges inside `MIN_IMAGE_EDGE..=
+    // MAX_IMAGE_EDGE`, so neither conversion can fail and the error arm carries
+    // the bound's own error rather than a new one.
+    let width_us = usize::try_from(width).map_err(|_| TerrainError::Image)?;
+    let height_us = usize::try_from(height).map_err(|_| TerrainError::Image)?;
+    let mut cells = vec![0.0f32; width_us.checked_mul(height_us).ok_or(TerrainError::Image)?];
+    for y in 0..height_us {
+        // `LoadBitmap` reads `bitmap.Height - y - 1`, so cell row 0 is the
+        // image's last row.
+        let row = height_us - 1 - y;
+        for x in 0..width_us {
+            let pixel = (row * width_us + x) * 4;
+            let (red, green, blue) = read_channels(
+                decoded[pixel],
+                decoded[pixel + 1],
+                decoded[pixel + 2],
+                decoded[pixel + 3],
+            );
+            let brightness = (LUMA_RED * red + LUMA_GREEN * green + LUMA_BLUE * blue) / 255.0;
+            cells[y * width_us + x] = brightness * LOAD_SCALE;
+        }
+    }
+    Ok(Heightmap::from_cells(width, height, cells))
+}
+
+/// `0.299f`, `0.587f` and `0.114f` of `GenericSystemDrawing.LoadBitmap` 124,
+/// as the single-precision literals the C# writes.
+const LUMA_RED: f32 = 0.299;
+const LUMA_GREEN: f32 = 0.587;
+const LUMA_BLUE: f32 = 0.114;
+
+/// `JPEG.LoadStream` (52–55), which throws `NotImplementedException`, and what
+/// `TerrainModule.LoadFromStream` makes of that throw at 465–468.
+///
+/// The pin logs `Unable to load heightmap, the JPEG parser does not support
+/// file loading. (May be save only)` at 467 and throws
+/// `TerrainException("unable to load heightmap: parser JPEG does not support
+/// loading")` at 468, the message interpolating the loader's `ToString()`,
+/// which `JPEG` overrides to `"JPEG"` (176–179). The body is never read: the
+/// throw is the first statement of the method, so a caller cannot tell a JPEG
+/// from a text file and this function takes no bytes to refuse. The argument is
+/// kept so the call site reads as the pin's does and a future caller cannot
+/// pass the body somewhere it is decoded.
+pub fn load_terrain_jpeg(_bytes: &[u8]) -> Result<Heightmap, TerrainError> {
+    Err(TerrainError::JpegLoadUnsupported)
+}
+
+/// `TIFF.SaveStream` (59–68) over `CreateGrayscaleBitmapFromMap`
+/// (`GenericSystemDrawing.cs` 269–304): the grayscale bitmap, encoded as PNG.
+///
+/// The bitmap is `map.Width` by `map.Height`, every cell's colour is
+/// `(i, i, i, 255)` for `i` the cell's height doubled and truncated, clamped to
+/// 0..=255, and the row is written at `map.Height - y - 1`. The PNG carries
+/// those pixels; the encoder is this repository's, not Skia's, so the bytes are
+/// not the pin's (D263).
+pub fn save_terrain_image(map: &Heightmap) -> Result<Vec<u8>, TerrainError> {
+    let width = map.width();
+    let height = map.height();
+    if width <= 0 || height <= 0 {
+        return Err(TerrainError::Image);
+    }
+    let width_us = usize::try_from(width).map_err(|_| TerrainError::Image)?;
+    let height_us = usize::try_from(height).map_err(|_| TerrainError::Image)?;
+    let count = width_us.checked_mul(height_us).ok_or(TerrainError::Image)?;
+    let cells = map.cells();
+    let mut rgba = vec![0u8; count.checked_mul(4).ok_or(TerrainError::Image)?];
+    for y in 0..height_us {
+        let row = height_us - 1 - y;
+        for x in 0..width_us {
+            let gray = grayscale_index(cell(cells, width_us, x, y));
+            let pixel = (row * width_us + x) * 4;
+            rgba[pixel] = gray;
+            rgba[pixel + 1] = gray;
+            rgba[pixel + 2] = gray;
+            rgba[pixel + 3] = 255;
+        }
+    }
+    let image = ImageBuffer::<Rgba<u8>, Vec<u8>>::from_raw(width_us as u32, height_us as u32, rgba)
+        .ok_or(TerrainError::Image)?;
+    encode(
+        DynamicImage::ImageRgba8(image),
+        ImageFormat::Png,
+        PNG_QUALITY,
+    )
+}
+
+/// The stripe `JPEG.CreateBitmapFromMap` (193) decodes from the process working
+/// directory: `defaultstripe.png`, one pixel wide and 512 rows, whose row `i` is
+/// the palette entry `colours[i]` (202) and whose height is `pallete` (195).
+///
+/// **The pin does not ship it.** The file is in neither pin's tree, absent at
+/// Pin10 `7dbaf74dd6` and at Pin9 `41f18f983b` alike, so `SKBitmap.Decode`
+/// answers null and `gradientmapLd.Height` at 195 throws
+/// `NullReferenceException` for every input: the pin's JPEG terrain save is dead
+/// at both revisions, and the oracle measures that throw (TB391). These bytes
+/// are the historical `bin/defaultstripe.png`, recovered byte-identical from
+/// this repository's own object store as git blob
+/// `9db19c84bee5371f6027b81cfcb3db6519ef7a8f`, 887 bytes, SHA-256
+/// `bcf0812aba3d923dd27cbda3fe0379790e33a29c93902eaccae606fd260b3fbf`, added by
+/// `ef494fdf9c` (2007-06-17) and deleted by `6921f5742f` (2026-01-17). The
+/// checkout the pin is read from is shallow and grafted at the pin, so that
+/// deletion's ancestry past the graft is not determinable there; what is measured
+/// is the file's absence from both trees and the blob's identity.
+///
+/// The same file is committed as
+/// `fixtures/terrain-image/defaultstripe.png`, which the oracle places in its
+/// working directory to measure the pin's save with the asset present, and which
+/// the library embeds here so that the two read one copy (D263).
+const STRIPE_PNG: &[u8] = include_bytes!("../../../fixtures/terrain-image/defaultstripe.png");
+
+/// `JPEG.CreateBitmapFromMap`'s palette: the stripe's rows as the `SKColor[]`
+/// 198–203 fills from `GetPixel(0, i)`, each carrying the opaque alpha an RGB
+/// PNG decodes to.
+fn jpeg_palette() -> Result<Vec<[u8; 4]>, TerrainError> {
+    let reader = ImageReader::new(Cursor::new(STRIPE_PNG))
+        .with_guessed_format()
+        .map_err(|error| TerrainError::ImageEncode(error.to_string()))?;
+    let rgba = reader
+        .decode()
+        .map_err(|error| TerrainError::ImageEncode(error.to_string()))?
+        .to_rgba8();
+    let raw = rgba.as_raw();
+    if raw.is_empty() || raw.len() % 4 != 0 {
+        return Err(TerrainError::ImageEncode(format!(
+            "stripe is {} bytes, not a whole number of pixels",
+            raw.len()
+        )));
+    }
+    // One pixel wide, so row `y` is the pixel `GetPixel(0, y)` returns. The
+    // length check above leaves `as_chunks` no remainder to drop.
+    Ok(raw
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|pixel| [pixel[0], pixel[1], pixel[2], pixel[3]])
+        .collect())
+}
+
+/// `CreateBitmapFromMap` 211's index:
+/// `(int)(Math.Max(Math.Min(1.0, map[x, y] / 512.0), 0.0) * (pallete - 1))`.
+///
+/// The clamp runs on the ratio and before the multiply, so an index is always
+/// inside `0..=pallete - 1`. The comment at 210 says 512 is the largest height
+/// before the colours clamp, and `pallete` is the stripe's 512 rows, so one row
+/// is one metre.
+///
+/// Both infinities clamp as the pin's do, to the upper and the lower end. A NaN
+/// cell does not: C#'s `Math.Min` and `Math.Max` both answer NaN when either
+/// argument is, so NaN reaches `(int)`, `cvttsd2si` answers `int.MinValue` and
+/// `colours[int.MinValue]` throws `IndexOutOfRangeException`. Ferroan refuses
+/// that cell instead of indexing with it, which is the documented divergence
+/// (TB391, D263).
+fn stripe_index(height: f32, palette: usize) -> Result<usize, TerrainError> {
+    if height.is_nan() {
+        return Err(TerrainError::Image);
+    }
+    // An empty palette has no last row to index. The stripe is 512 rows, so this
+    // arm carries the bound and is not a second failure.
+    let last = palette.checked_sub(1).ok_or(TerrainError::Image)?;
+    let ratio = f64::from(height) / f64::from(JPEG_HEIGHT_CLAMP);
+    // `clamp` answers NaN for NaN, and the guard above has refused that cell.
+    let clamped = ratio.clamp(0.0, 1.0);
+    // `clamped` is inside 0.0..=1.0 and `last` is the palette's last row, so the
+    // product cannot leave 0.0..=last and the cast truncates toward zero as
+    // C#'s does.
+    Ok((clamped * f64::from(last as u32)) as usize)
+}
+
+/// `JPEG.SaveStream` (73–82) over `JPEG.CreateBitmapFromMap` (187–216): the
+/// stripe-palette bitmap, encoded as JPEG at [`JPEG_QUALITY`].
+///
+/// This is the save the pin cannot perform at either revision, because the
+/// stripe it decodes is in neither tree ([STRIPE_PNG], TB391). Ferroan supplies
+/// the recovered stripe, so what is compared with the pin is the bitmap: the
+/// oracle runs the pin's own `CreateBitmapFromMap` with the same stripe in its
+/// working directory and records the pixels it wrote, and this function answers
+/// the same pixels for the same map. The encoded bytes are not the pin's, the
+/// encoder being this repository's and not Skia's (D263).
+pub fn save_terrain_jpeg(map: &Heightmap) -> Result<Vec<u8>, TerrainError> {
+    let (width, height, rgba) = jpeg_bitmap(map)?;
+    let image = ImageBuffer::<Rgba<u8>, Vec<u8>>::from_raw(width, height, rgba)
+        .ok_or(TerrainError::Image)?;
+    encode(
+        DynamicImage::ImageRgba8(image),
+        ImageFormat::Jpeg,
+        JPEG_QUALITY,
+    )
+}
+
+/// The bitmap `JPEG.CreateBitmapFromMap` (187–216) builds: its width, its
+/// height and its RGBA pixels in top-to-bottom row major order, which is the
+/// order `GetPixel(x, y)` walks and the order the oracle digests.
+///
+/// Split from [`save_terrain_jpeg`] so the encoder stays out of the comparison:
+/// the pixels are the pin's to answer and the bytes are not (D263).
+fn jpeg_bitmap(map: &Heightmap) -> Result<(u32, u32, Vec<u8>), TerrainError> {
+    let palette = jpeg_palette()?;
+    if palette.is_empty() {
+        return Err(TerrainError::ImageEncode(
+            "the stripe carries no rows".to_string(),
+        ));
+    }
+    let width = map.width();
+    let height = map.height();
+    if width <= 0 || height <= 0 {
+        return Err(TerrainError::Image);
+    }
+    let width_us = usize::try_from(width).map_err(|_| TerrainError::Image)?;
+    let height_us = usize::try_from(height).map_err(|_| TerrainError::Image)?;
+    let count = width_us.checked_mul(height_us).ok_or(TerrainError::Image)?;
+    let cells = map.cells();
+    let mut rgba = vec![0u8; count.checked_mul(4).ok_or(TerrainError::Image)?];
+    for y in 0..height_us {
+        // `CreateBitmapFromMap` writes at `map.Height - y - 1`, as the
+        // grayscale builder at `GenericSystemDrawing.cs` 300 does.
+        let row = height_us - 1 - y;
+        for x in 0..width_us {
+            let index = stripe_index(cell(cells, width_us, x, y), palette.len())?;
+            let pixel = (row * width_us + x) * 4;
+            rgba[pixel..pixel + 4].copy_from_slice(&palette[index]);
+        }
+    }
+    Ok((width_us as u32, height_us as u32, rgba))
+}
+
+/// One cell of the map, out of range reading the default height. The pin's
+/// indexer has no such case: `CreateGrayscaleBitmapFromMap` walks
+/// `map.Width` by `map.Height` and `TerrainData`'s array is exactly that size.
+fn cell(cells: &[f32], width: usize, x: usize, y: usize) -> f32 {
+    let index = y * width + x;
+    cells.get(index).copied().unwrap_or(0.0)
+}
+
+/// `CreateGrayscaleBitmapFromMap` 292–298: `int colorindex = (int)map[x, y] * 2`
+/// then the clamp.
+///
+/// The cast is C#'s, not Rust's. `(int)` on a float compiles to `cvttsd2si`,
+/// which answers the integer indefinite value for a value the destination
+/// cannot hold, NaN and both infinities included, and the `* 2` that follows is
+/// unchecked, so it wraps. Rust's `as` saturates instead and would send an
+/// infinity to the upper clamp where the pin sends it to the lower one, so the
+/// two are written out here rather than left to the language.
+fn grayscale_index(height: f32) -> u8 {
+    let truncated = if height.is_nan()
+        || height.is_infinite()
+        || height >= 2_147_483_648.0
+        || height <= -2_147_483_649.0
+    {
+        i32::MIN
+    } else {
+        height.trunc() as i32
+    };
+    let doubled = truncated.wrapping_mul(2);
+    if doubled < 0 {
+        0
+    } else if doubled >= GRAY_PALETTE {
+        (GRAY_PALETTE - 1) as u8
+    } else {
+        doubled as u8
+    }
+}
+
+/// The three colour channels of one pixel as `LoadBitmap` reads them.
+///
+/// Skia decodes a PNG into a **premultiplied** bitmap — the fixture's
+/// `decode alpha-body` line records `alphatype 2`, `SKAlphaType.Premul` — and
+/// `SKColor.Red`, `.Green` and `.Blue` come back unpremultiplied. A translucent
+/// pixel's colour has therefore been through a lossy round trip on the pin's
+/// side before `LoadBitmap` weighs it, and `image` decodes to straight alpha,
+/// so the round trip is put back here rather than a different pixel being
+/// weighed. Reading straight would be wrong on most of a translucent body: over
+/// the fixture's 256 cells it differs from the pin's channel on 189, worst by
+/// 5.55 m.
+///
+/// Both steps are the measured fit and not a transcription.
+/// `fixtures/terrain-image/alpha-pixels.txt` carries all 256 pixels the pin's
+/// `GetPixel` answered for a body whose alpha runs 0 to 255 exactly once, and
+/// of the 768 (colour, alpha) observations in it [`unpremultiply`] answers 762
+/// exactly. The six it misses are exact rounding ties — 128 over an alpha of
+/// 72, 132, 134, 140 and 216, and 26 over an alpha of 210 — where the pin's
+/// table rounds up and this rounds down, each by one step. No single rounding
+/// rule fits them: the pin answers 127 for 28 over an alpha of 56 and 128 for
+/// 36 over an alpha of 72, and `28 * 255 / 56` and `36 * 255 / 72` are both
+/// exactly 127.5, so its answer is not a function of the stored byte and the
+/// alpha alone. Inverting the premultiply table, the other construction Skia
+/// could use, misses 386 of the 768.
+///
+/// The residual is bounded: the channel this builds differs from the pin's on
+/// six of the fixture's 256 cells, worst by 0.295 m against the 0.502 m one
+/// channel step is worth, and the round trip is the identity wherever the alpha
+/// is 255 — so an opaque body, which is what the pin's own TIFF saver writes
+/// and what a heightmap normally is, is unaffected either way.
+fn read_channels(red: u8, green: u8, blue: u8, alpha: u8) -> (f32, f32, f32) {
+    (
+        unpremultiply(premultiply(red, alpha), alpha) as f32,
+        unpremultiply(premultiply(green, alpha), alpha) as f32,
+        unpremultiply(premultiply(blue, alpha), alpha) as f32,
+    )
+}
+
+/// `value * alpha / 255`, rounded down.
+fn premultiply(value: u8, alpha: u8) -> u8 {
+    // 255 * 255 + 127 is 65152 and 65152 / 255 is 255, so the quotient is a
+    // byte and the conversion is exact rather than a truncation.
+    let quotient = (u32::from(value) * u32::from(alpha) + 127) / 255;
+    quotient as u8
+}
+
+/// `stored * 255 / alpha` through a 16-bit fixed-point reciprocal, to nearest.
+///
+/// An alpha of zero stores zero and answers zero, and so does a stored zero,
+/// which is why the guard is on the alpha alone: it is the only division that
+/// would be by zero.
+fn unpremultiply(stored: u8, alpha: u8) -> u8 {
+    if alpha == 0 {
+        return 0;
+    }
+    let scale = (255u32 << 16) / u32::from(alpha);
+    let quotient = (u32::from(stored) * scale + (1 << 15)) >> 16;
+    // The clamp bounds the conversion to a byte and is not a case this path
+    // reaches: a stored byte above the alpha is what would push the quotient
+    // past 255, and `premultiply` cannot answer one, so `premultiply(c, a) > a`
+    // has no solution. Measured over all 65536 (colour, alpha) pairs rather than
+    // assumed, and the mutation that drops it stays green, which is why.
+    quotient.min(255) as u8
+}
+
+/// The dimensions the body's header declares, before any pixel is allocated.
+fn probe(bytes: &[u8]) -> Result<(i32, i32), TerrainError> {
+    let mut reader = ImageReader::new(Cursor::new(bytes));
+    reader.limits(Limits::default());
+    let reader = reader
+        .with_guessed_format()
+        .map_err(|_| TerrainError::ImageDecode)?;
+    let (width, height) = reader
+        .into_dimensions()
+        .map_err(|_| TerrainError::ImageDecode)?;
+    let width = i32::try_from(width).unwrap_or(i32::MAX);
+    let height = i32::try_from(height).unwrap_or(i32::MAX);
+    Ok((width, height))
+}
+
+/// Both edges inside [`MIN_IMAGE_EDGE`], [`MAX_IMAGE_EDGE`], before a pixel is
+/// allocated.
+///
+/// The floor is on **each** side and not on the larger one, because that is what
+/// the pin's own channel does: `TerrainData` sizes its taint array
+/// `SizeX / 16 * SizeY / 16` bits (`TerrainData.cs` 486–493) and
+/// `TerrainTaintsArray.calclen` answers zero words when either factor is zero, so
+/// a 15 by 16 image throws `IndexOutOfRangeException` on its first cell exactly as
+/// a 4 by 1 one does. Testing only `width.max(height)` would accept it.
+///
+/// The readout names the edge that crossed: the short side when either is under
+/// the floor, which is the side the taint array cannot size, and the long side
+/// when either is past the ceiling.
+fn check_image_edge(width: i32, height: i32) -> Result<(), TerrainError> {
+    let in_range = |edge: i32| (MIN_IMAGE_EDGE..=MAX_IMAGE_EDGE).contains(&edge);
+    if width > 0 && height > 0 && in_range(width) && in_range(height) {
+        return Ok(());
+    }
+    let edge = if width < MIN_IMAGE_EDGE || height < MIN_IMAGE_EDGE {
+        width.min(height)
+    } else {
+        width.max(height)
+    };
+    refuse(
+        TERRAIN_IMAGE_EDGE,
+        Kind::Hard,
+        MAX_IMAGE_EDGE as u64,
+        u64::try_from(edge).unwrap_or(u64::MAX),
+        ROUTE,
+    );
+    Err(TerrainError::Image)
+}
+
+/// Decode the body and check the decoder answered the size the header declared.
+///
+/// The second pass carries the edge as a limit of its own because not every
+/// codec in the set checks one in its constructor, and the comparison is what
+/// makes [`crate::terrain_image::load_terrain_image`]'s `row_bytes` describe
+/// its own buffer.
+fn decode(bytes: &[u8], width: i32, height: i32) -> Result<Vec<u8>, TerrainError> {
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(width.max(0) as u32);
+    limits.max_image_height = Some(height.max(0) as u32);
+    let mut reader = ImageReader::new(Cursor::new(bytes));
+    reader.limits(limits);
+    let reader = reader
+        .with_guessed_format()
+        .map_err(|_| TerrainError::ImageDecode)?;
+    let decoded: DynamicImage = reader.decode().map_err(|_| TerrainError::ImageDecode)?;
+    if decoded.width() != width.max(0) as u32 || decoded.height() != height.max(0) as u32 {
+        return Err(TerrainError::Image);
+    }
+    Ok(decoded.to_rgba8().into_raw())
+}
+
+/// Write a bitmap the way the pin's loader writes it.
+///
+/// The pin's encoder is Skia's and this repository links none, so the bytes are
+/// not the pin's: a PNG's payload depends on the deflate implementation and the
+/// filter choice, and a JPEG's on the encoder and its quantisation tables
+/// ([D263](../../../docs/DECISIONS.md)). What is proved is the bitmap the two
+/// build and, for the JPEG, the quality the encoder is told.
+///
+/// The `quality` argument is the one the pin's call passes. PNG ignores it,
+/// because PNG is lossless and `SKBitmap.Encode`'s quality argument does nothing
+/// for it (`GenericSystemDrawing.cs` 160, `TIFF.cs` 63); it is kept so the call
+/// reads as the pin's does and a caller cannot pass a quality the pin does not.
+fn encode(image: DynamicImage, format: ImageFormat, quality: u8) -> Result<Vec<u8>, TerrainError> {
+    let mut out = Vec::new();
+    match format {
+        ImageFormat::Png => image
+            .write_to(&mut Cursor::new(&mut out), ImageFormat::Png)
+            .map_err(|error| TerrainError::ImageEncode(error.to_string()))?,
+        ImageFormat::Jpeg => {
+            // The encoder takes `L8` and `Rgb8` and answers `Unsupported` for
+            // anything else, so the alpha channel goes here rather than into the
+            // body. That loses nothing on this path: the bitmap the pin builds is
+            // opaque, the fixture's `palette bitmap` line records every cell's
+            // alpha as 255, and the JPEG the pin's own save wrote decodes back as
+            // `alphatype 1`, `SKAlphaType.Opaque`, with all 256 alphas 255.
+            let rgb = image.to_rgb8();
+            let (width, height) = (rgb.width(), rgb.height());
+            JpegEncoder::new_with_quality(&mut out, quality)
+                .write_image(rgb.as_raw(), width, height, ExtendedColorType::Rgb8)
+                .map_err(|error| TerrainError::ImageEncode(error.to_string()))?;
+        }
+        other => return Err(TerrainError::ImageEncode(format!("{other:?}"))),
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_names_are_the_four_the_table_registers() {
+        assert!(is_jpeg_name("terrain.jpg"));
+        assert!(is_jpeg_name("terrain.jpeg"));
+        assert!(is_jpeg_name("/a/b/terrain.JPG".to_lowercase().as_str()));
+        assert!(!is_jpeg_name("terrain.tif"));
+        assert!(!is_jpeg_name("terrain.r32"));
+        assert!(is_tiff_name("terrain.tif"));
+        assert!(is_tiff_name("terrain.tiff"));
+        assert!(!is_tiff_name("terrain.jpg"));
+        // The pin's `EndsWith` is culture-sensitive and Ferroan's is not, the
+        // same choice `is_raw32_name` records (TB214, D153).
+        assert!(!is_jpeg_name("terrain.jpg\u{200b}"));
+        assert!(!is_tiff_name("terrain.tif\u{200b}"));
+    }
+
+    #[test]
+    fn the_grayscale_index_follows_the_pins_cast_and_clamp() {
+        // `((int)h) * 2`, clamped to 0..=255. The cast binds tighter than the
+        // multiply at `GenericSystemDrawing.cs` 292, so the truncation comes
+        // first and a fraction of a metre is dropped, not rounded: 127.5 m is
+        // the last cell that answers 254, and 128 m is the first that clamps to
+        // 255. `fixtures/terrain-image/cases.txt`'s `save TIFF ladder decoded`
+        // pixels settle each of these against the pin, because the ladder map
+        // carries 0.25, 0.5, 63.5, 64, 100, 127, 127.5, 128, 200 and 1000 and
+        // the recorded row for map row 15 reads
+        // 255 255 255 255 255 255 0 0 0 0 0 2 126 128 200 254.
+        assert_eq!(grayscale_index(0.0), 0);
+        assert_eq!(grayscale_index(0.4), 0, "0.4 truncates to 0");
+        assert_eq!(grayscale_index(0.5), 0, "0.5 truncates to 0, not to 1");
+        assert_eq!(
+            grayscale_index(1.0),
+            2,
+            "the ladder's 1 m cell, as recorded"
+        );
+        assert_eq!(
+            grayscale_index(63.5),
+            126,
+            "the ladder's 63.5 m cell, as recorded"
+        );
+        assert_eq!(
+            grayscale_index(63.75),
+            126,
+            "the fraction is dropped, not rounded"
+        );
+        assert_eq!(grayscale_index(64.0), 128);
+        assert_eq!(
+            grayscale_index(100.0),
+            200,
+            "the ladder's 100 m cell, as recorded"
+        );
+        assert_eq!(
+            grayscale_index(127.0),
+            254,
+            "the ladder's 127 m cell, as recorded"
+        );
+        assert_eq!(
+            grayscale_index(127.5),
+            254,
+            "still 254: the cast is not a round"
+        );
+        assert_eq!(grayscale_index(127.6), 254);
+        assert_eq!(grayscale_index(128.0), 255, "256 clamps to the last gray");
+        assert_eq!(
+            grayscale_index(200.0),
+            255,
+            "the ladder's 200 m cell, as recorded"
+        );
+        assert_eq!(grayscale_index(1000.0), 255, "clamped above");
+        assert_eq!(grayscale_index(-1.0), 0, "clamped below");
+        assert_eq!(grayscale_index(-100.0), 0);
+        // `cvttsd2si` answers the indefinite value, and the unchecked `* 2`
+        // wraps it to zero, so every non-finite cell lands on the lower clamp.
+        assert_eq!(grayscale_index(f32::NAN), 0);
+        assert_eq!(grayscale_index(f32::INFINITY), 0);
+        assert_eq!(grayscale_index(f32::NEG_INFINITY), 0);
+        assert_eq!(
+            grayscale_index(1e30),
+            0,
+            "a finite value the cast cannot hold"
+        );
+        assert_eq!(grayscale_index(-1e30), 0);
+    }
+
+    #[test]
+    fn the_round_trip_is_the_identity_only_where_the_alpha_is_opaque() {
+        // An opaque body is what the pin's own TIFF saver writes, so the round
+        // trip being the identity there is what keeps that save comparable.
+        assert_eq!(read_channels(240, 240, 225, 255), (240.0, 240.0, 225.0));
+        // 255 over an alpha of 128 stores 128 and reads back 255: the two steps
+        // cancel, which is why a straight reading looks right on a sample.
+        assert_eq!(read_channels(0, 255, 0, 128), (0.0, 255.0, 0.0));
+        // 240 over an alpha of 15 stores 14 and reads back 238, the cell the
+        // recording names at (15, 0). Straight would answer 240 and premultiply
+        // alone would answer 14; the round trip answers neither.
+        assert_eq!(read_channels(240, 0, 0, 15), (238.0, 0.0, 0.0));
+        // An alpha of one is where the round trip is most lossy, and it is a
+        // step and not a scale: 127 over it stores 0 and answers 0, while 128
+        // and 200 both store 1 and both answer 255. Straight would answer 127,
+        // 128 and 200, and a premultiply with no unpremultiply 0, 1 and 1.
+        assert_eq!(read_channels(127, 0, 0, 1), (0.0, 0.0, 0.0));
+        assert_eq!(read_channels(128, 0, 0, 1), (255.0, 0.0, 0.0));
+        assert_eq!(read_channels(200, 0, 0, 1), (255.0, 0.0, 0.0));
+        assert_eq!(read_channels(1, 1, 1, 0), (0.0, 0.0, 0.0));
+    }
+
+    /// The 256 pixels the pin's `GetPixel` answered for `alpha-body.png`, in the
+    /// fixture's own recording.
+    fn recorded_pixels() -> Vec<(u8, u8, u8, u8)> {
+        let text = std::fs::read_to_string(fixture("alpha-pixels.txt"))
+            .unwrap_or_else(|error| panic!("alpha-pixels.txt: {error}"));
+        text.trim()
+            // Every pixel ends with its own `;`, so the last field is empty.
+            .split(';')
+            .filter(|entry| !entry.is_empty())
+            .map(|entry| {
+                let mut parts = entry.split(',');
+                let mut channel = |name: &str| {
+                    let field = parts.next().unwrap_or_else(|| {
+                        panic!("alpha-pixels.txt: {name} is missing on {entry:?}")
+                    });
+                    field.parse::<u8>().unwrap_or_else(|error| {
+                        panic!("alpha-pixels.txt: {name} on {entry:?}: {error}")
+                    })
+                };
+                (
+                    channel("red"),
+                    channel("green"),
+                    channel("blue"),
+                    channel("alpha"),
+                )
+            })
+            .collect()
+    }
+
+    /// The channel a set of pixels makes under `LoadBitmap`: the same row flip
+    /// and the same three coefficients the production path weighs with, over
+    /// pixels taken from the recording rather than from a decoder. The
+    /// coefficients are the production ones on purpose — what this measures is
+    /// the pixel reading, and the coefficients are pinned exactly by
+    /// `a_tiff_load_reads_the_bytes_the_pins_own_saver_wrote`, which compares a
+    /// whole opaque channel digest.
+    fn channel_from(pixels: &[(u8, u8, u8, u8)], width: usize, height: usize) -> Vec<f32> {
+        let mut cells = vec![0.0f32; width * height];
+        for y in 0..height {
+            for x in 0..width {
+                let (red, green, blue, _) = pixels[(height - 1 - y) * width + x];
+                let brightness =
+                    (LUMA_RED * red as f32 + LUMA_GREEN * green as f32 + LUMA_BLUE * blue as f32)
+                        / 255.0;
+                cells[y * width + x] = brightness * LOAD_SCALE;
+            }
+        }
+        cells
+    }
+
+    /// Every cell of a translucent body against every pixel the pin recorded.
+    ///
+    /// The comparison is cell by cell and not a digest, because the pin's
+    /// unpremultiply rounds six of this body's rounding ties the other way and a
+    /// digest would only say that something differs. The six are listed here as
+    /// coordinates, so a straight reading — which differs on 189 cells — a
+    /// premultiply with no unpremultiply, or any other rounding all fail on the
+    /// list and not merely on a count.
+    #[test]
+    fn a_translucent_body_is_read_as_the_pins_pixels_are() {
+        let map = load_terrain_image(&input("alpha-body.png"))
+            .unwrap_or_else(|error| panic!("the load: {error}"));
+        let pixels = recorded_pixels();
+        assert_eq!(pixels.len(), 256, "the fixture records all 256 pixels");
+        let expected = channel_from(&pixels, 16, 16);
+        assert_eq!(map.cells().len(), expected.len());
+
+        // Row major, so the two lists below are in one order.
+        let ties = [(2, 2), (8, 2), (4, 7), (6, 7), (12, 7), (8, 11)];
+        let mut differing = Vec::new();
+        let mut worst = 0.0f32;
+        for (index, value) in map.cells().iter().enumerate() {
+            let delta = (value - expected[index]).abs();
+            worst = worst.max(delta);
+            if delta > f32::EPSILON {
+                differing.push((index % 16, index / 16));
+            }
+        }
+        assert_eq!(
+            differing,
+            ties.to_vec(),
+            "the cells whose channel is not the pin's"
+        );
+        // One channel step is worth 128/255 m; every difference is inside it.
+        assert!(
+            worst <= 128.0 / 255.0,
+            "a differing cell moved {worst} m, past one channel step"
+        );
+        assert!(worst > 0.0, "the six cells above should differ");
+
+        // The recording's own eight literal channel cells, none of them a tie.
+        let cases = cases();
+        let cells = recorded(&cases, "load TIFF alpha-body ");
+        assert_recorded_cells(&map, &cells_after(&cells[1..]));
+    }
+
+    // -----------------------------------------------------------------------
+    // The recording. `fixtures/terrain-image/cases.txt` is what the pinned
+    // loaders answered at Pin10 `7dbaf74dd6`, written by
+    // `cargo xtask terrain-image generate`, and `tiff-save.png`, `tiff-body.bin`,
+    // `translucent-body.png` and `defaultstripe.png` are its inputs. Every
+    // assertion below compares Ferroan with that recording; none compares
+    // Ferroan with Ferroan.
+    // -----------------------------------------------------------------------
+
+    fn fixture(name: &str) -> std::path::PathBuf {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/terrain-image")
+            .join(name)
+    }
+
+    fn cases() -> String {
+        std::fs::read_to_string(fixture("cases.txt"))
+            .unwrap_or_else(|error| panic!("cases.txt: {error}"))
+    }
+
+    fn input(name: &str) -> Vec<u8> {
+        std::fs::read(fixture(name)).unwrap_or_else(|error| panic!("{name}: {error}"))
+    }
+
+    fn sha256_hex(bytes: &[u8]) -> String {
+        use sha2::{Digest, Sha256};
+        let mut hasher = Sha256::new();
+        hasher.update(bytes);
+        hasher
+            .finalize()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    }
+
+    /// The recording's whitespace-separated fields on the line that starts with
+    /// `prefix`. Panics when no line does, so a renamed or dropped measurement
+    /// fails the test instead of quietly skipping it.
+    fn recorded(cases: &str, prefix: &str) -> Vec<String> {
+        cases
+            .lines()
+            .find(|line| line.starts_with(prefix))
+            .unwrap_or_else(|| panic!("the recording has no line starting {prefix:?}"))
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// The field after the line's `sha` key.
+    fn after_sha(fields: &[String]) -> &str {
+        let at = fields
+            .iter()
+            .position(|field| field == "sha")
+            .unwrap_or_else(|| panic!("the recording line has no `sha`"))
+            + 1;
+        fields
+            .get(at)
+            .unwrap_or_else(|| panic!("`sha` has no value"))
+    }
+
+    /// The `(x,y)=value` entries a recording line wrote after its `cells` key.
+    fn cells_after(fields: &[String]) -> Vec<String> {
+        let at = fields
+            .iter()
+            .position(|field| field == "cells")
+            .unwrap_or_else(|| panic!("the recording line has no `cells`"))
+            + 1;
+        fields[at..].to_vec()
+    }
+
+    /// `Oracle.ChannelDigest`: SHA-256 over every cell's little-endian float
+    /// bits, y outer and x inner, which is the order [`Heightmap::cells`] keeps.
+    fn channel_digest(map: &Heightmap) -> String {
+        let mut bytes = Vec::with_capacity(map.cells().len() * 4);
+        for value in map.cells() {
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
+        sha256_hex(&bytes)
+    }
+
+    /// The ladder map the recording is made from: `Oracle.Ladder[(x + 2y) % 18]`
+    /// over a 16 by 16 channel. The index is asymmetric in x and in y, so a
+    /// transposed or a vertically flipped reading moves the digest instead of
+    /// passing.
+    fn ladder_map(cases: &str) -> Heightmap {
+        // The recording writes the eighteen values as one colon-separated field,
+        // not as eighteen fields: `Oracle.Invariant` joins them with `:` so the
+        // line stays one field wide whatever the values' own text.
+        let line = recorded(cases, "ladder-values ");
+        let values: Vec<f32> = line[1]
+            .split(':')
+            .map(|value| {
+                value
+                    .parse::<f32>()
+                    .unwrap_or_else(|error| panic!("ladder value {value}: {error}"))
+            })
+            .collect();
+        assert_eq!(values.len(), 18, "the ladder carries eighteen values");
+        let mut cells = vec![0.0f32; 16 * 16];
+        for y in 0..16 {
+            for x in 0..16 {
+                cells[y * 16 + x] = values[(x + 2 * y) % values.len()];
+            }
+        }
+        Heightmap::from_cells(16, 16, cells)
+    }
+
+    /// Compare a channel's cells with the entries a recording line wrote. The
+    /// values are C#'s round-trip format, so the comparison is exact and a cell
+    /// one ulp off fails.
+    fn assert_recorded_cells(map: &Heightmap, entries: &[String]) {
+        assert!(!entries.is_empty(), "the recording named no cells");
+        for entry in entries {
+            let (point, value) = entry
+                .split_once('=')
+                .unwrap_or_else(|| panic!("cell {entry} has no '='"));
+            let (x, y) = point
+                .trim_start_matches('(')
+                .trim_end_matches(')')
+                .split_once(',')
+                .unwrap_or_else(|| panic!("point {point} has no ','"));
+            let x: usize = x.parse().unwrap_or_else(|error| panic!("x {x}: {error}"));
+            let y: usize = y.parse().unwrap_or_else(|error| panic!("y {y}: {error}"));
+            let expected: f32 = value
+                .parse()
+                .unwrap_or_else(|error| panic!("value {value}: {error}"));
+            let width = map.width() as usize;
+            assert!(
+                x < width && y < map.height() as usize,
+                "cell ({x},{y}) is outside the map"
+            );
+            assert_eq!(
+                map.cells()[y * width + x],
+                expected,
+                "cell ({x},{y}) is not the {value} the pin answered"
+            );
+        }
+    }
+
+    /// Decode a PNG body to its RGBA pixels, top to bottom and row major.
+    fn decode_rgba(bytes: &[u8]) -> Vec<u8> {
+        let mut reader = ImageReader::new(Cursor::new(bytes));
+        reader.limits(Limits::default());
+        let reader = reader
+            .with_guessed_format()
+            .unwrap_or_else(|error| panic!("the body's format: {error}"));
+        let decoded = reader
+            .decode()
+            .unwrap_or_else(|error| panic!("decoding a fixture: {error}"));
+        assert_eq!((decoded.width(), decoded.height()), (16, 16));
+        decoded.to_rgba8().into_raw()
+    }
+
+    /// The ASCII pixel string `Oracle.DecodeFacts` digests: `r,g,b,a;` per pixel,
+    /// top to bottom, row major, the trailing semicolon included.
+    fn ascii_pixels(rgba: &[u8]) -> String {
+        let mut out = String::with_capacity(rgba.len() / 4 * 12);
+        // A decoded RGBA buffer is always a whole number of pixels, so `as_chunks`
+        // leaves no remainder.
+        for pixel in rgba.as_chunks::<4>().0 {
+            out.push_str(&format!(
+                "{},{},{},{};",
+                pixel[0], pixel[1], pixel[2], pixel[3]
+            ));
+        }
+        out
+    }
+
+    /// Every quantisation table a JPEG body carries, in the order it writes them:
+    /// each `FF DB` segment's payload split into its tables of 64 or 128 levels,
+    /// hex encoded in the stored order. Entropy-coded data cannot hold `FF DB`,
+    /// because a `FF` inside it is byte-stuffed, so the scan finds markers only.
+    fn quant_tables(jpeg: &[u8]) -> Vec<String> {
+        let mut tables = Vec::new();
+        let mut at = 0;
+        while at + 4 <= jpeg.len() {
+            if jpeg[at] == 0xFF && jpeg[at + 1] == 0xDB {
+                let length = u16::from_be_bytes([jpeg[at + 2], jpeg[at + 3]]) as usize;
+                let end = at + 2 + length;
+                if length >= 2 && end <= jpeg.len() {
+                    let mut cursor = at + 4;
+                    while cursor < end {
+                        let levels = if jpeg[cursor] >> 4 == 0 { 64 } else { 128 };
+                        if cursor + 1 + levels > end {
+                            break;
+                        }
+                        tables.push(
+                            jpeg[cursor + 1..cursor + 1 + levels]
+                                .iter()
+                                .map(|byte| format!("{byte:02x}"))
+                                .collect::<String>(),
+                        );
+                        cursor += 1 + levels;
+                    }
+                    at = end;
+                    continue;
+                }
+            }
+            at += 1;
+        }
+        tables
+    }
+
+    #[test]
+    fn the_ladder_map_is_the_map_the_recording_made() {
+        let cases = cases();
+        let map = ladder_map(&cases);
+        assert_eq!((map.width(), map.height()), (16, 16));
+        let cells = recorded(&cases, "ladder-cells ");
+        assert_eq!(cells[0], "ladder-cells");
+        assert_recorded_cells(&map, &cells[1..]);
+        // `map ladder 16 16 <digest>`, the digest every save and load below is
+        // read against.
+        let head = recorded(&cases, "map ladder ");
+        assert_eq!(&head[2..4], ["16", "16"]);
+        assert_eq!(head[4], channel_digest(&map), "the ladder map's own digest");
+    }
+
+    #[test]
+    fn a_tiff_load_reads_the_bytes_the_pins_own_saver_wrote() {
+        let cases = cases();
+        // The pin's `TIFF.SaveStream` over the ladder map, committed as an input
+        // and checked against the recording's own length and digest.
+        let bytes = input("tiff-save.png");
+        let head = recorded(&cases, "save TIFF ladder wrote ");
+        assert_eq!(head[3], "wrote");
+        assert_eq!(bytes.len(), head[4].parse::<usize>().unwrap());
+        assert_eq!(
+            head[6],
+            sha256_hex(&bytes),
+            "the committed save is the pin's"
+        );
+        // The channel the pin's loader made from those same bytes. This is the
+        // row's "the heightmap matches": one body, two implementations.
+        let map = load_terrain_image(&bytes)
+            .unwrap_or_else(|error| panic!("the pin's own save loads: {error}"));
+        assert_eq!((map.width(), map.height()), (16, 16));
+        let loaded = recorded(&cases, "load TIFF pin-save ");
+        assert_eq!(&loaded[3..5], ["channel", "16x16"]);
+        assert_eq!(loaded[5], channel_digest(&map), "the channel the pin made");
+        assert_recorded_cells(&map, &cells_after(&loaded));
+    }
+
+    #[test]
+    fn a_conformant_tiff_body_is_refused_because_the_pins_skia_carries_no_tiff_codec() {
+        let cases = cases();
+        let bytes = input("tiff-body.bin");
+        let head = recorded(&cases, "tiff-body ");
+        assert_eq!(bytes.len(), head[1].parse::<usize>().unwrap());
+        assert_eq!(head[2], sha256_hex(&bytes), "the body the recording read");
+        let error = load_terrain_image(&bytes).unwrap_err();
+        assert!(matches!(error, TerrainError::ImageDecode), "{error}");
+        // The pin threw `IOException("Failed to decode image from stream")` at
+        // `GenericSystemDrawing.cs` 107, and `SKBitmap.Decode` itself answered
+        // null for the body: the codec is missing, not the body.
+        let pin = recorded(&cases, "load TIFF tiff-body ").join(" ");
+        assert!(
+            pin.contains("IOException: Failed to decode image from stream"),
+            "the pin's own answer: {pin}"
+        );
+        assert_eq!(recorded(&cases, "decode TIFF tiff-body ")[3], "null");
+    }
+
+    #[test]
+    fn a_tiff_save_writes_the_pixels_the_pins_saver_wrote() {
+        let cases = cases();
+        let map = ladder_map(&cases);
+        let bytes = save_terrain_image(&map).unwrap_or_else(|error| panic!("the save: {error}"));
+        // The pin's bytes are committed beside this test. The two PNGs are not
+        // each other's — the encoders are not Skia's and not one another's — so
+        // what the row's "the saved bytes match" can mean here is that both
+        // decode to the same pixels, which is the bitmap the pin built
+        // (D263). The recorded digest and every recorded pixel are the pin's.
+        let mine = decode_rgba(&bytes);
+        let theirs = decode_rgba(&input("tiff-save.png"));
+        assert_eq!(mine, theirs, "the two PNGs decode to the same pixels");
+        let head = recorded(&cases, "save TIFF ladder decoded ");
+        assert_eq!(head[4], "16x16");
+        assert_eq!(after_sha(&head), sha256_hex(ascii_pixels(&mine).as_bytes()));
+        let at = head
+            .iter()
+            .position(|field| field == "pixels")
+            .unwrap_or_else(|| panic!("the recording line has no `pixels`"))
+            + 1;
+        assert_eq!(
+            head[at],
+            ascii_pixels(&mine),
+            "every pixel the pin's save decoded to"
+        );
+    }
+
+    #[test]
+    fn a_jpeg_save_writes_the_bitmap_the_pins_create_bitmap_from_map_wrote() {
+        let cases = cases();
+        let map = ladder_map(&cases);
+        let (width, height, rgba) =
+            jpeg_bitmap(&map).unwrap_or_else(|error| panic!("the bitmap: {error}"));
+        assert_eq!((width, height), (16, 16));
+        // What the pin's private `CreateBitmapFromMap` returned for the same
+        // map, reached by name through the assembly because it is `private
+        // static`. The digest covers all 256 pixels, so a wrong index, a wrong
+        // clamp, an unflipped row or the grayscale builder in place of the stripe
+        // palette all move it.
+        let head = recorded(&cases, "palette bitmap ");
+        assert_eq!(head[2], "16x16");
+        assert_eq!(after_sha(&head), sha256_hex(&rgba), "the palette bitmap");
+        let cells = cells_after(&head);
+        assert_eq!(cells.len(), 8, "the recording names eight cells");
+        for entry in &cells {
+            let (point, colour) = entry
+                .split_once('=')
+                .unwrap_or_else(|| panic!("cell {entry} has no '='"));
+            let (x, y) = point
+                .trim_start_matches('(')
+                .trim_end_matches(')')
+                .split_once(',')
+                .unwrap_or_else(|| panic!("point {point} has no ','"));
+            let x: usize = x.parse().unwrap();
+            let y: usize = y.parse().unwrap();
+            let channels: Vec<u8> = colour
+                .split(',')
+                .map(|value| {
+                    value
+                        .parse::<u8>()
+                        .unwrap_or_else(|e| panic!("channel {value}: {e}"))
+                })
+                .collect();
+            assert_eq!(channels.len(), 4, "a cell is RGBA");
+            let at = (y * 16 + x) * 4;
+            assert_eq!(
+                &rgba[at..at + 4],
+                channels.as_slice(),
+                "cell ({x},{y}) is not the colour the pin wrote"
+            );
+        }
+    }
+
+    #[test]
+    fn a_jpeg_save_is_encoded_at_the_quality_the_pin_passes() {
+        let cases = cases();
+        let map = ladder_map(&cases);
+        let bytes = save_terrain_jpeg(&map).unwrap_or_else(|error| panic!("the save: {error}"));
+        assert_eq!(&bytes[..2], &[0xFF, 0xD8], "a JPEG body starts with SOI");
+        assert_eq!(
+            JPEG_QUALITY, 90,
+            "`JPEG.cs` 79 passes 90 to SKJpegEncoderOptions"
+        );
+        // The pin's own tables, measured with the stripe present so the pinned
+        // path ran. Quality is what the tables are: a save at 75, the `image`
+        // crate's default, writes different ones, so this is what tells the two
+        // apart where the bytes themselves could not.
+        // The line's own words, then `id0:<hex> id1:<hex>`. Filtering on the
+        // colon rather than counting words keeps this reading the tables whatever
+        // the label is spelled, and a save that threw writes `none`, which has no
+        // colon and so cannot reach the comparison.
+        let pin: Vec<String> = recorded(&cases, "save JPEG with stripe quant tables ")
+            .into_iter()
+            .filter(|field| field.contains(':'))
+            .map(|table| {
+                table
+                    .split_once(':')
+                    .unwrap_or_else(|| panic!("quantisation table {table} has no id"))
+                    .1
+                    .to_owned()
+            })
+            .collect();
+        assert_eq!(
+            pin.len(),
+            2,
+            "the pin's save wrote a luminance and a chroma table"
+        );
+        let mine = quant_tables(&bytes);
+        assert!(!mine.is_empty(), "Ferroan wrote quantisation tables");
+        assert_eq!(mine, pin, "the quantisation tables quality 90 writes");
+
+        // The comparison is not vacuous. The crate's default quality is 75 and it
+        // writes different tables, so a save that passed 75 where `JPEG.cs` 79
+        // passes 90 would fail the assertion above instead of passing it.
+        let (width, height, rgba) = jpeg_bitmap(&map).expect("the bitmap the pin's save encodes");
+        let buffer = ImageBuffer::<Rgba<u8>, Vec<u8>>::from_raw(width, height, rgba)
+            .expect("a bitmap of the size it reports");
+        let at_seventy_five = encode(DynamicImage::ImageRgba8(buffer), ImageFormat::Jpeg, 75)
+            .expect("an encode at the crate's own default quality");
+        assert_ne!(
+            quant_tables(&at_seventy_five),
+            mine,
+            "quality 75 and 90 must write different tables, or the comparison proves nothing"
+        );
+    }
+
+    #[test]
+    fn a_jpeg_load_is_refused_because_the_pins_jpeg_loader_is_save_only() {
+        let cases = cases();
+        // `JPEG.LoadStream` (52-55) throws before it reads anything, so the body
+        // cannot change the answer.
+        for body in [input("tiff-save.png"), Vec::new()] {
+            let error = load_terrain_jpeg(&body).unwrap_err();
+            assert!(
+                matches!(error, TerrainError::JpegLoadUnsupported),
+                "{error}"
+            );
+        }
+        let pin = recorded(&cases, "load JPEG pin-save ").join(" ");
+        assert!(
+            pin.contains("NotImplementedException"),
+            "the pin's own answer: {pin}"
+        );
+        // What `TerrainModule.LoadFromStream` makes of that throw at 465-468,
+        // after logging 467. The loader table that dispatches on the extension
+        // is P5.18i (Q733); what is recorded here is the refusal's own text.
+        let jpg = recorded(&cases, "module load .jpg ").join(" ");
+        assert!(jpg.contains("TerrainException"), "{jpg}");
+        assert!(
+            jpg.contains("unable to load heightmap: parser JPEG does not support loading"),
+            "{jpg}"
+        );
+        // `.jpeg` is the same instance as `.jpg` (`TerrainModule.cs` 740), so it
+        // answers the same. The comparison drops the three leading fields, which
+        // are the line's own label and cannot agree between the two.
+        let outcome = |prefix: &str| recorded(&cases, prefix)[3..].join(" ");
+        assert_eq!(
+            outcome("module load .jpeg "),
+            outcome("module load .jpg "),
+            ".jpeg and .jpg are one loader"
+        );
+    }
+
+    #[test]
+    fn the_embedded_stripe_is_the_blob_the_pins_history_carries() {
+        let cases = cases();
+        // `fixtures/terrain-image/defaultstripe.png` and the bytes this module
+        // embeds are one file, and that file is the historical
+        // `bin/defaultstripe.png`: git blob
+        // `9db19c84bee5371f6027b81cfcb3db6519ef7a8f`. Neither pin's tree carries
+        // it, so the recording names the same file as an input and the pin's own
+        // save is measured with it placed in the working directory (TB391).
+        assert_eq!(STRIPE_PNG.len(), 887);
+        assert_eq!(
+            sha256_hex(STRIPE_PNG),
+            "bcf0812aba3d923dd27cbda3fe0379790e33a29c93902eaccae606fd260b3fbf"
+        );
+        assert_eq!(STRIPE_PNG, input("defaultstripe.png").as_slice());
+        let head = recorded(&cases, "stripe ");
+        assert_eq!(head[1].parse::<usize>().unwrap(), STRIPE_PNG.len());
+        assert_eq!(head[2], sha256_hex(STRIPE_PNG));
+    }
+
+    #[test]
+    fn the_stripe_index_clamps_as_the_pins_cast_and_clamp_do() {
+        // `(int)(Math.Max(Math.Min(1.0, h / 512.0), 0.0) * 511)` over the
+        // stripe's 512 rows, so one row is one metre.
+        let palette = 512;
+        assert_eq!(stripe_index(0.0, palette).unwrap(), 0);
+        assert_eq!(stripe_index(-1.0, palette).unwrap(), 0);
+        assert_eq!(stripe_index(-1000.0, palette).unwrap(), 0);
+        assert_eq!(
+            stripe_index(256.0, palette).unwrap(),
+            255,
+            "0.5 * 511 truncates"
+        );
+        assert_eq!(stripe_index(512.0, palette).unwrap(), 511, "the last row");
+        assert_eq!(stripe_index(1000.0, palette).unwrap(), 511, "clamped above");
+        assert_eq!(stripe_index(f32::INFINITY, palette).unwrap(), 511);
+        assert_eq!(stripe_index(f32::NEG_INFINITY, palette).unwrap(), 0);
+        // A NaN cell is where the pin indexes with `int.MinValue` and throws
+        // `IndexOutOfRangeException`; Ferroan refuses it instead (TB391).
+        assert!(matches!(
+            stripe_index(f32::NAN, palette),
+            Err(TerrainError::Image)
+        ));
+    }
+
+    #[test]
+    fn a_nan_cell_is_refused_where_the_pin_indexes_out_of_range() {
+        let mut cells = vec![0.0f32; 16 * 16];
+        cells[0] = f32::NAN;
+        let map = Heightmap::from_cells(16, 16, cells);
+        let error = save_terrain_jpeg(&map).unwrap_err();
+        assert!(matches!(error, TerrainError::Image), "{error}");
+        // The grayscale save has no such case: `(int)` on NaN answers
+        // `int.MinValue`, the unchecked `* 2` wraps it to zero and the lower
+        // clamp takes it, so the pin writes a black pixel and so does this.
+        assert_eq!(grayscale_index(f32::NAN), 0);
+        let gray = save_terrain_image(&map).unwrap_or_else(|e| panic!("the grayscale save: {e}"));
+        assert!(!gray.is_empty(), "the grayscale save writes a body");
+    }
+
+    #[test]
+    fn a_body_past_the_byte_cap_is_refused_and_reported() {
+        let _guard = crate::parcels::limits_lock();
+        let before = crate::parcels::limit_hits("terrain.image-bytes", "refuse");
+        let error = load_terrain_image(&vec![0u8; IMAGE_BYTES + 1]).unwrap_err();
+        assert!(matches!(error, TerrainError::ImageDecode), "{error}");
+        assert_eq!(
+            crate::parcels::limit_hits("terrain.image-bytes", "refuse"),
+            before + 1,
+            "the refusal is reported through the limit"
+        );
+    }
+
+    #[test]
+    fn an_edge_outside_the_bound_is_refused_and_reported() {
+        let cases = cases();
+        let _guard = crate::parcels::limits_lock();
+        let before = crate::parcels::limit_hits("terrain.image-edge", "refuse");
+        // The recording's 4 by 1 translucent body. The pin's own `TerrainData`
+        // sizes its taint array `SizeX / 16 * SizeY / 16` bits and answers zero
+        // words for it, so the pin throws on its first cell; Ferroan refuses the
+        // edge before a cell buffer exists (LIMITS.md, `terrain.image-edge`).
+        let error = load_terrain_image(&input("translucent-body.png")).unwrap_err();
+        assert!(matches!(error, TerrainError::Image), "{error}");
+        assert_eq!(
+            crate::parcels::limit_hits("terrain.image-edge", "refuse"),
+            before + 1
+        );
+        let pin = recorded(&cases, "load TIFF translucent ").join(" ");
+        assert!(
+            pin.contains("IndexOutOfRangeException"),
+            "the pin's own answer: {pin}"
+        );
+        // The bound at both ends: 16 is `Constants.TerrainPatchSize` and 4096 is
+        // `Constants.MaximumRegionSize`, the side `terrain.edge` gives the map.
+        assert!(check_image_edge(MIN_IMAGE_EDGE, MIN_IMAGE_EDGE).is_ok());
+        assert!(check_image_edge(MAX_IMAGE_EDGE, MAX_IMAGE_EDGE).is_ok());
+        assert!(check_image_edge(MAX_IMAGE_EDGE + 1, MIN_IMAGE_EDGE).is_err());
+        assert!(check_image_edge(MIN_IMAGE_EDGE - 1, MIN_IMAGE_EDGE).is_err());
+        assert_eq!(
+            crate::parcels::limit_hits("terrain.image-edge", "refuse"),
+            before + 3
+        );
+    }
+}

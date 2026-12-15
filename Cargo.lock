@@ -767,6 +767,7 @@ dependencies = [
  "flate2",
  "futures-util",
  "glam",
+ "image",
  "log",
  "md-5",
  "serde",
