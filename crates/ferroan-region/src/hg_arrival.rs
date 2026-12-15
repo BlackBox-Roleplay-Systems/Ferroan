@@ -110,6 +110,14 @@
 //! later rows, so a send here is the decision core's report, logged beside the
 //! message it carried; the pin's callback ignores the result either way.
 //!
+//! Until those rows land, a region configured with the offline module and a URL
+//! consumes the visitor's stored set on arrival and forwards each message as this
+//! report only: the message does not reach the viewer, and the row is gone
+//! regardless. The shipped `RegionServerDefaults.ini` leaves `[Messaging]`'s
+//! `OfflineMessageModule` and `OfflineMessageURL` commented out (1057–1058), so
+//! the default region's gate stays closed and consumes nothing; D266 books the
+//! consequence for a configured region.
+//!
 //! The reply bound is the region's existing service-call allowance
 //! (`http.response-bytes` at 1 MiB, `docs/LIMITS.md`); the pin's connector
 //! reads the whole reply. A stored set whose reply crosses the bound is
