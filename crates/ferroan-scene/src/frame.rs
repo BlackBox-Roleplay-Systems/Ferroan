@@ -5156,7 +5156,7 @@ impl TerrainFrame {
                 let timestamp = self.offer_timestamp();
                 // 387: only the user decline forwards; the task decline shares
                 // the trash move and does not.
-                let forward = user.then(|| inventory_transfer::ForwardMessage {
+                let forward = user.then_some(inventory_transfer::ForwardMessage {
                     from_name: packet.from_name,
                     message: packet.message,
                     position: packet.position,

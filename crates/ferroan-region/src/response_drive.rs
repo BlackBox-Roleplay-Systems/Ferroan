@@ -1058,7 +1058,7 @@ mod tests {
         let (_base, client) = mock_service(mock.clone()).await;
         let outcome = decline(&job(DIALOG_INVENTORY_DECLINED, COPY_FOLDER, None), &client).await;
         assert!(
-            mock.methods().contains(&&"METHOD=MOVEFOLDER".to_string()),
+            mock.methods().contains(&"METHOD=MOVEFOLDER".to_string()),
             "the move ran before the walk stopped"
         );
         assert!(
