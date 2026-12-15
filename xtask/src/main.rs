@@ -1262,6 +1262,16 @@ mod tests {
                 .count(),
             1
         );
+        // Each batch's concurrency group carries the merge group's head sha,
+        // so no push or later batch cancels a running batch and stalls the
+        // queue. The sha is empty on every other event, leaving those groups
+        // and their cancellation unchanged.
+        assert!(ci.contains(
+            "group: ci-${{ github.workflow }}-${{ github.ref }}-${{ github.event.merge_group.head_sha }}"
+        ));
+        assert!(live.contains(
+            "group: live-${{ github.workflow }}-${{ github.ref }}-${{ github.event.merge_group.head_sha }}"
+        ));
         assert_eq!(live.matches("cargo xtask docker smoke").count(), 2);
         assert_eq!(
             live.matches("name: Build images and smoke the example grid")

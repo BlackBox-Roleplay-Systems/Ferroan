@@ -15,7 +15,10 @@ permissions:
   contents: read
 
 concurrency:
-  group: live-${{ github.workflow }}-${{ github.ref }}
+  # The batch's head sha makes its group unique to it, so no push and no
+  # later batch can cancel a running batch before its required check reports,
+  # which would stall the queue. The sha is empty on every other event.
+  group: live-${{ github.workflow }}-${{ github.ref }}-${{ github.event.merge_group.head_sha }}
   cancel-in-progress: true
 
 jobs:
