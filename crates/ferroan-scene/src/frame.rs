@@ -11733,14 +11733,18 @@ impl Scene {
     /// (695) — P5.47b's event, so for a bot with no registered script, as for
     /// every bot here, the path simply ends.
     fn move_to_next_nav_point(&mut self, bot: Uuid, map: Option<&Heightmap>) {
-        // 674: the pin's null list answers; the record's `None` is that null.
+        // 674: the pin's null record and null list both answer here, before
+        // the end test; the record's `None` list is that null. The end test
+        // below cannot stand in for it — a `None` list makes `at_end` false,
+        // and only the node read's own `?` would answer, three tests later.
         // 675–697: the list's end.
-        let at_end = self.bots.record(bot).is_some_and(|record| {
-            record
-                .nav_points
-                .as_ref()
-                .is_some_and(|points| record.nav_index >= points.len())
-        });
+        let Some(record) = self.bots.record(bot) else {
+            return;
+        };
+        let Some(points) = record.nav_points.as_ref() else {
+            return;
+        };
+        let at_end = record.nav_index >= points.len();
         if at_end {
             // 677–684: the wander branch runs first, as the pin's test order
             // does — a new point is picked instead of reporting the move
