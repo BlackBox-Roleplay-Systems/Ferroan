@@ -171,7 +171,7 @@ impl Heightmap {
     /// `PinHeadIsland` writes through the indexer, so a newly generated
     /// island starts tainted and the first tick after startup stores the
     /// same row again. `from_cells` does not taint.
-    pub(crate) fn from_cells(width: i32, height: i32, cells: Vec<f32>) -> Self {
+    pub fn from_cells(width: i32, height: i32, cells: Vec<f32>) -> Self {
         Self::with_cells(width, height, cells)
     }
 

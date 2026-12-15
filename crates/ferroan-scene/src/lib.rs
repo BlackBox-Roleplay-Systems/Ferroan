@@ -286,7 +286,7 @@ pub use settings::{
 pub use sky::{ASSET_TYPE_TEXTURE, AbsCoefData, FrameError, MCoefData, SkyData};
 pub use store::{
     TerrainSource, WorldMap, load_world_map, open_terrain, save_terrain_on_tick,
-    store_loaded_baked_terrain,
+    store_baked_terrain, store_loaded_baked_terrain, store_terrain,
 };
 pub use take::{
     ASSET_TYPE_OBJECT, DerezAction, FOLDER_TYPE_LOST_AND_FOUND, FOLDER_TYPE_OBJECT,

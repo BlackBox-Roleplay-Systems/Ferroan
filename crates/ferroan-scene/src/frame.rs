@@ -1707,6 +1707,13 @@ pub(crate) enum Request {
         baked: Heightmap,
         reply: oneshot::Sender<()>,
     },
+    /// The baked terrain row read back (Q624): what the install above left in
+    /// `scene.baked` — the store's `bakedterrain` row when it had one, the
+    /// startup map's copy otherwise. A read-back so the region-side install in
+    /// `load_terrain` is observable, the way `Layers` reads the terrain.
+    BakedTerrain {
+        reply: oneshot::Sender<Option<Heightmap>>,
+    },
     /// `LLClientView.SendRegionHandshake`'s packet builder (Q621), installed by
     /// the region once at startup.
     SetHandshakeBuilder {
@@ -4669,6 +4676,17 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// The baked terrain row the frame holds (Q624) — the store's
+    /// `bakedterrain` row `load_terrain` installed through `set_baked_terrain`,
+    /// or the frame thread's startup copy of the map when the store had none.
+    /// A read-back the way `layers` reads the terrain, so the install the
+    /// region performs at startup has something to assert against.
+    pub fn baked_terrain(&self) -> Result<Pending<Option<Heightmap>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::BakedTerrain { reply })?;
+        Ok(answer)
+    }
+
     /// Install `LLClientView.SendRegionHandshake`'s packet builder (Q621). The
     /// region owns the `HandshakeConfig`, the estate owner and the caps
     /// registry, so the packet is built there; the frame only decides which
@@ -7513,6 +7531,9 @@ fn answer(
         Request::SetBakedTerrain { baked, reply } => {
             scene.baked = Some(baked);
             let _ = reply.send(());
+        }
+        Request::BakedTerrain { reply } => {
+            let _ = reply.send(scene.baked.clone());
         }
         Request::SetHandshakeBuilder { builder, reply } => {
             scene.handshake_builder = Some(builder);
