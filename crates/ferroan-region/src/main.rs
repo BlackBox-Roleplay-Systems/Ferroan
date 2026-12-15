@@ -3146,7 +3146,8 @@ async fn dispatch<T, F, R>(
 /// Hypergrid arrival listener before a full channel drops one. The wiring's
 /// fetch consumes the stored set, so a dropped firing would find the list
 /// empty anyway; the UDP loop never waits on the listener, and the drop
-/// carries the `region.movement-listener` readout (`docs/LIMITS.md`).
+/// carries the `region.movement-listener` readout
+/// (`docs/limits/region.movement-listener.md`).
 const MOVEMENT_LISTENER_DEPTH: usize = 4;
 
 async fn serve_agent(ctx: DispatchCtx, mut agent: AcceptedAgent) {

@@ -657,11 +657,12 @@ async fn a_view_child_and_a_child_complete_movement_fire_the_arrival_listener() 
 /// listener's fetch consumes the stored set, so a firing queued behind an
 /// in-flight one would find the list empty anyway. The dropped firing is the
 /// bound hit, so its readout reports the channel's configured depth — the
-/// bound the `docs/LIMITS.md` row names — and not the live remaining
-/// capacity, which is 0 at the instant the full send failed. A channel whose
-/// receiver is gone is closed rather than full: its drop is not a bound hit
-/// and reports nothing. Both phases live in one test because the counter is
-/// process-global and no other test in this binary raises the id.
+/// bound the `docs/limits/region.movement-listener.md` entry names — and not
+/// the live remaining capacity, which is 0 at the instant the full send
+/// failed. A channel whose receiver is gone is closed rather than full: its
+/// drop is not a bound hit and reports nothing. Both phases live in one test
+/// because the counter is process-global and no other test in this binary
+/// raises the id.
 #[tokio::test]
 async fn a_full_listener_channel_drops_without_stalling_the_packet_loop() {
     let (tx, mut rx) = mpsc::channel(4);
@@ -688,8 +689,9 @@ async fn a_full_listener_channel_drops_without_stalling_the_packet_loop() {
         Err(mpsc::error::TryRecvError::Empty)
     ));
     assert!(state.arrived);
-    // The drop is a bound, so it leaves a readout (`docs/LIMITS.md`) with
-    // the configured depth as the bound and one past it as the value.
+    // The drop is a bound, so it leaves a readout
+    // (`docs/limits/region.movement-listener.md`) with the configured depth
+    // as the bound and one past it as the value.
     let report = ferroan_diag::render();
     assert!(
         report.contains(

@@ -2367,7 +2367,8 @@ impl State {
                 // queue behind an in-flight one would find the list empty
                 // anyway (`OfflineIMService.cs` 116–117), and the first firing
                 // cannot be dropped because the channel starts empty. Only a
-                // full channel is the bound the `docs/LIMITS.md` row names, and
+                // full channel is the bound the
+                // `docs/limits/region.movement-listener.md` entry names, and
                 // only its drop carries the `region.movement-listener`
                 // readout: the channel's configured depth as the bound and one
                 // past it as the value, because `Sender::capacity` is the
