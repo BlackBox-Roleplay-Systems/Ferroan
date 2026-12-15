@@ -32866,9 +32866,17 @@ mod tests {
             );
         }
 
-        // The two refusals that answer false from a record the module does not
-        // hold: an id nothing holds (303), and a record the delete dropped.
-        for (scenario, deleted) in [("say-unknown", false), ("say-after-delete", true)] {
+        // The refusals that answer false from a record the module does not hold:
+        // an id nothing holds, once for each of the three methods (303, 318,
+        // 353), and a record the delete dropped. The kind rides along because
+        // the fixture records the three methods separately, and the comparison
+        // is what pins that all three doors share the dictionary-only gate.
+        for (scenario, kind, deleted) in [
+            ("say-unknown", crate::npc::NpcChatKind::Say, false),
+            ("shout-unknown", crate::npc::NpcChatKind::Shout, false),
+            ("whisper-unknown", crate::npc::NpcChatKind::Whisper, false),
+            ("say-after-delete", crate::npc::NpcChatKind::Say, true),
+        ] {
             let mut scene = bare_scene();
             let npc = create_npc(
                 &mut scene,
@@ -32884,7 +32892,7 @@ mod tests {
             } else {
                 Uuid::from_u128(63006)
             };
-            let verdict = npc_chat(&mut scene, asked, crate::npc::NpcChatKind::Say, 0, "hello");
+            let verdict = npc_chat(&mut scene, asked, kind, 0, "hello");
             let (returned, line) = say_answer(&verdict);
             assert!(!flag(scenario, "call_returned"), "{scenario}: false");
             assert!(!returned, "{scenario}: returned");
@@ -33033,22 +33041,18 @@ mod tests {
                 seen.push(line.expect("the line"));
             }
             assert_eq!(number(scenario, "call_calls"), 3, "{scenario}: call_calls");
-            let kinds: Vec<String> = seen
-                .iter()
-                .map(|line| format!("{:?}", line.kind))
-                .collect::<Vec<_>>()
-                .into_iter()
-                .collect();
-            assert_eq!(
-                kinds,
-                vec![
-                    "Shout".to_string(),
-                    "Whisper".to_string(),
-                    "Say".to_string()
-                ],
-                "{scenario}: the order the module ran"
-            );
+            // The kind is read off the fixture rather than hardcoded here. This
+            // is the one scenario whose stated purpose is to catch a swapped or
+            // mis-routed type, so the recorded `call{index}_kind` has to be the
+            // expected value and not a restatement of what Ferroan produced: a
+            // hardcoded vector agrees with a wrong port as soon as the port is
+            // wrong in the same direction the vector was written.
             for (index, (line, say)) in seen.iter().zip(["loud", "quiet", "plain"]).enumerate() {
+                assert_eq!(
+                    text(scenario, &format!("call{index}_kind")),
+                    format!("{:?}", line.kind),
+                    "{scenario}: call{index}_kind"
+                );
                 assert_eq!(
                     text(scenario, &format!("call{index}_channel")),
                     line.channel.to_string(),
@@ -33155,12 +33159,14 @@ mod tests {
     }
 
     /// Q630: the chat door refuses a line past its bound on the caller's thread,
-    /// before the text is copied into the request and the frame thread runs, and
-    /// the answer still carries the module's true — the pin reads no cap and
-    /// would cut the line to its first 1000 UTF-16 code units
-    /// (`ChatModule.cs` 260–261). This drives the public door over a real frame,
-    /// because the bound lives in the door and not in the frame-thread handler:
-    /// a handler charge would run after the copy it is meant to precede.
+    /// before the text is copied into the request and the frame thread runs. The
+    /// pin reads no cap and would cut the line to its first 1000 UTF-16 code
+    /// units (`ChatModule.cs` 260–261) and deliver that, so refusing is a
+    /// divergence; and the refusal happens before the record is read, so the
+    /// answer is `PastBound` and carries neither the module's `true` nor its
+    /// `false`. This drives the public door over a real frame, because the bound
+    /// lives in the door and not in the frame-thread handler: a handler charge
+    /// would run after the copy it is meant to precede.
     #[test]
     fn the_chat_door_refuses_a_line_past_its_bound() {
         let frame = TerrainFrame::start_without_map().unwrap();

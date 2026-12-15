@@ -809,6 +809,24 @@ mod tests {
         assert!(router.take(item).is_none(), "one line, one event");
     }
 
+    /// The count [`ferroan_diag`] carries for one limit and action, read off
+    /// `metrics()`. The counter is process-global and libtest runs sibling
+    /// tests in one process together, so a test that needs its own hit samples
+    /// it before and after and asserts the rise: an exact value races a sibling,
+    /// and an `any(starts_with)` cannot fail at all when the hit is the one the
+    /// test is about to cause.
+    fn limit_hits(limit: &str, action: &str) -> u64 {
+        let needle = format!(r#"ferroan_limit_hits_total{{limit="{limit}",action="{action}"}} "#);
+        for line in ferroan_diag::metrics().lines() {
+            if let Some(rest) = line.strip_prefix(&needle)
+                && let Ok(count) = rest.trim().parse::<u64>()
+            {
+                return count;
+            }
+        }
+        0
+    }
+
     /// Q630: an NPC's line is cut on the viewer's side exactly as a viewer's own
     /// is — `ChatModule.DeliverChatToAvatars` keeps the first 1000 UTF-16 code
     /// units past 1100 (260–261), and `publish_agent` reaches the same
@@ -849,6 +867,7 @@ mod tests {
             [0.0; 3],
             &long,
         );
+        let before = limit_hits("script.listen-text-bytes", "drop");
         deliver_npc_chat(&hub.audience(), &here, &mut router, &chat);
 
         let bound = seat.rx.try_recv().expect("the viewer heard it");
@@ -865,10 +884,10 @@ mod tests {
             router.take(item).is_none(),
             "the line is past the listen's text bound and reaches no listen"
         );
+        let after = limit_hits("script.listen-text-bytes", "drop");
         assert!(
-            ferroan_diag::metrics().lines().any(|line| line
-                .starts_with(r#"ferroan_limit_hits_total{limit="script.listen-text-bytes""#)),
-            "the drop left no readout"
+            after > before,
+            "the drop left no readout: {before} -> {after}"
         );
     }
 
