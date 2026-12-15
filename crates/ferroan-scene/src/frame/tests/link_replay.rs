@@ -44,7 +44,12 @@
 //! recording's prims hold scripts only, so a test holds one script beside one
 //! captured notecard row — `InvType` 7, the type the captured C# inventory
 //! names "note" (`fixtures/take/cases.json`) — and requires the reply to
-//! count the script alone.
+//! count the script alone. The check reads the **asset**-type column
+//! (`TaskInventoryItem.Type`, filled from the `assetType` column), not the
+//! inventory-type column beside it, and the two are independent in a stored
+//! row, so a further test holds one row of each mismatched shape and requires
+//! the walk to answer 0 and 1 where a filter on the other column answers the
+//! reverse.
 
 use super::*;
 use ferroan_scripting::{LinkMessagePost, POST_LINK_TEXT_BYTES, RanEvent, RegionNote};
@@ -434,7 +439,11 @@ impl LinkRecording {
 
 /// One stored part of the replay's linkset: a blank part at the recording's
 /// uuid and link number, holding the given running LSL items in the given
-/// order.
+/// order. A stored script row carries both type columns at 10 — the pin's own
+/// rigs write `Type = (int)AssetType.LSLText, InvType = (int)InventoryType.LSL`
+/// (`JoltTestCommands.cs` 1418 at Pin10) — so the row sets both, and the
+/// walk's filter reads the asset-type column the pin's `DrainPrimLane` reads
+/// (`PhloxEngine.cs` 2042).
 fn link_part(uuid: Uuid, link_num: i32, items: &[u128]) -> ObjectPart {
     let mut part = crate::xml::blank_part();
     part.uuid = uuid;
@@ -443,6 +452,7 @@ fn link_part(uuid: Uuid, link_num: i32, items: &[u128]) -> ObjectPart {
         let mut row = crate::xml::blank_item(1);
         row.item_id = Uuid::from_u128(*item);
         row.inv_type = INV_TYPE_LSL;
+        row.asset_type = ASSET_TYPE_LSL_TEXT;
         row.running = true;
         part.items.push(row);
     }
@@ -1099,10 +1109,12 @@ fn every_script_of_the_targeted_prim_takes_the_message() {
 /// that keeps the prim's non-script rows out would be untested. The pin's
 /// walk posts only to a row whose type is `AssetType.LSLText` or `10`
 /// (`PhloxEngine.cs` 2042 at Pin10 `7dbaf74dd6`), and the captured C#
-/// inventory names its notecard rows `InvType` 7 (`fixtures/take/cases.json`,
-/// the row named "note"), so this part holds the prim's first script beside
-/// one such row: the reply counts the script alone, the script takes the
-/// message, and nothing else of the prim ran.
+/// inventory's notecard row carries `InvType` 7 beside `Type` 0
+/// (`fixtures/take/cases.json`, the row named "note"), so this part holds the
+/// prim's first script beside one such row: the reply counts the script alone,
+/// the script takes the message, and nothing else of the prim ran. The row is
+/// dropped on its asset type, the column the walk reads; the test beside it
+/// holds the two columns apart.
 const LINK_ITEM_NOTECARD: u128 = 0x2430_0023;
 
 #[test]
@@ -1112,7 +1124,7 @@ fn a_non_lsl_row_of_the_targeted_prim_takes_nothing() {
     let mut mixed = link_part(part, 1, &[LINK_ITEM_BOTH_FIRST]);
     let mut note = crate::xml::blank_item(1);
     note.item_id = Uuid::from_u128(LINK_ITEM_NOTECARD);
-    note.inv_type = 7; // the captured inventory's notecard type, not 10
+    note.inv_type = 7; // the captured notecard row's inventory type; its asset type stays 0
     note.running = false;
     mixed.items.push(note);
     let frame = TerrainFrame::with_objects(
@@ -1184,6 +1196,98 @@ fn a_non_lsl_row_of_the_targeted_prim_takes_nothing() {
         "the script did not take the message alone"
     );
     assert_eq!(ran, 1, "the notecard's phantom post ran a handler");
+}
+
+/// The walk reads the asset-type column, not the inventory-type column
+/// (Q243's first-pass review). The pin's `DrainPrimLane` posts only to a row
+/// whose `Type` — `TaskInventoryItem.Type`, the asset type the store's
+/// `assetType` column fills (`TaskInventoryItem.cs` 105-106,
+/// `SQLiteSimulationData.cs` 1978-1979) — is `AssetType.LSLText` or `10`
+/// (`PhloxEngine.cs` 2042 at Pin10), and the two columns are independent: the
+/// object XML carries `<InvType>` and `<Type>` as separate elements
+/// (`SceneObjectSerializer.cs` 557, 569), and the captured C# inventory's own
+/// notecard row holds `InvType` 7 beside `Type` 0 (`fixtures/take/cases.json`,
+/// the row named "note"). The value 10 is `AssetType.LSLText` itself, read
+/// from the OpenMetaverse assembly at record time
+/// (`fixtures/script-oracle/animation.txt`'s `atype lsltext 10` head line,
+/// Q476's probe). A filter on the inventory-type column reads the other
+/// column and diverges in both directions on a mismatched row: one whose
+/// `invType` is 10 and whose `assetType` is not is offered by it and dropped
+/// by the pin, and one whose `assetType` is 10 and whose `invType` is not is
+/// dropped by it and offered by the pin. This test holds one of each in two
+/// parts of one group and reads the walk's answer for each: 0 for the first,
+/// 1 for the second. No script is started for either row, so the answer is
+/// the walk's own count and nothing else; the second part's post reaches the
+/// script thread for an item it does not hold and is dropped there with no
+/// readout, as the pin's `PostScriptEvent` answers false for an item the
+/// scheduler does not run and its callers ignore the answer
+/// (`PhloxEngine.cs` 1777-1799, 2022-2059).
+const LINK_ITEM_TYPE_PROBE_INV: u128 = 0x2430_0041;
+const LINK_ITEM_TYPE_PROBE_ASSET: u128 = 0x2430_0042;
+const LINK_PART_TYPE_PROBE_INV: u128 = 0x2430_0005;
+const LINK_PART_TYPE_PROBE_ASSET: u128 = 0x2430_0006;
+
+#[test]
+fn the_walk_reads_the_asset_type_column_not_the_inventory_type() {
+    let recording = link_recording();
+    let post = recording.args("target").post();
+
+    // The row an inventory-type filter offers and the pin drops: the
+    // inventory type is the LSL one, the asset type is not.
+    let mut inv_part = crate::xml::blank_part();
+    inv_part.uuid = Uuid::from_u128(LINK_PART_TYPE_PROBE_INV);
+    inv_part.link_num = 1;
+    let mut inv_row = crate::xml::blank_item(1);
+    inv_row.item_id = Uuid::from_u128(LINK_ITEM_TYPE_PROBE_INV);
+    inv_row.inv_type = INV_TYPE_LSL;
+    inv_row.asset_type = 0;
+    inv_row.running = true;
+    inv_part.items.push(inv_row);
+
+    // The row the reverse filter drops and the pin offers: the asset type is
+    // the LSL one, the inventory type is the captured notecard's.
+    let mut asset_part = crate::xml::blank_part();
+    asset_part.uuid = Uuid::from_u128(LINK_PART_TYPE_PROBE_ASSET);
+    asset_part.link_num = 2;
+    let mut asset_row = crate::xml::blank_item(1);
+    asset_row.item_id = Uuid::from_u128(LINK_ITEM_TYPE_PROBE_ASSET);
+    asset_row.asset_type = ASSET_TYPE_LSL_TEXT;
+    asset_row.inv_type = 7;
+    asset_row.running = true;
+    asset_part.items.push(asset_row);
+
+    let frame = TerrainFrame::with_objects(
+        None,
+        Arc::new(vec![ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![inv_part, asset_part],
+        }]),
+        None,
+    )
+    .unwrap();
+
+    let offered_inv = frame
+        .post_link_message(Uuid::from_u128(LINK_PART_TYPE_PROBE_INV), post.clone())
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
+    let offered_asset = frame
+        .post_link_message(Uuid::from_u128(LINK_PART_TYPE_PROBE_ASSET), post)
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
+    // One tuple so a walk reading the wrong column shows both of its answers
+    // in one failure: the inventory-type row offered where the pin drops it,
+    // and the asset-type row dropped where the pin offers it.
+    assert_eq!(
+        (offered_inv, offered_asset),
+        (0, 1),
+        "the walk must answer 0 to the row whose inventory type is 10 and whose \
+         asset type is not — the pin's `DrainPrimLane` drops it at its `Type` \
+         check — and 1 to the row whose asset type is the LSL one and whose \
+         inventory type is not, which the pin offers"
+    );
 }
 
 /// A part id no stored group holds. The replay's own prims and items take
@@ -1391,10 +1495,11 @@ fn the_key_crosses_the_boundary_in_string_order() {
 /// enforced after the copy does not fix it.
 ///
 /// The post is one byte past the cap and goes to the recording's child prim,
-/// which holds two handler-carrying scripts, so a fan-out that reached the walk
-/// would offer 2 and refuse twice. The test asserts the error, that the counter
-/// moved by exactly one, that no script holds anything after a drain, and that
-/// none of them ran a handler or said more than its entry.
+/// which holds two scripts — the target with its handler and the plain script
+/// without — so a fan-out that reached the walk would offer 2 and refuse
+/// twice. The test asserts the error, that the counter moved by exactly one,
+/// that no script holds anything after a drain, and that none of them ran a
+/// handler or said more than its entry.
 #[test]
 fn an_oversized_str_is_refused_before_the_walk() {
     let _limits = crate::parcels::limits_lock();

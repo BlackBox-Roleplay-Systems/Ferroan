@@ -163,7 +163,8 @@ use crate::set_appearance::{
 };
 use crate::sim_stats::{LiveScene, Reporter, STATS_INTERVAL, StatsShared};
 use crate::stored_scene::{
-    LinkMember, MediaFacts, ScriptFieldEdit, ScriptWriteEffect, SitFacts, StoredScene,
+    ASSET_TYPE_LSL_TEXT, LinkMember, MediaFacts, ScriptFieldEdit, ScriptWriteEffect, SitFacts,
+    StoredScene,
 };
 use crate::terse::{
     AvatarBoard, AvatarTerse, InitialData, InitialStep, LastSent, UNIT_W, ViewerFeed, look_at,
@@ -7496,12 +7497,16 @@ fn answer(
         }
         Request::PostLinkMessage { part, post, reply } => {
             // The pin's `DrainPrimLane` clones the targeted prim's task
-            // inventory and posts to every LSL item in it (`PhloxEngine.cs`
-            // 2022-2059, the walk at 2036-2044), in the clone's own order and
-            // not sorted by name. The stored group's part is that inventory
-            // here, and the stored order is the order. A part the scene does
-            // not hold posts nothing, as `PostObjectEvent` answers false for a
-            // part the world has not (`PhloxEngine.cs` 1970-1971).
+            // inventory and posts to every item whose `Type` — the asset-type
+            // column, not the inventory-type column beside it — is
+            // `AssetType.LSLText` or `10` (`PhloxEngine.cs` 2022-2059, the
+            // check at 2042; `TaskInventoryItem.Type` is filled from the
+            // `assetType` column at `SQLiteSimulationData.cs` 1979), in the
+            // clone's own order and not sorted by name. The stored group's
+            // part is that inventory here, and the stored order is the order.
+            // A part the scene does not hold posts nothing, as
+            // `PostObjectEvent` answers false for a part the world has not
+            // (`PhloxEngine.cs` 1970-1971).
             let items: Vec<Uuid> = scene
                 .objects
                 .groups
@@ -7512,7 +7517,7 @@ fn answer(
                     candidate
                         .items
                         .iter()
-                        .filter(|item| item.inv_type == crate::region_start::INV_TYPE_LSL)
+                        .filter(|item| item.asset_type == ASSET_TYPE_LSL_TEXT)
                         .map(|item| item.item_id)
                         .collect()
                 })
@@ -18971,6 +18976,7 @@ mod tests {
     use crate::height::Heightmap;
     use crate::motion::{CONTROL_AT_POS, CONTROL_FLY};
     use crate::region_start::INV_TYPE_LSL;
+    use crate::stored_scene::ASSET_TYPE_LSL_TEXT;
     use crate::terse::ViewerUpdate;
     use crate::walk::AVATAR_SIZE_Z;
     use uuid::Uuid;
