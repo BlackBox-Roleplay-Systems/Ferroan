@@ -20,6 +20,16 @@
 // (Source/OpenSim.Framework/Constants.cs 152) and the connector's Name is
 // "Groups HG Service Connector" (86–88).
 //
+// The risk that carries, stated rather than left to the reader: the Rust port
+// and this transcription are one reading of 165–179, so a misreading of those
+// lines passes both sides. The digest records that the two agree and that the
+// table covers every condition the row names, not that the reading is the
+// pin's. What would settle it is the row's own closing, a two-grid live setup
+// against C#, which needs the second grid P1.14a has not landed; building the
+// pin's connector instead needs a whole region (ScenePresence, IClientAPI, the
+// scene's AuthenticateHandler, the module loader). docs/found/Q756.md records
+// both, and the fetch described below is the pin's compiled code, not a reading.
+//
 // The fetch's own behaviour — the stored set decoded, then the rows deleted,
 // and no delete when the set is empty — is the pin's real code, recorded by
 // tools/offlineim-oracle in fixtures/offlineim/service.json against the
@@ -29,10 +39,19 @@
 // 116–117 deletes after them), and a closed gate never reaches the fetch, so
 // it never consumes the stored set.
 //
-// generate writes fixtures/hg-arrival/{digest.json,literals.json}; verify
-// recomputes and compares. Run it on .NET 10.0.14 from the repository root:
+// The program regenerates only: each run writes
+// fixtures/hg-arrival/{digest.json,literals.json} from cases.json, and there is
+// no compare mode — every run rewrites the two files whether or not the
+// recording still matches. The comparison lives in
+// crates/ferroan-region/tests/hg_arrival_fixtures.rs, which rebuilds each line
+// from the region's handler and checks both files, so that is what a changed
+// case or a changed handler has to pass. Run it on .NET 10.0.14 from the
+// repository root; `dotnet run` will not do, because the installed SDK
+// (10.0.114) rolls the runtime forward to 10.0.15 and the check below refuses
+// it:
 //
-//   dotnet run --project tools/hg-arrival-oracle -- \
+//   dotnet build tools/hg-arrival-oracle
+//   dotnet exec --fx-version 10.0.14 .scratch/hg-arrival-oracle/Debug/HgArrivalOracle.dll \
 //     fixtures/hg-arrival/cases.json \
 //     fixtures/hg-arrival/digest.json \
 //     fixtures/hg-arrival/literals.json
