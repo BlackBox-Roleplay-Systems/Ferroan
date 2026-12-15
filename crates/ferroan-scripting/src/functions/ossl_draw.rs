@@ -1,4 +1,63 @@
-// Copyright (c) 2026 Ferroan contributors
+// Copyright (c) InWorldz Halcyon Developers
+// Copyright (c) Contributors, http://opensimulator.org/
+//
+// Ported from LSL_Api.cs
+// Massively adapted by InWorldz, LLC in March 2011
+//
+// Copyright (c) 2015, InWorldz Halcyon Developers
+// All rights reserved.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are met:
+//
+//   * Redistributions of source code must retain the above copyright notice, this
+//     list of conditions and the following disclaimer.
+//
+//   * Redistributions in binary form must reproduce the above copyright notice,
+//     this list of conditions and the following disclaimer in the documentation
+//     and/or other materials provided with the distribution.
+//
+//   * Neither the name of halcyon nor the names of its
+//     contributors may be used to endorse or promote products derived from
+//     this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+// AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+// IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+// DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+// FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+// DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+// SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+// CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+// OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+// OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+//
+// Cite LSLSystemAPI.cs 1-7 and the 2015 notice at 9-37. The full Halcyon terms
+// are in licenses/Halcyon.txt. NOTICE.md splits the two trees this file ports
+// from: LSLSystemAPI.cs carries that Halcyon BSD-3-Clause grant, and
+// Encoding.cs is Apache-2.0 from HalcyonGrid/phlox, licenses/Phlox.txt.
+//
+// From HalcyonGrid/phlox (Source/Halcyon.Phlox/Util/Encoding.cs, commit e805a56).
+// Licence: Apache License 2.0, see ThirdPartyLicenses/Phlox.txt and licenses/Phlox.txt.
+// Modified 2026 by Legion Builds.
+//
+// Ported to Rust for Ferroan from
+//   Source/Phlox.ScriptEngine/LSLSystemAPI.cs 13886-13910
+//     (osDrawLine's two forms at 13886 and 13888, OsslPolygon at
+//     13900-13906, osDrawFilledPolygon at 13908 and osDrawPolygon at 13910)
+//   Source/InWorldz.Phlox/Util/Encoding.cs 128-165
+//     (Fixed at 128-133, the six-digit vector and rotation texts at 151-160
+//     and FloatToStringWith6FractionalDigits at 162-165 — the fixed-six rule
+//     lsl_float_text and the two wrappers reproduce)
+//   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
+// Following, not copied (NOTICE.md names them):
+//   Source/InWorldz.Phlox/Types/LSLList.cs 437-464 (GetLSLStringItem's
+//     per-kind rendering, which polygon_item crosses one for one over the
+//     codec's element kinds), Apache-2.0, from HalcyonGrid/phlox
+// This file was changed: it keeps the four bodies' concatenation, the
+// polygon's refusal order and the fixed-six rule those sources write, with
+// the pin's own renderings at the lines named. Ferroan changes:
+// Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 
 //! Q432d's worked example for need 2 — the four draw bodies of P4.G16.1
