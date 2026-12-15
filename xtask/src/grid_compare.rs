@@ -55,21 +55,45 @@ use crate::repo_root;
 
 /// The database and realm names carry this prefix plus the process id, so two
 /// runs on one server cannot collide and a leftover is recognisable.
+#[cfg(any(target_os = "linux", test))]
 const NAME_PREFIX: &str = "q29fg";
 /// The copied realm table the Rust side reads and writes.
+#[cfg(target_os = "linux")]
 const RUST_REALM: &str = "q29fg_r";
 /// The pin's default realm, which the C# side reads and writes.
+#[cfg(target_os = "linux")]
 const CSHARP_REALM: &str = "regions";
+#[cfg(any(target_os = "linux", test))]
 const MODULE: &str = "OpenSim.Services.GridService.dll:GridService";
+#[cfg(any(target_os = "linux", test))]
 const PROVIDER: &str = "OpenSim.Data.MySQL.dll";
+#[cfg(any(target_os = "linux", test))]
 const CONNECTOR: &str = "GridServiceConnector";
+#[cfg(any(target_os = "linux", test))]
 const SECTION: &str = "GridService";
+#[cfg(target_os = "linux")]
 const PATH: &str = "/grid";
 /// `GridServiceConnectorLoader.cs` 123 logs this once the connector loaded.
+#[cfg(target_os = "linux")]
 const LOADED: &str = "GridServiceConnector loaded successfully";
 
 pub(crate) fn compare_mysql() -> ExitCode {
     finish(compare_mysql_inner())
+}
+
+fn compare_mysql_inner() -> Result<String, String> {
+    // The family's shape (`compare_griduser_inner` in `form_compare.rs`):
+    // the entry compiles everywhere and a non-Linux build refuses with a
+    // message, so the Windows and macOS `cargo xtask check` runners still
+    // build this module.
+    #[cfg(target_os = "linux")]
+    {
+        compare_mysql_linux()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Err("cargo xtask live compare grid runs on Linux".to_string())
+    }
 }
 
 fn finish(result: Result<String, String>) -> ExitCode {
@@ -92,7 +116,7 @@ fn database_name() -> String {
 }
 
 #[cfg(target_os = "linux")]
-fn compare_mysql_inner() -> Result<String, String> {
+fn compare_mysql_linux() -> Result<String, String> {
     if let Some(pid) = live::standalone_is_up()? {
         return Err(format!(
             "the harness is already up (pid {pid}); run cargo xtask live down first"
@@ -305,6 +329,7 @@ fn wait_side(server: &mut Running, name: &str, port: u16, log: &Path) -> Result<
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
 fn fold_none(body: &str) -> String {
     body.to_string()
 }
