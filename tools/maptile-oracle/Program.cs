@@ -193,8 +193,9 @@ foreach (Oracle.PrimCase tile in Oracle.PrimCases())
     }
 
     var records = new List<Oracle.PrimRecord>();
+    uint localIdTail = 0;
     foreach (Oracle.PrimSpec spec in tile.Prims)
-        records.Add(Oracle.AddPrim(primScene, spec, uuidTail++));
+        records.Add(Oracle.AddPrim(primScene, spec, uuidTail++, ++localIdTail));
 
     IConfigSource config = new IniConfigSource();
     config.AddConfig("Map");
@@ -991,6 +992,8 @@ static class Oracle
     /// What `DrawObjectVolume` reads from one part after the scene holds it.
     public sealed class PrimRecord
     {
+        /// The per-case sequential stand-in for the id the scene allocated;
+        /// see `AddPrim`.
         public uint LocalId;
         public Vector3 Position;
         public Quaternion Rotation;
@@ -1181,10 +1184,16 @@ static class Oracle
     }
 
     /// Builds one part in the scene from a spec and reads back what
-    /// `DrawObjectVolume` will see: the local id the scene allocated, the
-    /// world position and rotation, the shape's scale and pcode, and the
-    /// default texture's RGBA after the entry's byte round trip.
-    public static PrimRecord AddPrim(Scene scene, PrimSpec spec, int uuidTail)
+    /// `DrawObjectVolume` will see: the world position and rotation, the
+    /// shape's scale and pcode, and the default texture's RGBA after the
+    /// entry's byte round trip. The recorded local id is the per-case
+    /// sequential stand-in the caller passes, not the one the scene
+    /// allocated: the scene derives its ids from `Random.Shared`
+    /// (`Scene.cs` 870), so an allocated id changes on every run, while the
+    /// id is not visible in the bitmap — the pass sorts by Z and needs the
+    /// ids only unique — and two runs whose records differed in nothing but
+    /// the allocated ids answered byte-identical pixels.
+    public static PrimRecord AddPrim(Scene scene, PrimSpec spec, int uuidTail, uint localId)
     {
         var sog = SceneHelpers.CreateSceneObject(1, UUID.Random(), uuidTail);
         SceneObjectPart part = sog.RootPart;
@@ -1211,7 +1220,7 @@ static class Oracle
         Primitive.TextureEntry stored = part.Shape.Textures;
         return new PrimRecord
         {
-            LocalId = part.LocalId,
+            LocalId = localId,
             Position = part.GetWorldPosition(),
             Rotation = part.GetWorldRotation(),
             Scale = part.Shape.Scale,
