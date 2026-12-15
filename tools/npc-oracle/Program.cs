@@ -3732,7 +3732,9 @@ static class NpcOracle
                 text.Append(line).Append('\n');
         }
         return text.ToString();
-    }    public static string Escape(string text)
+    }
+
+    public static string Escape(string text)
     {
         if (text == null)
             return "";
