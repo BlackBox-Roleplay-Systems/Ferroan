@@ -219,14 +219,29 @@ fn region_info_model_for(
     settings: Option<&ferroan_scene::RegionSettings>,
     estate: Option<&ferroan_scene::StoredEstate>,
 ) -> ferroan_scene::RegionInfoModel {
-    ferroan_scene::RegionInfoModel::new(
+    let mut model = ferroan_scene::RegionInfoModel::new(
         &config.name,
         &config.handshake.product_name,
         config.agent_capacity,
         config.object_capacity,
         settings,
         estate,
-    )
+    );
+    // `EstateManagementModule.RegionLoaded` (122-123) folds the two
+    // `[EstateManagement]` ignore keys into the `EstateSettings` `DoDeny*`
+    // fields at region load, replacing their `true` initialisers
+    // (EstateSettings.cs 307-308), and the `DenyAnonymous`/`DenyMinors`
+    // getters (156-159, 236-239) fold the factor into the stored bit the
+    // estate word reads. `config`'s two keys are the pin's own reads
+    // (`estate_access_ignores` in config.rs), so the model carries the same
+    // factor the word must apply: a stock region — the shipped ini's keys
+    // commented out (636-645) — stores the bits and does not answer them,
+    // and the parcel gate folds the same two keys the same way for the
+    // edit path. The fixture's two `DoDeny=false` rows measure the
+    // suppression on the pin's own property.
+    model.estate.do_deny_minors = !config.estate_ignore_minors;
+    model.estate.do_deny_anonymous = !config.estate_ignore_anonymous;
+    model
 }
 
 /// The region values the frame's parcel elements, `SimStats` report and
@@ -12939,6 +12954,135 @@ mod tests {
         let packet = model.packet(Uuid::nil(), Uuid::nil());
         assert_eq!(packet.region_info2.hard_max_agents, 44);
         assert_eq!(packet.region_info2.hard_max_objects, 15_000);
+    }
+
+    /// A server config with an optional `[EstateManagement]` section appended,
+    /// for the two ignore keys `estate_access_ignores` reads under it.
+    fn estate_config(estate_management: &str) -> RegionConfig {
+        let server = Config::parse(&format!(
+            "[Network]\nhttp_listener_port=9100\n\
+             [GridService]\nGridServerURI=http://127.0.0.1:8003\n\
+             [PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n\
+             [GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n\
+             [Map]\nGenerateMaptiles=false\n{estate_management}"
+        ))
+        .unwrap();
+        let regions = Config::parse(
+            "[Ferroan Test]\nRegionUUID=00000000-0000-0000-0000-000000000074\n\
+             Location=1000,1001\nInternalAddress=127.0.0.1\nInternalPort=9100\n\
+             ExternalHostName=127.0.0.1\n",
+        )
+        .unwrap();
+        RegionConfig::from_configs(&server, &regions).unwrap()
+    }
+
+    /// A stored estate row with both deny bits on and everything else at the
+    /// pin's fresh values, the row a region whose operators stored the bits
+    /// loads.
+    fn stored_deny_row() -> ferroan_scene::StoredEstate {
+        ferroan_scene::StoredEstate {
+            estate_id: 120,
+            regions: Vec::new(),
+            name: "Deny".to_owned(),
+            owner: Uuid::nil(),
+            abuse_email: String::new(),
+            parent_estate_id: 1,
+            price_per_meter: 1,
+            redirect_grid_x: 0,
+            redirect_grid_y: 0,
+            billable_factor: 0.0,
+            sun_position: 0.0,
+            allow_landmark: true,
+            allow_parcel_changes: true,
+            allow_set_home: true,
+            use_global_time: false,
+            fixed_sun: false,
+            allow_voice: true,
+            allow_direct_teleport: false,
+            deny_anonymous: true,
+            deny_identified: false,
+            deny_transacted: false,
+            abuse_email_to_estate_owner: false,
+            block_dwell: false,
+            estate_skip_scripts: false,
+            reset_home_on_teleport: false,
+            tax_free: false,
+            public_access: true,
+            deny_minors: true,
+            allow_environment_override: false,
+            managers: Vec::new(),
+            users: Vec::new(),
+            groups: Vec::new(),
+            allowed_experiences: Vec::new(),
+            key_experiences: Vec::new(),
+            blocked_experiences: Vec::new(),
+            bans: Vec::new(),
+        }
+    }
+
+    /// The `DoDeny` factor the estate word reads: the pin's `GetEstateFlags`
+    /// (2360-2405) reads the `DenyAnonymous` and `DenyMinors` properties,
+    /// whose getters (EstateSettings.cs 156-159, 236-239) fold `DoDeny*`
+    /// (307-308) into the stored bits, and `EstateManagementModule.RegionLoaded`
+    /// (122-123) replaces the `true` initialisers with the negations of the
+    /// two `[EstateManagement]` ignore keys at region load. The shipped
+    /// `RegionServerDefaults.ini` 636-645 carries the section with both keys
+    /// commented out, so a stock region stores the bits and does not answer
+    /// them; a config without the section enforces (the module's field
+    /// initialisers, 60-61); and each factor folds its own key only —
+    /// `DoDenyAnonymous` from `IgnoreEstatePaymentAccessControl` (123). This
+    /// drives `region_info_model_for` over a stored row with both bits on and
+    /// the three config shapes, reading the word `estateupdateinfo`'s
+    /// parameter 3 carries; the fixture's two `DoDeny` rows measure the same
+    /// suppression on the pin's own property.
+    #[test]
+    fn the_estate_word_folds_the_deny_factor_the_config_carries() {
+        let stored = stored_deny_row();
+
+        // Stock: the section present, both keys absent, as the shipped ini
+        // carries them commented out.
+        let stock = estate_config("[EstateManagement]\nAllowRegionRestartFromClient=true\n");
+        let word = region_info_model_for(&stock, None, Some(&stored)).estate_flags();
+        assert_eq!(
+            word & (1 << 23),
+            0,
+            "a stock region does not answer the stored DenyAnonymous"
+        );
+        assert_eq!(
+            word & (1 << 30),
+            0,
+            "a stock region does not answer the stored DenyMinors"
+        );
+
+        // No section: the module's field initialisers keep both ignores
+        // false, so both stored bits are answered.
+        let bare = estate_config("");
+        let word = region_info_model_for(&bare, None, Some(&stored)).estate_flags();
+        assert_ne!(
+            word & (1 << 23),
+            0,
+            "without the section DenyAnonymous is answered"
+        );
+        assert_ne!(
+            word & (1 << 30),
+            0,
+            "without the section DenyMinors is answered"
+        );
+
+        // One key false and the other absent: each factor folds its own key,
+        // and the absent payment key keeps its `GetBoolean` default of true.
+        let mixed = estate_config("[EstateManagement]\nIgnoreEstateMinorAccessControl=false\n");
+        let word = region_info_model_for(&mixed, None, Some(&stored)).estate_flags();
+        assert_ne!(
+            word & (1 << 30),
+            0,
+            "IgnoreEstateMinorAccessControl=false answers DenyMinors"
+        );
+        assert_eq!(
+            word & (1 << 23),
+            0,
+            "an absent payment key still ignores DenyAnonymous"
+        );
     }
 
     /// `[Sounds] MaxDistance` and `RegionInfo.RegionHandle` reach the frame only

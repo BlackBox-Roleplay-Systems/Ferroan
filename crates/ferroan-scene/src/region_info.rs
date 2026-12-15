@@ -419,6 +419,21 @@ pub struct EstateInfo {
     pub public_access: bool,
     /// `DenyMinors` (235), default false. Sets `DenyAgeUnverified` (2398-2399).
     pub deny_minors: bool,
+    /// `DoDenyAnonymous` (EstateSettings.cs 308), the factor the
+    /// `DenyAnonymous` getter (156-159) folds into the stored bit: the
+    /// property answers `DoDenyAnonymous && m_DenyAnonymous`, and
+    /// `GetEstateFlags` (2385-2386) reads the property. The field starts at
+    /// its `true` initialiser and `EstateManagementModule.RegionLoaded`
+    /// (122-123) replaces it with the negation of the `[EstateManagement]`
+    /// `IgnoreEstatePaymentAccessControl` key at region load, so a stock
+    /// region — the shipped ini carries the key commented out (636-645) —
+    /// stores the bit and does not answer it. [`RegionInfoModel::estate_flags`]
+    /// applies the factor, and the region's `region_info_model_for` installs
+    /// the negation of `config.estate_ignore_anonymous`.
+    pub do_deny_anonymous: bool,
+    /// `DoDenyMinors` (EstateSettings.cs 307), the same factor for
+    /// `DenyMinors` (236-239), from `IgnoreEstateMinorAccessControl`.
+    pub do_deny_minors: bool,
     /// `EstateSkipScripts` (192), default false.
     pub estate_skip_scripts: bool,
 }
@@ -460,6 +475,11 @@ impl Default for EstateInfo {
             // `m_PublicAccess = true` (213).
             public_access: true,
             deny_minors: false,
+            // `DoDenyMinors = true` / `DoDenyAnonymous = true` (307-308),
+            // the state the fixture's `estateflags` rows measure in until
+            // `RegionLoaded` folds the config's ignores over them.
+            do_deny_anonymous: true,
+            do_deny_minors: true,
             estate_skip_scripts: false,
         }
     }
@@ -497,6 +517,12 @@ impl EstateInfo {
             tax_free: estate.tax_free,
             public_access: estate.public_access,
             deny_minors: estate.deny_minors,
+            // The stored row carries no `DoDeny*`: the pin's object keeps its
+            // `true` initialisers (EstateSettings.cs 307-308) until
+            // `RegionLoaded` folds the config's ignores in, which is the
+            // region's install step (`region_info_model_for`), not the row's.
+            do_deny_anonymous: true,
+            do_deny_minors: true,
             estate_skip_scripts: estate.estate_skip_scripts,
         }
     }
@@ -689,7 +715,10 @@ impl RegionInfoModel {
         if estate.estate_skip_scripts {
             flags |= bit::ESTATE_SKIP_SCRIPTS;
         }
-        if estate.deny_anonymous {
+        // 2385-2386: the `DenyAnonymous` property, not the field — the
+        // getter (156-159) folds `DoDenyAnonymous` (308, replaced by
+        // `RegionLoaded` 122-123) into the stored bit.
+        if estate.deny_anonymous && estate.do_deny_anonymous {
             flags |= bit::DENY_ANONYMOUS;
         }
         if estate.deny_identified {
@@ -708,8 +737,9 @@ impl RegionInfoModel {
         if estate.allow_voice {
             flags |= bit::ALLOW_VOICE;
         }
-        // 2398-2399: `DenyMinors` sets `DenyAgeUnverified`.
-        if estate.deny_minors {
+        // 2398-2399: `DenyMinors` sets `DenyAgeUnverified`, under the
+        // property (236-239) that folds `DoDenyMinors` (307) in.
+        if estate.deny_minors && estate.do_deny_minors {
             flags |= bit::DENY_AGE_UNVERIFIED;
         }
         if estate.allow_environment_override {
@@ -1278,6 +1308,31 @@ mod tests {
             flip(&mut model.estate);
             assert_eq!(model.estate_flags() ^ fresh, delta, "{name}'s delta row");
         }
+
+        // The two `DoDeny` factors and the fixture's last two `estateflags`
+        // rows: the getters (156-159, 236-239) answer `DoDeny* && m_Deny*`,
+        // and `RegionLoaded` (EstateManagementModule.cs 122-123) replaces
+        // the `true` initialisers (307-308) with the negations of the two
+        // ignore keys the shipped ini (636-645) comments out — so a stock
+        // region stores both bits and answers neither, which is what the
+        // rows measure with each factor off and its bit on. The region's
+        // production path folds the same two config keys in
+        // `region_info_model_for`; the main.rs test drives that mapping.
+        let mut suppressed = plain();
+        suppressed.estate.deny_anonymous = true;
+        suppressed.estate.deny_minors = true;
+        assert_eq!(
+            suppressed.estate_flags() ^ fresh,
+            (1 << 23) | (1 << 30),
+            "with the factors at their initialisers both stored bits answer"
+        );
+        suppressed.estate.do_deny_anonymous = false;
+        suppressed.estate.do_deny_minors = false;
+        assert_eq!(
+            suppressed.estate_flags() ^ fresh,
+            0,
+            "the two `DoDeny=false` rows: the factors suppress both stored bits"
+        );
 
         // The thirteen `RegionSettings` conditions `GetRegionFlags` reads and
         // `GetEstateFlags` does not: turning every one of them on leaves the

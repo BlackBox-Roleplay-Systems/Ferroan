@@ -1618,11 +1618,12 @@ public static class Program
 
     /// The word `estateupdateinfo`'s parameter 3 carries, on the real
     /// `EstateManagementModule.GetEstateFlags` over the real scene: the fresh
-    /// `EstateSettings` word, the sixteen defaults it is computed from, and
-    /// every one of them flipped to the other value with the bits the flip
-    /// moves. The bit values are the `OpenMetaverse.RegionFlags` enum of the
-    /// pinned 1.2.9 package, which is not readable from this host, so the rows
-    /// measure them rather than quote them.
+    /// `EstateSettings` word, the sixteen defaults it is computed from, every
+    /// one of them flipped to the other value with the bits the flip moves,
+    /// and the two `DoDeny` factor rows that measure the stock region's
+    /// suppressed word. The bit values are the `OpenMetaverse.RegionFlags`
+    /// enum of the pinned 1.2.9 package, which is not readable from this host,
+    /// so the rows measure them rather than quote them.
     static void EstateFlagsCases(List<string> cases, World world)
     {
         EstateSettings settings = new();
@@ -1641,6 +1642,30 @@ public static class Program
             SetMember(settings, name, before);
             cases.Add(
                 $"estateflags {name} -> fresh={fresh} flipped={flipped} delta={flipped ^ fresh}");
+        }
+        // The two `DoDeny` factors (EstateSettings.cs 307-308): the
+        // `DenyAnonymous` and `DenyMinors` getters (156-159, 236-239) fold
+        // them into the stored bits, and `EstateManagementModule.RegionLoaded`
+        // (122-123) replaces the initialisers with the negations of the two
+        // `[EstateManagement]` ignore keys. The shipped ini carries the
+        // section with both keys commented out (636-645), so a stock region
+        // runs with both factors false and stores the bits without answering
+        // them. The harness never calls `RegionLoaded`, so the rows above
+        // measure the initialisers; these two measure the stock state, each
+        // factor off with its stored bit on.
+        foreach ((string factor, string name) in new (string, string)[]
+        {
+            ("DoDenyAnonymous", "m_DenyAnonymous"),
+            ("DoDenyMinors", "m_DenyMinors"),
+        })
+        {
+            SetMember(settings, factor, false);
+            SetMember(settings, name, true);
+            uint suppressed = world.Estate.GetEstateFlags();
+            SetMember(settings, name, false);
+            SetMember(settings, factor, true);
+            cases.Add(
+                $"estateflags {factor}=false {name}=true -> fresh={fresh} flipped={suppressed} delta={suppressed ^ fresh}");
         }
     }
 

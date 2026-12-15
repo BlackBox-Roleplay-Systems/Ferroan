@@ -989,6 +989,8 @@ estateflags m_AbuseEmailToEstateOwner -> fresh=336756774 flipped=470974502 delta
 estateflags m_AllowVoice -> fresh=336756774 flipped=68321318 delta=268435456
 estateflags m_DenyMinors -> fresh=336756774 flipped=1410498598 delta=1073741824
 estateflags m_AllowEnviromentOverride -> fresh=336756774 flipped=336757286 delta=512
+estateflags DoDenyAnonymous=false m_DenyAnonymous=true -> fresh=336756774 flipped=336756774 delta=0
+estateflags DoDenyMinors=false m_DenyMinors=true -> fresh=336756774 flipped=336756774 delta=0
 stringtobytes empty -> len=0 text=
 stringtobytes ascii -> len=12 hex=457374617465204e616d6500
 stringtobytes trailing-nul -> len=3 hex=616200
