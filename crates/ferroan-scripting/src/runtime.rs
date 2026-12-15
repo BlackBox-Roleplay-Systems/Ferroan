@@ -103,6 +103,10 @@ use std::time::Instant;
 use uuid::Uuid;
 
 use crate::detect::DetectVars;
+// The record the tests below build to publish; the production side of this
+// module moves the array and never names one of its records.
+#[cfg(test)]
+use crate::detect::DetectRecord;
 use crate::scene::SessionId;
 
 /// The frozen clock's "not frozen" value. [`SharedClock::now_ms`] reads
@@ -570,6 +574,69 @@ mod tests {
         assert_eq!(runtime.runtime_s(id), Some(87.561f32));
         runtime.reset(id);
         assert_eq!(runtime.runtime_s(id), Some(0.0));
+    }
+
+    /// The published detect array follows its session the way the marks do
+    /// (Q494), and both of its retirement paths are calls the thread's own
+    /// teardown makes: [`SharedRuntime::forget`] from `close_faulted` and the
+    /// derez routes, [`SharedRuntime::clear`] from the command loop's closing
+    /// arm. So this asserts the removal rather than a second implementation of
+    /// it, with a bystander session beside each one: a frame reading a retired
+    /// session's records would answer a touch that ended, and a map that kept
+    /// them would grow with every session the region ever held.
+    #[test]
+    fn the_detect_array_follows_its_session() {
+        let runtime = frozen_runtime(1_000_000);
+        let a = SessionId::Item(Uuid::from_u128(494_001));
+        let b = SessionId::Rez(7);
+        assert_eq!(
+            runtime.detect(a),
+            None,
+            "a session that published nothing answers none"
+        );
+        runtime.publish_detect(
+            a,
+            DetectVars::one(DetectRecord {
+                key: "00000000-0000-0000-0000-000000000494".to_owned(),
+                ..DetectRecord::default()
+            }),
+        );
+        runtime.publish_detect(b, DetectVars::empty());
+        assert_eq!(runtime.detect(a).expect("the array").len(), 1);
+        assert!(
+            runtime.detect(b).expect("the array").is_empty(),
+            "an empty publication is an entry of its own and not an absence"
+        );
+        runtime.forget(a);
+        assert_eq!(
+            runtime.detect(a),
+            None,
+            "forget left the retired session's records standing"
+        );
+        assert!(
+            runtime.detect(b).expect("the array").is_empty(),
+            "forget took a bystander's array out with it"
+        );
+        // The id comes back as a new session, and what it answers is what its
+        // own drive published: the key differs from the retired session's, so
+        // a stale entry would answer the old record instead of none.
+        runtime.publish_detect(
+            a,
+            DetectVars::one(DetectRecord {
+                key: "00000000-0000-0000-0000-000000000495".to_owned(),
+                ..DetectRecord::default()
+            }),
+        );
+        let admitted = runtime.detect(a).expect("the re-admitted array");
+        assert_eq!(admitted.len(), 1);
+        assert_eq!(
+            admitted.key(0),
+            "00000000-0000-0000-0000-000000000495",
+            "the re-admitted id answers the retired session's record"
+        );
+        runtime.clear();
+        assert_eq!(runtime.detect(a), None, "clear left the records standing");
+        assert_eq!(runtime.detect(b), None, "clear left the records standing");
     }
 
     /// An id with no mark answers `None` on every read, and `forget` and
