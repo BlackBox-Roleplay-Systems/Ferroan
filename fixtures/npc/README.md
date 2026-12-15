@@ -4,8 +4,9 @@ The output of [tools/npc-oracle](../../tools/npc-oracle/README.md) on Pin10
 `7dbaf74dd6d4c520d31875b7e37a31fade29323a`: the configuration verdicts Q627
 compares against, the create, appearance and delete verdicts Q628 compares
 against, the move, sit and stand verdicts Q629 compares against, the
-bot-session verdicts Q631 compares against, and the say, shout and whisper
-verdicts Q630 compares against. The stack is .NET 10 (no patch
+bot-session verdicts Q631 compares against, the say, shout and whisper
+verdicts Q630 compares against, and the bot navigation and follow
+verdicts Q634 compares against. The stack is .NET 10 (no patch
 recorded, see below), Nini
 0.9.2.16 and OpenMetaverse 1.2.9; the first lines of every file here record the
 pin, the two packages and the sender.
@@ -56,8 +57,9 @@ from a `>=`.
 `digest.txt` is the lowercase hex SHA-256 of `config.txt`'s text plus a
 newline, `create-digest.txt` the same of `create.txt`,
 `move-sit-stand-digest.txt` the same of `move-sit-stand.txt`,
-`session-digest.txt` the same of `session.txt` and `say-digest.txt` the same of
-`say.txt`. The fixtures record
+`session-digest.txt` the same of `session.txt`, `say-digest.txt` the same of
+`say.txt` and `navigation-digest.txt` the same of `navigation.txt`. The
+fixtures record
 no runtime line on purpose: neither a Nini read nor the module's field
 assignment nor a create verdict consults a runtime table, so a .NET 10 patch
 change alters no byte and `verify` stays green across one. The run is
@@ -129,6 +131,39 @@ persistence notification, the velocity and the move-stop count. As everywhere
 else here, every value the pin draws is recorded as a relation, never as a
 value.
 
+`navigation.txt` is Q634's: thirty-two scenarios that run the pinned
+`BotManager`'s navigation and follow doors — `SetBotNavigationPoints` (620–647),
+`StartFollowingAvatar` (1082–1105) and the 500 ms poll's `NavPollTick`
+(749–837) — with the module's `MoveToTarget` (246–272) and `StopMoveToTarget`
+(274–292) under them, over the Q631 doubles extended with the doubled
+`ScenePresence` constructor's `AbsolutePosition = ControllingClient.StartPos`
+copy (`ScenePresence.cs` 1226–1227, without which every bot sits at the origin)
+and the group's `TestIntersection` fallthrough to an empty intersection
+(`SceneObjectGroup.cs` 2415–2460). Each stage records the record's navigation
+state — the points and the mode list, the pin's never-set list as `-1`, the
+index, the in-flight and waiting flags, the hold deadline as a relation, the
+current target and the resolved teleport-after milliseconds — the follow state
+(the target as relations, the lost and at-avatar flags, the jump counter, the
+resolved option group, the offset and the three distances) and the move the
+module received: its call count, the four arguments each on its own line, and
+the stop's call count. The pin's own timer is stopped by reflection and
+`NavPollTick` fired through `MethodInfo`, so a scenario drives exactly the
+polls it records; the wait stages hold a deadline in the future, and the zero,
+negative and NaN holds expire at the next poll. The extreme hold records its
+deadline far below the door's own reading — the pin's cast saturates past the
+range of long and its unchecked sum wraps — and the NaN hold's two deadline
+flags record `Math.Max(0f, X)` answering the zero seconds. The option's cast
+stages record the pin's whole past-int32 answers — MaxValue, MinValue, and
+zero for a NaN float — which Rust's `as` gives identically (docs/found/Q634.md). The jump scenarios block the climb
+with a group whose fixed intersection answers the doubled `TestIntersection`,
+set the doubled presence's `IsColliding` and `Appearance.AvatarHeight` and
+record the impulse the pin's actor would raise — a no-op on Ferroan's stand-in
+(docs/found/Q634.md). The sight scenario's zero-scale intersection records a
+part neither side's storage can hold: Ferroan's admission clamps it to the
+0.001 m nonphysical floor and the pin's load path would too, so the frame test
+skips that stage and `the_sight_height_test_is_strict` covers the strict
+comparison at the height the oracle sets.
+
 The Rust side compares against these files, never a Ferroan round trip:
 `npc_verdicts_match_the_npc_oracle` in `crates/ferroan-region/src/config.rs`
 runs every resolvable section through the `[NPC]` resolver and compares
@@ -152,12 +187,15 @@ attachments door order, and the sit and stand poses) is in
 runs the other nineteen scenarios through the Ferroan doors and compares every
 recorded verdict that has a counterpart. Two scenarios are not reproduced —
 `create-child-owner-service`, which needs an avatar-service door Ferroan does not
-hold, and `create-no-scene`, which needs a manager holding no region — and ten
+hold, and `create-no-scene`, which needs a manager holding no region — and nine
 keys of the nineteen have no counterpart: `reason`, `circuits`,
 `record_scene_is_the_region`, the three `persistence_notified` keys,
-`velocity_zeroed`, `velocity_untouched`, `reset_move_calls` and `kill_calls`.
-Each is skipped where it sits with the reason, and the doc comment on the test
-lists all ten. Three further keys are not looked up and are not among the ten:
+`velocity_zeroed`, `reset_move_calls` and `kill_calls`. `velocity_untouched`
+was Q631's tenth skip and Q634 made it comparable: the stop the remove door
+runs past the gate now writes the pose, and the test sets the velocity before
+the refused remove so the untouched pose is observable. Each key is skipped
+where it sits with the reason, and the doc comment on the test lists all nine.
+Three further keys are not looked up and are not among the nine:
 `npc_door_deleted`, which the test asserts directly from Ferroan's own delete,
 and `service_asks` and `service_asked_for_the_owner`, which sit in
 `create-child-owner-service`, the scenario that is not reproduced.
@@ -184,8 +222,15 @@ module route. Every key of the eighteen is compared by
 line: `say-empty-text` reads the recorded channel, type and empty text, and
 `say-record-without-presence` reads the channel, type, text and byte length the
 module handed an avatar whose presence is gone.
+`navigation_verdicts_match_the_navigation_oracle` in `crates/ferroan-scene/src/frame.rs`
+does the same for `navigation.txt`, its skip list on the test naming the counts,
+the raw flight arguments, the impulses, the deadlines, the dictionaries and the
+one stage the clamp removes; six dedicated tests beside it cover the waypoint
+bound at the door, the frame tick's poll hook, the strict sight height, the
+runtime layer the sight walk reads, the extreme hold's wrapped deadline and
+the follow step's map extent.
 The findings
 these rows recorded are [docs/found/Q627.md](../../docs/found/Q627.md),
 [docs/found/Q628.md](../../docs/found/Q628.md), [docs/found/Q629.md](../../docs/found/Q629.md),
-[docs/found/Q631.md](../../docs/found/Q631.md) and
-[docs/found/Q630.md](../../docs/found/Q630.md).
+[docs/found/Q631.md](../../docs/found/Q631.md), [docs/found/Q630.md](../../docs/found/Q630.md) and
+[docs/found/Q634.md](../../docs/found/Q634.md).

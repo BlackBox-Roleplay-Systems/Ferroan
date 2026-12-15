@@ -41,7 +41,7 @@ pub use arrival::{
 };
 pub use caps::{
     CapAnswer, CapExchange, CapGrantSet, CapService, CapTarget, CapsError, CapsRegistry,
-    CapsServer, UploaderRoutes,
+    CapsServer, SeedFlags, UploaderRoutes,
 };
 pub use chat::{AudienceSource, ChatAudience, ChatListener, deliver_npc_chat, deliver_script_say};
 pub use circuit::{
@@ -56,7 +56,9 @@ pub use entity_feed::{
     agent_alert_message, alert_message, avatar_animation, blue_box_message, coarse_update,
     kill_packets, triggered_sound,
 };
-pub use estate_owner_message::SetRegionInfoMessage;
+pub use estate_owner_message::{
+    SetRegionInfoMessage, TerrainHeightsMessage, TerrainTextureMessage,
+};
 pub use event_queue::EventQueueError;
 pub use handshake::{HandshakeConfig, StoredHandshake};
 pub use names::{
