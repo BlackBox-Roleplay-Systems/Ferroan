@@ -96,10 +96,11 @@ const DEFAULT_MIME: &str = "text/html;charset=UTF-8";
 /// Ferroan's bound, not the pin's, on each of the six text strings the body
 /// writes into the parcel — `name`, `description`, `media_desc`, `media_type`,
 /// `media_url` and `music_url` — so one edit stores at most 6144 bytes of
-/// parcel text inside the 8 MiB body cap ([docs/LIMITS.md](../../../docs/
-/// LIMITS.md)'s `parcel.cap-text`). The refusal reports the id, answers the
-/// pin's bad request and leaves the stored parcel untouched, as
-/// `region.object-media-update-bytes` does for the media write.
+/// parcel text inside the 8 MiB body cap
+/// ([docs/LIMITS.md](../../../docs/LIMITS.md)'s `parcel.cap-text`). The
+/// refusal reports the id, answers the pin's bad request and leaves the
+/// stored parcel untouched, as `region.object-media-update-bytes` does for
+/// the media write.
 const CAP_TEXT_LIMIT: usize = 1024;
 
 /// Answers the `ParcelPropertiesUpdate` cap for one region.

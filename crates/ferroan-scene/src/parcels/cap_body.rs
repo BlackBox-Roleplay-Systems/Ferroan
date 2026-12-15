@@ -97,7 +97,7 @@
 //!
 //! # Divergences
 //!
-//! [docs/found/Q660.md](../../../docs/found/Q660.md) records the two this
+//! [docs/found/Q660.md](../../../../docs/found/Q660.md) records the two this
 //! file does not reproduce: `AsString` over a `URI` answers the text as
 //! supplied, while the pin's answers an absolute URI's canonicalized
 //! `AbsoluteUri`, and `AsString` over a tied real breaks the tie the other
