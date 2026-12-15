@@ -51,6 +51,15 @@ use crate::jolt_config::{self, BasicForces, JoltLoad};
 use crate::native::{NativeError, PhysicsSystem, RegionScene, SceneBodyState, SceneSettings};
 use crate::substep::SubstepAccumulator;
 
+/// The step-up gate read-out as a plain tuple — verdict, character position,
+/// ground state, ground body id, supported flag. Q148's test-only plumbing:
+/// `Physics::scene_character_step_up_gate` destructures the `GateReadout` in
+/// the native module into this, so the test type never leaves that module.
+/// The alias is the name clippy's `type_complexity` asks for on the method's
+/// signature; it is private and `#[cfg(test)]`, and no struct crosses.
+#[cfg(test)]
+type StepUpGateReadout = (bool, [f32; 3], u8, u32, bool);
+
 /// Drop start `(128, 128, 30.5)`. `fixtures/jolt-record/drop`.
 const STOCK_START: [f32; 3] = [128.0, 128.0, 30.5];
 /// Half extent of the 1 m drop box (`Harness.cs` `AddBox` size `(1, 1, 1)`).
@@ -1130,6 +1139,38 @@ impl Physics {
         handle: u32,
     ) -> Result<Option<(f32, f32, bool)>, NativeError> {
         self.with_scene(move |scene| Ok(scene.read_character_mass(handle)))
+    }
+
+    /// Test read-out: the step-up gate's verdict for one character at one
+    /// explicit velocity and dt, without stepping (3255-3281, the call the
+    /// step makes at 4246), or `None` when the scene holds no such character.
+    /// The read-out is destructured into a plain tuple — verdict, character
+    /// position, ground state, ground body id, supported flag — the same way
+    /// as the two reads above, so the test type `GateReadout` never leaves
+    /// the native module. Q148's loose-gate probe reflects the pin's own
+    /// `LooseObjectInStep` (`avatar-loose-gate.txt`), so the recording's case
+    /// lines compare against what the port's gate really computed instead of
+    /// against a second derivation of 3255-3281 inside the test.
+    #[cfg(test)]
+    pub fn scene_character_step_up_gate(
+        &self,
+        handle: u32,
+        velocity: [f32; 3],
+        dt: f32,
+    ) -> Result<Option<StepUpGateReadout>, NativeError> {
+        self.with_scene(move |scene| {
+            Ok(scene
+                .read_character_step_up_gate(handle, velocity, dt)
+                .map(|read| {
+                    (
+                        read.verdict,
+                        read.position,
+                        read.ground_state,
+                        read.ground,
+                        read.supported,
+                    )
+                }))
+        })
     }
 
     /// `RemoveCharacter` (3760): the query marker, the controller and the

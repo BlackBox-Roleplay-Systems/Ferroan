@@ -8,11 +8,12 @@
 //   Source/OpenSim.Region.PhysicsModules.Jolt.Backend/JoltPhysicsBackend.cs
 //   (CreateCharacter 3024-3138, IsFinite/IsUsable 2033-2041,
 //   SupportRadiusOf 3170, MakeCharacterSettings 3172-3183,
-//   BuildStandingCapsule 3744-3758, RemoveCharacter 3760-3793,
-//   SetCharacterMovement 3954-3966, ApplyPushes 4031-4062,
-//   StepCharacter 4102-4319, SetClear 4335-4343,
-//   SetCharacterBuoyancy 4428-4434, the Step phase 1 at 5131-5147
-//   and the record at 5530-5589),
+//   LooseObjectInStep 3255-3281, BuildStandingCapsule 3744-3758,
+//   RemoveCharacter 3760-3793, SetCharacterMovement 3954-3966,
+//   ApplyPushes 4031-4062, StepCharacter 4102-4319, SetClear 4335-4343,
+//   SetCharacterBuoyancy 4428-4434, DefaultCollideSettings 4734-4745,
+//   OverlapBox 4776-4799, CollectUniqueBodies 4894-4912, the Step phase 1
+//   at 5131-5147 and the record at 5530-5589),
 //   KanikaBreed/OpenSim-Tranquillity at
 //   41f18f983bb2bfc82e033fed410d361ba57d5aa4.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors.
@@ -78,15 +79,53 @@
 //! the strike path 3630-3645 is a later row's) — stays untouched by every
 //! step.
 //!
+//! Q148 (P3.14b) adds the step-up gate's sweep and six more recordings.
+//! `LooseObjectInStep` (3255-3281) is ported as `loose_object_in_step`, over
+//! an `OverlapBox` query (4776-4799) of its own: the box's own convex
+//! radius, no wake margin, Jolt's default collide settings (4734-4745), the
+//! Dynamic filter, and the eight-body cap in first-hit order
+//! (`CollectUniqueBodies` 4894-4912). The step reads it at 4246, and
+//! `the_step_turns_the_step_up_off_for_a_loose_box` closes the wiring: a
+//! dynamic box in the feet path hands the controller zero step-up and a
+//! static box in the same place the descriptor's step height.
+//! `avatar-platform.txt` and `avatar-platform-drop.txt` are the harness's
+//! own platform scenarios: the avatar stands on the fixed 4 x 4 x 0.5 m box
+//! whose top is 3 m above the course at (170, 60), and a second arrives 3 m
+//! above that box, falls and lands on it — the same `StepCharacter` path with
+//! a prim as the ground. `avatar-stand-15.txt` and `avatar-stand-60.txt` run
+//! the harness's stand at 15 and 60 degrees: inside the descriptor's
+//! MaxSlopeAngle (50 degrees) the ground hold answers and the avatar neither
+//! creeps nor moves; outside it the ground state is OnSteepGround, gravity
+//! resumes (4205) and collide-and-slide sends it down the face to the flat,
+//! where the step's zeroed horizontal intent and the hold stop it.
+//! `avatar-stairs.txt` is the oracle's own staircase — three fixed boxes, two
+//! 0.3 m risers inside the StepHeight (0.45) and a wall whose 0.6 m riser is
+//! over it: the avatar steps up the two treads and is stopped at the wall's
+//! face, asked velocity still the walk and reported velocity gone.
+//! `avatar-loose-gate.txt` is a backend-direct probe of the pin's private
+//! method itself, reflected and asked at ten cases over a settled character:
+//! the dynamic box in the feet path is the one true verdict, and each of the
+//! nine false ones removes a term — the ground state, the Dynamic filter, the
+//! reach, the lateral and vertical extents, the swept floor's lift, the speed
+//! floor, the record's motion, the Flying flag. The recording's case lines
+//! compare against the port's own gate read-out, `read_character_step_up_gate`,
+//! so a term wrong in the port answers where the pin answers, and the
+//! trajectory half of "the avatar does not step up onto the loose object" —
+//! the box being pushed and moved out of the capsule — is the contact row's
+//! mechanism (P3.14c, Q149).
+//!
 //! Paths these recordings cannot reach are left to their own rows. Each
 //! is provably inert here because the state it reads has no writer in this
 //! port, and the scene holds no body that could produce it:
 //!   - the contact listener, `WireCharacter`, `NoteCharacterBodyContact`,
 //!     `FinishCharacterContacts`, `CarriedVelocity` and the loose-object
-//!     handling (the contact row, P3.3f): the only contact an avatar here
-//!     takes is the terrain's, which is not loose, so `CarriedVelocity` is
-//!     null, `LooseObjectInStep` finds no dynamic body to step onto and the
-//!     step-up stays on;
+//!     handling's push half (the contact row, P3.14c): the gate's sweep is
+//!     ported (Q148) and answers in a scene with dynamic bodies, but
+//!     `LooseAtSide` has no writer here, the controller's contact settings
+//!     stay Jolt's defaults, and no scenario recording places a dynamic body
+//!     an avatar meets, so the step-up stays on in every recorded step; the
+//!     loose object's own motion — the push, `MoveOutOfCapsule` and the
+//!     strike — is that row's mechanism;
 //!   - `SweepCharacterAgainstSensors` (the sensor rows): the scene holds no
 //!     sensor;
 //!   - `StrikeAvatarsInTheWay` and `UpdateCastBySpeed` (the avatar rows):
@@ -125,11 +164,12 @@
 //! listener it gates.
 
 use super::{
-    INVALID_BODY, LAYER_AVATAR, LAYER_QUERY, NativeError, RegionScene, identity_quat,
-    quarter_turn_x, system_lock, zero_vec,
+    INVALID_BODY, LAYER_AVATAR, LAYER_DYNAMIC, LAYER_QUERY, NativeError, RegionScene,
+    convex_radius, identity_quat, native_vec, quarter_turn_x, system_lock, zero_vec,
 };
 use crate::character::{MarkerDesc, at_least, lesser};
 use oxijolt_sys::*;
+use std::os::raw::c_void;
 use std::sync::atomic::AtomicU32;
 
 /// `PushStrengthBaseNewtons` (714): the descriptor's push strength scales to
@@ -206,6 +246,24 @@ pub struct SceneCharacterState {
     pub user_data: u32,
 }
 
+/// The loose-gate probe's read-out (Q148): the step-up gate's verdict for one
+/// character at one explicit velocity and dt, with the controller state the
+/// gate read — the position bits, the ground state, the ground body id and
+/// the supported flag — so a recording's case lines compare against what the
+/// port's gate really saw and not against a second derivation of 3255-3281
+/// inside the test.
+#[cfg(test)]
+pub struct GateReadout {
+    pub verdict: bool,
+    pub position: [f32; 3],
+    /// `JPH_GroundState`: 0 OnGround, 1 OnSteepGround, 2 NotSupported,
+    /// 3 InAir.
+    pub ground_state: u8,
+    /// The ground body's Jolt body id, the controller's `GroundBodyId`.
+    pub ground: u32,
+    pub supported: bool,
+}
+
 /// One character: the controller, the two shapes it references, its query
 /// marker, and the `JoltCharacterRecord` fields (5530) `StepCharacter`
 /// reads. The tuning fields the step does not read stay with the descriptor
@@ -247,6 +305,12 @@ pub(crate) struct CharacterEntry {
     /// descriptor the lift's law produces carries `CapsuleFromSize`'s own
     /// floors, as the C# instance's capsule does.
     pub(crate) stand_half: f32,
+    /// `JoltCharacterRecord.CapsuleHalfHeight` and `CapsuleRadius`
+    /// (`JoltPhysicsBackend.cs` 3070-3071): the descriptor's own values, the
+    /// record's unclamped copy. The step-up gate's sweep reads the pair to
+    /// find the avatar's feet (3264-3265), as it reads `rec.StepHeight` (Q148).
+    pub(crate) capsule_half_height: f32,
+    pub(crate) capsule_radius: f32,
     pub(crate) user_data: u32,
     /// Test read-out only: the `ExtendedUpdateSettings` the last step handed
     /// `CharacterVirtual.ExtendedUpdate`, or `None` before the first step.
@@ -444,6 +508,8 @@ impl RegionScene {
                 loose_at_side: false,
                 buoyancy: 0.0,
                 stand_half: desc.half_height + desc.radius,
+                capsule_half_height: desc.half_height,
+                capsule_radius: desc.radius,
                 user_data: desc.user_data,
                 #[cfg(test)]
                 last_extended: None,
@@ -803,6 +869,132 @@ impl RegionScene {
         self.removed_ids.clear();
     }
 
+    /// `LooseObjectInStep` (3255-3281): whether a loose object — a dynamic
+    /// body other than the character's own ground — lies in the box the
+    /// avatar's feet sweep this step, below its step height: the level
+    /// velocity's reach plus Jolt's 0.1 m predictive contact distance, the
+    /// capsule's radius around it, and the step height tall, lifted 0.05 m
+    /// off the feet. The step-up gate at 4246 reads it: an avatar whose feet
+    /// path holds a loose object does not step up onto it — the comment at
+    /// 4242-4245 names the three-times-speed flip-over a step-up onto a light
+    /// box caused — it pushes it instead. The push and the move-out are the
+    /// contact row's mechanism (P3.14c, Q149); until that row lands, the
+    /// gate's answer decides `WalkStairsStepUp` and nothing else.
+    ///
+    /// The ground exclusion (3273: a found body that is the character's own
+    /// ground is skipped) is defensive here as it is there: the sweep's floor
+    /// is 0.05 m above the feet and a body the avatar stands on has its top
+    /// at the feet, so no ground body reaches the sweep. The layer is checked
+    /// twice as the pin checks it twice — the collector's filter is the live
+    /// one, and a held body's native layer is its record's layer
+    /// (`note_sensor_destroyed`'s note) — so the loop reads the motion the
+    /// held record carries and skips the ground.
+    fn loose_object_in_step(&self, index: usize, velocity: [f32; 3], dt: f32) -> bool {
+        let entry = &self.characters[index];
+        let ch = entry.character;
+        // `level` zeroes the vertical lane (3257): a falling or climbing
+        // avatar's vertical motion never reaches the sweep.
+        let level = [velocity[0], velocity[1], 0.0];
+        let speed = length(level);
+        // SAFETY:
+        // Ownership: `ch` is this entry's controller, alive until
+        // `remove_character` or `Drop`; the read touches no other state.
+        // Lifetime: the getter copies one enum out; no pointer escapes.
+        // Threading: the caller holds `system_lock`, so no step runs during
+        // the reads.
+        // Bounds: one controller of this scene.
+        let ground_state = unsafe { JPH_CharacterBase_GetGroundState(base(ch)) };
+        if entry.flying || speed < 0.01 || ground_state != JPH_GroundState_OnGround {
+            return false;
+        }
+        let dir = [level[0] / speed, level[1] / speed, 0.0];
+        let reach = speed * dt + 0.1;
+        let pos = position_of(ch);
+        let feet = pos[2] - entry.capsule_half_height - entry.capsule_radius;
+        let r = entry.capsule_radius;
+        let from = [pos[0], pos[1], 0.0];
+        let to = [from[0] + dir[0] * reach, from[1] + dir[1] * reach, 0.0];
+        let center = [
+            (from[0] + to[0]) * 0.5,
+            (from[1] + to[1]) * 0.5,
+            feet + 0.05 + entry.step_height * 0.5,
+        ];
+        let half = [
+            (to[0] - from[0]).abs() * 0.5 + r,
+            (to[1] - from[1]).abs() * 0.5 + r,
+            entry.step_height * 0.5,
+        ];
+        // `OverlapBox` (4776-4799) at the Dynamic filter. The identity
+        // orientation the pin passes is usable (2037), and the centre and the
+        // half-extents are finite whenever the controller's position and the
+        // velocity are: the create refuses a non-finite descriptor and
+        // `set_character_movement` refuses a non-finite intent, and the pushes
+        // fold into finite velocities. The sweep answers empty on a
+        // non-finite input, as the pin's guard does.
+        let found = loose_object_sweep(self.system, center, half);
+        // SAFETY:
+        // Ownership: `ch` is this entry's controller; the read touches no
+        // other state.
+        // Lifetime: the getter copies one id out.
+        // Threading: the caller holds `system_lock`.
+        // Bounds: one controller of this scene; one id the system issued.
+        let ground = unsafe { JPH_CharacterBase_GetGroundBodyId(base(ch)) };
+        for id in found {
+            if id == ground {
+                continue;
+            }
+            if self.find_held(id).is_some_and(|held| held.dynamic()) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Test read-out: the step-up gate's verdict for one character at an
+    /// explicit velocity and dt, without stepping (3255-3281, the call the
+    /// step makes at 4246). The loose-gate probe's Rust half (`avatar-loose-
+    /// gate.txt`) calls this between heartbeats and compares the verdict, and
+    /// the controller state the gate read, against the pin's own
+    /// `LooseObjectInStep` answers — the only way a recording of a private
+    /// method's verdicts can be met by what the port really computes.
+    #[cfg(test)]
+    pub(crate) fn read_character_step_up_gate(
+        &self,
+        handle: u32,
+        velocity: [f32; 3],
+        dt: f32,
+    ) -> Option<GateReadout> {
+        let _guard = system_lock();
+        let index = self
+            .characters
+            .iter()
+            .position(|entry| entry.handle == handle)?;
+        let entry = &self.characters[index];
+        let ch = entry.character;
+        // SAFETY:
+        // Ownership: `ch` is this entry's controller, alive until
+        // `remove_character` or `Drop`; the reads touch no other state.
+        // Lifetime: the getters copy out; no pointer escapes.
+        // Threading: this read-out holds `system_lock`, so no step runs
+        // during the reads.
+        // Bounds: one controller of this scene.
+        let (position, ground_state, ground, supported) = unsafe {
+            (
+                position_of(ch),
+                JPH_CharacterBase_GetGroundState(base(ch)),
+                JPH_CharacterBase_GetGroundBodyId(base(ch)),
+                JPH_CharacterBase_IsSupported(base(ch)),
+            )
+        };
+        Some(GateReadout {
+            verdict: self.loose_object_in_step(index, velocity, dt),
+            position,
+            ground_state: ground_state as u8,
+            ground,
+            supported,
+        })
+    }
+
     /// `StepCharacter` (4102), the walk branch and everything after it that
     /// the recordings can reach. The caller holds `system_lock`.
     fn step_character(&mut self, index: usize, dt: f32) {
@@ -914,9 +1106,12 @@ impl RegionScene {
         }
         entry.step_velocity = new_vel;
         entry.jump_requested = false;
-        // The Z-up remap of the stair settings (4242-4254). The step-up stays
-        // on: `LooseAtSide` has no writer here and `LooseObjectInStep` finds
-        // no dynamic body in a scene with none. The pin hands the flying
+        // The Z-up remap of the stair settings (4242-4254), behind the
+        // step-up gate (4246): `LooseAtSide` — no writer here yet, the
+        // contact row writes it — and `LooseObjectInStep`'s sweep, which
+        // Q148 wires: a dynamic box in the feet path turns the step-up off
+        // and the avatar pushes it instead, the push being the contact row's
+        // mechanism (P3.14c). The pin hands the flying
         // avatar the stick-to-floor sweep too (4249: `rec.Flying || gz < 0f`;
         // `hovering` has no writer here, so the pin's `!hovering` term is
         // always true). Jolt runs the sweep only when the character leaves
@@ -927,9 +1122,13 @@ impl RegionScene {
         // effect in this port; its value is the one the test read-out below
         // returns, so a term wrong in any of the three ways the battery names
         // fails the recordings rather than passing beside them.
-        let step_up = !entry.loose_at_side;
-        let stick = entry.flying || gz < 0.0;
-        let ext = extended_update(entry.step_height, step_up, stick);
+        //
+        // The gate reads the record through the scene's own tables, so it
+        // runs on the index while the entry borrow above has ended.
+        let step_up =
+            !self.characters[index].loose_at_side && !self.loose_object_in_step(index, new_vel, dt);
+        let stick = self.characters[index].flying || gz < 0.0;
+        let ext = extended_update(self.characters[index].step_height, step_up, stick);
         // What the controller is about to be handed, kept for the test
         // read-out: the very binding the call below passes. The pin builds
         // these settings as a local at 4250 and stores none, so without this
@@ -939,13 +1138,13 @@ impl RegionScene {
         // the term.
         #[cfg(test)]
         {
-            entry.last_extended = Some(ext);
+            self.characters[index].last_extended = Some(ext);
         }
         // A flying avatar has no weight to give (4256-4262).
-        let character_mass = if entry.flying {
+        let character_mass = if self.characters[index].flying {
             FLYING_CHARACTER_MASS
         } else {
-            entry.mass
+            self.characters[index].mass
         };
         // SAFETY:
         // Ownership: `ch`, the settings struct and the body interface are
@@ -1003,7 +1202,9 @@ impl RegionScene {
                 displacement[2] / dt,
             ];
             let mut cleared = false;
-            if entry.placed && length(displacement) > length(new_vel) * dt + PLACED_SET_OUT_SLACK {
+            if self.characters[index].placed
+                && length(displacement) > length(new_vel) * dt + PLACED_SET_OUT_SLACK
+            {
                 moved = [0.0; 3];
                 let set_out = [
                     displacement[0] - new_vel[0] * dt,
@@ -1012,8 +1213,8 @@ impl RegionScene {
                 ];
                 cleared = set_clear(ch, set_out);
             }
-            entry.moved_velocity = [moved[0], moved[1], moved[2] + late];
-            entry.placed = false;
+            self.characters[index].moved_velocity = [moved[0], moved[1], moved[2] + late];
+            self.characters[index].placed = false;
             // Where it stands is found again where it was left, after a
             // set-out (4312-4318).
             if cleared {
@@ -1118,6 +1319,108 @@ fn apply_pushes(
     }
     entry.push = [after[0], after[1], 0.0];
     [vel[0] + after[0], vel[1] + after[1], after[2]]
+}
+
+/// The gate sweep's body cap: the pin's `stackalloc BodyId[8]` (3269) and
+/// `CollectUniqueBodies`'s stop at the caller's buffer capacity
+/// (4894-4912).
+const GATE_SWEEP_CAP: usize = 8;
+
+/// The gate sweep's collector: the distinct Dynamic-layer bodies of one
+/// synchronous query, in first-hit order, capped at [`GATE_SWEEP_CAP`]. The
+/// pin's query filter drops the other layers and this collector drops them
+/// the same way; a body the scene does not hold cannot be found — every body
+/// of this scene is in `prims` or `more_bodies`, and the terrain and the
+/// markers are not on the Dynamic layer — so the cap keeps the pin's first
+/// eight, in the pin's order.
+struct GateHits {
+    bodies: *mut JPH_BodyInterface,
+    ids: Vec<u32>,
+}
+
+unsafe extern "C" fn gate_hit(
+    context: *mut c_void,
+    hit: *const oxijolt_sys::JPH_CollideShapeResult,
+) -> f32 {
+    // SAFETY: `loose_object_sweep` exclusively lends the stack collector for
+    // this synchronous call on the owner thread. Jolt owns one valid result
+    // and its live body ID for this callback. The no-lock interface belongs
+    // to the same idle system.
+    let (hits, id, layer) = unsafe {
+        let hits = &mut *context.cast::<GateHits>();
+        let id = (*hit).bodyID2;
+        let layer = oxijolt_sys::JPH_BodyInterface_GetObjectLayer(hits.bodies, id);
+        (hits, id, layer)
+    };
+    if hits.ids.len() < GATE_SWEEP_CAP && layer == LAYER_DYNAMIC && !hits.ids.contains(&id) {
+        hits.ids.push(id);
+    }
+    if hits.ids.len() == GATE_SWEEP_CAP {
+        -f32::MAX
+    } else {
+        f32::MAX
+    }
+}
+
+/// The gate's `OverlapBox` query (4776-4799) at the Dynamic filter: the
+/// distinct Dynamic-layer bodies overlapping the box at `center` with
+/// `half` extents, in first-hit order, up to eight. Unlike
+/// `overlap_dynamic_bodies` the extents are the caller's own — no wake
+/// margin grows them — and the answer keeps first-hit order instead of
+/// sorting, as `CollectUniqueBodies` does. The collision settings are Jolt's
+/// own defaults, which are the pin's `DefaultCollideSettings` values
+/// (4734-4745): the 1e-4 tolerances, the zero separation distance, the
+/// active-edge and back-face modes. The orientation is the identity the pin
+/// passes (3270), usable by construction (2037).
+fn loose_object_sweep(
+    system: *mut JPH_PhysicsSystem,
+    center: [f32; 3],
+    half: [f32; 3],
+) -> Vec<u32> {
+    if !center.iter().all(|n| n.is_finite()) || !half.iter().all(|n| n.is_finite()) {
+        return Vec::new();
+    }
+    let mut transform = std::mem::MaybeUninit::uninit();
+    let mut settings = std::mem::MaybeUninit::uninit();
+    // SAFETY: this caller holds the system and owns the temporary shape
+    // reference, released after the synchronous query. Jolt initializes both
+    // local outputs. The owner thread runs between updates, and the query and
+    // collector cannot outlive this call. The extents are the sweep's own
+    // finite half-extents of a capsule geometry, the collector stores at most
+    // the eight ids the pin's stack buffer holds, and the body interface is
+    // the system's own no-lock one for this idle moment.
+    unsafe {
+        let shape = JPH_BoxShape_Create(&native_vec(half), convex_radius(half));
+        if shape.is_null() {
+            return Vec::new();
+        }
+        let mut hits = GateHits {
+            bodies: JPH_PhysicsSystem_GetBodyInterfaceNoLock(system),
+            ids: Vec::with_capacity(GATE_SWEEP_CAP),
+        };
+        JPH_RMat4_RotationTranslation(
+            transform.as_mut_ptr(),
+            &identity_quat(),
+            &native_vec(center),
+        );
+        JPH_CollideShapeSettings_Init(settings.as_mut_ptr());
+        JPH_NarrowPhaseQuery_CollideShape(
+            JPH_PhysicsSystem_GetNarrowPhaseQuery(system),
+            shape.cast(),
+            &native_vec([1.0; 3]),
+            transform.as_ptr(),
+            settings.as_ptr(),
+            &mut native_vec([0.0; 3]),
+            Some(gate_hit),
+            (&raw mut hits).cast(),
+            std::ptr::null(),
+            std::ptr::null(),
+            std::ptr::null(),
+            std::ptr::null(),
+        );
+        JPH_Shape_Destroy(shape.cast());
+        hits.ids
+    }
 }
 
 /// `SetClear` (4335-4343): out sideways, left `SetOutClearance` further on,
@@ -1593,6 +1896,8 @@ mod tests {
                     loose_at_side: false,
                     buoyancy: 0.0,
                     stand_half: 0.0,
+                    capsule_half_height: 0.0,
+                    capsule_radius: 0.0,
                     user_data: 0,
                     #[cfg(test)]
                     last_extended: None,
