@@ -136,7 +136,12 @@
 //! above) fixed both shapes bit for bit — the pairwise sum against ten
 //! random quaternions the left-to-right sum misses by an ulp, and the
 //! divide against twenty random vectors the reciprocal misses by an ulp.
-//! The unit tests below carry the probe's bit patterns.
+//! The probe is committed as `tools/lookat-oracle`: it runs the library's own
+//! `Vector3.Normalize`, `Quaternion.Normalize` and the `llLookAt` chain over
+//! the case list below and prints the bits, and a pin move re-derives every
+//! constant with `dotnet run --project tools/lookat-oracle` (its README names
+//! the regeneration discipline). The unit tests below carry the probe's bit
+//! patterns.
 //!
 //! The physical-actor omega branch (`PrimTargetOmega` 11222: `axis *
 //! (spinrate * gain)` when the part's actor is physical) has no Ferroan
@@ -323,7 +328,10 @@ mod tests {
     const IDENTITY: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 
     // The probe's quaternions, as the library built them: a quarter turn
-    // about z, 0.3 radians about x and 0.5 about y.
+    // about z, 0.3 radians about x and 0.5 about y — and the quarter turn
+    // about x the kept-left fallback's cases turn on, the rotation that puts
+    // `UnitY` on Z so the kept left axis goes vertical (the probe's
+    // `build-x90` line, `CreateRotationX(pi/2)`).
     const Z90: [f32; 4] = [
         0.0,
         0.0,
@@ -342,6 +350,12 @@ mod tests {
         0.0,
         f32::from_bits(0x3F78_0AA5),
     ];
+    const X90: [f32; 4] = [
+        f32::from_bits(0x3F35_04F3),
+        0.0,
+        0.0,
+        f32::from_bits(0x3F35_04F3),
+    ];
 
     fn q(x: u32, y: u32, z: u32, w: u32) -> [f32; 4] {
         [
@@ -356,12 +370,15 @@ mod tests {
     /// answer bits - the tuple the case list carries.
     type LookAtCase = ([f32; 4], [f32; 3], Option<[f32; 4]>);
 
-    /// Every case the probe ran through the library's own `llLookAt` chain,
-    /// with the library's result bits. The east cases carry the normalize
+    /// Every case `tools/lookat-oracle` ran through the library's own
+    /// `llLookAt` chain, with the library's result bits — the probe's chain
+    /// table, case for case, in its order. The east cases carry the normalize
     /// shift (the raw matrix quaternion ends `...04F3`, the stored one
     /// `...04F4`); `turned90Z-down` carries the asymmetric pair the pairwise
     /// quaternion sum produces; the up and down cases carry the kept-left
-    /// branch's signed zeros.
+    /// branch's signed zeros; the closing `x90` pair carries the kept-left
+    /// fallback's own branch (the quarter turn about x puts `UnitY` on Z, the
+    /// kept left axis goes vertical and `[0, 1, 0]` answers).
     #[test]
     fn levelled_rotation_matches_the_library_bits() {
         let cases: &[LookAtCase] = &[
@@ -460,6 +477,22 @@ mod tests {
                 [12.5101, 40.0, 23.0],
                 Some(q(0, 0x3F35_04F4, 0, 0x3F35_04F4)),
             ),
+            // The kept-left fallback's own branch: the quarter turn about x
+            // puts `UnitY` on Z, the kept left axis goes vertical, and the
+            // `[0, 1, 0]` fallback answers — up unflipped to the identity,
+            // down flipped to the half turn the downward pair records. The
+            // recording carries no part built at that rotation (the phantom
+            // section's quarter turn is about z), so these two are the only
+            // cases that reach the fallback line; without them the branch
+            // ships untested. The down case is the discriminating one: a port
+            // that skipped the fallback normalizes the zero left axis to the
+            // guard's zero and answers the quarter turn about x instead.
+            (X90, [12.5, 40.0, 28.0], Some(IDENTITY)),
+            (
+                X90,
+                [12.5, 40.0, 18.0],
+                Some(q(0x3F80_0000, 0x8000_0000, 0, 0x8000_0000)),
+            ),
         ];
         for (current, target, want) in cases {
             let got = levelled_rotation(AT, *current, *target);
@@ -480,9 +513,10 @@ mod tests {
         }
     }
 
-    /// `normalize_vec3` against the probe's library bits: one random vector
-    /// and the guard's edges. The random vector is the one that separates
-    /// the divide from the reciprocal multiply.
+    /// `normalize_vec3` against the probe's library bits — `tools/lookat-oracle`'s
+    /// `nvec` family: one random vector and the guard's edges. The random
+    /// vector is the one that separates the divide from the reciprocal
+    /// multiply.
     #[test]
     fn normalize_vec3_matches_the_library_bits() {
         let v = [
@@ -522,10 +556,11 @@ mod tests {
         assert_eq!(normalize_vec3([1e-4, 1e-4, 0.0]), [0.0, 0.0, 0.0]);
     }
 
-    /// `normalize_quat` against the probe's library bits. The first case is
-    /// the one the left-to-right sum misses (it answers `0xBF0E_4811` where
-    /// the library and the pairwise sum answer `0xBF0E_4812`), and the
-    /// second is the one the reciprocal multiply misses.
+    /// `normalize_quat` against the probe's library bits —
+    /// `tools/lookat-oracle`'s `nquat` family. The first case is the one the
+    /// left-to-right sum misses (it answers `0xBF0E_4811` where the library
+    /// and the pairwise sum answer `0xBF0E_4812`), and the second is the one
+    /// the reciprocal multiply misses.
     #[test]
     fn normalize_quat_matches_the_library_bits() {
         let cases: &[([u32; 4], [u32; 4])] = &[

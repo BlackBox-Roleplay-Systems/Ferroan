@@ -57,6 +57,8 @@
 //! part's script has settled, the way the oracle reads them.
 
 use super::*;
+use crate::entity_queue::FULL_UPDATE;
+use crate::terse::ViewerUpdate;
 use ferroan_scripting::{RegionNote, SceneArgs, SessionId};
 
 /// The pin the recording is of (REFERENCES.md, `OpenSim-Tranquillity`).
@@ -554,6 +556,39 @@ fn lookat_frame(groups: Vec<Vec<ObjectPart>>) -> TerrainFrame {
         None,
     )
     .unwrap()
+}
+
+/// The viewer the offer-escalation tests attach: the animation test's rooted
+/// shape — attach, handshake, login and reuse — so the presence is a
+/// logged-in viewer and the frame's viewer order carries it. The feed is how
+/// the offered words are observed: an attachment's writes ride the full word
+/// (`ScheduleTerseUpdate` 3457-3463), every other part's the terse one, and
+/// the blocks the dequeues build are the wire's.
+fn lookat_viewer(frame: &TerrainFrame, agent: Uuid) -> Arc<ViewerFeed> {
+    let feed = frame.new_feed();
+    let seeds = Arc::new(AtomicBool::new(false));
+    let link = ViewerLink {
+        feed: Arc::clone(&feed),
+        seeds_sent: Arc::clone(&seeds),
+        circuit_open: Arc::new(AtomicBool::new(true)),
+        look: look_of(&agent.as_u128().to_string()),
+        teleport_flags: 1 << 7,
+        rights: DeleteRights::default(),
+        viewer_god: false,
+    };
+    frame
+        .attach(agent, link)
+        .expect("the frame is running")
+        .blocking_wait()
+        .expect("the attach answered");
+    seeds.store(true, Ordering::Release);
+    frame
+        .handshake_reply(agent, 0x7)
+        .expect("the handshake answered");
+    login(frame, agent, pose_at([128.0, 128.0, 25.0]));
+    reuse(frame, agent);
+    wait_frames(frame, 2);
+    feed
 }
 
 /// The region start of one stored item through the frame: the answer's says
@@ -1067,8 +1102,7 @@ fn a_nan_strength_arms_through_the_pins_comparison() {
 /// the frame level: set the attachment, call `llRotLookAt` at a strength that
 /// would arm, and the state stands. The offer escalation an attachment's
 /// writes ride (`ScheduleTerseUpdate`'s full word, 3457-3463, and
-/// `scene_target_omega`'s) needs a viewer feed to observe; the gap is
-/// recorded in [docs/found/Q467.md].
+/// `scene_target_omega`'s) is the next test's: the viewer feed observes it.
 #[test]
 fn an_attachment_refuses_the_physical_arm() {
     // The f0 block, past the recording's parts and the two frame tests' ids.
@@ -1126,6 +1160,230 @@ fn an_attachment_refuses_the_physical_arm() {
         state.look_at.damping.to_bits(),
         0.0f32.to_bits(),
         "the attachment wrote a damping the pin's refusal leaves standing"
+    );
+}
+
+/// The offer escalation an attachment's writes ride: `ScheduleTerseUpdate`'s
+/// attachment branch (`SceneObjectPart.cs` 3457-3463) answers
+/// `PrimUpdateFlags.FullUpdate` where every other part's write rides the
+/// terse word, and the frame's handlers offer the full one —
+/// `apply_rot_look_at`'s non-physical branch and `scene_target_omega`. The
+/// recording cannot carry it: the harness holds no viewer and captures no
+/// update. The proof is at the frame level through the viewer feed, mirroring
+/// the animation replay's attachment case (`object_animation_replay.rs`'s
+/// `an_attachment_escalates_the_word_to_the_full_anim_word`): the
+/// non-physical `llRotLookAt` rotation write and the `llTargetOmega` spin
+/// write each offer exactly one full word, for the addressed part. A handler
+/// that offered the terse word, the with-anim word, another part's id, or two
+/// words fails here.
+#[test]
+fn an_attachment_rides_the_writes_as_the_full_word() {
+    // The f0 block, past the recording's parts and the frame tests' ids.
+    let part = Uuid::from_u128(0x4670_00f6);
+    let frame = lookat_frame(vec![vec![lookat_part(
+        part, IDENTITY, 0, ACTOR_AT, [0.0; 3], 0, None,
+    )]]);
+    let local = frame
+        .objects
+        .local_id_of_uuid(part)
+        .expect("the frame holds the part");
+    frame.objects.set_attachment(local, 1);
+    let feed = lookat_viewer(&frame, Uuid::from_u128(0x4670_00e1));
+    // Whatever the arrival queued drains first, so the write's word is the
+    // only update the feed holds afterwards.
+    while feed.take_update().is_some() {}
+
+    // The non-physical `llRotLookAt` write (11317-11326): the rotation lands
+    // on the part and the offer rides the attachment's full word.
+    let answer = scene_call_answer(
+        &frame,
+        SceneCall {
+            func: SCENE_ROT_LOOK_AT,
+            session: SessionId::Item(Uuid::nil()),
+            owner: SceneOwner::Part(part),
+            item: None,
+            args: SceneArgs {
+                rotations: vec![[0.0, 0.0, 0.70710677f32, 0.70710677]],
+                floats: vec![1.5, 0.25],
+                ..SceneArgs::default()
+            },
+        },
+    );
+    assert_eq!(
+        answer,
+        SceneAnswer::Value(SceneValue::Void),
+        "the attachment's rotation write did not answer the pin's shape"
+    );
+    let Some(ViewerUpdate::Full {
+        queued,
+        part: offered,
+        ..
+    }) = feed.take_update()
+    else {
+        panic!("the attachment's rotation write offered no update to the viewer");
+    };
+    assert_eq!(queued.local_id, local, "the word named another part");
+    assert_eq!(
+        offered.uuid, part,
+        "the rotation write offered another part"
+    );
+    assert_eq!(
+        queued.flags, FULL_UPDATE,
+        "the attachment's rotation write is not the full word"
+    );
+    assert!(
+        !feed.has_updates(),
+        "the rotation write offered more than the one word"
+    );
+
+    // The `llTargetOmega` write: the spin lands and the offer rides the same
+    // full word (`scene_target_omega`'s escalation).
+    let answer = scene_call_answer(&frame, omega_call(part, [0.0, 0.0, 1.0], 2.0, 1.0));
+    assert_eq!(
+        answer,
+        SceneAnswer::Value(SceneValue::Void),
+        "the attachment's spin write did not answer the pin's shape"
+    );
+    let Some(ViewerUpdate::Full {
+        queued,
+        part: offered,
+        ..
+    }) = feed.take_update()
+    else {
+        panic!("the attachment's spin write offered no update to the viewer");
+    };
+    assert_eq!(queued.local_id, local, "the spin's word named another part");
+    assert_eq!(offered.uuid, part, "the spin write offered another part");
+    assert_eq!(
+        queued.flags, FULL_UPDATE,
+        "the attachment's spin write is not the full word"
+    );
+    assert!(
+        !feed.has_updates(),
+        "the spin write offered more than the one word"
+    );
+}
+
+/// One `llTargetOmega` call on the frame's request channel: the axis, the
+/// spin rate and the gain, the shape the generated arm sends.
+fn omega_call(owner: Uuid, axis: [f32; 3], spinrate: f32, gain: f32) -> SceneCall {
+    SceneCall {
+        func: SCENE_TARGET_OMEGA,
+        session: SessionId::Item(Uuid::nil()),
+        owner: SceneOwner::Part(owner),
+        item: None,
+        args: SceneArgs {
+            vectors: vec![axis],
+            floats: vec![spinrate, gain],
+            ..SceneArgs::default()
+        },
+    }
+}
+
+/// The row's own wire clause — "a non-physical spin is the object update's
+/// angular velocity" (TASKS P4.G8.4): the replay reads the stored omega
+/// through the test request; this test reads what the viewer's dequeue builds
+/// from it, on both words. The plain part's write offers the terse word, and
+/// the prim terse block's angular-velocity field — bytes 38 to 43,
+/// `Vector3.ClampedToShortsBytes`'s packing at the 64.0 range
+/// (`LLClientView.cs` 7169's block) — carries the stored spin: 2 on z packs
+/// to 33791 where the unwritten zero packs to 32767, and the stored state
+/// reads back the exact bits beside it. The attachment's write offers the
+/// full word, and the revised block's motion carries the spin's float bits
+/// exactly — `ApplyAngularVelocity`'s schedule revises the held block, and
+/// the dequeue builds from the revision. A write that landed nowhere, a block
+/// built from the pre-write part, or an offer on the wrong word fails here.
+#[test]
+fn the_offered_update_blocks_carry_the_stored_spin() {
+    // The f0 block, past the recording's parts and the frame tests' ids: the
+    // plain part and the attachment, each in its own group.
+    let plain = Uuid::from_u128(0x4670_00f7);
+    let worn = Uuid::from_u128(0x4670_00f8);
+    let frame = lookat_frame(vec![
+        vec![lookat_part(plain, IDENTITY, 0, ACTOR_AT, [0.0; 3], 0, None)],
+        vec![lookat_part(worn, IDENTITY, 0, ACTOR_AT, [0.0; 3], 0, None)],
+    ]);
+    let worn_local = frame
+        .objects
+        .local_id_of_uuid(worn)
+        .expect("the frame holds the attachment");
+    frame.objects.set_attachment(worn_local, 1);
+    let feed = lookat_viewer(&frame, Uuid::from_u128(0x4670_00e2));
+    while feed.take_update().is_some() {}
+
+    // The plain part's spin: 2 on z at a rate of 2 and a gain of 1 — the
+    // else branch's axis times the spin rate, the gain out of the product.
+    let answer = scene_call_answer(&frame, omega_call(plain, [0.0, 0.0, 1.0], 2.0, 1.0));
+    assert_eq!(
+        answer,
+        SceneAnswer::Value(SceneValue::Void),
+        "the plain part's spin did not answer the pin's shape"
+    );
+    let state = read_lookat_state(&frame, plain);
+    assert_eq!(
+        state.angular_velocity.map(f32::to_bits),
+        [0.0, 0.0, 2.0].map(f32::to_bits),
+        "the spin did not store the bits the block must carry"
+    );
+    let Some(ViewerUpdate::PrimTerse(block)) = feed.take_update() else {
+        panic!("the plain part's spin offered no terse block to the viewer");
+    };
+    let packed = [
+        u16::from_le_bytes(block[38..40].try_into().expect("two bytes")),
+        u16::from_le_bytes(block[40..42].try_into().expect("two bytes")),
+        u16::from_le_bytes(block[42..44].try_into().expect("two bytes")),
+    ];
+    // `ClampedToShortsBytes` at the 64.0 range: (component + 64) / 64 times
+    // 32767.5, truncated. Zero packs to 32767 on every axis; 2 on z adds
+    // 2/64 of the range, 1023.5 units, to 33791.48 — truncated, 33791. The
+    // unwritten part's block answers 32767 three times over.
+    assert_eq!(
+        packed,
+        [32767, 32767, 33791],
+        "the terse block's angular-velocity field does not carry the stored spin"
+    );
+
+    // The attachment's spin: 3 on z. The full word's block is the revised
+    // one, and its motion's angular-velocity triple — the thirteenth to
+    // fifteenth floats after position, velocity, acceleration and rotation —
+    // carries the stored bits exactly.
+    let answer = scene_call_answer(&frame, omega_call(worn, [0.0, 0.0, 1.0], 3.0, 1.0));
+    assert_eq!(
+        answer,
+        SceneAnswer::Value(SceneValue::Void),
+        "the attachment's spin did not answer the pin's shape"
+    );
+    let state = read_lookat_state(&frame, worn);
+    assert_eq!(
+        state.angular_velocity.map(f32::to_bits),
+        [0.0, 0.0, 3.0].map(f32::to_bits),
+        "the attachment's spin did not store the bits the block must carry"
+    );
+    let Some(ViewerUpdate::Full { update, .. }) = feed.take_update() else {
+        panic!("the attachment's spin offered no full update to the viewer");
+    };
+    let block = update
+        .as_ref()
+        .as_ref()
+        .expect("the attachment's full update did not build")
+        .block_for(Uuid::nil());
+    let floats: Vec<f32> = block
+        .object_data
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|chunk| f32::from_le_bytes(*chunk))
+        .collect();
+    assert_eq!(
+        floats[12..15]
+            .iter()
+            .map(|value| value.to_bits())
+            .collect::<Vec<u32>>(),
+        vec![0.0f32, 0.0, 3.0]
+            .into_iter()
+            .map(f32::to_bits)
+            .collect::<Vec<u32>>(),
+        "the full block's motion does not carry the stored spin's bits"
     );
 }
 
