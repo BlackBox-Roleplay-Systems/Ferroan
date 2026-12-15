@@ -12,6 +12,7 @@ The observations run the pin's own code on the pin's own assemblies:
 - The handler rows invoke the private `EstateSetRegionInfoHandler` through reflection, the same fresh-settings pattern.
 - The gate rows call the real `Scene.Permissions.CanIssueEstateCommand` behind the registered `DefaultPermissionsModule`.
 - The sniff rows call `OSDParser.Deserialize(Stream)` on hand-written forms and on the bytes the pin's own serializers produce, and record the header bytes themselves.
+- The `request` rows (Q714) run the pin's own `EstateManagementModule.HandleRegionInfoRequest` (1894-1920), the method a `RequestRegionInfo` packet reaches through `OnRegionInfoRequest` (`LLClientView.cs` 11355, wired at `EstateManagementModule.cs` 2355), against a `DispatchProxy` `IClientAPI` that records the `RegionInfoForEstateMenuArgs` the pin built rather than sending them. Each row also records how many times the handler called the client and the name of any member it reached besides `SendRegionInfoToEstateMenu`, which stays `-` on every row. The seeds are the fresh scene, each of `GetRegionFlags`'s nineteen conditions flipped once from the C# defaults, the `FixedSun` field whose condition is commented out at 165-166, the value fields, the boundaries the packet's own casts move, the two capacities and two combined rows; `crates/ferroan-scene/src/region_info.rs` replays them through `RegionInfoModel::packet`.
 
 Harness choices that keep the recording reproducible:
 
@@ -19,5 +20,8 @@ Harness choices that keep the recording reproducible:
 - The working directory is set to the application's base directory before the scene is built: the test scene's service connectors load plugin dlls by bare name, which `LoadFrom` resolves from the working directory.
 - The scene has no clients and no covenant subscriber, so the fan-out, the save event and `TriggerRegionInfoChange`'s only subscriber are the no-ops they are on a region no viewer has joined, and the snapshots record only what the write assigned.
 - A coercion that throws escapes the call; the row records the exception type and the settings as they stand, which is the half-write the pin leaves behind.
+- The proxy base `RegionInfoCapture` is **not** sealed: `DispatchProxy.Create` generates a type that subclasses it at runtime, so a sealed base compiles and then throws `ArgumentException` at the first `Create` call.
+- The `request` rows' two strings carry no space — `simName` is the test scene's region name and `regionType` is empty — because the Rust reader splits each row's right half on spaces. A seed that put one in either would fail the reader on a missing key rather than read a wrong value.
+- `Scene.RegionInfo.ObjectCapacity` (`RegionInfo.cs` 278-281) is get-only, so the rows record the value the test harness loaded instead of varying it; `AgentCapacity` (293) is settable and the two `capacity` rows move it.
 
 `Program.cs` is new Ferroan code; no C# source is copied.
