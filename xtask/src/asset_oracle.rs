@@ -1027,8 +1027,13 @@ pub fn inventory_cross_mysql() -> ExitCode {
 /// and the profiles module's mutex serialises the pair inside the one cargo
 /// test process. No HTTP and no live harness.
 ///
-/// PostgreSQL is P1.11c. This names it rather than running a cross-read the
-/// store does not have yet.
+/// The PostgreSQL leg runs the same pair in both directions over the local
+/// schema-server container's `ferroan` database, through Npgsql — the driver the
+/// pinned `PGSQLUserProfilesData` opens — with the run's rows scoped to the id
+/// family this module owns. It needs the database's `UserProfiles` version 6
+/// schema, which `cargo xtask schema servers` loads from
+/// `fixtures/db/postgres/schema.sql`; the plugin's own constructor migrates an
+/// empty database to the same version.
 pub fn profiles_cross(backend: &str) -> ExitCode {
     match backend {
         "sqlite" => run_plugin_cross(
@@ -1043,14 +1048,14 @@ pub fn profiles_cross(backend: &str) -> ExitCode {
             "FERROAN_PROFILES_MYSQL_CROSS",
             true,
         ),
-        "postgres" => {
-            eprintln!(
-                "profiles: postgres is P1.11c; `cargo xtask profiles cross sqlite` and `cross mysql` are the two that exist"
-            );
-            ExitCode::FAILURE
-        }
+        "postgres" => run_plugin_cross(
+            &PROFILES_CROSS,
+            "profiles_pgsql_cross_read",
+            "FERROAN_PROFILES_POSTGRES_CROSS",
+            true,
+        ),
         other => {
-            eprintln!("profiles: unknown backend {other}; expected sqlite or mysql");
+            eprintln!("profiles: unknown backend {other}; expected sqlite, mysql or postgres");
             ExitCode::FAILURE
         }
     }
