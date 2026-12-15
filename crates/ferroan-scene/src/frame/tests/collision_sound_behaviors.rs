@@ -14,11 +14,20 @@
 
 use super::*;
 
-use crate::collision_sounds::{PartSoundState, TERRAIN_PART};
+use crate::collision_sounds::PartSoundState;
 use ferroan_physics::{Actor, ActorSets, ContactPhase, ContactReport, FrameInput};
 
 /// The frozen clock the window tests hold (see the replay's `T0_MS`).
 const T0_MS: i64 = 1_000_000;
+
+/// The recording's terrain sound id: every row of `table terrain` in
+/// `fixtures/jolt-file/collision/replay.txt` carries
+/// `be7295c0-a158-11e1-b3dd-0807200c9a66`, and the pin's seven
+/// `snd_Terrain*` constants are that one uuid (`CollisionSounds.cs`
+/// 86-92) — no material reads a distinct terrain id, so the struck
+/// part's material cannot pick the row. The expected id comes from the
+/// recording rather than from the ported table the selection reads.
+const RECORDED_TERRAIN_SOUND: Uuid = Uuid::from_u128(0xbe72_95c0_a158_11e1_b3dd_0807_200c_9a66);
 
 /// One struck group (stone, type 0, physics, the recording's owner) and two
 /// watchers at the contact point's side: the loud one never mutes, the quiet
@@ -182,7 +191,10 @@ fn a_presence_with_mute_collisions_receives_nothing_before_the_distance_test() {
         "the unmuted presence hears the next send"
     );
     let packet = &quiet_second[0];
-    assert_eq!(packet.sound_id, TERRAIN_PART[0], "the stone terrain id");
+    assert_eq!(
+        packet.sound_id, RECORDED_TERRAIN_SOUND,
+        "the terrain id the recording's table carries"
+    );
     assert_eq!(f64::from(packet.gain).to_bits(), 0x3ff0_0000_0000_0000);
 }
 
@@ -470,7 +482,10 @@ fn a_dispatched_delivery_reaches_the_roots_as_a_triggered_sound() {
     let sounds = sounds_in(&feed);
     assert_eq!(sounds.len(), 1, "one packet from the dispatch");
     let packet = &sounds[0];
-    assert_eq!(packet.sound_id, TERRAIN_PART[3], "the wood terrain id");
+    assert_eq!(
+        packet.sound_id, RECORDED_TERRAIN_SOUND,
+        "the terrain id the recording's table carries"
+    );
     assert_eq!(packet.owner_id, owner);
     assert_eq!(packet.object_id, root_uuid);
     assert_eq!(packet.parent_id, root_uuid);
@@ -627,6 +642,6 @@ fn the_group_window_drops_a_second_strike_inside_it_on_the_live_frame() {
     wait_frames(&frame, 2);
     let third_sounds = sounds_in(&feed);
     assert_eq!(third_sounds.len(), 1, "the third strike plays");
-    assert_eq!(third_sounds[0].sound_id, TERRAIN_PART[3]);
+    assert_eq!(third_sounds[0].sound_id, RECORDED_TERRAIN_SOUND);
     assert_eq!(heard, 1, "the running total before the third");
 }
