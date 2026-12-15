@@ -797,9 +797,11 @@ async fn welcome_server() -> (
             while !head.windows(4).any(|window| window == b"\r\n\r\n") {
                 match tokio::io::AsyncReadExt::read(&mut socket, &mut buffer).await {
                     Ok(0) | Err(_) => break,
-                    Ok(_) => {}
+                    // Only the n bytes that arrived — the buffer's rest is
+                    // NULs or the previous chunk's, and a split head must not
+                    // fuse the request line's tokens the path match reads.
+                    Ok(n) => head.extend_from_slice(&buffer[..n]),
                 }
-                head.extend_from_slice(&buffer);
                 if head.len() > 8192 {
                     break;
                 }
