@@ -151,7 +151,9 @@ use crate::link;
 #[cfg(test)]
 use crate::KeyframeMotion;
 use crate::money::{BuyAction, MoneyAction, PayPriceAction};
-use crate::motion::{Body, Motion, MotionUpdate, NORMAL_SPEED, ReturnData, clock_ms, usable_rotation};
+use crate::motion::{
+    Body, Motion, MotionUpdate, NORMAL_SPEED, ReturnData, clock_ms, usable_rotation,
+};
 use crate::notecard::{
     ASSET_TYPE_LSL_TEXT, NotecardCache, NotecardConfig, NotecardFetch, NotecardInbox, NotecardJob,
     NotecardRead, count_miss_sleep, line_miss_sleep, link_count_not_found_body,
@@ -5841,11 +5843,7 @@ impl TerrainFrame {
         owner: Uuid,
     ) -> Result<Pending<bool>, TerrainError> {
         let (reply, answer) = pending();
-        self.request(Request::PauseBotMovement {
-            bot,
-            owner,
-            reply,
-        })?;
+        self.request(Request::PauseBotMovement { bot, owner, reply })?;
         Ok(answer)
     }
 
@@ -5866,11 +5864,7 @@ impl TerrainFrame {
         owner: Uuid,
     ) -> Result<Pending<bool>, TerrainError> {
         let (reply, answer) = pending();
-        self.request(Request::ResumeBotMovement {
-            bot,
-            owner,
-            reply,
-        })?;
+        self.request(Request::ResumeBotMovement { bot, owner, reply })?;
         Ok(answer)
     }
 
@@ -11980,8 +11974,9 @@ impl Scene {
                 // build that would otherwise panic on the overflow. The
                 // difference is a span of one poll's cadence, so the wrap is
                 // unreachable; the form matches the deadline's.
-                record.nav_elapsed_ms =
-                    record.nav_elapsed_ms.wrapping_add(now - record.nav_last_poll);
+                record.nav_elapsed_ms = record
+                    .nav_elapsed_ms
+                    .wrapping_add(now - record.nav_last_poll);
                 record.nav_last_poll = now;
                 // 784: the timeout test, `>=` — the elapsed at exactly the
                 // teleport-after counts.
@@ -12450,16 +12445,16 @@ impl Scene {
             // 1293–1294: the stored target and the two flags, `landAtTarget`
             // true. The reads are copies: the move door writes the presence,
             // not the record.
-            let stored = self.bots.record(bot).map_or(
-                ([0.0; 3], false, false),
-                |record| {
+            let stored = self
+                .bots
+                .record(bot)
+                .map_or(([0.0; 3], false, false), |record| {
                     (
                         record.current_nav_target,
                         record.nav_no_fly,
                         record.nav_running,
                     )
-                },
-            );
+                });
             self.move_to_target(bot, stored.0, stored.1, true, stored.2, map);
             return true;
         }
@@ -12520,10 +12515,10 @@ impl Scene {
         if !self.bot_door_gate(bot, owner) {
             return false;
         }
-        if let Some(avatar) = self.presences.get_mut(&bot) {
-            if usable_rotation(rotation) {
-                avatar.body.turn_to(rotation, &mut avatar.pose);
-            }
+        if let Some(avatar) = self.presences.get_mut(&bot)
+            && usable_rotation(rotation)
+        {
+            avatar.body.turn_to(rotation, &mut avatar.pose);
         }
         true
     }
@@ -36687,12 +36682,7 @@ mod tests {
     }
 
     /// The frame door of `BotManager.SetBotRotation` (1397–1405).
-    fn set_bot_rotation(
-        scene: &mut Scene,
-        bot: Uuid,
-        rotation: [f32; 4],
-        owner: Uuid,
-    ) -> bool {
+    fn set_bot_rotation(scene: &mut Scene, bot: Uuid, rotation: [f32; 4], owner: Uuid) -> bool {
         let (reply, done) = pending();
         assert!(answer(
             Request::SetBotRotation {
@@ -36747,7 +36737,10 @@ mod tests {
             // as `compare_move_stage` reads it: the bot enters not flying and
             // these points sit below the terrain lift, so the derivation
             // reduces to the argument's inverse.
-            assert!(stored.is_some(), "{scenario}: {prefix}the stage's stored move");
+            assert!(
+                stored.is_some(),
+                "{scenario}: {prefix}the stage's stored move"
+            );
             assert_eq!(
                 nav_flying(scene, bot),
                 !flag(&format!("{prefix}move_no_fly")),
@@ -36941,6 +36934,7 @@ mod tests {
     /// sides: the clamp's bounds are the pin's literals (1350–1351) and the
     /// terrain is the height the stage's map answers at the drawn cell — zero
     /// for the default, the scenario's height for the lift stage.
+    #[allow(clippy::too_many_arguments)]
     fn compare_wander_point(
         rows: &HashMap<String, HashMap<String, String>>,
         scenario: &str,
@@ -36966,11 +36960,7 @@ mod tests {
             .copied()
             .expect("the stage drew a point");
         if exact {
-            for (axis, key) in [
-                (0usize, "point_x"),
-                (1, "point_y"),
-                (2, "point_z"),
-            ] {
+            for (axis, key) in [(0usize, "point_x"), (1, "point_y"), (2, "point_z")] {
                 assert_eq!(
                     text(&format!("{prefix}{key}"))
                         .parse::<f32>()
@@ -37055,7 +37045,13 @@ mod tests {
             let origin = [200.0, 200.0, 25.0];
             let distances = [10.0, 10.0, 0.0];
             assert!(wander_within(
-                &mut scene, bot, origin, distances, opts(&[]), owner, None
+                &mut scene,
+                bot,
+                origin,
+                distances,
+                opts(&[]),
+                owner,
+                None
             ));
             compare_move_counts(&rows, s, "start_", &scene, bot, false);
             compare_movement_nav_stage(&rows, s, "start_", &scene, bot);
@@ -37076,7 +37072,13 @@ mod tests {
             let origin = [200.0, 200.0, 25.0];
             let zero = [0.0; 3];
             assert!(wander_within(
-                &mut scene, bot, origin, zero, opts(&[]), owner, None
+                &mut scene,
+                bot,
+                origin,
+                zero,
+                opts(&[]),
+                owner,
+                None
             ));
             compare_move_stage(&rows, s, "start_", &scene, bot, false);
             compare_movement_nav_stage(&rows, s, "start_", &scene, bot);
@@ -37095,7 +37097,13 @@ mod tests {
             let origin = [300.0, -5.0, 25.0];
             let zero = [0.0; 3];
             assert!(wander_within(
-                &mut scene, bot, origin, zero, opts(&[]), owner, None
+                &mut scene,
+                bot,
+                origin,
+                zero,
+                opts(&[]),
+                owner,
+                None
             ));
             compare_move_stage(&rows, s, "start_", &scene, bot, false);
             compare_wander_point(&rows, s, "start_", &scene, bot, origin, zero, 0.0, true);
@@ -37120,12 +37128,24 @@ mod tests {
             let low = [130.0, 128.0, 5.0];
             let high = [130.0, 128.0, 40.0];
             assert!(wander_within(
-                &mut scene, bot, low, zero, opts(&[]), owner, Some(&map)
+                &mut scene,
+                bot,
+                low,
+                zero,
+                opts(&[]),
+                owner,
+                Some(&map)
             ));
             compare_move_counts(&rows, s, "lifted_", &scene, bot, false);
             compare_wander_point(&rows, s, "lifted_", &scene, bot, low, zero, 30.0, true);
             assert!(wander_within(
-                &mut scene, bot, high, zero, opts(&[]), owner, Some(&map)
+                &mut scene,
+                bot,
+                high,
+                zero,
+                opts(&[]),
+                owner,
+                Some(&map)
             ));
             compare_move_counts(&rows, s, "kept_", &scene, bot, false);
             compare_wander_point(&rows, s, "kept_", &scene, bot, high, zero, 30.0, true);
@@ -37157,8 +37177,7 @@ mod tests {
                 .expect("the record")
                 .nav_points
                 .as_ref()
-                .expect("the point")
-                [0];
+                .expect("the point")[0];
             set_pose(&mut scene, bot, drawn);
             nav_poll_once(&mut scene);
             compare_move_counts(&rows, s, "arrived_", &scene, bot, true);
@@ -37240,7 +37259,13 @@ mod tests {
             let origin = [200.0, 200.0, 25.0];
             let zero = [0.0; 3];
             assert!(wander_within(
-                &mut scene, bot, origin, zero, opts(&[]), owner, None
+                &mut scene,
+                bot,
+                origin,
+                zero,
+                opts(&[]),
+                owner,
+                None
             ));
             compare_move_counts(&rows, s, "start_", &scene, bot, false);
             compare_movement_nav_stage(&rows, s, "start_", &scene, bot);
@@ -37252,8 +37277,7 @@ mod tests {
                 .expect("the record")
                 .nav_points
                 .as_ref()
-                .expect("the point")
-                [0];
+                .expect("the point")[0];
             set_pose(&mut scene, bot, [drawn[0] + 1.0, drawn[1], drawn[2]]);
             nav_poll_once(&mut scene);
             compare_move_counts(&rows, s, "ended_", &scene, bot, false);
@@ -37278,7 +37302,12 @@ mod tests {
             seat_owner(&mut scene, owner, 1);
             let bot = create_bot(&mut scene, bot_input(owner, Uuid::nil(), "", true))
                 .expect("the create");
-            scene.presences.get_mut(&bot).expect("the seat").pose.velocity = [3.0, 0.0, 0.0];
+            scene
+                .presences
+                .get_mut(&bot)
+                .expect("the seat")
+                .pose
+                .velocity = [3.0, 0.0, 0.0];
             let origin = [200.0, 200.0, 25.0];
             let zero = [0.0; 3];
             let options = opts(&[(1, crate::bot::BotOptionValue::Int(4))]);
@@ -37307,7 +37336,13 @@ mod tests {
             let origin = [200.0, 200.0, 25.0];
             let zero = [0.0; 3];
             assert!(wander_within(
-                &mut scene, bot, origin, zero, opts(&[]), owner, None
+                &mut scene,
+                bot,
+                origin,
+                zero,
+                opts(&[]),
+                owner,
+                None
             ));
             let points = [[130.0, 128.0, 25.0]];
             assert!(set_nav_points(
@@ -37351,7 +37386,10 @@ mod tests {
                 "{s}: the missing record"
             );
             assert!(flag(s, "missing_record_absent"));
-            assert!(nav_record(&scene, missing).is_none(), "{s}: the missing record");
+            assert!(
+                nav_record(&scene, missing).is_none(),
+                "{s}: the missing record"
+            );
         }
 
         // The pause: the flag up, the move stopped, the waypoints in place, and
@@ -37365,7 +37403,10 @@ mod tests {
                 .expect("the create");
             let points = [[130.0, 128.0, 25.0], [140.0, 128.0, 25.0]];
             assert!(set_nav_points(
-                &mut scene, bot, nav_input(&points, vec![], opts(&[])), owner
+                &mut scene,
+                bot,
+                nav_input(&points, vec![], opts(&[])),
+                owner
             ));
             compare_nav_stage(&rows, s, "set_", &scene, bot);
             compare_move_stage(&rows, s, "set_", &scene, bot, false);
@@ -37400,7 +37441,10 @@ mod tests {
             compare_q635_state(&rows, s, "paused_", &scene, bot);
             let points = [[130.0, 128.0, 25.0], [140.0, 128.0, 25.0]];
             assert!(set_nav_points(
-                &mut scene, bot, nav_input(&points, vec![], opts(&[])), owner
+                &mut scene,
+                bot,
+                nav_input(&points, vec![], opts(&[])),
+                owner
             ));
             compare_move_stage(&rows, s, "set_", &scene, bot, false);
             compare_q635_state(&rows, s, "set_", &scene, bot);
@@ -37425,7 +37469,10 @@ mod tests {
                 .expect("the create");
             let points = [[130.0, 128.0, 25.0], [140.0, 128.0, 25.0]];
             assert!(set_nav_points(
-                &mut scene, bot, nav_input(&points, vec![], opts(&[])), owner
+                &mut scene,
+                bot,
+                nav_input(&points, vec![], opts(&[])),
+                owner
             ));
             assert!(pause_bot(&mut scene, bot, owner));
             push_nav_last_poll(&mut scene, bot, 90_000);
@@ -37562,12 +37609,19 @@ mod tests {
             assert_eq!(rotation, turn, "{s}: the rotation");
             for (key, axis) in [("rot_x", 0usize), ("rot_y", 1), ("rot_z", 2), ("rot_w", 3)] {
                 assert_eq!(
-                    fixture_text(&rows, s, key).parse::<f32>().expect("the float"),
+                    fixture_text(&rows, s, key)
+                        .parse::<f32>()
+                        .expect("the float"),
                     rotation[axis],
                     "{s}: {key}"
                 );
             }
-            assert!(set_bot_rotation(&mut scene, bot, [0.0, 0.0, 0.0, 1.0], owner));
+            assert!(set_bot_rotation(
+                &mut scene,
+                bot,
+                [0.0, 0.0, 0.0, 1.0],
+                owner
+            ));
             assert!(flag(s, "back_to_identity"));
             let stranger = Uuid::from_u128(63522);
             assert!(
@@ -37593,9 +37647,17 @@ mod tests {
                 .expect("the create");
             let points = [[130.0, 128.0, 25.0], [140.0, 128.0, 25.0]];
             assert!(set_nav_points(
-                &mut scene, bot, nav_input(&points, vec![], opts(&[])), owner
+                &mut scene,
+                bot,
+                nav_input(&points, vec![], opts(&[])),
+                owner
             ));
-            scene.presences.get_mut(&bot).expect("the seat").pose.velocity = [3.0, 0.0, 0.0];
+            scene
+                .presences
+                .get_mut(&bot)
+                .expect("the seat")
+                .pose
+                .velocity = [3.0, 0.0, 0.0];
             push_nav_last_poll(&mut scene, bot, 61_000);
             nav_poll_once(&mut scene);
             compare_nav_stage(&rows, s, "teleported_", &scene, bot);
@@ -37640,7 +37702,11 @@ mod tests {
             assert_eq!(pose_of(&scene, late), points[0], "{s}: the late bot");
             compare_nav_stage(&rows, s, "not_yet_", &scene, early);
             assert!(flag(s, "early_pose_unchanged"));
-            assert_eq!(pose_of(&scene, early), [128.0, 128.0, 25.0], "{s}: the early bot");
+            assert_eq!(
+                pose_of(&scene, early),
+                [128.0, 128.0, 25.0],
+                "{s}: the early bot"
+            );
         }
 
         // The arrival test runs before the timeout: inside the window the bot
@@ -37654,7 +37720,10 @@ mod tests {
                 .expect("the create");
             let points = [[130.0, 128.0, 25.0], [140.0, 128.0, 25.0]];
             assert!(set_nav_points(
-                &mut scene, bot, nav_input(&points, vec![], opts(&[])), owner
+                &mut scene,
+                bot,
+                nav_input(&points, vec![], opts(&[])),
+                owner
             ));
             let close = [131.5_f32, 128.0, 25.0];
             set_pose(&mut scene, bot, close);
@@ -37677,7 +37746,10 @@ mod tests {
                 .expect("the create");
             let points = [[130.0, 128.0, 25.0]];
             assert!(set_nav_points(
-                &mut scene, bot, nav_input(&points, vec![], opts(&[])), owner
+                &mut scene,
+                bot,
+                nav_input(&points, vec![], opts(&[])),
+                owner
             ));
             push_nav_last_poll(&mut scene, bot, 61_000);
             nav_poll_once(&mut scene);
@@ -37700,8 +37772,8 @@ mod tests {
         let mut scene = bare_scene();
         let owner = Uuid::from_u128(63527);
         seat_owner(&mut scene, owner, 1);
-        let bot = create_bot(&mut scene, bot_input(owner, Uuid::nil(), "", true))
-            .expect("the create");
+        let bot =
+            create_bot(&mut scene, bot_input(owner, Uuid::nil(), "", true)).expect("the create");
         let turn = [0.5_f32, 0.5, 0.5, 0.5];
         assert!(set_bot_rotation(&mut scene, bot, turn, owner));
         assert_eq!(
@@ -37762,8 +37834,8 @@ mod tests {
         let mut scene = bare_scene();
         let owner = Uuid::from_u128(63528);
         seat_owner(&mut scene, owner, 1);
-        let bot = create_bot(&mut scene, bot_input(owner, Uuid::nil(), "", true))
-            .expect("the create");
+        let bot =
+            create_bot(&mut scene, bot_input(owner, Uuid::nil(), "", true)).expect("the create");
         let far = [200.0_f32, 128.0, 25.0];
         // The initial: the product reads the 1.0 field initial.
         assert!(scene.move_to_target(bot, far, true, true, false, None));

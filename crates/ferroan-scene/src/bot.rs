@@ -304,7 +304,6 @@ pub struct BotRecord {
     /// the counter the follow step's climb logic reads and writes (1196–1231).
     pub follow_jump_attempts: i32,
     // ── Q635 (P5.46a): wander, pause, speed and the teleport fallback ───────
-
     /// `BotData.SpeedMultiplier` (68): the speed `SetBotSpeed` (1304) stores
     /// beside the presence's `SpeedModifier` (1306). The field initial is the
     /// pin's 1.0. The record's copy is the pin's own: the move's speed reads
