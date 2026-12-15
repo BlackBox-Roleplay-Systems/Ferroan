@@ -589,10 +589,10 @@ mod tests {
     fn sample(allow: bool, owner_god: bool, manager_god: bool, force: bool) -> StaffGate {
         let (allow, owner_god, manager_god) = fold_god_flags(allow, owner_god, manager_god, force);
         let owner = Uuid::from_u128(1);
-        let gate = StaffGate {
+        let mut gate = StaffGate {
             identities: Arc::new(Mutex::new(EstateIdentities {
                 owner,
-                managers: vec![Uuid::from_u128(2)],
+                managers: Vec::new(),
             })),
             permissions: StaffPermissions::Enforce,
             allow_grid_gods: allow,
@@ -604,7 +604,15 @@ mod tests {
             scope_id: Uuid::nil(),
             levels: Arc::new(Mutex::new(LevelCache::default())),
         };
-        // The nil the load path filters out never reaches the list.
+        // The fixture seeds through `set_managers` and not by writing the list
+        // itself, so the nil filter that method applies to a store-loaded estate
+        // is exercised by every gate this helper builds — roughly a hundred of
+        // them below — and not only by the tests that call it directly. The
+        // initializer starts empty rather than carrying the answer, so a
+        // `set_managers` that kept nothing would fail this assert instead of
+        // matching it. The cap is the half a two-id list cannot reach;
+        // `set_managers_drops_nil_ids_and_stops_at_the_cap` drives that.
+        gate.set_managers(vec![Uuid::from_u128(2), Uuid::nil()]);
         assert_eq!(gate.managers(), vec![Uuid::from_u128(2)]);
         gate
     }
@@ -794,6 +802,42 @@ mod tests {
             send.managers.expect("the remove answers").managers,
             expected
         );
+    }
+
+    /// The two bounds [`StaffGate::set_managers`] applies to a list the store
+    /// handed it, which no list the delta tests above is handed can reach: the
+    /// nil id a settings row can carry is dropped, and the list stops at
+    /// `Constants.MaxEstateManagers` (`Constants.cs` 38,
+    /// [`MAX_ESTATE_MANAGERS`]) however long what arrived is. [`sample`] seeds
+    /// through the nil half with a two-id list, so this drives the cap: 22 ids
+    /// in with one nil among them, 20 out in the order they arrived. The expected
+    /// list is written out rather than recomputed with the same filter and `take`
+    /// the implementation uses, so the test cannot agree with a broken filter by
+    /// construction.
+    #[test]
+    fn set_managers_drops_nil_ids_and_stops_at_the_cap() {
+        let mut gate = sample(false, false, false, false);
+        let ids: Vec<Uuid> = (101..=121).map(Uuid::from_u128).collect();
+        let mut seeded = vec![ids[0], Uuid::nil()];
+        seeded.extend_from_slice(&ids[1..]);
+        assert_eq!(
+            seeded.len(),
+            MAX_ESTATE_MANAGERS + 2,
+            "the list handed in is two past the cap"
+        );
+        gate.set_managers(seeded);
+        let want: Vec<Uuid> = (101u128..=100 + MAX_ESTATE_MANAGERS as u128)
+            .map(Uuid::from_u128)
+            .collect();
+        assert_eq!(
+            gate.managers(),
+            want,
+            "the nil is dropped and the list stops at the cap, in arrival order"
+        );
+        // The cap counts slots, not survivors: a nil does not free one, so a list
+        // of nothing but nils leaves nothing and not `MAX_ESTATE_MANAGERS` of them.
+        gate.set_managers(vec![Uuid::nil(); MAX_ESTATE_MANAGERS + 5]);
+        assert!(gate.managers().is_empty(), "every id handed in was nil");
     }
 
     /// The add's two ignores (`EstateSettings.AddEstateManager` 362–369):
