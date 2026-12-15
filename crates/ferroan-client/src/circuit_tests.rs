@@ -8104,9 +8104,8 @@ async fn the_rez_object_packet_posts_the_inventory_rez() {
 async fn an_inventory_offer_packet_posts_the_scene_call() {
     let expect = identity(Uuid::from_u128(1));
     let calls: Arc<Mutex<Vec<ferroan_scene::inventory_transfer::OfferPacket>>> = Arc::default();
-    let responses: Arc<
-        Mutex<Vec<ferroan_scene::inventory_transfer::ResponsePacket>>,
-    > = Arc::default();
+    let responses: Arc<Mutex<Vec<ferroan_scene::inventory_transfer::ResponsePacket>>> =
+        Arc::default();
     let mut state = State::new(captured_config(), ArrivalConfig::default());
     state.peer = Some(peer());
     let io = FakeIo::default();
@@ -8115,7 +8114,9 @@ async fn an_inventory_offer_packet_posts_the_scene_call() {
         let responses = Arc::clone(&responses);
         Arc::new(move |_agent, call| {
             let mut calls = calls.lock().unwrap_or_else(|poison| poison.into_inner());
-            let mut responses = responses.lock().unwrap_or_else(|poison| poison.into_inner());
+            let mut responses = responses
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
             match call {
                 SceneCall::InventoryOffer(offer) => calls.push(offer),
                 SceneCall::InventoryResponse(response) => responses.push(response),
@@ -8169,7 +8170,9 @@ async fn an_inventory_offer_packet_posts_the_scene_call() {
     .await;
 
     let calls = calls.lock().unwrap_or_else(|poison| poison.into_inner());
-    let responses = responses.lock().unwrap_or_else(|poison| poison.into_inner());
+    let responses = responses
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
     assert_eq!(
         (calls.len(), responses.len()),
         (1, 0),
@@ -8200,16 +8203,17 @@ async fn an_inventory_offer_packet_posts_the_scene_call() {
 #[tokio::test]
 async fn an_inventory_response_packet_posts_the_scene_call() {
     let expect = identity(Uuid::from_u128(1));
-    let responses: Arc<
-        Mutex<Vec<ferroan_scene::inventory_transfer::ResponsePacket>>,
-    > = Arc::default();
+    let responses: Arc<Mutex<Vec<ferroan_scene::inventory_transfer::ResponsePacket>>> =
+        Arc::default();
     let mut state = State::new(captured_config(), ArrivalConfig::default());
     state.peer = Some(peer());
     let io = FakeIo::default();
     state.login_scene = Some({
         let responses = Arc::clone(&responses);
         Arc::new(move |_agent, call| {
-            let mut responses = responses.lock().unwrap_or_else(|poison| poison.into_inner());
+            let mut responses = responses
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
             if let SceneCall::InventoryResponse(response) = call {
                 responses.push(response);
             }
@@ -8249,16 +8253,24 @@ async fn an_inventory_response_packet_posts_the_scene_call() {
             .unwrap_or_else(|poison| poison.into_inner())
             .clear();
         handle_packet(&mut state, &io, &expect, &response_packet(dialog)).await;
-        let responses = responses.lock().unwrap_or_else(|poison| poison.into_inner());
+        let responses = responses
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
         assert_eq!(responses.len(), 1, "dialog {dialog} posts one response");
         let posted = &responses[0];
-        assert_eq!(posted.giver, giver, "dialog {dialog}: the forward's address");
+        assert_eq!(
+            posted.giver, giver,
+            "dialog {dialog}: the forward's address"
+        );
         assert_eq!(posted.dialog, dialog, "dialog {dialog}: carried through");
         assert_eq!(
             posted.from_name, "Acceptor",
             "dialog {dialog}: FieldToString's read"
         );
-        assert_eq!(posted.message, "thanks", "dialog {dialog}: BytesToString's read");
+        assert_eq!(
+            posted.message, "thanks",
+            "dialog {dialog}: BytesToString's read"
+        );
         assert_eq!(posted.position, [120.0, 130.0, 25.0]);
         assert!(!posted.from_group);
         assert_eq!(

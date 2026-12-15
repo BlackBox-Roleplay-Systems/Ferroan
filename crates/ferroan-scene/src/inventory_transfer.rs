@@ -3301,7 +3301,8 @@ mod replay {
                     } else if input.copy_is_folder {
                         if !input.already_in_place {
                             calls.push("moveFolder".to_owned());
-                            moved = vec![format!("moveFolder:{}:{}:{}", copy(), destination, owner)];
+                            moved =
+                                vec![format!("moveFolder:{}:{}:{}", copy(), destination, owner)];
                         } else {
                             moved = Vec::new();
                         }
@@ -3342,7 +3343,11 @@ mod replay {
                             "{name}: no create-update, no callback"
                         );
                     } else {
-                        assert_eq!(expected.create_updates.len(), 1, "{name}: one create-update");
+                        assert_eq!(
+                            expected.create_updates.len(),
+                            1,
+                            "{name}: one create-update"
+                        );
                         assert_eq!(
                             expected.callback_ids,
                             vec![0],
@@ -3358,13 +3363,7 @@ mod replay {
                         );
                     }
                     if input.copy_is_folder && !input.missing_copy {
-                        assert_response_walk(
-                            name,
-                            expected,
-                            destination,
-                            recipient(),
-                            object_code,
-                        );
+                        assert_response_walk(name, expected, destination, recipient(), object_code);
                     } else {
                         assert!(
                             expected.bulk_transaction.is_none() && expected.bulk_folder.is_none(),
@@ -3447,7 +3446,8 @@ mod replay {
                     } else if input.copy_is_folder {
                         if !input.already_in_place {
                             calls.push("moveFolder".to_owned());
-                            moved = vec![format!("moveFolder:{}:{}:{}", copy(), destination, owner)];
+                            moved =
+                                vec![format!("moveFolder:{}:{}:{}", copy(), destination, owner)];
                         } else {
                             moved = Vec::new();
                         }
@@ -3473,7 +3473,11 @@ mod replay {
                             "{name}: no create-update, no callback"
                         );
                     } else {
-                        assert_eq!(expected.create_updates.len(), 1, "{name}: one create-update");
+                        assert_eq!(
+                            expected.create_updates.len(),
+                            1,
+                            "{name}: one create-update"
+                        );
                         assert_eq!(
                             expected.callback_ids,
                             vec![0],
@@ -3489,7 +3493,13 @@ mod replay {
                         );
                     }
                     if input.copy_is_folder && !input.missing_copy {
-                        assert_response_walk(name, expected, *destination, recipient(), object_code);
+                        assert_response_walk(
+                            name,
+                            expected,
+                            *destination,
+                            recipient(),
+                            object_code,
+                        );
                     } else {
                         assert!(
                             expected.bulk_transaction.is_none() && expected.bulk_folder.is_none(),
@@ -3612,10 +3622,7 @@ mod replay {
             "{name}: the session id is the copy's"
         );
         assert_eq!(recorded.offline, 0, "{name}: offline");
-        assert_eq!(
-            recorded.position, [120.0, 130.0, 25.0],
-            "{name}: position"
-        );
+        assert_eq!(recorded.position, [120.0, 130.0, 25.0], "{name}: position");
         assert_eq!(
             recorded.binary_bucket,
             upper_hex(bucket),
@@ -3653,14 +3660,8 @@ mod replay {
             message.message_block.to_agent_id, giver,
             "{name}: the address is the giver"
         );
-        assert_eq!(
-            message.message_block.dialog, dialog,
-            "{name}: the dialog"
-        );
-        assert_eq!(
-            message.message_block.id, session,
-            "{name}: the session id"
-        );
+        assert_eq!(message.message_block.dialog, dialog, "{name}: the dialog");
+        assert_eq!(message.message_block.id, session, "{name}: the session id");
         assert_eq!(
             message.message_block.offline, 0,
             "{name}: the offline byte passes through"
@@ -3710,11 +3711,11 @@ mod replay {
         assert_eq!(cu.item_id, item, "{name}: the moved copy");
         assert_eq!(cu.asset_id, source_asset(), "{name}: the asset");
         assert_eq!(cu.creator_id, creator(), "{name}: the creator");
+        assert_eq!(cu.folder, folder, "{name}: the folder the move put it in");
         assert_eq!(
-            cu.folder, folder,
-            "{name}: the folder the move put it in"
+            cu.owner, owner,
+            "{name}: the owner the move's principal was"
         );
-        assert_eq!(cu.owner, owner, "{name}: the owner the move's principal was");
         assert_eq!(cu.group_id, Uuid::nil(), "{name}: the group");
         assert!(!cu.group_owned, "{name}: not group-owned");
         assert_eq!(cu.name, "Copy", "{name}: the name");
@@ -3772,8 +3773,7 @@ mod replay {
             .first()
             .expect("the walk recorded a packet")
             .transaction;
-        let packets =
-            folder_packets(actor, &root, &mut RecordedTree(HashMap::new()), transaction);
+        let packets = folder_packets(actor, &root, &mut RecordedTree(HashMap::new()), transaction);
         assert_eq!(
             packets.len(),
             rows.len(),

@@ -2712,10 +2712,8 @@ impl State {
                     );
                 } else if dialog == ferroan_scene::inventory_transfer::DIALOG_INVENTORY_ACCEPTED
                     || dialog == ferroan_scene::inventory_transfer::DIALOG_INVENTORY_DECLINED
-                    || dialog
-                        == ferroan_scene::inventory_transfer::DIALOG_TASK_INVENTORY_ACCEPTED
-                    || dialog
-                        == ferroan_scene::inventory_transfer::DIALOG_TASK_INVENTORY_DECLINED
+                    || dialog == ferroan_scene::inventory_transfer::DIALOG_TASK_INVENTORY_ACCEPTED
+                    || dialog == ferroan_scene::inventory_transfer::DIALOG_TASK_INVENTORY_DECLINED
                 {
                     // Q665: the acceptor answers an offer. `MessageBlock.ID` is
                     // the session id the offer's message set to the copy's id
@@ -2724,17 +2722,21 @@ impl State {
                     // the offer's rewrite forces 0 (256, 262).
                     self.post_scene(
                         expect.agent_id,
-                        SceneCall::InventoryResponse(ferroan_scene::inventory_transfer::ResponsePacket {
-                            giver: block.to_agent_id,
-                            dialog,
-                            from_name: ferroan_protocol::field_to_string(&block.from_agent_name),
-                            message: message_str(&block.message),
-                            position: block.position.to_array(),
-                            from_group: block.from_group,
-                            offline: block.offline,
-                            session: block.id,
-                            bucket: block.binary_bucket.clone(),
-                        }),
+                        SceneCall::InventoryResponse(
+                            ferroan_scene::inventory_transfer::ResponsePacket {
+                                giver: block.to_agent_id,
+                                dialog,
+                                from_name: ferroan_protocol::field_to_string(
+                                    &block.from_agent_name,
+                                ),
+                                message: message_str(&block.message),
+                                position: block.position.to_array(),
+                                from_group: block.from_group,
+                                offline: block.offline,
+                                session: block.id,
+                                bucket: block.binary_bucket.clone(),
+                            },
+                        ),
                     );
                 }
             }

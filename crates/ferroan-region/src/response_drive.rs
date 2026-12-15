@@ -77,15 +77,13 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use ferroan_diag::{
-    Kind, REGION_RESPONSE_WALK_FOLDERS, REGION_RESPONSE_WALK_ITEMS, refuse,
-};
+use ferroan_diag::{Kind, REGION_RESPONSE_WALK_FOLDERS, REGION_RESPONSE_WALK_ITEMS, refuse};
 use ferroan_scene::TerrainFrame;
 use ferroan_scene::create_update::CreateUpdateItem;
 use ferroan_scene::iar::{FolderContents, IarFolderContents, PushFolder, PushItem, folder_packets};
 use ferroan_scene::inventory_transfer::{
     DIALOG_INVENTORY_DECLINED, DIALOG_TASK_INVENTORY_ACCEPTED, DIALOG_TASK_INVENTORY_DECLINED,
-    FOLDER_TYPE_TRASH, ITEM_OR_FOLDER_NOT_FOUND, TRASH_NOT_FOUND, ResponseJob, ResponseOutcome,
+    FOLDER_TYPE_TRASH, ITEM_OR_FOLDER_NOT_FOUND, ResponseJob, ResponseOutcome, TRASH_NOT_FOUND,
 };
 use uuid::Uuid;
 
@@ -132,11 +130,7 @@ async fn run(
 /// One admitted decline or task accept: the service sequence, then the answer
 /// posted back. The frame never posts an `InventoryAccepted` here — that arm
 /// reads no service — so the fallback is unreachable and moves nothing.
-async fn response_job(
-    job: ResponseJob,
-    frame: &TerrainFrame,
-    inventory: &InventoryClient,
-) {
+async fn response_job(job: ResponseJob, frame: &TerrainFrame, inventory: &InventoryClient) {
     let outcome = match job.dialog {
         DIALOG_INVENTORY_DECLINED | DIALOG_TASK_INVENTORY_DECLINED => {
             decline(&job, inventory).await
@@ -163,7 +157,10 @@ async fn decline(job: &ResponseJob, inventory: &InventoryClient) -> ResponseOutc
     // not catch here, but Ferroan's client answers `Err` for a transport
     // failure and the give worker reads that as the null the connector's caught
     // failures answer; either way the arm alerts and returns (350-353).
-    let trash = match inventory.folder_for_type(job.actor, FOLDER_TYPE_TRASH).await {
+    let trash = match inventory
+        .folder_for_type(job.actor, FOLDER_TYPE_TRASH)
+        .await
+    {
         Ok(Some(folder)) => folder,
         Ok(None) => return ResponseOutcome::Alert(TRASH_NOT_FOUND.to_owned()),
         Err(error) => {
@@ -277,7 +274,10 @@ async fn item_branch(
     // the destination. The pin discards the answer; a transport failure is the
     // connector's uncaught throw, which Ferroan logs and reads as the move the
     // service took anyway — `docs/found/Q665.md` records the divergence.
-    if let Err(error) = inventory.move_items(item.owner, &[(item.id, destination)]).await {
+    if let Err(error) = inventory
+        .move_items(item.owner, &[(item.id, destination)])
+        .await
+    {
         tracing::warn!(
             "ferroan-region: the move of item {} failed: {error}; the pin ignores the answer and sends the update",
             item.id
@@ -472,7 +472,12 @@ async fn walk_moved(
         type_: folder.type_code as i8,
         name: folder.name.clone(),
     };
-    Ok(folder_packets(actor, &root, &mut ResponseTree(tree), transaction))
+    Ok(folder_packets(
+        actor,
+        &root,
+        &mut ResponseTree(tree),
+        transaction,
+    ))
 }
 
 /// The pre-fetched collections behind the walk's synchronous read, one read
@@ -544,7 +549,7 @@ mod tests {
 
     use ferroan_scene::inventory_transfer::{
         DIALOG_INVENTORY_DECLINED, DIALOG_TASK_INVENTORY_ACCEPTED, ITEM_OR_FOLDER_NOT_FOUND,
-        TRASH_NOT_FOUND, ResponseJob, ResponseOutcome,
+        ResponseJob, ResponseOutcome, TRASH_NOT_FOUND,
     };
     use uuid::Uuid;
 
@@ -670,12 +675,6 @@ mod tests {
         )
     }
 
-    /// One folder row — a `GETFOLDER` answer's `folder` map. The owner is
-    /// `OWNER`, so `MoveFolder`'s principal reads back as the folder's own.
-    fn folder_row(id: Uuid, parent: Uuid, type_code: i32) -> String {
-        owned_folder_row(id, parent, type_code, OWNER)
-    }
-
     /// The same row under an explicit owner and name: the fixture-driven tests
     /// seed the copy folder as the fixture seeded it.
     fn owned_folder_row(id: Uuid, parent: Uuid, type_code: i32, owner: Uuid) -> String {
@@ -798,8 +797,7 @@ mod tests {
     const DEST_ID: &str = "00000000-0000-4000-8000-0000000000a2";
 
     fn fixture_uuid(text: &str) -> Uuid {
-        Uuid::parse_str(text)
-            .unwrap_or_else(|error| panic!("the fixture's uuid {text}: {error}"))
+        Uuid::parse_str(text).unwrap_or_else(|error| panic!("the fixture's uuid {text}: {error}"))
     }
 
     /// One recorded response case, read back out of the fixture the response
@@ -820,12 +818,13 @@ mod tests {
 
     /// The recording's own `calls` array for one case, narrowed to the service
     /// methods the response worker makes and mapped to the mock's wire names.
-    /// The viewer's own sends — the alert, the create-update, the forward — end
-    /// the comparison: they answer through the frame, not the mock service. The
-    /// walk's viewer-side recordings (`bulkUpdate`, `bulkUpdateFolder`) sit
-    /// *between* service calls — the walk's own content read follows them — so
-    /// they are skipped rather than ending it. A name outside the map fails the
-    /// test rather than slipping past the comparison.
+    /// The viewer's own sends — the recording's `agentAlert`, `createUpdate`,
+    /// `recipientMessage` and `transferSend` — end the comparison: they answer
+    /// through the frame, not the mock service. The walk's viewer-side
+    /// recordings (`bulkUpdate`, `bulkUpdateFolder`) sit *between* service
+    /// calls — the walk's own content read follows them — so they are skipped
+    /// rather than ending it. A name outside both sets fails the test rather
+    /// than slipping past the comparison.
     fn recorded_response_calls(case: &serde_json::Value) -> Vec<String> {
         let name = case["input"]["name"]
             .as_str()
@@ -846,7 +845,11 @@ mod tests {
                 "moveFolder" => "METHOD=MOVEFOLDER",
                 other if other.starts_with("folderForType:") => "METHOD=GETFOLDERFORTYPE",
                 "bulkUpdate" | "bulkUpdateFolder" => continue,
-                _ => break,
+                // The viewer's own sends end the service-call comparison.
+                "agentAlert" | "createUpdate" | "recipientMessage" | "transferSend" => break,
+                unknown => panic!(
+                    "{name}: the recording carries the call {unknown}, which is neither a service method nor the viewer's own send"
+                ),
             };
             out.push(method.to_owned());
         }
@@ -857,7 +860,9 @@ mod tests {
     /// body must carry — the principal, the moved id and the destination for an
     /// item; the id, the new parent and the owner for a folder.
     fn recorded_move(case: &serde_json::Value, index: usize) -> (String, Vec<Uuid>) {
-        let name = case["input"]["name"].as_str().expect("the case names itself");
+        let name = case["input"]["name"]
+            .as_str()
+            .expect("the case names itself");
         let text = case["expected"]["moved"]
             .as_array()
             .and_then(|moves| moves.get(index))
@@ -907,7 +912,8 @@ mod tests {
             "the move's principal is the item's own owner (370): {moved}"
         );
         assert!(
-            moved.contains(&format!("DESTLIST%5B%5D={TRASH}")) || moved.contains(&format!("DESTLIST[]={TRASH}")),
+            moved.contains(&format!("DESTLIST%5B%5D={TRASH}"))
+                || moved.contains(&format!("DESTLIST[]={TRASH}")),
             "the item moves under the trash: {moved}"
         );
         let ResponseOutcome::Moved {
@@ -989,12 +995,11 @@ mod tests {
         let mock = MockResponse::new();
         *lock(&mock.trash) = Some(getfolder_reply(TRASH, Uuid::nil(), 14));
         // The copy is a folder, so GETITEM misses and GETFOLDER finds it.
-        lock(&mock.folders).insert(
+        lock(&mock.folders).insert(COPY_FOLDER, getfolder_reply(COPY_FOLDER, OBJECT_FOLDER, 6));
+        lock(&mock.contents).insert(
             COPY_FOLDER,
-            getfolder_reply(COPY_FOLDER, OBJECT_FOLDER, 6),
+            content_reply(&[item_row(Uuid::from_u128(0x71), OBJECT_FOLDER)]),
         );
-        lock(&mock.contents)
-            .insert(COPY_FOLDER, content_reply(&[item_row(Uuid::from_u128(0x71), OBJECT_FOLDER)]));
         let (_base, client) = mock_service(mock.clone()).await;
         let outcome = decline(&job(DIALOG_INVENTORY_DECLINED, COPY_FOLDER, None), &client).await;
         assert_eq!(
@@ -1024,7 +1029,10 @@ mod tests {
         else {
             panic!("a moved folder answers a bulk walk");
         };
-        assert!(create_update.is_none(), "the folder branch sends no create-update");
+        assert!(
+            create_update.is_none(),
+            "the folder branch sends no create-update"
+        );
         assert!(!bulk.is_empty(), "the folder branch walks");
         let packet = &bulk[0];
         assert_eq!(
@@ -1045,10 +1053,7 @@ mod tests {
     async fn a_refused_walk_collection_stops_the_job() {
         let mock = MockResponse::new();
         *lock(&mock.trash) = Some(getfolder_reply(TRASH, Uuid::nil(), 14));
-        lock(&mock.folders).insert(
-            COPY_FOLDER,
-            getfolder_reply(COPY_FOLDER, OBJECT_FOLDER, 6),
-        );
+        lock(&mock.folders).insert(COPY_FOLDER, getfolder_reply(COPY_FOLDER, OBJECT_FOLDER, 6));
         lock(&mock.refused).push(COPY_FOLDER);
         let (_base, client) = mock_service(mock.clone()).await;
         let outcome = decline(&job(DIALOG_INVENTORY_DECLINED, COPY_FOLDER, None), &client).await;
@@ -1070,20 +1075,20 @@ mod tests {
         lock(&mock.folders).insert(DEST, getfolder_reply(DEST, Uuid::nil(), 6));
         lock(&mock.items).insert(COPY_ITEM, item_reply(COPY_ITEM, OBJECT_FOLDER));
         let (_base, client) = mock_service(mock.clone()).await;
-        let outcome =
-            task_accept(&job(DIALOG_TASK_INVENTORY_ACCEPTED, COPY_ITEM, Some(DEST)), &client).await;
+        let outcome = task_accept(
+            &job(DIALOG_TASK_INVENTORY_ACCEPTED, COPY_ITEM, Some(DEST)),
+            &client,
+        )
+        .await;
         assert_eq!(
             mock.methods(),
-            [
-                "METHOD=GETFOLDER",
-                "METHOD=GETITEM",
-                "METHOD=MOVEITEMS"
-            ],
+            ["METHOD=GETFOLDER", "METHOD=GETITEM", "METHOD=MOVEITEMS"],
             "the pin's task-accept order: the destination, the copy, the move"
         );
         let moved = mock.body("MOVEITEMS");
         assert!(
-            moved.contains(&format!("DESTLIST%5B%5D={DEST}")) || moved.contains(&format!("DESTLIST[]={DEST}")),
+            moved.contains(&format!("DESTLIST%5B%5D={DEST}"))
+                || moved.contains(&format!("DESTLIST[]={DEST}")),
             "the item moves under the destination: {moved}"
         );
         let ResponseOutcome::Moved {
@@ -1105,8 +1110,11 @@ mod tests {
         // No folder served for DEST: GETFOLDER answers RESULT False.
         lock(&mock.items).insert(COPY_ITEM, item_reply(COPY_ITEM, OBJECT_FOLDER));
         let (_base, client) = mock_service(mock.clone()).await;
-        let outcome =
-            task_accept(&job(DIALOG_TASK_INVENTORY_ACCEPTED, COPY_ITEM, Some(DEST)), &client).await;
+        let outcome = task_accept(
+            &job(DIALOG_TASK_INVENTORY_ACCEPTED, COPY_ITEM, Some(DEST)),
+            &client,
+        )
+        .await;
         assert_eq!(
             mock.methods(),
             ["METHOD=GETFOLDER"],
@@ -1130,9 +1138,11 @@ mod tests {
         lock(&mock.folders).insert(DEST, getfolder_reply(DEST, Uuid::nil(), 6));
         lock(&mock.items).insert(COPY_ITEM, item_reply(COPY_ITEM, OBJECT_FOLDER));
         let (_base, client) = mock_service(mock.clone()).await;
-        let outcome =
-            task_accept(&job(DIALOG_TASK_INVENTORY_ACCEPTED, Uuid::nil(), Some(DEST)), &client)
-                .await;
+        let outcome = task_accept(
+            &job(DIALOG_TASK_INVENTORY_ACCEPTED, Uuid::nil(), Some(DEST)),
+            &client,
+        )
+        .await;
         assert_eq!(
             mock.methods(),
             ["METHOD=GETFOLDER"],
@@ -1163,8 +1173,7 @@ mod tests {
         ));
         lock(&mock.items).insert(copy, owned_item_reply(copy, OBJECT_FOLDER, actor));
         let (_base, client) = mock_service(mock.clone()).await;
-        let outcome =
-            decline(&fixture_job(DIALOG_INVENTORY_DECLINED, copy, None), &client).await;
+        let outcome = decline(&fixture_job(DIALOG_INVENTORY_DECLINED, copy, None), &client).await;
         assert_eq!(
             mock.methods(),
             recorded_response_calls(&case),
@@ -1210,13 +1219,14 @@ mod tests {
         let copy = fixture_uuid(COPY_ID);
         let dest = fixture_uuid(DEST_ID);
         let mock = MockResponse::new();
-        lock(&mock.folders)
-            .insert(dest, owned_folder_reply(dest, Uuid::nil(), 6, actor));
+        lock(&mock.folders).insert(dest, owned_folder_reply(dest, Uuid::nil(), 6, actor));
         lock(&mock.items).insert(copy, owned_item_reply(copy, OBJECT_FOLDER, actor));
         let (_base, client) = mock_service(mock.clone()).await;
-        let outcome =
-            task_accept(&fixture_job(DIALOG_TASK_INVENTORY_ACCEPTED, copy, Some(dest)), &client)
-                .await;
+        let outcome = task_accept(
+            &fixture_job(DIALOG_TASK_INVENTORY_ACCEPTED, copy, Some(dest)),
+            &client,
+        )
+        .await;
         assert_eq!(
             mock.methods(),
             recorded_response_calls(&case),
@@ -1266,8 +1276,7 @@ mod tests {
         let trash = fixture_uuid(TRASH_ID);
         let mock = MockResponse::new();
         *lock(&mock.trash) = Some(owned_folder_reply(trash, Uuid::nil(), 14, actor));
-        lock(&mock.folders)
-            .insert(copy, owned_folder_reply(copy, OBJECT_FOLDER, 6, actor));
+        lock(&mock.folders).insert(copy, owned_folder_reply(copy, OBJECT_FOLDER, 6, actor));
         lock(&mock.contents).insert(copy, empty_content());
         let (_base, client) = mock_service(mock.clone()).await;
         let outcome = decline(&fixture_job(DIALOG_INVENTORY_DECLINED, copy, None), &client).await;
@@ -1298,7 +1307,10 @@ mod tests {
         else {
             panic!("a moved folder answers a bulk walk");
         };
-        assert!(create_update.is_none(), "the folder branch sends no create-update");
+        assert!(
+            create_update.is_none(),
+            "the folder branch sends no create-update"
+        );
         assert_eq!(bulk.len(), 1, "the empty copy walks to one root packet");
         let packet = &bulk[0];
         assert_eq!(
@@ -1313,16 +1325,110 @@ mod tests {
         );
     }
 
+    /// Q665: the fixture's owned-by-other copies through the worker — the
+    /// decline's item branch moving under the rig's other agent (370), and the
+    /// task accept's folder branch moving under the copy's own owner (371,
+    /// 324). The offer's give can leave a copy under another owner — a gift
+    /// forwarded, a group-held item — and then the acceptor's id appears
+    /// nowhere in the move: the service decides whether the acceptor was
+    /// allowed to move it at all. Two sources meet here and neither feeds the
+    /// other: the seed's owner is the rig's fixed other agent (`OTHER_ID`),
+    /// and the expectation is the recording's own `moved` string. A worker
+    /// that moved under the acceptor fails here, where the plain cases —
+    /// seeded under the acceptor — cannot tell the two apart.
+    #[tokio::test]
+    async fn the_recorded_owned_by_other_moves_carry_the_copy_s_own_owner() {
+        // The item branch: the decline moves the copy under its own owner.
+        let case = recorded_response_case("decline-item-owned-by-other");
+        let actor = fixture_uuid(RECIPIENT_ID);
+        let other = fixture_uuid(OTHER_ID);
+        let copy = fixture_uuid(COPY_ID);
+        let mock = MockResponse::new();
+        *lock(&mock.trash) = Some(owned_folder_reply(
+            fixture_uuid(TRASH_ID),
+            Uuid::nil(),
+            14,
+            actor,
+        ));
+        lock(&mock.items).insert(copy, owned_item_reply(copy, OBJECT_FOLDER, other));
+        let (_base, client) = mock_service(mock.clone()).await;
+        let outcome = decline(&fixture_job(DIALOG_INVENTORY_DECLINED, copy, None), &client).await;
+        assert_eq!(
+            mock.methods(),
+            recorded_response_calls(&case),
+            "the pin's decline order"
+        );
+        let (kind, ids) = recorded_move(&case, 0);
+        assert_eq!(kind, "moveItems", "the item branch moves");
+        assert_eq!(
+            ids[0], other,
+            "the rig's other agent is the recording's principal"
+        );
+        let body = mock.body("MOVEITEMS");
+        assert!(
+            body.contains(&format!("PRINCIPAL={}", ids[0])),
+            "the move's principal is the copy's own owner, not the acceptor's: {body}"
+        );
+        assert!(
+            matches!(
+                outcome,
+                ResponseOutcome::Moved {
+                    create_update: Some(_),
+                    ..
+                }
+            ),
+            "the item branch answers a create-update"
+        );
+
+        // The folder branch: the task accept moves the folder under its own
+        // owner and walks it.
+        let case = recorded_response_case("task-accept-folder-owned-by-other");
+        let dest = fixture_uuid(DEST_ID);
+        let mock = MockResponse::new();
+        lock(&mock.folders).insert(dest, owned_folder_reply(dest, Uuid::nil(), 6, actor));
+        lock(&mock.folders).insert(copy, owned_folder_reply(copy, OBJECT_FOLDER, 6, other));
+        lock(&mock.contents).insert(copy, empty_content());
+        let (_base, client) = mock_service(mock.clone()).await;
+        let outcome = task_accept(
+            &fixture_job(DIALOG_TASK_INVENTORY_ACCEPTED, copy, Some(dest)),
+            &client,
+        )
+        .await;
+        assert_eq!(
+            mock.methods(),
+            recorded_response_calls(&case),
+            "the pin's task-accept order"
+        );
+        let (kind, ids) = recorded_move(&case, 0);
+        assert_eq!(kind, "moveFolder", "the folder branch moves");
+        assert_eq!(
+            ids[2], other,
+            "the rig's other agent is the recording's folder owner"
+        );
+        let body = mock.body("MOVEFOLDER");
+        assert!(
+            body.contains(&format!("PRINCIPAL={}", ids[2])),
+            "the folder move's principal is the copy's own owner, not the acceptor's: {body}"
+        );
+        assert!(
+            matches!(
+                outcome,
+                ResponseOutcome::Moved {
+                    create_update: None,
+                    ..
+                }
+            ),
+            "the folder branch answers no create-update"
+        );
+    }
+
     /// Q665: the fixture's two decline alerts are the pin's own strings. The
     /// literal tests above compare a constant against itself; these compare
     /// the worker's alert against the recording's text, so a reworded constant
     /// fails here.
     #[tokio::test]
     async fn the_recorded_decline_alerts_are_the_pinned_strings() {
-        for (name, trash_present) in [
-            ("decline-no-trash", false),
-            ("decline-zero-session", true),
-        ] {
+        for (name, trash_present) in [("decline-no-trash", false), ("decline-zero-session", true)] {
             let case = recorded_response_case(name);
             let want = case["expected"]["agentAlerts"]
                 .as_array()
@@ -1345,8 +1451,11 @@ mod tests {
                 fixture_uuid(COPY_ID)
             };
             let (_base, client) = mock_service(mock.clone()).await;
-            let outcome =
-                decline(&fixture_job(DIALOG_INVENTORY_DECLINED, session, None), &client).await;
+            let outcome = decline(
+                &fixture_job(DIALOG_INVENTORY_DECLINED, session, None),
+                &client,
+            )
+            .await;
             assert_eq!(
                 mock.methods(),
                 recorded_response_calls(&case),
