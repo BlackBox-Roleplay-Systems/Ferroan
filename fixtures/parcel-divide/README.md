@@ -22,8 +22,12 @@ selection in whole metres) and what the pin observed
 `localIds`, every stored parcel's fields, `gridRuns`, and the two sends under
 `overlay` and `properties`).
 
-Every recorded field is read by the replay, and the three encodings behind them
-are choices a reader should know. `gridRuns` is the cell map (`m_landIDList`,
+All three are inputs to the replay, and their encodings are choices a reader
+should know. Two recorded parcel fields are not compared, and `assert_record`
+in `crates/ferroan-scene/src/parcels/divide.rs` says why: `SimwidePrims`, for
+which Ferroan keeps no per-parcel prim count, and the media details, the claim,
+the auction and the access list, which the oracle leaves at their `LandData`
+defaults on both sides. `gridRuns` is the cell map (`m_landIDList`,
 one local id per 4 m cell, zero where no parcel holds it) run length encoded in
 row-major order as `[local id, count]` pairs — 4,096 cells a case as rows would
 be a dump — and the replay expands the runs and compares them cell for cell;
