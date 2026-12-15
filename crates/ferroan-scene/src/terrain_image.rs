@@ -52,14 +52,25 @@
 //!   (102–110), which decodes with `SKBitmap.Decode`. The Skia the pin builds
 //!   against carries no TIFF codec — [D187](../../../docs/DECISIONS.md)
 //!   measured `SkiaSharp.NativeAssets.Linux` 4.157.0's `libSkiaSharp.so` and
-//!   found `SkPngCodec`, `SkJpegCodec`, `SkWebpCodec`, `SkBmpCodec`,
-//!   `SkIcoCodec`, `SkWbmpCodec` and `SkWuffsCodec`, and no `SkTiffCodec` — so
-//!   a conformant TIFF body answers null and the load throws
-//!   `IOException("Failed to decode image from stream")`. What loads under a
-//!   `.tif` name is the PNG the pin's own saver wrote. [`load_terrain_image`]
-//!   decodes exactly those six formats, which is the set D187 measured against
-//!   `SKImage.FromEncodedData`, the same codec registry `SKBitmap.Decode`
-//!   reads.
+//!   found no `SkTiffCodec` — so a conformant TIFF body answers null and the
+//!   load throws `IOException("Failed to decode image from stream")`. What
+//!   loads under a `.tif` name is the PNG the pin's own saver wrote.
+//!   [`load_terrain_image`] decodes the six formats that measurement put in the
+//!   pin's set: PNG, JPEG, WebP, GIF, BMP and ICO, each one decoded by D187's
+//!   probe over a committed 2×2 body, and no more.
+//!
+//!   The set is worth stating as formats and not as the symbol names
+//!   `libSkiaSharp.so` carries, because the two do not line up and a reader
+//!   matching them up gets it wrong in both directions. GIF arrives through
+//!   `SkWuffsCodec`'s `wuffs_gif__decoder` and not through a `SkGifCodec`, which
+//!   the asset does not carry; and `SkWbmpCodec` *is* compiled in, with
+//!   `MakeFromStream`, `onGetScanlines` and `conversionSupported` all present,
+//!   yet the pin's own call answered null for 6,198 hand-built WBMP bodies. So
+//!   `image` 0.25's feature list — `bmp`, `gif`, `ico`, `jpeg`, `png`, `webp`,
+//!   the same six `crates/ferroan-modules` carries — has no WBMP decoder because
+//!   the pin decodes no WBMP, and that is agreement and not a gap. D187 measured
+//!   the set against `SKImage.FromEncodedData`, the same codec registry
+//!   `SKBitmap.Decode` reads.
 //! * **A `.tif` save is a PNG save.** `TIFF.SaveStream` (59–68) encodes
 //!   `CreateGrayscaleBitmapFromMap` as `SKEncodedImageFormat.Png` at quality
 //!   100, because SkiaSharp carries no TIFF encoder. [`save_terrain_image`]
