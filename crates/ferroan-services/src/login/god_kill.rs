@@ -106,7 +106,7 @@ pub const GOD_KILL_TIMEOUT: Duration = Duration::from_secs(10);
 pub const GOD_KILL_REPLY_BYTE_CAP: usize = 64 * 1024;
 
 /// `Constants.servicesAgentIDString` (`Constants.cs` 88), the sender of the
-/// god-kill (`LLLoginService.cs` 1256), as the pin spells it.
+/// god-kill (`LLLoginService.cs` 1257), as the pin spells it.
 pub const SERVICES_GOD_AGENT_ID: &str = "6571e388-6218-4574-87db-f9379718315e";
 
 /// The same identifier as a UUID.
@@ -119,13 +119,13 @@ pub fn services_god_agent_id() -> Uuid {
     Uuid::from_u128(0x6571e388_6218_4574_87db_f9379718315e)
 }
 
-/// `dialog = 250, // God kick` (`LLLoginService.cs` 1261).
+/// `dialog = 250, // God kick` (`LLLoginService.cs` 1262).
 pub const GOD_KILL_DIALOG: u8 = 250;
 
-/// `message = string.Format("New login detected")` (`LLLoginService.cs` 1260).
+/// `message = string.Format("New login detected")` (`LLLoginService.cs` 1261).
 pub const GOD_KILL_MESSAGE: &str = "New login detected";
 
-/// `fromAgentName = "GRID"` (`LLLoginService.cs` 1259).
+/// `fromAgentName = "GRID"` (`LLLoginService.cs` 1260).
 pub const GOD_KILL_FROM_NAME: &str = "GRID";
 
 /// The method the request names (`InstantMessageServiceConnector.cs` 54).
@@ -168,9 +168,9 @@ impl Outcome {
 /// on the wire for a live session, captured from a loopback listener by
 /// `cargo xtask login flow generate`.
 ///
-/// `timestamp` is `(uint)Util.UnixTimeSinceEpoch()` (1258) and the caller
+/// `timestamp` is `(uint)Util.UnixTimeSinceEpoch()` (1259) and the caller
 /// supplies it, so a recording can fix the one member that reads the clock.
-/// `scope` is the message's `RegionID` (1265), which the pin spells with
+/// `scope` is the message's `RegionID` (1267), which the pin spells with
 /// `scopeID.Guid` — the login's scope, not the region's id.
 pub fn god_kill_fields(
     agent: Uuid,

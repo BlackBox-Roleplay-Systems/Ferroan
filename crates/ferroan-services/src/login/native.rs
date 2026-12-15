@@ -580,7 +580,15 @@ impl LLLoginService {
         if region.server_uri.is_empty() {
             return Ok(false);
         }
-        // 1258: the one member that reads the clock.
+        // 1259: the one member that reads the clock, and `(uint)` of
+        // `Util.UnixTimeSinceEpoch()`, which returns an `int`
+        // (`Util.cs` 1143-1147). The two agree at every epoch second the
+        // `(int)` step can represent — to 2^31-1, or 19 January 2038 — and
+        // past that the double-to-int conversion is outside the specified
+        // range, so what the pin writes there is an artifact of the runtime's
+        // instruction and not a rule. Ferroan saturates at `u32::MAX` and
+        // records the departure here rather than wrapping to match an
+        // unspecified value.
         let timestamp = u32::try_from(
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
