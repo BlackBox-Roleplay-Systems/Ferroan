@@ -177,6 +177,23 @@ fn evaluate_pull_request(scope: &str, jobs: &[(&str, String)]) -> Result<(), Str
     Ok(())
 }
 
+/// The gate's dispatch on the workflow event name: the quick path on a
+/// `pull_request`, the strict path on any other event. A missing `EVENT_NAME`
+/// arrives here as the empty string and takes the strict path, so a hand run
+/// fails closed instead of guessing the quick path.
+fn evaluate_for_event(
+    event: &str,
+    scope: &str,
+    docs_only: &str,
+    jobs: &[(&str, String)],
+) -> Result<(), String> {
+    if event == "pull_request" {
+        evaluate_pull_request(scope, jobs)
+    } else {
+        evaluate(scope, docs_only, jobs)
+    }
+}
+
 pub(crate) fn gate() -> ExitCode {
     let read = |name: &str| env::var(name).map_err(|_| format!("{name} is not set"));
     // A missing EVENT_NAME takes the strict path, so a hand run fails closed
@@ -187,11 +204,7 @@ pub(crate) fn gate() -> ExitCode {
         for name in LIVE_JOBS {
             jobs.push((name, read(name)?));
         }
-        if event == "pull_request" {
-            evaluate_pull_request(&read("SCOPE")?, &jobs)
-        } else {
-            evaluate(&read("SCOPE")?, &read("DOCS_ONLY")?, &jobs)
-        }
+        evaluate_for_event(&event, &read("SCOPE")?, &read("DOCS_ONLY")?, &jobs)
     })();
     match result {
         Ok(()) => {
@@ -341,7 +354,7 @@ fn run_apt(args: &[&str], failure: &str) -> Result<(), String> {
 mod tests {
     use super::{
         LIVE_JOBS, SqliteInstall, db_client_install, documentation_only, evaluate,
-        evaluate_pull_request, paths_are_docs_only, sqlite_install,
+        evaluate_for_event, evaluate_pull_request, paths_are_docs_only, sqlite_install,
     };
 
     #[test]
@@ -423,6 +436,64 @@ mod tests {
                 );
             }
             jobs[i].1 = "skipped".into();
+        }
+    }
+
+    #[test]
+    fn the_gate_takes_the_quick_path_only_on_a_pull_request() {
+        let skipped = LIVE_JOBS.map(|name| (name, String::from("skipped")));
+        // The quick path: the scope job succeeded and every work job was
+        // skipped. The strict path with a non-docs-only change would have
+        // failed on the skipped jobs, so passing here proves the dispatch.
+        assert!(evaluate_for_event("pull_request", "success", "false", &skipped).is_ok());
+        // A scope that did not succeed fails the quick path closed.
+        assert!(evaluate_for_event("pull_request", "failure", "false", &skipped).is_err());
+        assert!(evaluate_for_event("pull_request", "skipped", "false", &skipped).is_err());
+        // A work job that ran where it should have been skipped fails it: the
+        // quick path accepts nothing but all skipped.
+        let mut ran = skipped;
+        for i in 0..ran.len() {
+            ran[i].1 = String::from("success");
+            assert!(
+                evaluate_for_event("pull_request", "success", "false", &ran).is_err(),
+                "{} ran",
+                ran[i].0
+            );
+            ran[i].1 = String::from("skipped");
+        }
+    }
+
+    #[test]
+    fn the_gate_takes_the_strict_path_on_every_other_event() {
+        let mut jobs = LIVE_JOBS.map(|name| (name, String::from("success")));
+        // The empty string is what a missing EVENT_NAME arrives as: the
+        // strict path, so a hand run fails closed instead of guessing the
+        // quick path. The quick path would have failed on the running jobs.
+        for event in ["merge_group", "schedule", "workflow_dispatch", ""] {
+            assert!(
+                evaluate_for_event(event, "success", "false", &jobs).is_ok(),
+                "{event}"
+            );
+            // A skipped work job fails the strict path when the change is not
+            // documentation-only...
+            jobs[0].1 = String::from("skipped");
+            assert!(
+                evaluate_for_event(event, "success", "false", &jobs).is_err(),
+                "{event}"
+            );
+            // ...and on a documentation-only change the strict path expects
+            // every work job skipped, so all skipped passes.
+            let all_skipped = LIVE_JOBS.map(|name| (name, String::from("skipped")));
+            assert!(
+                evaluate_for_event(event, "success", "true", &all_skipped).is_ok(),
+                "{event}"
+            );
+            jobs[0].1 = String::from("success");
+            // A scope that did not succeed fails the strict path closed.
+            assert!(
+                evaluate_for_event(event, "failure", "false", &jobs).is_err(),
+                "{event}"
+            );
         }
     }
 
