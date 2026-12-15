@@ -606,6 +606,12 @@ mod tests {
     struct MockRez {
         mode: Arc<Mutex<ItemMode>>,
         asset_missing: Arc<Mutex<bool>>,
+        /// `Some(id)` when the handler must answer `id` with a success
+        /// status and a malformed document — the client maps every
+        /// non-success status to absence (`remote_asset.rs` 81-82), so the
+        /// malformed document is the failure the fetch's `Err` arm sees
+        /// (Q450b's re-review).
+        invalid_asset: Arc<Mutex<Option<Uuid>>>,
         /// Every request path and body, in order.
         recorded: Arc<Mutex<Vec<(String, String)>>>,
         /// The object asset's data override for `ASSET_ID` (Q450b's
@@ -700,6 +706,7 @@ mod tests {
         let services = Arc::new(MockRez {
             mode: Arc::new(Mutex::new(mode)),
             asset_missing: Arc::new(Mutex::new(false)),
+            invalid_asset: Arc::new(Mutex::new(None)),
             recorded: Arc::new(Mutex::new(Vec::new())),
             object: Arc::new(Mutex::new(None)),
             script: Arc::new(Mutex::new(None)),
@@ -720,6 +727,18 @@ mod tests {
                             .unwrap_or_else(|poison| poison.into_inner())
                         {
                             return (axum::http::StatusCode::NOT_FOUND, Vec::new());
+                        }
+                        // The id the test names gets a success status and a
+                        // document `decode_asset` refuses on its shape — the
+                        // fetch's service failure (Q450b's re-review).
+                        if let Some(invalid) = *services
+                            .invalid_asset
+                            .lock()
+                            .unwrap_or_else(|poison| poison.into_inner())
+                        {
+                            if path == invalid.to_string() {
+                                return (axum::http::StatusCode::OK, b"<NotAnAsset/>".to_vec());
+                            }
                         }
                         // The object's own asset — its override when one is
                         // configured — and the configured script asset for
@@ -1325,6 +1344,14 @@ mod tests {
     const SEED_ITEM_BASE: u128 = 0x2000;
     const SEED_ASSET_BASE: u128 = 0x1000;
 
+    /// The two seeds' asset ids of the failure-apart test (Q450b's
+    /// re-review): `FAIL_ASSET_ID` gets the mock's malformed document and
+    /// `SCRIPT_ASSET_ID` is one the service lacks, so one seed lands in
+    /// the fetch's `Err` arm and the other in its absence arm.
+    const FAIL_ASSET_ID: Uuid = Uuid::from_u128(0x56);
+    /// The lacking seed's item id; the failing seed carries `SCRIPT_ITEM_ID`.
+    const MISSING_ITEM_ID: Uuid = Uuid::from_u128(0x53);
+
     /// The rezzed object's script: `state_entry`, then `on_rez` with the
     /// load's parameter, and a `changed` that must stay silent — the rez's
     /// arrival change is 0 (`ArrivalChange`'s `NewRez` default,
@@ -1428,6 +1455,31 @@ mod tests {
         data
     }
 
+    /// `scripted_asset_data`'s object with the failure-apart test's two LSL
+    /// items: the failing seed (`SCRIPT_ITEM_ID`, `fail_asset`) and the
+    /// lacking one (`MISSING_ITEM_ID`, `miss_asset`), in inventory order.
+    fn split_outcome_asset_data(fail_asset: Uuid, miss_asset: Uuid) -> Vec<u8> {
+        let mut part = blank_part();
+        part.uuid = Uuid::from_u128(0x61);
+        part.name = "Stored Name".into();
+        part.owner_id = AGENT;
+        part.owner_mask = PERM_ALL_AND_EXPORT;
+        part.base_mask = PERM_ALL_AND_EXPORT;
+        part.next_owner_mask = PERM_MOVE | PERM_TRANSFER;
+        part.shape.pcode = 9;
+        part.shape.scale = [0.5; 3];
+        part.items.push(lsl_item(SCRIPT_ITEM_ID, fail_asset));
+        part.items.push(lsl_item(MISSING_ITEM_ID, miss_asset));
+        let group = ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        };
+        let mut data = to_original_xml(&group).into_bytes();
+        data.push(0);
+        data
+    }
+
     /// Wait until the delivery thread has built `count` channel-0 packets,
     /// then a short window that must add none (as `region_scripts`' waits):
     /// a say delivered twice, or a `changed` the rez should not have posted,
@@ -1468,6 +1520,34 @@ mod tests {
             .lines()
             .find_map(|line| line.strip_prefix(prefix)?.parse().ok())
             .unwrap_or(0)
+    }
+
+    /// The capture writer `terrain_save`'s retry test installs: the lines
+    /// one test's subscriber formats, so the test reads the worker's own
+    /// warn lines and its summary instead of timing them.
+    #[derive(Clone)]
+    struct CapturedLines(Arc<Mutex<Vec<u8>>>);
+
+    impl std::io::Write for CapturedLines {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for CapturedLines {
+        type Writer = CapturedLines;
+
+        fn make_writer(&'a self) -> CapturedLines {
+            self.clone()
+        }
     }
 
     /// The worker's end to end (Q450b): the rezzed object's script starts
@@ -1767,6 +1847,111 @@ mod tests {
                 .built(),
             0,
             "the skipped item said nothing"
+        );
+    }
+
+    /// A seed the asset service fails to answer is kept apart from a seed
+    /// whose asset it lacks (Q450b, the re-review's check-4 finding): the
+    /// client maps every non-success status to absence
+    /// (`remote_asset.rs` 81-82), so the failure the `Err` arm sees is the
+    /// malformed document's — the mock answers one seed's id with a
+    /// document `decode_asset` refuses on its shape and 404s the other's.
+    /// Swapping the two arms or collapsing either into the other moves the
+    /// per-seed text or the counts, and this test reads both.
+    #[tokio::test]
+    async fn a_seed_whose_asset_service_fails_is_kept_apart_from_a_missing_one() {
+        let (base, services) = mock_services(ItemMode::NoCopy).await;
+        *services
+            .object
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner()) =
+            Some(split_outcome_asset_data(FAIL_ASSET_ID, SCRIPT_ASSET_ID));
+        *services
+            .invalid_asset
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner()) = Some(FAIL_ASSET_ID);
+        // No script answer is configured: `SCRIPT_ASSET_ID` is one the
+        // service lacks.
+
+        // This thread's default subscriber, as `terrain_save`'s retry test
+        // installs it: the current-thread runtime polls the job here, so
+        // the worker's warn lines and its summary reach the capture. A
+        // global install would be process-wide state shared with every
+        // other test in the binary.
+        let lines = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(CapturedLines(Arc::clone(&lines)))
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+
+        let (inventory, assets) = mock_clients(&base);
+        let frame = rez_frame(AGENT);
+        let feed = attach_viewer(&frame, AGENT).await;
+        let chat = Arc::new(Mutex::new(StartChat::new(&frame)));
+
+        rez_job(
+            request(),
+            &frame,
+            &inventory,
+            &assets,
+            &Library::root_only("OpenSim Library"),
+            true,
+            false,
+            "Fixture",
+            &shipped_engines(),
+            false,
+            Some(&chat),
+        )
+        .await;
+
+        let text = String::from_utf8(
+            lines
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .clone(),
+        )
+        .expect("the subscriber formats UTF-8");
+        // Each seed's outcome names its own asset id, and neither names
+        // the other's.
+        assert!(
+            text.contains(&format!(
+                "asset service failed for asset ID {FAIL_ASSET_ID}"
+            )),
+            "the failed fetch reports as a service failure: {text}"
+        );
+        assert!(
+            !text.contains(&format!("asset ID {FAIL_ASSET_ID} could not be found")),
+            "the failed fetch is not the absence: {text}"
+        );
+        assert!(
+            text.contains(&format!("asset ID {SCRIPT_ASSET_ID} could not be found")),
+            "the absent asset reports as the pin's text: {text}"
+        );
+        assert!(
+            !text.contains(&format!(
+                "asset service failed for asset ID {SCRIPT_ASSET_ID}"
+            )),
+            "the absent asset is not the service failure: {text}"
+        );
+        // The summary counts each outcome once.
+        assert!(
+            text.contains("1 missing assets, 1 fetch failures"),
+            "the summary counts one of each: {text}"
+        );
+        // The rez itself and the consumed delete are unaffected, and
+        // neither seed said anything.
+        assert_eq!(rezzed_parts(&feed).len(), 1, "the prim lands");
+        assert_eq!(
+            services.bodies("METHOD=DELETEITEMS").len(),
+            1,
+            "the consumed item is still deleted"
+        );
+        assert_eq!(
+            chat.lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .built(),
+            0,
+            "neither seed said anything"
         );
     }
 
