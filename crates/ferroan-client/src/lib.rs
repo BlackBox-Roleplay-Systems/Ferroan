@@ -41,7 +41,7 @@ pub use arrival::{
 };
 pub use caps::{
     CapAnswer, CapExchange, CapGrantSet, CapService, CapTarget, CapsError, CapsRegistry,
-    CapsServer, UploaderRoutes,
+    CapsServer, SeedFlags, UploaderRoutes,
 };
 pub use chat::{AudienceSource, ChatAudience, ChatListener, deliver_script_say};
 pub use circuit::{

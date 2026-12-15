@@ -38,7 +38,7 @@ The `AgentThrottle` category buckets gate resends, land, task and wind sends und
 
 ## Name lookups
 
-`UUIDNameRequest` is answered from a region name cache, or after a lookup on one bounded region queue with two workers (the account service, then GridUser's universal identifier, through `ferroan-region`'s `GridNames`); each `UUIDNameReply` goes on the task outbox. `AddCreatorUser` caches a Hypergrid creator with no expiry until the lookup replaces it. An id neither service knows gets no reply, then `Unknown` from the cached miss, as `UserManagementModule` does. The lookups never run on the circuit or the frame thread. The seed sets the PBR flag, and the material datagram goes on Task.
+`UUIDNameRequest` is answered from a region name cache, or after a lookup on one bounded region queue with two workers (the account service, then GridUser's universal identifier, through `ferroan-region`'s `GridNames`); each `UUIDNameReply` goes on the task outbox. `AddCreatorUser` caches a Hypergrid creator with no expiry until the lookup replaces it. An id neither service knows gets no reply, then `Unknown` from the cached miss, as `UserManagementModule` does. The lookups never run on the circuit or the frame thread. The seed sets the PBR flag — and, for `VTPBR` (on a 256 m region) and `VETPBR` alone, the separate terrain-PBR flag the two estate-terrain lines read (`BunchOfCaps.cs` 385-408; `ModifyMaterialParams` sets PBR alone) — and the material datagram goes on Task.
 
 ## Group agent data
 

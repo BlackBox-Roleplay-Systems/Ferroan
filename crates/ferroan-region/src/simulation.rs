@@ -1138,8 +1138,11 @@ impl SimulationState {
             roots: Arc::clone(&self.roots),
             prepared: Arc::clone(&self.prepared),
         };
-        let (seeds_sent, object_animations, supports_pbr) =
-            self.caps.seed_flags(fields.agent_id).unwrap_or_default();
+        // The terrain PBR bit rides the same set; the (260) terrain writes
+        // read it from the registry per packet (main.rs
+        // `supports_terrain_pbr`). The material path below carries only the
+        // PBR bit, as the pin's `m_SupportPBR` does.
+        let seed_flags = self.caps.seed_flags(fields.agent_id).unwrap_or_default();
         let accepted_at = tokio::time::Instant::now();
         let expect = CircuitExpect {
             agent_id: fields.agent_id,
@@ -1180,9 +1183,9 @@ impl SimulationState {
             service_urls: fields.service_urls,
             appearance: fields.appearance,
             return_slot: slot,
-            seeds_sent,
-            object_animations,
-            supports_pbr,
+            seeds_sent: seed_flags.seeds_sent,
+            object_animations: seed_flags.object_animations,
+            supports_pbr: seed_flags.supports_pbr,
             cancelled,
             _lease: lease,
             _circuit_hold: circuit_hold,

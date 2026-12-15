@@ -2173,14 +2173,20 @@ fn queue_terrain_writes(
 /// `(remoteClient.ViewerFlags & ViewerFlags.TPBR) != 0`
 /// (`EstateManagementModule.cs` 640) for one viewer, and
 /// `SupportTerrainPBR` (`LLClientView.cs` 972) for the handshake that viewer
-/// would be sent. Ferroan's equivalent of the viewer flag is the cap registry's
-/// own: a seed request naming `VTPBR`, `VETPBR` or `ModifyMaterialParams`
-/// sets it (`ferroan-client` `caps.rs` 812-816, docs/found/Q65c3b.md). A
-/// viewer with no registration here has answered no caps and so supports no
-/// PBR, which is the pin's own default before `GetViewerCaps()` (932) runs.
+/// would be sent. Both come from `CapsFlags.TPBR`, which the seed names that
+/// set it are `VTPBR` on a 256 m region and `VETPBR` (`BunchOfCaps.cs`
+/// 385-397) — not `ModifyMaterialParams`, which sets `CapsFlags.PBR` alone
+/// (406-408) and is the material path's bit (docs/found/Q65c3b.md). The
+/// registry's flag is the pin's: `CapsRegistry::seed_flags` answers
+/// `SeedFlags::supports_terrain_pbr`, stored by the seed handler for those
+/// two names. Ferroan's regions are all
+/// 256 × 256 (`ferroan-region`'s config refuses other sizes), so the pin's
+/// size condition on `VTPBR` is always true here. A viewer with no
+/// registration has answered no caps and so supports no PBR, which is the
+/// pin's own default before `GetViewerCaps()` (932) runs.
 fn supports_terrain_pbr(caps: &CapsRegistry, agent: Uuid) -> bool {
     caps.seed_flags(agent)
-        .is_some_and(|(_, _, supports_pbr)| supports_pbr.load(Ordering::Acquire))
+        .is_some_and(|flags| flags.supports_terrain_pbr.load(Ordering::Acquire))
 }
 
 /// `LLClientView.SendRegionHandshake`'s packet for one viewer, from the
@@ -3887,8 +3893,14 @@ mod tests {
             pbr_viewer,
         )
         .unwrap();
-        let (_, _, supports_pbr) = caps.seed_flags(pbr_viewer).unwrap();
-        supports_pbr.store(true, Ordering::Release);
+        // The registry's terrain-PBR flag is the pin's `CapsFlags.TPBR`,
+        // which `VTPBR` (256 m) and `VETPBR` set and `ModifyMaterialParams`
+        // does not; the seed-name mapping itself is driven through the real
+        // handler in `the_seed_names_decide_the_terrain_set_through_the_real_handler`.
+        caps.seed_flags(pbr_viewer)
+            .unwrap()
+            .supports_terrain_pbr
+            .store(true, Ordering::Release);
         assert!(supports_terrain_pbr(&caps, pbr_viewer));
         assert!(
             !supports_terrain_pbr(&caps, plain),
@@ -4197,11 +4209,16 @@ mod tests {
             ]
         );
 
-        // A viewer whose seed named a PBR cap writes the PBR set (640).
+        // A viewer whose seed named a terrain-PBR cap — `VTPBR` on a 256 m
+        // region or `VETPBR`, the names that set TPBR — writes the PBR set
+        // (640); `ModifyMaterialParams` sets PBR alone and writes the classic
+        // one, which the seed-name test below measures through the handler.
         caps.register_agent(&format!("/CAPS/{}/0000/", owner.as_simple()), owner)
             .unwrap();
-        let (_, _, supports_pbr) = caps.seed_flags(owner).unwrap();
-        supports_pbr.store(true, Ordering::Release);
+        caps.seed_flags(owner)
+            .unwrap()
+            .supports_terrain_pbr
+            .store(true, Ordering::Release);
         let (jobs, mut inbox) = mpsc::channel(4);
         set_terrain_textures(jobs, gate.clone(), &caps, owner, textures.clone());
         let Ok(RegionWriteJob::Terrain(TerrainWriteJob { writes })) = inbox.try_recv() else {
@@ -4248,6 +4265,119 @@ mod tests {
             answer,
             SceneAnswer::Ready(Ok(SceneReply::Applied))
         ));
+    }
+
+    /// The first-pass review's Q621 finding, as a test. The pin gates both
+    /// terrain lines on `ViewerFlags.TPBR` alone, and the seed names that set
+    /// TPBR are `VTPBR` on a 256 m region and `VETPBR` (`BunchOfCaps.cs`
+    /// 385-397); `ModifyMaterialParams` sets `PBR` alone (406-408), the
+    /// material path's bit (docs/found/Q65c3b.md).
+    /// A viewer whose seed named `ModifyMaterialParams` only therefore writes
+    /// the classic set (`EstateManagementModule.cs` 640) and receives the
+    /// classic set in the resend (`LLClientView.cs` 972-994, `SupportTerrainPBR`
+    /// set from `CapsFlags.TPBR` alone at 13776-13779). Ferroan's config
+    /// refuses every region size but 256 × 256, so the pin's size condition
+    /// on `VTPBR` is always true here. The seeds run through the real handler
+    /// over the registry's router, so the mapping under test is the production
+    /// one and not a flag the test stores itself; the fixture pins the
+    /// consequence for a viewer whose `ViewerFlags` carry PBR without TPBR —
+    /// `terrain260 set no_pbr_pbr_bit_only` (0x10000) writes the classic set
+    /// where `pbr_with_every_bit` (0x7F000) writes the PBR one.
+    #[tokio::test]
+    async fn the_seed_names_decide_the_terrain_set_through_the_real_handler() {
+        use ferroan_client::TerrainTextureMessage;
+        use ferroan_region::region_info_write::{RegionWriteJob, TerrainWriteJob};
+        use ferroan_scene::TerrainWrite;
+
+        let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let caps = CapsRegistry::new(&base).unwrap();
+        let serving_caps = caps.clone();
+        let serving =
+            tokio::spawn(async move { axum::serve(listener, serving_caps.router()).await.unwrap() });
+        let http = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(10))
+            .build()
+            .unwrap();
+
+        // One viewer per seed: the material cap alone, and the terrain cap.
+        // Each viewer issues from a gate whose estate owner it is.
+        let material = Uuid::from_u128(6211);
+        let tpbr_viewer = Uuid::from_u128(6212);
+        for (viewer, names) in [
+            (material, ["EventQueueGet", "ModifyMaterialParams"]),
+            (tpbr_viewer, ["EventQueueGet", "VETPBR"]),
+        ] {
+            let path = format!("/CAPS/{}0000/", viewer.as_simple());
+            caps.register_agent(&path, viewer).unwrap();
+            let mut array = ferroan_llsd::Llsd::new_array();
+            for name in names {
+                array.push(name);
+            }
+            let answer = http
+                .post(format!("{base}{path}"))
+                .header("content-type", "application/llsd+xml")
+                .body(ferroan_llsd::to_xml(&array))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(answer.status().as_u16(), 200, "the seed of {viewer}");
+        }
+
+        let texture = Uuid::from_u128(0x6210);
+        let textures = vec![TerrainTextureMessage { corner: 0, texture }];
+        for (viewer, want_pbr) in [(material, false), (tpbr_viewer, true)] {
+            assert_eq!(
+                supports_terrain_pbr(&caps, viewer),
+                want_pbr,
+                "the seed names decide the terrain flag: {viewer}"
+            );
+            let gate = estate_gate(viewer);
+            let (jobs, mut inbox) = mpsc::channel(4);
+            let answer = set_terrain_textures(jobs, gate, &caps, viewer, textures.clone());
+            assert!(matches!(
+                answer,
+                SceneAnswer::Ready(Ok(SceneReply::Applied))
+            ));
+            let Ok(RegionWriteJob::Terrain(TerrainWriteJob { writes })) = inbox.try_recv() else {
+                panic!("the {viewer} write queued");
+            };
+            assert_eq!(
+                writes,
+                vec![TerrainWrite::Texture {
+                    corner: 0,
+                    texture,
+                    pbr: want_pbr,
+                }],
+                "the seed names decide the set the write carries: {viewer}"
+            );
+        }
+
+        // The resend's receiving viewer picks the set the same way (972-994),
+        // and the live terrain rides it rather than the config's startup
+        // snapshot.
+        let mut config = HandshakeConfig::for_region(Uuid::from_u128(1));
+        config.estate_owner = material;
+        config.terrain_textures = [Uuid::from_u128(0xaa); 4];
+        config.terrain_pbr = [Uuid::from_u128(0xbb); 4];
+        let terrain = ferroan_scene::TerrainSettings {
+            textures: [Uuid::from_u128(0x11); 4],
+            pbr: [Uuid::from_u128(0x22); 4],
+            start_heights: [1.0; 4],
+            height_ranges: [2.0; 4],
+        };
+        for (viewer, want) in [(material, 0x11u128), (tpbr_viewer, 0x22u128)] {
+            let packet = terrain_handshake_for(&config, &caps, viewer, &terrain);
+            assert_eq!(
+                packet.region_info.terrain_detail0,
+                Uuid::from_u128(want),
+                "the resend of {viewer} carries the set the seed names picked"
+            );
+        }
+        serving.abort();
     }
 
     /// The (260) write's production routing: a `setregioninfo` packet on an
