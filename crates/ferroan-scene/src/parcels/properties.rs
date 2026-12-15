@@ -223,9 +223,12 @@ impl ParcelPropertiesSend {
     }
 }
 
-/// `PrimFlags.TemporaryOnRez`. `PrimCountModule.AddObject` skips it on the root.
-/// A stored group is counted even when its root pcode is 9 and `State` is
-/// non-zero: `IsAttachment` is a field a restored group never has.
+/// `PrimFlags.TemporaryOnRez`. `PrimCountModule.AddObject` skips it on the
+/// root — for the tally only: the rebuild that refills `primsOverMe`
+/// (`LandManagementModule.cs` 1205-1207) drops only the deleted and the
+/// attached, so `select_over` (Q705) keeps a temporary root. A stored group is
+/// counted even when its root pcode is 9 and `State` is non-zero:
+/// `IsAttachment` is a field a restored group never has.
 const TEMPORARY_ON_REZ: u32 = 0x2000_0000;
 
 /// One rezzed prim. `PrimCountModule.AddObject` counts it with the stored groups.
@@ -368,12 +371,18 @@ pub(crate) struct SelectRoot {
     pub group: Uuid,
 }
 
-/// The roots the rebuild would have placed on `local_id`'s parcel, walked as
-/// `prim_counts` walks them: admitted groups first (a `shadowed` root counts
-/// through its live record, and a `TemporaryOnRez` root is skipped), then the
-/// prims rezzed since startup. A root is on the parcel when `at_metres` answers
-/// it for the root's position and that parcel's local id is the one asked for,
-/// as `EventManagerOnParcelPrimCountAdd` (1136-1144) adds it to the land object
+/// The roots the rebuild would have placed on `local_id`'s parcel. The
+/// rebuild (`LandManagementModule.EventManagerOnParcelPrimCountUpdate`,
+/// 1195-1210) refills `primsOverMe` from the scene's entities, adding every
+/// group that is present and not an attachment (1205-1207), so this walks the
+/// same membership: admitted groups first (a `shadowed` root counts through
+/// its live record), then the prims rezzed since startup. A `TemporaryOnRez`
+/// root stays — `PrimCountModule.AddObject`'s temporary skip (171-172) is the
+/// tally's and has no counterpart in the list — and an attached root is out,
+/// read through `is_attachment`, the group-side `m_isAttachment` fact the
+/// rebuild's filter tests. A root is on the parcel when `at_metres` answers it
+/// for the root's position and that parcel's local id is the one asked for, as
+/// `EventManagerOnParcelPrimCountAdd` (1136-1144) adds it to the land object
 /// under `obj.AbsolutePosition`.
 ///
 /// Each root's position is the one `prim_counts` reads for the same category, so
@@ -396,6 +405,7 @@ pub(crate) fn select_over(
     live: &[LivePrim],
     posed: &HashMap<u32, [f32; 3]>,
     shadowed: &HashSet<u32>,
+    is_attachment: &dyn Fn(u32) -> bool,
     local_id: i32,
 ) -> Vec<SelectRoot> {
     let mut out = Vec::new();
@@ -406,7 +416,7 @@ pub(crate) fn select_over(
         if shadowed.contains(&root.local_id) {
             continue;
         }
-        if root.flags & TEMPORARY_ON_REZ != 0 {
+        if is_attachment(root.local_id) {
             continue;
         }
         push_over(
@@ -425,7 +435,7 @@ pub(crate) fn select_over(
         );
     }
     for prim in live {
-        if prim.temporary {
+        if is_attachment(prim.local_id) {
             continue;
         }
         push_over(
@@ -1432,43 +1442,89 @@ mod tests {
             root(bob, group, [200.0, 10.0, 0.0], 201, 0),
             root(alice, Uuid::nil(), [20.0, 20.0, 0.0], 102, 0x2000_0000),
             root(alice, Uuid::nil(), [30.0, 20.0, 0.0], 103, 0),
+            root(alice, Uuid::nil(), [40.0, 20.0, 0.0], 104, 0),
         ];
-        let live = [LivePrim {
-            local_id: 301,
-            position: [40.0, 10.0, 0.0],
-            owner: bob,
-            group: Uuid::nil(),
-            parts: 1,
-            temporary: false,
-            selected: false,
-        }];
+        let live = [
+            LivePrim {
+                local_id: 301,
+                position: [40.0, 10.0, 0.0],
+                owner: bob,
+                group: Uuid::nil(),
+                parts: 1,
+                temporary: false,
+                selected: false,
+            },
+            LivePrim {
+                local_id: 302,
+                position: [50.0, 10.0, 0.0],
+                owner: alice,
+                group: Uuid::nil(),
+                parts: 1,
+                temporary: true,
+                selected: false,
+            },
+            LivePrim {
+                local_id: 303,
+                position: [60.0, 10.0, 0.0],
+                owner: alice,
+                group: Uuid::nil(),
+                parts: 1,
+                temporary: false,
+                selected: false,
+            },
+        ];
         let mut shadowed = HashSet::new();
         shadowed.insert(103);
+        // The group-side `m_isAttachment` registry, as `is_attachment` reads
+        // it: 104 is an attached stored root and 303 an attached live prim.
+        let attachments: HashSet<u32> = [104, 303].into_iter().collect();
+        let is_attachment = |local_id: u32| attachments.contains(&local_id);
 
-        let west: Vec<u32> = select_over(&map, &groups, &live, &HashMap::new(), &shadowed, 1)
-            .iter()
-            .map(|r| r.local_id)
-            .collect();
-        // 101 (alice) and 301 (the live prim, bob) are over west; 102 is
-        // temporary, 103 is shadowed and 201 is over east.
-        assert_eq!(west, vec![101, 301]);
+        let west: Vec<u32> = select_over(
+            &map,
+            &groups,
+            &live,
+            &HashMap::new(),
+            &shadowed,
+            &is_attachment,
+            1,
+        )
+        .iter()
+        .map(|r| r.local_id)
+        .collect();
+        // 101 (alice), 102 (temporary — the rebuild that refills
+        // `primsOverMe` keeps it, LandManagementModule.cs 1205-1207), 301
+        // (the live prim, bob) and 302 (the temporary live prim) are over
+        // west; 103 is shadowed, 104 and 303 are attached — the rebuild drops
+        // them — and 201 is over east.
+        assert_eq!(west, vec![101, 102, 301, 302]);
 
-        let east: Vec<(u32, Uuid, Uuid)> =
-            select_over(&map, &groups, &live, &HashMap::new(), &shadowed, 2)
-                .iter()
-                .map(|r| (r.local_id, r.owner, r.group))
-                .collect();
+        let east: Vec<(u32, Uuid, Uuid)> = select_over(
+            &map,
+            &groups,
+            &live,
+            &HashMap::new(),
+            &shadowed,
+            &is_attachment,
+            2,
+        )
+        .iter()
+        .map(|r| (r.local_id, r.owner, r.group))
+        .collect();
         assert_eq!(east, vec![(201, bob, group)]);
 
         // A posed root reads the posed position, not the stored one: a group
         // stored over east but posed over west selects on west.
         let mut posed = HashMap::new();
         posed.insert(201u32, [10.0, 10.0, 0.0]);
-        let west_posed: Vec<u32> = select_over(&map, &groups, &live, &posed, &shadowed, 1)
-            .iter()
-            .map(|r| r.local_id)
-            .collect();
-        assert_eq!(west_posed, vec![101, 201, 301]);
+        let west_posed: Vec<u32> =
+            select_over(&map, &groups, &live, &posed, &shadowed, &is_attachment, 1)
+                .iter()
+                .map(|r| r.local_id)
+                .collect();
+        // Walk order, not sorted: the groups first in their own order — 201
+        // included by its posed position — then the live prims.
+        assert_eq!(west_posed, vec![101, 201, 102, 301, 302]);
     }
 
     /// `SendForceObjectSelect` 1755-1772 over roots `select_over` would hand

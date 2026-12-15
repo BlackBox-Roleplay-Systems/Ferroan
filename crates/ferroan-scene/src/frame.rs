@@ -12113,9 +12113,11 @@ impl Scene {
         if !allowed {
             return;
         }
-        // The roots over the parcel, walked as `prim_counts` walks them and
-        // sorted by local id so a replay is deterministic (the pin's
-        // `primsOverMe` is an insertion-ordered list a rebuild reshuffles).
+        // The roots over the parcel, with the rebuild's membership filters —
+        // a temporary root stays, an attached root is out
+        // (`select_over`) — and sorted by local id so a replay is
+        // deterministic (the pin's `primsOverMe` is an insertion-ordered list
+        // a rebuild reshuffles).
         let (_, live, shadowed) = self.objects.count_inputs();
         let live: Vec<crate::parcels::LivePrim> = live
             .into_iter()
@@ -12130,8 +12132,15 @@ impl Scene {
             })
             .collect();
         let posed = self.objects.posed_root_positions();
-        let mut roots =
-            crate::parcels::select_over(&map, &self.groups, &live, &posed, &shadowed, local_id);
+        let mut roots = crate::parcels::select_over(
+            &map,
+            &self.groups,
+            &live,
+            &posed,
+            &shadowed,
+            &|local_id| self.objects.is_attachment(local_id),
+            local_id,
+        );
         roots.sort_by_key(|root| root.local_id);
         // `SendForceObjectSelect` 1755-1772: the request type picks the filter
         // and a root whose local id is 0 is never forced (`obj.LocalId > 0`).
@@ -37004,6 +37013,15 @@ mod tests {
         local_id: u32,
         owner: String,
         group: Option<String>,
+        /// The root's `PrimFlags.TemporaryOnRez` mark: the rebuild that
+        /// refills `primsOverMe` keeps a temporary prim
+        /// (LandManagementModule.cs 1205-1207), so the selection does.
+        #[serde(default)]
+        temporary: bool,
+        /// The group's `IsAttachment` fact: the rebuild drops an attached
+        /// root, so the selection never sees it.
+        #[serde(default)]
+        attachment: bool,
     }
 
     #[derive(serde::Deserialize)]
@@ -37061,20 +37079,28 @@ mod tests {
     }
 
     /// Prims over the region's parcels at the caller's own local ids: one root
-    /// each at the given position, owner and group. `StoredScene::admit`
-    /// allocates from the caller's closure in storage order, so the fixture's
-    /// recorded local ids — 0 included — are the roots' own.
-    fn seed_objects_at(roots: &[(u32, [f32; 3], Uuid, Uuid)]) -> Arc<StoredScene> {
+    /// each at the given position, owner, group and temporary mark.
+    /// `StoredScene::admit` allocates from the caller's closure in storage
+    /// order, so the fixture's recorded local ids — 0 included — are the
+    /// roots' own.
+    fn seed_objects_at(roots: &[(u32, [f32; 3], Uuid, Uuid, bool)]) -> Arc<StoredScene> {
+        /// `PrimFlags.TemporaryOnRez`, the mark a script-rezzed temporary prim
+        /// carries and the rebuild that refills `primsOverMe` keeps
+        /// (LandManagementModule.cs 1205-1207).
+        const TEMPORARY_ON_REZ: u32 = 0x2000_0000;
         let mut ids = roots.iter().map(|(local_id, ..)| *local_id);
         Arc::new(StoredScene::admit(
             Arc::new(
                 roots
                     .iter()
-                    .map(|(_, position, owner, group)| {
+                    .map(|(_, position, owner, group, temporary)| {
                         let mut part = crate::xml::blank_part();
                         part.group_position = *position;
                         part.owner_id = *owner;
                         part.group_id = *group;
+                        if *temporary {
+                            part.flags |= TEMPORARY_ON_REZ;
+                        }
                         ObjectGroup {
                             from_item_id: Uuid::nil(),
                             rez_parameter: None,
@@ -37094,7 +37120,7 @@ mod tests {
         ))
     }
 
-    /// The 13 recorded cases of `fixtures/parcel-select/observations.json`
+    /// The 15 recorded cases of `fixtures/parcel-select/observations.json`
     /// replayed at the frame through the real inbound
     /// (`Inbound::ParcelSelectObjects`), each on a fresh scene: the parcel
     /// under test is rebuilt with the case's owner, group and group-owned flag
@@ -37102,27 +37128,29 @@ mod tests {
     /// into the administrator rule, the case's estate staff into the estate
     /// row, the case's membership and powers into the requester's viewer
     /// rights, and the case's prims are seeded at the fixture's own local ids
-    /// over the parcel. The forced ids are compared with what the pin
+    /// over the parcel — a temporary prim with its `PrimFlags.TemporaryOnRez`
+    /// mark and an attached root through the group-side `m_isAttachment`
+    /// registry, the two facts the rebuild that refills the pin's
+    /// `primsOverMe` filters on. The forced ids are compared with what the pin
     /// recorded.
     ///
     /// This is the gate axis read back from the fixture rather than mirrored:
     /// the powers table (`LAND_OPTIONS`) and the membership the gate asks are
     /// the case's, so swapping the power for another or answering no membership
     /// turns `member-admits-owner-select`, `member-without-power-refused` and
-    /// `group-select` red. The frame cannot see the fixture's `called` axis —
-    /// a refused caller and an admitted caller with no match both leave no
-    /// packets — so the comparison is the forced ids, empty for both; the
-    /// `called` distinction lives at the oracle's land channel. The pin's
-    /// `KeyNotFoundException` at the dispatch (TB234) is Ferroan's documented
-    /// "sends nothing", which the empty ids carry.
+    /// `group-select` red. So is the membership axis the rebuild's filters read
+    /// back: a selection that dropped temporary prims turns `temporary-select`
+    /// red and one that kept attachments turns `attachment-excluded` red. The
+    /// frame cannot see the fixture's `called` axis — a refused caller and an
+    /// admitted caller with no match both leave no packets — so the comparison
+    /// is the forced ids, empty for both; the `called` distinction lives at the
+    /// oracle's land channel. The pin's `KeyNotFoundException` at the dispatch
+    /// (TB234) is Ferroan's documented "sends nothing", which the empty ids
+    /// carry.
     #[tokio::test]
     async fn the_parcel_select_fixture_replays_at_the_frame() {
         let fixture = select_fixture();
-        assert_eq!(
-            fixture.cases.len(),
-            13,
-            "the fixture carries thirteen cases"
-        );
+        assert_eq!(fixture.cases.len(), 15, "the fixture carries fifteen cases");
         let parcels = loaded_region_parcels().await;
         let local_id = parcels.at_metres(128.0, 128.0).unwrap().local_id;
         for row in &fixture.cases {
@@ -37186,7 +37214,7 @@ mod tests {
             );
             // The case's prims at the fixture's own local ids, over the parcel
             // under test.
-            let prims: Vec<(u32, [f32; 3], Uuid, Uuid)> = input
+            let prims: Vec<(u32, [f32; 3], Uuid, Uuid, bool)> = input
                 .prims
                 .iter()
                 .flatten()
@@ -37198,12 +37226,20 @@ mod tests {
                         prim.group
                             .as_deref()
                             .map_or(Uuid::nil(), |group| select_ref(&fixture.users, group)),
+                        prim.temporary,
                     )
                 })
                 .collect();
             let seeded = seed_objects_at(&prims);
             scene.objects = seeded;
             scene.groups = Arc::clone(&scene.objects.groups);
+            // The attached roots, through the group-side `m_isAttachment`
+            // registry — `set_attachment` is its one writer, and the rebuild
+            // that refills the pin's `primsOverMe` drops what it marks
+            // (LandManagementModule.cs 1205-1207).
+            for prim in input.prims.iter().flatten().filter(|prim| prim.attachment) {
+                scene.objects.set_attachment(prim.local_id, 1);
+            }
             // The requester's viewer, with the case's membership and powers.
             let (feed, _open) = open_viewer_flags(&mut scene, actor, true, 1 << 7);
             if input.member {

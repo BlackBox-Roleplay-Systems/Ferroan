@@ -19,15 +19,26 @@ Each case drives the real
 reaches through `LLClientView.HandleParcelSelectObjects` (10935-10949). The
 scene is a real `Scene` over a real `RegionInfo`, the permission decision is
 the real `DefaultPermissionsModule` (registered as `PermissionsModule.cs` 273
-does), the parcel is a real `LandObject` and the prims are real
-`SceneObjectGroup`s added through `AddPrimOverMe` — the `primsOverMe` list
-`SendForceObjectSelect` walks. The land channel is a recording stand-in that
-captures the `List<uint>` handed to `SendForceClientSelectObjects`
-(`LLClientView.cs` 6920). Nothing here reimplements the decision.
+does), the parcel is a real `LandObject`, and the prims are real
+`SceneObjectGroup`s entered into the real scene graph, with the pin's own
+rebuild — `EventManagerOnParcelPrimCountUpdate`
+(`LandManagementModule.cs` 1195-1210) — refilling `primsOverMe`, the list
+`SendForceObjectSelect` walks, from it: the rebuild adds every group that is
+present and not an attachment (1205-1207), a temporary-on-rez prim among
+them, because `PrimCountModule`'s temporary skip (`PrimCountModule.cs`
+171-172) is the tally's and has no counterpart in the list. A prim at local
+id 0 is fed straight to `AddPrimOverMe`, after the rebuild, because the graph
+cannot hold id 0 — `AttachToScene` allocates one
+(`SceneObjectGroup.cs` 2385-2386) — which is the only way the
+`obj.LocalId > 0` branch (`LandObject.cs` 1755) is reachable. The land
+channel is a recording stand-in that captures the `List<uint>` handed to
+`SendForceClientSelectObjects` (`LLClientView.cs` 6920). Nothing here
+reimplements the decision.
 
 Each record carries the input (the requester, their grid level, group
 membership and powers, the estate, the parcel's owner, group and group-owned
-flag, the prims over it with their local ids, owners and groups, the request
+flag, the prims over it with their local ids, owners, groups and
+temporary/attachment marks, the request
 type and the returned owner list) and what the pin observed: `thrown` (the
 exception type, for a local id the land list does not hold — TB234, the dispatch
 indexes `m_landList[local_id]` with no lookup), `called` (whether

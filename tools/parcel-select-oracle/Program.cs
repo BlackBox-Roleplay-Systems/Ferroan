@@ -28,8 +28,13 @@ namespace Ferroan.ParcelSelectOracle;
 /// The scene is a real <c>Scene</c> over a real <c>RegionInfo</c>, the
 /// permission decision is the real <c>DefaultPermissionsModule</c> (registered
 /// as PermissionsModule.cs 273 does), the parcel is a real <c>LandObject</c>
-/// and the prims are real <c>SceneObjectGroup</c>s added through
-/// <c>AddPrimOverMe</c> — the list <c>SendForceObjectSelect</c> walks. The
+/// and the prims are real <c>SceneObjectGroup</c>s entered into the real scene
+/// graph, with the pin's own rebuild — <c>EventManagerOnParcelPrimCountUpdate</c>
+/// (LandManagementModule.cs 1195-1210) — refilling <c>primsOverMe</c>, the list
+/// <c>SendForceObjectSelect</c> walks, from it: the rebuild adds every group
+/// that is present and not an attachment (1205-1207), a temporary-on-rez prim
+/// among them, the temporary skip being <c>PrimCountModule</c>'s tally rule
+/// (PrimCountModule.cs 171-172) with no counterpart in the list. The
 /// dispatch is the real <c>ClientOnParcelSelectObjects</c> over its real
 /// <c>m_landList</c>, so a missing local id throws there exactly as the pin
 /// throws (TB234). The land channel is a recording stand-in that captures the
@@ -78,8 +83,26 @@ static class Program
         }
     }
 
-    /// <summary>One prim over the parcel: the local id and owner/group the pin reads.</summary>
-    record PrimSpec(uint LocalId, string Owner = null, string Group = null);
+    /// <summary>
+    /// One prim over the parcel: the local id and owner/group the pin reads.
+    /// <paramref name="Temporary"/> marks the root
+    /// <c>PrimFlags.TemporaryOnRez</c>, the flag a script-rezzed temporary
+    /// prim carries; <paramref name="Attachment"/> sets the group's
+    /// <c>IsAttachment</c> as <c>AttachToAgent</c> does
+    /// (AttachmentsModule.cs 1149); and <paramref name="Direct"/> feeds the
+    /// group straight to <c>AddPrimOverMe</c> after the rebuild instead of
+    /// through the scene graph — the graph cannot hold a local id of 0,
+    /// because <c>AttachToScene</c> allocates one (SceneObjectGroup.cs
+    /// 2385-2386), so the <c>obj.LocalId &gt; 0</c> branch (LandObject.cs
+    /// 1755) is reachable only that way.
+    /// </summary>
+    record PrimSpec(
+        uint LocalId,
+        string Owner = null,
+        string Group = null,
+        bool Temporary = false,
+        bool Attachment = false,
+        bool Direct = false);
 
     /// <summary>
     /// One selection request. The parcel's owner, group and group-owned flag,
@@ -156,6 +179,52 @@ static class Program
             IsGroupOwned = c.GroupOwned,
         };
         var parcel = new LandObject(land, scene) { LandBitmap = Bitmap() };
+
+        // The land module, carrying the real fields `AddRegion` would set —
+        // the scene, the region size and the cell-to-parcel map — with the
+        // parcel under its fixture local id, and the subscription AddRegion
+        // makes at LandManagementModule.cs 163: the rebuild's
+        // TriggerParcelPrimCountAdd reaches the module's public maintenance
+        // handler through it. AddRegion itself is not called because it also
+        // registers the console commands (RegisterCommands, 2698), which need
+        // a MainConsole this bare process has none of (MainConsole.cs 32-38).
+        var landModule = new LandManagementModule();
+        landModule.Initialise(config);
+        SetField(landModule, "m_scene", scene);
+        SetField(landModule, "m_regionSizeX", (int)scene.RegionInfo.RegionSizeX);
+        SetField(landModule, "m_regionSizeY", (int)scene.RegionInfo.RegionSizeY);
+        int cellsX = (int)scene.RegionInfo.RegionSizeX / Constants.LandUnit;
+        int cellsY = (int)scene.RegionInfo.RegionSizeY / Constants.LandUnit;
+        var idList = new int[cellsX, cellsY];
+        for (int x = 0; x < cellsX; x++)
+            for (int y = 0; y < cellsY; y++)
+                idList[x, y] = c.ParcelLocalId;
+        SetField(landModule, "m_landIDList", idList);
+        var landList = (Dictionary<int, ILandObject>)GetField(landModule, "m_landList");
+        if (!c.MissingParcel)
+            landList[c.ParcelLocalId] = parcel;
+        scene.LandChannel = landModule;
+        scene.EventManager.OnParcelPrimCountAdd += landModule.EventManagerOnParcelPrimCountAdd;
+
+        // The parcel's prim counts, assigned the way AddLandObject assigns
+        // them from the region's PrimCountModule (LandManagementModule.cs
+        // 750-751): the rebuild's finalize reads Total, and the recording
+        // reads nothing of it.
+        var primCount = new PrimCountModule();
+        primCount.Initialise(config);
+        primCount.AddRegion(scene);
+        parcel.PrimCounts = primCount.GetPrimCounts(parcel.LandData.GlobalID);
+
+        // The prims enter the scene graph the way the region adds them, and
+        // the pin's own rebuild — EventManagerOnParcelPrimCountUpdate
+        // (LandManagementModule.cs 1195-1210) — refills `primsOverMe` from
+        // the graph: it adds every group that is present and not an attachment
+        // (1205-1207), a temporary-on-rez prim among them, because
+        // PrimCountModule's temporary skip (PrimCountModule.cs 171-172) is
+        // the tally's and has no counterpart in the list. A direct spec
+        // follows the rebuild, whose ResetOverMeRecords (1201) would clear
+        // the list a direct feed was written into.
+        var direct = new List<SceneObjectGroup>();
         foreach (PrimSpec p in c.Prims ?? Array.Empty<PrimSpec>())
         {
             var group = new SceneObjectGroup(Ref(p.Owner), Vector3.Zero, PrimitiveBaseShape.CreateBox())
@@ -163,8 +232,22 @@ static class Program
                 GroupID = Ref(p.Group),
                 LocalId = p.LocalId,
             };
-            parcel.AddPrimOverMe(group);
+            if (p.Temporary)
+                group.RootPart.AddFlag(PrimFlags.TemporaryOnRez);
+            if (p.Attachment)
+                group.IsAttachment = true;
+            if (p.Direct)
+            {
+                direct.Add(group);
+                continue;
+            }
+            if (!scene.AddNewSceneObject(group, false, false))
+                throw new InvalidOperationException(
+                    $"fixture object did not enter the graph: {p.LocalId}");
         }
+        landModule.EventManagerOnParcelPrimCountUpdate();
+        foreach (SceneObjectGroup group in direct)
+            parcel.AddPrimOverMe(group);
 
         // The recording land channel: the ids `SendForceObjectSelect` hands to
         // `SendForceClientSelectObjects` (LLClientView.cs 6920). A refused
@@ -185,19 +268,13 @@ static class Program
 
         // The real dispatch over the real land list. A missing local id throws
         // at `m_landList[local_id]` (1707) before any selection (TB234).
-        var land2 = new LandManagementModule();
-        var field = typeof(LandManagementModule).GetField(
-            "m_landList", BindingFlags.Instance | BindingFlags.NonPublic);
-        var landList = (Dictionary<int, ILandObject>)field.GetValue(land2);
         int requestLocalId = c.MissingParcel ? 9999 : c.ParcelLocalId;
-        if (!c.MissingParcel)
-            landList[c.ParcelLocalId] = parcel;
         var returnIds = (c.ReturnIds ?? Array.Empty<string>()).Select(Ref).ToList();
 
         string thrown = null;
         try
         {
-            land2.ClientOnParcelSelectObjects(requestLocalId, (int)c.RequestType, returnIds, client);
+            landModule.ClientOnParcelSelectObjects(requestLocalId, (int)c.RequestType, returnIds, client);
         }
         catch (Exception error)
         {
@@ -381,6 +458,22 @@ static class Program
     static Exception Unexpected(string method) =>
         new InvalidOperationException($"unexpected service call {method}");
 
+    // The private-field accessors the return oracle uses for the same wiring:
+    // `AddRegion` is not called, so the field writes it would make are here.
+    static void SetField(object target, string name, object value)
+    {
+        var field = target.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)
+            ?? throw new InvalidOperationException($"{target.GetType().Name} has no field {name}");
+        field.SetValue(target, value);
+    }
+
+    static object GetField(object target, string name)
+    {
+        var field = target.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)
+            ?? throw new InvalidOperationException($"{target.GetType().Name} has no field {name}");
+        return field.GetValue(target);
+    }
+
     // `LandChannel.LAND_SELECT_OBJECTS_OWNER/GROUP/OTHER` (LandChannel.cs
     // 49-51) and `ObjectReturnType.List` (OpenMetaverse ParcelManager.cs 44-58).
     const uint OWNER = 2;
@@ -426,8 +519,34 @@ static class Program
                 new PrimSpec(42, Owner: "owner"),
             ]),
         // A prim with local id 0 is never forced (`obj.LocalId > 0`, 1755).
+        // The zero id cannot survive the graph — `AttachToScene` allocates one
+        // (SceneObjectGroup.cs 2385-2386) — so that spec is fed straight to
+        // `AddPrimOverMe`, after the rebuild; the neighbouring prim enters the
+        // graph and the rebuild like every ordinary case.
         new("zero-local-id-excluded", Actor: "owner", RequestType: OWNER,
-            Prims: [new PrimSpec(0, Owner: "owner"), new PrimSpec(50, Owner: "owner")]),
+            Prims: [
+                new PrimSpec(0, Owner: "owner", Direct: true),
+                new PrimSpec(50, Owner: "owner"),
+            ]),
+        // The rebuild that refills `primsOverMe` adds every group that is
+        // present and not an attachment (LandManagementModule.cs 1205-1207) —
+        // a temporary-on-rez prim among them, `PrimCountModule`'s temporary
+        // skip (171-172) being the tally's and not the list's — and the walk
+        // has no prim-shape filter of its own, so 81 is forced beside 80. A
+        // selection that dropped temporary prims would answer [80].
+        new("temporary-select", Actor: "owner", RequestType: OWNER,
+            Prims: [
+                new PrimSpec(80, Owner: "owner"),
+                new PrimSpec(81, Owner: "owner", Temporary: true),
+            ]),
+        // The attached root over the parcel never enters the rebuild's list,
+        // so the walk never sees it: 90 is forced and 91 is not. A selection
+        // that kept attachments would answer [90, 91].
+        new("attachment-excluded", Actor: "owner", RequestType: OWNER,
+            Prims: [
+                new PrimSpec(90, Owner: "owner"),
+                new PrimSpec(91, Owner: "owner", Attachment: true),
+            ]),
         // TB233: the estate manager is refused the LandOptions gate even though
         // the call site passes allowManager true.
         new("estate-manager-refused", Actor: "manager", EstateManagers: true, RequestType: OWNER,
