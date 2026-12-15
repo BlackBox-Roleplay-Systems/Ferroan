@@ -35974,9 +35974,10 @@ mod tests {
     /// onto the requester. A refused caller — a stranger or, on TB233, an estate
     /// manager the gate refuses despite `allowManager` — an unknown local id
     /// (TB234, the pin throws at 1707) and an admitted caller with no match all
-    /// send nothing. The gate's group-member power branch is the one
-    /// `parcels::edit::every_case_matches_the_pin` replays against the pin's
-    /// parcel-property fixture; this path calls that same gate.
+    /// send nothing. The gate's group-member power branch is covered at the
+    /// frame by `the_parcel_select_fixture_replays_at_the_frame`, which reads
+    /// the membership and the powers from the pin's fixture; this path calls
+    /// the same gate `parcels::edit::every_case_matches_the_pin` replays.
     #[tokio::test]
     async fn a_parcel_selection_forces_the_admitted_prims() {
         let parcels = loaded_region_parcels().await;
@@ -36102,6 +36103,293 @@ mod tests {
             vec![100],
             "the administrator is admitted"
         );
+    }
+
+    /// One row of `fixtures/parcel-select/observations.json`: the input the
+    /// oracle fed the pin's `ClientOnParcelSelectObjects` and what it recorded.
+    /// The row's `parcelLocalId` is the harness's dictionary key and its
+    /// `called` axis is the oracle's land channel — neither is observable at
+    /// the frame — so the replay reads neither.
+    #[derive(serde::Deserialize)]
+    struct SelectRow {
+        input: SelectInput,
+        observed: SelectObserved,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct SelectInput {
+        id: String,
+        actor: String,
+        #[serde(rename = "userLevel")]
+        user_level: i32,
+        member: bool,
+        powers: u64,
+        #[serde(rename = "estateManagers")]
+        estate_managers: bool,
+        #[serde(rename = "ownerId")]
+        owner_id: Option<String>,
+        #[serde(rename = "groupId")]
+        group_id: Option<String>,
+        #[serde(rename = "groupOwned")]
+        group_owned: bool,
+        prims: Option<Vec<SelectPrim>>,
+        #[serde(rename = "requestType")]
+        request_type: u32,
+        #[serde(rename = "returnIds")]
+        return_ids: Option<Vec<String>>,
+        #[serde(rename = "missingParcel")]
+        missing_parcel: bool,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct SelectPrim {
+        #[serde(rename = "localId")]
+        local_id: u32,
+        owner: String,
+        group: Option<String>,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct SelectObserved {
+        id: String,
+        thrown: Option<String>,
+        ids: Vec<u32>,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct SelectFixture {
+        users: SelectUsers,
+        cases: Vec<SelectRow>,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct SelectUsers {
+        #[serde(rename = "estateOwner")]
+        estate_owner: String,
+        manager: String,
+        #[serde(rename = "parcelOwner")]
+        parcel_owner: String,
+        stranger: String,
+        #[serde(rename = "parcelGroup")]
+        parcel_group: String,
+        #[serde(rename = "otherGroup")]
+        other_group: String,
+    }
+
+    /// The fixture's user names to ids, the oracle's `ActorId` and `Ref`: the
+    /// actor and reference names both resolve through the fixture's `users`
+    /// block, and `member` and `admin` are the stranger, as the oracle maps
+    /// them.
+    fn select_ref(users: &SelectUsers, name: &str) -> Uuid {
+        let text = match name {
+            "owner" => &users.parcel_owner,
+            "estate-owner" => &users.estate_owner,
+            "manager" => &users.manager,
+            "stranger" | "admin" | "member" => &users.stranger,
+            "parcelGroup" => &users.parcel_group,
+            "otherGroup" => &users.other_group,
+            other => panic!("the fixture's unknown reference {other}"),
+        };
+        text.parse()
+            .unwrap_or_else(|error| panic!("the fixture's {text} parses: {error}"))
+    }
+
+    fn select_fixture() -> SelectFixture {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/parcel-select/observations.json");
+        let text = std::fs::read_to_string(&path)
+            .unwrap_or_else(|error| panic!("{} reads: {error}", path.display()));
+        serde_json::from_str(&text)
+            .unwrap_or_else(|error| panic!("the parcel-select fixture parses: {error}"))
+    }
+
+    /// Prims over the region's parcels at the caller's own local ids: one root
+    /// each at the given position, owner and group. `StoredScene::admit`
+    /// allocates from the caller's closure in storage order, so the fixture's
+    /// recorded local ids — 0 included — are the roots' own.
+    fn seed_objects_at(roots: &[(u32, [f32; 3], Uuid, Uuid)]) -> Arc<StoredScene> {
+        let mut ids = roots.iter().map(|(local_id, ..)| *local_id);
+        Arc::new(StoredScene::admit(
+            Arc::new(
+                roots
+                    .iter()
+                    .map(|(_, position, owner, group)| {
+                        let mut part = crate::xml::blank_part();
+                        part.group_position = *position;
+                        part.owner_id = *owner;
+                        part.group_id = *group;
+                        ObjectGroup {
+                            from_item_id: Uuid::nil(),
+                            rez_parameter: None,
+                            parts: vec![part],
+                        }
+                    })
+                    .collect::<Vec<_>>(),
+            ),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            || {
+                ids.next()
+                    .unwrap_or_else(|| panic!("the allocator ran past the fixture's prims"))
+            },
+        ))
+    }
+
+    /// The 13 recorded cases of `fixtures/parcel-select/observations.json`
+    /// replayed at the frame through the real inbound
+    /// (`Inbound::ParcelSelectObjects`), each on a fresh scene: the parcel
+    /// under test is rebuilt with the case's owner, group and group-owned flag
+    /// the way the harness built its `LandData`, the case's grid level folds
+    /// into the administrator rule, the case's estate staff into the estate
+    /// row, the case's membership and powers into the requester's viewer
+    /// rights, and the case's prims are seeded at the fixture's own local ids
+    /// over the parcel. The forced ids are compared with what the pin
+    /// recorded.
+    ///
+    /// This is the gate axis read back from the fixture rather than mirrored:
+    /// the powers table (`LAND_OPTIONS`) and the membership the gate asks are
+    /// the case's, so swapping the power for another or answering no membership
+    /// turns `member-admits-owner-select`, `member-without-power-refused` and
+    /// `group-select` red. The frame cannot see the fixture's `called` axis —
+    /// a refused caller and an admitted caller with no match both leave no
+    /// packets — so the comparison is the forced ids, empty for both; the
+    /// `called` distinction lives at the oracle's land channel. The pin's
+    /// `KeyNotFoundException` at the dispatch (TB234) is Ferroan's documented
+    /// "sends nothing", which the empty ids carry.
+    #[tokio::test]
+    async fn the_parcel_select_fixture_replays_at_the_frame() {
+        let fixture = select_fixture();
+        assert_eq!(
+            fixture.cases.len(),
+            13,
+            "the fixture carries thirteen cases"
+        );
+        let parcels = loaded_region_parcels().await;
+        let local_id = parcels.at_metres(128.0, 128.0).unwrap().local_id;
+        for row in &fixture.cases {
+            let input = &row.input;
+            let case = &input.id;
+            assert_eq!(case, &row.observed.id, "{case}: the row's two halves agree");
+            let actor = select_ref(&fixture.users, &input.actor);
+            // The parcel's owner, group and group-owned flag, as the harness
+            // built its LandData: a null owner is the fixture's parcel owner,
+            // a null group the zero vector.
+            let parcel_owner = input
+                .owner_id
+                .as_deref()
+                .map(|text| {
+                    text.parse()
+                        .unwrap_or_else(|error| panic!("{case}: the owner id parses: {error}"))
+                })
+                .unwrap_or_else(|| select_ref(&fixture.users, "owner"));
+            let parcel_group = input
+                .group_id
+                .as_deref()
+                .map(|text| {
+                    text.parse()
+                        .unwrap_or_else(|error| panic!("{case}: the group id parses: {error}"))
+                })
+                .unwrap_or_default();
+            // The parcel under test, rebuilt with the case's fields. The
+            // fixture's own local id is the harness's dictionary key; the
+            // frame's parcel under test is the one at (128, 128).
+            let mut parcel = parcels.by_local_id(local_id).cloned().unwrap();
+            parcel.owner = parcel_owner;
+            parcel.group = parcel_group;
+            parcel.group_owned = input.group_owned;
+            let map = Arc::new(
+                parcels
+                    .replaced(local_id, parcel)
+                    .expect("the parcel replaces"),
+            );
+            let mut scene = scene_with(&map);
+            // The case's grid level folds into the administrator rule the way
+            // the harness's `IsGridAdministrator` does: the account service
+            // answers the case's level and grid gods are allowed, so only a
+            // level of 200 or more is an administrator.
+            let level = input.user_level;
+            scene
+                .parcels
+                .as_ref()
+                .unwrap()
+                .set_administrator(Arc::new(move |agent| agent == actor && level >= 200));
+            // The case's estate staff: the harness adds the manager when the
+            // case says so. The gate drops the estate-manager answer anyway
+            // (TB233), so this only decides who the estate staff is.
+            scene.parcels.as_ref().unwrap().set_estate(
+                None,
+                if input.estate_managers {
+                    vec![select_ref(&fixture.users, "manager")]
+                } else {
+                    Vec::new()
+                },
+                false,
+            );
+            // The case's prims at the fixture's own local ids, over the parcel
+            // under test.
+            let prims: Vec<(u32, [f32; 3], Uuid, Uuid)> = input
+                .prims
+                .iter()
+                .flatten()
+                .map(|prim| {
+                    (
+                        prim.local_id,
+                        [128.0, 128.0, 25.0],
+                        select_ref(&fixture.users, &prim.owner),
+                        prim.group
+                            .as_deref()
+                            .map_or(Uuid::nil(), |group| select_ref(&fixture.users, group)),
+                    )
+                })
+                .collect();
+            let seeded = seed_objects_at(&prims);
+            scene.objects = seeded;
+            scene.groups = Arc::clone(&scene.objects.groups);
+            // The requester's viewer, with the case's membership and powers.
+            let (feed, _open) = open_viewer_flags(&mut scene, actor, true, 1 << 7);
+            if input.member {
+                let mut rights = DeleteRights::default();
+                rights.groups.insert(parcel_group, input.powers);
+                apply(
+                    Inbound::DeleteRights {
+                        agent: actor,
+                        rights,
+                    },
+                    &mut scene,
+                );
+            }
+            // The request, at the parcel under test or at an id the map does
+            // not hold for the case the pin threw on.
+            let request_local_id = if input.missing_parcel { 9999 } else { local_id };
+            let return_ids: Vec<Uuid> = input
+                .return_ids
+                .iter()
+                .flatten()
+                .map(|name| select_ref(&fixture.users, name))
+                .collect();
+            apply(
+                Inbound::ParcelSelectObjects {
+                    agent: actor,
+                    local_id: request_local_id,
+                    request_type: input.request_type,
+                    return_ids,
+                },
+                &mut scene,
+            );
+            let forced = force_selects(&feed);
+            if let Some(thrown) = &row.observed.thrown {
+                // The pin threw at the dispatch (TB234); Ferroan's documented
+                // shape for a throw the pin produces is to send nothing.
+                assert!(
+                    forced.is_empty(),
+                    "{case}: the pin threw {thrown}, Ferroan sends nothing"
+                );
+            } else {
+                assert_eq!(forced, row.observed.ids, "{case}: the forced ids");
+            }
+        }
     }
 
     /// `SendForceClientSelectObjects` (LLClientView.cs 6920-6962) splits the
