@@ -1482,6 +1482,123 @@ fn the_offered_update_blocks_carry_the_stored_spin() {
     );
 }
 
+/// The pin's no-change gates hold a repeated identical write. Both of this
+/// row's two write paths skip the store and the offer when the value the call
+/// computes equals the part's stored one: `UpdateAngularVelocity`
+/// (`SceneObjectPart.cs` 1076-1084) guards `ApplyAngularVelocity` (1089-1094)
+/// — the store plus `ScheduleTerseUpdate` plus the group-changed mark — with
+/// `m_angularVelocity.NotEqual(avel)` at 1081, and the non-physical
+/// `llRotLookAt` branch (`LSLSystemAPI.cs` 11317-11326) reaches the part's
+/// `UpdateRotation` (5188-5199), root through `UpdateGroupRotationR`
+/// (`SceneObjectGroup.cs` 5973-5976) and child directly, whose
+/// `rot.NotEqual(RotationOffset)` guard at 5190 skips the same pair. Ferroan
+/// models both gates: the omega comparison in `scene_target_omega` and the
+/// early return in `stored_scene::script_update_rotation`. The recording
+/// cannot carry the skip — the harness holds no viewer, so it captures no
+/// update, and every recorded part is called once, so a re-store of an
+/// identical value is indistinguishable in the stored state; the feed's
+/// silence is the only observable. This test drives each write twice and
+/// asserts the second call answers the pin's void, leaves the stored bits
+/// standing and puts nothing on the viewer feed, after the first call's word
+/// has been taken — the first call's offer keeps the feed's silence from
+/// passing for a dead feed. Deleting either gate reddens the half's
+/// `has_updates` assertion.
+#[test]
+fn a_repeated_identical_write_offers_nothing() {
+    // The fa block, past the recording's parts and the frame tests' ids.
+    let part = Uuid::from_u128(0x4670_00fa);
+    let frame = lookat_frame(vec![vec![lookat_part(
+        part, Z90_BUILT, 0, ACTOR_AT, [0.0; 3], 0, None,
+    )]]);
+    let feed = lookat_viewer(&frame, Uuid::from_u128(0x4670_00e3));
+    while feed.take_update().is_some() {}
+
+    // The rotation half: the identity write, twice. The target is exactly
+    // normalized — the dot sums to one and the divide is by one — so the
+    // second call's raw argument equals the stored bits the first call wrote,
+    // the comparison the pin's gate at 5190 makes.
+    let rot_call = || SceneCall {
+        func: SCENE_ROT_LOOK_AT,
+        session: SessionId::Item(Uuid::nil()),
+        owner: SceneOwner::Part(part),
+        item: None,
+        args: SceneArgs {
+            rotations: vec![IDENTITY],
+            floats: vec![1.5, 0.25],
+            ..SceneArgs::default()
+        },
+    };
+    let answer = scene_call_answer(&frame, rot_call());
+    assert_eq!(
+        answer,
+        SceneAnswer::Value(SceneValue::Void),
+        "the first rotation write did not answer the pin's shape"
+    );
+    let state = read_lookat_state(&frame, part);
+    assert_eq!(
+        state.rotation.map(f32::to_bits),
+        IDENTITY.map(f32::to_bits),
+        "the first rotation write did not store the target"
+    );
+    assert!(
+        matches!(feed.take_update(), Some(ViewerUpdate::PrimTerse(_))),
+        "the first rotation write offered no terse word"
+    );
+    let answer = scene_call_answer(&frame, rot_call());
+    assert_eq!(
+        answer,
+        SceneAnswer::Value(SceneValue::Void),
+        "the repeated rotation write did not answer the pin's shape"
+    );
+    let state = read_lookat_state(&frame, part);
+    assert_eq!(
+        state.rotation.map(f32::to_bits),
+        IDENTITY.map(f32::to_bits),
+        "the repeated rotation write moved the stored bits"
+    );
+    assert!(
+        !feed.has_updates(),
+        "the repeated identical rotation offered a word the pin's NotEqual gate never schedules"
+    );
+
+    // The omega half: the same spin twice. The else branch's axis times the
+    // spin rate at gain 1 is (0, 0, 2) exactly, so the second call's computed
+    // omega equals the stored one component for component — the comparison
+    // the pin's gate at 1081 makes.
+    let answer = scene_call_answer(&frame, omega_call(part, [0.0, 0.0, 1.0], 2.0, 1.0));
+    assert_eq!(
+        answer,
+        SceneAnswer::Value(SceneValue::Void),
+        "the first spin did not answer the pin's shape"
+    );
+    let state = read_lookat_state(&frame, part);
+    assert_eq!(
+        state.angular_velocity.map(f32::to_bits),
+        [0.0f32, 0.0, 2.0].map(f32::to_bits),
+        "the first spin did not store the else branch's product"
+    );
+    assert!(
+        matches!(feed.take_update(), Some(ViewerUpdate::PrimTerse(_))),
+        "the first spin offered no terse word"
+    );
+    let answer = scene_call_answer(&frame, omega_call(part, [0.0, 0.0, 1.0], 2.0, 1.0));
+    assert_eq!(
+        answer,
+        SceneAnswer::Value(SceneValue::Void),
+        "the repeated spin did not answer the pin's shape"
+    );
+    let state = read_lookat_state(&frame, part);
+    assert_eq!(
+        state.angular_velocity.map(f32::to_bits),
+        [0.0f32, 0.0, 2.0].map(f32::to_bits),
+        "the repeated spin moved the stored bits"
+    );
+    assert!(
+        !feed.has_updates(),
+        "the repeated identical spin offered a word the pin's NotEqual gate never schedules"
+    );
+}
+
 /// One scene call on the frame's request channel — the bridge's own shape
 /// (`FrameBridge::deliver`) — and the answer the frame's loop gave.
 fn scene_call_answer(frame: &TerrainFrame, call: SceneCall) -> SceneAnswer {
