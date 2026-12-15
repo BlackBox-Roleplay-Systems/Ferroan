@@ -1156,7 +1156,7 @@ fn pin_fixture(root: &Path) -> Result<(), ExitCode> {
         Err(error) => {
             return Err(fail(format!(
                 "could not read fixtures/region-write/cases.txt: {error}"
-            )))
+            )));
         }
     };
     let expected = match fs::read_to_string(root.join("fixtures/region-write/digest.txt")) {
@@ -1164,12 +1164,16 @@ fn pin_fixture(root: &Path) -> Result<(), ExitCode> {
         Err(error) => {
             return Err(fail(format!(
                 "could not read fixtures/region-write/digest.txt: {error}"
-            )))
+            )));
         }
     };
     let mut hasher = Sha256::new();
     hasher.update(&bytes);
-    let actual: String = hasher.finalize().iter().map(|byte| format!("{byte:02x}")).collect();
+    let actual: String = hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
     if actual != expected {
         return Err(fail(format!(
             "fixtures/region-write/cases.txt does not match fixtures/region-write/digest.txt ({actual} against {expected}); the proofs' viewer-side expected values are the pin's recording only while the file is the committed one — restore it, or regenerate it with `cargo xtask region-write generate` at the pin"
@@ -1177,18 +1181,14 @@ fn pin_fixture(root: &Path) -> Result<(), ExitCode> {
     }
     let references = match fs::read_to_string(root.join("docs/REFERENCES.md")) {
         Ok(text) => text,
-        Err(error) => {
-            return Err(fail(format!(
-                "could not read docs/REFERENCES.md: {error}"
-            )))
-        }
+        Err(error) => return Err(fail(format!("could not read docs/REFERENCES.md: {error}"))),
     };
     let pinned = match pinned_revision(&references) {
         Ok(pin) => pin,
         Err(error) => {
             return Err(fail(format!(
                 "could not read the pin from docs/REFERENCES.md: {error}"
-            )))
+            )));
         }
     };
     let recorded = match fs::read_to_string(root.join("fixtures/region-write/revision.txt")) {
@@ -1196,7 +1196,7 @@ fn pin_fixture(root: &Path) -> Result<(), ExitCode> {
         Err(error) => {
             return Err(fail(format!(
                 "could not read fixtures/region-write/revision.txt: {error}"
-            )))
+            )));
         }
     };
     if recorded != pinned {
