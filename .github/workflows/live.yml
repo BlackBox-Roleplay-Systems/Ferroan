@@ -3,8 +3,10 @@ name: Live harness
 on:
   # Every pull request: main requires this check before a merge.
   pull_request:
-  # A queued batch for main runs the same required check on its merge
-  # commit; without this trigger the merge queue would hang.
+  # A queued batch runs the same required check on its merge commit; the
+  # trigger carries no branch filter, so it fires for a batch on whichever
+  # branch the merge queue is enabled on (today, main only). Without this
+  # trigger the merge queue would hang.
   merge_group:
     types: [checks_requested]
   schedule:
