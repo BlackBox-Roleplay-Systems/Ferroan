@@ -1094,6 +1094,122 @@ fn a_nan_strength_arms_through_the_pins_comparison() {
     );
 }
 
+/// The pin's non-physical branch clears any running look-at before writing the
+/// rotation (`LSLSystemAPI.cs` 11317-11326 — "Clear any active lookat first,
+/// then set the rotation"): the group's `StopLookAt` (`SceneObjectGroup.cs`
+/// 3846-3859) switches the root off, and the part-level body
+/// (`SceneObjectPart.cs` 3377-3394) lowers the flag and zeroes the root's
+/// angular velocity only while the look-at was active, the fields standing as
+/// written. No recorded part enters the branch armed — the harness stands the
+/// physics flag at add time and nothing flips a live part mid-run — so the
+/// combination is carried here at frame level: the complexity refusal's stored
+/// clear (`apply_complexity_refusals`'s `clear_physics_refusal`, the path that
+/// makes a refused object stay non-physical, the pin's
+/// `ScriptSetPhysicsStatus`'s `UpdateFlags` over `SceneObjectGroup.cs`
+/// 3528-3544 and the same stored path a viewer's flag edit takes) flips the
+/// armed root off physics, and the next `llRotLookAt` takes the non-physical
+/// branch against the standing arm. The flag lowers, the spin zeroes, the
+/// fields stand and the rotation writes: the written bits are the recording's
+/// `rl-rot` — the pin's own run of the direct write on a non-physical root,
+/// which the replay compares bit for bit, and `Z90_BUILT` is the input the
+/// replay builds for that literal.
+#[test]
+fn the_non_physical_branch_clears_an_arm_a_refusal_left() {
+    // The f0 block, past the recording's parts and the frame tests' ids.
+    let part = Uuid::from_u128(0x4670_00fb);
+    let frame = lookat_frame(vec![vec![lookat_part(
+        part,
+        IDENTITY,
+        LOOKAT_PHYSICS,
+        PRIM_AT,
+        [0.0; 3],
+        0,
+        None,
+    )]]);
+
+    // The spin and the arm, both on the physics branch: the else branch's
+    // product stores, and the arm stands active with the written fields.
+    let answer = scene_call_answer(&frame, omega_call(part, [0.0, 0.0, 1.0], 2.0, 1.0));
+    assert_eq!(
+        answer,
+        SceneAnswer::Value(SceneValue::Void),
+        "the omega write did not answer the pin's shape"
+    );
+    let rot_call = |target: [f32; 4]| SceneCall {
+        func: SCENE_ROT_LOOK_AT,
+        session: SessionId::Item(Uuid::nil()),
+        owner: SceneOwner::Part(part),
+        item: None,
+        args: SceneArgs {
+            rotations: vec![target],
+            floats: vec![1.5, 0.1],
+            ..SceneArgs::default()
+        },
+    };
+    let answer = scene_call_answer(&frame, rot_call(Z90_BUILT));
+    assert_eq!(
+        answer,
+        SceneAnswer::Value(SceneValue::Void),
+        "the physical look-at did not answer the pin's shape"
+    );
+    let state = read_lookat_state(&frame, part);
+    assert!(
+        state.look_at.active,
+        "the physical look-at did not arm the standing state"
+    );
+    assert_eq!(
+        state.angular_velocity.map(f32::to_bits),
+        [0.0f32, 0.0, 2.0].map(f32::to_bits),
+        "the spin did not store the else branch's product"
+    );
+
+    // The refusal's clear flips the root off physics — the production stored
+    // path, `Some` on the flip and the root's only clear.
+    let local = frame
+        .objects
+        .local_id_of_uuid(part)
+        .expect("no live part carries the fixture");
+    assert!(
+        frame.objects.clear_physics_refusal(local).is_some(),
+        "the refusal clear did not flip the armed root off physics"
+    );
+
+    // The next llRotLookAt takes the non-physical branch against the armed
+    // root: the flag lowers, the spin zeroes, the fields stand and the
+    // rotation writes the recording's rl-rot bits.
+    let answer = scene_call_answer(&frame, rot_call(Z90_BUILT));
+    assert_eq!(
+        answer,
+        SceneAnswer::Value(SceneValue::Void),
+        "the non-physical look-at did not answer the pin's shape"
+    );
+    let state = read_lookat_state(&frame, part);
+    assert!(
+        !state.look_at.active,
+        "the non-physical branch did not lower the arm's flag"
+    );
+    assert_eq!(
+        state.angular_velocity.map(f32::to_bits),
+        [0.0f32; 3].map(f32::to_bits),
+        "the branch did not zero the armed root's spin"
+    );
+    assert_eq!(
+        state.look_at.strength.to_bits(),
+        1.5f32.to_bits(),
+        "the stopped arm's strength did not stand as written"
+    );
+    assert_eq!(
+        state.look_at.damping.to_bits(),
+        0.1f32.to_bits(),
+        "the stopped arm's damping did not stand as written"
+    );
+    assert_eq!(
+        state.rotation.map(f32::to_bits),
+        Z90_BUILT.map(f32::to_bits),
+        "the branch did not write the recording's rl-rot rotation"
+    );
+}
+
 /// The attachment refusal on the physical branch: the group the pin treats as
 /// an attachment arms nothing (`SceneObjectGroup.cs` 3814-3815, the same
 /// guard `SceneObjectPart.cs` 3335-3336 draws), and the call answers the
