@@ -2595,13 +2595,16 @@ mod tests {
     /// loader reads the row the write left and sees the write's ten values; a
     /// fresh region over the same store rebuilds the model from that row and
     /// its fan-out carries the block the write's own fan-out carried, field
-    /// for field; and the pin's `flags cap_write` line — its
+    /// for field; and the pin's `flags cap_write_alt` line — its
     /// `HandleRegionInfoRequest` run over the same values — is that block.
     ///
-    /// The write is the fixture's `cap full` map, so the ten fields are that
-    /// row's own snapshot, and the flags line is measured from the same
-    /// values. A save that dropped a key, a model rebuild that lost one, or a
-    /// flags port that read the wrong field fails one of the three compares.
+    /// The write is the fixture's `cap full` map's ten keys with the agent
+    /// limit at 55, off the fresh default's 40, so a save that dropped the
+    /// key reddens the dump and packet compares instead of matching the
+    /// default row a dropped write leaves behind; the flags line is measured
+    /// from the same values. A save that dropped a key, a model rebuild that
+    /// lost one, or a flags port that read the wrong field fails one of the
+    /// three compares.
     #[tokio::test]
     async fn regionwrite_reopen_viewer_write_pin_reads_the_same_flags() {
         let Some(dll) = reopen_gate() else {
@@ -2640,14 +2643,16 @@ mod tests {
         let viewer = Uuid::from_u128(82);
         let feed = attach_open_viewer(&rig.frame, viewer, "Write", "One").await;
 
-        // The viewer write: the `cap full` map, all ten keys in the source's
-        // order (EstateManagementModule.cs 580-627).
+        // The viewer write: the `cap full` map's ten keys in the source's
+        // order (EstateManagementModule.cs 580-627), the agent limit at 55 —
+        // off the fresh default's 40, so a save that dropped it reddens the
+        // dump and packet compares below.
         let map = map_of(&[
             ("block_terraform", Llsd::Boolean(true)),
             ("block_fly", Llsd::Boolean(true)),
             ("allow_damage", Llsd::Boolean(true)),
             ("allow_land_resell", Llsd::Boolean(false)),
-            ("agent_limit", Llsd::Integer(40)),
+            ("agent_limit", Llsd::Integer(55)),
             ("prim_bonus", Llsd::Real(1.5)),
             ("sim_access", Llsd::Integer(20)),
             ("restrict_pushobject", Llsd::Boolean(true)),
@@ -2664,7 +2669,8 @@ mod tests {
         let before = take_one_region_info(&feed);
 
         // The pin reopens the same store: its own loader reads the row the
-        // write left, and sees the write (the `cap full` row's snapshot).
+        // write left, and sees the write (the `cap full` map's ten keys with
+        // the agent limit at 55).
         let dump = reopen_dump(&dll, "settings-read", &db, &id, pin);
         assert_eq!(dump["block_terraform"].as_bool(), Some(true));
         assert_eq!(dump["block_fly"].as_bool(), Some(true));
@@ -2673,7 +2679,7 @@ mod tests {
         assert_eq!(dump["restrict_pushing"].as_bool(), Some(true));
         assert_eq!(dump["allow_land_join_divide"].as_bool(), Some(true));
         assert_eq!(dump["block_show_in_search"].as_bool(), Some(true));
-        assert_eq!(dump["agent_limit"].as_i64(), Some(40));
+        assert_eq!(dump["agent_limit"].as_i64(), Some(55));
         assert_eq!(dump["object_bonus"].as_f64(), Some(1.5));
         assert_eq!(dump["maturity"].as_i64(), Some(1));
         // The columns the write does not move stay as the default row holds
@@ -2692,11 +2698,16 @@ mod tests {
         assert_eq!(before, after, "the reopened region sends a different block");
 
         // And the pin's block for those values is that block: the
-        // `flags cap_write` line, its `HandleRegionInfoRequest` run over the
-        // same ten fields on the pin's scene.
-        let flags = flags_row("cap_write");
+        // `flags cap_write_alt` line, its `HandleRegionInfoRequest` run over
+        // the same ten fields on the pin's scene.
+        let flags = flags_row("cap_write_alt");
         let region_flags: u32 = flags_number(&flags, "regionFlags").parse().unwrap();
         let sim_access: u8 = flags_number(&flags, "simAccess").parse().unwrap();
+        // Both agent fields read `maxAgents`: the pin casts `args.maxAgents`
+        // into the block's `MaxAgents` (LLClientView.cs 6643) and into
+        // `RegionInfo2`'s `MaxAgents32` (6662); `AgentCapacity` lands in
+        // `HardMaxAgents` (6660), which the region config's own test reads
+        // (`the_region_info_model_takes_the_config_s_own_capacities`).
         let max_agents: u8 = flags_number(&flags, "maxAgents").parse().unwrap();
         let max_agents32: u32 = flags_number(&flags, "maxAgents").parse().unwrap();
         let object_bonus: f32 = flags_number(&flags, "objectBonusFactor").parse().unwrap();
