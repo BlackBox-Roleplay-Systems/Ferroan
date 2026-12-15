@@ -8,16 +8,23 @@
 //!
 //! Every case runs the real entry — `Scene::dynamic_texture_add`, the method
 //! the frame's `Request::DynamicTexture` arm calls — over a scene whose part
-//! carries the recording's initial texture entry, and every recorded fact is
-//! compared: the answer's kind and id shape, the cached asset's fields, the
-//! stored texture entry byte for byte (the random asset id masked on both
-//! sides with the recording's token), the face list, the cache and the chat.
+//! carries the recording's initial texture entry, and every recorded fact
+//! this row's Ferroan side has a counterpart for is compared: the answer's
+//! kind and id shape, the cached asset's fields, the stored texture entry
+//! byte for byte (the random asset id masked on both sides with the
+//! recording's token), the face list, the cache, the chat, and the
+//! recording's zero-viewer premise — `clients` is 0 in every recorded case,
+//! and the replay scene holds no viewers either.
 //!
-//! Three facts of the recording are pin facts with no Ferroan counterpart in
-//! this row, and are not compared: the `PseudoCRC` delta and the group-changed
-//! flag (the pin's `ScheduleUpdate` bookkeeping, SceneObjectPart.cs
-//! 3471-3500; Ferroan's counterpart is the viewer offer the drain test below
-//! proves), and the codestream's length and digest (the compressed bytes are
+//! The rest of the recording is pin facts with no Ferroan counterpart in
+//! this row, and is not compared: the `PseudoCRC` delta, the update flag and
+//! the group-changed mark (the pin's `ScheduleUpdate` bookkeeping,
+//! SceneObjectPart.cs 3471-3500 — the update flag stays 0 with no clients
+//! connected, and `HasGroupChanged` reads true in every recorded case
+//! because the pin's scene sets it when the object is added, so it
+//! discriminates nothing between cases; Ferroan's counterpart to the
+//! schedule is the viewer offer the region's end-to-end test proves), and
+//! the codestream's length and digest (the compressed bytes are
 //! encoder-dependent — section 5 item 1 of the phase 5 plan compares the two
 //! assets decoded, and `ferroan-modules`'s own codestream test already gates
 //! that metric against the committed pin codestream). What the data does get
@@ -185,7 +192,8 @@ fn stored_entry(scene: &Scene, prim: Uuid) -> Vec<u8> {
 }
 
 /// The manager cases: every recorded request the module answers, run through
-/// the real entry, against every recorded fact.
+/// the real entry, against every recorded fact this row compares — the
+/// module doc above names the pin facts it does not.
 #[test]
 fn every_recorded_manager_case_answers_what_the_pin_answered() {
     let document = recording();
@@ -344,6 +352,19 @@ fn compare_case(
 
     // The part's stored entry, the face list and the cache.
     let recorded_part_block = &case["part"];
+    // The recording ran with no viewers connected — `clients` is 0 in every
+    // case — and the replay scene holds none either: the entry, face and
+    // cache comparisons below read a part no viewer has been offered, as the
+    // pin's did.
+    assert_eq!(
+        recorded_part_block["clients"].as_u64(),
+        Some(0),
+        "{name}: the recording was not run with viewers connected"
+    );
+    assert!(
+        scene.viewers.is_empty(),
+        "{name}: the replay scene holds viewers the recording did not"
+    );
     let entry = stored_entry(scene, prim);
     let recorded_entry = recorded_part_block["entry_hex"]
         .as_str()

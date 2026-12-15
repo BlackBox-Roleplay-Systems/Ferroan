@@ -1590,6 +1590,87 @@ mod tests {
         assert_eq!(miss.status, StatusCode::SERVICE_UNAVAILABLE);
     }
 
+    /// The dynamic-texture store answers after the local bakes and before
+    /// the asset service (Q604): the pin's cache answers before the service
+    /// (`iac.Cache`, DynamicTextureModule.cs 534), so a rendered dynamic
+    /// texture leaves the cap without an asset client, and an id the store
+    /// lacks falls through as before.
+    #[tokio::test]
+    async fn a_dynamic_asset_is_served_from_the_store_ahead_of_the_service() {
+        let caps = FetchCaps {
+            inventory: None,
+            assets: None,
+            library: Library::absent(),
+            bad: Mutex::new(Vec::new()),
+            upload: Mutex::new(Vec::new()),
+            routes: std::sync::OnceLock::new(),
+            local: std::sync::OnceLock::new(),
+            dynamic: std::sync::OnceLock::new(),
+            money: None,
+            public_base: "http://127.0.0.1:9".into(),
+        };
+        // One id in both stores, one in the dynamic store alone: the first
+        // answers the bake, which keeps its place ahead of the store, and
+        // the second answers the store, which keeps its place ahead of the
+        // service.
+        let shared = Uuid::from_u128(0x6040);
+        let alone = Uuid::from_u128(0x6041);
+        let bakes = Arc::new(crate::viewer_bakes::BakeUploads::new());
+        bakes.remember(crate::viewer_bakes::LocalAsset {
+            id: shared,
+            name: "Baked Texture".to_owned(),
+            type_code: 0,
+            creator: Uuid::from_u128(1).to_string(),
+            temporary: true,
+            local: true,
+            flags: 0,
+            data: b"bake-body".to_vec(),
+        });
+        caps.bind_local_assets(bakes);
+        let assets = Arc::new(ferroan_scene::dynamic_texture::DynamicTextureAssets::new());
+        for (id, body) in [
+            (shared, &b"dynamic-body"[..]),
+            (alone, &b"dynamic-alone"[..]),
+        ] {
+            assets.cache(Asset {
+                id,
+                name: "DynamicImage1".to_owned(),
+                description: "URL image : Local image".to_owned(),
+                type_code: 0,
+                local: true,
+                temporary: true,
+                creator_id: Uuid::from_u128(1).to_string(),
+                flags: 0,
+                data: body.to_vec(),
+                upload_attempts: 0,
+            });
+        }
+        caps.bind_dynamic_assets(Arc::clone(&assets));
+        let ask = |id: Uuid| CapExchange {
+            name: "GetTexture".to_owned(),
+            path: "/texture".to_owned(),
+            method: "GET".to_owned(),
+            query: format!("texture_id={id}"),
+            range: None,
+            body: Vec::new(),
+            agent_id: Uuid::from_u128(1),
+            peer: None,
+        };
+        let both = caps.asset(&ask(shared)).await;
+        assert_eq!(both.status, StatusCode::OK);
+        assert_eq!(both.body, b"bake-body", "the bake still answers first");
+        let hit = caps.asset(&ask(alone)).await;
+        assert_eq!(hit.status, StatusCode::OK);
+        assert_eq!(hit.body, b"dynamic-alone");
+        assert_eq!(hit.content_type, "image/x-j2c");
+        let miss = caps.asset(&ask(Uuid::from_u128(7))).await;
+        assert_eq!(
+            miss.status,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "a miss in the store still needs the service"
+        );
+    }
+
     #[test]
     fn ranges_follow_the_asset_handler() {
         let data = b"abcdefghijklmnopqrstuvwxyz";

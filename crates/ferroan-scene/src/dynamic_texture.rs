@@ -827,6 +827,15 @@ mod tests {
 
     #[test]
     fn the_store_keeps_assets_and_evicts_the_oldest_at_the_bound() {
+        // The bound as a literal, and the constant against it: the test
+        // pins the documented number, so loosening the constant reddens
+        // this test instead of scaling the loop and the assertions with
+        // it. `region.dynamic-assets` in docs/LIMITS.md names the same 64.
+        const BOUND: usize = 64;
+        assert_eq!(
+            MAX_DYNAMIC_ASSETS, BOUND,
+            "the store's bound is the documented one"
+        );
         let store = DynamicTextureAssets::new();
         assert!(store.is_empty());
         let first = Uuid::from_u128(100);
@@ -834,17 +843,17 @@ mod tests {
         assert_eq!(store.get(first).map(|held| held.id), Some(first));
         assert_eq!(store.len(), 1);
         let before = hits(DYNAMIC_LOCAL_ASSETS, "drop");
-        for index in 0..MAX_DYNAMIC_ASSETS {
+        for index in 0..BOUND {
             store.cache(asset(Uuid::from_u128(1000 + index as u128)));
         }
-        assert_eq!(store.len(), MAX_DYNAMIC_ASSETS);
+        assert_eq!(store.len(), BOUND);
         assert!(store.get(first).is_none(), "the oldest asset is evicted");
         assert_eq!(hits(DYNAMIC_LOCAL_ASSETS, "drop"), before + 1);
         assert!(!store.expire(first));
-        let last = Uuid::from_u128(1000 + (MAX_DYNAMIC_ASSETS - 1) as u128);
+        let last = Uuid::from_u128(1000 + (BOUND - 1) as u128);
         assert!(store.expire(last));
         assert!(!store.expire(last));
-        assert_eq!(store.len(), MAX_DYNAMIC_ASSETS - 1);
+        assert_eq!(store.len(), BOUND - 1);
     }
 
     #[test]

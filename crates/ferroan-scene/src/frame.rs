@@ -21610,6 +21610,7 @@ mod tests {
     mod animation_replay;
     mod cache_states;
     mod creation_replay;
+    mod dynamic_texture_bounds;
     mod dynamic_texture_replay;
     mod gltf_replay;
     mod grid_info_replay;
