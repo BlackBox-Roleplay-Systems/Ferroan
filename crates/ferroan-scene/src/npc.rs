@@ -511,6 +511,25 @@ const _: () = assert!(
 /// `region.npc-chat-bytes`).
 pub(crate) const CHAT_BYTES: usize = 4096;
 
+/// The bound's two ties, compile-time so neither can lapse silently, beside the
+/// `NpcChatKind` tie above. The first is the value `docs/LIMITS.md`'s
+/// `region.npc-chat-bytes` row documents: the bound test and the door test both
+/// size their lines from `CHAT_BYTES` itself, so both stay green if the
+/// constant drifts from the row, and this is what does not. The second is the
+/// arithmetic that row is justified by — the pin's cut leaves at most 1100
+/// UTF-16 code units (`ChatModule.cs` 260–261 cuts past 1100 to 1000, and a
+/// line of 1100 or fewer arrives whole) and one code unit carries at most three
+/// UTF-8 bytes, so at most 3300. Every line of 1100 units or fewer is one the
+/// pin delivers without cutting, so a bound under that refuses a line the pin
+/// delivers whole and not merely one it cuts; equality still admits it, hence
+/// `>=`. Neither clause is redundant: the first makes a change of the bound be
+/// made against the row, and the second still bites once that change has been
+/// written into both, refusing a row rewritten below the pin's ceiling.
+const _: () = assert!(
+    CHAT_BYTES == 4096 && CHAT_BYTES >= 3 * 1100,
+    "CHAT_BYTES must stay the documented 4096 and not below the pin's 3300"
+);
+
 /// The route the four chat doors report under (Q630).
 pub(crate) const CHAT_ROUTE: &str = "npc.chat";
 
