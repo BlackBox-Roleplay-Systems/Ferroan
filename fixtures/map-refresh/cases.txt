@@ -29,3 +29,20 @@ case method-nul-nul agent=owner module=present pre=min method=726566726573686D61
 case method-case agent=owner module=present pre=min method=526566726573684D61705669736962696C697479 -> datagrams=0 regen=0 grid=0 static=min ex=none
 case no-params agent=owner module=present pre=min -> datagrams=1 id=134 reliable=true zerocoded=false info=0 text=5465727261696E206D61702067656E65726174656400 regen=1 grid=1 static=finite ex=none
 case extra-params agent=owner module=present pre=min -> datagrams=1 id=134 reliable=true zerocoded=false info=0 text=5465727261696E206D61702067656E65726174656400 regen=1 grid=1 static=finite ex=none
+# The map module key's rows: the pin's own WorldMapModule
+# (WorldMapModule.cs 138-153) and HGWorldMapModule
+# (HGWorldMapModule.cs 55-64), each Initialised over the
+# Nini config built here. map/startup: the key's value in
+# each section, '-' absent. base/hg: the two instances'
+# m_Enabled after Initialise.
+mapkey absent map=- startup=- -> base=true hg=false
+mapkey map-names map=WorldMap startup=- -> base=true hg=false
+mapkey map-hg map=HGWorldMap startup=- -> base=false hg=true
+mapkey map-empty map= startup=- -> base=false hg=false
+mapkey map-none map=None startup=- -> base=false hg=false
+mapkey map-lowercase map=worldmap startup=- -> base=false hg=false
+mapkey startup-names map=- startup=WorldMap -> base=true hg=false
+mapkey startup-hg map=- startup=HGWorldMap -> base=false hg=true
+mapkey startup-over-map map=WorldMap startup=HGWorldMap -> base=false hg=true
+mapkey startup-over-map-reversed map=HGWorldMap startup=WorldMap -> base=true hg=false
+mapkey startup-empty-over-map map=WorldMap startup= -> base=false hg=false

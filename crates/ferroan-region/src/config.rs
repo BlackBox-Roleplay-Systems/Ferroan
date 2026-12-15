@@ -3235,49 +3235,56 @@ mod tests {
 
     /// The `[Map]`/`[Startup]` `WorldMapModule` key (Q740): the registration
     /// the `refreshmapvisibility` case's `RequestModuleInterface<IWorldMapModule>()`
-    /// finds. The shipped region leaves the key commented out
-    /// (`RegionServerDefaults.ini` 503), so the resolved default `"WorldMap"`
-    /// registers the module; `WorldMapModule.Initialise` enables on that exact
-    /// word (WorldMapModule.cs 142-144) and `HGWorldMapModule.Initialise` on
-    /// `"HGWorldMap"` (HGWorldMapModule.cs 55-64), and both register the
-    /// interface through `AddRegion`. Any other value registers neither.
+    /// finds, replayed off the pin. The fixture's `mapkey` rows run the
+    /// pin's own `WorldMapModule.Initialise` (WorldMapModule.cs 138-153) and
+    /// `HGWorldMapModule.Initialise` (HGWorldMapModule.cs 55-64) over Nini
+    /// configs and record both instances' `m_Enabled` — the flag
+    /// `AddRegion`'s registration gate (WorldMapModule.cs 156-181, the
+    /// inherited HGWorldMapModule.cs 83-88) reads. The stock plugin
+    /// registration loads both classes (PluginRegistration.cs 157/159), and
+    /// the resolver above enables on either word, so every recorded row is
+    /// asserted as `base || hg`. The rows carry the absent-key default the
+    /// shipped region resolves (`RegionServerDefaults.ini` 503 leaves the
+    /// key commented out), the two enabling words, the empty, `None` and
+    /// case-mismatched values — the pin's string `==` is exact — and the
+    /// three section-overwrite shapes `Util.GetConfigVarFromSections`
+    /// (Util.cs 2154-2173) decides, an explicitly empty value included.
     #[test]
     fn the_world_map_module_key_registers_the_module_it_names() {
-        let read = |server: &Config| RegionConfig::from_configs(server, &regions());
-        // The shipped default: the key absent registers the module.
-        assert!(read(&server()).unwrap().world_map_module.enabled());
+        let recording = include_str!("../../../fixtures/map-refresh/cases.txt");
+        let mut rows = 0;
+        for line in recording.lines().filter(|line| line.starts_with("mapkey ")) {
+            let rest = &line["mapkey ".len()..];
+            let name = rest.split_whitespace().next().unwrap_or_default();
+            let field = |key: &str| {
+                rest.split_whitespace()
+                    .find_map(|word| word.strip_prefix(key))
+                    .unwrap_or_else(|| panic!("{name}: the row has no {key} field"))
+            };
+            let flag = |value: &str, key: &str| match value {
+                "true" => true,
+                "false" => false,
+                other => panic!("{name}: {key} is {other:?}"),
+            };
+            let (map, startup) = (field("map="), field("startup="));
+            let (base, hg) = (flag(field("base="), "base="), flag(field("hg="), "hg="));
 
-        for (value, enabled) in [
-            ("WorldMap", true),
-            ("HGWorldMap", true),
-            ("", false),
-            ("None", false),
-            // The comparison is the pin's string `==`: exact and
-            // case-sensitive.
-            ("worldmap", false),
-            ("WorldMapModule", false),
-            ("MapImageModule", false),
-        ] {
-            let mut keyed = server();
-            keyed.set("Map", "WorldMapModule", value);
+            let mut server = server();
+            if map != "-" {
+                server.set("Map", "WorldMapModule", map);
+            }
+            if startup != "-" {
+                server.set("Startup", "WorldMapModule", startup);
+            }
+            let config = RegionConfig::from_configs(&server, &regions()).unwrap();
             assert_eq!(
-                read(&keyed).unwrap().world_map_module.enabled(),
-                enabled,
-                "[Map] WorldMapModule = {value:?}"
+                config.world_map_module.enabled(),
+                base || hg,
+                "{name}: [Map]={map:?} [Startup]={startup:?} (base={base}, hg={hg})"
             );
+            rows += 1;
         }
-
-        // `Util.GetConfigVarFromSections` visits Map, then Startup; the
-        // latter overwrites any value found before it, an explicitly empty
-        // value included (Util.cs 2154-2173).
-        let mut both = server();
-        both.set("Map", "WorldMapModule", "WorldMap");
-        both.set("Startup", "WorldMapModule", "HGWorldMap");
-        assert!(read(&both).unwrap().world_map_module.enabled());
-        let mut emptied = server();
-        emptied.set("Map", "WorldMapModule", "WorldMap");
-        emptied.set("Startup", "WorldMapModule", "");
-        assert!(!read(&emptied).unwrap().world_map_module.enabled());
+        assert_eq!(rows, 11, "the fixture's mapkey rows");
     }
 
     #[test]

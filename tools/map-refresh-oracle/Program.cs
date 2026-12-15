@@ -20,6 +20,12 @@
 // `m_lastMapRegenTime` (LLClientView.cs 11015) is set through reflection
 // before every case, exactly the lever the row's two-minute wait needs.
 //
+// The `mapkey` rows measure the registration check behind the case's first
+// gate: the pin's own `WorldMapModule` and `HGWorldMapModule`, each
+// `Initialise`d over a Nini config built here, with both instances'
+// `m_Enabled` recorded — the flag `AddRegion`'s registration (and the case's
+// `RequestModuleInterface`) reads, and the config parser's flag mirrors.
+//
 // generate writes fixtures/map-refresh/{cases.txt,digest.txt,revision.txt};
 // verify recomputes and compares. The recording carries no clock reading:
 // the age cases set the static a stated number of seconds behind
@@ -35,7 +41,9 @@ using OpenMetaverse;
 using OpenMetaverse.Packets;
 using OpenSim.Framework;
 using OpenSim.Region.ClientStack.LindenUDP;
+using OpenSim.Region.CoreModules.World.Land;
 using OpenSim.Region.CoreModules.World.Permissions;
+using OpenSim.Region.CoreModules.World.WorldMap;
 using OpenSim.Region.Framework.Interfaces;
 using OpenSim.Region.Framework.Scenes;
 using OpenSim.Services.Interfaces;
@@ -68,6 +76,18 @@ public static class Program
     static readonly MethodInfo Handler =
         typeof(LLClientView).GetMethod("HandleEstateOwnerMessage", BindingFlags.NonPublic | BindingFlags.Static)
         ?? throw new InvalidOperationException("HandleEstateOwnerMessage was not found");
+
+    /// The pin's module registration flag: `protected volatile bool
+    /// m_Enabled = false` (WorldMapModule.cs 73). Initialise only raises it
+    /// (144 on the resolved key equalling `"WorldMap"`; the subclass
+    /// HGWorldMapModule.cs 55-64 on `"HGWorldMap"`), and AddRegion's early
+    /// return (158) is the gate that decides whether the estate command's
+    /// `RequestModuleInterface<IWorldMapModule>()` (LLClientView.cs 11293)
+    /// finds the interface. The field is declared on the base, so this one
+    /// FieldInfo reads the inherited flag off both instances.
+    static readonly FieldInfo ModuleEnabled =
+        typeof(WorldMapModule).GetField("m_Enabled", BindingFlags.NonPublic | BindingFlags.Instance)
+        ?? throw new InvalidOperationException("m_Enabled was not found");
 
     public static int Main(string[] args)
     {
@@ -115,6 +135,7 @@ public static class Program
             return 1;
         }
         RunCases(cases, world);
+        RunMapkeys(cases);
 
         string text = string.Join("\n", cases) + "\n";
         string digest = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)))
@@ -336,6 +357,71 @@ public static class Program
             Params = new[] { "one", "two", "three" },
         }));
     }
+
+    /// The map module key's rows: the pin's own two module classes — the
+    /// stock plugin registration loads both (PluginRegistration.cs 157/159) —
+    /// each `Initialise`d over a Nini config built here, with the two
+    /// instances' `m_Enabled` recorded after. The estate command's
+    /// `RequestModuleInterface<IWorldMapModule>()` finds whichever raised it
+    /// through `AddRegion` (WorldMapModule.cs 156-181, the inherited
+    /// HGWorldMapModule.cs 83-88), and the Ferroan config flag resolves the
+    /// same key the same way and enables on either word:
+    /// `crates/ferroan-region/src/config.rs`'s `world_map_module` replays
+    /// these rows instead of restating the mapping.
+    ///
+    /// `map`/`startup` are the `WorldMapModule` key's value in each section,
+    /// `-` where the key is absent. `GetConfigVarFromSections` visits Map
+    /// then Startup, the latter overwriting any value found before it, an
+    /// explicitly empty one included (Util.cs 2154-2173); the resolved key
+    /// enables the base on `"WorldMap"` — the key's own default, so an absent
+    /// key registers the module — and the subclass on `"HGWorldMap"`, the
+    /// comparison the pin's string `==`: exact and case-sensitive.
+    static void RunMapkeys(List<string> cases)
+    {
+        cases.Add("# The map module key's rows: the pin's own WorldMapModule");
+        cases.Add("# (WorldMapModule.cs 138-153) and HGWorldMapModule");
+        cases.Add("# (HGWorldMapModule.cs 55-64), each Initialised over the");
+        cases.Add("# Nini config built here. map/startup: the key's value in");
+        cases.Add("# each section, '-' absent. base/hg: the two instances'");
+        cases.Add("# m_Enabled after Initialise.");
+        foreach ((string name, string map, string startup) in new[]
+        {
+            ("absent", "-", "-"),
+            ("map-names", "WorldMap", "-"),
+            ("map-hg", "HGWorldMap", "-"),
+            ("map-empty", "", "-"),
+            ("map-none", "None", "-"),
+            ("map-lowercase", "worldmap", "-"),
+            ("startup-names", "-", "WorldMap"),
+            ("startup-hg", "-", "HGWorldMap"),
+            ("startup-over-map", "WorldMap", "HGWorldMap"),
+            ("startup-over-map-reversed", "HGWorldMap", "WorldMap"),
+            ("startup-empty-over-map", "WorldMap", ""),
+        })
+        {
+            var config = new StringBuilder();
+            if (map != "-")
+            {
+                config.Append("[Map]\nWorldMapModule=").Append(map).Append('\n');
+            }
+            if (startup != "-")
+            {
+                config.Append("[Startup]\nWorldMapModule=").Append(startup).Append('\n');
+            }
+            var source = new IniConfigSource(new StringReader(config.ToString()));
+            var module = new WorldMapModule();
+            var hg = new HGWorldMapModule();
+            module.Initialise(source);
+            hg.Initialise(source);
+            cases.Add(
+                $"mapkey {name} map={map} startup={startup}"
+                + $" -> base={Flag(ModuleEnabled.GetValue(module))}"
+                + $" hg={Flag(ModuleEnabled.GetValue(hg))}");
+        }
+    }
+
+    /// A recorded flag in the fixture's lowercase spelling.
+    static string Flag(object value) => value is true ? "true" : "false";
 
     /// One case: set the static, reset the stand-ins, fire the handler
     /// through the view's own circuit and record what the pin answered.
