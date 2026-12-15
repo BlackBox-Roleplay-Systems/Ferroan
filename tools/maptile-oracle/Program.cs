@@ -1113,10 +1113,15 @@ static class Oracle
         };
         yield return new PrimCase
         {
-            // One drawn cube among six the pin skips: a tree, a grass, a part
-            // whose every side is 1 m, one with no default texture, one 280 m
-            // above the terrain, and one whose bounding box starts at X = -1.
-            // Only the cube at (8, 8) paints.
+            // One drawn cube among seven the pin skips: a tree, a NewTree, a
+            // grass, a part whose every side is 1 m, one with no default
+            // texture, one 280 m above the terrain, and one whose bounding box
+            // starts at X = -1. Only the cube at (8, 8) paints. The three pcode
+            // parts pin Tree (255), NewTree (111) and Grass (95), PCodeEnum at
+            // PrimitiveBaseShape.cs 58-66, against the pin's filter at 325:
+            // the port's skip test iterates its own constants, so a wrong
+            // value would draw a part the pin skips, and this recording is
+            // the only place that can go red.
             Name = "prim-filters-16",
             Pattern = "flat:20",
             Water = 10,
@@ -1124,6 +1129,7 @@ static class Oracle
             {
                 new PrimSpec { Position = new Vector3(8, 8, 25) },
                 new PrimSpec { Position = new Vector3(4, 4, 25), PCode = 255 },
+                new PrimSpec { Position = new Vector3(8, 12, 25), PCode = 111 },
                 new PrimSpec { Position = new Vector3(12, 4, 25), PCode = 95 },
                 new PrimSpec { Position = new Vector3(4, 12, 25), Scale = new Vector3(1, 1, 1) },
                 new PrimSpec { Position = new Vector3(12, 12, 25), Texture = null },
