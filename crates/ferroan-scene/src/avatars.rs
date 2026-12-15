@@ -259,6 +259,29 @@ pub enum AvatarPacket {
     /// `SoundTrigger`. `SoundModule.TriggerSound` and
     /// `TriggerSoundLimited` send one per root presence they serve.
     TriggeredSound(TriggeredSound),
+    /// `LLClientView.SendAttachedSoundGainChange` (3341–3348): one viewer's
+    /// attached-sound volume. `SceneObjectPart.AdjustSoundGain`
+    /// (`SceneObjectPart.cs` 2209–2220) sends one to every root client.
+    AttachedSoundGainChange(AttachedSoundGainChange),
+}
+
+/// The two fields `SendAttachedSoundGainChange` (`LLClientView.cs`
+/// 3341–3348) writes into `DataBlock`: the part's own UUID and the gain it
+/// narrows from the `double` `AdjustSoundGain` clamped (`SceneObjectPart.cs`
+/// 2211–2214, 2218).
+///
+/// `gain` stays an `f32` because the packet carries an `F32`, and the clamp
+/// that produced it is `AdjustSoundGain`'s own pair of `if`s, not
+/// `SendSound`'s `Utils.Clamp`: a NaN survives the first and reaches the
+/// packet, while the second answers 1 for it (`crate::sound`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AttachedSoundGainChange {
+    /// `DataBlock.ObjectID`: `SceneObjectPart.UUID`, the part the volume
+    /// belongs to. The packet carries no sound id, so the viewer reads it off
+    /// the object it already knows.
+    pub object_id: Uuid,
+    /// `DataBlock.Gain`, already narrowed as 2218 narrows it.
+    pub gain: f32,
 }
 
 /// The seven fields `SendTriggeredSound` writes into `SoundData`, in the

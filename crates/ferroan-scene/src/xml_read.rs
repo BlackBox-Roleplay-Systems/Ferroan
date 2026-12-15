@@ -409,6 +409,10 @@ fn apply_part(
         "SoundGain" => part.sound_gain = need_f64(child)?,
         "SoundRadius" => part.sound_radius = need_f64(child)?,
         "SoundFlags" => part.sound_flags = need_i32(child)? as u8,
+        // `ProcessSoundQueueing` (`SceneObjectSerializer.cs` 897–900) reads it
+        // through `Util.ReadBoolean` (`Util.cs` 3829–3838), which answers true
+        // only for "true" or "1" after lowercasing — what `read_bool` does.
+        "SoundQueueing" => part.sound_queueing = read_bool(child),
         "SOPAnims" => {
             let text = child.text();
             // A blob shorter than a count is an empty animation list and is
@@ -426,10 +430,9 @@ fn apply_part(
         // Known elements the object model does not keep. The writer emits the
         // fixed defaults. Crossing targets stay for Q77 and Q78.
         "FolderID" | "RegionHandle" | "Category" | "OwnershipCost" | "Buoyancy" | "Force"
-        | "Torque" | "SoundQueueing" | "AllowUnsit" | "ScriptedSitOnly" | "CTMoveTarget"
-        | "CTMoveTau" | "CTHoverHeight" | "CTHoverType" | "CTHoverTau" | "CTHoverRepel"
-        | "CTLookTarget" | "CTLookStrength" | "CTLookDamping" | "CTDragAgent" | "CTDragAnchor"
-        | "CTDragTarget" => {}
+        | "Torque" | "AllowUnsit" | "ScriptedSitOnly" | "CTMoveTarget" | "CTMoveTau"
+        | "CTHoverHeight" | "CTHoverType" | "CTHoverTau" | "CTHoverRepel" | "CTLookTarget"
+        | "CTLookStrength" | "CTLookDamping" | "CTDragAgent" | "CTDragAnchor" | "CTDragTarget" => {}
         _ => {}
     }
     Some(())
@@ -1031,6 +1034,7 @@ pub fn blank_part() -> ObjectPart {
         sound_gain: 0.0,
         sound_radius: 0.0,
         sound_flags: 0,
+        sound_queueing: false,
         texture_animation: Vec::new(),
         particles: Vec::new(),
         camera_eye: [0.0; 3],

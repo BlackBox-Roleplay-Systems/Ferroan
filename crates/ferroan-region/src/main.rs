@@ -3847,6 +3847,11 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                         ferroan_client::triggered_sound(&sound),
                     ));
                 }
+                ferroan_scene::AvatarPacket::AttachedSoundGainChange(change) => {
+                    out.push(ferroan_client::AvatarPacket::AttachedSoundGainChange(
+                        ferroan_client::attached_sound_gain_change(&change),
+                    ));
+                }
             }
         }
         out

@@ -133,7 +133,9 @@ use uuid::Uuid;
 use crate::animation::{
     Anim, AnimationOverrides, AnimationTransfer, animation_name, get_default_animation,
 };
-use crate::avatars::{AvatarFull, AvatarLook, AvatarPacket, TriggeredSound, block_rotation};
+use crate::avatars::{
+    AttachedSoundGainChange, AvatarFull, AvatarLook, AvatarPacket, TriggeredSound, block_rotation,
+};
 use crate::client_flags::{LinksetPermissions, PermissionMode};
 use crate::coarse::{self, COARSE_EVERY_FRAMES, CoarseState};
 use crate::compress::{self, TerrainLayer};
@@ -2395,6 +2397,18 @@ enum Inbound {
     /// `ISoundModule.TriggerSoundLimited` (`SoundModule.cs` 427–454). The
     /// script rows that call it are P4.G10.2 (Q488) and P4.G20.2 (Q539).
     SoundTriggerLimited(crate::sound::TriggerSoundLimited),
+    /// `ISoundModule.LoopSound` (`SoundModule.cs` 323–346 and 348–368). The
+    /// script rows that call it are P4.S10 and P4.S20 (`llLoopSound`,
+    /// `osLoopSound`).
+    LoopSound(crate::sound::LoopSound),
+    /// `ISoundModule.SendSound` (`SoundModule.cs` 370–425). The script rows
+    /// that call it are P4.S10 and P4.S20 (`llPlaySounds`, `llTriggerSound`,
+    /// `osPlaySound` and their link forms).
+    SendSound(crate::sound::SendSound),
+    /// `SceneObjectPart.AdjustSoundGain` (`SceneObjectPart.cs` 2209–2220), the
+    /// gain change `llAdjustSoundVolume` and `osAdjustSoundVolume` reach
+    /// (P4.S10 and P4.S20).
+    AdjustSoundGain(crate::sound::GainChange),
     /// The (260) `refreshmapvisibility` estate command (Q740):
     /// `HandleEstateOwnerMessage`'s case at LLClientView.cs 11290-11316,
     /// past the estate gate the region's dispatch closure runs. The frame
@@ -5290,6 +5304,27 @@ impl TerrainFrame {
         self.push(Inbound::SoundTriggerLimited(limited))
     }
 
+    /// `ISoundModule.LoopSound` (`SoundModule.cs` 323–346 and 348–368). One
+    /// inbound slot, no answer: the method writes the part and sends a full
+    /// update, so a refused post is lost. Nothing calls it yet — the rows that
+    /// do are P4.S10 and P4.S20, which reach the script engine.
+    pub fn loop_sound(&self, sound: crate::sound::LoopSound) -> Result<(), TerrainError> {
+        self.push(Inbound::LoopSound(sound))
+    }
+
+    /// `ISoundModule.SendSound` (`SoundModule.cs` 370–425). One inbound slot,
+    /// no answer, and nothing calls it yet for the same reason. The pin's
+    /// unused `byte flags` parameter has no field on the request.
+    pub fn send_sound(&self, sound: crate::sound::SendSound) -> Result<(), TerrainError> {
+        self.push(Inbound::SendSound(sound))
+    }
+
+    /// `SceneObjectPart.AdjustSoundGain` (`SceneObjectPart.cs` 2209–2220), the
+    /// attached-sound volume change. One inbound slot, no answer.
+    pub fn adjust_sound_gain(&self, change: crate::sound::GainChange) -> Result<(), TerrainError> {
+        self.push(Inbound::AdjustSoundGain(change))
+    }
+
     /// The (260) `refreshmapvisibility` estate command (Q740). One inbound
     /// slot, no answer: the case answers only with its alert to `agent`, so
     /// a refused post is lost. The estate gate ran at the region's dispatch
@@ -6847,6 +6882,9 @@ fn apply(post: Inbound, scene: &mut Scene) {
         }
         Inbound::SoundTrigger(sound) => scene.trigger_sound(&sound),
         Inbound::SoundTriggerLimited(limited) => scene.trigger_sound_limited(&limited),
+        Inbound::LoopSound(sound) => scene.loop_sound(&sound),
+        Inbound::SendSound(sound) => scene.send_sound(&sound),
+        Inbound::AdjustSoundGain(change) => scene.adjust_sound_gain(&change),
         Inbound::RefreshMapVisibility { agent } => scene.refresh_map_visibility(agent),
         Inbound::ObjectLink {
             agent,
@@ -10070,6 +10108,196 @@ impl Scene {
                     handle: self.region_handle,
                     position: target.position,
                     gain: crate::sound::limited_gain(volume, dis, max_distance),
+                }),
+            );
+        }
+    }
+
+    /// `SoundModule.LoopSound` (`SoundModule.cs` 323–346 and 348–368), both
+    /// overloads. The part overload takes the part instead of the id, so it has
+    /// no lookup to refuse, and its body 351–367 is the first overload's
+    /// 329–345 line for line with `host` written for `m_host` — the same blank
+    /// lines in the same places — so one port serves both.
+    ///
+    /// The method writes four fields and then schedules and sends a full
+    /// update; it sends no sound packet of its own. The gain is stored exactly
+    /// as given (339, 361): `LoopSound` clamps nothing, and the two clamps in
+    /// this feature belong to `SendSound` (380, 407) and `AdjustSoundGain`
+    /// (`SceneObjectPart.cs` 2211–2214), neither of which runs on this path. A
+    /// volume past 1 and a NaN are both stored as they arrive.
+    ///
+    /// `SendFullUpdateToAllClients` (3576–3605) reaches an attachment's wearer
+    /// alone through `SendAttachmentUpdate` and every other presence through
+    /// `ForEachScenePresence`. Ferroan does not model
+    /// `SceneObjectGroup.AttachedAvatar`, so an attachment's full update goes
+    /// to every open viewer here; [`Scene::trigger_sound`] records the same
+    /// missing model where the pin returns instead (docs/found/Q612.md).
+    fn loop_sound(&self, request: &crate::sound::LoopSound) {
+        let crate::sound::LoopSound {
+            object_id,
+            sound_id,
+            volume,
+            is_master,
+            is_slave,
+        } = *request;
+        // `TryGetSceneObjectPart` (326–327): an id no part holds writes nothing
+        // and schedules nothing.
+        let Some(target) = self.objects.sound_target(object_id) else {
+            return;
+        };
+        // 329–336: `byte iflags = 1;` before any test, then the master, slave
+        // and the part's own queueing bits.
+        let flags = crate::sound::loop_sound_flags(is_master, is_slave, target.sound_queueing);
+        // 341–342: a zero `SoundRadius` becomes `MaxDistance` and is written
+        // back onto the part. Any other radius stands, and a radius that is not
+        // a number is not zero, so the pin leaves it and so does this.
+        let radius = crate::sound::loop_sound_radius(target.sound_radius, self.sound_max_distance);
+        // 338–340 write the three fields and 344–345 schedule and send.
+        // [`StoredScene::apply_script_field`] carries the part's new state and
+        // the two `PseudoCRC` increments, and
+        // [`TerrainFrame::offer_script_effect`] — the frame's own half of the
+        // script-write effect — offers the full update to every open viewer.
+        let effect = self.objects.apply_script_field(
+            target.local_id,
+            &ScriptFieldEdit::Sound {
+                sound: sound_id,
+                gain: volume,
+                flags,
+                radius,
+            },
+        );
+        self.offer_script_effect(&effect);
+    }
+
+    /// `SoundModule.SendSound` (`SoundModule.cs` 370–425), both overloads.
+    ///
+    /// The order is the pin's and each step is observable: a zero sound is
+    /// refused before the part is looked up (374–378), the volume is clamped
+    /// (380, 407), the position and the region handle are read off the part and
+    /// the scene (382–383), and only then does `triggered` choose (385–397).
+    /// The pin's `byte flags` parameter (371, 401) is never read by either
+    /// overload, so the request carries no field for it.
+    ///
+    /// The method writes nothing on the part and schedules no update: unlike
+    /// `LoopSound` it only sends.
+    ///
+    /// The attached branch is **not** delivered. It builds the pin's word at
+    /// 389–395 and hands it to `PlayAttachedSound` (396, 423), which is
+    /// P5.73a (Q613) and Ferroan does not have yet, so this branch refuses
+    /// nothing and sends nothing; [`crate::sound::send_sound_flags`] holds the
+    /// word's arithmetic and the fixture proves it. The deviation is recorded
+    /// in docs/found/Q612.md.
+    fn send_sound(&self, request: &crate::sound::SendSound) {
+        let crate::sound::SendSound {
+            object_id,
+            sound_id,
+            volume,
+            triggered,
+            use_master,
+            is_master,
+        } = *request;
+        // `soundID.IsZero()` (374–375), ahead of the lookup.
+        if sound_id.is_nil() {
+            return;
+        }
+        // `TryGetSceneObjectPart` (377–378). The part overload (400–425) takes
+        // the part instead and has no lookup, then clamps and chooses the same
+        // way from what it is given.
+        let Some(target) = self.objects.sound_target(object_id) else {
+            return;
+        };
+        // `volume = Utils.Clamp(volume, 0, 1);` (380, 407) —
+        // `OpenMetaverse.Utils.Clamp`, not `OpenSim.Framework.Util.Clamp`.
+        let volume = crate::sound::clamp_volume(volume);
+        if !triggered {
+            // 389–395, 416–422: `isMaster` sets `SYNC_MASTER` and `useMaster`
+            // sets `SYNC_SLAVE`, the pin's own crossed names.
+            let bflags = crate::sound::send_sound_flags(is_master, use_master);
+            // 396, 423: `PlayAttachedSound(soundID, part.OwnerID, part.UUID,
+            // volume, position, bflags)`.
+            self.play_attached_sound(
+                sound_id,
+                target.owner_id,
+                target.uuid,
+                volume,
+                target.position,
+                bflags,
+            );
+            return;
+        }
+        // 386, 413: `TriggerSound` with the part's own owner, uuid and group
+        // uuid, the clamped volume, the part's `AbsolutePosition` and the
+        // region's handle — not the caller's.
+        self.trigger_sound(&crate::sound::TriggerSound {
+            sound_id,
+            owner_id: target.owner_id,
+            object_id: target.uuid,
+            parent_id: target.parent_id,
+            gain: volume,
+            position: target.position,
+            handle: self.region_handle,
+        });
+    }
+
+    /// **P5.73a (Q613)'s method, not ported.** `SoundModule.PlayAttachedSound`
+    /// (`SoundModule.cs` 122–160) is the attached send `SendSound` 396 and 423
+    /// calls, and this row's brief stops at the choice: it names
+    /// `LoopSound`, `SendSound` and `SendAttachedSoundGainChange`, while
+    /// P5.73a's row names 122–160 and owns what the attached branch does —
+    /// leaving `Sound` unchanged, clearing `SoundFlags`, setting the radius and
+    /// the queue bit, the private-attachment and parcel tests, and the send to
+    /// every root presence.
+    ///
+    /// So this is the seam that call site reaches and no more: the six arguments
+    /// arrive exactly as the pin passes them, `bflags` already built at
+    /// 389–395, and the body sends nothing. Q613 replaces the body; the call
+    /// site and the word stay. The deviation is recorded in docs/found/Q612.md.
+    fn play_attached_sound(
+        &self,
+        _sound_id: Uuid,
+        _owner_id: Uuid,
+        _object_id: Uuid,
+        _gain: f64,
+        _position: [f32; 3],
+        _flags: u8,
+    ) {
+    }
+
+    /// `SceneObjectPart.AdjustSoundGain` (`SceneObjectPart.cs` 2209–2220), the
+    /// attached-sound volume change `SendAttachedSoundGainChange
+    /// (`LLClientView.cs` 3341–3348) puts on the wire.
+    ///
+    /// The clamp is the method's own pair of `if`s (2211–2214), not
+    /// `SendSound`'s `Utils.Clamp`, and the difference is observable on a NaN:
+    /// both of the pin's tests are false against one, so it survives to the
+    /// packet as `(float)volume` where `SendSound`'s clamp answers 1
+    /// (`crate::sound::adjust_gain_clamp`).
+    ///
+    /// `ParentGroup.Scene.ForEachRootClient` (2216) is `Scene.ForEachRootClient`
+    /// (`Scene.cs` 5944–5950), which delegates to `ForEachRootScenePresence`
+    /// and takes each presence's controlling client, so the audience is the set
+    /// of roots [`Scene::trigger_sound`] serves — with no distance test and no
+    /// parcel test here, and one packet per root however far away it stands.
+    ///
+    /// The method writes no field on the part: `SoundGain` stays at whatever
+    /// `LoopSound` or a restore left there, and only the packet carries the new
+    /// volume.
+    fn adjust_sound_gain(&self, request: &crate::sound::GainChange) {
+        let crate::sound::GainChange { object_id, volume } = *request;
+        // The pin's method holds the part its caller resolved, so there is no
+        // lookup here to fail; the frame's door resolves the id and an unknown
+        // one sends nothing, as `TryGetSceneObjectPart` would have refused.
+        let Some(target) = self.objects.sound_target(object_id) else {
+            return;
+        };
+        // 2211–2214 clamp, then 2218's `(float)volume`.
+        let gain = crate::sound::adjust_gain_clamp(volume) as f32;
+        for agent in self.root_recipients() {
+            self.send(
+                &agent,
+                AvatarPacket::AttachedSoundGainChange(AttachedSoundGainChange {
+                    object_id: target.uuid,
+                    gain,
                 }),
             );
         }
@@ -39145,7 +39373,8 @@ mod tests {
     /// The agent ids of the full updates, appearances, animations, kills,
     /// create-update, region-info and parcel-info replies, in the order a
     /// feed holds them. A parcel overlay chunk reports its sequence number
-    /// under `O`.
+    /// under `O`, a triggered sound and a gain change the part's own uuid
+    /// under `S` and `G`.
     fn packet_kinds(feed: &ViewerFeed) -> Vec<(char, u128)> {
         feed.take_avatar_packets(usize::MAX)
             .into_iter()
@@ -39158,6 +39387,13 @@ mod tests {
                     Some(('C', packet.agent_data.agent_id.as_u128()))
                 }
                 AvatarPacket::TriggeredSound(sound) => Some(('S', sound.object_id.as_u128())),
+                // `SendAttachedSoundGainChange` (LLClientView.cs 3341–3348),
+                // which `AdjustSoundGain` sends to every root client. `G` for
+                // the gain, beside `S` for the triggered sound, so a test can
+                // tell the two apart on one feed.
+                AvatarPacket::AttachedSoundGainChange(change) => {
+                    Some(('G', change.object_id.as_u128()))
+                }
                 AvatarPacket::RegionInfo(packet) => {
                     Some(('R', packet.agent_data.agent_id.as_u128()))
                 }
@@ -59695,6 +59931,429 @@ mod tests {
                 sounds_in(feed).is_empty(),
                 "{agent}: the nil sound or the unknown part sent a packet"
             );
+        }
+    }
+
+    /// The gain changes `feed` holds, as `SendAttachedSoundGainChange
+    /// (`LLClientView.cs` 3341–3348) would have sent them.
+    fn gain_changes_in(feed: &ViewerFeed) -> Vec<crate::avatars::AttachedSoundGainChange> {
+        feed.take_avatar_packets(usize::MAX)
+            .into_iter()
+            .filter_map(|packet| match packet {
+                AvatarPacket::AttachedSoundGainChange(change) => Some(change),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The sound fields of the parts in `feed`'s full updates, as
+    /// `SendFullUpdateToAllClients` (`SceneObjectPart.cs` 3576–3605) would have
+    /// sent them: the part's own uuid, `SoundGain`, `SoundFlags` and
+    /// `SoundRadius`. `LoopSound`'s observable is the part, not a packet of its
+    /// own, so this is where its four writes are read.
+    ///
+    /// The passes accumulate, because a drain takes what is ready and the next
+    /// update may not be: a helper that returned one pass's batch would spin to
+    /// its deadline on a feed that delivers one update at a time.
+    fn full_sound_parts(feed: &ViewerFeed, expected: usize) -> Vec<(Uuid, f64, u8, f64)> {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let mut collected = Vec::new();
+        loop {
+            type Offered = (Vec<(Uuid, f64, u8, f64)>, Vec<u32>);
+            let mut state: Offered = (Vec::new(), Vec::new());
+            feed.drain_pass(
+                false,
+                &mut state,
+                |_, _| true,
+                |(batch, killed), update| match update {
+                    ViewerUpdate::Full { part, .. } => batch.push((
+                        part.uuid,
+                        part.sound_gain,
+                        part.sound_flags,
+                        part.sound_radius,
+                    )),
+                    ViewerUpdate::Kill { local_id } => killed.push(local_id),
+                    _ => {}
+                },
+            );
+            let (batch, killed) = state;
+            assert!(killed.is_empty(), "a kill arrived: {killed:?}");
+            collected.extend(batch);
+            if collected.len() >= expected {
+                return collected;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the operation queued {} of {expected} updates",
+                collected.len()
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// A one-part frame for the three Q612 methods. `queueing` goes on the part
+    /// so `LoopSound`'s queue bit is reachable: `SetSoundQueueing`
+    /// (`SoundModule.cs` 456–460) is P5.73a, but the object XML carries the flag
+    /// (`SceneObjectSerializer.cs` 534, 897–900) and an archive can hold it.
+    /// `radius` is the part's `SoundRadius` before the call, so 0 exercises the
+    /// write-back at 341–342 and a set radius exercises the test's other arm.
+    fn sound_frame(
+        max_distance: f32,
+        handle: u64,
+        queueing: bool,
+        radius: f64,
+    ) -> (TerrainFrame, Uuid, Uuid) {
+        let prim = Uuid::from_u128(0x712);
+        let owner = Uuid::from_u128(0x812);
+        let mut part = crate::xml::blank_part();
+        part.uuid = prim;
+        part.owner_id = owner;
+        part.group_position = [128.0, 128.0, 30.0];
+        part.shape.pcode = 9;
+        part.shape.scale = [1.0, 1.0, 1.0];
+        part.sound_queueing = queueing;
+        part.sound_radius = radius;
+        let groups = vec![crate::ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        }];
+        let frame = TerrainFrame::with_objects(None, Arc::new(groups), None).unwrap();
+        frame
+            .set_sound(max_distance, handle)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        (frame, prim, owner)
+    }
+
+    /// `SoundModule.LoopSound` (`SoundModule.cs` 323–367) end to end: the four
+    /// field writes, the flag word and the full update `ScheduleFullUpdate` and
+    /// `SendFullUpdateToAllClients` (344–345) produce.
+    ///
+    /// The gain is stored as given — `LoopSound` clamps nothing, so 2.5 arrives
+    /// at 2.5 and -1.0 at -1.0 — and a zero radius becomes `MaxDistance` and is
+    /// written back (341–342) while a part that already holds one keeps it. The
+    /// queue bit reads the part's stored flag (335–336). An id no part holds
+    /// offers nothing (326–327), which is why it is posted beside the two that
+    /// do and the count stays at two.
+    #[test]
+    fn a_loop_sound_writes_the_part_and_offers_one_full_update() {
+        // A zero radius, a 100 m limit and the part's queue flag set.
+        let (frame, prim, _owner) = sound_frame(100.0, 0x102_0000_0003u64, true, 0.0);
+        let viewer = Uuid::from_u128(1);
+        let (_, feed, _) = attach(&frame, viewer);
+        login(&frame, viewer, pose_at([128.0, 128.0, 30.0]));
+        reuse(&frame, viewer);
+
+        frame
+            .loop_sound(crate::sound::LoopSound {
+                object_id: prim,
+                sound_id: Uuid::from_u128(0x512),
+                volume: 2.5,
+                is_master: false,
+                is_slave: false,
+            })
+            .unwrap();
+        wait_frames(&frame, 2);
+
+        // One full update per call, as 344–345 send. The viewer's queue holds
+        // one pending update per part, so the two calls are read one drain
+        // apart rather than together.
+        let updates = full_sound_parts(&feed, 1);
+        assert_eq!(updates.len(), 1, "one full update for the first call");
+        let (uuid, gain, flags, radius) = updates[0];
+        assert_eq!(uuid, prim, "the part the update carries");
+        assert_eq!(gain, 2.5, "339: the gain is stored unclamped");
+        assert_eq!(
+            flags,
+            crate::sound::FLAG_LOOP | crate::sound::FLAG_QUEUE,
+            "329 and 335–336: the loop bit and the part's queue bit"
+        );
+        assert_eq!(radius, 100.0, "341–342: a zero radius became MaxDistance");
+        // The loop bit is the one place `LoopSound` differs from
+        // `SendSound`'s word: this one always carries it.
+        assert_ne!(flags & crate::sound::FLAG_LOOP, 0);
+
+        // Master and slave together: the pin's comment at 332 says the viewer
+        // "seems to accept both", so neither suppresses the other. Posted with
+        // an id no part holds, which writes nothing and offers nothing
+        // (326–327), so the count stays at one.
+        frame
+            .loop_sound(crate::sound::LoopSound {
+                object_id: prim,
+                sound_id: Uuid::from_u128(0x513),
+                volume: -1.0,
+                is_master: true,
+                is_slave: true,
+            })
+            .unwrap();
+        frame
+            .loop_sound(crate::sound::LoopSound {
+                object_id: Uuid::from_u128(0x999),
+                sound_id: Uuid::from_u128(0x515),
+                volume: 1.0,
+                is_master: true,
+                is_slave: true,
+            })
+            .unwrap();
+        wait_frames(&frame, 3);
+
+        let updates = full_sound_parts(&feed, 1);
+        assert_eq!(
+            updates.len(),
+            1,
+            "the second call offered one update and the unknown id none"
+        );
+        let (_, gain, flags, radius) = updates[0];
+        assert_eq!(gain, -1.0, "361: a negative volume is stored as given too");
+        assert_eq!(
+            flags,
+            crate::sound::FLAG_LOOP
+                | crate::sound::FLAG_SYNC_MASTER
+                | crate::sound::FLAG_SYNC_SLAVE
+                | crate::sound::FLAG_QUEUE,
+            "330–336 and 352–358: master, slave and the queue bit"
+        );
+        assert_eq!(
+            radius, 100.0,
+            "363–364: the radius the first call wrote back is no longer zero"
+        );
+    }
+
+    /// `LoopSound` 341–342's other arm and the widened limit: a part that
+    /// already holds a radius keeps it, and a limit that is not a whole number
+    /// arrives as the `float`'s own value widened into the `double` field.
+    #[test]
+    fn a_loop_sound_keeps_a_set_radius_and_widens_the_limit() {
+        let (frame, prim, _) = sound_frame(42.5, 0x102_0000_0004u64, false, 7.5);
+        let viewer = Uuid::from_u128(1);
+        let (_, feed, _) = attach(&frame, viewer);
+        login(&frame, viewer, pose_at([128.0, 128.0, 30.0]));
+        reuse(&frame, viewer);
+
+        frame
+            .loop_sound(crate::sound::LoopSound {
+                object_id: prim,
+                sound_id: Uuid::from_u128(0x514),
+                volume: 0.25,
+                is_master: false,
+                is_slave: false,
+            })
+            .unwrap();
+        wait_frames(&frame, 2);
+        let (_, gain, flags, radius) = full_sound_parts(&feed, 1)
+            .into_iter()
+            .next()
+            .expect("the update");
+        assert_eq!(gain, 0.25);
+        assert_eq!(
+            flags,
+            crate::sound::FLAG_LOOP,
+            "no queue bit: this part's stored flag is false, and no master or slave"
+        );
+        assert_eq!(
+            radius, 7.5,
+            "341: only a zero radius is replaced, so the part keeps 7.5"
+        );
+
+        // The same call on a part whose radius is zero writes the configured
+        // limit, widened: 42.5f is exact, and so is the `double` it becomes.
+        let (other, other_prim, _) = sound_frame(0.1, 0x102_0000_0008u64, false, 0.0);
+        let second = Uuid::from_u128(2);
+        let (_, second_feed, _) = attach(&other, second);
+        login(&other, second, pose_at([128.0, 128.0, 30.0]));
+        reuse(&other, second);
+        other
+            .loop_sound(crate::sound::LoopSound {
+                object_id: other_prim,
+                sound_id: Uuid::from_u128(0x51b),
+                volume: 1.0,
+                is_master: false,
+                is_slave: false,
+            })
+            .unwrap();
+        wait_frames(&other, 2);
+        let (_, _, _, radius) = full_sound_parts(&second_feed, 1)
+            .into_iter()
+            .next()
+            .expect("the update");
+        assert_eq!(
+            radius,
+            f64::from(0.1f32),
+            "the float's own value widened, not the decimal 0.1"
+        );
+        assert_ne!(radius, 0.1f64);
+    }
+
+    /// `SoundModule.SendSound` (`SoundModule.cs` 370–425) end to end on the
+    /// triggered branch: the volume is clamped by `OpenMetaverse.Utils.Clamp`
+    /// (380) and `TriggerSound` (386) serves the roots inside the radius with
+    /// the part's own owner, uuid and group uuid, its position and the region's
+    /// handle.
+    ///
+    /// The three volumes straddle the limit and the NaN: 2.5 clamps to 1, a NaN
+    /// clamps to 1 — `OpenMetaverse.Utils`'s answer, not
+    /// `OpenSim.Framework.Util.Clamp`'s, which answers 0 — and -3.0 clamps to 0.
+    /// A zero sound is refused before the part is looked up (374–375), an
+    /// unknown part sends nothing (377–378), and the attached branch is
+    /// P5.73a's `PlayAttachedSound`, which sends nothing here.
+    #[test]
+    fn a_send_sound_clamps_and_chooses_the_trigger() {
+        let (frame, prim, owner) = sound_frame(100.0, 0x102_0000_0005u64, false, 0.0);
+        let near = Uuid::from_u128(1);
+        let far = Uuid::from_u128(2);
+        let feeds = [(near, attach(&frame, near).1), (far, attach(&frame, far).1)];
+        for (agent, position) in [
+            (near, [128.0, 128.0, 30.0]),
+            // 150 m out, past the 100 m limit `TriggerSound` squares at 199.
+            (far, [278.0, 128.0, 30.0]),
+        ] {
+            login(&frame, agent, pose_at(position));
+            reuse(&frame, agent);
+        }
+
+        let sound = |sound_id: u128, volume: f64, triggered: bool| {
+            frame
+                .send_sound(crate::sound::SendSound {
+                    object_id: prim,
+                    sound_id: Uuid::from_u128(sound_id),
+                    volume,
+                    triggered,
+                    use_master: true,
+                    is_master: true,
+                })
+                .unwrap();
+        };
+        // The three that serve, then the three that must not.
+        sound(0x516, 2.5, true);
+        sound(0x517, f64::NAN, true);
+        sound(0x518, -3.0, true);
+        frame
+            .send_sound(crate::sound::SendSound {
+                object_id: prim,
+                sound_id: Uuid::nil(),
+                volume: 0.5,
+                triggered: true,
+                use_master: false,
+                is_master: false,
+            })
+            .unwrap();
+        frame
+            .send_sound(crate::sound::SendSound {
+                object_id: Uuid::from_u128(0x999),
+                sound_id: Uuid::from_u128(0x519),
+                volume: 0.5,
+                triggered: true,
+                use_master: false,
+                is_master: false,
+            })
+            .unwrap();
+        // The attached branch: `PlayAttachedSound` is P5.73a (Q613).
+        frame
+            .send_sound(crate::sound::SendSound {
+                object_id: prim,
+                sound_id: Uuid::from_u128(0x51a),
+                volume: 0.5,
+                triggered: false,
+                use_master: true,
+                is_master: true,
+            })
+            .unwrap();
+        wait_frames(&frame, 3);
+
+        let served = sounds_in(&feeds[0].1);
+        assert_eq!(
+            served.len(),
+            3,
+            "the three inside the radius, and nothing else"
+        );
+        let gain_of = |id: u128| {
+            served
+                .iter()
+                .find(|packet| packet.sound_id == Uuid::from_u128(id))
+                .unwrap_or_else(|| panic!("no packet for {id:#x}"))
+                .gain
+        };
+        assert_eq!(gain_of(0x516), 1.0, "380: 2.5 clamped to the limit");
+        assert_eq!(gain_of(0x517), 1.0, "380: a NaN clamps to the limit");
+        assert_eq!(gain_of(0x518), 0.0, "380: -3 clamped to zero");
+        // The first packet carries the part's own ids, position and handle.
+        let first = served
+            .iter()
+            .find(|packet| packet.sound_id == Uuid::from_u128(0x516))
+            .expect("the first sound");
+        assert_eq!(first.owner_id, owner, "386: part.OwnerID");
+        assert_eq!(first.object_id, prim, "386: part.UUID");
+        assert_eq!(first.parent_id, prim, "386: part.ParentGroup.UUID");
+        assert_eq!(first.handle, 0x102_0000_0005u64, "383: the region handle");
+        assert_eq!(
+            first.position,
+            [128.0, 128.0, 30.0],
+            "382: AbsolutePosition"
+        );
+
+        assert!(
+            sounds_in(&feeds[1].1).is_empty(),
+            "150 m out, past the squared radius at 199"
+        );
+    }
+
+    /// `SceneObjectPart.AdjustSoundGain` (`SceneObjectPart.cs` 2209–2220) end to
+    /// end: its own two `if`s clamp (2211–2214) and `ForEachRootClient` (2216)
+    /// reaches every root however far away it stands, one packet each carrying
+    /// the part's uuid and `(float)volume` (2218).
+    ///
+    /// The NaN case is the point: both of the pin's tests are false against it,
+    /// so it survives to the packet, where `SendSound`'s clamp would have
+    /// answered 1. The far presence stands 1,150 m out, which a distance test
+    /// would have refused and this one does not.
+    #[test]
+    fn a_gain_change_reaches_every_root_with_the_pins_own_clamp() {
+        let (frame, prim, _) = sound_frame(100.0, 0x102_0000_0006u64, false, 0.0);
+        let near = Uuid::from_u128(1);
+        let far = Uuid::from_u128(2);
+        let feeds = [(near, attach(&frame, near).1), (far, attach(&frame, far).1)];
+        for (agent, position) in [(near, [128.0, 128.0, 30.0]), (far, [1280.0, 1280.0, 30.0])] {
+            login(&frame, agent, pose_at(position));
+            reuse(&frame, agent);
+        }
+
+        for volume in [2.5, f64::NAN, -4.0, 0.125] {
+            frame
+                .adjust_sound_gain(crate::sound::GainChange {
+                    object_id: prim,
+                    volume,
+                })
+                .unwrap();
+        }
+        // An unknown part sends nothing: the pin's method holds a part its
+        // caller resolved, and the frame's door has none to resolve.
+        frame
+            .adjust_sound_gain(crate::sound::GainChange {
+                object_id: Uuid::from_u128(0x999),
+                volume: 0.5,
+            })
+            .unwrap();
+        wait_frames(&frame, 3);
+
+        for (agent, feed) in &feeds {
+            let changes = gain_changes_in(feed);
+            assert_eq!(
+                changes.len(),
+                4,
+                "{agent}: one packet per call, however far the root stands, and none for the unknown part"
+            );
+            for change in &changes {
+                assert_eq!(change.object_id, prim, "{agent}: 2218 passes the part");
+            }
+            assert_eq!(changes[0].gain, 1.0, "{agent}: 2210 clamps 2.5 to 1");
+            assert!(
+                changes[1].gain.is_nan(),
+                "{agent}: 2211–2214 leave a NaN standing"
+            );
+            assert_eq!(changes[2].gain, 0.0, "{agent}: 2212 clamps -4 to zero");
+            assert_eq!(changes[3].gain, 0.125, "{agent}: inside the range");
         }
     }
 
