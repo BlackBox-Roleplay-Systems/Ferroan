@@ -35,12 +35,12 @@
 //   UsesPhysics tests are in llSetScale (2042), llSetRegionPos (2215),
 //   llRotLookAt (11312) and the object-details switch's OBJECT_PHYSICS case
 //   (11467), and none is 2557-2627 or 22346-22353. Neither body refuses a
-//   physical prim either: the YEngine bodies (LSL_Api.cs 8479-8530) carry no
-//   validity gate, no NaN test and no null-host check at all, and the only
-//   PhysActor-is-physical refusal in the shared API file is
-//   llSetKeyframedMotion's (9410-9413), which is Q470's row. D124 makes Phlox
-//   the reference, so this section records what Phlox does and
-//   docs/found/Q472.md carries the divergence.
+//   physical prim either: the six YEngine bodies (LSL_Api.cs 8479-8537) carry
+//   no validity gate, no NaN test and no null-host check at all, and that file
+//   declares no llGetVehicleFlags at all; the shared API file does refuse a
+//   physical prim somewhere, at llSetKeyframedMotion's (9410-9411), which is
+//   Q470's row. D124 makes Phlox the reference, so this section records what
+//   Phlox does and docs/found/Q472.md carries the divergence.
 // - linkset: the script in a child prim of a two-prim linkset. The pin's bodies
 //   call m_host.ParentGroup.RootPart, so a child's script writes the ROOT's
 //   store and reads it back, and the child itself holds none. The recording
