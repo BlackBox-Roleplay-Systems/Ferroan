@@ -225,6 +225,15 @@ pub enum TileFailure {
     /// the pin's own byte round trip produced cannot reach it; this is the
     /// throw's structured shape, as `DuplicatePrim` is for the other.
     TextureChannel { value: f32 },
+    /// An edge bound the pin's `(int)` cast refuses: `MapImageModule.cs`
+    /// 405–408 casts the four `mapdraw` bounds, `pos.X/Y ± scale.X/Y`, and
+    /// C#'s cast throws `OverflowException` on a NaN bound or one outside
+    /// `int32`, which the same catch turns into a null tile. A NaN or
+    /// infinite scale, a NaN rotation, or a scale huge enough to push a bound
+    /// past `int32` reaches it — Rust's saturating cast would answer 0 for a
+    /// NaN bound and keep a prim the pin fails, so the refusal is the throw's
+    /// structured shape.
+    EdgeBound { value: f32 },
 }
 
 impl fmt::Display for TileFailure {
@@ -264,6 +273,12 @@ impl fmt::Display for TileFailure {
                 write!(
                     formatter,
                     "the texture channel {value} is past what the pin's int cast accepts"
+                )
+            }
+            TileFailure::EdgeBound { value } => {
+                write!(
+                    formatter,
+                    "the map edge bound {value} is past what the pin's int cast accepts"
                 )
             }
         }

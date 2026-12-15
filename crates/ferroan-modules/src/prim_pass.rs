@@ -290,10 +290,26 @@ pub fn draw_object_volume(
         ];
         let extent = rotate(lscale, prim.rotation);
         let extent = [extent[0].abs(), extent[1].abs(), extent[2].abs()];
-        let start_x = (pos[0] - extent[0]) as i32;
-        let start_y = (pos[1] - extent[1]) as i32;
-        let end_x = (pos[0] + extent[0]) as i32;
-        let end_y = (pos[1] + extent[1]) as i32;
+        // 405–408: the pin casts each bound `(int)`, and C#'s cast throws on a
+        // NaN bound or one outside `int32`, which its catch turns into a null
+        // tile. A bound the pin's cast refuses fails the tile here, before the
+        // edge check, as the pin's throw does; Rust's cast would saturate a
+        // NaN bound to 0 and keep a prim the pin fails.
+        let bounds = [
+            pos[0] - extent[0],
+            pos[1] - extent[1],
+            pos[0] + extent[0],
+            pos[1] + extent[1],
+        ];
+        for &bound in &bounds {
+            if past_the_cast(bound) {
+                return Err(TileFailure::EdgeBound { value: bound });
+            }
+        }
+        let start_x = bounds[0] as i32;
+        let start_y = bounds[1] as i32;
+        let end_x = bounds[2] as i32;
+        let end_y = bounds[3] as i32;
         // 411–424: "If object is beyond the edge of the map, don't draw it to
         // avoid errors". The bounds are the heightmap's, not the region's.
         if start_x < 0
@@ -413,6 +429,18 @@ fn raster_map(map: &Bitmap) -> Result<Pixmap, TileFailure> {
     })
 }
 
+/// True when C#'s `(int)` cast on this `f32` throws `OverflowException`: NaN
+/// included — every comparison against NaN is false, so the test is written
+/// as the refusals directly — and either end of `int32` excluded, the bounds
+/// being exact in `f32`. The pin casts at two sites: the dot colour's
+/// `channel * 255` (335–354) and the four `mapdraw` bounds, `pos.X/Y ±
+/// scale.X/Y` (405–408), and `CreateMapTile`'s catch (137–141) turns the
+/// throw into a null tile. Both sites refuse here instead of letting Rust's
+/// cast saturate, which would answer a value the pin never produces.
+fn past_the_cast(value: f32) -> bool {
+    value.is_nan() || value < -2147483648.0 || value >= 2147483648.0
+}
+
 /// The dot colour a texture's RGBA gives, as 335–352 computes it: each channel
 /// is `255 - (int)(channel * 255)`, and when all three land on 255 — the
 /// texture is black, whose inverse is white — the part keeps the default grey
@@ -433,11 +461,7 @@ fn dot_colour(texture: [f32; 4]) -> Result<Rgba, TileFailure> {
     let mut cast = [0i32; 3];
     for (index, channel) in texture.iter().take(3).enumerate() {
         let scaled = channel * 255.0;
-        // C#'s `(int)` throws unless the value is within [-2^31, 2^31), NaN
-        // included: the NaN test comes first because every comparison against
-        // NaN is false, and the two bounds — exact in `f32` — are the
-        // refusals written out directly.
-        if scaled.is_nan() || scaled < -2147483648.0 || scaled >= 2147483648.0 {
+        if past_the_cast(scaled) {
             return Err(TileFailure::TextureChannel { value: *channel });
         }
         cast[index] = scaled as i32;
@@ -705,6 +729,57 @@ mod tests {
         assert!(dot_colour([-8421505.0, 0.0, 0.0, 1.0]).is_ok());
         assert!(dot_colour([8421505.0, 0.0, 0.0, 1.0]).is_err());
         assert!(dot_colour([-8421506.0, 0.0, 0.0, 1.0]).is_err());
+    }
+
+    #[test]
+    fn an_edge_bound_past_the_pins_int_cast_fails_the_tile() {
+        // The pin casts the four mapdraw bounds, pos.X/Y ± scale.X/Y (405–408),
+        // and C#'s (int) throws on a NaN bound or one outside int32, which
+        // CreateMapTile's catch turns into a null tile. Rust's saturating cast
+        // would answer 0 for a NaN bound and keep a prim the pin fails, so the
+        // port refuses at the cast's own site. The gate draws on any side over
+        // the metre (310–312), which is how a NaN scale reaches the extent at
+        // all: one side over it passes the gate, as it passes the pin's.
+        let cells = vec![20.0f32; 256];
+        let land = terrain(&cells, 16, 16);
+        let map = Bitmap::new(16, 16).unwrap();
+        // A NaN scale's extent is NaN in every component, and the first bound
+        // is pos.X minus it. NaN never equals itself, so the value is matched,
+        // not compared.
+        let mut nan_scale = prim(1, [8.0, 8.0, 25.0]);
+        nan_scale.scale = [f32::NAN, 2.0, 2.0];
+        match draw_object_volume(&land, &map, &[nan_scale], [16, 16]) {
+            Err(TileFailure::EdgeBound { value }) => assert!(value.is_nan()),
+            other => panic!("the NaN scale answered {other:?}"),
+        }
+        // With the identity rotation the infinite scale's first bound is
+        // pos.X minus the infinite extent, which is negative infinity.
+        let mut inf_scale = prim(2, [8.0, 8.0, 25.0]);
+        inf_scale.scale = [f32::INFINITY, 2.0, 2.0];
+        assert_eq!(
+            draw_object_volume(&land, &map, &[inf_scale], [16, 16]).err(),
+            Some(TileFailure::EdgeBound {
+                value: f32::NEG_INFINITY
+            })
+        );
+        // A NaN rotation reaches the same casts through the extent: every
+        // product of a NaN component is NaN.
+        let mut nan_rotation = prim(3, [8.0, 8.0, 25.0]);
+        nan_rotation.rotation = [f32::NAN, 0.0, 0.0, 1.0];
+        match draw_object_volume(&land, &map, &[nan_rotation], [16, 16]) {
+            Err(TileFailure::EdgeBound { value }) => assert!(value.is_nan()),
+            other => panic!("the NaN rotation answered {other:?}"),
+        }
+        // A huge finite scale pushes the bounds past int32: the pin's cast
+        // throws there too, and the bound's own value says which.
+        let mut huge = prim(4, [8.0, 8.0, 25.0]);
+        huge.scale = [1e30, 1e30, 1e30];
+        match draw_object_volume(&land, &map, &[huge], [16, 16]) {
+            Err(TileFailure::EdgeBound { value }) => assert!(value < -2147483648.0),
+            other => panic!("the huge scale answered {other:?}"),
+        }
+        // The ordinary cube is under every bound and draws.
+        assert!(draw_object_volume(&land, &map, &[prim(5, [8.0, 8.0, 25.0])], [16, 16]).is_ok());
     }
 
     #[test]
