@@ -12,7 +12,9 @@
 
 use std::process::ExitCode;
 
-#[cfg(target_os = "linux")]
+// `groups_forms` reads its fixture on every platform the test build runs,
+// so `fs` and `repo_root` below are available wherever that function is.
+#[cfg(any(target_os = "linux", test))]
 use std::fs;
 #[cfg(target_os = "linux")]
 use std::io::{Read, Seek, Write};
@@ -29,7 +31,7 @@ use std::time::Duration;
 
 #[cfg(target_os = "linux")]
 use crate::live;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", test))]
 use crate::repo_root;
 
 #[cfg(any(target_os = "linux", test))]
