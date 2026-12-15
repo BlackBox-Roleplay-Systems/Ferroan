@@ -884,8 +884,7 @@ mod tests {
     use ferroan_client::{CapGrantSet, CapTarget, CapsRegistry};
     use ferroan_llsd::{Map, to_binary, to_notation, to_xml};
     use ferroan_scene::{
-        AvatarLook, AvatarPacket, DeleteRights, ObjectStoreKind, Presence, RegionInfoModel,
-        ViewerLink,
+        AvatarLook, AvatarPacket, DeleteRights, ObjectStoreKind, Presence, ViewerLink,
     };
 
     /// The capacity the clamp tables measure against (the fixture's world
@@ -2419,16 +2418,6 @@ mod tests {
     /// back through the pin's loader.
     const REOPEN_DECOY_REGION: u128 = 0x7e45_0000_0000_4000_8000_0000_0000_0225;
 
-    /// The region config the reopened models carry. The fixture's `flags`
-    /// lines record the oracle harness scene's own texts; the comparison
-    /// covers the fields the store moves — the flags word, the access level,
-    /// the agent limit, the bonus, the water and terrain numbers and the
-    /// estate fields — not the config's, which both rigs pass identically and
-    /// `region_info_model_for`'s own test reads off the region config.
-    const REOPEN_SIM_NAME: &str = "Reopen Fixture";
-    const REOPEN_REGION_TYPE: &str = "";
-    const REOPEN_OBJECT_CAPACITY: i32 = 15_000;
-
     /// The oracle gate: the DLL path when the runner set it, `None` with the
     /// skip line when it did not.
     fn reopen_gate() -> Option<String> {
@@ -2562,10 +2551,20 @@ mod tests {
     }
 
     /// A fresh region over `connection`: the startup path again — the stored
-    /// row, the model over it, installed before a viewer attaches — and the
-    /// fan-out that viewer receives. This is what "the viewer sees" means
-    /// after a reopen: the same `send_region_info_to_all` the write worker
-    /// runs, over a model the reopened store built.
+    /// row, the model over it through the production mapping
+    /// (`crate::settings::region_info_model_for`, the call the binary's own
+    /// startup runs), installed before a viewer attaches — and the fan-out
+    /// that viewer receives. This is what "the viewer sees" means after a
+    /// reopen: the same `send_region_info_to_all` the write worker runs, over
+    /// a model the reopened store built.
+    ///
+    /// The config is the test mod's own, built identically at both install
+    /// sites, and no estate row — the case a region without one starts from.
+    /// The fixture comparisons cover the fields the store moves (the flags
+    /// word, the access level, the agent limit, the bonus, the water and
+    /// terrain numbers and the estate fields); the config's own texts are not
+    /// among them, and Q616a's binary test reads the mapping's name and
+    /// capacity arguments off the region config.
     async fn reopen_fanout(
         connection: &str,
         region: Uuid,
@@ -2573,14 +2572,8 @@ mod tests {
     ) -> ferroan_protocol::msgs::RegionInfo {
         let frame = present_frame(Uuid::from_u128(AGENT)).await;
         let row = reopen_row(connection, region).await;
-        let model = RegionInfoModel::new(
-            REOPEN_SIM_NAME,
-            REOPEN_REGION_TYPE,
-            CAPACITY,
-            REOPEN_OBJECT_CAPACITY,
-            Some(&row),
-            None,
-        );
+        let config = test_config(Uuid::from_u128(AGENT));
+        let model = crate::settings::region_info_model_for(&config, Some(&row), None);
         frame
             .set_region_info_model(model)
             .unwrap()
@@ -2632,16 +2625,12 @@ mod tests {
         .await;
 
         // The startup install, in the production order: the row — SQLite
-        // initialises the missing one — then the model over it.
+        // initialises the missing one — then the model over it through the
+        // production mapping, `region_info_model_for`, the binary's own
+        // startup call.
         let row = reopen_row(&connection, region).await;
-        let model = RegionInfoModel::new(
-            REOPEN_SIM_NAME,
-            REOPEN_REGION_TYPE,
-            CAPACITY,
-            REOPEN_OBJECT_CAPACITY,
-            Some(&row),
-            None,
-        );
+        let config = test_config(Uuid::from_u128(AGENT));
+        let model = crate::settings::region_info_model_for(&config, Some(&row), None);
         rig.frame
             .set_region_info_model(model)
             .unwrap()

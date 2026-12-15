@@ -66,6 +66,7 @@ use ferroan_region::groups::GroupsClient;
 use ferroan_region::inventory::InventoryClient;
 use ferroan_region::remote_admin::{BindPolicy, RemoteAdmin};
 use ferroan_region::remote_asset::AssetClient;
+use ferroan_region::settings::region_info_model_for;
 use ferroan_region::simulation::{
     AcceptedAgent, DISPATCH_CAPACITY, SimulationState, release_callback,
 };
@@ -203,29 +204,6 @@ fn im_region_id_of(
     config: &RegionConfig,
 ) -> Uuid {
     settings.map(|row| row.region_id).unwrap_or(config.id)
-}
-
-/// The `RegionInfo` (142) packet's model for one region (Q616a). Extracted
-/// from `serve` for the reason `parcel_region` above is extracted:
-/// `RegionInfoModel::new` takes the two capacities as adjacent `i32`
-/// parameters, so a call site that swaps them compiles, and every viewer would
-/// then be told `HardMaxAgents` is the object bound and `HardMaxObjects` the
-/// agent bound with nothing red. `RegionType` is the region section's own key,
-/// which the handshake already carries as its product name (`config.rs` 592, 631),
-/// and `RegionName` is the section name.
-fn region_info_model_for(
-    config: &RegionConfig,
-    settings: Option<&ferroan_scene::RegionSettings>,
-    estate: Option<&ferroan_scene::StoredEstate>,
-) -> ferroan_scene::RegionInfoModel {
-    ferroan_scene::RegionInfoModel::new(
-        &config.name,
-        &config.handshake.product_name,
-        config.agent_capacity,
-        config.object_capacity,
-        settings,
-        estate,
-    )
 }
 
 /// The region values the frame's parcel elements, `SimStats` report and
