@@ -76,11 +76,11 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ferroan_config::Config;
 use ferroan_diag::{
-    Action, Hit, Kind, PHYSICS_REQUEST_QUEUE, REGION_APPEARANCE_SAVES, REGION_BUY_JOBS,
-    REGION_CHILD_NOTICES, REGION_CROSS_JOBS, REGION_GIVE_JOBS, REGION_INVENTORY_REZ_JOBS,
-    REGION_NOTECARD_FETCH_JOBS, REGION_SCENE_INBOUND, REGION_TAKE_JOBS, REGION_TERRAIN_FRAMES,
-    REGION_TERRAIN_SAVES, SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME, SCRIPT_DATASERVER_POST,
-    SCRIPT_REZ_REQUESTS, hit, refuse,
+    Action, Hit, Kind, OBJECT_TASK_ITEMS, PHYSICS_REQUEST_QUEUE, REGION_APPEARANCE_SAVES,
+    REGION_BUY_JOBS, REGION_CHILD_NOTICES, REGION_CROSS_JOBS, REGION_GIVE_JOBS,
+    REGION_INVENTORY_REZ_JOBS, REGION_NOTECARD_ASSETS, REGION_NOTECARD_FETCH_JOBS,
+    REGION_SCENE_INBOUND, REGION_TAKE_JOBS, REGION_TERRAIN_FRAMES, REGION_TERRAIN_SAVES,
+    SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME, SCRIPT_DATASERVER_POST, SCRIPT_REZ_REQUESTS, hit, refuse,
 };
 use ferroan_llsd::{Llsd, format_real};
 use ferroan_physics::{
@@ -104,16 +104,17 @@ use ferroan_scripting::scene_ids::{
     SCENE_GET_WALLCLOCK, SCENE_GROUND, SCENE_GROUND_CONTOUR, SCENE_GROUND_NORMAL,
     SCENE_GROUND_SLOPE, SCENE_IS_LINK_GLTF_MATERIAL, SCENE_LINK_PARTICLE_SYSTEM,
     SCENE_LOADED_CREATION_DATE, SCENE_LOADED_CREATION_ID, SCENE_LOADED_CREATION_TIME,
-    SCENE_OPEN_REMOTE_DATA_CHANNEL, SCENE_PARTICLE_SYSTEM, SCENE_REMOTE_DATA_REPLY,
-    SCENE_REMOTE_DATA_SET_REGION, SCENE_RENDER_MATERIAL, SCENE_RESET_ANIMATION_OVERRIDE,
-    SCENE_RESET_TIME, SCENE_SCRIPT_DANGER, SCENE_SEND_REMOTE_DATA, SCENE_SET_ANIMATION_OVERRIDE,
-    SCENE_SET_CLICK_ACTION, SCENE_SET_INERTIA, SCENE_SET_INERTIA_AS_BOX,
-    SCENE_SET_INERTIA_AS_CYLINDER, SCENE_SET_INERTIA_AS_SPHERE, SCENE_SET_KEYFRAMED_MOTION,
-    SCENE_SET_LINK_GLTF_OVERRIDES, SCENE_SET_LINK_RENDER_MATERIAL, SCENE_SET_LINK_SIT_FLAGS,
-    SCENE_SET_OBJECT_PERM_MASK, SCENE_SET_OWNER_SPEED, SCENE_SET_PRIM_FLOAT_ON_WATER,
-    SCENE_SET_RENDER_MATERIAL, SCENE_SET_SCALE, SCENE_SET_SIT_TEXT, SCENE_SET_SPEED,
-    SCENE_SET_TEXT, SCENE_SET_TOUCH_TEXT, SCENE_START_ANIMATION, SCENE_START_OBJECT_ANIMATION,
-    SCENE_STOP_ANIMATION, SCENE_STOP_OBJECT_ANIMATION, SCENE_VOLUME_DETECT, SCENE_WATER,
+    SCENE_MAKE_NOTECARD, SCENE_MAKE_NOTECARD_LIST, SCENE_OPEN_REMOTE_DATA_CHANNEL,
+    SCENE_PARTICLE_SYSTEM, SCENE_REMOTE_DATA_REPLY, SCENE_REMOTE_DATA_SET_REGION,
+    SCENE_RENDER_MATERIAL, SCENE_RESET_ANIMATION_OVERRIDE, SCENE_RESET_TIME, SCENE_SCRIPT_DANGER,
+    SCENE_SEND_REMOTE_DATA, SCENE_SET_ANIMATION_OVERRIDE, SCENE_SET_CLICK_ACTION,
+    SCENE_SET_INERTIA, SCENE_SET_INERTIA_AS_BOX, SCENE_SET_INERTIA_AS_CYLINDER,
+    SCENE_SET_INERTIA_AS_SPHERE, SCENE_SET_KEYFRAMED_MOTION, SCENE_SET_LINK_GLTF_OVERRIDES,
+    SCENE_SET_LINK_RENDER_MATERIAL, SCENE_SET_LINK_SIT_FLAGS, SCENE_SET_OBJECT_PERM_MASK,
+    SCENE_SET_OWNER_SPEED, SCENE_SET_PRIM_FLOAT_ON_WATER, SCENE_SET_RENDER_MATERIAL,
+    SCENE_SET_SCALE, SCENE_SET_SIT_TEXT, SCENE_SET_SPEED, SCENE_SET_TEXT, SCENE_SET_TOUCH_TEXT,
+    SCENE_START_ANIMATION, SCENE_START_OBJECT_ANIMATION, SCENE_STOP_ANIMATION,
+    SCENE_STOP_OBJECT_ANIMATION, SCENE_VOLUME_DETECT, SCENE_WATER,
 };
 use ferroan_scripting::{
     CallContext, DataserverPost, EngineLayout, EngineThrottles, ExecError, HostSay, ItemFacts,
@@ -1679,6 +1680,15 @@ pub(crate) enum Request {
         config: crate::npc::NpcModuleConfig,
         reply: oneshot::Sender<()>,
     },
+    /// The resolved `[Map]`/`[Startup]` `WorldMapModule` key, installed before
+    /// logins (Q740). The pin's `WorldMapModule.Initialise` and `AddRegion`
+    /// (WorldMapModule.cs 138-181) run before the first client, and the
+    /// `refreshmapvisibility` case's `RequestModuleInterface<IWorldMapModule>()`
+    /// (LLClientView.cs 11293) reads the registration they make.
+    WorldMapModule {
+        module: crate::map_refresh::WorldMapModule,
+        reply: oneshot::Sender<()>,
+    },
     /// `Scene.AddNewAgent(npcAvatar, PresenceType.Npc)`: seat an NPC root
     /// presence with no viewer circuit (Q627). P5.41's `CreateNPC` drives it.
     /// The answer is `None` when the NPC module is off, which is the
@@ -1813,6 +1823,16 @@ pub(crate) enum Request {
     RegionLocation {
         location: [u32; 2],
         reply: oneshot::Sender<()>,
+    },
+    /// `RegionInfo.RegionHandle`, installed at startup (Q701b).
+    RegionHandle {
+        handle: u64,
+        reply: oneshot::Sender<()>,
+    },
+    /// The `RegionInfo.RegionHandle` the scene holds, read back through the
+    /// frame's own request (Q701b).
+    RegionHandleRead {
+        reply: oneshot::Sender<u64>,
     },
     /// `RegionInfo.ExternalHostName`, for `llGetSimulatorHostname` (Q459).
     /// Installed by the region from its `ExternalHostName` config key before
@@ -2131,6 +2151,17 @@ enum Inbound {
         local_id: i32,
         seconds: i32,
     },
+    /// `ParcelInfoRequest` (Q701b): the requested parcel id, answered by a
+    /// `ParcelInfoReply` from the 30-second cache or a fresh lookup
+    /// (`LandManagementModule.cs` 2296-2373). The zero id, a failed parse, a
+    /// foreign handle and an unmarked cell each answer nothing; two of them
+    /// cache the pin's null — the failed parse and the foreign handle — while
+    /// the zero id returns before the cache is touched (2298-2299) and the
+    /// unmarked cell throws before the `Add` (2339).
+    ParcelInfoRequest {
+        agent: Uuid,
+        parcel_id: Uuid,
+    },
     /// `ParcelReturnObjects` (Q657): the parcel branch's local id and return
     /// type, the packet's owner list and task id list (`LLClientView.cs`
     /// 10975-10990). Each list rides at most 255 ids, the wire format's own
@@ -2301,6 +2332,16 @@ enum Inbound {
     /// `ISoundModule.TriggerSoundLimited` (`SoundModule.cs` 427–454). The
     /// script rows that call it are P4.G10.2 (Q488) and P4.G20.2 (Q539).
     SoundTriggerLimited(crate::sound::TriggerSoundLimited),
+    /// The (260) `refreshmapvisibility` estate command (Q740):
+    /// `HandleEstateOwnerMessage`'s case at LLClientView.cs 11290-11316,
+    /// past the estate gate the region's dispatch closure runs. The frame
+    /// runs the case's own checks — the world map module, the shared
+    /// cooldown static — the regeneration and the alert to `agent`. One
+    /// inbound slot, no answer: the case replies to nothing but the alert,
+    /// so a refused post is lost.
+    RefreshMapVisibility {
+        agent: Uuid,
+    },
 }
 
 /// `m_reprioritizationBusy` and the last position, draw and tick
@@ -2551,10 +2592,38 @@ struct Scene {
     /// resolved `[Economy]` section before logins. The default is the shipped
     /// region: the module registered with the Nini-default prices.
     money: crate::money::MoneyModule,
+    /// The world map module's registration on this scene
+    /// (`WorldMapModule.AddRegion`, WorldMapModule.cs 156-181), which the
+    /// `refreshmapvisibility` case's `RequestModuleInterface<IWorldMapModule>()`
+    /// stands in for (Q740). Installed from the resolved `[Map]`/`[Startup]`
+    /// `WorldMapModule` key before logins; the default is the shipped region:
+    /// the key commented out at `RegionServerDefaults.ini` 503, so it resolves
+    /// to its `"WorldMap"` default and the module registers.
+    world_map: crate::map_refresh::WorldMapModule,
+    /// The pin's `m_lastMapRegenTime` static (LLClientView.cs 11015): the
+    /// two-minute map regeneration cooldown every client's
+    /// `refreshmapvisibility` shares (Q740). The region is one process with
+    /// one frame, so this is that shared instance — the pin's static is
+    /// shared by every client and region in the process (11016), and every
+    /// circuit's command reaches this copy in turn on the frame thread.
+    map_regen: crate::map_refresh::MapRegenCooldown,
+    /// How many regenerations the `refreshmapvisibility` case has run
+    /// (Q740): the readout of the seam [`Self::regenerate_maptile`] is. The
+    /// pin's regeneration draws and stores the tile (Scene.cs 6427-6431,
+    /// WorldMapModule.cs 1526 onward); the tile bytes are part 2, P5.58
+    /// (Q674), and this count stands in for them until that row fills the
+    /// seam. It grows by one per completed regeneration, at most once per
+    /// cooldown per process, and nothing refuses on it.
+    maptile_regenerations: u64,
     /// `Scene.RegionInfo` with its `RegionSettings` and `EstateSettings`
     /// (Q616a), which the `RegionInfo` packet reads. Installed before logins
     /// and replaced when a write lands.
     region_info: crate::region_info::RegionInfoModel,
+    /// The `ParcelInfoRequest` reply cache (`LandManagementModule.cs` 99,
+    /// Q701b). The frame thread owns it: no lock and no timer thread, the
+    /// purge riding the frame tick the way `appearance_due` stands in for
+    /// the C# timer.
+    parcel_info: crate::parcels::info::ParcelInfoCache,
     /// The config-resolved environment strings `llGetEnv` answers
     /// (Q460), read once at open because the region ini does not change
     /// after it: the `[Chat]` distances and the `[GridInfoService]` and
@@ -2839,6 +2908,12 @@ struct Scene {
     /// The region's parsed-notecard cache (Q375): the pin's
     /// `PhloxNotecardCache`, with Ferroan's entry and byte bounds.
     notecard_cache: NotecardCache,
+    /// Admitted `osMakeNotecard` assets bound for the region's asset worker,
+    /// bounded by [`NOTECARD_ASSET_JOBS`].
+    notecard_asset_tx: tokio::sync::mpsc::Sender<crate::notecard::NotecardAsset>,
+    /// Keeps the notecard-asset channel open when no region task has taken
+    /// the receiver. The value is held for its drop, so nothing reads it.
+    _notecard_asset_hold: Option<tokio::sync::mpsc::Receiver<crate::notecard::NotecardAsset>>,
     /// `AvatarFactoryModule.m_sendqueue` and `m_savequeue`: one entry per agent
     /// with an `AgentSetAppearance` change still awaiting its deferred broadcast
     /// or row write. An entry leaves when both its instants have fired.
@@ -2864,6 +2939,14 @@ struct Scene {
     /// `RegionInfo.RegionHandle`, which `TriggerSoundLimited` writes into the
     /// packet's `Handle` (`SoundModule.cs` 451). Zero until the region
     /// installs it, as a scene with no region info has none.
+    ///
+    /// `Scene.RegionInfo.RegionHandle` (`RegionInfo.cs` 427-430): the world
+    /// metres packed by `Util.UIntsToLong(WorldLocX, WorldLocY)`, the value
+    /// the region installs from its config at startup — the same word
+    /// `RegionConfig::handle` packs and the handshake advertises. A fresh
+    /// frame reports 0. The `ParcelInfoRequest` handler compares the parsed
+    /// handle against it (`LandManagementModule.cs` 2316) and derives the
+    /// reply's `GlobalX/Y` from its world metres (Q701b).
     region_handle: u64,
     /// The reporter's frame sums and the script thread they reach.
     script_clock: FrameScriptClock,
@@ -2921,6 +3004,14 @@ pub const TAKE_JOBS: usize = 16;
 /// this is a Ferroan bound. A full queue refuses the block before any
 /// snapshot and any service call, and the object stays.
 pub const BUY_JOBS: usize = 16;
+
+/// Notecard assets the frame has accepted and the region's asset worker has
+/// not taken yet (`region.notecard-assets`, Q537). One job is one admitted
+/// `osMakeNotecard` whose asset waits on the store; C#'s `SaveNotecard` runs
+/// the store synchronously inside the deferred call with no queue, so this is
+/// a Ferroan bound. A full queue refuses the hand-off and reports here, and
+/// the inventory item still lands.
+pub const NOTECARD_ASSET_JOBS: usize = 16;
 
 /// `region.inventory-rez-jobs`: `RezObject` requests waiting for the region's
 /// rez worker. C# runs each on the packet's own handler thread, unqueued.
@@ -3210,6 +3301,9 @@ pub struct TerrainFrame {
     /// notecard worker has not taken yet, bounded by [`NOTECARD_JOBS`].
     /// Handed out once by [`Self::notecard_inbox`].
     notecard_rx: Mutex<Option<tokio::sync::mpsc::Receiver<NotecardJob>>>,
+    /// Notecard assets the frame has accepted and the region's asset worker
+    /// has not taken. Handed out once by [`Self::notecard_asset_inbox`].
+    notecard_asset_rx: Mutex<Option<tokio::sync::mpsc::Receiver<crate::notecard::NotecardAsset>>>,
     /// Appearance save jobs the frame has made due and the region's save worker
     /// has not taken. Handed out once by [`Self::appearance_inbox`].
     appearance_rx: Mutex<Option<tokio::sync::mpsc::Receiver<AppearanceSave>>>,
@@ -3470,6 +3564,8 @@ impl TerrainFrame {
         let (backup_tx, backup_rx) = backup_channel();
         let (take_tx, take_rx) = take_channel();
         let (buy_tx, buy_rx) = buy_channel();
+        let (notecard_asset_tx, notecard_asset_rx) =
+            tokio::sync::mpsc::channel(NOTECARD_ASSET_JOBS);
         let (inventory_rez_tx, inventory_rez_rx) = tokio::sync::mpsc::channel(INVENTORY_REZ_JOBS);
         let (give_tx, give_rx) = tokio::sync::mpsc::channel(GIVE_JOBS);
         let (save_tx, save_rx) = appearance_channel();
@@ -3494,7 +3590,11 @@ impl TerrainFrame {
             stats_region_flags: 0,
             external_hostname: String::new(),
             money: crate::money::MoneyModule::default(),
+            world_map: crate::map_refresh::WorldMapModule::default(),
+            map_regen: crate::map_refresh::MapRegenCooldown::default(),
+            maptile_regenerations: 0,
             region_info: crate::region_info::RegionInfoModel::default(),
+            parcel_info: crate::parcels::info::ParcelInfoCache::default(),
             sim_env,
             sim_geo: crate::simulator_data::SimulatorGeo::default(),
             sim_grid: None,
@@ -3566,6 +3666,8 @@ impl TerrainFrame {
             notecard_cfg,
             notecard_chat_throttle,
             notecard_cache: NotecardCache::new(),
+            notecard_asset_tx,
+            _notecard_asset_hold: None,
             appearance: HashMap::new(),
             save_tx: Some(save_tx.clone()),
             cross_tx,
@@ -3624,6 +3726,7 @@ impl TerrainFrame {
             take_rx: Mutex::new(Some(take_rx)),
             buy_rx: Mutex::new(Some(buy_rx)),
             notecard_rx: Mutex::new(Some(notecard_rx)),
+            notecard_asset_rx: Mutex::new(Some(notecard_asset_rx)),
             appearance_rx: Mutex::new(Some(save_rx)),
             cross_rx: Mutex::new(Some(cross_rx)),
             terrain_rx: Mutex::new(Some(terrain_rx)),
@@ -3688,6 +3791,19 @@ impl TerrainFrame {
             .unwrap_or_else(|poison| poison.into_inner())
             .take()
             .map(|rx| NotecardInbox::new(rx, Arc::clone(&self.notecard_waiting)))
+    }
+
+    /// The region's asset worker takes this once and stores each admitted
+    /// `osMakeNotecard` asset the way the pin's deferred call does
+    /// (`World.AssetService.Store`, `OSSL_Api.cs` 2286 at Pin10). `None` when
+    /// it was already taken.
+    pub fn notecard_asset_inbox(
+        &self,
+    ) -> Option<tokio::sync::mpsc::Receiver<crate::notecard::NotecardAsset>> {
+        self.notecard_asset_rx
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .take()
     }
 
     /// The region's save worker takes this once and drains the deferred
@@ -4862,6 +4978,12 @@ impl TerrainFrame {
         })
     }
 
+    /// `ParcelInfoRequest` (Q701b). One inbound slot; the answer is the
+    /// `ParcelInfoReply` on the agent's feed when the lookup finds land.
+    pub fn parcel_info_request(&self, agent: Uuid, parcel_id: Uuid) -> Result<(), TerrainError> {
+        self.push(Inbound::ParcelInfoRequest { agent, parcel_id })
+    }
+
     /// `ParcelReturnObjects` (Q657): the parcel return request. One inbound
     /// slot, no answer; a full queue drops it, as the packet's other posts do.
     pub fn parcel_return_objects(
@@ -4987,6 +5109,30 @@ impl TerrainFrame {
         limited: crate::sound::TriggerSoundLimited,
     ) -> Result<(), TerrainError> {
         self.push(Inbound::SoundTriggerLimited(limited))
+    }
+
+    /// The (260) `refreshmapvisibility` estate command (Q740). One inbound
+    /// slot, no answer: the case answers only with its alert to `agent`, so
+    /// a refused post is lost. The estate gate ran at the region's dispatch
+    /// closure before this post; the frame runs the case's own checks.
+    pub fn refresh_map_visibility(&self, agent: Uuid) -> Result<(), TerrainError> {
+        self.push(Inbound::RefreshMapVisibility { agent })
+    }
+
+    /// Install the region's world map module registration from the resolved
+    /// `[Map]`/`[Startup]` `WorldMapModule` key (Q740). The region calls this
+    /// once at startup, before logins, as the pin's `WorldMapModule.Initialise`
+    /// and `AddRegion` run before the first client. The default until then is
+    /// the shipped region: the key commented out at `RegionServerDefaults.ini`
+    /// 503, so it resolves to its `"WorldMap"` default and the module
+    /// registers.
+    pub fn set_world_map_module(
+        &self,
+        module: crate::map_refresh::WorldMapModule,
+    ) -> Result<Pending<()>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::WorldMapModule { module, reply })?;
+        Ok(answer)
     }
 
     /// `ObjectLink`. One inbound slot, no answer. A refused post is lost.
@@ -5564,6 +5710,28 @@ impl TerrainFrame {
     pub fn set_region_location(&self, location: [u32; 2]) -> Result<Pending<()>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::RegionLocation { location, reply })?;
+        Ok(answer)
+    }
+
+    /// `RegionInfo.RegionHandle` (`RegionInfo.cs` 427-430), which the
+    /// `ParcelInfoRequest` handler compares the parsed id against and derives
+    /// the reply's `GlobalX/Y` from (Q701b). The region installs it beside
+    /// [`set_region_location`](Self::set_region_location) at startup; a fresh
+    /// frame reports 0.
+    pub fn set_region_handle(&self, handle: u64) -> Result<Pending<()>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::RegionHandle { handle, reply })?;
+        Ok(answer)
+    }
+
+    /// The `RegionInfo.RegionHandle` the scene holds, read back through the
+    /// door [`set_region_handle`](Self::set_region_handle) installs with, as
+    /// [`allow_land_resell`](Self::allow_land_resell) reads its own. The
+    /// region's startup install test reads the word its config packs back
+    /// through this (Q701b). A fresh frame answers 0.
+    pub fn region_handle(&self) -> Result<Pending<u64>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::RegionHandleRead { reply })?;
         Ok(answer)
     }
 
@@ -6378,6 +6546,9 @@ fn apply(post: Inbound, scene: &mut Scene) {
             local_id,
             seconds,
         } => scene.apply_parcel_clean_time(agent, local_id, seconds),
+        Inbound::ParcelInfoRequest { agent, parcel_id } => {
+            scene.apply_parcel_info_request(agent, parcel_id, Instant::now())
+        }
         Inbound::ParcelReturnObjects {
             agent,
             local_id,
@@ -6423,6 +6594,7 @@ fn apply(post: Inbound, scene: &mut Scene) {
         }
         Inbound::SoundTrigger(sound) => scene.trigger_sound(&sound),
         Inbound::SoundTriggerLimited(limited) => scene.trigger_sound_limited(&limited),
+        Inbound::RefreshMapVisibility { agent } => scene.refresh_map_visibility(agent),
         Inbound::ObjectLink {
             agent,
             parent,
@@ -7021,6 +7193,10 @@ fn answer(
             scene.npc = crate::npc::NpcModule::new(config);
             let _ = reply.send(());
         }
+        Request::WorldMapModule { module, reply } => {
+            scene.world_map = module;
+            let _ = reply.send(());
+        }
         Request::AddNpc { agent, pose, reply } => {
             // `AddRegion` registers `INPCModule` only while `Enabled`
             // (`NPCModule.cs` 78–82), so a region whose `[NPC]` section is
@@ -7313,6 +7489,13 @@ fn answer(
         Request::RegionLocation { location, reply } => {
             scene.script_clock.location = location;
             let _ = reply.send(());
+        }
+        Request::RegionHandle { handle, reply } => {
+            scene.region_handle = handle;
+            let _ = reply.send(());
+        }
+        Request::RegionHandleRead { reply } => {
+            let _ = reply.send(scene.region_handle);
         }
         Request::SimulatorHostname { hostname, reply } => {
             scene.external_hostname = hostname;
@@ -9058,6 +9241,10 @@ fn tick(scene: &mut Scene, map: Option<&mut Heightmap>, frames: u64) -> u64 {
     // row write. C#'s timer is a separate 500 ms loop; the frame's tick stands
     // in for it, so each fires at the first tick past its deadline.
     scene.appearance_due(Instant::now());
+    // `ExpiringCacheOS`'s 10 s purge timer (`ExpiringCacheOS.cs` 65-68,
+    // 101-144), for the `ParcelInfoRequest` reply cache (Q701b): the same
+    // stand-in, each purge running at the first tick past its deadline.
+    scene.parcel_info.purge(Instant::now());
     // `Scene.Update` counts the frame first, then tests it.
     let frames = frames.saturating_add(1);
     // `Scene.MainTask`'s terrain wiring (`Scene.cs` 1769-1777 at Pin10,
@@ -9571,6 +9758,75 @@ impl Scene {
                 }),
             );
         }
+    }
+
+    /// `HandleEstateOwnerMessage`'s `refreshmapvisibility` case
+    /// (LLClientView.cs 11290-11316, Q740), past the estate gate the region's
+    /// dispatch closure runs. The case's own checks run here in the pin's
+    /// order — the world map module (11293), the shared cooldown static's
+    /// sentinel (11299) and the two-minute wait (11305-11306) — and the
+    /// winner is an alert to `agent` and, on the wait having passed, the
+    /// regeneration (11313), the success alert (11314) and the stored
+    /// timestamp (11315).
+    ///
+    /// The pin runs the case on the client's packet job queue, where a
+    /// regeneration that throws leaves the sentinel up for every later
+    /// command; Ferroan's regeneration is synchronous on the frame thread and
+    /// cannot fail until P5.58 (Q674) fills [`Self::regenerate_maptile`], so
+    /// the sentinel's window is the frame step itself and the in-progress
+    /// alert is the seam's failure path, driven directly as the oracle drives
+    /// the pin's static.
+    fn refresh_map_visibility(&mut self, agent: Uuid) {
+        match self.map_regen.begin(self.world_map.enabled()) {
+            crate::map_refresh::RefreshVerdict::NotAvailable => {
+                self.send(
+                    &agent,
+                    AvatarPacket::Alert(crate::map_refresh::NOT_AVAILABLE.to_owned()),
+                );
+            }
+            crate::map_refresh::RefreshVerdict::InProgress => {
+                self.send(
+                    &agent,
+                    AvatarPacket::Alert(crate::map_refresh::IN_PROGRESS.to_owned()),
+                );
+            }
+            crate::map_refresh::RefreshVerdict::Cooldown => {
+                self.send(
+                    &agent,
+                    AvatarPacket::Alert(crate::map_refresh::COOLDOWN.to_owned()),
+                );
+            }
+            crate::map_refresh::RefreshVerdict::Regenerate { now } => {
+                // 11312 set the sentinel; 11313 runs the regeneration, 11314
+                // alerts and 11315 stores the command's own `now`. A
+                // regeneration that throws must skip the alert and the store,
+                // leaving the sentinel up — the shape P5.58's body takes when
+                // it can fail.
+                self.regenerate_maptile();
+                self.send(
+                    &agent,
+                    AvatarPacket::Alert(crate::map_refresh::GENERATED.to_owned()),
+                );
+                self.map_regen.complete(now);
+            }
+        }
+    }
+
+    /// The regeneration the `refreshmapvisibility` case asks for (11313):
+    /// the pin's `Scene.RegenerateMaptileAndReregister` (Scene.cs
+    /// 6481-6499) draws and stores the tile through the world map module
+    /// (`RegenerateMaptile`, 6427-6431, into `WorldMapModule.GenerateMaptile`,
+    /// WorldMapModule.cs 1526 onward), compacts the heap, re-registers the
+    /// region so the grid learns the new tile's id, and restarts the
+    /// generation timer. The tile bytes are part 2, P5.58 (Q674), and this
+    /// seam is where that row lands them; until then the regeneration runs
+    /// and counts, which is the readout [`Self::maptile_regenerations`] is.
+    fn regenerate_maptile(&mut self) {
+        self.maptile_regenerations += 1;
+        tracing::info!(
+            maptile_regenerations = self.maptile_regenerations,
+            "map tile regeneration requested by the estate command"
+        );
     }
 
     fn is_root(&self, agent: &Uuid) -> bool {
@@ -11944,6 +12200,203 @@ impl Scene {
         }
     }
 
+    /// `ClientOnParcelInfoRequest` (`LandManagementModule.cs` 2296-2373,
+    /// Q701b): the 30-second cache first, then the fake-id parse, the handle
+    /// check, the clipped lookup, and the send path.
+    ///
+    /// The zero id answers nothing and caches nothing (2297-2298). A cache
+    /// hit refreshes the entry and answers from its snapshot; the pin's edit
+    /// replaces the `LandData` object rather than mutating it
+    /// (`UpdateLandObject` 265), so a snapshot gone stale is the pin's own
+    /// staleness, not a deviation. A miss parses the id
+    /// (`Util.ParseFakeParcelID`, 2310-2313), compares the handle against
+    /// the region's (2316), and resolves the point with the clipped lookup;
+    /// a failed parse and a foreign handle each cache the pin's null and
+    /// answer nothing.
+    ///
+    /// Two pin paths have no Ferroan counterpart and answer the same: the
+    /// foreign handle goes through the stock region's local land service,
+    /// which answers null for a region it does not host (Q701c owns the real
+    /// remote branch), and an unmarked cell throws `KeyNotFoundException`
+    /// out of `GetLandObjectClippedXY` — `m_landList[0]`, and the pin's
+    /// catch takes only `IndexOutOfRangeException` — which the inbox drops:
+    /// no reply, and the `Add` at 2339 never runs, so nothing is cached.
+    fn apply_parcel_info_request(&mut self, agent: Uuid, parcel_id: Uuid, now: Instant) {
+        // 2298-2299: the zero id answers nothing and caches nothing.
+        if parcel_id.is_nil() {
+            return;
+        }
+        // 2301: `TryGetValue(parcelID, 30000, out data)` — a present entry
+        // refreshes and answers whatever its expiry state; a null entry
+        // answers nothing (the pin's LogDebug at 2372 is its only trace).
+        if let Some(entry) = self.parcel_info.get(parcel_id, now) {
+            if let Some(data) = entry.data {
+                self.send_parcel_info(agent, parcel_id, &data);
+            }
+            return;
+        }
+        // The miss path, the pin's `while (true)` with its two breaks.
+        let Some((handle, x, y)) = crate::land_id::parse_fake_parcel_id(parcel_id) else {
+            // 2308-2310: a failed parse caches the null and answers nothing.
+            self.parcel_info.insert(parcel_id, None, now);
+            return;
+        };
+        if handle != self.region_handle {
+            // 2330-2336: the foreign handle. The stock region's
+            // `LocalLandServicesConnector` answers null for a region it does
+            // not host, so the pin caches the null and answers nothing; the
+            // no-connector variant throws instead and caches nothing
+            // (docs/found/Q701b.md).
+            self.parcel_info.insert(parcel_id, None, now);
+            return;
+        }
+        let Some(map) = self.parcels.clone() else {
+            return;
+        };
+        // 2318: `GetLandObjectByfakeID`. Its exact-fake-id map step and its
+        // clipped fallback converge on the same parcel for every id a
+        // lookup can reach — a parcel's fake id packs its last marked cell,
+        // which the parcel marks — so the clipped lookup alone resolves it
+        // (`GetLandObjectClippedXY` 985-1018, the round-and-clamp form). An
+        // unmarked cell is the pin's throw path above: no reply, no cache.
+        let Some(parcel) = map.at_metres_clipped(x as f32, y as f32) else {
+            return;
+        };
+        // Both bounds' decision runs before the copies (the self-review's
+        // check-2 findings): the charge is the parcel's own Name and
+        // Description lengths, `refusal` answers in the insert's own order —
+        // the entry cap first for a new key at the cap, then the text bound
+        // — and a refused insert builds no snapshot and no clone for the
+        // entry under either bound. The pin's cache holds a reference to the
+        // live `LandData` and never gates the reply; Ferroan's refusal stands
+        // in for a cache that would retain the text, and the reply still goes
+        // out off a snapshot whose two text fields are cut to the reply's own
+        // field widths before it is built, through the unchanged send path,
+        // whose land clone is of that cut snapshot. Neither the cache side nor
+        // the reply side therefore copies anything that scales with the
+        // refused text; the dwell write-back below is the one copy that does,
+        // and [LIMITS.md]'s `region.parcel-info-text-bytes` row carries the
+        // measurement. The wire result and the single truncation readout are
+        // what the full text produces.
+        let charge = crate::parcels::info::parcel_text_charge(parcel);
+        if let Some(refusal) = self.parcel_info.refusal(&parcel_id, charge) {
+            refusal.report();
+            // 2348-2350 on the miss, off the parcel itself: the dwell module
+            // truncates in place and the store takes the truncated value;
+            // the edited clone is made only when the truncation differs. This
+            // is the refusal path's one copy that scales with the refused
+            // text, and the bound cannot remove it: the pin truncates the
+            // live `LandData` in place because its store and its cache hold
+            // one object by reference, while Ferroan's store is copy-on-write
+            // (`ParcelMap::replaced` clones the parcel vector) and `Parcel`
+            // holds its text by value, so writing one field back costs a
+            // clone of the stored parcel and of that vector — two copies of
+            // the text, measured at 127 MiB for a 64 MiB description against
+            // 0 MiB at the same description under the integral dwell where
+            // this branch never runs (docs/found/Q701b.md). The region's own
+            // text bound bounds what it can copy; this bound does not.
+            let dwell = crate::parcels::info::truncated_dwell(parcel.dwell);
+            if dwell != parcel.dwell {
+                let mut edited = parcel.clone();
+                edited.dwell = dwell;
+                if let Some(next) = map.replaced(parcel.local_id, edited) {
+                    self.parcels = Some(Arc::new(next));
+                }
+            }
+            let data = crate::parcels::info::ParcelInfoData {
+                land: crate::parcels::info::ParcelInfoLand::from_parcel_uncached(parcel),
+                region_handle: handle,
+                x,
+                y,
+                region_access: self.region_info.sim_access(),
+            };
+            self.send_parcel_info(agent, parcel_id, &data);
+            return;
+        }
+        // 2348-2350 on the miss: the dwell module truncates in place, and the
+        // object it mutates is the one the store holds, so the store takes the
+        // truncated value here. A cached send mutates the object an edit
+        // detached the entry from (`UpdateLandObject` 265) and writes nothing
+        // back, which is why the send path carries no store write and the
+        // entry carries no map generation to compare against.
+        let stored = parcel.clone();
+        let dwell = crate::parcels::info::truncated_dwell(stored.dwell);
+        if dwell != stored.dwell {
+            let mut edited = stored.clone();
+            edited.dwell = dwell;
+            if let Some(next) = map.replaced(stored.local_id, edited) {
+                self.parcels = Some(Arc::new(next));
+            }
+        }
+        // 2322-2325: the snapshot, with the access level captured here — a
+        // later maturity change does not refresh it; the entry keeps it. The
+        // snapshot carries the stored dwell and the send path truncates the
+        // entry's own copy, so the entry ends holding what the store took
+        // above. The pin reaches that state in the other order — the Add at
+        // 2339, then the mutation at 2350 — on one object, and nothing between
+        // the two reads the store.
+        let data = crate::parcels::info::ParcelInfoData {
+            land: crate::parcels::info::ParcelInfoLand::from_parcel(&stored),
+            region_handle: handle,
+            x,
+            y,
+            region_access: self.region_info.sim_access(),
+        };
+        // 2339: the Add runs before the send path's dwell truncation, whose
+        // write-back (`set_dwell`) lands on the stored copy.
+        self.parcel_info.insert(parcel_id, Some(data.clone()), now);
+        self.send_parcel_info(agent, parcel_id, &data);
+    }
+
+    /// The send path both the fresh miss and the cache hit reach
+    /// (2345-2369): the dwell truncation, then [`reply_packet`]
+    /// (`LLClientView.SendParcelInfo` 3836-3868) with the live region inputs
+    /// and the miss-time access level.
+    fn send_parcel_info(
+        &mut self,
+        agent: Uuid,
+        parcel_id: Uuid,
+        data: &crate::parcels::info::ParcelInfoData,
+    ) {
+        // 2352-2356: the remote-handle branch resolves the cached foreign
+        // handle through `GridService.GetRegionByHandle`. Ferroan has no grid
+        // service (Q701c), and the stock connector's null for a foreign
+        // handle means an entry with a foreign handle is never stored with a
+        // payload, so the branch is unreachable here.
+        if data.region_handle != self.region_handle {
+            return;
+        }
+        // 2348-2350: the local branch. The stock region's dwell module
+        // truncates `data.LandData.Dwell` in place on every send, so the
+        // entry's snapshot takes the truncated value and every later cached
+        // send serves it. The store takes it too, but only on the miss, where
+        // the mutated object is the one the store holds; the miss path writes
+        // it back before the entry is built, so a cached send has no store to
+        // write to and the entry holds no map generation.
+        let dwell = crate::parcels::info::truncated_dwell(data.land.dwell);
+        if dwell != data.land.dwell {
+            self.parcel_info.set_dwell(parcel_id, dwell);
+        }
+        // 2364-2369: the HACK RegionInfo — the live region name and the
+        // handle's world metres, the miss-time access level.
+        let mut land = data.land.clone();
+        land.dwell = dwell;
+        let input = crate::parcels::info::ParcelInfoInput {
+            parcel_id,
+            agent_id: agent,
+            x: data.x,
+            y: data.y,
+            land: &land,
+            sim_name: &self.region_info.sim_name,
+            world_loc: crate::parcels::info::world_loc_of_handle(self.region_handle),
+            region_access: data.region_access,
+        };
+        let reply = crate::parcels::info::reply_packet(&input);
+        // 3868: `OutPacket(reply, ThrottleOutPacketType.Land)`. The reply
+        // rides the avatar feed the way `AvatarPacket::ParcelOverlay` does.
+        self.send(&agent, AvatarPacket::ParcelInfoReply(Box::new(reply)));
+    }
+
     /// `ClientOnParcelGodForceOwner` (LandManagementModule.cs 1729-1747): the
     /// god gate, the parcel, the four writes, the land object update, the
     /// overlay to every client and the properties to the god alone.
@@ -13590,6 +14043,19 @@ impl Scene {
             SCENE_SET_SPEED => self.scene_set_speed(call),
             SCENE_SET_OWNER_SPEED => self.scene_set_owner_speed(call),
             SCENE_SET_PRIM_FLOAT_ON_WATER => self.scene_set_prim_float_on_water(call, physics),
+            // The two `osMakeNotecard` forms share the pin's one gate name
+            // and threat level — `OsslCheck(TlHigh, "osMakeNotecard")` at
+            // `LSLSystemAPI.cs` 12215 and 12222, `CheckThreatLevel(ThreatLevel.High,
+            // ...)` at `OSSL_Api.cs` 2241 and 2247 — and one body that takes
+            // the contents text or the list as its second argument.
+            SCENE_MAKE_NOTECARD => self.scene_gated(ThreatLevel::High, "osMakeNotecard", || {
+                self.scene_make_notecard(call, false)
+            }),
+            SCENE_MAKE_NOTECARD_LIST => {
+                self.scene_gated(ThreatLevel::High, "osMakeNotecard", || {
+                    self.scene_make_notecard(call, true)
+                })
+            }
             SCENE_GROUND => self.scene_ground(call, map),
             SCENE_WATER => self.scene_water(),
             SCENE_GROUND_SLOPE => self.scene_ground_slope(call, map),
@@ -16988,6 +17454,132 @@ impl Scene {
         SceneAnswer::Value(SceneValue::Void)
     }
 
+    /// `osMakeNotecard` (Q537): `LSLSystemAPI.cs` 12213-12227 with
+    /// `OsslSaveNotecard` 12235-12281 and `OSSL_Api.cs` 2239-2255 with
+    /// `SaveNotecard` 2268-2317 at Pin10 — the text form's contents plus a
+    /// newline, or every list item's LSL string and a newline, cut to 65,536
+    /// bytes as the asset's Linden text and stored as a notecard asset, with
+    /// a task-inventory item named [`crate::notecard::find_available_name`]'s
+    /// next free name added to the calling part. The gate ran in the arm
+    /// above, as the pin's `OsslCheck` runs before the body; the pin's
+    /// `m_host == null` return (`LSLSystemAPI.cs` 12237) is the gone host,
+    /// and the call answers void — the script sees a success — even when the
+    /// requested name is empty or the name scan is full and the pin's
+    /// `AddInventoryItem` adds nothing (`SceneObjectPartInventory.cs`
+    /// 1074-1076, the one `name.Length == 0` check behind both). The pin has
+    /// no cap on a part's task-inventory items and grows one here without
+    /// bound; Ferroan checks its own `object.task-items` bound at admission,
+    /// before the asset job queues, and a part already at the cap answers the
+    /// same void storing nothing and adding nothing — neither an item nor an
+    /// orphaned asset (docs/LIMITS.md records the divergence).
+    ///
+    /// The asset's store is the region's worker's job, not the frame's (D6):
+    /// the pin's `World.AssetService.Store` runs synchronously inside the
+    /// deferred call, and Ferroan's frame thread does no I/O, so the job goes
+    /// over the bounded notecard channel and the item lands here either way —
+    /// a full queue refuses the hand-off and reports `region.notecard-assets`
+    /// while the item still lands, and a closed queue drops the job with its
+    /// log line. The pin ignores its store's answer too, and a store that
+    /// fails leaves the item pointing at an asset the service never took;
+    /// those two refusals leave it the same way (docs/found/Q537.md records
+    /// the two orders).
+    fn scene_make_notecard(&self, call: &SceneCall, list_form: bool) -> SceneAnswer {
+        let nothing = SceneAnswer::Value(SceneValue::Void);
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return nothing;
+        };
+        let Some(name) = call.args.texts.first() else {
+            return SceneAnswer::Failed("osMakeNotecard arrived without its name".into());
+        };
+        // The body the pin hands `SaveNotecard`: the contents and a newline,
+        // or the list's items each with a newline. The contents stay the
+        // engine's bytes; the cut to the cap is the osUTF8 port's walk over
+        // them (`crate::notecard::notecard_asset_data`).
+        let body = if list_form {
+            let Some(items) = call.args.lists.first() else {
+                return SceneAnswer::Failed("osMakeNotecard arrived without its list".into());
+            };
+            crate::notecard::list_body(items)
+        } else {
+            let Some(contents) = call.args.texts.get(1) else {
+                return SceneAnswer::Failed("osMakeNotecard arrived without its contents".into());
+            };
+            let mut body = contents.clone();
+            body.push(b'\n');
+            body
+        };
+        // The pin's null-host return: the part the call addresses is gone.
+        let Some(part) = self.objects.script_part(local_id) else {
+            return nothing;
+        };
+        // The pin's `AddInventoryItem` grows a part's task inventory without
+        // bound; Ferroan's bound is `object.task-items` (docs/LIMITS.md), the
+        // same number a store load refuses past. Checked here at admission —
+        // before the asset job queues — so a call against a full part leaves
+        // neither the item nor an orphaned asset, and reports the bound.
+        if part.items.len() as u64 >= crate::objects::MAX_TASK_ITEMS {
+            refuse(
+                OBJECT_TASK_ITEMS,
+                Kind::Hard,
+                crate::objects::MAX_TASK_ITEMS,
+                part.items.len() as u64 + 1,
+                "notecard-items",
+            );
+            return nothing;
+        }
+        let name = String::from_utf8_lossy(name).into_owned();
+        let asset_id = Uuid::new_v4();
+        let spec = crate::notecard::NotecardSpec {
+            asset_id,
+            name: name.clone(),
+            description: crate::notecard::NOTECARD_DESCRIPTION.to_string(),
+            // `(uint)Util.UnixTimeSinceEpoch()` (`OSSL_Api.cs` 2292), the
+            // wall-clock second the offer timestamps read the same way.
+            creation_date: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs() as u32,
+        };
+        let job = crate::notecard::NotecardAsset {
+            id: asset_id,
+            name,
+            description: crate::notecard::NOTECARD_DESCRIPTION.to_string(),
+            creator_id: part.owner_id.to_string(),
+            type_code: crate::notecard::ASSET_TYPE_NOTECARD as i8,
+            data: crate::notecard::notecard_asset_data(&body),
+        };
+        match self.notecard_asset_tx.try_send(job) {
+            Ok(()) => {}
+            Err(tokio::sync::mpsc::error::TrySendError::Full(job)) => {
+                refuse(
+                    REGION_NOTECARD_ASSETS,
+                    Kind::Hard,
+                    NOTECARD_ASSET_JOBS as u64,
+                    (NOTECARD_ASSET_JOBS as u64).saturating_add(1),
+                    "notecard-assets",
+                );
+                drop(job);
+            }
+            Err(tokio::sync::mpsc::error::TrySendError::Closed(job)) => {
+                // No asset worker holds the receiver: a missing asset URI or
+                // an inbox already taken. That is not the queue bound, and
+                // the job is dropped with its own log line, as the copy
+                // queue's is. The item still lands below, pointing at an
+                // asset the service never took — the pin's ignored store
+                // failure's own outcome.
+                tracing::error!(
+                    "ferroan-scene: the notecard asset queue is closed; the asset was dropped without a store worker"
+                );
+                drop(job);
+            }
+        }
+        // The item write runs whether or not the asset queued: the pin stores
+        // first and adds second, and a name-full prim adds nothing while the
+        // stored asset stays orphaned there exactly as it stays here.
+        self.objects.add_notecard_item(local_id, &spec);
+        SceneAnswer::Value(SceneValue::Void)
+    }
+
     /// `llGetObjectDetails` (Q496): `LSLSystemAPI.cs` 11418-11489, with the
     /// avatar's own at 11492-11542. An unparseable or zero key answers the
     /// empty list, a presence answers the avatar's details, a part answers its
@@ -19775,6 +20367,7 @@ mod tests {
     mod health_damage;
     mod inertia_replay;
     mod keyframed_replay;
+    mod make_notecard_replay;
     mod notecard_oracle_replay;
     mod notecard_replay;
     mod object_animation_replay;
@@ -19833,6 +20426,8 @@ mod tests {
         let (backup_tx, backup_rx) = backup_channel();
         let (take_tx, take_rx) = take_channel();
         let (buy_tx, buy_rx) = buy_channel();
+        let (notecard_asset_tx, notecard_asset_rx) =
+            tokio::sync::mpsc::channel(NOTECARD_ASSET_JOBS);
         let (terrain_tx, terrain_rx) = terrain_channel();
         let (notecard_tx, notecard_rx) = tokio::sync::mpsc::channel(NOTECARD_JOBS);
         let (test_cross_tx, test_cross_rx) = cross_channel();
@@ -19851,7 +20446,11 @@ mod tests {
             stats_region_flags: 0,
             external_hostname: String::new(),
             money: crate::money::MoneyModule::default(),
+            world_map: crate::map_refresh::WorldMapModule::default(),
+            map_regen: crate::map_refresh::MapRegenCooldown::default(),
+            maptile_regenerations: 0,
             region_info: crate::region_info::RegionInfoModel::default(),
+            parcel_info: crate::parcels::info::ParcelInfoCache::default(),
             sim_env: test_sim_env(),
             sim_geo: crate::simulator_data::SimulatorGeo::default(),
             sim_grid: None,
@@ -19920,6 +20519,8 @@ mod tests {
             buy_waiting: Arc::new(AtomicUsize::new(0)),
             notecard_tx,
             _notecard_hold: Some(notecard_rx),
+            notecard_asset_tx,
+            _notecard_asset_hold: Some(notecard_asset_rx),
             notecard_waiting: Arc::new(AtomicUsize::new(0)),
             notecard_cfg: NotecardConfig::default(),
             notecard_chat_throttle: true,
@@ -34864,8 +35465,9 @@ mod tests {
     }
 
     /// The agent ids of the full updates, appearances, animations, kills,
-    /// create-update and region-info replies, in the order a feed holds them. A
-    /// parcel overlay chunk reports its sequence number under `O`.
+    /// create-update, region-info and parcel-info replies, in the order a
+    /// feed holds them. A parcel overlay chunk reports its sequence number
+    /// under `O`.
     fn packet_kinds(feed: &ViewerFeed) -> Vec<(char, u128)> {
         feed.take_avatar_packets(usize::MAX)
             .into_iter()
@@ -34880,6 +35482,9 @@ mod tests {
                 AvatarPacket::TriggeredSound(sound) => Some(('S', sound.object_id.as_u128())),
                 AvatarPacket::RegionInfo(packet) => {
                     Some(('R', packet.agent_data.agent_id.as_u128()))
+                }
+                AvatarPacket::ParcelInfoReply(packet) => {
+                    Some(('I', packet.agent_data.agent_id.as_u128()))
                 }
                 AvatarPacket::ParcelOverlay { sequence_id, .. } => {
                     Some(('O', u128::try_from(sequence_id).unwrap_or(u128::MAX)))
@@ -35403,6 +36008,8 @@ mod tests {
         let (backup_tx, backup_rx) = backup_channel();
         let (take_tx, take_rx) = take_channel();
         let (buy_tx, buy_rx) = buy_channel();
+        let (notecard_asset_tx, notecard_asset_rx) =
+            tokio::sync::mpsc::channel(NOTECARD_ASSET_JOBS);
         let (terrain_tx, terrain_rx) = terrain_channel();
         let (notecard_tx, notecard_rx) = tokio::sync::mpsc::channel(NOTECARD_JOBS);
         let (test_cross_tx, test_cross_rx) = cross_channel();
@@ -35421,7 +36028,11 @@ mod tests {
             stats_region_flags: 0,
             external_hostname: String::new(),
             money: crate::money::MoneyModule::default(),
+            world_map: crate::map_refresh::WorldMapModule::default(),
+            map_regen: crate::map_refresh::MapRegenCooldown::default(),
+            maptile_regenerations: 0,
             region_info: crate::region_info::RegionInfoModel::default(),
+            parcel_info: crate::parcels::info::ParcelInfoCache::default(),
             sim_env: test_sim_env(),
             sim_geo: crate::simulator_data::SimulatorGeo::default(),
             sim_grid: None,
@@ -35497,6 +36108,8 @@ mod tests {
             buy_waiting: Arc::new(AtomicUsize::new(0)),
             notecard_tx,
             _notecard_hold: Some(notecard_rx),
+            notecard_asset_tx,
+            _notecard_asset_hold: Some(notecard_asset_rx),
             notecard_waiting: Arc::new(AtomicUsize::new(0)),
             notecard_cfg: NotecardConfig::default(),
             notecard_chat_throttle: true,
@@ -36339,6 +36952,904 @@ mod tests {
 
     fn chunk_sequences(chunks: &[(i32, [u8; 1024])]) -> Vec<i32> {
         chunks.iter().map(|(sequence, _)| *sequence).collect()
+    }
+
+    /// The `ParcelInfoReply` packets a feed holds, in arrival order (Q701b).
+    fn parcel_info_replies(feed: &ViewerFeed) -> Vec<ferroan_protocol::msgs::ParcelInfoReply> {
+        feed.take_avatar_packets(usize::MAX)
+            .into_iter()
+            .filter_map(|packet| match packet {
+                AvatarPacket::ParcelInfoReply(reply) => Some(*reply),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// A scene holding the cover parcel tweaked through `tweak`, with the
+    /// region handle installed the way startup installs it (Q701b): world
+    /// metres 1024 and 2048, so a reply's `GlobalX/Y` is the handle's world
+    /// loc plus the parsed point.
+    fn info_scene(
+        owner: Uuid,
+        flags: u32,
+        tweak: impl FnOnce(&mut crate::parcels::Parcel),
+    ) -> Scene {
+        let map = crate::parcels::ParcelMap::test_cover(owner, flags);
+        let mut parcel = map.parcels()[0].clone();
+        tweak(&mut parcel);
+        let updated = map
+            .replaced(parcel.local_id, parcel)
+            .expect("the cover parcel");
+        let mut scene = scene_with(&Arc::new(updated));
+        scene.region_handle = (1024 << 32) | 2048;
+        scene.region_info.sim_name = "Test Region".into();
+        scene
+    }
+
+    /// The cover region's fake id at a point inside it — a synthetic id the
+    /// way a landmark carries one, not the parcel's own last-cell id.
+    fn info_request(scene: &Scene, x: u32, y: u32) -> Uuid {
+        crate::land_id::build_fake_parcel_id(scene.region_handle, x, y)
+    }
+
+    /// The install path the region's startup drives: `set_region_handle` posts
+    /// `Request::RegionHandle`, the frame's answer installs it on the scene,
+    /// and a `ParcelInfoRequest` afterwards answers — the handler compares the
+    /// parsed id's handle against what was installed (2317). Every other
+    /// parcel-info test writes `scene.region_handle` directly, so dropping the
+    /// assignment, the request variant or the setter would leave those green
+    /// while a live region cached a foreign-handle null for every request. The
+    /// handle is the fixture's own convention — `own-fakeid`'s recorded
+    /// `regionHandle`, `(1024 << 32) | 2048`, the world X in the high half
+    /// (`Util.UIntsToLong`, `Util.cs` 398-401) — and the reply's `GlobalX`
+    /// ties the installed handle to the world metres the send path derives
+    /// from it, through the frame rather than through `apply`.
+    #[test]
+    fn the_installed_region_handle_lets_the_handler_answer() {
+        let _limits = crate::parcels::limits_lock();
+        let owner = Uuid::from_u128(7011);
+        let agent = Uuid::from_u128(7012);
+        let frame = TerrainFrame::with_object_settings(
+            None,
+            Some(crate::parcels::ParcelMap::test_cover(owner, 0)),
+            Arc::new(vec![]),
+            None,
+            PhysicsScaleLimits::default(),
+            true,
+            false,
+            String::new(),
+            default_jolt_config().unwrap(),
+        )
+        .unwrap();
+        let (_local_id, feed, _seeds) = attach(&frame, agent);
+        drain_feed(&feed);
+        frame
+            .set_region_handle((1024u64 << 32) | 2048)
+            .expect("the frame is running")
+            .blocking_wait()
+            .expect("the region handle did not install");
+
+        let handle = (1024u64 << 32) | 2048;
+        let requested = crate::land_id::build_fake_parcel_id(handle, 100, 100);
+        frame.parcel_info_request(agent, requested).unwrap();
+        let mut replies = parcel_info_replies(&feed);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while replies.is_empty() {
+            assert!(
+                Instant::now() < deadline,
+                "the installed handle never let the handler answer"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+            replies = parcel_info_replies(&feed);
+        }
+        assert_eq!(
+            replies.len(),
+            1,
+            "the reply rides the requesting viewer's feed"
+        );
+        assert_eq!(
+            replies[0].data.parcel_id, requested,
+            "the reply echoes the requested id"
+        );
+        assert_eq!(
+            replies[0].data.global_x,
+            1024.0 + 100.0,
+            "the reply's world metres come from the installed handle"
+        );
+    }
+
+    /// Q701b: the reply answers the requesting viewer with the requested id
+    /// echoed — "we need to transfer the fake parcelID, not the one in
+    /// landData, so the viewer can match it to the landmark" (2362-2363) —
+    /// and the parcel's stored fields, cut and cast as `SendParcelInfo`
+    /// (3836-3868) does. Another open viewer's feed holds nothing.
+    #[test]
+    fn the_parcel_info_reply_answers_the_requested_id_from_the_parcels() {
+        let owner = Uuid::from_u128(7011);
+        let agent = Uuid::from_u128(7012);
+        let stranger = Uuid::from_u128(7013);
+        let mut scene = info_scene(owner, 0, |parcel| {
+            parcel.name = "Sunset Home".into();
+            parcel.description = "A quiet parcel".into();
+            parcel.area = 65536;
+            parcel.sale_price = 1500;
+            parcel.dwell = 2.5;
+            parcel.auction = 9;
+            parcel.snapshot = Uuid::from_u128(77);
+            parcel.location = [130.0, 130.0, 25.0];
+        });
+        let (feed, _open) = open_viewer(&mut scene, agent, true);
+        let (other, _other_open) = open_viewer(&mut scene, stranger, true);
+        let _ = feed.take_avatar_packets(usize::MAX);
+        let _ = other.take_avatar_packets(usize::MAX);
+
+        let requested = info_request(&scene, 130, 130);
+        apply(
+            Inbound::ParcelInfoRequest {
+                agent,
+                parcel_id: requested,
+            },
+            &mut scene,
+        );
+
+        let replies = parcel_info_replies(&feed);
+        assert_eq!(
+            replies.len(),
+            1,
+            "the reply rides the requesting viewer's feed"
+        );
+        assert!(
+            parcel_info_replies(&other).is_empty(),
+            "another viewer's feed holds nothing"
+        );
+        let reply = &replies[0];
+        assert_eq!(reply.agent_data.agent_id, agent);
+        assert_eq!(
+            reply.data.parcel_id, requested,
+            "the requested id, not the land's own"
+        );
+        assert_eq!(reply.data.owner_id, owner);
+        assert_eq!(reply.data.name, b"Sunset Home\0".to_vec());
+        assert_eq!(reply.data.desc, b"A quiet parcel\0".to_vec());
+        assert_eq!(reply.data.actual_area, 65536);
+        assert_eq!(reply.data.billable_area, 65536);
+        assert_eq!(reply.data.global_x, 1024.0 + 130.0);
+        assert_eq!(reply.data.global_y, 2048.0 + 130.0);
+        assert_eq!(reply.data.global_z, 25.0, "the user location's Z");
+        assert_eq!(reply.data.sim_name, b"Test Region\0".to_vec());
+        assert_eq!(reply.data.snapshot_id, Uuid::from_u128(77));
+        assert_eq!(reply.data.dwell, 2.0, "the dwell truncation (2355)");
+        assert_eq!(reply.data.sale_price, 1500);
+        assert_eq!(reply.data.auction_id, 9);
+        assert_eq!(reply.data.flags, 0, "maturity 0, no bits");
+    }
+
+    /// The zero id (2297-2298) answers nothing and caches nothing.
+    #[test]
+    fn the_zero_id_answers_nothing_and_caches_nothing() {
+        let owner = Uuid::from_u128(7011);
+        let agent = Uuid::from_u128(7012);
+        let mut scene = info_scene(owner, 0, |_| {});
+        let (feed, _open) = open_viewer(&mut scene, agent, true);
+        let _ = feed.take_avatar_packets(usize::MAX);
+
+        apply(
+            Inbound::ParcelInfoRequest {
+                agent,
+                parcel_id: Uuid::nil(),
+            },
+            &mut scene,
+        );
+        assert!(parcel_info_replies(&feed).is_empty());
+        assert!(scene.parcel_info.is_empty(), "the zero id caches nothing");
+    }
+
+    /// An id that fails `Util.ParseFakeParcelID` (2311-2313) caches the pin's
+    /// null and never answers: byte 9 at 64 puts x past the 16 km the
+    /// validation allows.
+    #[test]
+    fn the_unparseable_id_caches_the_null_and_never_answers() {
+        let owner = Uuid::from_u128(7011);
+        let agent = Uuid::from_u128(7012);
+        let mut scene = info_scene(owner, 0, |_| {});
+        let (feed, _open) = open_viewer(&mut scene, agent, true);
+        let _ = feed.take_avatar_packets(usize::MAX);
+        let mut bytes = [0u8; 16];
+        bytes[9] = 64;
+        let bad = Uuid::from_bytes(bytes);
+
+        for _ in 0..2 {
+            apply(
+                Inbound::ParcelInfoRequest {
+                    agent,
+                    parcel_id: bad,
+                },
+                &mut scene,
+            );
+            assert!(parcel_info_replies(&feed).is_empty());
+        }
+        assert_eq!(scene.parcel_info.len(), 1, "the null entry is cached once");
+    }
+
+    /// A foreign handle (2331-2338) takes the stock region's local land
+    /// service's null: the null is cached and nothing answers. The handle
+    /// parses — both world metres are multiples of 256 — and differs from
+    /// the region's own.
+    #[test]
+    fn the_foreign_handle_caches_the_null_and_never_answers() {
+        let owner = Uuid::from_u128(7011);
+        let agent = Uuid::from_u128(7012);
+        let mut scene = info_scene(owner, 0, |_| {});
+        let (feed, _open) = open_viewer(&mut scene, agent, true);
+        let _ = feed.take_avatar_packets(usize::MAX);
+        let foreign = crate::land_id::build_fake_parcel_id((2048u64 << 32) | 4096, 100, 100);
+        let parsed = crate::land_id::parse_fake_parcel_id(foreign).expect("the foreign id parses");
+        assert_ne!(parsed.0, scene.region_handle);
+
+        apply(
+            Inbound::ParcelInfoRequest {
+                agent,
+                parcel_id: foreign,
+            },
+            &mut scene,
+        );
+        assert!(parcel_info_replies(&feed).is_empty());
+        assert_eq!(scene.parcel_info.len(), 1, "the null entry is cached");
+    }
+
+    /// The unmarked east half of `test_west_only` is the pin's throw path:
+    /// `GetLandObjectClippedXY` indexes `m_landList[0]`, the
+    /// `KeyNotFoundException` escapes its `IndexOutOfRangeException` catch and
+    /// the inbox drops the packet — no reply, and the `Add` at 2339 never
+    /// runs, so nothing is cached. The marked west half still answers.
+    #[test]
+    fn the_gap_cell_answers_nothing_and_caches_nothing() {
+        let owner = Uuid::from_u128(7011);
+        let agent = Uuid::from_u128(7012);
+        let map = Arc::new(crate::parcels::ParcelMap::test_west_only(owner));
+        let mut scene = scene_with(&map);
+        scene.region_handle = (1024 << 32) | 2048;
+        scene.region_info.sim_name = "Test Region".into();
+        let (feed, _open) = open_viewer(&mut scene, agent, true);
+        let _ = feed.take_avatar_packets(usize::MAX);
+
+        // x = 200 is in the unmarked east half.
+        let gap = info_request(&scene, 200, 100);
+        apply(
+            Inbound::ParcelInfoRequest {
+                agent,
+                parcel_id: gap,
+            },
+            &mut scene,
+        );
+        assert!(parcel_info_replies(&feed).is_empty());
+        assert!(
+            scene.parcel_info.is_empty(),
+            "the throw path caches nothing"
+        );
+
+        // The west half answers.
+        let west = info_request(&scene, 100, 100);
+        apply(
+            Inbound::ParcelInfoRequest {
+                agent,
+                parcel_id: west,
+            },
+            &mut scene,
+        );
+        assert_eq!(parcel_info_replies(&feed).len(), 1);
+        assert_eq!(scene.parcel_info.len(), 1);
+    }
+
+    /// The cache serves the miss-time snapshot until it expires: an edit
+    /// between two requests — which replaces the stored parcel the way the
+    /// pin's `UpdateLandObject` replaces the `LandData` object (265) — is
+    /// invisible to the cached entry, and a hit refreshes the entry's 30
+    /// seconds (the `TryGetValue` rule the handler relies on). The region
+    /// name is the one field that is live at send time (2350, 2365): the
+    /// HACK RegionInfo reads it off the scene, not off the entry.
+    #[test]
+    fn the_cache_serves_the_miss_time_snapshot_until_it_expires() {
+        let owner = Uuid::from_u128(7011);
+        let agent = Uuid::from_u128(7012);
+        let mut scene = info_scene(owner, 0, |parcel| {
+            parcel.name = "First".into();
+        });
+        let (feed, _open) = open_viewer(&mut scene, agent, true);
+        let _ = feed.take_avatar_packets(usize::MAX);
+        let requested = info_request(&scene, 100, 100);
+        let t0 = Instant::now();
+
+        // The handler directly with a controlled clock: the apply arm reads
+        // the host clock, and the cache's 30 seconds are not wall time here.
+        scene.apply_parcel_info_request(agent, requested, t0);
+        let replies = parcel_info_replies(&feed);
+        assert_eq!(replies.len(), 1);
+        assert_eq!(replies[0].data.name, b"First\0".to_vec());
+
+        // The edit: the stored parcel is replaced, as an edit replaces the
+        // pin's LandData object.
+        let current = scene
+            .parcels
+            .as_ref()
+            .unwrap()
+            .by_local_id(1)
+            .expect("the cover parcel")
+            .clone();
+        let mut updated = current;
+        updated.name = "Second".into();
+        let map = scene.parcels.as_ref().unwrap();
+        let next = map.replaced(1, updated).expect("the parcel");
+        scene.parcels = Some(Arc::new(next));
+
+        // 29 s later, inside the cache: the stale snapshot still answers,
+        // the hit refreshes the entry, and the live region name is fresh.
+        scene.region_info.sim_name = "Renamed".into();
+        scene.apply_parcel_info_request(agent, requested, t0 + Duration::from_secs(29));
+        let replies = parcel_info_replies(&feed);
+        assert_eq!(replies.len(), 1);
+        assert_eq!(
+            replies[0].data.name,
+            b"First\0".to_vec(),
+            "the cached snapshot"
+        );
+        assert_eq!(
+            replies[0].data.sim_name,
+            b"Renamed\0".to_vec(),
+            "the region name is live at send time"
+        );
+
+        // A purge past the original expiry keeps the refreshed entry.
+        scene.parcel_info.purge(t0 + Duration::from_secs(31));
+        assert_eq!(scene.parcel_info.len(), 1);
+        // At 59 s the refresh has expired too; the purge takes it.
+        scene
+            .parcel_info
+            .purge(t0 + Duration::from_secs(59) + Duration::from_millis(1));
+        assert!(scene.parcel_info.is_empty());
+
+        // The next request re-looks-up and reads the stored parcel.
+        scene.apply_parcel_info_request(agent, requested, t0 + Duration::from_secs(60));
+        let replies = parcel_info_replies(&feed);
+        assert_eq!(replies.len(), 1);
+        assert_eq!(
+            replies[0].data.name,
+            b"Second\0".to_vec(),
+            "the fresh lookup"
+        );
+    }
+
+    /// The dwell truncation writes back: the pin mutates the live `LandData`
+    /// on every send (2355), so the store takes the truncated value while
+    /// the entry's map generation is still the frame's, and later sends —
+    /// cached or fresh — read it.
+    #[test]
+    fn the_dwell_truncation_writes_back_to_the_store() {
+        let owner = Uuid::from_u128(7011);
+        let agent = Uuid::from_u128(7012);
+        let mut scene = info_scene(owner, 0, |parcel| {
+            parcel.dwell = 12.7;
+        });
+        let (feed, _open) = open_viewer(&mut scene, agent, true);
+        let _ = feed.take_avatar_packets(usize::MAX);
+        let requested = info_request(&scene, 100, 100);
+        let t0 = Instant::now();
+
+        scene.apply_parcel_info_request(agent, requested, t0);
+        let replies = parcel_info_replies(&feed);
+        assert_eq!(replies[0].data.dwell, 12.0);
+        let stored = scene
+            .parcels
+            .as_ref()
+            .unwrap()
+            .by_local_id(1)
+            .expect("the cover parcel");
+        assert_eq!(stored.dwell, 12.0, "the store took the truncated dwell");
+
+        // A cached send serves the truncated value.
+        scene.apply_parcel_info_request(agent, requested, t0 + Duration::from_secs(1));
+        let replies = parcel_info_replies(&feed);
+        assert_eq!(replies[0].data.dwell, 12.0);
+
+        // After the cache expires, the fresh lookup still reads 12.0: the
+        // truncation persisted through the store, not just the reply.
+        scene.parcel_info.purge(t0 + Duration::from_secs(40));
+        scene.apply_parcel_info_request(agent, requested, t0 + Duration::from_secs(41));
+        let replies = parcel_info_replies(&feed);
+        assert_eq!(replies[0].data.dwell, 12.0);
+    }
+
+    /// Q701b: the frame tick's stand-in for `ExpiringCacheOS`'s 10 s purge
+    /// timer (`ExpiringCacheOS.cs` 65-68, 101-144) reaches the cache. Every
+    /// other cache test drives `ParcelInfoCache::purge` directly with its own
+    /// clock, so deleting the `tick` line left all of them green while the
+    /// cache never reclaimed a slot — after 1,024 requested ids, or 1 MiB of
+    /// retained text, every later insert is refused under
+    /// `region.parcel-info-cache` / `region.parcel-info-text-bytes` for the
+    /// life of the region. This runs `tick`, the function the frame thread
+    /// calls, against an entry seeded past both its 30 s expiry and its 10 s
+    /// deadline — the apply arm reads the host clock, so the deadline is put
+    /// in the past rather than waited out — and then answers a second request
+    /// through the real door. The entry is gone, so the miss re-caches and
+    /// reads the stored parcel: a stale hit would serve the name from before
+    /// the edit instead.
+    #[test]
+    fn the_frame_tick_purges_the_cache_past_its_deadline() {
+        let owner = Uuid::from_u128(7011);
+        let agent = Uuid::from_u128(7012);
+        let mut scene = info_scene(owner, 0, |parcel| {
+            parcel.name = "First".into();
+        });
+        let (feed, _open) = open_viewer(&mut scene, agent, true);
+        let _ = feed.take_avatar_packets(usize::MAX);
+        let requested = info_request(&scene, 100, 100);
+
+        // The seed: 40 s back, so its expiry (30 s) and its purge deadline
+        // (10 s) are both already past. The handler's own miss caches it.
+        let seeded = Instant::now() - Duration::from_secs(40);
+        scene.apply_parcel_info_request(agent, requested, seeded);
+        assert_eq!(
+            parcel_info_replies(&feed).len(),
+            1,
+            "the seeded request answers"
+        );
+        assert_eq!(
+            scene.parcel_info.len(),
+            1,
+            "the seeded request caches one entry"
+        );
+
+        // The edit an unclaimed entry hides: the stored parcel is replaced the
+        // way an edit replaces the pin's `LandData` object (265).
+        let map = scene.parcels.as_ref().expect("the parcel map");
+        let current = map.by_local_id(1).expect("the cover parcel").clone();
+        let mut updated = current;
+        updated.name = "Second".into();
+        let next = map.replaced(1, updated).expect("the parcel");
+        scene.parcels = Some(Arc::new(next));
+
+        // One frame tick, driven the way the frame thread drives it.
+        let _ = tick(&mut scene, None, 0);
+        assert!(
+            scene.parcel_info.is_empty(),
+            "the tick's purge reclaimed the expired entry"
+        );
+
+        // The next request through the real door misses, re-caches and reads
+        // the stored parcel, so the edit is visible again.
+        apply(
+            Inbound::ParcelInfoRequest {
+                agent,
+                parcel_id: requested,
+            },
+            &mut scene,
+        );
+        let replies = parcel_info_replies(&feed);
+        assert_eq!(replies.len(), 1, "the re-cached request answers");
+        assert_eq!(
+            replies[0].data.name,
+            b"Second\0".to_vec(),
+            "the fresh lookup, not the purged entry's snapshot"
+        );
+        assert_eq!(
+            scene.parcel_info.len(),
+            1,
+            "the request cached again after the purge"
+        );
+    }
+
+    /// The cap's production half: `region.parcel-info-cache` refuses a new
+    /// key at the cap, and the reply still goes out — the pin's cache never
+    /// stands between a request and its answer, and Ferroan's cap may not
+    /// stand in its place either ([LIMITS.md]'s `region.parcel-info-cache`
+    /// row). The cache is filled to the cap with unrelated ids, then a new
+    /// parcel is requested through the real door: exactly one reply arrives
+    /// carrying the requested id, and the refused entry is not stored —
+    /// `len()` stays at the cap. The refusal at `ParcelInfoCache::insert`
+    /// itself is pinned by `parcels::info`'s
+    /// `the_cap_refuses_a_new_key_and_frees_room_first`; this is the
+    /// handler's half of the same rule.
+    #[test]
+    fn the_cap_refuses_the_entry_and_the_reply_still_goes_out() {
+        let owner = Uuid::from_u128(7011);
+        let agent = Uuid::from_u128(7012);
+        let mut scene = info_scene(owner, 0, |parcel| {
+            parcel.name = "Sunset Home".into();
+        });
+        let (feed, _open) = open_viewer(&mut scene, agent, true);
+        let _ = feed.take_avatar_packets(usize::MAX);
+
+        // Fill to the cap with unrelated ids: null entries, the shape the
+        // parse-failure and foreign-handle paths cache, and none of them the
+        // requested parcel's synthetic id.
+        let t0 = Instant::now();
+        for i in 0..crate::parcels::info::PARCEL_INFO_CACHE_CAP {
+            scene
+                .parcel_info
+                .insert(Uuid::from_u128(700_000 + i as u128), None, t0);
+        }
+        assert_eq!(
+            scene.parcel_info.len(),
+            crate::parcels::info::PARCEL_INFO_CACHE_CAP,
+            "the cache is filled to the cap"
+        );
+
+        // A new parcel through the real request door: the handler's `Add`
+        // (2339) is refused at the cap and the send (2369) still answers.
+        let requested = info_request(&scene, 100, 100);
+        apply(
+            Inbound::ParcelInfoRequest {
+                agent,
+                parcel_id: requested,
+            },
+            &mut scene,
+        );
+        let replies = parcel_info_replies(&feed);
+        assert_eq!(
+            replies.len(),
+            1,
+            "the reply still goes out when the cap refuses the entry"
+        );
+        assert_eq!(
+            replies[0].data.parcel_id, requested,
+            "the reply carries the requested id"
+        );
+        assert_eq!(
+            replies[0].data.name,
+            b"Sunset Home\0".to_vec(),
+            "the reply reads the stored parcel"
+        );
+        assert_eq!(
+            scene.parcel_info.len(),
+            crate::parcels::info::PARCEL_INFO_CACHE_CAP,
+            "the refused entry is not stored"
+        );
+    }
+
+    /// The text bound's production half (the self-review's check-2 finding):
+    /// every requested id is its own cache key, so each synthetic point
+    /// inside one parcel is an entry, and each entry snapshots the parcel's
+    /// full name and description. The pin's entries hold a reference to the
+    /// live `LandData` (`LandManagementModule.cs` 55, 2321) and never
+    /// duplicate the text; without Ferroan's own bound, requests at distinct
+    /// points would retain one clone of the same text per entry. The first
+    /// request below caches — 614,411 charged bytes, the cover parcel's
+    /// 11-byte name and a 600 KiB description; the second would carry the
+    /// retained total to 1,228,822, past the 1 MiB text bound
+    /// `region.parcel-info-text-bytes` documents, so its entry is refused —
+    /// and the reply still goes out, from the miss's own data.
+    #[test]
+    fn the_text_cap_refuses_the_entry_and_the_reply_still_goes_out() {
+        let owner = Uuid::from_u128(7011);
+        let agent = Uuid::from_u128(7012);
+        let mut scene = info_scene(owner, 0, |parcel| {
+            parcel.description = "d".repeat(600 * 1024);
+        });
+        let (feed, _open) = open_viewer(&mut scene, agent, true);
+        let _ = feed.take_avatar_packets(usize::MAX);
+
+        let first = info_request(&scene, 100, 100);
+        let second = info_request(&scene, 101, 100);
+        assert_ne!(first, second, "distinct points, distinct keys");
+        let _limits = crate::parcels::limits_lock();
+        let before = crate::parcels::limit_hits("region.parcel-info-text-bytes", "refuse");
+        apply(
+            Inbound::ParcelInfoRequest {
+                agent,
+                parcel_id: first,
+            },
+            &mut scene,
+        );
+        apply(
+            Inbound::ParcelInfoRequest {
+                agent,
+                parcel_id: second,
+            },
+            &mut scene,
+        );
+        let replies = parcel_info_replies(&feed);
+        assert_eq!(replies.len(), 2, "both requests answer");
+        assert_eq!(replies[0].data.parcel_id, first);
+        assert_eq!(replies[1].data.parcel_id, second);
+        for reply in &replies {
+            assert_eq!(
+                reply.data.desc.len(),
+                255,
+                "the cut description field, 254 text bytes and the NUL"
+            );
+        }
+        assert_eq!(
+            scene.parcel_info.len(),
+            1,
+            "the second entry is refused at the text bound"
+        );
+        assert_eq!(
+            crate::parcels::limit_hits("region.parcel-info-text-bytes", "refuse"),
+            before + 1,
+            "the refusal reports under its own id"
+        );
+    }
+
+    /// The text bound's refusal path end to end (the self-review's check-2
+    /// fix): a load-path parcel whose text alone passes the 1 MiB bound —
+    /// the LIMITS row's "never cached, always answered" case — is refused
+    /// before the cache side copies anything, and the request still takes
+    /// the miss's full contract: the reply carries the requested id, the
+    /// stored parcel's name, the 255-byte cut and the truncated dwell, the
+    /// store takes the truncated dwell, and the refusal reports once. A
+    /// second request misses again and answers again — nothing was
+    /// retained.
+    #[test]
+    fn the_text_bound_refusal_answers_and_writes_the_store_back() {
+        let owner = Uuid::from_u128(7011);
+        let agent = Uuid::from_u128(7012);
+        let mut scene = info_scene(owner, 0, |parcel| {
+            // The bound itself as the description's length: with the cover
+            // parcel's 11-byte name the charge passes it, so the first
+            // request is already refused.
+            parcel.description = "d".repeat(
+                usize::try_from(crate::parcels::info::PARCEL_INFO_CACHE_TEXT_CAP)
+                    .expect("the bound fits a usize"),
+            );
+            parcel.dwell = 12.7;
+        });
+        let (feed, _open) = open_viewer(&mut scene, agent, true);
+        let _ = feed.take_avatar_packets(usize::MAX);
+        let requested = info_request(&scene, 100, 100);
+        let _limits = crate::parcels::limits_lock();
+        let before = crate::parcels::limit_hits("region.parcel-info-text-bytes", "refuse");
+        scene.apply_parcel_info_request(agent, requested, Instant::now());
+        let replies = parcel_info_replies(&feed);
+        assert_eq!(replies.len(), 1, "the refusal still answers");
+        assert_eq!(
+            replies[0].data.parcel_id, requested,
+            "the requested id echoes"
+        );
+        assert_eq!(
+            replies[0].data.name,
+            b"Your Parcel\0".to_vec(),
+            "the reply reads the stored parcel's name"
+        );
+        assert_eq!(
+            replies[0].data.desc.len(),
+            255,
+            "the cut description field, 254 text bytes and the NUL"
+        );
+        assert_eq!(
+            replies[0].data.dwell, 12.0,
+            "the truncated dwell rides the reply"
+        );
+        assert_eq!(
+            replies[0].data.global_x,
+            1024.0 + 100.0,
+            "the handle's world metres"
+        );
+        assert_eq!(
+            replies[0].data.global_y,
+            2048.0 + 100.0,
+            "the handle's world metres"
+        );
+        let stored = scene
+            .parcels
+            .as_ref()
+            .unwrap()
+            .by_local_id(1)
+            .expect("the cover parcel");
+        assert_eq!(stored.dwell, 12.0, "the store took the truncated dwell");
+        assert_eq!(scene.parcel_info.len(), 0, "the refusal caches nothing");
+        assert_eq!(
+            crate::parcels::limit_hits("region.parcel-info-text-bytes", "refuse"),
+            before + 1,
+            "the refusal reports under its own id"
+        );
+
+        // A second request at the same point: the miss runs again, the
+        // refusal again, the answer again — nothing was retained. The
+        // helper drains the feed, so this second pass holds the second
+        // answer alone.
+        scene.apply_parcel_info_request(agent, requested, Instant::now() + Duration::from_secs(1));
+        let replies = parcel_info_replies(&feed);
+        assert_eq!(replies.len(), 1, "the second request answers again");
+        assert_eq!(
+            replies[0].data.parcel_id, requested,
+            "the second answer echoes the requested id"
+        );
+        assert_eq!(scene.parcel_info.len(), 0, "still nothing retained");
+        assert_eq!(
+            crate::parcels::limit_hits("region.parcel-info-text-bytes", "refuse"),
+            before + 2,
+            "each refusal reports once"
+        );
+    }
+
+    /// The entry cap's handler half (the self-review's check-2 finding at
+    /// the entry cap): a cache filled to the cap with the null entries the
+    /// failed-parse and foreign-handle paths cache, and a request for a
+    /// load-path parcel whose text alone passes the bound — refused under
+    /// either bound, and the insert's order makes it the entry cap's. The
+    /// refusal answers the miss's full contract off the parcel itself, the
+    /// readout rides the entry cap's id with the text id untouched, and
+    /// nothing is stored: the decision runs before the copies, so the
+    /// refused insert's cache side allocates nothing (the temporary VmHWM
+    /// probe recorded in docs/found/Q701b.md measures the transient either
+    /// way).
+    #[test]
+    fn the_entry_cap_refusal_answers_under_its_own_id() {
+        let owner = Uuid::from_u128(7011);
+        let agent = Uuid::from_u128(7012);
+        let mut scene = info_scene(owner, 0, |parcel| {
+            parcel.description = "d".repeat(
+                usize::try_from(crate::parcels::info::PARCEL_INFO_CACHE_TEXT_CAP)
+                    .expect("the bound fits a usize"),
+            );
+        });
+        let (feed, _open) = open_viewer(&mut scene, agent, true);
+        let _ = feed.take_avatar_packets(usize::MAX);
+        let t0 = Instant::now();
+        for i in 0..crate::parcels::info::PARCEL_INFO_CACHE_CAP {
+            scene
+                .parcel_info
+                .insert(Uuid::from_u128(700_000 + i as u128), None, t0);
+        }
+        let requested = info_request(&scene, 100, 100);
+        let _limits = crate::parcels::limits_lock();
+        let entry_before = crate::parcels::limit_hits("region.parcel-info-cache", "refuse");
+        let text_before = crate::parcels::limit_hits("region.parcel-info-text-bytes", "refuse");
+        scene.apply_parcel_info_request(agent, requested, t0);
+        let replies = parcel_info_replies(&feed);
+        assert_eq!(replies.len(), 1, "the refusal still answers");
+        assert_eq!(
+            replies[0].data.parcel_id, requested,
+            "the requested id echoes"
+        );
+        assert_eq!(
+            replies[0].data.desc.len(),
+            255,
+            "the cut description field, 254 text bytes and the NUL"
+        );
+        assert_eq!(
+            scene.parcel_info.len(),
+            crate::parcels::info::PARCEL_INFO_CACHE_CAP,
+            "the refusal stores nothing"
+        );
+        assert_eq!(
+            crate::parcels::limit_hits("region.parcel-info-cache", "refuse"),
+            entry_before + 1,
+            "the refusal reports under the entry cap's id"
+        );
+        assert_eq!(
+            crate::parcels::limit_hits("region.parcel-info-text-bytes", "refuse"),
+            text_before,
+            "and not under the text id"
+        );
+    }
+
+    /// The maturity byte through the frame: the installed settings' maturity
+    /// runs the pin's chain, and the `ForSale` and group-owned bits ride
+    /// after it. Maturity 3 and -1 land on a base of 0 — an implementation
+    /// that wrote the stored maturity, or the access level, straight into the
+    /// byte answers 3 here.
+    #[test]
+    fn the_maturity_byte_follows_the_settings_through_the_chain() {
+        let owner = Uuid::from_u128(7011);
+        let agent = Uuid::from_u128(7012);
+        // With the bits: ForSale (flags 4) and group-owned, over each base.
+        for (maturity, expected) in [(0i32, 0x84u8), (1, 0x85), (2, 0x86), (3, 0x84), (-1, 0x84)] {
+            let mut scene = info_scene(owner, 4, |parcel| {
+                parcel.group_owned = true;
+            });
+            scene.region_info.settings.maturity = maturity;
+            let (feed, _open) = open_viewer(&mut scene, agent, true);
+            let _ = feed.take_avatar_packets(usize::MAX);
+            let requested = info_request(&scene, 100, 100);
+            scene.apply_parcel_info_request(agent, requested, Instant::now());
+            let replies = parcel_info_replies(&feed);
+            assert_eq!(replies.len(), 1, "maturity {maturity}");
+            assert_eq!(replies[0].data.flags, expected, "maturity {maturity}");
+        }
+        // Without the bits: the base alone.
+        for (maturity, expected) in [(0i32, 0x00u8), (1, 0x01), (2, 0x02), (3, 0x00)] {
+            let mut scene = info_scene(owner, 0, |_| {});
+            scene.region_info.settings.maturity = maturity;
+            let (feed, _open) = open_viewer(&mut scene, agent, true);
+            let _ = feed.take_avatar_packets(usize::MAX);
+            let requested = info_request(&scene, 100, 100);
+            scene.apply_parcel_info_request(agent, requested, Instant::now());
+            let replies = parcel_info_replies(&feed);
+            assert_eq!(replies[0].data.flags, expected, "maturity {maturity}");
+        }
+    }
+
+    /// The access level the miss captured stays in the entry: the pin freezes
+    /// `RegionAccess` at the miss (2323) and builds the HACK `RegionInfo` from
+    /// the cached access on every send (2368), so a maturity change between a
+    /// miss and the next request inside the window does not reach the cached
+    /// reply — the fixture's `maturity-frozen-at-miss` case records exactly
+    /// that, and the replay feeds the recorded access into `reply_packet`.
+    /// Reading `sim_access()` live at send time instead of from the entry
+    /// would answer the new maturity here while passing every other test, the
+    /// region-maturity test above included: it sets the maturity before the
+    /// request, where a live read and the frozen capture agree.
+    #[test]
+    fn the_cached_reply_keeps_the_miss_time_access_level() {
+        let owner = Uuid::from_u128(7011);
+        let agent = Uuid::from_u128(7012);
+        let mut scene = info_scene(owner, 0, |_| {});
+        scene.region_info.settings.maturity = 0;
+        let (feed, _open) = open_viewer(&mut scene, agent, true);
+        let _ = feed.take_avatar_packets(usize::MAX);
+        let requested = info_request(&scene, 100, 100);
+        let t0 = Instant::now();
+
+        // The miss at maturity 0: the base byte is 0x00 and the entry captures
+        // the access level with it.
+        scene.apply_parcel_info_request(agent, requested, t0);
+        let replies = parcel_info_replies(&feed);
+        assert_eq!(replies.len(), 1);
+        assert_eq!(replies[0].data.flags, 0x00, "the miss-time base byte");
+
+        // The region's maturity moves to 2 inside the window: the hit serves
+        // the entry's frozen access, not the live settings.
+        scene.region_info.settings.maturity = 2;
+        scene.apply_parcel_info_request(agent, requested, t0 + Duration::from_secs(1));
+        let replies = parcel_info_replies(&feed);
+        assert_eq!(replies.len(), 1);
+        assert_eq!(
+            replies[0].data.flags, 0x00,
+            "the entry's frozen access, not the live maturity"
+        );
+
+        // Past the window the fresh miss reads the new maturity: the freeze
+        // is the entry's, not a permanent one.
+        scene.parcel_info.purge(t0 + Duration::from_secs(40));
+        scene.apply_parcel_info_request(agent, requested, t0 + Duration::from_secs(41));
+        let replies = parcel_info_replies(&feed);
+        assert_eq!(replies.len(), 1);
+        assert_eq!(
+            replies[0].data.flags, 0x02,
+            "the fresh miss reads the installed settings"
+        );
+    }
+
+    /// The clipped lookup clamps where the truncating `at_metres` refuses:
+    /// x = 300 is past the 256 m region, the clip takes it to 255 and finds
+    /// the east parcel, and the reply's `GlobalX` is the world loc plus the
+    /// **parsed** x, not the clamped one. An implementation that resolved
+    /// with `at_metres` answers nothing here; one that echoed the clamped
+    /// position answers 1279.
+    #[test]
+    fn the_clipped_lookup_clamps_where_the_truncating_one_refuses() {
+        let owner = Uuid::from_u128(7011);
+        let agent = Uuid::from_u128(7012);
+        let mut map = crate::parcels::ParcelMap::test_east_west(owner, 0);
+        let east = map
+            .parcels()
+            .iter()
+            .find(|parcel| parcel.local_id == 2)
+            .expect("the east parcel")
+            .clone();
+        let mut east = east;
+        east.name = "East Land".into();
+        map = map.replaced(2, east).expect("the east parcel");
+        let mut scene = scene_with(&Arc::new(map));
+        scene.region_handle = (1024 << 32) | 2048;
+        scene.region_info.sim_name = "Test Region".into();
+        let (feed, _open) = open_viewer(&mut scene, agent, true);
+        let _ = feed.take_avatar_packets(usize::MAX);
+
+        let requested = info_request(&scene, 300, 100);
+        apply(
+            Inbound::ParcelInfoRequest {
+                agent,
+                parcel_id: requested,
+            },
+            &mut scene,
+        );
+        let replies = parcel_info_replies(&feed);
+        assert_eq!(replies.len(), 1, "the clipped lookup found the east parcel");
+        assert_eq!(replies[0].data.name, b"East Land\0".to_vec());
+        assert_eq!(replies[0].data.global_x, 1024.0 + 300.0);
+        assert_eq!(replies[0].data.global_y, 2048.0 + 100.0);
     }
 
     /// The estate agent `region_parcel_map` installs, which is the default
@@ -46459,6 +47970,91 @@ mod tests {
 
     fn estate(owner: Uuid) -> crate::parcels::ParcelMap {
         crate::parcels::ParcelMap::test_cover(owner, 1 | 2 | 8 | (1 << 13) | (1 << 27) | (1 << 29))
+    }
+
+    /// Q740: the `refreshmapvisibility` case's success path through the
+    /// frame. The first command of the process regenerates (the pin's
+    /// `Double.MinValue` start, LLClientView.cs 11015), alerts
+    /// `Terrain map generated` (11314) and counts the regeneration; a
+    /// second command — a second client's, on the one shared cooldown —
+    /// inside the two-minute wait alerts the wait text (11308) and
+    /// regenerates nothing.
+    #[test]
+    fn the_refresh_command_regenerates_once_and_holds_the_wait() {
+        let mut scene = object_scene(vec![], crate::culling::settings(false, false, 5000.0, 32.0));
+        let first = Uuid::from_u128(0x740_0001);
+        let second = Uuid::from_u128(0x740_0002);
+        let first_feed = open_stored_viewer(&mut scene, first);
+        let second_feed = open_stored_viewer(&mut scene, second);
+        let _ = first_feed.take_avatar_packets(usize::MAX);
+        let _ = second_feed.take_avatar_packets(usize::MAX);
+
+        apply(Inbound::RefreshMapVisibility { agent: first }, &mut scene);
+        assert_eq!(
+            alert_texts(&first_feed),
+            vec![crate::map_refresh::GENERATED.to_owned()]
+        );
+        assert_eq!(scene.maptile_regenerations, 1);
+
+        // The shared cooldown: the second client's command inside the wait
+        // answers the wait text, and the regeneration count stands.
+        apply(Inbound::RefreshMapVisibility { agent: second }, &mut scene);
+        assert_eq!(
+            alert_texts(&second_feed),
+            vec![crate::map_refresh::COOLDOWN.to_owned()]
+        );
+        assert_eq!(scene.maptile_regenerations, 1);
+        // And the first client is inside its own wait too.
+        apply(Inbound::RefreshMapVisibility { agent: first }, &mut scene);
+        assert_eq!(
+            alert_texts(&first_feed),
+            vec![crate::map_refresh::COOLDOWN.to_owned()]
+        );
+    }
+
+    /// Q740: the case's first check is the world map module's registration
+    /// (LLClientView.cs 11293-11298). A region whose `[Map]`/`[Startup]`
+    /// key names no module answers the missing-generator alert — the
+    /// misspelling included (11296) — whatever the cooldown holds, and
+    /// regenerates nothing.
+    #[test]
+    fn the_missing_module_alerts_before_the_cooldown() {
+        let mut scene = object_scene(vec![], crate::culling::settings(false, false, 5000.0, 32.0));
+        let agent = Uuid::from_u128(0x740_0003);
+        let feed = open_stored_viewer(&mut scene, agent);
+        let _ = feed.take_avatar_packets(usize::MAX);
+        scene.world_map = crate::map_refresh::WorldMapModule::new(false);
+        // The sentinel up and the wait passed both still answer the missing
+        // module: 11293 runs before 11299 and 11305.
+        scene.map_regen.set_last_for_test(f64::MAX);
+
+        apply(Inbound::RefreshMapVisibility { agent }, &mut scene);
+        assert_eq!(
+            alert_texts(&feed),
+            vec![crate::map_refresh::NOT_AVAILABLE.to_owned()]
+        );
+        assert_eq!(scene.maptile_regenerations, 0);
+    }
+
+    /// Q740: the sentinel's alert. A regeneration in progress — or an
+    /// earlier one that threw and left the sentinel up, the pin's
+    /// `RegenerateMaptileAndReregister` exception path (Scene.cs
+    /// 6493-6495) — answers `Terrain map generation still in progress`
+    /// (LLClientView.cs 11299-11303) and runs nothing.
+    #[test]
+    fn the_sentinel_answers_in_progress() {
+        let mut scene = object_scene(vec![], crate::culling::settings(false, false, 5000.0, 32.0));
+        let agent = Uuid::from_u128(0x740_0004);
+        let feed = open_stored_viewer(&mut scene, agent);
+        let _ = feed.take_avatar_packets(usize::MAX);
+        scene.map_regen.set_last_for_test(f64::MAX);
+
+        apply(Inbound::RefreshMapVisibility { agent }, &mut scene);
+        assert_eq!(
+            alert_texts(&feed),
+            vec![crate::map_refresh::IN_PROGRESS.to_owned()]
+        );
+        assert_eq!(scene.maptile_regenerations, 0);
     }
 
     /// A real ray onto another prim uses the hit point. An intersection flag

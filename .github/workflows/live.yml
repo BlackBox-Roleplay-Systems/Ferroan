@@ -100,6 +100,7 @@ jobs:
           cargo xtask oar-parcels verify
           cargo xtask parcel-props verify
           cargo xtask return verify
+          cargo xtask parcel-info verify
           cargo xtask god-land verify
           cargo xtask oar-assets verify
           cargo xtask oar-settings verify
@@ -117,6 +118,7 @@ jobs:
           cargo xtask wind verify
           cargo xtask region-write verify
           cargo xtask estate-access verify
+          cargo xtask map-refresh verify
           cargo xtask offlineim parsers-verify
           cargo xtask sit-oracle verify
           cargo xtask sit-height verify

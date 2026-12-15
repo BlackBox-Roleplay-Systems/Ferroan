@@ -42,6 +42,7 @@
 
 pub mod edit;
 pub mod god;
+pub mod info;
 pub mod oar;
 mod overlay;
 mod properties;
@@ -709,6 +710,25 @@ impl ParcelMap {
         if let Some(parcel) = self.parcels.first_mut() {
             parcel.group = group;
         }
+    }
+
+    /// A 256 m region whose east half holds no parcel: local id 1 covers
+    /// x < 128 and the east cells are unmarked. The `ParcelInfoRequest`
+    /// gap-cell path (Q701b) needs it: the pin's clipped lookup throws on an
+    /// unmarked cell (`m_landList[0]`, a `KeyNotFoundException` its catch does
+    /// not take), so a request for the east half answers nothing and caches
+    /// nothing.
+    pub(crate) fn test_west_only(owner: Uuid) -> Self {
+        let mut map = Self::test_east_west(owner, 0);
+        let width = map.width;
+        let height = map.cells.len() / width;
+        let cells = Arc::make_mut(&mut map.cells);
+        for y in 0..height {
+            for x in width / 2..width {
+                cells[y * width + x] = 0;
+            }
+        }
+        map
     }
 
     /// `AnyAVSounds` and `GroupAVSounds` on the single parcel from
