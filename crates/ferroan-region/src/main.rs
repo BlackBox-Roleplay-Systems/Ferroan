@@ -4330,7 +4330,9 @@ mod tests {
         let caps = CapsRegistry::new(&base).unwrap();
         let serving_caps = caps.clone();
         let serving =
-            tokio::spawn(async move { axum::serve(listener, serving_caps.router()).await.unwrap() });
+            tokio::spawn(
+                async move { axum::serve(listener, serving_caps.router()).await.unwrap() },
+            );
         let http = reqwest::Client::builder()
             .no_proxy()
             .timeout(Duration::from_secs(10))

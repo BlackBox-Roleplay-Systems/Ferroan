@@ -1208,11 +1208,7 @@ mod tests {
             let response = seed(State(state), request).await;
             assert_eq!(response.status(), StatusCode::OK);
             assert_eq!(pbr.load(Ordering::Acquire), want_pbr, "{name}");
-            assert_eq!(
-                terrain.load(Ordering::Acquire),
-                want_terrain,
-                "{name}"
-            );
+            assert_eq!(terrain.load(Ordering::Acquire), want_terrain, "{name}");
             assert!(sent.load(Ordering::Acquire));
             let body = axum::body::to_bytes(response.into_body(), 1024)
                 .await
