@@ -44155,10 +44155,7 @@ mod tests {
             physics.scene_prim_keyframed(deck, false).expect("hint off"),
             "the hint off was refused"
         );
-        assert!(
-            box_active(),
-            "the hint off did not wake the sleeping box"
-        );
+        assert!(box_active(), "the hint off did not wake the sleeping box");
         let parked = deck_body();
         assert_eq!(parked.motion, 0, "the hint off did not park the body");
         settle(&physics, BOX, dt, "after the hint off");
@@ -44169,7 +44166,9 @@ mod tests {
         // at the old pose, where the box sleeps. The deck reads at the pose
         // with its handle unstepped, so the wake cannot be vacuous.
         assert!(
-            physics.scene_prim_keyframed(deck, true).expect("hint on again"),
+            physics
+                .scene_prim_keyframed(deck, true)
+                .expect("hint on again"),
             "the second hint on was refused"
         );
         assert!(
