@@ -12,10 +12,11 @@
 // carries no NaN or zero-scale axis — every legitimate write clamps a NaN
 // product to the limit maximum (TB355), and a zero axis exists only on a
 // part admission never clamped — so this probe is the row's evidence for
-// those states: it prints the corners the port's tests pin, and before
-// extending them it cross-checks the transcribed fold expressions against
-// the recording's eight fold answers (the root and physical sections),
-// bit for bit. It also prints the two clamps SceneObjectPart.Resize
+// those states: it prints the corners the port's tests pin — failing when
+// a corner differs from the rule column, as the cross-check does — and
+// before extending them it cross-checks the transcribed fold expressions
+// against the recording's eight fold answers (the root and physical
+// sections), bit for bit. It also prints the two clamps SceneObjectPart.Resize
 // (Source/OpenSim.Region.Framework/Scenes/SceneObjectPart.cs 3304-3327)
 // reaches for a NaN product: OpenMetaverse's Utils.Clamp
 // (libopenmetaverse a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b,
@@ -143,8 +144,16 @@ Console.WriteLine("Math.Min corners (value, bits):");
     };
     foreach ((string label, float answer, float rule) in corners)
     {
-        string note = BitConverter.SingleToUInt32Bits(answer) == BitConverter.SingleToUInt32Bits(rule) ? "" : "   // NOTE: differs from the rule column";
+        bool agree = BitConverter.SingleToUInt32Bits(answer) == BitConverter.SingleToUInt32Bits(rule);
+        string note = agree ? "" : "   // NOTE: differs from the rule column";
         Console.WriteLine($"  {label} = {Show(answer),6} [{Bits(answer)}]{note}");
+        // A corner that differs from the rule column fails the probe the way
+        // the cross-check and the tie section below do: the rule column is
+        // what the port's net_min and the recording's fold answers rest on,
+        // so a divergence between the rule and the live runtime is a finding
+        // to stop on, not an annotation to print past (the self-review of
+        // 15b0c4bc4 raised the NOTE-only exit).
+        if (!agree) return 1;
     }
     Console.WriteLine("  (the rule column is the pass-through rule: a NaN operand answers with");
     Console.WriteLine("   its own payload and sign, the first NaN argument answering when both");
