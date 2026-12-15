@@ -4076,6 +4076,18 @@ static class NpcOracle
                 MovementNavState(run, world, bot, "arrived_");
                 run.Flag("hold_wait_in_future", Environment.TickCount64
                     < (long)BotDataField(BotDataOf(world.Bots, bot), "NavWaitUntil"));
+                // The wait's float form. The script binding boxes the LSL
+                // variant's own data (`LSLSystemAPI.cs` 19094) and
+                // `BotOptionTypesOk` (19070-19075) admits an Integer or a
+                // Float, so 1332-1333's `Convert.ToSingle` reads both; the
+                // stage above stages the integer this scenario records from.
+                // Re-wandering with a boxed float records the same five seconds
+                // from its own input, so each form of the read has a recording
+                // produced from that form.
+                Probe(() => world.Bots.WanderWithin(
+                    bot, origin, distances, Opts((2, 5.0f)), owner));
+                MoveCounts(run, botSp, "float_");
+                Q635State(run, world, bot, "float_", botSp);
             }
             finally
             {

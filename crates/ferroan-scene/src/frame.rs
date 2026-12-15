@@ -37338,7 +37338,11 @@ mod tests {
                 .expect("the create");
             let origin = [200.0, 200.0, 25.0];
             let distances = [10.0, 10.0, 0.0];
-            let options = opts(&[(2, crate::bot::BotOptionValue::Float(5.0))]);
+            // The oracle stages the wait as a boxed integer (`Opts((2, 5))`),
+            // so this stage stages the same form and the recording is compared
+            // from the input that produced it; the float form has its own stage
+            // at the end of the scenario.
+            let options = opts(&[(2, crate::bot::BotOptionValue::Int(5))]);
             assert!(wander_within(
                 &mut scene, bot, origin, distances, options, owner, None
             ));
@@ -37364,6 +37368,17 @@ mod tests {
                 scene_now_ms() < held.nav_wait_until,
                 "{s}: the hold's deadline is not in the future"
             );
+            // The wait's float form, recorded from its own input: the binding
+            // boxes either an integer or a float (`LSLSystemAPI.cs`
+            // 19070–19075, 19094) and `Convert.ToSingle` (1332–1333) reads both
+            // to the same five seconds, so the read's two branches each have a
+            // stage whose recording was produced from that branch's input.
+            let floats = opts(&[(2, crate::bot::BotOptionValue::Float(5.0))]);
+            assert!(wander_within(
+                &mut scene, bot, origin, distances, floats, owner, None
+            ));
+            compare_move_counts(&rows, s, "float_", &scene, bot, false);
+            compare_q635_state(&rows, s, "float_", &scene, bot);
         }
 
         // The mode option's type test and range: Fly, the out-of-range Wait
