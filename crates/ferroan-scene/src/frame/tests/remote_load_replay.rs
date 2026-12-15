@@ -34,7 +34,10 @@
 //! replacement of a same-name item with the serial it steps twice, the
 //! removals the pin's abort paths leave committed (the exhausted name, the
 //! free empty name, the cap, the taken item id), Ferroan's own queue-full
-//! and task-cap refusals (codes 10 and 11, `docs/found/Q452.md`), the setter's
+//! and task-cap refusals (codes 10 and 11, `docs/found/Q452.md`), each
+//! refusal's heard line proved on a real caller script run through the
+//! region-start path, so the trampoline's `host_shout` arms ride the
+//! production path and not only the frame's answer code, the setter's
 //! write-lands-on-the-calling-part, and the internal mismatch answers.
 //!
 //! What the replay does NOT compare, and why (`docs/found/Q452.md` carries
@@ -3022,6 +3025,227 @@ fn the_task_cap_refuses_a_start_over_a_full_inventory() {
         SceneAnswer::Value(SceneValue::Int(11)),
         "the load over the task cap did not answer the cap's refusal"
     );
+    assert!(
+        jobs_n(inbox, 1, REMOTE_LOAD_JOB_WAIT).is_empty(),
+        "the refused load posted a start"
+    );
+    let dest_part = remote_load_read(&frame, REMOTE_LOAD_DEST_TEXT);
+    assert!(
+        dest_part.items.iter().all(|item| item.name != "loader"),
+        "the refused load landed a copy"
+    );
+}
+
+/// The queue-full refusal as a real caller script hears it, the review's
+/// remedy for the two Ferroan-only shouts having no script-level witness
+/// (`docs/found/Q452.md`): the scene the frame's own test fills —
+/// `REMOTE_LOAD_JOBS` admitted loads on the queue — and the recording's
+/// match source run through the region-start path, so the script's call is
+/// the seventeenth, the trampoline's case-10 arm
+/// (`remote_load_script_pin.cpp` 167-174) speaks the refusal, and the
+/// start's says carry the line. The channel and the `Script error: ` prefix
+/// are the pin's (ShoutError speaks on DEBUG_CHANNEL, LSLSystemAPI.cs
+/// 658-662; the prefix rides every shout, as the recorded sections carry
+/// them); the detail is Ferroan's own — the binding is the line's only
+/// writer, and the test compares the text the production path delivers
+/// against it.
+#[test]
+fn the_caller_script_hears_the_queue_full_refusal() {
+    let scene = remote_load_scene(
+        RemoteLoadLoader::Script,
+        Some(remote_load_passing_dest()),
+        false,
+    );
+    let frame = &scene.frame;
+    let inbox = frame
+        .remote_load_inbox()
+        .expect("the frame holds the remote-load inbox");
+    // Fill the queue through the frame's own channel, as the named test does.
+    for load in 0..REMOTE_LOAD_JOBS {
+        let answer = remote_load_call(
+            frame,
+            SCENE_REMOTE_LOAD_SCRIPT_PIN,
+            remote_load_uuid(REMOTE_LOAD_SRC_TEXT),
+            vec![
+                REMOTE_LOAD_DEST_TEXT.as_bytes().to_vec(),
+                b"loader".to_vec(),
+            ],
+            vec![99, 1, 424242],
+        );
+        assert_eq!(
+            answer,
+            SceneAnswer::Value(SceneValue::Int(0)),
+            "load {load} was not admitted"
+        );
+    }
+    // The real caller: the recording's match source, whose state_entry makes
+    // the section's call on the source part's own scale, under the loader
+    // item the section's scene stores.
+    let recording = remote_load_recording();
+    let started = remote_load_start(
+        frame,
+        remote_load_uuid(REMOTE_LOAD_SRC_TEXT),
+        Uuid::from_u128(REMOTE_LOAD_LOADER_ITEM),
+        Uuid::from_u128(REMOTE_LOAD_LOADER_ASSET),
+        recording.source("match"),
+    );
+    match started {
+        RegionScriptOutcome::Started {
+            says,
+            sleep,
+            says_truncated,
+            finished,
+            ..
+        } => {
+            assert!(!says_truncated, "the refusal's says were truncated");
+            assert!(
+                !finished,
+                "the caller finished its start, and the refusal's three seconds park it"
+            );
+            assert_eq!(
+                sleep, 3.0,
+                "the refusal did not sleep the pin's three seconds"
+            );
+            assert_say_lines(
+                "queue-full refusal",
+                &[(
+                    REMOTE_LOAD_DEBUG_CHANNEL,
+                    b"Script error: llRemoteLoadScriptPin: the remote-load start queue is full"
+                        .to_vec(),
+                )],
+                &says,
+            );
+        }
+        other => panic!("the caller did not start: {other:?}"),
+    }
+    // The queue still holds the admitted loads' starts, one per load, and the
+    // refused call posted none of its own: the handler answers the code-10
+    // refusal — the line the caller just heard — only from the `try_send`
+    // failure that sends nothing. (The wait count is the bound's, not one
+    // past it: a count no load can post would pay the window and race the
+    // waiter's answer, the flake the first run of this test hit.)
+    let jobs = jobs_n(inbox, REMOTE_LOAD_JOBS, REMOTE_LOAD_JOB_WAIT);
+    assert_eq!(
+        jobs.len(),
+        REMOTE_LOAD_JOBS,
+        "the queue does not hold the admitted loads' starts"
+    );
+    let mut ids: Vec<u64> = jobs.iter().map(|job| job.id).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    assert_eq!(
+        ids.len(),
+        REMOTE_LOAD_JOBS,
+        "two posted starts share a surrogate id"
+    );
+    assert!(
+        jobs.iter().all(|job| job.start_param == 424242),
+        "an admitted start lost the call's parameter"
+    );
+    // The refused start's copy stays with the destination, as the pin's item
+    // stays when its rez throws (the binding's case-10 comment).
+    let dest_part = remote_load_read(frame, REMOTE_LOAD_DEST_TEXT);
+    assert_eq!(
+        dest_part
+            .items
+            .iter()
+            .filter(|item| item.name == "loader")
+            .count(),
+        1,
+        "the destination does not hold exactly one copy after the refusal"
+    );
+}
+
+/// The task-cap refusal as a real caller script hears it: the scene the
+/// frame's own cap test builds — the destination at `MAX_TASK_ITEMS` — and
+/// the recording's match source run through the region-start path, so the
+/// trampoline's case-11 arm (`remote_load_script_pin.cpp` 175-180) speaks
+/// the refusal and the start's says carry the line. The channel and prefix
+/// are the pin's as above; the detail is Ferroan's own, the binding the
+/// line's only writer.
+#[test]
+fn the_caller_script_hears_the_task_cap_refusal() {
+    let mut src = remote_load_part(
+        remote_load_uuid(REMOTE_LOAD_SRC_TEXT),
+        remote_load_uuid(REMOTE_LOAD_OWNER_TEXT),
+        [1.0, 1.0, 1.0],
+        "Prim",
+        0,
+        true,
+    );
+    src.items.push(remote_load_loader_item());
+    let mut dest = remote_load_part(
+        remote_load_uuid(REMOTE_LOAD_DEST_TEXT),
+        remote_load_uuid(REMOTE_LOAD_OWNER_TEXT),
+        REMOTE_LOAD_GUARD_SCALE,
+        "Target",
+        99,
+        true,
+    );
+    for index in 0..crate::objects::MAX_TASK_ITEMS {
+        let mut filler = crate::xml::blank_item(1);
+        filler.name = format!("filler {index}");
+        dest.items.push(filler);
+    }
+    let frame = TerrainFrame::with_objects(
+        None,
+        Arc::new(vec![
+            ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![src],
+            },
+            ObjectGroup {
+                from_item_id: Uuid::nil(),
+                rez_parameter: None,
+                parts: vec![dest],
+            },
+        ]),
+        None,
+    )
+    .expect("the frame builds the scene");
+    let inbox = frame
+        .remote_load_inbox()
+        .expect("the frame holds the remote-load inbox");
+    let recording = remote_load_recording();
+    let started = remote_load_start(
+        &frame,
+        remote_load_uuid(REMOTE_LOAD_SRC_TEXT),
+        Uuid::from_u128(REMOTE_LOAD_LOADER_ITEM),
+        Uuid::from_u128(REMOTE_LOAD_LOADER_ASSET),
+        recording.source("match"),
+    );
+    match started {
+        RegionScriptOutcome::Started {
+            says,
+            sleep,
+            says_truncated,
+            finished,
+            ..
+        } => {
+            assert!(!says_truncated, "the refusal's says were truncated");
+            assert!(
+                !finished,
+                "the caller finished its start, and the refusal's three seconds park it"
+            );
+            assert_eq!(
+                sleep, 3.0,
+                "the refusal did not sleep the pin's three seconds"
+            );
+            assert_say_lines(
+                "task-cap refusal",
+                &[(
+                    REMOTE_LOAD_DEBUG_CHANNEL,
+                    b"Script error: llRemoteLoadScriptPin: the part holds no room for another task item"
+                        .to_vec(),
+                )],
+                &says,
+            );
+        }
+        other => panic!("the caller did not start: {other:?}"),
+    }
+    // The refused load posts no start and lands no copy, as the named test
+    // proves at the frame and the binding's case-11 comment states.
     assert!(
         jobs_n(inbox, 1, REMOTE_LOAD_JOB_WAIT).is_empty(),
         "the refused load posted a start"
