@@ -1317,9 +1317,23 @@ public static class Program
         $"terrain_lower_limit={Float(a.terrainLowerLimit)} " +
         $"terrain_raise_limit={Float(a.terrainRaiseLimit)} use_estate_sun={a.useEstateSun} " +
         $"water_height={Float(a.waterHeight)} sim_name={a.simName} region_type={a.regionType} " +
-        $"agent_capacity={a.AgentCapacity} objects_capacity={a.ObjectsCapacity}";
+        $"agent_capacity={a.AgentCapacity} objects_capacity={a.ObjectsCapacity} " +
+        $"sim_bytes={Hex(Utils.StringToBytes(a.simName))} " +
+        $"product_bytes={Hex(Util.StringToBytes256(a.regionType))}";
 
     static string Float(float value) => value.ToString("R", CultureInfo.InvariantCulture);
+
+    /// The two text conversions the packet performs, as lowercase hex:
+    /// `Utils.StringToBytes` for `RegionInfo.SimName` (`LLClientView.cs` 6656,
+    /// the one-argument overload in the `UtopiaSkye.OpenMetaverse` assembly the
+    /// pin links, which counts the whole UTF-8 text and appends a NUL with no
+    /// length limit) and `Util.StringToBytes256` for `RegionInfo2.ProductName`
+    /// (6663, `Util.cs` 2880-2883, which is `Utils.StringToBytes(str, 255)`).
+    /// Recording the pin's own bytes is what lets the Rust side compare the
+    /// packet's two text fields against the reference instead of against
+    /// Ferroan's own cut of them.
+    static string Hex(byte[] bytes) =>
+        bytes.Length == 0 ? "-" : Convert.ToHexString(bytes).ToLowerInvariant();
 
     /// Q714 (P5.13b), the Region tab's read: the pin's own
     /// `EstateManagementModule.HandleRegionInfoRequest` (1894-1920), reached

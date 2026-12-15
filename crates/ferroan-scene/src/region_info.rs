@@ -1683,6 +1683,8 @@ mod tests {
         region_type: String,
         agent_capacity: i32,
         objects_capacity: i32,
+        sim_bytes: String,
+        product_bytes: String,
     }
 
     /// Every `request` row of the fixture, keyed by its name.
@@ -1725,6 +1727,8 @@ mod tests {
                     region_type: String::new(),
                     agent_capacity: 0,
                     objects_capacity: 0,
+                    sim_bytes: String::new(),
+                    product_bytes: String::new(),
                 };
                 for token in tail.split(' ') {
                     let (key, value) = token.split_once('=')?;
@@ -1750,6 +1754,8 @@ mod tests {
                         "region_type" => args.region_type = value.to_owned(),
                         "agent_capacity" => args.agent_capacity = value.parse().ok()?,
                         "objects_capacity" => args.objects_capacity = value.parse().ok()?,
+                        "sim_bytes" => args.sim_bytes = value.to_owned(),
+                        "product_bytes" => args.product_bytes = value.to_owned(),
                         other => panic!("the fixture row {name} carries an unknown key {other}"),
                     };
                 }
@@ -1885,9 +1891,13 @@ mod tests {
     /// records. The packet's *encoding* was already pinned, by
     /// `fixtures/oracle/packet/RegionInfo.bin` and the test above; what no
     /// oracle had run was the pin's code saying which setting feeds which
-    /// field. It does not re-prove the text cut: `text_field` is Ferroan's own
-    /// function applied to the pin's string, and
-    /// [`the_text_fields_are_cut_like_stringtobytes`] is what pins the cut.
+    /// field. The two text fields are compared against the bytes the pin's own
+    /// conversions wrote — `Utils.StringToBytes` at 6656 and
+    /// `Util.StringToBytes256` at 6663, recorded as hex by the oracle — and not
+    /// against Ferroan's `text_field` applied to the pin's string, which would
+    /// be this side's cut measuring this side's cut.
+    /// [`the_text_fields_are_cut_like_stringtobytes`] still pins the cut's rule
+    /// on its own; this test no longer rests on it.
     ///
     /// The bijection is the guard against a vacuous run. Every row the fixture
     /// records must be in [`seeded_model`]'s table, and every row in that table
@@ -1967,6 +1977,27 @@ mod tests {
         }
     }
 
+    /// The pin's own bytes as the fixture records them: lowercase hex, and `-`
+    /// for the empty field, which is what `Utils.StringToBytes` answers for an
+    /// empty string and what `RegionInfo.SimName` and `RegionInfo2.ProductName`
+    /// then carry as no bytes at all.
+    fn recorded_bytes(hex: &str) -> Vec<u8> {
+        if hex == "-" {
+            return Vec::new();
+        }
+        assert!(
+            hex.len() % 2 == 0,
+            "the fixture's hex has a half byte: {hex:?}"
+        );
+        (0..hex.len() / 2)
+            .map(|index| {
+                u8::from_str_radix(&hex[index * 2..index * 2 + 2], 16).unwrap_or_else(|error| {
+                    panic!("the fixture's hex {hex:?} is not bytes: {error}")
+                })
+            })
+            .collect()
+    }
+
     /// `SendRegionInfoToEstateMenu` (6641-6665) field by field, with the
     /// three unchecked casts the pin makes on the way.
     fn assert_mapping(name: &str, args: &RecordedArgs, packet: &msgs::RegionInfo) {
@@ -2024,11 +2055,18 @@ mod tests {
         );
         assert!(!info.use_estate_sun, "{name}: UseEstateSun");
         assert_eq!(info.water_height, args.water_height, "{name}: WaterHeight");
-        // 6656 `Utils.StringToBytes` and 6663 `Util.StringToBytes256`.
-        assert_eq!(info.sim_name, text_field(&args.sim_name), "{name}: SimName");
+        // 6656 `Utils.StringToBytes` and 6663 `Util.StringToBytes256`, as the
+        // bytes the pin's own calls wrote rather than as Ferroan's cut of the
+        // pin's string. `-` is the empty field, which both sides write as no
+        // bytes at all.
+        assert_eq!(
+            info.sim_name,
+            recorded_bytes(&args.sim_bytes),
+            "{name}: SimName"
+        );
         assert_eq!(
             info2.product_name,
-            text_field(&args.region_type),
+            recorded_bytes(&args.product_bytes),
             "{name}: ProductName"
         );
         // 6660-6661 `(uint)args.AgentCapacity` and `(uint)args.ObjectsCapacity`.
