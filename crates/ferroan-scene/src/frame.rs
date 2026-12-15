@@ -38146,12 +38146,17 @@ mod tests {
 
     /// Q635: the speed door's wiring into the move. `ScenePresence.cs`
     /// 3296 forms `m_moveToSpeed` as `AgentControlNormalVel * m_speedModifier`
-    /// on the `tau < 0` branch the module's call takes, and the pin's only bot
-    /// writer is `SetBotSpeed` (`BotManager.cs` 1306–1308). The oracle does
-    /// not compile `ScenePresence.cs` (D193), so the product is compared here:
-    /// a move stores `NORMAL_SPEED` at the 1.0 initial and `NORMAL_SPEED * 2`
-    /// after the door writes 2, and a NaN modifier stores a NaN speed — the
-    /// plain multiply's answer, the pin's assignment carrying no guard.
+    /// on the `tau < 0` branch the module's call takes, `AgentControlNormalVel`
+    /// is `1.0f * 4.096f` at 1143, and the pin's only bot writer is
+    /// `SetBotSpeed` (`BotManager.cs` 1306–1308). The oracle does not compile
+    /// `ScenePresence.cs` (D193) and neither npc fixture records the product,
+    /// so both numbers are compared here as the pin's own literals — 4.096 at
+    /// the 1.0 field initial and 8.192 after the door writes 2, the two
+    /// differing by exactly a factor of two in f32 — and not as `NORMAL_SPEED`,
+    /// this crate's name for the first: an expectation composed from the
+    /// constant under test scales with it and cannot kill a wrong one. A NaN
+    /// modifier stores a NaN speed — the plain multiply's answer, the pin's
+    /// assignment carrying no guard.
     #[test]
     fn the_speed_door_scales_the_move_the_presence_stores() {
         let mut scene = bare_scene();
@@ -38175,7 +38180,10 @@ mod tests {
             .move_to()
             .expect("the move")
             .speed;
-        assert_eq!(speed, NORMAL_SPEED, "the initial stores the normal speed");
+        assert_eq!(
+            speed, 4.096_f32,
+            "the initial stores the pin's normal speed (1143)"
+        );
         // The door's 2.0: the next move stores the scaled product.
         assert!(set_bot_speed(&mut scene, bot, 2.0, owner));
         assert!(scene.move_to_target(bot, far, true, true, false, None));
@@ -38188,9 +38196,8 @@ mod tests {
             .expect("the move")
             .speed;
         assert_eq!(
-            speed,
-            NORMAL_SPEED * 2.0,
-            "the door's multiplier scales the stored speed"
+            speed, 8.192_f32,
+            "the door's multiplier scales the pin's normal speed (3296)"
         );
         // A NaN modifier stores a NaN speed — the plain multiply's answer
         // (3296 carries no guard), the refusal downstream being the actor's,
