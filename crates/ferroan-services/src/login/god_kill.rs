@@ -62,9 +62,15 @@
 //!   (`WebUtil.GetNewGlobalHttpClient(10000)` at 56, whose `Timeout` is
 //!   `TimeSpan.FromMilliseconds(timeout)` at `WebUtil.cs` 297). On timeout,
 //!   error or refusal the client stops waiting with nothing left running:
-//!   the deadline is per request and the read is bounded chunk by chunk, so a
-//!   region that holds the connection open ends at the deadline with no task
-//!   and no buffer behind it.
+//!   the deadline is per request and it covers the body read and not only the
+//!   headers — reqwest's `RequestBuilder::timeout` is documented as applying
+//!   "from when the request starts connecting until the response body has
+//!   finished", and the response body is wrapped so every frame races the same
+//!   elapsed-time sleep (`TotalTimeoutBody` in `async_impl/body.rs`) — so a
+//!   region that answers headers and then holds the connection open ends at
+//!   the deadline with no task and no buffer behind it.
+//!   [`GOD_KILL_REPLY_BYTE_CAP`] is the separate bound on what it sent by
+//!   then, and it is what refuses a reply the pin's receiver would drop.
 //!
 //! The member order the request writes is ordinal. The pin's is a live
 //! `Hashtable`'s enumeration order, which .NET randomizes per process, so no

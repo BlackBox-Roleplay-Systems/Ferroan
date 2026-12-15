@@ -432,9 +432,15 @@ pub async fn open(config: &Config, http: &reqwest::Client) -> Result<Startup, Lo
 /// [`WELCOME_BYTE_CAP`] is refused, reported under `login.welcome-bytes` and
 /// falls back the same way a failure does ([D245](../../../docs/DECISIONS.md)).
 /// On timeout, error or refusal the client stops waiting with nothing left
-/// running: the request carries [`WELCOME_TIMEOUT`], the pin's own, and the
-/// read is bounded chunk by chunk so a server that holds the connection open
-/// ends at the deadline with no task and no buffer behind it.
+/// running: the request carries [`WELCOME_TIMEOUT`], the pin's own, and that
+/// one deadline covers the body read and not only the headers — reqwest's
+/// `RequestBuilder::timeout` is documented as applying "from when the request
+/// starts connecting until the response body has finished", and the response
+/// body it hands back is wrapped so every frame races the same elapsed-time
+/// sleep (`TotalTimeoutBody` in `async_impl/body.rs`). A server that answers
+/// headers and then holds the connection open ends at the deadline with no
+/// task and no buffer behind it; [`WELCOME_BYTE_CAP`] is the separate bound on
+/// what it may have sent by then.
 pub async fn download_welcome(
     config: &Config,
     http: &reqwest::Client,
