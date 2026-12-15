@@ -280,7 +280,7 @@ impl GodKillSender for reqwest::Client {
 /// One POST of the god-kill to a region's `ServerURI`, bounded and timed.
 ///
 /// The URL is the region's own `ServerURI` verbatim: the connector posts to
-/// it as written (54) and trims no trailing slash, and the grid store's
+/// it as written (57) and trims no trailing slash, and the grid store's
 /// `serverURI` already carries one.
 pub async fn send(http: &reqwest::Client, url: &str, body: &[u8]) -> Outcome {
     let response = match http
@@ -323,7 +323,7 @@ pub async fn send(http: &reqwest::Client, url: &str, body: &[u8]) -> Outcome {
 /// that is not a string and a struct with no `success` key all answer
 /// [`Outcome::NoAnswer`] or [`Outcome::Refused`], which the pin's own cast and
 /// `ContainsKey` reach through an exception the connector catches (70–74) or
-/// through the missing-key branch (63–65); the login cannot tell them apart
+/// through the missing-key branch (65–69); the login cannot tell them apart
 /// because it discards the answer.
 fn read_reply(bytes: &[u8]) -> Outcome {
     let root = match xml::parse(bytes) {
