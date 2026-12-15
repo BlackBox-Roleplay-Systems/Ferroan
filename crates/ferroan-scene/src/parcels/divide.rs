@@ -173,7 +173,11 @@ impl ParcelMap {
         // 1237-1239: GetLandObject(start_x, start_y). A point past the region
         // edge throws there (1031-1038) and, this call being outside the loop's
         // catch, leaves the method; nothing is stored either way. A cell no
-        // parcel holds answers null (1041-1042), which is the same return.
+        // parcel holds throws too: the dictionary indexer at 1048 raises
+        // KeyNotFoundException and the catch at 1050-1053 takes only
+        // IndexOutOfRangeException, so that too leaves the method. 1041-1042
+        // answers null only for an empty land list or a null grid. Every class
+        // stores nothing, which is the whole this return shares with the pin.
         let start = land_at(self, west, south)?;
         let start_id = start.local_id;
 
@@ -447,10 +451,14 @@ fn cell_of(map: &ParcelMap, x: i32, y: i32) -> Option<usize> {
     Some(row * map.width + column)
 }
 
-/// `GetLandObject(int x, int y)` (1023-1053): the region bounds in metres
-/// first, then the four-metre cell. Outside the bounds the pin throws and the
-/// caller's catch returns; a cell no parcel holds answers null. Both are this
-/// return, and both store nothing.
+/// `GetLandObject(int x, int y)` (1023-1055): the region bounds in metres
+/// first, then the four-metre cell. Outside the bounds the pin throws (1038);
+/// an empty land list or a null grid answers null (1041-1042); an in-bounds
+/// cell no parcel holds throws KeyNotFoundException through the dictionary
+/// indexer (1048), which the catch at 1050-1053 — IndexOutOfRangeException
+/// only — does not take. At the start read (1237) both throws leave the
+/// method; inside the walk the walk's own `catch (Exception)` (1259-1261)
+/// takes them. Every class is this return, and every class stores nothing.
 fn land_at(map: &ParcelMap, x: i32, y: i32) -> Option<&Parcel> {
     let cell = cell_of(map, x, y)?;
     map.at_cell(cell % map.width, cell / map.width)
