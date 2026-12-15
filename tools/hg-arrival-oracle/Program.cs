@@ -26,7 +26,7 @@
 // table covers every condition the row names, not that the reading is the
 // pin's. The departure from D13's letter — an oracle must run OpenMetaverse,
 // Nini or Tranquillity C# code to produce the expected result — is booked as
-// D256 (docs/DECISIONS.md). What would settle it is the row's own closing,
+// D261 (docs/DECISIONS.md). What would settle it is the row's own closing,
 // a two-grid live setup against C#, which needs the second grid P1.14a has
 // not landed; building the pin's connector instead needs a whole region
 // (ScenePresence, IClientAPI, the scene's AuthenticateHandler, the module
