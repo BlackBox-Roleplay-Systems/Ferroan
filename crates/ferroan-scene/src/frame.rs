@@ -426,8 +426,15 @@ const PARCEL_FLAG_ALLOW_GROUP_SCRIPTS: u32 = 0x8;
 pub const TELEPORT_IS_FLYING: u32 = 1 << 13;
 
 /// The pin's `NormalizedRot` (`LSLSystemAPI.cs` 2029-2033 at Pin10): the
-/// rotation as a unit quaternion, each component divided by the length, and a
-/// zero or NaN length reads as no rotation. The length is the scalar
+/// rotation as a unit quaternion, each component divided by the length, and
+/// a length under the pin's `1e-6f` — or a NaN one — reads as no rotation.
+/// The pin's own summary says "a zero one reads as no rotation"; its code
+/// refuses every length below `1e-6f`, and this carries the code. The
+/// sibling `pin_normalize` refuses on the squared length (`d > 1e-6` of the
+/// dot product, a length of `1e-3`) because it transcribes the pin's other
+/// function, the OpenMetaverse `Quaternion.Normalize` the `RotationOffset`
+/// setter runs, so the two thresholds are different quantities on purpose
+/// and a length between them answers differently in each. The length is the scalar
 /// `sqrt(X*X + Y*Y + Z*Z + W*W)` in that order, which the pin's OpenMetaverse
 /// 1.2.9 `Length()` reproduces bit for bit on the recorded rotations (the
 /// probe under `.scratch` compared the two over ten rotations with no
