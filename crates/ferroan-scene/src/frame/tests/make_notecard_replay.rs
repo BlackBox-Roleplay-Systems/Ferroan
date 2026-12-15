@@ -1503,3 +1503,78 @@ fn a_closed_notecard_queue_drops_the_job_and_the_item_still_lands() {
         "the item did not land against the closed queue"
     );
 }
+
+/// A frame whose part's script item carries a name: the replay's part seeds
+/// its item blank-named (`blank_item`'s `String::new()`), and the pin's
+/// empty-name refusal — `FindAvailableInventoryName` answering the request
+/// as it is only when the prim holds no empty name (`SceneObjectPartInventory.cs`
+/// 1013-1014) — is observable only against a prim that holds none. Against
+/// the blank-named part the pin's suffix scan answers `" 1"` and the item
+/// lands, which the unit test carries.
+fn make_notecard_named_frame(ini: &str) -> TerrainFrame {
+    let mut part = make_notecard_part();
+    for item in &mut part.items {
+        item.name = "script".to_string();
+    }
+    TerrainFrame::with_object_settings(
+        None,
+        None,
+        Arc::new(vec![ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![part],
+        }]),
+        None,
+        crate::PhysicsScaleLimits::default(),
+        true,
+        true,
+        String::new(),
+        Config::parse(ini).expect("the region ini parses"),
+    )
+    .expect("the frame opens")
+}
+
+/// The pin's single refusal and its two producers: an empty request the prim
+/// does not hold answers `FindAvailableInventoryName("")` as ""
+/// (`SceneObjectPartInventory.cs` 1013-1014) and `AddInventoryItem`'s
+/// `if (name.Length == 0) return;` (1074-1076) adds nothing — the asset the
+/// pin stored before the add (2286) stays orphaned, the serial does not step,
+/// and the call still answers void. The mutation that answered `Some("")` for
+/// the empty request reddens here: an item named "" would land.
+#[test]
+fn an_empty_name_lands_no_item_while_the_asset_job_still_queues() {
+    let frame = make_notecard_named_frame(MAKE_NOTECARD_HIGH_INI);
+    let mut inbox = frame
+        .notecard_inbox()
+        .expect("the frame holds the notecard asset queue");
+    assert_eq!(
+        drive_make_notecard_call(&frame, b"", b"hello"),
+        SceneAnswer::Value(SceneValue::Void),
+        "the empty-named call did not answer void"
+    );
+    let local = frame
+        .objects
+        .local_id_of_uuid(Uuid::from_u128(MAKE_NOTECARD_PART))
+        .expect("no live part carries the replay's part");
+    let part = frame
+        .objects
+        .script_part(local)
+        .expect("the replay's part is live");
+    assert!(
+        part.items
+            .iter()
+            .all(|item| item.inv_type != crate::notecard::INV_TYPE_NOTECARD),
+        "the empty-named call landed an item the pin's Length==0 check refuses"
+    );
+    assert_eq!(
+        part.inventory_serial, None,
+        "the refused add stepped the inventory serial"
+    );
+    let job = inbox
+        .try_recv()
+        .expect("the pin stores the asset before the name check; no job queued");
+    assert_eq!(
+        job.name, "",
+        "the queued asset does not carry the requested name"
+    );
+}

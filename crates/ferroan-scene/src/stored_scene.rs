@@ -4945,10 +4945,12 @@ impl StoredScene {
     /// addressed part's own task inventory gains one notecard item, the
     /// requested name taking [`crate::notecard::find_available_name`]'s next
     /// free `"name 1"` through `"name 255"` when the prim already holds it,
-    /// and nothing at all when even that is full — the pin's
-    /// `if (name.Length == 0) return;` (1075-1076), with the call still
-    /// answering void and the asset the pin stored before the add staying
-    /// orphaned there exactly as it stays here.
+    /// and nothing at all when the resolved name is empty — the pin's
+    /// `if (name.Length == 0) return;` (1074-1076), the one check that
+    /// refuses both an empty request the prim does not hold and the
+    /// exhausted scan, with the call still answering void and the asset the
+    /// pin stored before the add staying orphaned there exactly as it stays
+    /// here.
     ///
     /// The write follows [`Self::set_object_perm_mask`]'s shape — hidden
     /// check, views, `with_edits` clones, the addressed part mutated, revised

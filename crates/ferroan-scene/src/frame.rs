@@ -15951,8 +15951,9 @@ impl Scene {
     /// above, as the pin's `OsslCheck` runs before the body; the pin's
     /// `m_host == null` return (`LSLSystemAPI.cs` 12237) is the gone host,
     /// and the call answers void — the script sees a success — even when the
-    /// name scan is full and the pin's `AddInventoryItem` adds nothing
-    /// (`SceneObjectPartInventory.cs` 1075-1076).
+    /// requested name is empty or the name scan is full and the pin's
+    /// `AddInventoryItem` adds nothing (`SceneObjectPartInventory.cs`
+    /// 1074-1076, the one `name.Length == 0` check behind both).
     ///
     /// The asset's store is the region's worker's job, not the frame's (D6):
     /// the pin's `World.AssetService.Store` runs synchronously inside the

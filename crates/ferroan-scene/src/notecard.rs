@@ -196,14 +196,25 @@ pub fn list_item_string(value: &ListValue) -> Vec<u8> {
 /// The pin's `FindAvailableInventoryName`
 /// (`SceneObjectPartInventory.cs` 1011-1024): the name when the prim does
 /// not hold it, otherwise the next free `"name 1"` through `"name 255"`, and
-/// `None` when even that is full — the `AddInventoryItem` the pin runs then
-/// returns without adding (`1074-1076`: `if (name.Length == 0) return;`).
-/// The name test is the inventory's own exact match (`InventoryContainsName`,
-/// 990-1003). The prim's names arrive as an iterator so the scan collects
-/// them once and the caller decides what counts as held.
+/// `None` for either "" the pin answers and its `AddInventoryItem` then
+/// refuses without adding (`1074-1076`: `if (name.Length == 0) return;`) —
+/// an empty request the prim does not hold, which the pin answers as it is,
+/// and the exhausted scan. An empty request the prim does hold takes
+/// `" 1"` through `" 255"` like any other name, as the pin's suffix scan
+/// does. The name test is the inventory's own exact match
+/// (`InventoryContainsName`, 990-1003). The prim's names arrive as an
+/// iterator so the scan collects them once and the caller decides what
+/// counts as held.
 pub fn find_available_name<'a>(names: impl Iterator<Item = &'a str>, name: &str) -> Option<String> {
     let held: Vec<&str> = names.collect();
     if !held.contains(&name) {
+        // The pin answers the empty request as it is and its single
+        // `name.Length == 0` check refuses it; `None` carries that refusal
+        // so no item lands while the stored asset stays orphaned, as the
+        // pin's does.
+        if name.is_empty() {
+            return None;
+        }
         return Some(name.to_string());
     }
     for suffix in NAME_SUFFIX_FIRST..=NAME_SUFFIX_LAST {
@@ -301,9 +312,11 @@ fn tuple_string(components: &[f32]) -> Vec<u8> {
 /// spellings, where .NET keeps the even last digit and Rust steps away from
 /// zero (`176071.125` reads `176071.12` there and `176071.13` here). No
 /// recorded call reaches either difference, and docs/found/Q537.md records
-/// both, measured. The non-finite spellings are .NET's (`Infinity`,
-/// `-Infinity`, `NaN`) on every member — the scalar float and each tuple
-/// component alike — which Rust's `Display` does not carry.
+/// both, measured. The non-finite spellings are .NET's en-US words (`∞`,
+/// `-∞`, `NaN`) on every member — the scalar float and each tuple component
+/// alike — which Rust's `Display` does not carry; the six-decimal path's
+/// `Infinity` words belong to [`fixed_six`]'s invariant path alone
+/// ([`float_shortest`]).
 fn nested_list_string(items: &[ListValue]) -> String {
     let parts: Vec<String> = items.iter().map(shortest_string).collect();
     format!("[{}]", parts.join(","))
@@ -322,23 +335,35 @@ fn shortest_string(value: &ListValue) -> String {
     }
 }
 
-/// One nested float as C#'s `float.ToString()` writes it: the shortest
-/// round-trip spelling for a finite value, and .NET's non-finite words —
-/// `NaN`, `-Infinity`, `Infinity` — where Rust's `Display` writes `NaN`,
-/// `-inf`, `inf`. The pin reaches those words on both nested float paths:
-/// the scalar member's own `ToString` (`LSLList.cs` 212-225's `Append`
-/// fall-through) and the tuple members' `OpenMetaverse.Types` overrides,
-/// each component through `float.ToString(Utils.EnUsCulture)`
-/// (`Vector3.cs` 1466-1477 and `Quaternion.cs` 1350-1363 at libomv
-/// `a3596616c`; the en-US culture's own words, `Utils.cs` 52-53).
+/// One nested float as C#'s `float.ToString()` writes it under the culture
+/// the pin's nested paths run in: the shortest round-trip spelling for a
+/// finite value, and .NET's en-US non-finite words — `NaN`, `-∞`, `∞` —
+/// where Rust's `Display` writes `NaN`, `-inf`, `inf`. Both nested float
+/// paths run under en-US at the pin: the scalar member's own `ToString`
+/// (`LSLList.cs` 212-225's `Append` fall-through) reads the current
+/// culture, which the server sets to en-US (`Culture.cs` 84 and 99-107,
+/// `ProcessSetupOptions.cs` 18-19 with `ProcessSetupService.cs` 31-35) and
+/// the oracle forces (`tools/script-oracle/Program.cs` 63-64); the tuple
+/// members' `OpenMetaverse.Types` overrides pass en-US themselves, each
+/// component through `float.ToString(Utils.EnUsCulture)` (`Vector3.cs`
+/// 1466-1477 and `Quaternion.cs` 1350-1363 at libomv `a3596616c`, the
+/// culture at `Utils.cs` 52-53). Measured on .NET 10.0.114 on this host:
+/// the en-US `NumberFormatInfo` carries `∞` and `-∞` (U+221E) where the
+/// invariant carries `Infinity` and `-Infinity`, and every NaN reads `NaN`
+/// whatever its sign. Ferroan's own `ferroan-format` already carries the
+/// en-US words (`number.rs`'s convention: "Infinity is `∞`"). The
+/// top-level six-decimal path is the pin's own invariant path —
+/// `Encoding.Fixed` passes `CultureInfo.InvariantCulture` and its comment
+/// names the words — so [`fixed_six`] keeps `Infinity` there and the two
+/// paths do not share spellings by accident.
 fn float_shortest(value: f32) -> String {
     if value.is_nan() {
         "NaN".to_string()
     } else if value.is_infinite() {
         if value < 0.0 {
-            "-Infinity".to_string()
+            "-∞".to_string()
         } else {
-            "Infinity".to_string()
+            "∞".to_string()
         }
     } else {
         value.to_string()
@@ -540,6 +565,17 @@ mod tests {
             find_available_name(nearly.iter().map(String::as_str), "made").as_deref(),
             Some("made 255")
         );
+        // An empty request the prim does not hold: the pin answers "" and
+        // AddInventoryItem's single `name.Length == 0` check (1074-1076)
+        // refuses it — no name, so no item, the exhausted scan's own
+        // refusal.
+        assert_eq!(find_available_name(["other"].into_iter(), ""), None);
+        // An empty request the prim does hold takes the suffix scan like
+        // any name: " 1" is String.Format("{0} {1}", "", 1).
+        assert_eq!(
+            find_available_name(["", "x"].into_iter(), "").as_deref(),
+            Some(" 1")
+        );
     }
 
     #[test]
@@ -556,31 +592,33 @@ mod tests {
 
     #[test]
     fn a_nested_non_finite_float_prints_the_net_spelling() {
-        // .NET's float ToString writes Infinity/NaN where Rust's Display
-        // writes inf; the nested member follows .NET.
+        // The pin's nested scalar member reads the current culture — en-US
+        // at the server and the oracle alike — and .NET 10's en-US writes
+        // ∞/-∞ where Rust's Display writes inf; every NaN reads NaN
+        // whatever its sign (measured on .NET 10.0.114, docs/found/Q537.md).
         let items = [ListValue::List(vec![
             ListValue::Float(f32::INFINITY),
             ListValue::Float(f32::NEG_INFINITY),
             ListValue::Float(f32::NAN),
         ])];
-        assert_eq!(list_item_string(&items[0]), b"[Infinity,-Infinity,NaN]");
+        assert_eq!(list_item_string(&items[0]), "[∞,-∞,NaN]".as_bytes());
     }
 
     #[test]
     fn a_nested_non_finite_tuple_component_prints_the_net_spelling() {
         // The pin's Vector3 and Quaternion ToString overrides spell every
-        // component through float.ToString (Vector3.cs 1466-1477 and
-        // Quaternion.cs 1350-1363 at libomv a3596616c), so a nested vector
-        // or rotation member carries Infinity/-Infinity/NaN where Rust's
-        // Display writes inf; the components route through the same helper
-        // the scalar member uses.
+        // component through float.ToString(Utils.EnUsCulture) (Vector3.cs
+        // 1466-1477 and Quaternion.cs 1350-1363 at libomv a3596616c), so a
+        // nested vector or rotation member carries the en-US ∞/-∞/NaN where
+        // Rust's Display writes inf; the components route through the same
+        // helper the scalar member uses.
         let items = [ListValue::List(vec![
             ListValue::Vector([f32::INFINITY, f32::NEG_INFINITY, f32::NAN]),
             ListValue::Rotation([f32::NAN, f32::INFINITY, 0.0, 2.5]),
         ])];
         assert_eq!(
             list_item_string(&items[0]),
-            b"[<Infinity, -Infinity, NaN>,<NaN, Infinity, 0, 2.5>]"
+            "[<∞, -∞, NaN>,<NaN, ∞, 0, 2.5>]".as_bytes()
         );
     }
 }
