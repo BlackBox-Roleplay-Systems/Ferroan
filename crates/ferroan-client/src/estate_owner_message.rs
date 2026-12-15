@@ -1357,6 +1357,17 @@ mod tests {
             // `convert260 int16 [\u000B5]` and `[\u000C5]` rows).
             ("\u{b}5", 5),
             ("\u{c}5", 5),
+            // The composition the fixture's two groups record separately: the
+            // field carries the one trailing NUL a viewer's `StringToBytes`
+            // writes, `Utils.BytesToString` drops it (`param260 bytes [a\0] ->
+            // "a"`) and what is left converts (`convert260 int16 '256' ->
+            // 256`). The trim runs after the decode, so the padded form drops
+            // the terminator and trims the spaces around the digits. Without
+            // these two rows a `to_int16_plain` that handed `int16_from_text`
+            // the raw block bytes would answer `Format` on every real packet
+            // and leave this table green.
+            ("256\0", 256),
+            (" 20 \0", 20),
         ];
         for (text, expected) in parses {
             let value =
@@ -1388,6 +1399,14 @@ mod tests {
             "\u{3000}20",
             "\u{A0}20",
             "\u{2003}20",
+            // Two terminators. `BytesToString` drops one and keeps the other
+            // (`param260 bytes [a\0\0] -> "a\0"`), and a NUL is outside the
+            // parser's white set — `is_dotnet_white` is U+0009 through U+000D
+            // and U+0020, and the three rows above are the same rule on the
+            // white it does not take — so what is left is not a number. One
+            // terminator is not in this list because it parses: that is the
+            // `("256\0", 256)` row above.
+            "5\0\0",
         ];
         for text in format {
             assert_eq!(
@@ -1651,9 +1670,13 @@ mod tests {
     }
 
     /// The `estateaccessdelta` conversion (LLClientView.cs 11148–11152): the
-    /// invoice rides along, parameter 1 is `Convert.ToInt16` and parameter 2
-    /// the `UUID(string)` constructor. The fixture's `uuid260` rows carry the
-    /// constructor's spellings.
+    /// invoice rides along, parameter 1 is
+    /// `Convert.ToInt16(Utils.BytesToString(...))` at 11150 and parameter 2
+    /// the `UUID(string)` constructor at 11152. The fixture's `uuid260` rows
+    /// carry the constructor's spellings, its `param260 bytes` rows carry the
+    /// decode and its `convert260 int16` rows carry the conversion; the third
+    /// leg below is the two composed on one parameter, which is the form a
+    /// viewer actually sends.
     #[test]
     fn estate_access_delta_converts_the_three_read_values() {
         let mut delta = message(
@@ -1683,6 +1706,33 @@ mod tests {
                 access_type: 512,
                 user: Uuid::parse_str("00000000-0000-0000-0000-00000000002b").unwrap(),
             })
+        );
+        // Both parameters in the form a viewer sends: `Utils.StringToBytes`
+        // writes the text and its terminator, so parameter 1 arrives as
+        // `b"256\0"` and parameter 2 as the 36 characters plus a NUL, and the
+        // pin decodes each before it converts or parses (11150 and 11152).
+        // This is the composition the two fixture groups record separately,
+        // and it is what makes `to_int16_plain`'s decode load-bearing: without
+        // it, a `to_int16_plain` that handed `int16_from_text` the raw block
+        // bytes would answer `Format` on every real packet and leave every
+        // test here green, because no other leg gives it a terminated field.
+        let mut wire = message(
+            b"estateaccessdelta",
+            &[
+                b"ignored",
+                b"256\0",
+                b"00000000-0000-0000-0000-00000000002b\0",
+            ],
+        );
+        wire.method_data.invoice = Uuid::from_u128(9);
+        assert_eq!(
+            estate_access_delta(&wire),
+            Some(EstateAccessDeltaMessage {
+                invoice: Uuid::from_u128(9),
+                access_type: 256,
+                user: Uuid::parse_str("00000000-0000-0000-0000-00000000002b").unwrap(),
+            }),
+            "the terminated parameter blocks the viewer writes"
         );
     }
 
