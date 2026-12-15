@@ -1077,6 +1077,12 @@ mod tests {
         region_size: i32,
         #[serde(rename = "objectCapacity")]
         object_capacity: i32,
+        /// `OpenMetaverse.GroupPowers.LandDivideJoin`, read out of the
+        /// `UtopiaSkye.OpenMetaverse` assembly the oracle resolves: the bit
+        /// `Subdivide` (LandManagementModule.cs 1241) asks for, pinned by an
+        /// observation rather than by the constant under test.
+        #[serde(rename = "landDivideJoin")]
+        land_divide_join: u64,
         users: Users,
         settings: Settings,
         cases: Vec<Row>,
@@ -1301,6 +1307,18 @@ mod tests {
             fixture.cases.len() >= 28,
             "the fixture carries {} cases",
             fixture.cases.len()
+        );
+        // The bit the powers table names, read out of the assembly it comes
+        // from rather than restated here. The two group cases carry the same
+        // fact — a member holding 32768 is admitted and one holding 16384 is
+        // refused, and the pin's gate asks for the enum's own bit, so the
+        // requested mask is a subset of 32768 that is not a subset of 16384,
+        // which leaves 32768 — but those cases were written from the constant,
+        // so this is the assertion that would notice a wrong one.
+        assert_eq!(
+            powers::LAND_DIVIDE_JOIN,
+            fixture.land_divide_join,
+            "the powers table's LandDivideJoin bit"
         );
         for row in &fixture.cases {
             check_case(&fixture, row);

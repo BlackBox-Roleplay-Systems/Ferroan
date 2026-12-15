@@ -12,7 +12,7 @@ Two clients are seated per case, the actor and a stranger, so the overlay's per-
 
 Each record carries the input and what the pin observed: whether a new parcel is in `m_landList`, the last local id, the exception the call threw and its message, every stored parcel's fields, the cell map, and the two sends above. The cell map — `m_landIDList`, one local id per 4 m cell — is recorded run-length encoded in row-major order as `[local id, count]` pairs: 4,096 cells a case as rows would be a dump, and the encoding keeps every cell, so a difference still localises to a run. The box's Z is zero on every parcel because `FixtureScene` loads no `Heightmap`, which is the pin's own answer at 1306-1309 and 1324-1327.
 
-The head records the region's `ObjectCapacity` beside the region size, read off the first case's own `RegionInfo` rather than repeated: no case sets it, and both prim counts the recording carries scale by it (`LandObject.cs` 448, 453-454, 473, 478-479).
+The head records the region's `ObjectCapacity` beside the region size, read off the first case's own `RegionInfo` rather than repeated: no case sets it, and both prim counts the recording carries scale by it (`LandObject.cs` 448, 453-454, 473, 478-479). It also records `landDivideJoin`, `(ulong)GroupPowers.LandDivideJoin` read off the `UtopiaSkye.OpenMetaverse` assembly — the enum is not in the pin's source — which `every_case_matches_the_pin` asserts equal to `powers::LAND_DIVIDE_JOIN`.
 
 The 28 cases and their design are listed in the fixture's README; `docs/found/Q649.md` records what the observations settled.
 

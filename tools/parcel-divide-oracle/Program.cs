@@ -443,7 +443,7 @@ static class Program
 
         // What SendLandUpdateToClient (995-999) sends for each stored parcel:
         // SendLandProperties(0, false, 0, client). The two calls the method
-        // makes are at 1316 (the new parcel) and 1317 (the parent), and both
+        // makes are at 1320 (the new parcel) and 1321 (the parent), and both
         // reach this same call through SendLandUpdateToAvatarsOverMe. It is
         // made here rather than observed there because the avatar loop has no
         // root to walk; the arguments it records are the parcel's and the
@@ -717,6 +717,15 @@ static class Program
                 revision = args[3],
                 regionSize = RegionSize,
                 objectCapacity = ObjectCapacity,
+                // The bit Subdivide asks CanEditParcelProperties for (1241),
+                // read out of OpenMetaverse.GroupPowers. The enum is not in
+                // the pin's source; it lives in the UtopiaSkye.OpenMetaverse
+                // 1.2.9 assembly this project resolves. The two group cases
+                // discriminate the bit too — one holding it is admitted and
+                // one holding 16384 is refused — but this is the reading, so a
+                // wrong constant reddens the replay directly instead of
+                // through a case chosen from it.
+                landDivideJoin = (ulong)GroupPowers.LandDivideJoin,
                 users = new
                 {
                     scope = Scope.ToString(),

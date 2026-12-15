@@ -61,12 +61,15 @@ parcel. Its arguments are the parcel's and the region's, not the client's, so
 one client answers for both.
 
 The file's head carries the revision, the region size, the region's
-`ObjectCapacity`, the ids the cases and the two recording clients name
+`ObjectCapacity`, the power bit the assembly names (`landDivideJoin`), the ids
+the cases and the two recording clients name
 (`users`) and the five permission settings every case runs under (`settings`).
 The settings and the capacity are read from the oracle's own defaults and from
 the first case's `RegionInfo` rather than repeated: `IsGridAdministrator`
 (`PermissionsModule.cs` 641-660) and the mode fold read the five, no case
-overrides them, and both prim counts scale by the capacity.
+overrides them, and both prim counts scale by the capacity. `landDivideJoin` is
+read off `OpenMetaverse.GroupPowers` itself, the enum not being in the pin's
+source, and the replay asserts `powers::LAND_DIVIDE_JOIN` equals it.
 
 Two recording clients are seated in the scene's `ClientManager` for every case,
 so `ForEachClient(SendParcelOverlay)` (1322) runs for real and the overlay's
@@ -130,8 +133,14 @@ records four packets per client.
   never fires and cases 20 and 22 are refused by the second gate. Cases 21 and
   23 pass both — an estate manager who owns the parcel, and an administrator.
   Case 24 is the same second gate refusing a stranger with the setting on.
-- Cases 25-26 are the `LandDivideJoin` bit (32768) on a group-owned parcel: a
-  member holding it is admitted and a member holding another power is not.
+- Cases 25-26 are the `LandDivideJoin` bit on a group-owned parcel: a
+  member holding it is admitted and a member holding another power is not. The
+  pair discriminates the bit rather than restating it — the two inputs differ in
+  `id` and `powers` alone, the pin asks for `GroupPowers.LandDivideJoin`
+  itself (1241), and `IsGroupMember` answers an asked power only when the held
+  mask carries every asked bit, so the requested mask is a subset of the
+  admitted 32768 and not of the refused 16384, which leaves 32768. The head's
+  `landDivideJoin` reads the same value off the assembly.
   P5.30 (Q752) owns the bit's closing evidence; these two record what the pin
   answers today. Case 25 is also the one stored case whose parcel is group
   owned, so `SendParcelOverlay`'s group term — 1479, which reads

@@ -2,6 +2,7 @@
   "revision": "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
   "regionSize": 256,
   "objectCapacity": 15000,
+  "landDivideJoin": 32768,
   "users": {
     "scope": "00000000-0000-4000-8000-00000005c0be",
     "estateOwner": "00000000-0000-4000-8000-0000000000e1",

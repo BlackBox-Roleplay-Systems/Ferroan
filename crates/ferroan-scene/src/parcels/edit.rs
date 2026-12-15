@@ -100,13 +100,15 @@ pub mod flags {
 
 /// `GroupPowers` (OpenMetaverse `GroupPowers`), the powers these methods ask
 /// for. The values are read out of the `UtopiaSkye.OpenMetaverse` 1.2.9
-/// assembly the pin ships, as [`flags`] is.
+/// assembly the oracles resolve, as [`flags`] is.
 pub mod powers {
     pub const FIND_PLACES: u64 = 131072;
     /// `LandDivideJoin`, which `Subdivide` (LandManagementModule.cs 1241) and
-    /// `Join` (1384) ask `CanEditParcelProperties` for. Q649 (P5.2) reads it;
-    /// the bit's own closing evidence — a member whose role lacks it is
-    /// refused — is P5.30 (Q752).
+    /// `Join` (1384) ask `CanEditParcelProperties` for. Q649 (P5.2) reads it,
+    /// and the divide's oracle now records the assembly's own value as the
+    /// fixture's `landDivideJoin`, which `parcels/divide.rs`' replay asserts
+    /// equal to this constant; the bit's own closing evidence — a member whose
+    /// role lacks it is refused — is P5.30 (Q752).
     pub const LAND_DIVIDE_JOIN: u64 = 32768;
     pub const LAND_CHANGE_IDENTITY: u64 = 262144;
     pub const SET_LANDING_POINT: u64 = 524288;
