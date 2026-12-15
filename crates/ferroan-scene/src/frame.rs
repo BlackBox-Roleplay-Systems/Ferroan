@@ -39273,9 +39273,11 @@ mod tests {
         // `estateflags fresh` row measures this word at 336756774 and the
         // region word at 335544326, which
         // `region_info::tests::the_estate_word_is_the_measured_one_and_not_the_region_word`
-        // pins by number.
+        // pins by number. Recomputing the expected value with
+        // `model.estate_flags()` would compare the packet against the method
+        // that fills it and could not see a wrong word; the literal is the
+        // fixture's own, and the contrast below is the region's.
         assert_eq!(floater_text(params, 3), "336756774");
-        assert_eq!(floater_text(params, 3), model.estate_flags().to_string());
         assert_ne!(
             floater_text(params, 3),
             model.region_flags().to_string(),
