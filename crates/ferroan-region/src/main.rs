@@ -1578,11 +1578,28 @@ async fn load_environment_module(
                 ferroan_scene::ObjectStoreKind::Mysql => ferroan_db::Backend::Mysql,
                 ferroan_scene::ObjectStoreKind::Postgres => ferroan_db::Backend::Postgres,
             };
-            Some(
-                ferroan_db::Pool::open(backend, &store.connection, &["RegionStore"])
-                    .await
-                    .map_err(|error| RunError::Settings(error.to_string()))?,
-            )
+            // SQLite, as `open_region_settings` and the terrain load do: a
+            // missing file stores nothing, and the pool never creates one
+            // (`create_if_missing(false)`), so the module reads no stored row
+            // and runs fresh — the shape an absent store takes. The
+            // console-forms harness deletes the file between its two runs, and
+            // failing the start there hid the module behind a store the rest
+            // of the startup already treats as empty. Every other open
+            // failure — permissions, a wrong schema, a remote store down —
+            // stays fatal.
+            let missing = store.kind == ferroan_scene::ObjectStoreKind::Sqlite
+                && !ferroan_db::sqlite_filename(&store.connection)
+                    .map_err(|error| RunError::Settings(error.to_string()))?
+                    .exists();
+            if missing {
+                None
+            } else {
+                Some(
+                    ferroan_db::Pool::open(backend, &store.connection, &["RegionStore"])
+                        .await
+                        .map_err(|error| RunError::Settings(error.to_string()))?,
+                )
+            }
         }
         None => None,
     };
@@ -5236,6 +5253,38 @@ mod tests {
         assert!(absent.enabled());
         assert!(absent.region_environment().is_none());
         assert_eq!(absent.region_environment_version(), -1);
+    }
+
+    /// A missing SQLite file stores nothing, so the module runs fresh instead
+    /// of failing the start: the pool never creates the file
+    /// (`create_if_missing(false)`), and the console-forms harness deletes it
+    /// between its two runs — PR #767's CI failure, where the region exited
+    /// before `INITIALIZATION COMPLETE` while the settings, terrain and parcel
+    /// loads around it already treated the same missing file as empty. The
+    /// shape is the one an absent store takes: the module stays enabled, the
+    /// default resolves through the null-asset branch, and no stored row
+    /// applies. Every other open failure stays fatal — the test above holds
+    /// the file-present path.
+    #[tokio::test]
+    async fn a_missing_sqlite_file_leaves_the_environment_fresh() {
+        let dir = ferroan_testkit::TempDir::new("ferroan-region-env-missing");
+        let path = dir.path().join("settings.db");
+        assert!(!path.exists());
+        let config = environment_test_config(
+            &path,
+            "[ClientStack.LindenCaps]\nCap_EnvironmentSettings=localhost\n",
+        );
+        assert_eq!(
+            config.object_store.as_ref().map(|store| store.kind),
+            Some(ferroan_scene::ObjectStoreKind::Sqlite)
+        );
+        let module = load_environment_module(&config).await.unwrap();
+        assert!(module.enabled());
+        let default = module.default_environment().expect("the default resolved");
+        assert_eq!(default.day_length, 14400);
+        assert_eq!(default.day_offset, 57600);
+        assert!(module.region_environment().is_none());
+        assert_eq!(module.region_environment_version(), -1);
     }
 
     /// The cap gate (76-92): without the `[ClientStack.LindenCaps]` section
