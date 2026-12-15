@@ -655,10 +655,16 @@ async fn a_view_child_and_a_child_complete_movement_fire_the_arrival_listener() 
 
 /// A full listener channel drops the event and the packet loop moves on: the
 /// listener's fetch consumes the stored set, so a firing queued behind an
-/// in-flight one would find the list empty anyway.
+/// in-flight one would find the list empty anyway. The dropped firing is the
+/// bound hit, so its readout reports the channel's configured depth — the
+/// bound the `docs/LIMITS.md` row names — and not the live remaining
+/// capacity, which is 0 at the instant the full send failed. A channel whose
+/// receiver is gone is closed rather than full: its drop is not a bound hit
+/// and reports nothing. Both phases live in one test because the counter is
+/// process-global and no other test in this binary raises the id.
 #[tokio::test]
 async fn a_full_listener_channel_drops_without_stalling_the_packet_loop() {
-    let (tx, mut rx) = mpsc::channel(1);
+    let (tx, mut rx) = mpsc::channel(4);
     let arrival = ArrivalConfig {
         movement: Some(tx),
         ..ArrivalConfig::default()
@@ -666,24 +672,60 @@ async fn a_full_listener_channel_drops_without_stalling_the_packet_loop() {
     let mut state = State::new(HandshakeConfig::for_region(identity().region_id), arrival);
     let io = RecordedIo::default();
     connect(&mut state, &io).await;
-    for sequence in [2, 3] {
+    // Five firings on the depth-4 channel: the first four queue, the fifth
+    // is dropped, and the packet loop never waits on the listener.
+    for sequence in [2, 3, 4, 5, 6] {
         state
             .handle(&io, peer(), &identity(), &wire(&movement(), sequence), 0)
             .await
             .unwrap();
     }
-    assert_eq!(rx.try_recv(), Ok(MovementComplete));
+    for _ in 0..4 {
+        assert_eq!(rx.try_recv(), Ok(MovementComplete));
+    }
     assert!(matches!(
         rx.try_recv(),
         Err(mpsc::error::TryRecvError::Empty)
     ));
     assert!(state.arrived);
-    // The drop is a bound, so it leaves a readout (`docs/LIMITS.md`).
+    // The drop is a bound, so it leaves a readout (`docs/LIMITS.md`) with
+    // the configured depth as the bound and one past it as the value.
+    let report = ferroan_diag::render();
+    assert!(
+        report.contains(
+            "limit region.movement-listener hard drop configured=4 observed=5 route=movement"
+        ),
+        "the dropped firing reported the configured depth, not the live capacity: {report}"
+    );
     assert!(
         ferroan_diag::metrics().lines().any(|line| line.starts_with(
             "ferroan_limit_hits_total{limit=\"region.movement-listener\",action=\"drop\"}"
         )),
         "the dropped firing reported its limit"
+    );
+    // The receiver is gone: the next firing fails closed, which is not the
+    // bound, so the counter stands still.
+    drop(rx);
+    let hits = || {
+        ferroan_diag::metrics()
+            .lines()
+            .find_map(|line| {
+                line.strip_prefix(
+                    "ferroan_limit_hits_total{limit=\"region.movement-listener\",action=\"drop\"} ",
+                )
+                .and_then(|count| count.parse::<u64>().ok())
+            })
+            .expect("the full channel's drop was counted above")
+    };
+    let before = hits();
+    state
+        .handle(&io, peer(), &identity(), &wire(&movement(), 7), 0)
+        .await
+        .unwrap();
+    assert_eq!(
+        hits(),
+        before,
+        "a closed listener is gone, not full: its drop is not a bound hit"
     );
 }
 

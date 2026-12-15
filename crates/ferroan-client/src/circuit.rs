@@ -2366,12 +2366,19 @@ impl State {
                 // fetch consumes the stored set, so the firings that would
                 // queue behind an in-flight one would find the list empty
                 // anyway (`OfflineIMService.cs` 116–117), and the first firing
-                // cannot be dropped because the channel starts empty. The drop
-                // carries the `region.movement-listener` readout.
+                // cannot be dropped because the channel starts empty. Only a
+                // full channel is the bound the `docs/LIMITS.md` row names, and
+                // only its drop carries the `region.movement-listener`
+                // readout: the channel's configured depth as the bound and one
+                // past it as the value, because `Sender::capacity` is the
+                // remaining capacity and reads 0 at the instant the full send
+                // failed. A closed channel's listener is gone rather than
+                // full, its drop is not a bound hit, and nothing is reported.
                 if let Some(listener) = self.arrival.movement.as_ref()
-                    && listener.try_send(MovementComplete).is_err()
+                    && let Err(mpsc::error::TrySendError::Full(_)) =
+                        listener.try_send(MovementComplete)
                 {
-                    let configured = listener.capacity() as u64;
+                    let configured = listener.max_capacity() as u64;
                     ferroan_diag::drop_bound(
                         REGION_MOVEMENT_LISTENER,
                         Kind::Hard,
