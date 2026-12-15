@@ -33,8 +33,8 @@
 //!   grid-fitted advances, which are integers: "Hello" at 14 answers 37 where
 //!   the unhinted sum is 35.48535. On the FreeType path a hinted glyph's
 //!   advance is the 26.6 value `FT_MulFix` rounds and then Skia's rounding of
-//!   that value to a whole pixel; [`hinted_advance`] does both steps, half
-//!   away from zero at each. The first step is the one a single rounding of
+//!   that value to a whole pixel; [`hinted_advance`] does both steps, rounding
+//!   a half upward at each. The first step is the one a single rounding of
 //!   the scaled advance misses: it quantises to a 64th of a pixel before the
 //!   pixel rounding, so an advance landing within a 128th below a half pixel
 //!   is lifted onto the half and then up. `c` at 10 scales to 5.498046875,
@@ -135,9 +135,16 @@ impl TextFont {
 /// Skia's hinted `MeasureText` sums per-glyph grid-fitted advances, and on the
 /// FreeType path a hinted glyph's advance is the 26.6 value `FT_MulFix` rounds
 /// and then Skia's rounding of that value to a whole pixel. Both steps round a
-/// half upward, which over the non-negative values this reaches — a positive
-/// size, a non-negative advance and a positive `units_per_em` — is the same as
-/// rounding it away from zero:
+/// half upward, which is also half away from zero here, because nothing
+/// negative reaches them: the advance is the font's `hmtx` `advanceWidth`, a
+/// `uint16` the OpenType spec defines and `ttf-parser` types `u16` —
+/// `Face::glyph_hor_advance` answers `Option<u16>` with or without its
+/// `variable-fonts` feature — which `ab_glyph` converts with
+/// `unwrap_or_default`, so it answers `0.0` through `65535.0` and is never
+/// negative and never NaN; the size is positive by [`string_size`]'s guard; and
+/// `units_per_em` is checked positive in [`load_text_font`]. The measurement
+/// behind the rule is over that whole domain rather than a positive subset of
+/// it:
 ///
 /// ```text
 /// fixed  = round_half_up(advance × size × 64 / units_per_em)
@@ -306,7 +313,7 @@ mod tests {
         // Where the two roundings agree the rule is the ordinary one: `A` at
         // 14 is 9.5771484375 → 612.9375 → 613 → 9.578125 → 10.
         assert_eq!(hinted_advance(1401.0, 14.0, 2048.0), 10.0);
-        // The second step rounds half away from zero, not half to even: `*` at
+        // The second step rounds a half upward, not half to even: `*` at
         // 1 is 0.5 → 32 → 0.5 → 1, where rounding 0.5 to even answers 0.
         assert_eq!(hinted_advance(1024.0, 1.0, 2048.0), 1.0);
         // And it is neither a ceiling nor a floor. `O` at 14 is 11.01953125,
