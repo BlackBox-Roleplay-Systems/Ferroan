@@ -4,6 +4,10 @@ on:
   push:
     branches: [main]
   pull_request:
+  # A queued batch for main runs the same required checks on its merge
+  # commit; without this trigger the merge queue would hang.
+  merge_group:
+    types: [checks_requested]
   schedule:
     # Nightly: the only automatic macOS run (see checks-macos).
     - cron: "41 6 * * *"
@@ -39,7 +43,7 @@ jobs:
         id: scope
         env:
           EVENT_NAME: ${{ github.event_name }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
         run: cargo xtask ci scope
 
   checks-windows:
@@ -137,7 +141,7 @@ jobs:
         id: scope
         env:
           EVENT_NAME: ${{ github.event_name }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
         run: cargo xtask ci scope
       - name: Load Tranquillity schemas
         if: steps.scope.outputs.docs_only != 'true'

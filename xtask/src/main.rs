@@ -1243,6 +1243,25 @@ mod tests {
         assert!(macos.contains(
             "if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'"
         ));
+        // A queued batch for main runs the same required checks on its merge
+        // commit: both workflows trigger on merge_group, and the scope steps
+        // take the batch base when there is no pull request base. The macOS
+        // check stays skipped and reported as passed on a batch, so the
+        // queue is not blocked.
+        for workflow in [&live, &ci] {
+            assert!(workflow.contains("merge_group:"));
+            assert!(workflow.contains("types: [checks_requested]"));
+        }
+        assert_eq!(
+            ci.matches("github.event.pull_request.base.sha || github.event.merge_group.base_sha")
+                .count(),
+            2
+        );
+        assert_eq!(
+            live.matches("github.event.pull_request.base.sha || github.event.merge_group.base_sha")
+                .count(),
+            1
+        );
         assert_eq!(live.matches("cargo xtask docker smoke").count(), 2);
         assert_eq!(
             live.matches("name: Build images and smoke the example grid")

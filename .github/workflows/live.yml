@@ -3,6 +3,10 @@ name: Live harness
 on:
   # Every pull request: main requires this check before a merge.
   pull_request:
+  # A queued batch for main runs the same required check on its merge
+  # commit; without this trigger the merge queue would hang.
+  merge_group:
+    types: [checks_requested]
   schedule:
     - cron: "17 6 * * *"
   workflow_dispatch:
@@ -45,7 +49,7 @@ jobs:
         id: scope
         env:
           EVENT_NAME: ${{ github.event_name }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
         run: cargo xtask ci scope
 
   scenarios:
