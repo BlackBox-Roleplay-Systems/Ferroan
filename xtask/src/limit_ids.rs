@@ -1,8 +1,11 @@
 // Copyright (c) 2026 Ferroan contributors
 // SPDX-License-Identifier: MIT
 
-//! `docs/LIMITS.md` must list every id in `catalog.rs`, and each const must be
-//! named from a Rust file outside `ferroan-diag`.
+//! `docs/limits/` holds one file per limit id: every id in
+//! `catalog.rs` has a `docs/limits/<id>.md`, every file there holds a row
+//! for its own id and no other, and each const must be named from a Rust
+//! file outside `ferroan-diag` (D-Q790 moved the rows out of `LIMITS.md`,
+//! which keeps the prose and points at the folder).
 
 use std::fs;
 use std::path::Path;
@@ -11,7 +14,7 @@ const SKIP: &[&str] = &[".git", "target", ".scratch"];
 
 pub(crate) fn check(root: &Path) -> bool {
     let catalog = root.join("crates/ferroan-diag/src/catalog.rs");
-    let docs = root.join("docs/LIMITS.md");
+    let dir = root.join("docs/limits");
     let consts = match fs::read_to_string(&catalog) {
         Ok(text) => parse_consts(&text),
         Err(error) => {
@@ -19,24 +22,63 @@ pub(crate) fn check(root: &Path) -> bool {
             return false;
         }
     };
-    let listed = match fs::read_to_string(&docs) {
-        Ok(text) => parse_table(&text),
+    let mut problems = Vec::new();
+    let mut listed = Vec::new();
+    let mut files = Vec::new();
+    match fs::read_dir(&dir) {
+        Ok(entries) => {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    problems.push(format!(
+                        "docs/limits holds the directory {}; limit entries are files",
+                        path.display()
+                    ));
+                } else if path.extension().is_some_and(|ext| ext == "md") {
+                    files.push(path);
+                } else {
+                    problems.push(format!(
+                        "docs/limits holds the stale file {}",
+                        path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()
+                    ));
+                }
+            }
+        }
         Err(error) => {
-            eprintln!("limits: could not read {}: {error}", docs.display());
+            eprintln!("limits: could not read {}: {error}", dir.display());
             return false;
         }
-    };
-    let mut problems = Vec::new();
+    }
+    files.sort();
+    for path in &files {
+        let stem = path
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let text = match fs::read_to_string(path) {
+            Ok(text) => text,
+            Err(error) => {
+                problems.push(format!("docs/limits/{stem}.md is unreadable: {error}"));
+                continue;
+            }
+        };
+        let ids = parse_table(&text);
+        if ids.is_empty() || ids.iter().any(|id| *id != stem) {
+            problems.push(format!(
+                "docs/limits/{stem}.md does not hold a row for `{stem}`"
+            ));
+            continue;
+        }
+        listed.push(stem);
+    }
     for (name, id) in &consts {
         if !listed.iter().any(|row| row == id) {
-            problems.push(format!("`{id}` ({name}) is missing from docs/LIMITS.md"));
+            problems.push(format!("`{id}` ({name}) has no docs/limits/{id}.md"));
         }
     }
     for id in &listed {
         if !consts.iter().any(|(_, const_id)| const_id == id) {
-            problems.push(format!(
-                "docs/LIMITS.md lists `{id}`, which is not in catalog.rs"
-            ));
+            problems.push(format!("docs/limits/{id}.md is stale: `{id}` is not in catalog.rs"));
         }
     }
     let mut sources = Vec::new();
@@ -77,6 +119,7 @@ fn parse_consts(text: &str) -> Vec<(String, String)> {
     rows
 }
 
+/// The back-quoted first cells of every table row in one entry file.
 fn parse_table(text: &str) -> Vec<String> {
     let mut rows = Vec::new();
     for line in text.lines() {
@@ -145,4 +188,30 @@ fn contains_ident(text: &str, name: &str) -> bool {
 
 fn is_ident(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || byte == b'_'
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_the_ids_of_one_entry_file() {
+        let text = "# `http.post-body`\n\n| id | value |\n| --- | --- |\n| `http.post-body` | 1 MiB |\n";
+        assert_eq!(parse_table(text), vec!["http.post-body".to_owned()]);
+    }
+
+    #[test]
+    fn parses_consts_of_the_catalog() {
+        let text = "pub const POST_BODY: &str = \"http.post-body\";\npub const OTHER: u32 = 1;\n";
+        assert_eq!(
+            parse_consts(text),
+            vec![("POST_BODY".to_owned(), "http.post-body".to_owned())]
+        );
+    }
+
+    #[test]
+    fn the_tree_holds_one_file_per_catalog_id() {
+        // The real invariant: `check` passes on this tree.
+        assert!(check(&crate::repo_root()));
+    }
 }

@@ -1,0 +1,5 @@
+# `yengine.migrate-items`
+
+| id | value | where | soft or hard | configurable | C# at the pin |
+| --- | --- | --- | --- | --- | --- |
+| `yengine.migrate-items` | 1,048,576 values | `crates/ferroan-scripting/src/codec.rs`, `crates/ferroan-scripting/src/write.rs` | hard | no | `list.Size` charges `IntPtr.Size` bytes per entry (`LSL_Types.cs` 825), 8 on 64-bit. The default `ScriptHeapSize` is 1024 KiB (`XMREngine.cs` 219). A list of shared strings costs 8 heap bytes and 2 codec values per entry, so about 262,144 values fit, and the previous 65,536 cap refused that list. An array length is an `int`. A length greater than the unread bytes is refused, because each element is at least one tag, and that refusal is not this cap. The running total of values is capped at 1,048,576. The writer counts the same values: each slot tag, each element, a key's inner value, string or null, and a list's data array, so a blob at the cap on write is at the cap on read. `UpdateArraysHeapUse` (`XMRInstAbstract.cs` 504–508) is not applied. |

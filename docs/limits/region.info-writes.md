@@ -1,0 +1,5 @@
+# `region.info-writes`
+
+| id | value | where | soft or hard | configurable | C# at the pin |
+| --- | --- | --- | --- | --- | --- |
+| `region.info-writes` | 16 queued writes | `crates/ferroan-region/src/region_info_write.rs` | hard | no | No matching C# bound on either write path: the `DispatchRegionInfo` cap writes synchronously on its HTTP thread (`BunchOfCaps.cs` 231–232 registers the POST handler; `DispatchRegionInfo.cs` 13–43), and the (260) `setregioninfo` method runs on the client's own 5000-job packet queue (`LLClientView.cs` 555 and 8641; `JobEngine.cs` 182–216 drops a job when that queue is full). Ferroan serializes both paths through one worker that owns the stored row's read-modify-write and the `RegionInfo` fan-out, and bounds its queue at 16: the cap path answers 500 and reports here when it is full, the (260) post drops its job and reports here. The pin's packet queue is per client; this bound is per region because both paths meet at one worker. Estate writes are human-driven, so 16 queued writes means the frame thread is not answering, and the refusal is the honest readout. |
