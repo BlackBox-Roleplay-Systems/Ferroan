@@ -345,7 +345,15 @@ public static class Program
     /// The two gate calls at the delta's doors, in the three worlds: the
     /// outer gate (`LLClientView.cs` 11149, ownerCommand false) and the
     /// owner-only gate (`EstateManagementModule.cs` 1206, ownerCommand
-    /// true).
+    /// true). Each world's rows ask in the seeded estate state: the delta
+    /// cases leave whatever list their last commit produced, the outer gate
+    /// reads the manager list through IsEstateManager (CanIssueEstateCommand,
+    /// PermissionsModule.cs 1548-1560), and the Rust replay rebuilds every
+    /// gate from the seeded pair, so the reset makes the recording state
+    /// what the replay reconstructs. The answers are the same either way
+    /// today: the owner-only gate reads only IsEstateOwner, and the manager
+    /// rows' membership does not change. The regenerated rows are
+    /// byte-identical to the committed fixture.
     static void GateCases(List<string> cases, World enforce, World bypass, World nomodule)
     {
         (string World, World Run)[] worlds =
@@ -358,6 +366,8 @@ public static class Program
         };
         foreach ((string world, World run) in worlds)
         {
+            run.Scene.RegionInfo.EstateSettings.EstateOwner = OwnerId;
+            run.Scene.RegionInfo.EstateSettings.EstateManagers = new[] { ManagerId };
             foreach ((string name, UUID actor) in actors)
             {
                 bool outer = run.Scene.Permissions.CanIssueEstateCommand(actor, false);
