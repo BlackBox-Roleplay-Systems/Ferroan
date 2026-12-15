@@ -294,12 +294,16 @@ impl GridUserClient {
 
     /// `GetGridUserInfo`'s `Home*` fields, the read
     /// `EntityTransferModule.TeleportHome` makes (1722) with
-    /// `GridUserServicesConnector.GetGridUserInfo` (150-161). The same
-    /// request and the same leniency as [`Self::location`]: a cell the pin's
-    /// `UUID.TryParse` / `Vector3.TryParse` refuses (IGridUserService.cs
-    /// 58-63) leaves the field at zero, and a reply with no `result` map is
-    /// the connector's null, which the module answers "Your home region not
-    /// found" (1728).
+    /// `GridUserServicesConnector.GetGridUserInfo` (150-161). The request
+    /// is the one [`Self::location`] makes, and a reply with no `result`
+    /// map is the connector's null, which the module answers "Your home
+    /// region not found" (1728). A cell the pin's `TryParse` refuses
+    /// (IGridUserService.cs 58-63) leaves the field at zero. The region
+    /// cell reads through [`ferroan_scene::omv_uuid`], the acceptance of
+    /// the `UUID.TryParse` the constructor calls on it (58-59): ASCII
+    /// space padding reads with its id, and a tab, braced or `urn:uuid:`
+    /// spelling stays at zero — the rule [`image`] reads the sibling
+    /// texture cells through.
     pub async fn home(&self, agent_id: Uuid) -> Result<Option<GridUserHome>, GridError> {
         let mut fields = service_fields("getgriduserinfo");
         fields.insert("UserID".into(), Field::Str(agent_id.to_string()));
@@ -312,7 +316,7 @@ impl GridUserClient {
             _ => "",
         };
         Ok(Some(GridUserHome {
-            region_id: text("HomeRegionID").parse().unwrap_or(Uuid::nil()),
+            region_id: ferroan_scene::omv_uuid(text("HomeRegionID")),
             position: parse_vector(text("HomePosition")).unwrap_or([0.; 3]),
             look_at: parse_vector(text("HomeLookAt")).unwrap_or([0.; 3]),
         }))
@@ -2217,7 +2221,30 @@ mod tests {
         let mut missing = FieldMap::new();
         missing.insert("result".to_owned(), Field::Str("null".to_owned()));
         let missing_xml = ferroan_http::build_xml_response(&missing).unwrap();
-        let bodies = Arc::new(Mutex::new(vec![ok_xml, missing_xml]));
+        // The `HomeRegionID` cell under the pin's `UUID.TryParse`
+        // (IGridUserService.cs 58-59) in the three spellings that tell the
+        // rule apart: the braced and `urn:uuid:` cells are ones it refuses,
+        // and ASCII space padding is one it trims — the tab probe in
+        // tools/grid-oracle/MysqlCross.cs measures the padding, and a tab
+        // fails like the garbage cell. The same acceptance `image()` reads
+        // the sibling texture cells through.
+        let row_xml = |home_region_id: &str| {
+            let mut info = FieldMap::new();
+            info.insert(
+                "HomeRegionID".to_owned(),
+                Field::Str(home_region_id.to_owned()),
+            );
+            let mut map = FieldMap::new();
+            map.insert("result".to_owned(), Field::Map(info));
+            ferroan_http::build_xml_response(&map).unwrap()
+        };
+        let bodies = Arc::new(Mutex::new(vec![
+            ok_xml,
+            row_xml("{00000000-0000-4000-8000-000000000003}"),
+            row_xml("urn:uuid:00000000-0000-4000-8000-000000000003"),
+            row_xml("  00000000-0000-4000-8000-000000000003  "),
+            missing_xml,
+        ]));
         let queued = Arc::clone(&bodies);
         let app = axum::Router::new().fallback(move |uri: axum::http::Uri, body: String| {
             *recorded.lock().unwrap() = format!("{} {body}", uri.path());
@@ -2251,6 +2278,27 @@ mod tests {
         );
         assert_eq!(home.position, [128., 256., 30.]);
         assert_eq!(home.look_at, [0.; 3]);
+        // The refused spellings leave the cell at zero — the "Home set not"
+        // leg the module answers (1738).
+        assert_eq!(
+            client.home(agent).await.unwrap().unwrap().region_id,
+            Uuid::nil(),
+            "a braced cell reads zero"
+        );
+        assert_eq!(
+            client.home(agent).await.unwrap().unwrap().region_id,
+            Uuid::nil(),
+            "a `urn:uuid:` cell reads zero"
+        );
+        // The padding is what `UUID.TryParse` trims and what a bare
+        // `Uuid::parse_str` refuses: the padded cell reads with its real
+        // id, and that is the difference between the two rules.
+        assert_eq!(
+            client.home(agent).await.unwrap().unwrap().region_id,
+            "00000000-0000-4000-8000-000000000003"
+                .parse::<Uuid>()
+                .unwrap()
+        );
         assert!(client.home(agent).await.unwrap().is_none());
         serving.abort();
     }
