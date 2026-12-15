@@ -33825,6 +33825,181 @@ mod tests {
         );
     }
 
+    /// Q635: the five movement doors answer back through the frame thread, as
+    /// the region's callers will drive them. `the_frame_thread_runs_a_whole_bot_life`
+    /// holds this shape for the four session doors and the movement scenarios
+    /// call `answer` directly with these same `Request` values, so what only
+    /// this one covers is the door itself: a door that posted another variant,
+    /// swapped the bot and the caller, or dropped its reply fails here and
+    /// nowhere else. The record is read back through the session's own door
+    /// (`bot_state`), so every assertion runs on what the frame thread stored
+    /// and not on what the test passed in.
+    ///
+    /// The wander's point is drawn, so this asserts the box's shape and the
+    /// path's length and no coordinate; the origin stands a hundred metres from
+    /// the seat, so no poll inside the test can find the bot arrived or past
+    /// the teleport bound. The rotation door has no door to read its write back
+    /// through — the pose is not part of the session's record — and the
+    /// movement fixture's rotation stage reads it off the seat instead.
+    #[test]
+    fn the_frame_thread_runs_a_whole_bot_movement_life() {
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let owner = Uuid::from_u128(63520);
+        let stranger = Uuid::from_u128(63521);
+        login(&frame, owner, pose_at([128.0, 128.0, 25.0]));
+        let bot = frame
+            .create_bot(bot_input(owner, Uuid::nil(), "Winter", true))
+            .unwrap()
+            .blocking_wait()
+            .unwrap()
+            .expect("the create through the door");
+        let state = |frame: &TerrainFrame| {
+            frame
+                .bot_state(bot)
+                .unwrap()
+                .blocking_wait()
+                .unwrap()
+                .expect("the record through the door")
+        };
+
+        // `WanderWithin` (1311–1337): the stop ran, the flag and the box are
+        // stored, the options are at their defaults and the bot is sent at the
+        // drawn point.
+        let origin = [200.0, 200.0, 25.0];
+        let distances = [10.0, 10.0, 0.0];
+        assert!(
+            frame
+                .wander_within(bot, origin, distances, Default::default(), owner)
+                .unwrap()
+                .blocking_wait()
+                .unwrap(),
+            "the owner's wander is admitted (1314–1315)"
+        );
+        let record = state(&frame);
+        assert!(record.is_wandering, "1319 marks the record wandering");
+        assert_eq!(record.wander_origin, origin, "1320 stores the origin");
+        assert_eq!(record.wander_distances, distances, "1321 stores the box");
+        assert!(
+            matches!(record.wander_mode, crate::bot::TravelMode::Walk),
+            "1327–1331's default with no options at their keys"
+        );
+        assert_eq!(record.wander_wait, 0.0, "1328's default wait");
+        assert_eq!(
+            record.nav_points.as_ref().map(|points| points.len()),
+            Some(1),
+            "1361–1367's one point, no wait node at the default"
+        );
+        assert!(record.nav_in_flight, "1336 sends the bot at the point");
+
+        // `PauseBotMovement` (1270–1278): the flag goes up and the waypoints,
+        // the index and the in-flight flag stay — the row's "pause and resume
+        // leave the waypoints in place".
+        let points = record.nav_points.clone();
+        let index = record.nav_index;
+        assert!(
+            frame
+                .pause_bot_movement(bot, owner)
+                .unwrap()
+                .blocking_wait()
+                .unwrap(),
+            "the owner's pause is admitted"
+        );
+        let record = state(&frame);
+        assert!(record.movement_paused, "1274 sets the flag");
+        assert_eq!(
+            record.nav_points.as_ref(),
+            points.as_ref(),
+            "1274–1277 leave the waypoints in place"
+        );
+        assert_eq!(record.nav_index, index, "1274–1277 leave the index");
+        assert!(record.nav_in_flight, "1274–1277 leave the bot in flight");
+
+        // `ResumeBotMovement` (1280–1298): the flag comes down and the move in
+        // flight goes on toward its stored point.
+        assert!(
+            frame
+                .resume_bot_movement(bot, owner)
+                .unwrap()
+                .blocking_wait()
+                .unwrap(),
+            "the owner's resume is admitted"
+        );
+        let record = state(&frame);
+        assert!(!record.movement_paused, "1284 clears the flag");
+        assert!(record.nav_in_flight, "1289–1295 leave the bot in flight");
+        assert_eq!(record.nav_index, index, "1291–1294 re-send the same node");
+
+        // `SetBotSpeed` (1300–1309): the record's multiplier. The presence's
+        // own field is what the move's speed product reads, and the fixture's
+        // speed stage records it beside this one.
+        assert!(
+            frame
+                .set_bot_speed(bot, 2.5, owner)
+                .unwrap()
+                .blocking_wait()
+                .unwrap(),
+            "the owner's speed is admitted"
+        );
+        assert_eq!(state(&frame).speed_multiplier, 2.5, "1304 stores the speed");
+
+        // `SetBotRotation` (1397–1405): the door ran. Its write lands on the
+        // pose, which no session door answers, so the movement fixture's
+        // rotation stage is the evidence for the value.
+        assert!(
+            frame
+                .set_bot_rotation(bot, [0.0, 0.0, 0.0, 1.0], owner)
+                .unwrap()
+                .blocking_wait()
+                .unwrap(),
+            "the owner's rotation is admitted"
+        );
+
+        // The gate (276–282 over `NPCModule.cs` 451–467 and 482–486): a caller
+        // the permission predicate refuses is answered false by all five and
+        // stores nothing, so the record still reads as the admitted doors left
+        // it.
+        for answer in [
+            frame
+                .pause_bot_movement(bot, stranger)
+                .unwrap()
+                .blocking_wait()
+                .unwrap(),
+            frame
+                .resume_bot_movement(bot, stranger)
+                .unwrap()
+                .blocking_wait()
+                .unwrap(),
+            frame
+                .set_bot_speed(bot, 0.5, stranger)
+                .unwrap()
+                .blocking_wait()
+                .unwrap(),
+            frame
+                .set_bot_rotation(bot, [0.0, 0.0, 1.0, 0.0], stranger)
+                .unwrap()
+                .blocking_wait()
+                .unwrap(),
+            frame
+                .wander_within(bot, origin, distances, Default::default(), stranger)
+                .unwrap()
+                .blocking_wait()
+                .unwrap(),
+        ] {
+            assert!(!answer, "a stranger is refused and the record left alone");
+        }
+        let record = state(&frame);
+        assert!(!record.movement_paused, "the refused pause stored nothing");
+        assert_eq!(
+            record.speed_multiplier, 2.5,
+            "the refused speed stored nothing"
+        );
+        assert!(record.is_wandering, "the refused wander stored nothing");
+        assert_eq!(
+            record.nav_points.as_ref().map(|points| points.len()),
+            Some(1),
+            "the refused wander replaced no path"
+        );
+    }
     /// The four fields the create's fallback answers, read at the seat the
     /// create built rather than from the helper that supplies them.
     ///
