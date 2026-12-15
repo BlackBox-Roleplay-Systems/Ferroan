@@ -882,16 +882,20 @@ mod tests {
     //! `RezChecked` gives before `Scene.RezObject` reads anything, and every
     //! text below is quoted from `LSLSystemAPI.cs` 6456–6497 at Pin10.
     //!
-    //! [`plan`] is tested against an asset the pin's own serializer wrote. The
+    //! [`plan`] is tested against assets the pin's own serializer wrote. The
     //! bytes come from `fixtures/rez/cases.json`, which `tools/rez-oracle`
     //! wrote from `SceneObjectSerializer.ToOriginalXmlFormat` at the same pin
-    //! (Q73), and the test takes the first document whose root is a
-    //! `SceneObjectGroup`: the plain form `Scene.GetObjectsToRez` takes when
-    //! the root is not a `CoalescedObject` (`Scene.Inventory.cs` 3156–3157),
-    //! which is the form `AssetHelpers.CreateAsset` stores
-    //! (`AssetHelpers.cs` 102–109) and `TaskInventoryHelpers.AddSceneObject`
-    //! puts in a prim's inventory. A selection that finds no such document
-    //! fails the test rather than quietly testing some other shape.
+    //! (Q73), and every test names the recorded case whose asset it reads:
+    //! [`pin_asset`] the `took-single` case's plain `<SceneObjectGroup>`, the
+    //! form `Scene.GetObjectsToRez` takes when the root is not a
+    //! `CoalescedObject` (`Scene.Inventory.cs` 3156), which is the form
+    //! `AssetHelpers.CreateAsset` stores (`AssetHelpers.cs` 102–109) and
+    //! `TaskInventoryHelpers.AddSceneObject` puts in a prim's inventory; the
+    //! refusals read the `took-coalesced`, `linked-single` and
+    //! `corrupt-no-copy` cases. Naming the case rather than the SHA-256 key the
+    //! oracle files an asset under keeps the test reading the document the C#
+    //! region rezzed, and a case the fixture no longer holds fails the test
+    //! rather than quietly testing some other shape.
 
     use super::*;
     use crate::inventory_rez::RezAsset;
@@ -1270,21 +1274,45 @@ mod tests {
         }
     }
 
-    /// The pin's plain object document, from Q73's fixture.
-    fn pin_asset() -> RezAsset {
+    /// The bytes Q73's oracle recorded for one of its cases: the `xml` the
+    /// pinned code wrote, with the NUL `Utils.StringToBytes` terminates it with
+    /// when the recording flags one, so the plan reads exactly what
+    /// `Utils.BytesToString` inside `GetObjectsToRez` reads on the C# side. The
+    /// case is named rather than the SHA-256 key the asset is filed under.
+    fn recorded_asset_bytes(name: &str) -> Vec<u8> {
         let fixture: serde_json::Value =
             serde_json::from_str(include_str!("../../../fixtures/rez/cases.json"))
                 .expect("the rez fixture is JSON");
-        let assets = fixture["assets"]
-            .as_object()
-            .expect("the fixture holds an asset table");
-        for asset in assets.values() {
-            let xml = asset["xml"].as_str().unwrap_or_default();
-            if xml.starts_with("<SceneObjectGroup>") {
-                return RezAsset::Data(format!("{xml}\n").into_bytes());
-            }
+        let recorded = fixture["cases"]
+            .as_array()
+            .expect("the fixture holds a case list")
+            .iter()
+            .find(|entry| entry["input"]["name"].as_str() == Some(name))
+            .unwrap_or_else(|| panic!("the fixture holds no {name} case"));
+        let key = recorded["expected"]["asset"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{name} recorded no asset key"));
+        let asset = &fixture["assets"][key];
+        let mut data = asset["xml"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{key}: the asset holds no xml"))
+            .to_owned()
+            .into_bytes();
+        if asset["nul"].as_bool().expect("the asset's nul flag") {
+            data.push(0);
         }
-        panic!("no asset in the fixture is a plain SceneObjectGroup document");
+        data
+    }
+
+    /// The asset [`recorded_asset_bytes`] names, as [`plan`] takes it.
+    fn recorded_asset(name: &str) -> RezAsset {
+        RezAsset::Data(recorded_asset_bytes(name))
+    }
+
+    /// The pin's plain object document, from Q73's fixture: the asset the
+    /// `took-single` case's C# rez read.
+    fn pin_asset() -> RezAsset {
+        recorded_asset("took-single")
     }
 
     fn job_for(item: RezSourceItem) -> RezJob {
@@ -1322,6 +1350,159 @@ mod tests {
             )
             .is_none(),
             "an empty document is the pin's null too"
+        );
+    }
+
+    /// Divergence 2 ([docs/found/Q450d.md](../../../docs/found/Q450d.md)), the
+    /// coalesced half: the pin walks `objlist` of any length and rezzes the
+    /// whole set (`Scene.RezObject` 3428–3477), and this path answers the pin's
+    /// null instead because the scene cannot add a linkset after startup — the
+    /// wall Q73's agent path reports for the same document.
+    ///
+    /// The asset is the one the `took-coalesced` case's C# rez read: a
+    /// `CoalescedObject` root over two member wrappers of one part each, the
+    /// form the pin writes only when the take held more than one object
+    /// (`InventoryAccessModule.cs` 555–556) and reads as not-single with one
+    /// group per wrapper (`Scene.Inventory.cs` 3156, 3193–3207). Both terms of
+    /// the guard refuse it, so what the test kills is the guard as a whole:
+    /// deleted, `plan` takes the first member and places it as a fresh single
+    /// root, and the assertion goes red.
+    #[test]
+    fn a_coalesced_asset_is_the_pins_null() {
+        let data = recorded_asset_bytes("took-coalesced");
+        let objects = objects_to_rez(&data);
+        assert!(
+            !objects.single,
+            "3156: a coalesced root reads as not single"
+        );
+        assert_eq!(objects.groups.len(), 2, "the pin rezzes both members");
+        assert!(
+            plan(&job_for(source_item()), &RezAsset::Data(data), &mut Allow).is_none(),
+            "divergence 2: the scene cannot hold a coalesced asset"
+        );
+    }
+
+    /// The same refusal for a linked asset, the multi-part half: one
+    /// `<SceneObjectGroup>` over two parts, the asset the `linked-single` case's
+    /// C# rez read and the shape Q73's README names as the one Ferroan's scene
+    /// cannot hold yet.
+    ///
+    /// `objects_to_rez` reads it as single with one group of two parts, so the
+    /// group-count guard passes and only `group.parts.len() != 1` refuses it.
+    /// Deleted, `plan` places the root and silently drops the child, which is
+    /// the fresh single root the review's finding names, and the assertion goes
+    /// red.
+    #[test]
+    fn a_linked_asset_is_the_pins_null() {
+        let data = recorded_asset_bytes("linked-single");
+        let objects = objects_to_rez(&data);
+        assert!(objects.single, "a plain root reads as single");
+        assert_eq!(objects.groups.len(), 1, "one group, not a coalescence");
+        assert_eq!(
+            objects.groups[0].parts.len(),
+            2,
+            "the recording's linked case holds two parts"
+        );
+        assert!(
+            plan(&job_for(source_item()), &RezAsset::Data(data), &mut Allow).is_none(),
+            "divergence 2: the scene cannot add a linkset after startup"
+        );
+    }
+
+    /// The `broken` half of the first refusal: a coalesced member whose offset
+    /// does not parse. C# reads the member into `objlist` and not into
+    /// `veclist`, because `Convert.ToSingle` throws at `Scene.Inventory.cs`
+    /// 3206, and the per-object check then indexes past `veclist`
+    /// (`InventoryAccessModule.cs` 1179–1184) before any object or item
+    /// changes. Q73 recorded that corner on the agent path; the script path
+    /// answers the same null.
+    ///
+    /// The bytes are the `took-coalesced` asset the C# region wrote with its
+    /// second member's `offsetx` value replaced by a non-number, which is how a
+    /// stored asset holding one reads; Q73's own test reaches the corner through
+    /// Ferroan's serializer instead.
+    #[test]
+    fn a_broken_coalesced_member_is_the_pins_null() {
+        let mut text =
+            String::from_utf8(recorded_asset_bytes("took-coalesced")).expect("the asset is text");
+        // `offsetx` is written only on the member wrappers, so the last one is
+        // the second member's.
+        let marker = "offsetx=\"";
+        let at = text.rfind(marker).expect("the second member's offset");
+        let start = at + marker.len();
+        let end = start + text[start..].find('"').expect("the offset's close");
+        text.replace_range(start..end, "not-a-number");
+
+        let objects = objects_to_rez(text.as_bytes());
+        assert!(objects.broken, "3206 threw on the member's offset");
+        assert!(!objects.single, "still a coalesced document");
+        assert_eq!(objects.groups.len(), 1, "the first member was read");
+        assert!(
+            plan(
+                &job_for(source_item()),
+                &RezAsset::Data(text.into_bytes()),
+                &mut Allow
+            )
+            .is_none(),
+            "the member's throw answers the pin's null"
+        );
+    }
+
+    /// The `oversized` half of the first refusal, and Ferroan's own: an asset
+    /// past [`crate::objects::MAX_OBJECT_XML_BYTES`] has no pin counterpart on
+    /// this path — the coalesced branch reads through `XmlDocument.LoadXml`
+    /// with no ceiling (`Scene.Inventory.cs` 3184) and the single-object reader
+    /// stops at 10,000,000 characters — and it answers the pin's null before
+    /// the consumption, so a no-copy asset this side could not read stays in
+    /// the prim. Q73 pins the same refusal on the agent path.
+    ///
+    /// Both halves of that guard are also refused by the guard under it, which
+    /// reads no groups for an oversized asset and reads not-single for a broken
+    /// one, so deleting the byte-ceiling refusal alone changes nothing
+    /// observable: these two tests pin the refusal, and the coalesced test above
+    /// is what kills the guard under it.
+    #[test]
+    fn an_oversized_asset_is_the_pins_null() {
+        let over =
+            usize::try_from(crate::objects::MAX_OBJECT_XML_BYTES).expect("the ceiling fits") + 1;
+        let data = vec![b' '; over];
+        let objects = objects_to_rez(&data);
+        assert!(objects.oversized, "the asset passed the byte ceiling");
+        assert!(
+            !objects.broken,
+            "the refusal is not the broken-member corner"
+        );
+        assert!(objects.groups.is_empty(), "nothing was read");
+        assert!(
+            plan(&job_for(source_item()), &RezAsset::Data(data), &mut Allow).is_none(),
+            "an asset past the ceiling is the pin's null"
+        );
+    }
+
+    /// The third null [`plan`]'s own documentation names: a document that does
+    /// not read as one object. The asset is the `corrupt-no-copy` case's, the
+    /// 28-byte `<SceneObjectGroup><RootPart>` the oracle stored, and the pin's
+    /// reader answers `g is null` for it (`Scene.Inventory.cs` 3163–3172) and
+    /// returns true with an empty `objlist`, so `GetRezReadySceneObjects`
+    /// refuses and `RezObject` returns null at 3355 — **before** 3364–3368's
+    /// consumption, which is why the agent path's `DoPostRezWhenFromItem` still
+    /// takes Q73's recorded no-copy item and the script path takes nothing.
+    #[test]
+    fn a_document_that_does_not_read_is_the_pins_null() {
+        let data = recorded_asset_bytes("corrupt-no-copy");
+        let objects = objects_to_rez(&data);
+        assert!(objects.single, "a plain root reads as single");
+        assert!(
+            objects.groups.is_empty(),
+            "3163–3172: nothing read from the truncated document"
+        );
+        // The item is no-copy and the bypass off, the shape Q73's case uses: the
+        // null answers before 3364–3368, so nothing is taken either.
+        let mut job = job_for(source_item());
+        job.bypass = false;
+        assert!(
+            plan(&job, &RezAsset::Data(data), &mut Allow).is_none(),
+            "the document answers the pin's null, and the item stays"
         );
     }
 

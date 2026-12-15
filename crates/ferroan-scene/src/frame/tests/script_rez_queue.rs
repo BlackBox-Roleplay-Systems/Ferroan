@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 //! The frame-side script-rez path (Q450d): the admission, the queue's two
-//! refusals, and the placement's re-resolution and removal.
+//! refusals, and the placement's re-resolution, removal and the two assets the
+//! scene cannot hold.
 //!
 //! `script_rez.rs`'s own tests cover the pure checks and the plan against the
 //! pin's texts and order, and `fixtures/script-oracle/script-rez.txt` records
@@ -126,21 +127,46 @@ fn oneshot_pair() -> (
     tokio::sync::oneshot::channel()
 }
 
-/// The object document the worker hands back: the pin's own plain
-/// `<SceneObjectGroup>`, from Q73's fixture, so the plan reads what the C#
-/// region wrote and not what Ferroan's writer would.
-fn pin_asset() -> RezAsset {
+/// The bytes Q73's oracle recorded for one of its cases: the `xml` the pinned
+/// code wrote, with the NUL `Utils.StringToBytes` terminates it with when the
+/// recording flags one, so the plan reads what the C# region read and not what
+/// Ferroan's writer would. The case is named rather than the SHA-256 key the
+/// asset is filed under, and a case the fixture no longer holds fails here
+/// rather than quietly handing back some other document.
+fn recorded_asset_bytes(name: &str) -> Vec<u8> {
     let fixture: serde_json::Value =
         serde_json::from_str(include_str!("../../../../../fixtures/rez/cases.json"))
             .expect("the rez fixture is JSON");
-    fixture["assets"]
-        .as_object()
-        .expect("an asset table")
-        .values()
-        .map(|entry| entry["xml"].as_str().unwrap_or_default().to_owned())
-        .find(|xml| xml.starts_with("<SceneObjectGroup>"))
-        .map(|xml| RezAsset::Data(format!("{xml}\n").into_bytes()))
-        .expect("a plain SceneObjectGroup document")
+    let recorded = fixture["cases"]
+        .as_array()
+        .expect("the fixture holds a case list")
+        .iter()
+        .find(|entry| entry["input"]["name"].as_str() == Some(name))
+        .unwrap_or_else(|| panic!("the fixture holds no {name} case"));
+    let key = recorded["expected"]["asset"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{name} recorded no asset key"));
+    let asset = &fixture["assets"][key];
+    let mut data = asset["xml"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{key}: the asset holds no xml"))
+        .to_owned()
+        .into_bytes();
+    if asset["nul"].as_bool().expect("the asset's nul flag") {
+        data.push(0);
+    }
+    data
+}
+
+/// The asset [`recorded_asset_bytes`] names, as the worker hands it back.
+fn recorded_asset(name: &str) -> RezAsset {
+    RezAsset::Data(recorded_asset_bytes(name))
+}
+
+/// The object document the worker hands back: the pin's own plain
+/// `<SceneObjectGroup>`, the asset the `took-single` case's C# rez read.
+fn pin_asset() -> RezAsset {
+    recorded_asset("took-single")
 }
 
 /// One request through the frame loop's own dispatcher (frame.rs 7435–7441),
@@ -400,6 +426,57 @@ fn the_dispatch_arms_carry_a_call_and_the_workers_asset() {
         Some(1),
         "a copyable item stays in the prim whatever the bypass answer"
     );
+}
+
+/// Divergence 2 ([docs/found/Q450d.md](../../../../../docs/found/Q450d.md))
+/// through the production placement, which is where the review's harm lands:
+/// [`crate::script_rez::plan`] refuses an asset the scene cannot hold, and the
+/// frame must answer the pin's null and put **nothing** in the region rather
+/// than insert the document's first member as a fresh single root.
+///
+/// Both recorded documents go through `script_rez_place`, the frame's own
+/// worker arm: the linked one, one group of two parts, and the coalesced one,
+/// two groups of one part each. Each answers [`Refusal::RezFailed`] with the
+/// text `RezChecked` 6490–6495 shouts, sleeps nothing, takes no item — the
+/// pin's consumption at 3364–3368 runs after the null at 3355 — and leaves the
+/// region's prim count where it was.
+#[test]
+fn a_linked_or_coalesced_asset_answers_the_failure_text_and_places_nothing() {
+    for case in ["linked-single", "took-coalesced"] {
+        let (mut scene, mut queue) = rez_scene();
+        scene.objects.set_bypass_permissions(false);
+        let before = scene.objects.live_prim_count();
+        let (tx, _rx) = oneshot_pair();
+        scene.script_rez_call(request("box", AT), tx);
+        let (job, _reply) = queue.try_recv().expect("the admitted job");
+        let placed = scene.script_rez_place(job, recorded_asset(case));
+        assert!(!placed.rezzed(), "{case}: nothing is placed");
+        assert!(
+            placed.roots.is_empty(),
+            "{case}: the pin's result carries no key"
+        );
+        assert_eq!(placed.refusal, Some(Refusal::RezFailed), "{case}");
+        assert_eq!(
+            placed.error.as_deref(),
+            Some(
+                "Object 'Prim' is unable to create object 'box' at <128,128,25>. \
+                 The object failed to rez"
+            ),
+            "{case}: 6492–6493 rounds each coordinate and joins with a bare comma"
+        );
+        assert_eq!(placed.sleep_ms, 0, "{case}: 6490–6495 leaves no sleep");
+        assert!(!placed.consumed, "{case}: 3364–3368 never runs");
+        assert_eq!(
+            placed.scripts.len(),
+            0,
+            "{case}: Q450b's seam carries nothing"
+        );
+        assert_eq!(
+            scene.objects.live_prim_count(),
+            before,
+            "{case}: no fresh single root entered the region"
+        );
+    }
 }
 
 /// The pin reads and writes the calling part's own inventory twice:
