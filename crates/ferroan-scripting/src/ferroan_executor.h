@@ -379,7 +379,8 @@ FerroanRegion *ferroan_executor_region_open(const uint8_t *source, size_t len, i
  * the 16 bytes, valid for the call) and the two flag words the pin's
  * SendControlsToScripts posts (head_ctrl_held, head_ctrl_change,
  * ScenePresence.cs 6679-6740 at Pin10); a control head whose agent is null
- * or short is refused. *head_outcome reports what the drive
+ * is refused — the agent's length is the type, not a parameter.
+ *head_outcome reports what the drive
  * did with the head (the codes above). The other outputs have the shape of
  * ferroan_executor_region_open's, including the minimum event delay
  * observations. Returns 0 when the drive ran,
