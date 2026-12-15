@@ -103,6 +103,10 @@ pub const MAX_EDGE: i32 = 4096;
 pub const BLOB_CAP: usize = 8 + 4096 * 4096 * 4;
 
 const PATCH: i32 = 16;
+/// `Constants.TerrainPatchSize` (Constants.cs), the 16 m patch edge the
+/// taint bits, the estate-limit walk and the viewer's `LayerData` patches
+/// step by.
+pub(crate) const PATCH_SIZE: i32 = PATCH;
 const REVISION_V2: i32 = 22;
 /// `DBTerrainRevision.Variable2DGzip`, the revision `GetDatabaseBlob` writes.
 pub const REVISION_V2_GZIP: i32 = 23;
@@ -270,20 +274,51 @@ impl Heightmap {
         }
     }
 
-    /// `EventManager_TerrainCheckUpdatesAsync` for the save flag. Every
-    /// tainted patch is cleared. If one was set, `m_tainted` becomes true.
-    /// The client patch send in that method is not this path.
-    pub fn check_terrain_updates(&mut self) {
-        let mut changed = false;
-        for patch in &mut self.patch_tainted {
+    /// `EventManager_TerrainCheckUpdatesAsync`'s taint walk (Q624): the
+    /// pin's walk loops on `terrData.GetAndClearNextTaint(nextChanged)` until
+    /// it answers -1 (`while((nextChanged = ...) >= 0)`), answering each
+    /// tainted patch index in ascending order and clearing it as it goes
+    /// (`TerrainTaintsArray.GetAndClearNextTrue`, TerrainTaintsArray.cs 291).
+    /// Every tainted patch is cleared; if one was set, `m_tainted` becomes
+    /// true. The returned indices are the patches the pin's `SendToClients`
+    /// sends, in the pin's order; the other callers keep the save-flag half
+    /// alone.
+    pub fn check_terrain_updates(&mut self) -> Vec<i32> {
+        let mut found = Vec::new();
+        for (index, patch) in self.patch_tainted.iter_mut().enumerate() {
             if *patch {
                 *patch = false;
-                changed = true;
+                found.push(index as i32);
             }
         }
-        if changed {
+        if !found.is_empty() {
             self.save_pending = true;
         }
+        found
+    }
+
+    /// `TerrainData.IsTaintedAt(xx, yy)` (TerrainData.cs 263-267), the
+    /// clearing-free read `EnforceEstateLimits` takes: the cell folds into
+    /// its 16 m patch, and the patch index is the pin's
+    /// `xx / 16 + (yy / 16) * patches_x`. The pin's `Get` (TerrainTaintsArray.cs
+    /// 86-91) indexes without a bound, so a folded index past the array throws;
+    /// the pin's own caller cannot reach it (`EnforceEstateLimits` walks
+    /// `startX..=endX`, both clamped inside the map). The Rust guard answers
+    /// false for a fold past the map instead of panicking, on an input the
+    /// ported call sites never produce.
+    pub(crate) fn is_tainted_at(&self, x: i32, y: i32) -> bool {
+        let patches_x = self.width / PATCH;
+        let patches_y = self.height / PATCH;
+        if patches_x <= 0 || patches_y <= 0 {
+            return false;
+        }
+        let px = x / PATCH;
+        let py = y / PATCH;
+        if px < 0 || py < 0 || px >= patches_x || py >= patches_y {
+            return false;
+        }
+        let index = (py as usize) * (patches_x as usize) + (px as usize);
+        self.patch_tainted.get(index).copied().unwrap_or(false)
     }
 
     /// The terrain tick reads `m_tainted` and clears it before `SaveTerrain`.

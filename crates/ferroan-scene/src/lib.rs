@@ -155,6 +155,7 @@ mod sky;
 pub mod sound;
 mod store;
 mod stored_scene;
+mod terrain_brush;
 pub mod terrain_handshake;
 mod viewer_cache;
 mod viewer_environment;
@@ -291,6 +292,7 @@ pub use take::{
     ASSET_TYPE_OBJECT, DerezAction, FOLDER_TYPE_LOST_AND_FOUND, FOLDER_TYPE_OBJECT,
     FOLDER_TYPE_TRASH, FolderSpec, INV_TYPE_OBJECT, TakeBundle, TakeInbox, TakeJob, plan_bundles,
 };
+pub use terrain_brush::BrushInput;
 pub use viewer_environment::ViewerEnvironment;
 pub use walk::AVATAR_SIZE_Z;
 pub use water::WaterData;
