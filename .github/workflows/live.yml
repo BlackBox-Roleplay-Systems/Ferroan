@@ -118,6 +118,7 @@ jobs:
           cargo xtask wind verify
           cargo xtask region-write verify
           cargo xtask estate-access verify
+          cargo xtask map-refresh verify
           cargo xtask offlineim parsers-verify
           cargo xtask sit-oracle verify
           cargo xtask sit-height verify
