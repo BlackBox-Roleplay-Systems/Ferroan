@@ -1647,6 +1647,17 @@ mod tests {
                 "0",
                 "{label}: the pin created something beside the file the name says"
             );
+            // The pin's own 159–160 line ran and its catch at 162–166 did not, so
+            // the file above is one the pin opened and initialised and not one it
+            // happened to leave behind.
+            assert!(
+                recorded_bool(&table, "connect-string", &key("log_is_initialized")),
+                "{label}: the pin logged no initialised line"
+            );
+            assert!(
+                !recorded_bool(&table, "connect-string", &key("log_is_initialize_failure")),
+                "{label}: the pin's catch ran, so this case is not an open"
+            );
             let config = BotPersistenceConfig {
                 enabled: true,
                 database_file: Some(recorded(&table, "connect-string", &key("configured"))),
@@ -1680,10 +1691,16 @@ mod tests {
     /// `"bots;x.db"`, and Ferroan answers the same way — an `Err` its caller
     /// turns into persistence off, over an empty folder.
     ///
+    /// The pin's own log line says which branch ran, so the refusal is not
+    /// inferred from three fields that could agree by accident:
+    /// `quotedsemicolon_log_is_initialize_failure` is the catch at 162–166's
+    /// line and `quotedsemicolon_log_is_initialized` the 159–160 one.
+    ///
     /// The unquoted `bots;x.db` beside it is the other half: Nini cuts the value
     /// at the `;`, so the name the pin reads is `bots` and persistence comes on
-    /// over `bots_<region id>.db`. Ferroan's reader cuts the same way
-    /// (`crates/ferroan-config/src/parse.rs` 420, 457-462), which is why the
+    /// over `bots_<region id>` — with no extension, `Path.GetExtension("bots")`
+    /// answering the empty string. Ferroan's reader cuts the same way
+    /// (`crates/ferroan-config/src/parse.rs` 420, 457-463), which is why the
     /// refusal below tests the resolved path and not the configured string: a
     /// base directory carrying a `;` reaches the pin's connection string too,
     /// and the pin throws on that as well.
@@ -1697,6 +1714,18 @@ mod tests {
                 "the pin left `quotedsemicolon_{flag}` on, so this case is not a refusal"
             );
         }
+        assert!(
+            recorded_bool(
+                &table,
+                "connect-string",
+                "quotedsemicolon_log_is_initialize_failure"
+            ),
+            "the pin logged no failure line, so its catch did not run"
+        );
+        assert!(
+            !recorded_bool(&table, "connect-string", "quotedsemicolon_log_is_initialized"),
+            "the pin logged an initialised line for a name it refused"
+        );
         let dir = ferroan_testkit::TempDir::new("ferroan-bot-persistence-semicolon");
         let config = BotPersistenceConfig {
             enabled: true,

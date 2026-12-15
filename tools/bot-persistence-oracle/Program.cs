@@ -758,7 +758,10 @@ static class BotPersistenceOracle
     /// the name does not say. <c>stray</c> counts the base directory's entries the
     /// run added beyond that file and its <c>-wal</c> and <c>-shm</c> pair, so a
     /// name that decoded into a subdirectory shows up as a stray and not as
-    /// nothing at all.
+    /// nothing at all. The three <c>log_*</c> columns are the pin's own two lines,
+    /// 159-160 and the catch at 162-166, so the refusal is read off what the pin
+    /// logged and not inferred from the fields; their text carries the region name
+    /// and the absolute path, both runtime values, and is not recorded.
     /// </para>
     /// </remarks>
     static void ConnectString(Lines lines)
@@ -783,6 +786,15 @@ static class BotPersistenceOracle
             lines.Flag(label + "_file_created", File.Exists(ResolveDbPath(configured)));
             lines.Value(label + "_basename", basename);
             lines.Value(label + "_stray", StrayCount(before, after, basename));
+            // The pin's own two log lines, so the verdict above is read off what
+            // it logged and not inferred from the fields: 159-160 answers
+            // "Initialized for region" and the catch at 162-166 answers
+            // "Failed to initialize database". The messages carry the region name
+            // and the absolute path, both runtime values, so only which of the two
+            // ran is recorded and not their text.
+            lines.Value(label + "_log_messages", rig.LogCount);
+            lines.Flag(label + "_log_is_initialized", rig.LoggedInitialized);
+            lines.Flag(label + "_log_is_initialize_failure", rig.LoggedInitializeFailure);
         }
     }
 
@@ -1640,6 +1652,12 @@ static class BotPersistenceOracle
         public bool LoggedMissingSection => AnyMessage("No [BotPersistence] section");
 
         public bool LoggedDisabledInConfig => AnyMessage("Disabled in config.");
+
+        /// <summary>The 159-160 line: the database opened and the schema ran.</summary>
+        public bool LoggedInitialized => AnyMessage("Initialized for region");
+
+        /// <summary>The 164 line: the catch that sets <c>m_gridEnabled</c> false.</summary>
+        public bool LoggedInitializeFailure => AnyMessage("Failed to initialize database");
 
         /// <summary>The database files this run's <c>DatabaseFile</c> produced.</summary>
         /// <remarks>

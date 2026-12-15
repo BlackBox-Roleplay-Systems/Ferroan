@@ -144,6 +144,9 @@ question_initialized true
 question_file_created true
 question_basename bots?v2_00000632-0000-4000-8000-000000a00001.db
 question_stray 0
+question_log_messages 1
+question_log_is_initialized true
+question_log_is_initialize_failure false
 percent_ini_text 50%2Ff.db
 percent_configured 50%2Ff.db
 percent_enabled true
@@ -151,6 +154,9 @@ percent_initialized true
 percent_file_created true
 percent_basename 50%2Ff_00000632-0000-4000-8000-000000a00001.db
 percent_stray 0
+percent_log_messages 1
+percent_log_is_initialized true
+percent_log_is_initialize_failure false
 hash_ini_text bots#v2.db
 hash_configured bots#v2.db
 hash_enabled true
@@ -158,6 +164,9 @@ hash_initialized true
 hash_file_created true
 hash_basename bots#v2_00000632-0000-4000-8000-000000a00001.db
 hash_stray 0
+hash_log_messages 1
+hash_log_is_initialized true
+hash_log_is_initialize_failure false
 badescape_ini_text 50%off.db
 badescape_configured 50%off.db
 badescape_enabled true
@@ -165,6 +174,9 @@ badescape_initialized true
 badescape_file_created true
 badescape_basename 50%off_00000632-0000-4000-8000-000000a00001.db
 badescape_stray 0
+badescape_log_messages 1
+badescape_log_is_initialized true
+badescape_log_is_initialize_failure false
 semicolon_ini_text bots;x.db
 semicolon_configured bots
 semicolon_enabled true
@@ -172,6 +184,9 @@ semicolon_initialized true
 semicolon_file_created true
 semicolon_basename bots_00000632-0000-4000-8000-000000a00001
 semicolon_stray 0
+semicolon_log_messages 1
+semicolon_log_is_initialized true
+semicolon_log_is_initialize_failure false
 quotedsemicolon_ini_text "bots;x.db"
 quotedsemicolon_configured bots;x.db
 quotedsemicolon_enabled false
@@ -179,6 +194,9 @@ quotedsemicolon_initialized false
 quotedsemicolon_file_created false
 quotedsemicolon_basename bots;x_00000632-0000-4000-8000-000000a00001.db
 quotedsemicolon_stray 0
+quotedsemicolon_log_messages 1
+quotedsemicolon_log_is_initialized false
+quotedsemicolon_log_is_initialize_failure true
 scenario schema-columns
 column_bot_id TEXT 0 none 1
 column_owner_id TEXT 1 none 0
