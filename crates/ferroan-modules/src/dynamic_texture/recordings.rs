@@ -336,6 +336,88 @@ fn the_measure_text_probes_are_the_rounded_advances() {
 }
 
 #[test]
+fn the_per_glyph_and_kerning_probes_hold_the_rules() {
+    let value = fixture();
+    let font = committed_font(&value);
+    // The per-glyph rule: at every recorded size, the hinted advance is the
+    // rounded unhinted one, per glyph — the rule `string_size` implements —
+    // and `string_size` answers the pin's hinted width exactly for every
+    // single-glyph text.
+    let glyphs = value["string_sizes"]["per_glyph"]
+        .as_array()
+        .expect("the per-glyph probes");
+    assert!(!glyphs.is_empty());
+    let mut per_size: std::collections::BTreeMap<i64, usize> = std::collections::BTreeMap::new();
+    for probe in glyphs {
+        let text = probe["char"].as_str().expect("the glyph");
+        assert_eq!(text.chars().count(), 1, "{text:?} is not one glyph");
+        let size = probe["font_size"].as_i64().expect("a size");
+        let hinted = probe["width"].as_f64().expect("the hinted width");
+        let unhinted = probe["unhinted_width"].as_f64().expect("the unhinted width");
+        assert_eq!(
+            hinted,
+            unhinted.round(),
+            "the hinted width of {text:?} at {size} is not the rounded unhinted one"
+        );
+        let (x, _) = string_size(&font, text, size as f32);
+        assert_eq!(
+            x, hinted,
+            "string_size's width for {text:?} at {size} is not the pin's hinted width"
+        );
+        *per_size.entry(size).or_insert(0) += 1;
+    }
+    // Every one of the four sizes the metrics section records beyond the
+    // default carries the same glyph set.
+    assert_eq!(
+        per_size.keys().copied().collect::<Vec<_>>(),
+        vec![14, 24, 32, 48],
+        "the per-glyph probes do not cover the four sizes"
+    );
+    let counts: std::collections::BTreeSet<usize> = per_size.values().copied().collect();
+    assert_eq!(counts.len(), 1, "the sizes do not carry the same glyph set");
+    // The set is the recorded texts' own: every glyph the case and probe
+    // texts name is measured, so the rule's coverage is the recording's
+    // coverage and the claim cannot drift from the fixture.
+    let mut named: std::collections::BTreeSet<char> = std::collections::BTreeSet::new();
+    for group in ["cases", "measure_text"] {
+        for probe in value["string_sizes"][group].as_array().expect("the texts") {
+            for ch in probe["text"].as_str().expect("a text").chars() {
+                if !ch.is_whitespace() {
+                    named.insert(ch);
+                }
+            }
+        }
+    }
+    let measured: std::collections::BTreeSet<String> =
+        glyphs.iter().filter_map(|p| p["char"].as_str().map(str::to_string)).collect();
+    for ch in &named {
+        assert!(
+            measured.contains(&ch.to_string()),
+            "the per-glyph probes do not measure {ch:?}, which the recorded texts name"
+        );
+    }
+    // The kerning scan: every ordered letter pair at the size the sum rule
+    // is read at, and none of them carries a kerning term, so the per-glyph
+    // sum needs none.
+    let kerning = &value["string_sizes"]["kerning"];
+    assert_eq!(kerning["font_size"].as_i64(), Some(14));
+    let letters = kerning["letters"].as_i64().expect("the letter count");
+    assert!(letters >= 52, "the scan does not cover the letters: {letters}");
+    let checked = kerning["checked"].as_i64().expect("the checked count");
+    assert_eq!(checked, letters * letters, "the scan did not check every pair");
+    assert_eq!(
+        kerning["differing"].as_i64().expect("the differing count"),
+        0,
+        "a letter pair carries kerning: {:?}",
+        kerning["pairs"]
+    );
+    assert!(
+        kerning["pairs"].as_array().expect("the pairs").is_empty(),
+        "the recorded differing pairs are not empty"
+    );
+}
+
+#[test]
 fn the_manager_delegation_measures_the_same_string() {
     let value = fixture();
     let font = committed_font(&value);

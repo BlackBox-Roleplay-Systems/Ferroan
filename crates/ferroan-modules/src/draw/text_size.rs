@@ -31,16 +31,17 @@
 //! * **The advances are hinted, and for this font hinted means rounded.**
 //!   `SKFont.MeasureText` at the default hinting answers the sum of per-glyph
 //!   grid-fitted advances, which are integers: "Hello" at 14 answers 37 where
-//!   the unhinted sum is 35.48535. For every glyph and size the oracle
-//!   probes (14, 24, 32 and 48 on the case strings' characters) the fitted
-//!   advance is the rounded unhinted one, so [`string_size`] rounds each
-//!   glyph's scaled advance and sums; a font or size where FreeType's
+//!   the unhinted sum is 35.48535. The recording's `per_glyph` section
+//!   measures every glyph the recorded texts name at 14, 24, 32 and 48, and
+//!   at every one the fitted advance is the rounded unhinted one, so
+//!   [`string_size`] rounds each glyph's scaled advance and sums; a font or size where FreeType's
 //!   grid-fitting moves an advance somewhere other than the nearest integer
 //!   would part from that rule by at most a pixel per glyph, inside the 2-pixel
 //!   budget the row's 27 November 2026 tolerance names.
-//! * **No kerning pair carries any.** The oracle measures every letter pair
-//!   of DejaVu Sans at 14 unhinted and finds none whose pair advance differs
-//!   from the sum of its halves, so the sum needs no kerning term.
+//! * **No kerning pair carries any.** The recording's `kerning` section holds
+//!   the scan: every ordered pair of the 52 letters of DejaVu Sans measured
+//!   unhinted at 14, and none whose pair advance differs from the sum of its
+//!   halves, so the sum needs no kerning term.
 //!
 //! The two sizes .NET and Skia make pathological are reproduced as measured:
 //! a size at or below zero measures as zero wide and takes its metrics from

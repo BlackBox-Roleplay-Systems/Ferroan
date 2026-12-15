@@ -500,8 +500,8 @@ static class Program
         }
 
         // The MeasureText probes: the hinted widths the recorded sizes are
-        // built from, the unhinted sums they differ from, and the kerning
-        // pairs (none of them carry any for this font on this path).
+        // built from and the unhinted sums the rounded-advance rule is read
+        // against, over whole strings at the two sizes the cases measure.
         var measure = new List<object>();
         foreach (int size in new[] { 14, 24 })
         {
@@ -519,6 +519,72 @@ static class Program
             }
         }
 
+        // The per-glyph probes: every glyph the recorded case and probe
+        // texts name, at all four sizes the string-size cases use, hinted
+        // beside unhinted. The rounded-advance rule string_size implements
+        // is that the hinted width is the rounded unhinted one per glyph;
+        // whole strings only show the rule's sum, this section shows it per
+        // glyph and at the sizes the metrics section records.
+        var perGlyph = new List<object>();
+        // Every glyph the recorded case and probe texts name: "Hello",
+        // "One\nTwo\nThree", "a\r\nb", "ab\n", "WWWWWWWWWW", "iii" and the
+        // probe texts "AV", "To", "yo", "We", "AVWA", distinct, upper first.
+        const string Glyphs = "AHOVTWabehilnorwy";
+        foreach (int size in new[] { 14, 24, 32, 48 })
+        {
+            using var hinted = new SKFont(fileFace, size);
+            using var unhinted = new SKFont(fileFace, size) { Hinting = SKFontHinting.None };
+            foreach (char glyph in Glyphs.Distinct())
+            {
+                string text = glyph.ToString();
+                perGlyph.Add(new Dictionary<string, object>
+                {
+                    ["char"] = text,
+                    ["font_size"] = size,
+                    ["width"] = (double)hinted.MeasureText(text),
+                    ["unhinted_width"] = (double)unhinted.MeasureText(text),
+                });
+            }
+        }
+
+        // The kerning scan: every ordered pair of the 52 letters, unhinted,
+        // at the size the sum rule is read at — a pair whose combined
+        // advance differs from the sum of its halves carries kerning, and
+        // string_size's per-glyph sum would need a kerning term for it.
+        const string Letters =
+            "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+        var kerningDiffering = new List<object>();
+        using (var scan = new SKFont(fileFace, 14) { Hinting = SKFontHinting.None })
+        {
+            foreach (char first in Letters)
+            {
+                double firstWidth = (double)scan.MeasureText(first.ToString());
+                foreach (char second in Letters)
+                {
+                    string pair = $"{first}{second}";
+                    double combined = (double)scan.MeasureText(pair);
+                    double halves = firstWidth + (double)scan.MeasureText(second.ToString());
+                    if (Math.Abs(combined - halves) > 1e-3)
+                    {
+                        kerningDiffering.Add(new Dictionary<string, object>
+                        {
+                            ["pair"] = pair,
+                            ["combined"] = combined,
+                            ["halves"] = halves,
+                        });
+                    }
+                }
+            }
+        }
+        var kerning = new Dictionary<string, object>
+        {
+            ["font_size"] = 14,
+            ["letters"] = Letters.Length,
+            ["checked"] = Letters.Length * Letters.Length,
+            ["differing"] = kerningDiffering.Count,
+            ["pairs"] = kerningDiffering,
+        };
+
         return new Dictionary<string, object>
         {
             ["module_family"] = moduleFamily,
@@ -526,6 +592,8 @@ static class Program
             ["cases"] = cases,
             ["metrics"] = metrics,
             ["measure_text"] = measure,
+            ["per_glyph"] = perGlyph,
+            ["kerning"] = kerning,
         };
     }
 

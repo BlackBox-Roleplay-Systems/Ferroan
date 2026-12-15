@@ -362,7 +362,424 @@
         "width": 0,
         "unhinted_width": 0
       }
-    ]
+    ],
+    "per_glyph": [
+      {
+        "char": "A",
+        "font_size": 14,
+        "width": 10,
+        "unhinted_width": 9.5771484375
+      },
+      {
+        "char": "H",
+        "font_size": 14,
+        "width": 11,
+        "unhinted_width": 10.52734375
+      },
+      {
+        "char": "O",
+        "font_size": 14,
+        "width": 11,
+        "unhinted_width": 11.01953125
+      },
+      {
+        "char": "V",
+        "font_size": 14,
+        "width": 10,
+        "unhinted_width": 9.5771484375
+      },
+      {
+        "char": "T",
+        "font_size": 14,
+        "width": 9,
+        "unhinted_width": 8.5517578125
+      },
+      {
+        "char": "W",
+        "font_size": 14,
+        "width": 14,
+        "unhinted_width": 13.8427734375
+      },
+      {
+        "char": "a",
+        "font_size": 14,
+        "width": 9,
+        "unhinted_width": 8.5791015625
+      },
+      {
+        "char": "b",
+        "font_size": 14,
+        "width": 9,
+        "unhinted_width": 8.88671875
+      },
+      {
+        "char": "e",
+        "font_size": 14,
+        "width": 9,
+        "unhinted_width": 8.61328125
+      },
+      {
+        "char": "h",
+        "font_size": 14,
+        "width": 9,
+        "unhinted_width": 8.873046875
+      },
+      {
+        "char": "i",
+        "font_size": 14,
+        "width": 4,
+        "unhinted_width": 3.8896484375
+      },
+      {
+        "char": "l",
+        "font_size": 14,
+        "width": 4,
+        "unhinted_width": 3.8896484375
+      },
+      {
+        "char": "n",
+        "font_size": 14,
+        "width": 9,
+        "unhinted_width": 8.873046875
+      },
+      {
+        "char": "o",
+        "font_size": 14,
+        "width": 9,
+        "unhinted_width": 8.5654296875
+      },
+      {
+        "char": "r",
+        "font_size": 14,
+        "width": 6,
+        "unhinted_width": 5.755859375
+      },
+      {
+        "char": "w",
+        "font_size": 14,
+        "width": 11,
+        "unhinted_width": 11.4501953125
+      },
+      {
+        "char": "y",
+        "font_size": 14,
+        "width": 8,
+        "unhinted_width": 8.28515625
+      },
+      {
+        "char": "A",
+        "font_size": 24,
+        "width": 16,
+        "unhinted_width": 16.41796875
+      },
+      {
+        "char": "H",
+        "font_size": 24,
+        "width": 18,
+        "unhinted_width": 18.046875
+      },
+      {
+        "char": "O",
+        "font_size": 24,
+        "width": 19,
+        "unhinted_width": 18.890625
+      },
+      {
+        "char": "V",
+        "font_size": 24,
+        "width": 16,
+        "unhinted_width": 16.41796875
+      },
+      {
+        "char": "T",
+        "font_size": 24,
+        "width": 15,
+        "unhinted_width": 14.66015625
+      },
+      {
+        "char": "W",
+        "font_size": 24,
+        "width": 24,
+        "unhinted_width": 23.73046875
+      },
+      {
+        "char": "a",
+        "font_size": 24,
+        "width": 15,
+        "unhinted_width": 14.70703125
+      },
+      {
+        "char": "b",
+        "font_size": 24,
+        "width": 15,
+        "unhinted_width": 15.234375
+      },
+      {
+        "char": "e",
+        "font_size": 24,
+        "width": 15,
+        "unhinted_width": 14.765625
+      },
+      {
+        "char": "h",
+        "font_size": 24,
+        "width": 15,
+        "unhinted_width": 15.2109375
+      },
+      {
+        "char": "i",
+        "font_size": 24,
+        "width": 7,
+        "unhinted_width": 6.66796875
+      },
+      {
+        "char": "l",
+        "font_size": 24,
+        "width": 7,
+        "unhinted_width": 6.66796875
+      },
+      {
+        "char": "n",
+        "font_size": 24,
+        "width": 15,
+        "unhinted_width": 15.2109375
+      },
+      {
+        "char": "o",
+        "font_size": 24,
+        "width": 15,
+        "unhinted_width": 14.68359375
+      },
+      {
+        "char": "r",
+        "font_size": 24,
+        "width": 10,
+        "unhinted_width": 9.8671875
+      },
+      {
+        "char": "w",
+        "font_size": 24,
+        "width": 20,
+        "unhinted_width": 19.62890625
+      },
+      {
+        "char": "y",
+        "font_size": 24,
+        "width": 14,
+        "unhinted_width": 14.203125
+      },
+      {
+        "char": "A",
+        "font_size": 32,
+        "width": 22,
+        "unhinted_width": 21.890625
+      },
+      {
+        "char": "H",
+        "font_size": 32,
+        "width": 24,
+        "unhinted_width": 24.0625
+      },
+      {
+        "char": "O",
+        "font_size": 32,
+        "width": 25,
+        "unhinted_width": 25.1875
+      },
+      {
+        "char": "V",
+        "font_size": 32,
+        "width": 22,
+        "unhinted_width": 21.890625
+      },
+      {
+        "char": "T",
+        "font_size": 32,
+        "width": 20,
+        "unhinted_width": 19.546875
+      },
+      {
+        "char": "W",
+        "font_size": 32,
+        "width": 32,
+        "unhinted_width": 31.640625
+      },
+      {
+        "char": "a",
+        "font_size": 32,
+        "width": 20,
+        "unhinted_width": 19.609375
+      },
+      {
+        "char": "b",
+        "font_size": 32,
+        "width": 20,
+        "unhinted_width": 20.3125
+      },
+      {
+        "char": "e",
+        "font_size": 32,
+        "width": 20,
+        "unhinted_width": 19.6875
+      },
+      {
+        "char": "h",
+        "font_size": 32,
+        "width": 20,
+        "unhinted_width": 20.28125
+      },
+      {
+        "char": "i",
+        "font_size": 32,
+        "width": 9,
+        "unhinted_width": 8.890625
+      },
+      {
+        "char": "l",
+        "font_size": 32,
+        "width": 9,
+        "unhinted_width": 8.890625
+      },
+      {
+        "char": "n",
+        "font_size": 32,
+        "width": 20,
+        "unhinted_width": 20.28125
+      },
+      {
+        "char": "o",
+        "font_size": 32,
+        "width": 20,
+        "unhinted_width": 19.578125
+      },
+      {
+        "char": "r",
+        "font_size": 32,
+        "width": 13,
+        "unhinted_width": 13.15625
+      },
+      {
+        "char": "w",
+        "font_size": 32,
+        "width": 26,
+        "unhinted_width": 26.171875
+      },
+      {
+        "char": "y",
+        "font_size": 32,
+        "width": 19,
+        "unhinted_width": 18.9375
+      },
+      {
+        "char": "A",
+        "font_size": 48,
+        "width": 33,
+        "unhinted_width": 32.8359375
+      },
+      {
+        "char": "H",
+        "font_size": 48,
+        "width": 36,
+        "unhinted_width": 36.09375
+      },
+      {
+        "char": "O",
+        "font_size": 48,
+        "width": 38,
+        "unhinted_width": 37.78125
+      },
+      {
+        "char": "V",
+        "font_size": 48,
+        "width": 33,
+        "unhinted_width": 32.8359375
+      },
+      {
+        "char": "T",
+        "font_size": 48,
+        "width": 29,
+        "unhinted_width": 29.3203125
+      },
+      {
+        "char": "W",
+        "font_size": 48,
+        "width": 47,
+        "unhinted_width": 47.4609375
+      },
+      {
+        "char": "a",
+        "font_size": 48,
+        "width": 29,
+        "unhinted_width": 29.4140625
+      },
+      {
+        "char": "b",
+        "font_size": 48,
+        "width": 30,
+        "unhinted_width": 30.46875
+      },
+      {
+        "char": "e",
+        "font_size": 48,
+        "width": 30,
+        "unhinted_width": 29.53125
+      },
+      {
+        "char": "h",
+        "font_size": 48,
+        "width": 30,
+        "unhinted_width": 30.421875
+      },
+      {
+        "char": "i",
+        "font_size": 48,
+        "width": 13,
+        "unhinted_width": 13.3359375
+      },
+      {
+        "char": "l",
+        "font_size": 48,
+        "width": 13,
+        "unhinted_width": 13.3359375
+      },
+      {
+        "char": "n",
+        "font_size": 48,
+        "width": 30,
+        "unhinted_width": 30.421875
+      },
+      {
+        "char": "o",
+        "font_size": 48,
+        "width": 29,
+        "unhinted_width": 29.3671875
+      },
+      {
+        "char": "r",
+        "font_size": 48,
+        "width": 20,
+        "unhinted_width": 19.734375
+      },
+      {
+        "char": "w",
+        "font_size": 48,
+        "width": 39,
+        "unhinted_width": 39.2578125
+      },
+      {
+        "char": "y",
+        "font_size": 48,
+        "width": 28,
+        "unhinted_width": 28.40625
+      }
+    ],
+    "kerning": {
+      "font_size": 14,
+      "letters": 52,
+      "checked": 2704,
+      "differing": 0,
+      "pairs": []
+    }
   },
   "manager_get_draw_string_size": {
     "vector": {
