@@ -4166,6 +4166,38 @@ fn shutdown_signal() -> std::io::Result<impl std::future::Future<Output = std::i
 mod tests {
     use super::*;
 
+    /// The `region.info-writes` `refuse` counter's serialization lock. The
+    /// three write helpers' full-queue sections each report it, and libtest
+    /// runs their bodies in parallel against one process-global diagnostics
+    /// state, so every test that snapshots the counter around a full-queue
+    /// call holds this mutex: an increment from one landing between another's
+    /// `before` snapshot and its re-read would satisfy the delta even when
+    /// that read's own call never reported. The hit's route is not a metrics
+    /// label — `ferroan_limit_hits_total` keys on limit and action alone —
+    /// so what the assertion proves is that the funnel's own `refuse` ran;
+    /// the route stays the readout's own text.
+    static INFO_WRITES_SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn lock_info_writes_serial() -> std::sync::MutexGuard<'static, ()> {
+        INFO_WRITES_SERIAL
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+    }
+
+    /// The `region.info-writes` `refuse` count, read the way the crate's
+    /// other counter tests read theirs: the metrics text's one line per
+    /// (limit, action) pair.
+    fn info_writes_refuses() -> u64 {
+        let needle = format!(
+            "ferroan_limit_hits_total{{limit=\"{}\",action=\"refuse\"}} ",
+            ferroan_diag::REGION_INFO_WRITES
+        );
+        ferroan_diag::metrics()
+            .lines()
+            .find_map(|line| line.strip_prefix(&needle)?.parse().ok())
+            .unwrap_or(0)
+    }
+
     /// A gate whose estate owner is the given agent, for the (260) write
     /// helper's tests: the shipped configuration enforces, so the owner is
     /// estate staff and nobody else is.
@@ -4295,7 +4327,9 @@ mod tests {
         );
 
         // A full queue drops the job with the readout; the answer is still
-        // Applied.
+        // Applied. The counter is snapshotted around the call under the
+        // serialization lock, so a funnel that stopped reporting fails here
+        // instead of leaving the suite green.
         let (jobs, _inbox) = mpsc::channel(1);
         jobs.try_send(RegionWriteJob::Info(RegionInfoWriteJob {
             write: ferroan_scene::RegionInfoWrite::default(),
@@ -4303,7 +4337,14 @@ mod tests {
             reply: None,
         }))
         .unwrap();
+        let _serial = lock_info_writes_serial();
+        let before = info_writes_refuses();
         let answer = set_region_info_write(jobs, gate, 100, owner, message);
+        assert_eq!(
+            info_writes_refuses(),
+            before + 1,
+            "the full queue reports region.info-writes exactly once"
+        );
         assert!(matches!(
             answer,
             SceneAnswer::Ready(Ok(SceneReply::Applied))
@@ -4697,7 +4738,9 @@ mod tests {
         );
 
         // A full queue drops the job with the readout; the answer is still
-        // Applied, behind the gate.
+        // Applied, behind the gate. The counter is snapshotted around the
+        // call under the serialization lock, so a funnel that stopped
+        // reporting fails here instead of leaving the suite green.
         let (jobs, _inbox) = mpsc::channel(1);
         jobs.try_send(RegionWriteJob::Terrain(TerrainWriteJob {
             writes: vec![TerrainWrite::Heights {
@@ -4707,7 +4750,14 @@ mod tests {
             }],
         }))
         .unwrap();
+        let _serial = lock_info_writes_serial();
+        let before = info_writes_refuses();
         let answer = set_terrain_textures(jobs, gate, &caps, owner, textures);
+        assert_eq!(
+            info_writes_refuses(),
+            before + 1,
+            "the full queue reports region.info-writes exactly once"
+        );
         assert!(matches!(
             answer,
             SceneAnswer::Ready(Ok(SceneReply::Applied))
@@ -4802,14 +4852,24 @@ mod tests {
         );
 
         // A full queue drops the job with the readout; the answer is still
-        // Applied.
+        // Applied. The counter is snapshotted around the call under the
+        // serialization lock, so deleting the funnel's `refuse` — or its
+        // reporting under any other id — fails here instead of leaving the
+        // suite green.
         let (jobs, _inbox) = mpsc::channel(1);
         jobs.try_send(RegionWriteJob::Covenant(CovenantWriteJob {
             ids: vec![first],
             at: 0,
         }))
         .unwrap();
+        let _serial = lock_info_writes_serial();
+        let before = info_writes_refuses();
         let answer = change_estate_covenant(jobs, gate, owner, vec![second]);
+        assert_eq!(
+            info_writes_refuses(),
+            before + 1,
+            "the full queue reports region.info-writes exactly once"
+        );
         assert!(matches!(
             answer,
             SceneAnswer::Ready(Ok(SceneReply::Applied))
