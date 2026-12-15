@@ -4996,6 +4996,141 @@ impl StoredScene {
         removed
     }
 
+    /// `osMakeNotecard`'s item write (`SceneObjectPartInventory.cs`
+    /// 1072-1108 `AddInventoryItem` with `allowedDrop` false, at Pin10): the
+    /// addressed part's own task inventory gains one notecard item, the
+    /// requested name taking [`crate::notecard::find_available_name`]'s next
+    /// free `"name 1"` through `"name 255"` when the prim already holds it,
+    /// and nothing at all when the resolved name is empty — the pin's
+    /// `if (name.Length == 0) return;` (1074-1076), the one check that
+    /// refuses both an empty request the prim does not hold and the
+    /// exhausted scan, with the call still answering void and the asset the
+    /// pin stored before the add staying orphaned there exactly as it stays
+    /// here.
+    ///
+    /// The write follows [`Self::set_object_perm_mask`]'s shape — hidden
+    /// check, views, `with_edits` clones, the addressed part mutated, revised
+    /// blocks, runtime write, stamp — with the pin's own zero
+    /// `ScheduleFullUpdate` count as the CRC steps: `AddInventoryItem`
+    /// schedules nothing, its `TriggerScriptChangedEvent` (1101-1104) reaching
+    /// scripts and no wire, and `AggregateInnerPerms` and
+    /// `InvalidateDeepEffectivePerms` (1108 and `SceneObjectPart.cs`
+    /// 2661-2680) flipping cached aggregates Ferroan caches none of
+    /// (`client_flags::LinksetPermissions::from_parts` folds on read). The
+    /// addressed part's stored update block rebuilds from it — the part's
+    /// inventory serial steps once per add (1093), wrapping as the pin's
+    /// unchecked increment does, the way [`Self::remove_task_items`] steps it
+    /// per removal — and the persistence window is stamped so the change is
+    /// saved. The frame offers nothing, as the pin sends nothing.
+    ///
+    /// The item's fields are the pin's `TaskInventoryItem` initializer
+    /// (`OSSL_Api.cs` 2289-2310, `LSLSystemAPI.cs` 12256-12276) with
+    /// `AddInventoryItem`'s own overrides (1078-1081) and `ResetIDs`
+    /// (`TaskInventoryItem.cs` 163-170): a random item id where the pin draws
+    /// `UUID.Random()`, the part's uuid as parent and parent-part, the
+    /// notecard type codes, the description the call passes, the part's owner
+    /// as owner and creator and the part's group, and `All|Export` for base
+    /// and current with `All` for next. `running: true` is the pin's
+    /// constructor's, not a Ferroan default: `TaskInventoryItem`'s
+    /// parameterless constructor (`TaskInventoryItem.cs` 172-176) sets
+    /// `ScriptRunning = true` and the initializer never touches `Running` or
+    /// `ScriptRunning` — no mention of either occurs in `OSSL_Api.cs` — so
+    /// the pin's notecard items carry `ScriptRunning = true` too. `None` is
+    /// the gone or hidden part, which the pin's null-host return
+    /// (`LSLSystemAPI.cs` 12237) covers, and the full name scan.
+    pub(crate) fn add_notecard_item(
+        &self,
+        local_id: u32,
+        spec: &crate::notecard::NotecardSpec,
+    ) -> Option<crate::notecard::AddedNotecard> {
+        if local_id == 0 || self.hidden(local_id) {
+            return None;
+        }
+        let ids = self.group_local_ids(local_id)?;
+        let views = ids
+            .iter()
+            .map(|id| self.view(*id))
+            .collect::<Option<Vec<_>>>()?;
+        let mut parts: Vec<ObjectPart> = views
+            .iter()
+            .map(|view| (*self.with_edits(Arc::clone(&view.part))).clone())
+            .collect();
+        let before = parts.clone();
+        // The pin adds to `m_host`, the part the call addresses, so the item
+        // lands on the addressed part and not the group's root.
+        let addressed = parts.iter_mut().find(|part| part.local_id == local_id)?;
+        let owner_id = addressed.owner_id;
+        let group_id = addressed.group_id;
+        let names = addressed.items.iter().map(|item| item.name.as_str());
+        let name = crate::notecard::find_available_name(names, &spec.name)?;
+        let item_id = Uuid::new_v4();
+        addressed.items.push(InventoryItem {
+            item_id,
+            parent_part_id: addressed.uuid,
+            asset_id: spec.asset_id,
+            parent_id: addressed.uuid,
+            inv_type: crate::notecard::INV_TYPE_NOTECARD,
+            asset_type: crate::notecard::ASSET_TYPE_NOTECARD,
+            name: name.clone(),
+            description: spec.description.clone(),
+            creation_date: spec.creation_date,
+            creator_id: owner_id.to_string(),
+            xml_creator_data: None,
+            owner_id,
+            last_owner_id: Uuid::nil(),
+            group_id,
+            next_permissions: ferroan_types::PERM_ALL,
+            current_permissions: ferroan_types::PERM_ALL_AND_EXPORT,
+            base_permissions: ferroan_types::PERM_ALL_AND_EXPORT,
+            everyone_permissions: 0,
+            group_permissions: 0,
+            flags: 0,
+            experience_id: Uuid::nil(),
+            running: true,
+            perms_granter: Uuid::nil(),
+            perms_mask: 0,
+        });
+        // The serial steps once per add (1093), and the wire reading of an
+        // unset serial over items is the 1 the C# counter reaches after its
+        // first step from zero, as the removals read it.
+        addressed.inventory_serial = Some(addressed.inventory_serial.unwrap_or(0).wrapping_add(1));
+        let root = ids[0];
+        let (root_part, children) = parts.split_first()?;
+        let linkset = LinksetUpdateFlags::from_parts(root_part, children);
+        let is_attachment = self.is_attachment(root);
+        for (view, (part, previous)) in views.iter().zip(parts.iter().zip(before.iter())) {
+            if part == previous {
+                continue;
+            }
+            let revised = match view.update.as_ref() {
+                Ok(block) => block.revise_steps(part, &linkset, root, 0, is_attachment),
+                Err(err) => Err(copy_update_error(err)),
+            };
+            let revised = Arc::new(revised);
+            let mut runtime = self.runtime();
+            if let Some(prim) = runtime.parts.get_mut(&part.local_id) {
+                prim.part = part.clone();
+                prim.update = revised;
+            } else if self.by_local_id.contains_key(&part.local_id) {
+                runtime.posed.insert(
+                    part.local_id,
+                    PosedPart {
+                        part: Arc::new(part.clone()),
+                        update: revised,
+                    },
+                );
+            }
+        }
+        let window = self.persist_sample();
+        self.stamp_changed(&mut self.runtime(), root, window);
+        Some(crate::notecard::AddedNotecard {
+            item_id,
+            name,
+            owner_id,
+            group_id,
+        })
+    }
+
     /// The `CopyBundleToInventory` preparation for one admitted group
     /// (`InventoryAccessModule.cs` 538–545): narrow the root's next-owner mask
     /// to Copy, Transfer, Modify and Export plus Move, and snapshot the group

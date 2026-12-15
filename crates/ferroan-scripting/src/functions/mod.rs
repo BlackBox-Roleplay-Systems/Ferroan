@@ -183,6 +183,11 @@ pub use lists::{
 pub use net::try_parse_float_component;
 pub use omv::uuid_try_parse;
 
+// The pin's osUTF8 byte cut (Q537): the notecard body's walk over the
+// engine's bytes, the scene side's `OsslSaveNotecard` port reaching it the
+// way Q506's rules reach the two parsers above.
+pub use strings::string_to_bytes_no_term;
+
 pub(crate) use regex::{
     ROUTE, RegexListEntry, RegexOutcome, Shout, iw_match_string, os_match_string,
     os_regex_is_match, os_replace_string,
