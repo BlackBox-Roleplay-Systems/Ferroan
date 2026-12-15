@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: MIT
 
 //! `docs/limits/` holds one file per limit id: every id in
-//! `catalog.rs` has a `docs/limits/<id>.md`, every file there holds a row
-//! for its own id and no other, and each const must be named from a Rust
-//! file outside `ferroan-diag` (D-Q790 moved the rows out of `LIMITS.md`,
-//! which keeps the prose and points at the folder).
+//! `catalog.rs` has a `docs/limits/<id>.md`, every file there holds exactly
+//! one row, for its own id and no other, and each const must be named from a
+//! Rust file outside `ferroan-diag` (D-Q790 moved the rows out of
+//! `LIMITS.md`, which keeps the prose and points at the folder).
 
 use std::fs;
 use std::path::Path;
@@ -65,9 +65,9 @@ pub(crate) fn check(root: &Path) -> bool {
             }
         };
         let ids = parse_table(&text);
-        if ids.is_empty() || ids.iter().any(|id| *id != stem) {
+        if ids.len() != 1 || ids[0] != stem {
             problems.push(format!(
-                "docs/limits/{stem}.md does not hold a row for `{stem}`"
+                "docs/limits/{stem}.md does not hold exactly one row for `{stem}`"
             ));
             continue;
         }
@@ -303,6 +303,16 @@ mod tests {
         assert!(
             !check(&wrong_id.0),
             "an entry file holding another id passes"
+        );
+
+        let two_rows = fixture("two-rows");
+        two_rows.write(
+            "docs/limits/tmp.aaa.md",
+            "# `tmp.aaa`\n\n| id | value |\n| --- | --- |\n| `tmp.aaa` | 1 |\n| `tmp.aaa` | 2 |\n",
+        );
+        assert!(
+            !check(&two_rows.0),
+            "an entry file holding two rows for its id passes"
         );
 
         let not_md = fixture("not-md");
