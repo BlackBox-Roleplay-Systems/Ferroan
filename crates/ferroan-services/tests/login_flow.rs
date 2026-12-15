@@ -966,10 +966,14 @@ async fn the_admission_matches_the_recording() {
             );
         }
     }
-    // Thirty cases: twenty-four the admission answers, five SetLevel and one
-    // console (both in their own tests below), and of the twenty-four nine
-    // reach the inventory service the row does not port.
-    assert_eq!(compared, 15, "the recording's refusal cases changed count");
+    // Thirty-four cases: twenty-six the admission answers, seven SetLevel and
+    // one console (both in their own tests below), and of the twenty-six nine
+    // reach the inventory service the row does not port, leaving seventeen
+    // compared whole. The two of those beyond the fifteen the recording had
+    // before are `braced-token` and `urn-token`, which the pin refuses at 489
+    // because OpenMetaverse's `UUID.TryParse` takes the dashed and the plain
+    // 32-hex forms and not the braced or the `urn:uuid:` ones.
+    assert_eq!(compared, 17, "the recording's refusal cases changed count");
     assert_eq!(passed, 9, "the recording's past-522 cases changed count");
 }
 
@@ -1142,7 +1146,7 @@ async fn set_level_matches_the_recording() {
         }
         checked += 1;
     }
-    assert_eq!(checked, 5, "the recording's SetLevel cases changed count");
+    assert_eq!(checked, 7, "the recording's SetLevel cases changed count");
 }
 
 #[tokio::test]

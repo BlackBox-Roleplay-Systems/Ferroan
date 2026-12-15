@@ -56,7 +56,7 @@ cargo xtask login flow verify
   `[LoginService]` beating `[Hypergrid]` and `[Startup]` for `GatekeeperURI`,
   which is what `Util.GetConfigVarFromSections` (2154–2174) does by carrying the
   running value as the next section's default.
-- `flow/admission.json` — thirty cases, each carrying the config, the eleven
+- `flow/admission.json` — thirty-four cases, each carrying the config, the eleven
   `Login` arguments, the reply, the three console commands the constructor
   registered, the ordered call log of every service call the admission made and
   every HTTP request it sent. The reply is named by the
@@ -64,8 +64,12 @@ cargo xtask login flow verify
   apart by the recording and not by a transcription of their text. The client
   rule's two arms are separated by an anchored pattern in both directions, the
   duplicate-presence branch is recorded three ways (stale, live, and switched
-  off), and the exception path is recorded twice — once from a null skeleton
-  whose count throws at 540 and once from a store that refuses.
+  off), the exception path is recorded twice — once from a null skeleton
+  whose count throws at 540 and once from a store that refuses — and the token
+  rule at 489 is recorded four ways, the plain refusal beside the braced and
+  the `urn:uuid:` spellings the pin's `UUID.TryParse` takes and the dashed
+  form it refuses. Seven `SetLevel` cases and one console case share the file
+  and are checked by their own tests.
   Each case also carries the `stubs` block its stubs were configured with — the
   account's level, principal, scope and refusal, the token and real id, the
   GridUser record, the region's shape and URI, the presence count and the

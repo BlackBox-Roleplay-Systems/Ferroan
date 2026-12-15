@@ -598,6 +598,25 @@ static class FlowOracle
                 rig.Authenticate("not-a-uuid", RealId);
             });
 
+        // 490-495 reads the token with OpenMetaverse's UUID.TryParse, and the
+        // grammar `new UUID(string)` takes — the one request-credentials.json
+        // records for the braced refusal — refuses the forms the uuid crate
+        // would accept. This is the case that says which grammar TryParse
+        // follows, so the port is not left guessing between the two.
+        yield return ("braced-token", "the token is a UUID in the braced form",
+            rig =>
+            {
+                rig.Account(0);
+                rig.Authenticate("{00000000-0000-4000-8000-0000000000dd}", RealId);
+            });
+
+        yield return ("urn-token", "the token is a UUID in the urn:uuid: form",
+            rig =>
+            {
+                rig.Account(0);
+                rig.Authenticate("urn:uuid:00000000-0000-4000-8000-0000000000dd", RealId);
+            });
+
         // --- the duplicate-presence branch -------------------------------
         yield return ("stale-online-flag", "the record says online with no presence session: it is cleared and the login proceeds",
             rig =>
@@ -719,6 +738,30 @@ static class FlowOracle
                 rig.Set("AllowRemoteSetLoginLevel", "true");
                 rig.Account(200);
                 rig.Authenticate("", UUID.Zero);
+                rig.SetLevelCall = true;
+            });
+
+        // 333–336 reads the token through `UUID.TryParse`, the same grammar the
+        // admission's 489 reads it through, so the braced and the `urn:` forms
+        // are refused here too and the level is not set. A port that parses the
+        // token with a library grammar wider than OpenMetaverse's would set the
+        // level and answer `success = true` (a bool, 349) where the pin answers
+        // `success = "false"` (a string, 305–308).
+        yield return ("set-level-braced-token", "SetLevel whose authentication answers a braced UUID",
+            rig =>
+            {
+                rig.Set("AllowRemoteSetLoginLevel", "true");
+                rig.Account(200);
+                rig.Authenticate("{00000000-0000-4000-8000-0000000000dd}", RealId);
+                rig.SetLevelCall = true;
+            });
+
+        yield return ("set-level-urn-token", "SetLevel whose authentication answers a urn:uuid: token",
+            rig =>
+            {
+                rig.Set("AllowRemoteSetLoginLevel", "true");
+                rig.Account(200);
+                rig.Authenticate("urn:uuid:00000000-0000-4000-8000-0000000000dd", RealId);
                 rig.SetLevelCall = true;
             });
 

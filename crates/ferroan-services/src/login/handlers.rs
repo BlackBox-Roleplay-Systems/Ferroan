@@ -340,7 +340,7 @@ impl<'a> LLLoginHandlers<'a> {
                     .get("scope_id")
                     .filter(|scope| !matches!(scope, XmlValue::Nil))
                 {
-                    scope_id = parse_scope_uuid(&scope.clr_string())?;
+                    scope_id = parse_pin_uuid(&scope.clr_string())?;
                 }
                 // 110–111 stringifies `start` without a null check, and a
                 // whitespace-only `start` deserializes to null
@@ -476,7 +476,7 @@ impl<'a> LLLoginHandlers<'a> {
             // 211–214: the scope.
             let mut scope_id = Uuid::nil();
             if let Some(scope) = map.get("scope_id") {
-                scope_id = parse_scope_uuid(&scope.to_osd_string())?;
+                scope_id = parse_pin_uuid(&scope.to_osd_string())?;
             }
 
             tracing::info!(
@@ -588,13 +588,20 @@ fn cast_message(actual: &str, target: &str) -> String {
     format!("Unable to cast object of type '{actual}' to type '{target}'.")
 }
 
-/// `new UUID(string)` (109). The OpenMetaverse `UUID` trims its input and
-/// takes the dashed and the plain 32-hex forms in either case; the braced,
-/// the `urn:` and the junk forms throw `Invalid UUID`, and
-/// `request-credentials.json`'s scope cases record the braced refusal. The
-/// uuid crate would take the braced and `urn:` forms and would not trim,
-/// so the trim and the refusals are explicit.
-fn parse_scope_uuid(text: &str) -> Result<Uuid, String> {
+/// `new UUID(string)` (109), and the grammar OpenMetaverse's `UUID.TryParse`
+/// follows too: it trims its input and takes the dashed and the plain 32-hex
+/// forms in either case, and the braced, the `urn:` and the junk forms throw
+/// `Invalid UUID`. `request-credentials.json`'s scope cases record the braced
+/// refusal for the constructor, and `fixtures/login/flow/admission.json`'s
+/// `braced-token` and `urn-token` record it for `TryParse` at
+/// `LLLoginService.cs` 490–495, which answers `UserProblem` to both. The uuid
+/// crate would take the braced and `urn:` forms and would not trim, so the
+/// trim and the refusals are explicit.
+///
+/// Shared with the admission's token rule (490–495) and `SetLevel`'s (333–336)
+/// through [`super::native`], because all three read one grammar and a
+/// `Uuid::parse_str` there would accept a token the pin refuses.
+pub(crate) fn parse_pin_uuid(text: &str) -> Result<Uuid, String> {
     let trimmed = text.trim();
     if trimmed.starts_with('{') || trimmed.starts_with("urn:") {
         return Err("Invalid UUID".to_string());
@@ -840,26 +847,26 @@ mod tests {
         // braced form fault with the runtime's own text, the plain 32-hex
         // form and the dashed form parse.
         assert_eq!(
-            parse_scope_uuid("not-a-uuid"),
+            parse_pin_uuid("not-a-uuid"),
             Err("Invalid UUID".to_string())
         );
         assert_eq!(
-            parse_scope_uuid("{00000000-0000-0000-0000-000000000000}"),
+            parse_pin_uuid("{00000000-0000-0000-0000-000000000000}"),
             Err("Invalid UUID".to_string())
         );
         assert_eq!(
-            parse_scope_uuid("00000000000000000000000000000001").ok(),
+            parse_pin_uuid("00000000000000000000000000000001").ok(),
             Some(Uuid::from_u128(1))
         );
-        assert_eq!(parse_scope_uuid(ZERO_UUID).ok(), Some(Uuid::nil()));
+        assert_eq!(parse_pin_uuid(ZERO_UUID).ok(), Some(Uuid::nil()));
         // The probe's forms: upper case and padded inputs parse, the urn
         // form refuses like the braced one.
         assert_eq!(
-            parse_scope_uuid(" 6BA7B8109DAD11D180B400C04FD430C8 ").ok(),
+            parse_pin_uuid(" 6BA7B8109DAD11D180B400C04FD430C8 ").ok(),
             Some(Uuid::parse_str("6ba7b810-9dad-11d1-80b4-00c04fd430c8").expect("uuid"))
         );
         assert_eq!(
-            parse_scope_uuid("urn:uuid:6ba7b810-9dad-11d1-80b4-00c04fd430c8"),
+            parse_pin_uuid("urn:uuid:6ba7b810-9dad-11d1-80b4-00c04fd430c8"),
             Err("Invalid UUID".to_string())
         );
     }

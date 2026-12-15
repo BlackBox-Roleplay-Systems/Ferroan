@@ -463,11 +463,16 @@ impl LLLoginService {
             .map_err(|_| ())?;
         // 490–495: `string.IsNullOrWhiteSpace(token) || !UUID.TryParse(token,
         // out secureSession)`. One test, one reply, one log line.
+        // The grammar is the pin's and not the uuid crate's: `TryParse` takes
+        // the dashed and the plain 32-hex forms and refuses the braced and the
+        // `urn:` forms, which `Uuid::parse_str` would accept. The recording
+        // says so — `braced-token` and `urn-token` in
+        // `fixtures/login/flow/admission.json` both answer `UserProblem`.
         let trimmed = token.token.trim();
         let secure_session = if trimmed.is_empty() {
             None
         } else {
-            Uuid::parse_str(trimmed).ok()
+            super::handlers::parse_pin_uuid(trimmed).ok()
         };
         let Some(secure_session) = secure_session else {
             tracing::info!(
@@ -675,7 +680,10 @@ impl LLLoginService {
             }
         };
         // 333–336: the empty-or-unparsable test, in the pin's order.
-        if token.token.trim().is_empty() || Uuid::parse_str(token.token.trim()).is_err() {
+        // 333–336: the same grammar as 489, and the same refusal.
+        if token.token.trim().is_empty()
+            || super::handlers::parse_pin_uuid(token.token.trim()).is_err()
+        {
             tracing::info!("[LLOGIN SERVICE]: SetLevel failed, reason: authentication failed");
             return refused();
         }
