@@ -163,7 +163,7 @@ part neither side's storage can hold: Ferroan's admission clamps it to the
 skips that stage and `the_sight_height_test_is_strict` covers the strict
 comparison at the height the oracle sets.
 
-`movement.txt` is Q635's: twenty-one scenarios that run the pinned
+`movement.txt` is Q635's: twenty-two scenarios that run the pinned
 `BotManager`'s wander, pause, resume, speed and rotation doors — `WanderWithin`
 (1311–1337), `PauseBotMovement` (1270–1278), `ResumeBotMovement` (1280–1298),
 `SetBotSpeed` (1300–1309) and `SetBotRotation` (1397–1405) — with the private
@@ -190,7 +190,15 @@ pre-lift target while Ferroan's move door applies the presence's own lift
 for the same family of reasons: the fly rule keeps a bot already flying flying
 (3266–3272). The wall-clock stamps are pushed into the past on both sides and
 never recorded as values, so the 60 s default and the option's own bound are
-reached without waiting for them.
+reached without waiting for them. A stamp the code writes therefore has to be
+carried by its consequence: the node start's reset (737–738) is recorded by the
+fallback scenario's second poll with no new push, which answers that the
+fallback does not run again and leaves the index, the in-flight flag, the current
+target and the module's move as they were, and the wander path's own reset of the
+bound (1368–1372) by a pair of stages in `wander-teleport-after` — the set
+carrying the option answers 2000 ms and the wander over it answers the default
+60000 — since a reset is distinguishable from a bound the wander never saw only
+beside the bound it replaced.
 
 The Rust side compares against these files, never a Ferroan round trip:
 `npc_verdicts_match_the_npc_oracle` in `crates/ferroan-region/src/config.rs`

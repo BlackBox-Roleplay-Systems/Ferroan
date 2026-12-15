@@ -58,7 +58,7 @@ and the move and stop calls the module received, each argument on its own line.
 Every drawn value is recorded as a relation, never as a value; see
 [the fixture README](../../fixtures/npc/README.md).
 
-Q635 adds the sixth fixture, `movement.txt`: twenty-one scenarios that run the
+Q635 adds the sixth fixture, `movement.txt`: twenty-two scenarios that run the
 pinned `BotManager`'s wander, pause, resume, speed and rotation doors —
 `WanderWithin` (1311–1337), `PauseBotMovement` (1270–1278), `ResumeBotMovement`
 (1280–1298), `SetBotSpeed` (1300–1309) and `SetBotRotation` (1397–1405) — with
