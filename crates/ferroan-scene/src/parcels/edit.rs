@@ -73,7 +73,7 @@ pub mod flags {
     pub const CREATE_OBJECTS: u32 = 64;
     /// `ForSaleObjects`, the other of the two 540-542 records as never settable.
     /// `ClientOnParcelGodForceOwner` clears it (1744) although no edit can put
-    /// it there, so [`super::god::SALE_AND_DIRECTORY`] carries it. The number is
+    /// it there, so [`crate::parcels::god::SALE_AND_DIRECTORY`] carries it. The number is
     /// the package's, read out of the assembly by `tools/god-land-oracle`
     /// (`fixtures/god-land`), not inferred from the bit's place in the table:
     /// an earlier draft put it at 1 << 24 and the oracle answered 128.
