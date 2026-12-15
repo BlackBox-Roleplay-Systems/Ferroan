@@ -282,8 +282,8 @@ fn status(status: StatusCode, body: Vec<u8>) -> CapAnswer {
 mod tests {
     use super::*;
     use ferroan_llsd::to_xml;
-    use ferroan_scene::{AvatarLook, DeleteRights, Presence, ViewerLink};
     use ferroan_scene::parcels::test_parcel_cover;
+    use ferroan_scene::{AvatarLook, DeleteRights, Presence, ViewerLink};
     use std::sync::Mutex;
     use uuid::Uuid;
 
@@ -465,9 +465,7 @@ mod tests {
         let (_, rest) = element
             .split_once("<key>Name</key><string>")
             .expect("the element carries a name");
-        rest.split_once("</string>")
-            .expect("the name closes")
-            .0
+        rest.split_once("</string>").expect("the name closes").0
     }
 
     /// The element's `SeeAVs` boolean, as the pin's writer spells it.
@@ -537,7 +535,9 @@ mod tests {
         let caps = ParcelPropertiesCaps::new(Some(frame));
 
         // Not LLSD at all.
-        let answer = caps.handle(exchange("POST", b"not llsd at all".to_vec())).await;
+        let answer = caps
+            .handle(exchange("POST", b"not llsd at all".to_vec()))
+            .await;
         assert_eq!(answer.status, StatusCode::BAD_REQUEST);
 
         // LLSD, but not a map: the `(OSDMap)` cast throws.
@@ -556,10 +556,7 @@ mod tests {
         let answer = caps
             .handle(exchange(
                 "POST",
-                body(&[
-                    ("local_id", int(COVER)),
-                    ("user_location", text("1,2,3,4")),
-                ]),
+                body(&[("local_id", int(COVER)), ("user_location", text("1,2,3,4"))]),
             ))
             .await;
         assert_eq!(answer.status, StatusCode::BAD_REQUEST);
@@ -578,10 +575,7 @@ mod tests {
         let answer = caps
             .handle(exchange(
                 "POST",
-                body(&[
-                    ("local_id", int(COVER)),
-                    ("user_location", text("1,22,")),
-                ]),
+                body(&[("local_id", int(COVER)), ("user_location", text("1,22,"))]),
             ))
             .await;
         assert_eq!(answer.status, StatusCode::BAD_REQUEST);
@@ -632,10 +626,7 @@ mod tests {
         assert_eq!(answer.content_type, DEFAULT_MIME);
         let element = parcel_element(&frame, &sent).await;
         assert_eq!(name_of(&element), "Edited by cap");
-        assert!(
-            see_avs_of(&element),
-            "absent see_avs sets the triad true"
-        );
+        assert!(see_avs_of(&element), "absent see_avs sets the triad true");
         assert!(
             element.contains("<key>Desc</key><string>hello</string>"),
             "the description stores"
@@ -708,7 +699,11 @@ mod tests {
             .await;
         assert_eq!(answer.status, StatusCode::OK);
         let element = parcel_element(&frame, &sent).await;
-        assert_eq!(name_of(&element), at_bound, "six strings at the bound store");
+        assert_eq!(
+            name_of(&element),
+            at_bound,
+            "six strings at the bound store"
+        );
     }
 
     /// The Pin10 recording's request rows: the body each row posted through
@@ -907,7 +902,11 @@ mod tests {
                 None
             };
             let answer = caps
-                .handle(exchange_for(&row.method, row.body.as_bytes().to_vec(), acting))
+                .handle(exchange_for(
+                    &row.method,
+                    row.body.as_bytes().to_vec(),
+                    acting,
+                ))
                 .await;
             assert_eq!(
                 answer.status.as_u16(),
@@ -1006,7 +1005,9 @@ mod tests {
             );
             assert_eq!(
                 string_of(&element, "MediaDesc"),
-                after["mediaDescription"].as_str().expect("mediaDescription"),
+                after["mediaDescription"]
+                    .as_str()
+                    .expect("mediaDescription"),
                 "{label}: media_description"
             );
             assert_eq!(
@@ -1169,9 +1170,7 @@ mod tests {
                                     && bool_of(text, "SnapSelection")
                                         == entry["snap"].as_bool().expect("snap")
                                     && i64::from(int_of(text, "RequestResult"))
-                                        == entry["request_result"]
-                                            .as_i64()
-                                            .expect("request_result")
+                                        == entry["request_result"].as_i64().expect("request_result")
                             })
                             .count();
                         assert_eq!(

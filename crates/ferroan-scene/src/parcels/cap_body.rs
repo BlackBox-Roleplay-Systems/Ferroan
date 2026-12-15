@@ -262,7 +262,9 @@ fn as_i32(value: &ferroan_llsd::Llsd) -> i32 {
             }
         }
         Llsd::String(s) => string_to_i32(s),
-        Llsd::Binary(bytes) => bytes.first_chunk::<4>().map_or(0, |head| i32::from_be_bytes(*head)),
+        Llsd::Binary(bytes) => bytes
+            .first_chunk::<4>()
+            .map_or(0, |head| i32::from_be_bytes(*head)),
         Llsd::Array(items) if items.len() >= 4 => {
             let byte = |item: &ferroan_llsd::Llsd| as_i32(item) as u8;
             ((byte(&items[0]) as i32) << 24)
@@ -298,7 +300,9 @@ fn as_u32(value: &ferroan_llsd::Llsd) -> u32 {
         }
         Llsd::String(s) => string_to_u32(s),
         Llsd::Date(ticks) => date_unix_u32(*ticks),
-        Llsd::Binary(bytes) => bytes.first_chunk::<4>().map_or(0, |head| u32::from_be_bytes(*head)),
+        Llsd::Binary(bytes) => bytes
+            .first_chunk::<4>()
+            .map_or(0, |head| u32::from_be_bytes(*head)),
         Llsd::Array(items) if items.len() >= 4 => {
             let byte = |item: &ferroan_llsd::Llsd| as_i32(item) as u8;
             ((byte(&items[0]) as u32) << 24)
@@ -735,7 +739,11 @@ mod tests {
         assert_eq!(as_u32(&Llsd::Real(-1.0)), 0);
         assert_eq!(as_u32(&Llsd::Real(1e300)), u32::MAX);
         assert_eq!(as_u32(&Llsd::String("2.7".into())), 2);
-        assert_eq!(as_u32(&Llsd::String("-1".into())), 0, "the saturated answer");
+        assert_eq!(
+            as_u32(&Llsd::String("-1".into())),
+            0,
+            "the saturated answer"
+        );
         assert_eq!(as_u32(&Llsd::String("4294967296".into())), u32::MAX);
         assert_eq!(as_u32(&Llsd::String("4294967297".into())), u32::MAX);
         assert_eq!(as_u32(&Llsd::String("5000000000".into())), u32::MAX);
@@ -812,8 +820,14 @@ mod tests {
             expected,
             "upper-case hex"
         );
-        assert_eq!(as_uuid(&Llsd::String(format!("{{{hyphenated}}}"))), Uuid::nil());
-        assert_eq!(as_uuid(&Llsd::String(format!("urn:uuid:{hyphenated}"))), Uuid::nil());
+        assert_eq!(
+            as_uuid(&Llsd::String(format!("{{{hyphenated}}}"))),
+            Uuid::nil()
+        );
+        assert_eq!(
+            as_uuid(&Llsd::String(format!("urn:uuid:{hyphenated}"))),
+            Uuid::nil()
+        );
         assert_eq!(
             as_uuid(&Llsd::String("00000000-0000-4000-8000-0000000000g1".into())),
             Uuid::nil(),
@@ -849,10 +863,16 @@ mod tests {
             Llsd::String("2.5".into()),
             Llsd::Boolean(true),
         ]);
-        assert_eq!(as_vector3(&array, "user_location").unwrap(), [1.5, 2.5, 1.0]);
+        assert_eq!(
+            as_vector3(&array, "user_location").unwrap(),
+            [1.5, 2.5, 1.0]
+        );
         let short = Llsd::Array(vec![Llsd::Real(1.0), Llsd::Real(2.0)]);
         assert_eq!(as_vector3(&short, "user_location").unwrap(), [0.0; 3]);
-        assert_eq!(as_vector3(&Llsd::Integer(4), "user_location").unwrap(), [0.0; 3]);
+        assert_eq!(
+            as_vector3(&Llsd::Integer(4), "user_location").unwrap(),
+            [0.0; 3]
+        );
     }
 
     /// The string arm refuses the forms the pin refuses and reads the ones
@@ -864,11 +884,23 @@ mod tests {
         assert_eq!(parse_vector3("1,2,3"), Some((1.0, 2.0, 3.0)));
         assert_eq!(parse_vector3("<1,2,3>"), Some((1.0, 2.0, 3.0)));
         assert_eq!(parse_vector3("1.5e1,2,3"), Some((15.0, 2.0, 3.0)));
-        assert_eq!(parse_vector3("1,2,3 "), Some((1.0, 2.0, 3.0)), "a trailing space ends it");
-        assert_eq!(parse_vector3("1,2,3,4"), None, "the third component keeps the comma");
+        assert_eq!(
+            parse_vector3("1,2,3 "),
+            Some((1.0, 2.0, 3.0)),
+            "a trailing space ends it"
+        );
+        assert_eq!(
+            parse_vector3("1,2,3,4"),
+            None,
+            "the third component keeps the comma"
+        );
         assert_eq!(parse_vector3("1,2"), None, "under five characters");
         assert_eq!(parse_vector3("abc,def,ghi"), None, "a refused component");
-        assert_eq!(parse_vector3("12,34"), None, "no second comma fails the bound");
+        assert_eq!(
+            parse_vector3("12,34"),
+            None,
+            "no second comma fails the bound"
+        );
         assert_eq!(parse_vector3("12345"), None, "no delimiter at all");
         let err = cap_args_from_body(&body(&[("user_location", Llsd::String("no".into()))]))
             .expect_err("a short string throws");
@@ -898,8 +930,16 @@ mod tests {
         assert_eq!(parse_vector3("1,22,"), None);
         assert_eq!(parse_vector3("12,34,"), None);
         assert_eq!(parse_vector3("1,22, "), None);
-        assert_eq!(parse_vector3("<1,22,"), None, "the wrapper reaches the guard");
-        assert_eq!(parse_vector3("<1,2,3,"), None, "the wrapper's third scan keeps the comma");
+        assert_eq!(
+            parse_vector3("<1,22,"),
+            None,
+            "the wrapper reaches the guard"
+        );
+        assert_eq!(
+            parse_vector3("<1,2,3,"),
+            None,
+            "the wrapper's third scan keeps the comma"
+        );
         assert_eq!(parse_vector3("1,22,3"), Some((1.0, 22.0, 3.0)));
     }
 
@@ -1019,11 +1059,14 @@ mod tests {
                 .unwrap_or_else(|error| panic!("{}: the XML parses: {error}", row.label));
             match (&row.threw, &row.message) {
                 (Some(threw), None) => {
-                    let error = cap_args_from_body(&parsed)
-                        .expect_err(&format!("{}: the pin's {} refuses the body", row.label, threw));
+                    let error = cap_args_from_body(&parsed).expect_err(&format!(
+                        "{}: the pin's {} refuses the body",
+                        row.label, threw
+                    ));
                     assert_eq!(
                         error.field, "user_location",
-                        "{}: the throwing key is the vector", row.label
+                        "{}: the throwing key is the vector",
+                        row.label
                     );
                 }
                 (None, Some(message)) => {
@@ -1032,7 +1075,11 @@ mod tests {
                     check_message(&row.label, &args, cap_local_id_from_body(&parsed), message);
                 }
                 (threw, message) => {
-                    panic!("{}: threw {threw:?} with a message present: {}", row.label, message.is_some())
+                    panic!(
+                        "{}: threw {threw:?} with a message present: {}",
+                        row.label,
+                        message.is_some()
+                    )
                 }
             }
         }
@@ -1044,10 +1091,27 @@ mod tests {
     /// `obscure_media`, `obscure_music` and `privacy` map onto nothing here,
     /// and the module's own `obscure_moap` key is not in the dump; the
     /// region's request replay covers those through the stored row.
-    fn check_message(label: &str, args: &LandUpdateArgs, local_id: i32, message: &serde_json::Value) {
-        let text = |key: &str| message[key].as_str().unwrap_or_else(|| panic!("{label}: {key} is text"));
-        let number = |key: &str| message[key].as_i64().unwrap_or_else(|| panic!("{label}: {key} is a number"));
-        let flag = |key: &str| message[key].as_bool().unwrap_or_else(|| panic!("{label}: {key} is a boolean"));
+    fn check_message(
+        label: &str,
+        args: &LandUpdateArgs,
+        local_id: i32,
+        message: &serde_json::Value,
+    ) {
+        let text = |key: &str| {
+            message[key]
+                .as_str()
+                .unwrap_or_else(|| panic!("{label}: {key} is text"))
+        };
+        let number = |key: &str| {
+            message[key]
+                .as_i64()
+                .unwrap_or_else(|| panic!("{label}: {key} is a number"))
+        };
+        let flag = |key: &str| {
+            message[key]
+                .as_bool()
+                .unwrap_or_else(|| panic!("{label}: {key} is a boolean"))
+        };
         let id = |key: &str| {
             Uuid::parse_str(text(key))
                 .unwrap_or_else(|error| panic!("{label}: {key} is a uuid: {error}"))
@@ -1061,19 +1125,31 @@ mod tests {
         assert_eq!(args.category, number("Category") as u8, "{label}: category");
         assert_eq!(args.desc, text("Desc"), "{label}: desc");
         assert_eq!(args.group, id("GroupID"), "{label}: group");
-        assert_eq!(args.landing_type, number("Landing") as u8, "{label}: landing_type");
+        assert_eq!(
+            args.landing_type,
+            number("Landing") as u8,
+            "{label}: landing_type"
+        );
         assert_eq!(local_id, number("LocalID") as i32, "{label}: local_id");
         assert_eq!(
             args.media_description,
             text("MediaDesc"),
             "{label}: media_description"
         );
-        assert_eq!(args.media_height, number("MediaHeight") as i32, "{label}: media_height");
+        assert_eq!(
+            args.media_height,
+            number("MediaHeight") as i32,
+            "{label}: media_height"
+        );
         assert_eq!(args.media_loop, flag("MediaLoop"), "{label}: media_loop");
         assert_eq!(args.media_id, id("MediaID"), "{label}: media_id");
         assert_eq!(args.media_type, text("MediaType"), "{label}: media_type");
         assert_eq!(args.media_url, text("MediaURL"), "{label}: media_url");
-        assert_eq!(args.media_width, number("MediaWidth") as i32, "{label}: media_width");
+        assert_eq!(
+            args.media_width,
+            number("MediaWidth") as i32,
+            "{label}: media_width"
+        );
         assert_eq!(args.music_url, text("MusicURL"), "{label}: music_url");
         assert_eq!(args.name, text("Name"), "{label}: name");
         assert_eq!(
@@ -1094,13 +1170,26 @@ mod tests {
         );
         assert_eq!(args.snapshot, id("SnapshotID"), "{label}: snapshot");
         assert_eq!(args.see_avs, flag("SeeAVs"), "{label}: see_avs");
-        assert_eq!(args.any_av_sounds, flag("AnyAVSounds"), "{label}: any_av_sounds");
         assert_eq!(
-            args.group_av_sounds, flag("GroupAVSounds"),
+            args.any_av_sounds,
+            flag("AnyAVSounds"),
+            "{label}: any_av_sounds"
+        );
+        assert_eq!(
+            args.group_av_sounds,
+            flag("GroupAVSounds"),
             "{label}: group_av_sounds"
         );
-        assert_eq!(args.user_location, vector_of(&message["UserLocation"]), "{label}: user_location");
-        assert_eq!(args.user_look_at, vector_of(&message["UserLookAt"]), "{label}: user_look_at");
+        assert_eq!(
+            args.user_location,
+            vector_of(&message["UserLocation"]),
+            "{label}: user_location"
+        );
+        assert_eq!(
+            args.user_look_at,
+            vector_of(&message["UserLookAt"]),
+            "{label}: user_look_at"
+        );
         assert!(
             !args.without_media_details,
             "{label}: the cap carries the media details and avatar settings"
@@ -1121,7 +1210,9 @@ mod tests {
             },
             number => assert_eq!(
                 actual,
-                number.as_f64().unwrap_or_else(|| panic!("{label}: {field} is a real")) as f32,
+                number
+                    .as_f64()
+                    .unwrap_or_else(|| panic!("{label}: {field} is a real")) as f32,
                 "{label}: {field}"
             ),
         }

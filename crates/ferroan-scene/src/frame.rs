@@ -12392,7 +12392,9 @@ impl Scene {
                     self.emit_parcel(agent, &element);
                 }
             }
-            if let Some(edited) = edited && !child {
+            if let Some(edited) = edited
+                && !child
+            {
                 let on_edited = self
                     .presences
                     .get(&agent)
@@ -37987,8 +37989,21 @@ mod tests {
     #[tokio::test]
     async fn turning_a_parcel_private_rechecks_every_root_on_it() {
         let mut scene = bare_scene();
-        let (edited, owner, _stranger, _god, mate, _ghost, child, _owner_feed, stranger_feed, god_feed, mate_feed, ghost_feed, child_feed) =
-            recheck_cast(&mut scene).await;
+        let (
+            edited,
+            owner,
+            _stranger,
+            _god,
+            mate,
+            _ghost,
+            child,
+            _owner_feed,
+            stranger_feed,
+            god_feed,
+            mate_feed,
+            ghost_feed,
+            child_feed,
+        ) = recheck_cast(&mut scene).await;
         let owner_local = scene.viewers[&owner].local_id;
         let mate_local = scene.viewers[&mate].local_id;
         assert!(edited.see_avs, "the fixture parcel starts public");
@@ -38070,8 +38085,21 @@ mod tests {
     #[tokio::test]
     async fn turning_a_parcel_public_again_sends_the_views() {
         let mut scene = bare_scene();
-        let (edited, owner, _stranger, _god, mate, _ghost, _child, _owner_feed, stranger_feed, god_feed, mate_feed, ghost_feed, child_feed) =
-            recheck_cast(&mut scene).await;
+        let (
+            edited,
+            owner,
+            _stranger,
+            _god,
+            mate,
+            _ghost,
+            _child,
+            _owner_feed,
+            stranger_feed,
+            god_feed,
+            mate_feed,
+            ghost_feed,
+            child_feed,
+        ) = recheck_cast(&mut scene).await;
 
         // First the flip down, drained, so the flip back is the only traffic.
         let mut down = echo_args(&edited, edited.flags);
@@ -38148,8 +38176,21 @@ mod tests {
     #[tokio::test]
     async fn a_udp_style_edit_leaves_the_hide_alone_and_sends_no_visibility() {
         let mut scene = bare_scene();
-        let (edited, owner, _stranger, _god, mate, _ghost, _child, _owner_feed, stranger_feed, god_feed, mate_feed, ghost_feed, child_feed) =
-            recheck_cast(&mut scene).await;
+        let (
+            edited,
+            owner,
+            _stranger,
+            _god,
+            mate,
+            _ghost,
+            _child,
+            _owner_feed,
+            stranger_feed,
+            god_feed,
+            mate_feed,
+            ghost_feed,
+            child_feed,
+        ) = recheck_cast(&mut scene).await;
         // After the cast: the recorder lives on the scene it replaces.
         let sent = record_parcels_by_agent(&mut scene);
 

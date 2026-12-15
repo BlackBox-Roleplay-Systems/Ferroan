@@ -680,9 +680,8 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
     // (LandManagementModule.cs 2087-2091, Q660): the viewer's About Land
     // panel writes the parcel through it. The presence read, the land-list
     // lookup and the queued edit all go through the same frame.
-    let parcel_props_caps = Arc::new(ferroan_region::parcel_properties::ParcelPropertiesCaps::new(
-        terrain.clone(),
-    ));
+    let parcel_props_caps =
+        Arc::new(ferroan_region::parcel_properties::ParcelPropertiesCaps::new(terrain.clone()));
     // BunchOfCaps.RegisterRegionServiceHandlers registers DispatchRegionInfo
     // on every region's cap set (`BunchOfCaps.cs` 231-232). Its write runs on
     // the region's write worker, and the (260) setregioninfo method queues
