@@ -62,9 +62,10 @@ use ferroan_protocol::msgs::{
     AgentAlertMessage, AlertMessage, AvatarAnimation, AvatarAppearance, AvatarSitResponse,
     CameraConstraint, CoarseLocationUpdate, EconomyData, ImprovedInstantMessage,
     ImprovedTerseObjectUpdate, KillObject, MoneyBalanceReply, ObjectUpdate, PayPriceReply,
-    avatar_animation, kill_object,
+    SoundTrigger, avatar_animation, kill_object,
 };
 use ferroan_protocol::str_field;
+use glam::Vec3;
 use tokio::sync::Notify;
 
 /// The avatar `ObjectData.Data` length (`CreateAvatartImprovedTerseBlock`).
@@ -173,6 +174,32 @@ pub enum AvatarPacket {
     /// `ParcelOverlay`; the circuit encodes the chunk the way the arrival
     /// path stages its copies.
     ParcelOverlay { sequence_id: i32, data: Vec<u8> },
+    /// `SendParcelInfo` (Q701b): the `ParcelInfoReply` the frame's
+    /// `ParcelInfoRequest` handler answers with, already built. C# writes it
+    /// on the land category as a reliable, zero-coded packet; the circuit
+    /// carries it on the task outbox the way `ParcelOverlay` does.
+    ParcelInfoReply(Box<ferroan_protocol::msgs::ParcelInfoReply>),
+    /// `SendTriggeredSound` (`LLClientView.cs` 3327–3339): `OutPacket` on the
+    /// task category. The generated `SoundTriggerPacket` sets
+    /// `Header.Reliable` and leaves `Zerocoded` clear, so this is reliable and
+    /// not zero-coded, as the template's `High 29 NotTrusted Unencoded` says.
+    TriggeredSound(ferroan_protocol::msgs::SoundTrigger),
+}
+
+/// `LLClientView.SendTriggeredSound` (`LLClientView.cs` 3327–3339): the seven
+/// fields into `SoundData`, in the order the template carries them. `SendTriggeredSound`
+/// is `OutPacket` on the task category, and the generated packet class sets
+/// `Header.Reliable` while leaving `Zerocoded` clear.
+pub fn triggered_sound(sound: &ferroan_scene::avatars::TriggeredSound) -> SoundTrigger {
+    let mut packet = SoundTrigger::default();
+    packet.sound_data.sound_id = sound.sound_id;
+    packet.sound_data.owner_id = sound.owner_id;
+    packet.sound_data.object_id = sound.object_id;
+    packet.sound_data.parent_id = sound.parent_id;
+    packet.sound_data.handle = sound.handle;
+    packet.sound_data.position = Vec3::from(sound.position);
+    packet.sound_data.gain = sound.gain;
+    packet
 }
 
 /// `SendAlertMessage`. The body is a NUL-terminated variable field. An empty

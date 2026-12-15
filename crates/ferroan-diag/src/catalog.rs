@@ -215,6 +215,15 @@ pub const GROUPS_MAX_BANS: &str = "groups.max-bans";
 pub const GROUPS_BAN_ENTRIES: &str = "groups.ban-entries";
 pub const REGION_PARCEL_ACCESS: &str = "region.parcel-access";
 pub const REGION_PARCEL_BYTES: &str = "region.parcel-bytes";
+/// Entries the `ParcelInfoRequest` reply cache holds (Q701b). One entry is
+/// one parcel id's snapshot of the land, its parsed x/y and the region access
+/// the miss captured; the pin's cache is unbounded, so the bound is Ferroan's.
+pub const REGION_PARCEL_INFO_CACHE: &str = "region.parcel-info-cache";
+/// The text bytes the `ParcelInfoRequest` reply cache's entries retain
+/// (Q701b). One entry's charge is its snapshot's Name and Description UTF-8
+/// lengths; the pin's entries hold a reference to the live `LandData` and
+/// never duplicate the text, so the bound is Ferroan's.
+pub const REGION_PARCEL_INFO_TEXT_BYTES: &str = "region.parcel-info-text-bytes";
 pub const REGION_OBJECTS: &str = "region.objects";
 pub const REGION_TAKE_JOBS: &str = "region.take-jobs";
 /// Buy jobs the frame's queue holds (`region.buy-jobs`, Q711). One job is one
@@ -225,12 +234,44 @@ pub const REGION_CROSS_JOBS: &str = "region.cross-jobs";
 pub const REGION_CROSS_POST_BYTES: &str = "region.cross-post-bytes";
 pub const REGION_INVENTORY_REZ_JOBS: &str = "region.inventory-rez-jobs";
 pub const REGION_GIVE_JOBS: &str = "region.give-jobs";
+/// Folders one folder-give job creates (`region.give-folders`, Q626): the
+/// copies `Scene.GiveInventoryFolder` stores, one per folder of the sender's
+/// subtree. Past the ceiling the job stops and posts nothing; the copies
+/// stored before it stay with the recipient, as the pin's own unbounded
+/// recursion cannot reach.
+pub const REGION_GIVE_FOLDERS: &str = "region.give-folders";
+/// Items one folder-give job gives (`region.give-items`, Q626): every item of
+/// the sender's subtree the bucket's id set names, each through the item give.
+/// The same stop as the folder ceiling's.
+pub const REGION_GIVE_ITEMS: &str = "region.give-items";
+/// Folder collections one folder-give job's bulk walk reads
+/// (`region.give-walk-folders`, Q626): the `GetFolderContent` reads
+/// `SendBulkUpdateInventoryFolderRecursive` makes over the copies it walks.
+/// Past the ceiling the walk refuses and the job posts nothing.
+pub const REGION_GIVE_WALK_FOLDERS: &str = "region.give-walk-folders";
+/// Item rows one folder-give job's bulk walk collects
+/// (`region.give-walk-items`, Q626): the rows the walk's packets accumulate
+/// before the frame delivers them. The same stop as the walk-folder ceiling's.
+pub const REGION_GIVE_WALK_ITEMS: &str = "region.give-walk-items";
 pub const REGION_UNREADABLE_PRIMS: &str = "region.unreadable-prims";
 pub const REGION_BACKUP_FRAMES: &str = "region.backup-frames";
 pub const REGION_LINKSET_PRIMS: &str = "region.linkset-prims";
 /// Most bytes a `prims.linksetdata` cell can carry and still load into a
 /// store (Q667).
 pub const REGION_LINKSET_COLUMN_BYTES: &str = "region.linkset-column-bytes";
+/// The parsed notecards one region's notecard cache holds (Q375). The pin's
+/// `PhloxNotecardCache` has no bound; a card over the bound is answered from
+/// its fetch and not cached.
+pub const REGION_NOTECARD_CACHE_ENTRIES: &str = "region.notecard-cache-entries";
+/// The bytes one region's notecard cache holds: the stored cards' text plus
+/// 32 bytes per line (Q375). The pin's cache has no bound; a card over the
+/// bound is answered from its fetch and not cached.
+pub const REGION_NOTECARD_CACHE_BYTES: &str = "region.notecard-cache-bytes";
+/// The notecard fetch jobs one region's queue holds and the region's notecard
+/// worker has not taken yet (Q375). The pin queues every miss on the process-wide
+/// thread pool with no bound; a full queue answers the read the fetch-failure
+/// shape — the query key, the fetch's pause and the miss shout — and reports here.
+pub const REGION_NOTECARD_FETCH_JOBS: &str = "region.notecard-fetch-jobs";
 /// Maximum root and child prims retained for one linkset (D42).
 pub const MAX_LINKSET_PRIMS: u64 = 10_000;
 pub const OBJECT_COALESCED_PRIMS: &str = "object.coalesced-prims";
@@ -267,6 +308,19 @@ pub const REGION_DAMAGE_BATCH: &str = "region.damage-batch";
 /// Appearance save jobs the frame has made due and the region's save worker
 /// has not taken yet (`region.appearance-saves`).
 pub const REGION_APPEARANCE_SAVES: &str = "region.appearance-saves";
+/// Terrain save jobs the frame's tick has handed off and the region's store
+/// worker has not taken yet (`region.terrain-saves`, Q382). One job is one
+/// tainted heightmap on its way to the region's `terrain` row. The pin's tick
+/// stores synchronously on the frame thread and cannot queue; Ferroan's store
+/// runs on its own task (D6), so the hand-off is bounded and a job past the
+/// bound is refused and reported while the map keeps its save flag.
+pub const REGION_TERRAIN_SAVES: &str = "region.terrain-saves";
+/// The configured `[Startup] UpdateTerrainEveryNFrames` the frame's terrain
+/// tick divides by (`region.terrain-frames`, Q382). Zero would divide by zero
+/// and a value past the bound would space the tick past reason; Ferroan
+/// refuses both at open and reports this limit, as the backup interval does
+/// (`region.backup-frames`).
+pub const REGION_TERRAIN_FRAMES: &str = "region.terrain-frames";
 pub const REGION_AGENT_ANIMATIONS: &str = "region.agent-animations";
 /// Animation overrides one presence keeps (`region.animation-overrides`, Q476).
 /// The pin's `MovementAnimationOverrides` dictionary is uncapped; a script may
@@ -347,6 +401,12 @@ pub const PARCEL_TEXT: &str = "parcel.text";
 /// Bytes one `Variable` string of an inbound `ParcelPropertiesUpdate` may
 /// carry before the update is refused (Q647).
 pub const PARCEL_UPDATE_TEXT: &str = "parcel.update-text";
+/// Bytes one text field of the `ParcelInfoReply` may carry before the cut
+/// reports it (Q701b): 63 for the name, 255 for the description and 255 for
+/// the sim name. The pin's own two-argument `StringToBytes` cut reports the
+/// first two; the sim name's bound is Ferroan's cut where the pin writes the
+/// whole text under a truncating length byte (TB354).
+pub const PARCEL_INFO_TEXT: &str = "parcel.info-text";
 pub const OAR_OWNER_LOOKUPS: &str = "oar.owner-lookups";
 pub const OAR_PARCELS: &str = "oar.parcels";
 pub const OAR_PARCEL_XML_BYTES: &str = "oar.parcel-xml-bytes";
@@ -362,6 +422,12 @@ pub const YENGINE_MIGRATE_BYTES: &str = "yengine.migrate-bytes";
 pub const YENGINE_MIGRATE_ITEMS: &str = "yengine.migrate-items";
 pub const YENGINE_MIGRATE_DEPTH: &str = "yengine.migrate-depth";
 pub const YENGINE_MIGRATE_STRING: &str = "yengine.migrate-string";
+pub const YENGINE_STATE_DOC_BYTES: &str = "yengine.state-doc-bytes";
+pub const YENGINE_STATE_QUEUE: &str = "yengine.state-queue";
+pub const YENGINE_STATE_DETECTS: &str = "yengine.state-detects";
+pub const YENGINE_STATE_PARAMS: &str = "yengine.state-params";
+pub const YENGINE_STATE_PLUGINS: &str = "yengine.state-plugins";
+pub const YENGINE_STATE_VALUES: &str = "yengine.state-values";
 pub const YENGINE_VALUES_FILE_BYTES: &str = "yengine.values-file-bytes";
 pub const REGEX_PATTERN_CHARS: &str = "regex.pattern-chars";
 pub const REGEX_CLASS_DEPTH: &str = "regex.class-depth";
@@ -468,6 +534,8 @@ pub const SCRIPT_CONFORMANCE_MEMORY_BYTES: &str = "script.conformance-memory-byt
 pub const SCRIPT_CONFORMANCE_RECURSION_DEPTH: &str = "script.conformance-recursion-depth";
 pub const SCRIPT_SAY_LIST: &str = "script.say-list";
 pub const SCRIPT_REPLACE_CHARS: &str = "script.replace-chars";
+pub const SCRIPT_RSA_KEY_BYTES: &str = "script.rsa-key-bytes";
+pub const SCRIPT_RSA_KEY_BITS: &str = "script.rsa-key-bits";
 pub const SCRIPT_CHAT_BYTES: &str = "script.chat-bytes";
 pub const SCRIPT_CHAT_NAME: &str = "script.chat-name";
 pub const SCRIPT_EVENT_QUEUE: &str = "script.event-queue";
@@ -483,6 +551,14 @@ pub const SCRIPT_LISTEN_TEXT_BYTES: &str = "script.listen-text-bytes";
 /// data under the module's own member-value cap. Ferroan's own bound — the
 /// pin's pump passes all three uncapped — refused before the copy.
 pub const SCRIPT_REMOTE_DATA_POST: &str = "script.remote-data-post-bytes";
+/// The bytes a posted `dataserver` event's answer text may carry (Q375).
+/// Ferroan's own bound — the pin's fan-out posts the answer's text whole
+/// (`PhloxEngine.cs` 2137-2163 at Pin10) — refused before the command
+/// queues: 1 MiB, above sixteen times the largest line a region's notecard
+/// reader answers (`NotecardLineReadCharsMax`'s 65,535 cap) and every
+/// count answer and EOF marker, so only a segment of a card whose single
+/// line runs past the bound is refused where the pin would carry it whole.
+pub const SCRIPT_DATASERVER_POST: &str = "script.dataserver-post-bytes";
 pub const SCRIPT_START_SAYS: &str = "script.start-says";
 pub const SCRIPT_START_CHAT_QUEUE: &str = "script.start-chat-queue";
 pub const SCRIPT_REGION_START_SLICES: &str = "script.region-start-slices";
@@ -519,6 +595,13 @@ pub const SCRIPT_URL_EVENTS: &str = "script.url-events";
 /// The engine's answer buffers for one URL call (P4.F3.9): the key, the
 /// status word and the event body the module's post carries.
 pub const SCRIPT_URL_ANSWER: &str = "script.url-answer";
+/// The detect records one touch or collision post may carry (Q272):
+/// Ferroan's own per-event count bound and the text cap on each record's
+/// key, owner, group and name, refused before the copy.
+pub const SCRIPT_OBJECT_POST_DETECT: &str = "script.object-post-detect";
+/// The entries one held session's posted-object-event log keeps (Q272):
+/// the recording's readback of what its touch and collision events became.
+pub const SCRIPT_POSTED_EVENTS: &str = "script.posted-events";
 /// Binary operations the `script-fuzz` eval case will run in one chunk.
 pub const SCRIPT_EVAL_OPS: &str = "script.eval-ops";
 /// Octaves `osPerlinNoise2D` runs for one call (Q345).
@@ -545,6 +628,9 @@ pub const SCRIPT_REGEX_KILL_BYTES: &str = "script.regex-kill-bytes";
 pub const SCRIPT_LISTEDIT_HEAP_BYTES: &str = "script.listedit-heap-bytes";
 pub const SCRIPT_REGION_PUMP_PASSES: &str = "script.region-pump-passes";
 pub const SCRIPT_REGION_PUMP_DRIVES: &str = "script.region-pump-drives";
+
+/// Entries in the source list one `llListSort` or `llSortListStrided` call sorts.
+pub const SCRIPT_SORT_ITEMS: &str = "script.sort-items";
 
 /// Pin9 viewer-upload hull count and points per hull.
 pub const PHYSICS_ASSET_HULL_LIMIT: &str = "physics.asset-hull-limit";
@@ -641,6 +727,12 @@ pub const IMAGE_DIMENSION: &str = "modules.image-dimension";
 /// Bytes in the URL one image fetch is asked for.
 pub const IMAGE_URL_BYTES: &str = "modules.image-url-bytes";
 
+/// Samples in one bitmap a vector draw encodes to a JPEG 2000 codestream.
+pub const VECTOR_CODESTREAM_SAMPLES: &str = "modules.vector-codestream-samples";
+
+/// Pixels in one glyph's coverage pixmap a vector draw's text rasterises.
+pub const VECTOR_GLYPH_SAMPLES: &str = "modules.vector-glyph-samples";
+
 /// Wind volumes alive at one time in one region.
 pub const WIND_VOLUMES_REGION: &str = "wind.volumes-region";
 
@@ -665,8 +757,22 @@ pub const WIND_VOLUME_SPEED: &str = "wind.volume-speed";
 /// whole seconds under the same rule as `wind.volume-radius`.
 pub const WIND_VOLUME_LIFETIME: &str = "wind.volume-lifetime";
 
+/// Wall seconds one profiles oracle call may take. The cross-read runs the
+/// pinned plugin as a child and waits for it; a child that never answers is
+/// killed and the wait reported under this id rather than hanging the suite.
+pub const PROFILES_ORACLE_WALL: &str = "profiles.oracle-wall";
+
 /// Rows one profiles list read keeps.
 pub const PROFILES_ROWS: &str = "profiles.rows";
 
 /// Text bytes one profiles list read keeps.
 pub const PROFILES_ROW_BYTES: &str = "profiles.row-bytes";
+
+/// Bytes one JSON-RPC profiles request body may carry.
+pub const PROFILES_RPC_BYTES: &str = "profiles.rpc-bytes";
+
+/// Nesting depth one JSON-RPC profiles request body may reach.
+pub const PROFILES_RPC_DEPTH: &str = "profiles.rpc-depth";
+
+/// Bytes in one remote-admin XML-RPC request body.
+pub const REMOTE_ADMIN_REQUEST_BODY: &str = "remote-admin.request-body";

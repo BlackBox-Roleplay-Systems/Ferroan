@@ -144,6 +144,7 @@ mod sensors;
 mod sleeps;
 mod slots;
 mod snapshot;
+mod state_doc;
 mod stats;
 mod thread;
 mod throttles;
@@ -199,15 +200,18 @@ pub use executor::{
 
 pub use error::Failure;
 pub use events::{
-    ControlPost, EVENT_QUEUE_DEPTH, EVENT_RETAIN, EventQueue, ListenPost, OTHER_ANSWER_LIMIT,
-    POST_DATA_BYTES, POST_KEY_BYTES, POST_MESSAGE_BYTES, POST_NAME_BYTES, PostRef, Posted,
-    PostedEvent, PostedQueue, RemoteDataPost, SessionPost,
+    ControlPost, DataserverPost, EVENT_QUEUE_DEPTH, EVENT_RETAIN, EventQueue, ListenPost,
+    OTHER_ANSWER_LIMIT, ObjectEvent, ObjectPost, POST_DATASERVER_BYTES, POST_DATA_BYTES,
+    POST_DETECT_KEY_BYTES, POST_DETECT_NAME_BYTES, POST_DETECT_RECORDS, POST_KEY_BYTES,
+    POST_MESSAGE_BYTES, POST_NAME_BYTES, PostRef, Posted, PostedEvent, PostedQueue,
+    RemoteDataPost, SessionPost,
 };
 pub use functions::{
     IW_FORMAT_OVER_LIMIT_SHOUT, IwFormatOutcome, IwInt, IwList, IwListError, IwParseError,
-    LslValue, dotnet_long_date, dotnet_long_time, iw_format_string_with, iw_list_includes_elements,
-    iw_list_remove_duplicates, iw_list_remove_elements, iw_match_list, iw_parse_string2_list,
-    iw_reverse_list, os_format_string, pst_wallclock_at, pst_wallclock_now,
+    ListSortError, LslValue, dotnet_long_date, dotnet_long_time, iw_format_string_with,
+    iw_list_includes_elements, iw_list_remove_duplicates, iw_list_remove_elements, iw_match_list,
+    iw_parse_string2_list, iw_reverse_list, ll_list_sort, ll_list_sort_strided,
+    ll_sort_list_strided, os_format_string, pst_wallclock_at, pst_wallclock_now, single_text,
     try_parse_float_component, uuid_try_parse,
 };
 pub use json::{
@@ -250,21 +254,34 @@ pub mod scene_ids {
 }
 pub use slots::{GlobalArray, assign_global_slots};
 pub use snapshot::{SNAPSHOT_BYTES, snapshot_globals};
+// P4.24c (Q279): the YEngine state document — the XML wrapper around the
+// snapshot blob and the refusal of a snapshot that carries stack frames.
+pub use state_doc::{
+    DecodeFailure, DetectParam, FrameRefusal, HandlerState, LoadFailure, LoadedState,
+    MIGRATION_VERSION, ParamValue, QueuedEvent, SNAPSHOT_FRAMES_ROUTE, STATE_DETECT_RECORDS,
+    STATE_DOC_BYTES, STATE_EVENT_PARAMS, STATE_PLUGIN_ENTRIES, STATE_QUEUE_EVENTS, STATE_VALUES,
+    StateDocument, StatePermissions, decode as decode_snapshot, load_snapshot,
+    parse as parse_state_doc,
+};
 pub use stats::{
     FrameTicks, PHYSICS_STEP_MS, REGION_OBJECT_CAPACITY, RegionClock, RegionInputs, RegionReport,
     STATS_ID_ACTIVE_SCRIPTS, STATS_ID_SCRIPT_EPS, STATS_ID_SCRIPT_MS, ScriptInputs, ScriptWire,
-    VIEWER_SLOT_ACTIVE_PRIM, VIEWER_SLOT_ACTIVE_SCRIPTS, VIEWER_SLOT_AGENT_UPDATES,
-    VIEWER_SLOT_AGENTS, VIEWER_SLOT_CHILD_AGENTS, VIEWER_SLOT_PHYSICS_FPS,
+    VIEWER_SLOT_ACTIVE_PRIM, VIEWER_SLOT_ACTIVE_SCRIPTS, VIEWER_SLOT_AGENT_MS,
+    VIEWER_SLOT_AGENT_UPDATES, VIEWER_SLOT_AGENTS, VIEWER_SLOT_CHILD_AGENTS, VIEWER_SLOT_FRAME_MS,
+    VIEWER_SLOT_IMAGE_MS, VIEWER_SLOT_IN_PACKETS_PER_SECOND, VIEWER_SLOT_NET_MS,
+    VIEWER_SLOT_OTHER_MS, VIEWER_SLOT_OUT_PACKETS_PER_SECOND, VIEWER_SLOT_PENDING_DOWNLOADS,
+    VIEWER_SLOT_PENDING_UPLOADS, VIEWER_SLOT_PHYSICS_FPS, VIEWER_SLOT_PHYSICS_MS,
     VIEWER_SLOT_PHYSICS_STEP_MS, VIEWER_SLOT_SCRIPT_EPS, VIEWER_SLOT_SCRIPT_MS,
-    VIEWER_SLOT_SIM_FPS, VIEWER_SLOT_TIME_DILATION, VIEWER_SLOT_TOTAL_PRIM,
-    VIEWER_SLOT_UNACKED_BYTES, VIEWER_STAT_IDS, script_sim_stats_packet, script_stat_blocks,
-    script_stats, sim_stats_message,
+    VIEWER_SLOT_SIM_FPS, VIEWER_SLOT_SIM_SPARE_MS, VIEWER_SLOT_TIME_DILATION,
+    VIEWER_SLOT_TOTAL_PRIM, VIEWER_SLOT_UNACKED_BYTES, VIEWER_STAT_IDS, reported_viewer_stats,
+    script_sim_stats_packet, script_stat_blocks, script_stats, sim_stats_message,
 };
 pub use thread::{
-    DEBUG_CHANNEL, MIN_DELAY_EVENTS, MIN_TIMER_INTERVAL_SECONDS, PERMS_SESSIONS, REGION_HELD,
-    REGION_PUMP_DRIVES, REGION_PUMP_PASSES, REZZED, RUN_QUEUE, RegionDelay, RegionEvent,
-    RegionNote, RegionPump, RegionSink, RezError, RunState, SLEEP_HEAP, SavedScript, Schedule,
-    ScheduleError, ScriptThread, SessionState, Sleeping, StatsError, THREAD_NAME, TICK_FREQUENCY,
+    DEBUG_CHANNEL, MIN_DELAY_EVENTS, MIN_TIMER_INTERVAL_SECONDS, PERMS_SESSIONS, POSTED_EVENTS,
+    PostedEvents, PostedObjectEvent, PostedOutcome, REGION_HELD, REGION_PUMP_DRIVES,
+    REGION_PUMP_PASSES, REZZED, RUN_QUEUE, RegionDelay, RegionEvent, RegionNote, RegionPump,
+    RegionSink, RezError, RunState, SLEEP_HEAP, SavedScript, Schedule, ScheduleError, ScriptThread,
+    SessionState, Sleeping, StatsError, THREAD_NAME, TICK_FREQUENCY, TOUCH_INTERVAL_MS,
     ThreadError, Wake,
 };
 pub use throttles::{EngineThrottleError, EngineThrottles};

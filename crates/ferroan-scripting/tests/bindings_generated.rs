@@ -266,9 +266,12 @@ fn the_parser_refuses_a_malformed_marker() {
         "// ferroan-binding id=99999999999999 name=X rust=f args=s result=int lsl=L cfn=c tables=ll",
         "// ferroan-binding id=0 name=x rust=f args=s result=int lsl=L cfn=c tables=ll",
         "// ferroan-binding id=0 name=X rust=Function args=s result=int lsl=L cfn=c tables=ll",
-        // The argument lists past the widened pure block: four strings,
-        // five integers, three floats, two vectors, three lists.
-        "// ferroan-binding id=0 name=X rust=f args=ssss result=int lsl=L cfn=c tables=ll",
+        // The argument lists past the widened pure block: five strings,
+        // five integers, three floats, two vectors, three lists. Q344
+        // raised the string bound to four for `llVerifyRSA`, so four
+        // strings is a valid list now — the shipped marker's — and one
+        // over each remaining bound is refused here.
+        "// ferroan-binding id=0 name=X rust=f args=sssss result=int lsl=L cfn=c tables=ll",
         "// ferroan-binding id=0 name=X rust=f args=ssiiiii result=int lsl=L cfn=c tables=ll",
         "// ferroan-binding id=0 name=X rust=f args=sfff result=int lsl=L cfn=c tables=ll",
         "// ferroan-binding id=0 name=X rust=f args=svv result=int lsl=L cfn=c tables=ll",
@@ -583,8 +586,8 @@ fn the_pure_grammar_reads_the_widened_kinds() {
         dispatch.contains("PURE_DRAW_LINE => checked(1, 4, 2, 1, 2).and_then(|()| {\n        let l0 = list_at(0)?;\n        let l1 = list_at(1)?;\n        Ok(Outcome::Str(crate::functions::draw_line(str_at(0), int_at(0), int_at(1), int_at(2), int_at(3), float_at(0), float_at(1), vector_at(0), &l0, &l1)))\n    }),"),
         "the widened arm is not the shape the grammar names:\n{dispatch}"
     );
-    // One over each of the widened caps is refused, on top of the four
-    // strings the malformed list above carries.
+    // One over each of the widened caps is refused, beside the malformed
+    // list above's five-string and five-integer cases.
     for args in ["iiiii", "sfff", "vv", "lll"] {
         let line = format!(
             "// ferroan-binding id=0 name=X rust=f args={args} result=int lsl=L cfn=c tables=ll"
@@ -1031,7 +1034,7 @@ fn the_markers_tables_are_the_tables_the_call_sites_fill() {
         found, expected,
         "the register_pure call sites are not the environments the shim makes: \
          parsed {parsed:?}, expected {expected:?}. A setup that stops calling \
-         register_pure leaves its scripts without the fifteen functions, with \
+         register_pure leaves its scripts without the seventeen pure functions, with \
          no build error and nothing else to catch it."
     );
 

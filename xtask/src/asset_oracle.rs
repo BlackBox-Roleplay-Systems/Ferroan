@@ -624,6 +624,41 @@ pub fn experience_reply(writing: bool) -> ExitCode {
     )
 }
 
+/// Record or check the region client's seven key-value calls (Q642, P5.53):
+/// the pinned `ExperienceServicesConnector`'s 317–519 methods run against the
+/// pinned experience service over MySQL through the recording handler, so the
+/// fixture keeps each posted `METHOD=accesskvdatabase` form, the service's
+/// reply bytes and the connector's own return value. A second capture and not
+/// more cases in `connector.json`, because Q641's case count and byte size are
+/// quoted in five documents. Skips when `FERROAN_EXPERIENCE_ADO_MYSQL` is
+/// unset, as the other two experience legs do.
+pub fn experience_connector_kv(writing: bool) -> ExitCode {
+    service_http(
+        &EXPERIENCE_SERVICE,
+        writing,
+        &[(
+            "experience-connector-kv",
+            "connector-kv.json",
+            Some("FERROAN_EXPERIENCE_ADO_MYSQL"),
+        )],
+    )
+}
+
+/// Record or check the same seven calls' parse acceptance over hand-made
+/// replies (Q642, P5.53): the ordinal `== "success"` compare at 335, 448 and
+/// 506, the `ContainsKey("value")` guard at 337, `int.Parse` of the count at
+/// 452 and 510, `GetKeys` taking every value of the reply at 480–482, the
+/// writes' `error` fallback at 373, 402 and 428, and the empty reply each
+/// method's own test answers. No store and no service starts, so this leg
+/// always runs and needs no `FERROAN_EXPERIENCE_ADO_MYSQL`.
+pub fn experience_reply_kv(writing: bool) -> ExitCode {
+    service_http(
+        &EXPERIENCE_SERVICE,
+        writing,
+        &[("experience-reply-kv", "replies-kv.json", None)],
+    )
+}
+
 /// Rust writes `os_groups_*` rows and the pinned groups plugin reads them,
 /// then the reverse, over the eight tables of `os_groups_Store` on SQLite.
 /// No MySQL, no PostgreSQL, no HTTP and no live harness.
@@ -1027,8 +1062,13 @@ pub fn inventory_cross_mysql() -> ExitCode {
 /// and the profiles module's mutex serialises the pair inside the one cargo
 /// test process. No HTTP and no live harness.
 ///
-/// PostgreSQL is P1.11c. This names it rather than running a cross-read the
-/// store does not have yet.
+/// The PostgreSQL leg runs the same pair in both directions over the local
+/// schema-server container's `ferroan` database, through Npgsql — the driver the
+/// pinned `PGSQLUserProfilesData` opens — with the run's rows scoped to the id
+/// family this module owns. It needs the database's `UserProfiles` version 6
+/// schema, which `cargo xtask schema servers` loads from
+/// `fixtures/db/postgres/schema.sql`; the plugin's own constructor migrates an
+/// empty database to the same version.
 pub fn profiles_cross(backend: &str) -> ExitCode {
     match backend {
         "sqlite" => run_plugin_cross(
@@ -1043,14 +1083,14 @@ pub fn profiles_cross(backend: &str) -> ExitCode {
             "FERROAN_PROFILES_MYSQL_CROSS",
             true,
         ),
-        "postgres" => {
-            eprintln!(
-                "profiles: postgres is P1.11c; `cargo xtask profiles cross sqlite` and `cross mysql` are the two that exist"
-            );
-            ExitCode::FAILURE
-        }
+        "postgres" => run_plugin_cross(
+            &PROFILES_CROSS,
+            "profiles_pgsql_cross_read",
+            "FERROAN_PROFILES_POSTGRES_CROSS",
+            true,
+        ),
         other => {
-            eprintln!("profiles: unknown backend {other}; expected sqlite or mysql");
+            eprintln!("profiles: unknown backend {other}; expected sqlite, mysql or postgres");
             ExitCode::FAILURE
         }
     }

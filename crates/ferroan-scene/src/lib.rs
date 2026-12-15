@@ -68,7 +68,9 @@
 //!
 //! An OAR load reads the control file and the region a path belongs to ([`oar`]).
 //! Estate settings and access lists are [`write_estate`]. Linking one region
-//! is [`link_region`].
+//! is [`link_region`]. A triggered sound is delivered by [`TerrainFrame`]:
+//! [`sound`] holds the arithmetic `SoundModule` decides with and [`frame`] decides
+//! who hears it.
 //! [`oar::load_oar_assets`] uploads `assets/` members from that walk.
 //! Estate edits, terrain upload, physics and wind `LayerData` are later rows.
 //! `ferroan-region` keeps this load at startup. Stored prims have full update blocks ([`prim_update`]).
@@ -97,6 +99,7 @@ mod culling;
 pub mod descendents;
 pub mod entity_queue;
 mod environment;
+mod environment_module;
 mod error;
 mod estate;
 mod estate_store;
@@ -113,10 +116,12 @@ mod keyframe;
 pub mod land_id;
 mod link;
 pub mod linkset_store;
+pub mod map_refresh;
 pub mod media_write;
 mod merge;
 pub mod money;
 mod motion;
+pub mod notecard;
 pub mod npc;
 pub mod oar;
 pub mod oar_owners;
@@ -143,8 +148,10 @@ mod script_clock;
 pub mod set_appearance;
 mod settings;
 mod sim_stats;
+pub mod simulator_data;
 pub mod sit;
 mod sky;
+pub mod sound;
 mod store;
 mod stored_scene;
 mod viewer_cache;
@@ -190,6 +197,9 @@ pub use environment::{
     load_region_environment, open_region_environment, remove_region_environment, store_on_region,
     store_region_environment,
 };
+pub use environment_module::{
+    DEFAULT_DAY_ASSET, DEFAULT_SKY_ASSET, DEFAULT_WATER_ASSET, EnvironmentModule,
+};
 pub use error::{ObjectError, TerrainError};
 pub use estate::{
     EstateAccess, EstateError, MAX_ESTATE_MANAGERS, estate_region_flags, open_estate,
@@ -203,15 +213,31 @@ pub use region_info::{EstateInfo, RegionInfoModel, RegionInfoSettings, RegionInf
 // the engine stays linked through the scene alone (P4.17, D123). The frame's
 // rez path carries the routing types too: the script-start refusal names the
 // owning object and reads the region's engine layout (D125, Q294).
+//
+// The viewer stat slots and the published array cross the same way (Q700).
+// The scene owns the reporter that writes them and the packet that carries
+// them, and the region's monitor page, managed stats and `monitor report`
+// read the same numbers through the scene's snapshot, so `status.rs`
+// names the slot constants through this re-export. The guard in
+// `crates/ferroan-scripting/tests/script_thread.rs` admits the crates that
+// link the engine at run time; the region is on the list for Q373's bridge.
 pub use ferroan_scripting::{
     EngineLayout, HostSay, RegionNote, RegionSink, RemoteDataPost, RezRouting,
+    VIEWER_SLOT_ACTIVE_PRIM, VIEWER_SLOT_ACTIVE_SCRIPTS, VIEWER_SLOT_AGENT_MS,
+    VIEWER_SLOT_AGENT_UPDATES, VIEWER_SLOT_AGENTS, VIEWER_SLOT_CHILD_AGENTS, VIEWER_SLOT_FRAME_MS,
+    VIEWER_SLOT_IMAGE_MS, VIEWER_SLOT_IN_PACKETS_PER_SECOND, VIEWER_SLOT_NET_MS,
+    VIEWER_SLOT_OTHER_MS, VIEWER_SLOT_OUT_PACKETS_PER_SECOND, VIEWER_SLOT_PENDING_DOWNLOADS,
+    VIEWER_SLOT_PENDING_UPLOADS, VIEWER_SLOT_PHYSICS_FPS, VIEWER_SLOT_PHYSICS_MS,
+    VIEWER_SLOT_PHYSICS_STEP_MS, VIEWER_SLOT_SCRIPT_EPS, VIEWER_SLOT_SCRIPT_MS,
+    VIEWER_SLOT_SIM_FPS, VIEWER_SLOT_SIM_SPARE_MS, VIEWER_SLOT_TIME_DILATION,
+    VIEWER_SLOT_TOTAL_PRIM, VIEWER_SLOT_UNACKED_BYTES, VIEWER_STAT_IDS,
 };
 pub use frame::{
     CHILD_NOTICE_QUEUE, ChildNotice, ChildPass, ChildViewStored, ChildViewUpdate, DeleteRights,
     HopReturn, Leaving, LocalTeleport, MovedAway, ParcelSender, Pending, Presence, Seat,
-    TELEPORT_IS_FLYING, TeleportStored, TerrainFrame, ViewerLink, landed_z,
+    StatsSnapshot, TELEPORT_IS_FLYING, TeleportStored, TerrainFrame, ViewerLink, landed_z,
 };
-pub use height::{Heightmap, REVISION_V2_GZIP, movement_z};
+pub use height::{Heightmap, REVISION_V2_GZIP, heightmap_with_pending_save, movement_z};
 pub use initial::{DEFAULT_INITIAL_TERRAIN, InitialTerrain};
 pub use linkset_store::{LINKSETDATA_MAX, LinksetStore, LinksetStoreEntry};
 pub use media_write::{MediaError, MediaWrite};
@@ -265,9 +291,9 @@ pub use take::{
 pub use viewer_environment::ViewerEnvironment;
 pub use walk::AVATAR_SIZE_Z;
 pub use water::WaterData;
-pub use xml::blank_part;
 pub use xml::{
     CreatorNames, ObjectXmlOptions, from_coalesced_xml, from_coalesced_xml_data, from_original_xml,
     from_xml2, to_coalesced_xml, to_original_xml, to_original_xml_in_region, to_xml2,
     to_xml2_in_region, to_xml2_in_region_with, to_xml2_with,
 };
+pub use xml::{blank_item, blank_part};

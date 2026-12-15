@@ -65,6 +65,8 @@ tools/culture-oracle/bin/
 tools/culture-oracle/obj/
 tools/nini-oracle/bin/
 tools/nini-oracle/obj/
+tools/script-oracle/bin/
+tools/script-oracle/obj/
 tools/money-oracle/bin/
 tools/money-oracle/obj/
 tools/alert-bytes-oracle/bin/
@@ -85,3 +87,5 @@ tools/time-oracle/bin/
 tools/time-oracle/obj/
 tools/sit-oracle/bin/
 tools/sit-oracle/obj/
+tools/vector-codestream-oracle/bin/
+tools/vector-codestream-oracle/obj/

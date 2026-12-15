@@ -12,8 +12,9 @@
 // ` in link N` unless the selection is the single root part. The frame
 // reads the stored part's items and answers (D39); the handler in
 // crates/ferroan-scene/src/frame.rs runs the pin's rule, and Q432d's
-// `SceneAnswer::Shout` — the answer that speaks before its value — carries
-// the wording and the empty text together. The pin's grammar names this
+// answer — the first consumer of `SceneAnswer::ValueDelayed`'s shout, the
+// Q375 channel — carries the wording and the empty text together: the
+// answer that speaks before its value. The pin's grammar names this
 // call `key`-answering (`grammar/funcs.txt` 374) while its RawMethods
 // table names `VarType.String` (`Types/Defaults.cs` 2618-2624), and the
 // marker keeps the table's `text` answer for the reason the key binding's

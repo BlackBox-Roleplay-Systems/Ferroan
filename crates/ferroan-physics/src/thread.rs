@@ -51,6 +51,15 @@ use crate::jolt_config::{self, BasicForces, JoltLoad};
 use crate::native::{NativeError, PhysicsSystem, RegionScene, SceneBodyState, SceneSettings};
 use crate::substep::SubstepAccumulator;
 
+/// The step-up gate read-out as a plain tuple — verdict, character position,
+/// ground state, ground body id, supported flag. Q148's test-only plumbing:
+/// `Physics::scene_character_step_up_gate` destructures the `GateReadout` in
+/// the native module into this, so the test type never leaves that module.
+/// The alias is the name clippy's `type_complexity` asks for on the method's
+/// signature; it is private and `#[cfg(test)]`, and no struct crosses.
+#[cfg(test)]
+type StepUpGateReadout = (bool, [f32; 3], u8, u32, bool);
+
 /// Drop start `(128, 128, 30.5)`. `fixtures/jolt-record/drop`.
 const STOCK_START: [f32; 3] = [128.0, 128.0, 30.5];
 /// Half extent of the 1 m drop box (`Harness.cs` `AddBox` size `(1, 1, 1)`).
@@ -352,6 +361,21 @@ enum Job {
     PlacedGravity {
         index: usize,
         reply: Sender<Result<Option<f32>, Refusal>>,
+    },
+    /// The gravity factor a placed body carries, written as the pin's buoyancy or
+    /// gravity modifier writes it (`JoltPrim.cs` 1813–1820, pushed at 891).
+    PlacedGravitySet {
+        index: usize,
+        factor: f32,
+        reply: Sender<Result<bool, Refusal>>,
+    },
+    /// A spin written on a placed body, marked as one a script wrote
+    /// (`JoltPrim.cs` 1594–1604) so the rotation target gives it back at a
+    /// let-go instead of ending it.
+    PlacedAngular {
+        index: usize,
+        angular: [f32; 3],
+        reply: Sender<Result<bool, Refusal>>,
     },
     ArmTarget {
         index: usize,
@@ -885,6 +909,44 @@ impl Physics {
             .call(move |reply| Job::PlacedGravity { index, reply })
     }
 
+    /// Write the gravity factor one stored body carries, as the pin writes it from
+    /// buoyancy and the gravity modifier (`JoltPrim.cs` 891, 1813–1820). A missing
+    /// body returns false; a factor that is not finite also reports
+    /// `physics.prim-finite` and writes nothing.
+    pub fn set_placed_gravity(&self, index: usize, factor: f32) -> Result<bool, Refusal> {
+        if !factor.is_finite() {
+            // One script-settable float, guarded by the pin at `JoltPrim.cs` 1441.
+            // The refusal reports `physics.prim-finite` as the row names
+            // (`docs/LIMITS.md`), on the script route this value arrives on.
+            crate::target_body::report_refused(1, 1);
+            return Ok(false);
+        }
+        self.share.call(move |reply| Job::PlacedGravitySet {
+            index,
+            factor,
+            reply,
+        })
+    }
+
+    /// Write a spin on one stored body the way a script's `RotationalVelocity`
+    /// does (`JoltPrim.cs` 1594–1604): the rotation target takes such a spin as
+    /// the speed it starts from, and gives it back when it is let go. A missing
+    /// body returns false; a component that is not finite also reports
+    /// `physics.prim-finite` and writes nothing.
+    pub fn set_placed_angular(&self, index: usize, angular: [f32; 3]) -> Result<bool, Refusal> {
+        let failed = crate::native::unusable_floats(&angular, false);
+        if failed > 0 {
+            // Three floats, guarded by the pin at `JoltPrim.cs` 1599.
+            crate::target_body::report_refused(3, failed);
+            return Ok(false);
+        }
+        self.share.call(move |reply| Job::PlacedAngular {
+            index,
+            angular,
+            reply,
+        })
+    }
+
     /// Attach the move, hover and grab controller to one stored body.
     ///
     /// A missing body or non-finite setting returns false. A refused request
@@ -1077,6 +1139,38 @@ impl Physics {
         handle: u32,
     ) -> Result<Option<(f32, f32, bool)>, NativeError> {
         self.with_scene(move |scene| Ok(scene.read_character_mass(handle)))
+    }
+
+    /// Test read-out: the step-up gate's verdict for one character at one
+    /// explicit velocity and dt, without stepping (3255-3281, the call the
+    /// step makes at 4246), or `None` when the scene holds no such character.
+    /// The read-out is destructured into a plain tuple — verdict, character
+    /// position, ground state, ground body id, supported flag — the same way
+    /// as the two reads above, so the test type `GateReadout` never leaves
+    /// the native module. Q148's loose-gate probe reflects the pin's own
+    /// `LooseObjectInStep` (`avatar-loose-gate.txt`), so the recording's case
+    /// lines compare against what the port's gate really computed instead of
+    /// against a second derivation of 3255-3281 inside the test.
+    #[cfg(test)]
+    pub fn scene_character_step_up_gate(
+        &self,
+        handle: u32,
+        velocity: [f32; 3],
+        dt: f32,
+    ) -> Result<Option<StepUpGateReadout>, NativeError> {
+        self.with_scene(move |scene| {
+            Ok(scene
+                .read_character_step_up_gate(handle, velocity, dt)
+                .map(|read| {
+                    (
+                        read.verdict,
+                        read.position,
+                        read.ground_state,
+                        read.ground,
+                        read.supported,
+                    )
+                }))
+        })
     }
 
     /// `RemoveCharacter` (3760): the query marker, the controller and the
@@ -1408,6 +1502,47 @@ impl Physics {
         self.with_scene(move |scene| Ok(scene.prim_mass(local)))
     }
 
+    /// `JoltPrim.AddForce` for one placed part (`JoltPrim.cs` 2185–2197,
+    /// Pin9): a push takes the force times the scene's push scale, anything
+    /// else divides it by the last stored step, and a part that links to a
+    /// root lands on the root's compound, as the pin delegates. The force
+    /// accumulates and is consumed by the next step; a sleeping body wakes.
+    /// A root whose linkset rebuild is pending holds the scaled force for the
+    /// body that rebuild makes and the drain gives it to the new body before
+    /// the step (`JoltPrim.cs` 2475–2478, Pin10), which is the window a
+    /// `llSetStatus(STATUS_PHYSICS, TRUE)` and an `llApplyImpulse` in the same
+    /// event lands in.
+    ///
+    /// # Errors
+    /// As [`RegionScene::add_force`].
+    pub fn add_scene_prim_force(
+        &self,
+        local: u32,
+        force: [f32; 3],
+        push: bool,
+    ) -> Result<(), NativeError> {
+        self.with_scene(move |scene| scene.add_force(local, force, push))
+    }
+
+    /// `JoltPrim.AddAngularForce` for one placed part (`JoltPrim.cs`
+    /// 2199–2208, Pin9): a push torque lands as it comes, with no scale; an
+    /// ordinary one is divided by the last stored step and cut to the spin
+    /// `BodyMaxAngularSpeed` allows in one step — the cut is the only
+    /// enforcement, Jolt 5.6 not clamping angular velocity while stepping. A
+    /// root whose rebuild is pending holds the torque it computed, cut or not,
+    /// for the body that rebuild makes (`JoltPrim.cs` 2490–2492, Pin10).
+    ///
+    /// # Errors
+    /// As [`RegionScene::add_angular_force`].
+    pub fn add_scene_prim_angular_force(
+        &self,
+        local: u32,
+        torque: [f32; 3],
+        push: bool,
+    ) -> Result<(), NativeError> {
+        self.with_scene(move |scene| scene.add_angular_force(local, torque, push))
+    }
+
     /// Sample dynamic bodies in insertion order after any preceding heartbeat.
     pub fn scene_dynamic_bodies(&self) -> Result<Vec<SceneBodyState>, NativeError> {
         self.with_scene(|scene| {
@@ -1475,6 +1610,28 @@ impl Physics {
         self.share
             .try_post(Job::Scene(Box::new(move |engine| {
                 let _ = tx.send(engine.scene.is_some());
+            })))
+            .map_err(NativeError::Refused)?;
+        rx.recv()
+            .map_err(|_| NativeError::Refused(Refusal::Stopped))
+    }
+
+    /// Test-only: the scene's step timing the prim-level force paths read
+    /// (`JoltScene.cs` 160, 175–177) — the last stored step and the push
+    /// scale — so a wiring test ties the heartbeat handler's store to the
+    /// words the recording carries. Like [`Self::scene_exists`] it reads
+    /// without creating a scene: a worker that holds none reports the pin's
+    /// own initial values.
+    #[cfg(test)]
+    pub(crate) fn scene_step_timing(&self) -> Result<(f32, f32), NativeError> {
+        let (tx, rx) = mpsc::channel();
+        self.share
+            .try_post(Job::Scene(Box::new(move |engine| {
+                let timing = engine
+                    .scene
+                    .as_ref()
+                    .map_or((0.0909, 1.0), |scene| scene.step_timing());
+                let _ = tx.send(timing);
             })))
             .map_err(NativeError::Refused)?;
         rx.recv()
@@ -1625,6 +1782,10 @@ impl Engine {
                             loaded.config.avatar_push_max_speed,
                             loaded.config.avatar_push_recovery,
                         )
+                        // `[Jolt] BodyMaxAngularSpeed` (`JoltConfig.cs` 97–98):
+                        // the spin cap `JoltPrim.LimitTorque` cuts an ordinary
+                        // angular request to (`JoltPrim.cs` 1771).
+                        .with_body_max_angular_speed(loaded.config.body_max_angular_speed)
                 }),
             collision_steps,
             accumulator: SubstepAccumulator::new(loaded.effective_step_rate).ok(),
@@ -2186,6 +2347,19 @@ fn dispatch(engine: &mut Engine, job: Job, camera: &Receiver<PendingRay>) {
             let bodies = accept_held(engine, held);
             let mut step = engine.take_steps(frame_seconds);
             let owner_dt = engine.step_seconds();
+            // `JoltScene.cs` 2818 (single step) and 3115–3116 (substepping):
+            // the step length and the push scale the prim-level force paths
+            // divide by are stored at the top of every heartbeat's Simulate —
+            // before the vehicle and script forces and before the backend
+            // step, and before the substepping path checks whether any step
+            // ran. `frame_seconds as f32` is the `Simulate` argument.
+            let step_dt = engine
+                .accumulator
+                .as_ref()
+                .map(SubstepAccumulator::step_seconds);
+            if let Some(scene) = engine.scene.as_mut() {
+                scene.note_step_timing(frame_seconds as f32, step_dt);
+            }
             if step.count > 0 {
                 // JoltScene.cs 3148 counts the heartbeat once it has taken a step,
                 // and IsRegionLoading is that count at zero.
@@ -2415,6 +2589,24 @@ fn dispatch(engine: &mut Engine, job: Job, camera: &Receiver<PendingRay>) {
         Job::PlacedGravity { index, reply } => {
             debug_assert!(on_physics_thread());
             let _ = reply.send(Ok(engine.owner.gravity_factor(index)));
+        }
+        Job::PlacedGravitySet {
+            index,
+            factor,
+            reply,
+        } => {
+            debug_assert!(on_physics_thread());
+            let wrote = engine.owner.set_gravity_factor(index, factor);
+            let _ = reply.send(Ok(wrote));
+        }
+        Job::PlacedAngular {
+            index,
+            angular,
+            reply,
+        } => {
+            debug_assert!(on_physics_thread());
+            let wrote = engine.owner.script_angular_velocity(index, angular);
+            let _ = reply.send(Ok(wrote));
         }
         Job::ArmTarget {
             index,

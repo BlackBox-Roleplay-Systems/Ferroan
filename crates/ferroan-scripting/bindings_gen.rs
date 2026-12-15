@@ -33,14 +33,18 @@
 // - `args` — the LSL argument order, in the order the LSL signature takes
 //   them. A pure marker takes one `s` per string argument, one `i` per
 //   integer argument, one `f` per float, one `v` per vector and one `l` per
-//   list argument (at most three `s`, four `i`, two `f`, one `v` and two
+//   list argument (at most four `s`, four `i`, two `f`, one `v` and two
 //   `l`: `FerroanPureArgs` holds that many), and the counts are the
-//   `checked(strs, ints, floats, vectors, lists)` the generated arm runs. A
-//   scene marker takes `s` text, `i` integer, `k` key, `f`
-//   float, `v` vector, `r` rotation and `l` list arguments (at most four
-//   `s` and `k` between them, five `i`, three `f`, two `v`, two `r` and two
-//   `l`: `FerroanSceneArgs` holds that many), and the counts are the tuple
-//   the generated arm checks.
+//   `checked(strs, ints, floats, vectors, lists)` the generated arm runs.
+//   The fourth string slot is Q344's — `llVerifyRSA` takes four strings and
+//   no binding before it did — and the float, vector and list slots are
+//   Q432d's (Q522's draw calls, Q523's pen, font and transform calls), the
+//   bound and the struct mirrors having moved together. A scene marker
+//   takes `s` text, `i` integer, `k` key, `f` float, `v` vector, `r`
+//   rotation and `l` list arguments (at most four `s` and `k` between them,
+//   five `i`, three `f`, two `v`, two `r` and two `l`: `FerroanSceneArgs`
+//   holds that many), and the counts are the tuple the generated arm
+//   checks.
 // - `result` — what the binding answers. A pure body answers `int` or `str`,
 //   which the generated arm wraps in `Outcome::Int`/`Outcome::Str`, or
 //   `outcome`, for a body that answers an `Outcome` itself, a binding whose
@@ -84,8 +88,10 @@ use std::path::Path;
 // The prefix of a marker line, after leading whitespace.
 const MARKER_PREFIX: &str = "// ferroan-binding ";
 
-// The most string slots `FerroanPureArgs` holds.
-const MAX_STR_ARGS: usize = 3;
+// The most string slots `FerroanPureArgs` holds. Q344 raised it from three to
+// four for `llVerifyRSA`, the only entry in the engine that takes four, and
+// `FerroanPureArgs` in executor.cpp and executor.rs moved with it.
+const MAX_STR_ARGS: usize = 4;
 
 // The most integer slots `FerroanPureArgs` holds. Q522's five-argument
 // `osDrawLine` takes four integers (startX, startY, endX, endY), so the
@@ -1030,9 +1036,10 @@ pub fn generate_scene_dispatch(files: &[BindingFile]) -> String {
          // marker's `args` reads (text, integer, float, vector, rotation,\n\
          // list); the arm refuses a block whose counts differ and an answer\n\
          // the marker's\n\
-         // `result` does not name. A `Shout` answer rides its value through\n\
-         // the same arm: the kind admission checks the value either way, and\n\
-         // the entry speaks the text beside the value (Q432d).\n",
+         // `result` does not name. A `ValueDelayed` answer's pause — the\n\
+         // sleep and the shout (Q375, Q432d) — rides the thread's slot,\n\
+         // which the entry reads back into the result slot after the\n\
+         // dispatch.\n",
     );
     out.push_str("\nmatch func {\n");
     for (marker, _) in markers_by_id(files) {

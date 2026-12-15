@@ -102,11 +102,11 @@ use ferroan_protocol::msgs::{
     MultipleObjectUpdate, ObjectAdd, ObjectBuy, ObjectClickAction, ObjectDelink, ObjectDescription,
     ObjectDeselect, ObjectDuplicate, ObjectExtraParams, ObjectFlagUpdate, ObjectImage, ObjectLink,
     ObjectMaterial, ObjectName, ObjectPermissions, ObjectSaleInfo, ObjectSelect, ObjectShape,
-    PacketAck, ParcelOverlay, ParcelPropertiesRequest, ParcelPropertiesUpdate,
-    ParcelSetOtherCleanTime, RegionHandshakeReply, RequestMultipleObjects,
-    RequestObjectPropertiesFamily, RequestPayPrice, RezObject, SetAlwaysRun, StartPingCheck,
-    TeleportLocal, TeleportLocationRequest, UUIDNameRequest, UseCircuitCode, logout_reply,
-    packet_ack, start_ping_check,
+    PacketAck, ParcelInfoRequest, ParcelOverlay, ParcelPropertiesRequest, ParcelPropertiesUpdate,
+    ParcelReturnObjects, ParcelSetOtherCleanTime, RegionHandshakeReply, RequestMultipleObjects,
+    RequestObjectPropertiesFamily, RequestPayPrice, RezObject, SetAlwaysRun, SoundTrigger,
+    StartPingCheck, TeleportLocal, TeleportLocationRequest, UUIDNameRequest, UseCircuitCode,
+    logout_reply, packet_ack, start_ping_check,
 };
 use ferroan_protocol::packet::{self, MAX_DATAGRAM};
 use ferroan_protocol::reliability::{
@@ -451,6 +451,25 @@ pub enum SceneCall {
     /// `ParcelSetOtherCleanTime` (Q647). One post, no answer. The general id
     /// check already covered the agent and the session.
     ParcelSetOtherCleanTime { local_id: i32, seconds: i32 },
+    /// `ParcelInfoRequest` (Q701b). The requested parcel id, the one field
+    /// `HandleParcelInfoRequest` reads (`LLClientView.cs` 10828-10836); the
+    /// general id check already covered the agent and the session, and the
+    /// answer is the `ParcelInfoReply` on the agent's feed. One post, no
+    /// answer.
+    ParcelInfoRequest(Uuid),
+    /// `ParcelReturnObjects` (Q657): the parcel's local id and the packet's
+    /// return type, the owner list and the task id list in packet order.
+    /// `HandleParcelReturnObjects` (`LLClientView.cs` 10975-10990) reads all
+    /// four and checks no AgentData id itself; the general `NeedValidateIDs`
+    /// check already dropped a mismatched packet. Each list rides at most 255
+    /// ids, the wire format's own u8 count, so the post copies a bounded
+    /// list. One post, no answer.
+    ParcelReturnObjects {
+        local_id: i32,
+        return_type: u32,
+        owner_ids: Vec<Uuid>,
+        task_ids: Vec<Uuid>,
+    },
     /// `ObjectDeselect`. One post, no answer. A still prim sends no terse update.
     ObjectDeselect(Vec<u32>),
     /// `MultipleObjectUpdate`. One post, no answer. The general id check already covered the agent and the session.
@@ -514,6 +533,24 @@ pub enum SceneCall {
     /// post, no answer. The region gates it, writes the settings, stores the
     /// row and fans the packet out; a refused post waits on nothing.
     SetRegionInfo(crate::estate_owner_message::SetRegionInfoMessage),
+    /// `EstateOwnerMessage` with the method `refreshmapvisibility`
+    /// (LLClientView.cs 11290–11316), which reads no field of the packet
+    /// beyond the method name. One post, no answer. The region gates it on
+    /// the estate command, then the frame runs the world map module check,
+    /// the shared two-minute cooldown and the regeneration, answering with
+    /// the case's alert to this client; a refused post waits on nothing.
+    RefreshMapVisibility,
+    /// A viewer's `SoundTrigger`. `HandleSoundTrigger`
+    /// (`LLClientView.cs` 9516–9525) reads the packet's `SoundID`, `Gain`,
+    /// `Position` and `Handle`, and substitutes the circuit's own agent id for
+    /// the owner, object and parent, so those three are not carried here. One
+    /// post, no answer. A full inbound queue drops it.
+    SoundTrigger {
+        sound_id: Uuid,
+        gain: f32,
+        position: [f32; 3],
+        handle: u64,
+    },
     /// The stored pose. A missing record is [`SceneReply::Missing`].
     Read,
 }
@@ -886,7 +923,7 @@ impl DatagramIo for CountingSocket {
         result
     }
 }
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Coding {
     Plain,
     Zero,
@@ -1454,6 +1491,18 @@ impl State {
                     message.parcel_data.data = data.to_vec();
                     encode_payload(&message)?
                 }
+                // `SendParcelInfo` writes the reply through `OutPacket` on
+                // the land category (`LLClientView.cs` 3868), which is
+                // reliable, and the template marks packet 55 `Zerocoded`, so
+                // `encode_payload`'s two default rules both apply as written.
+                // The category deviation is `ParcelOverlay`'s: the avatar
+                // outbox carries it.
+                AvatarPacket::ParcelInfoReply(packet) => encode_payload(packet.as_ref())?,
+                // `SendTriggeredSound` is `OutPacket` on the task category, and
+                // the generated `SoundTriggerPacket` sets `Header.Reliable`
+                // while leaving `Zerocoded` clear, so `encode_payload`'s
+                // defaults are the pin's.
+                AvatarPacket::TriggeredSound(sound) => encode_payload(sound)?,
             };
             self.pending_task.push_back(payload);
         }
@@ -2396,6 +2445,42 @@ impl State {
                     },
                 );
             }
+        } else if packet.id == ParcelInfoRequest::ID {
+            // HandleParcelInfoRequest reads only `Data.ParcelID`
+            // (`LLClientView.cs` 10828-10836); NeedValidateIDs already
+            // covered the agent and the session. The handler's answer is the
+            // `ParcelInfoReply` on the agent's feed, not a return here.
+            if let Ok(request) = packet.decode::<ParcelInfoRequest>() {
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::ParcelInfoRequest(request.data.parcel_id),
+                );
+            }
+        } else if packet.id == ParcelReturnObjects::ID {
+            // HandleParcelReturnObjects (LLClientView.cs 10975-10990) reads
+            // the packet's own ids and checks no AgentData id; the general
+            // NeedValidateIDs check already dropped a mismatched packet, as
+            // the pin's ValidIDs does. The two Variable lists ride the
+            // format's u8 counts, so each post copies at most 255 ids.
+            if let Ok(request) = packet.decode::<ParcelReturnObjects>() {
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::ParcelReturnObjects {
+                        local_id: request.parcel_data.local_id,
+                        return_type: request.parcel_data.return_type,
+                        owner_ids: request
+                            .owner_i_ds
+                            .iter()
+                            .map(|block| block.owner_id)
+                            .collect(),
+                        task_ids: request
+                            .task_i_ds
+                            .iter()
+                            .map(|block| block.task_id)
+                            .collect(),
+                    },
+                );
+            }
         } else if packet.id == ParcelPropertiesRequest::ID {
             if let Ok(request) = packet.decode::<ParcelPropertiesRequest>() {
                 self.forward_parcel_request(expect, &request).await?;
@@ -2834,6 +2919,25 @@ impl State {
                     },
                 );
             }
+        } else if packet.id == SoundTrigger::ID {
+            // HandleSoundTrigger (`LLClientView.cs` 9516–9525) reads the
+            // sound, the gain, the position and the handle, and substitutes
+            // the circuit's own agent id for the owner, object and parent, so
+            // those three never reach the frame. The template marks this
+            // message NotTrusted and `NeedValidateIDs` is false, so no id
+            // check ran above and none runs here, as in the pin.
+            if let Ok(trigger) = packet.decode::<SoundTrigger>() {
+                let position = trigger.sound_data.position;
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::SoundTrigger {
+                        sound_id: trigger.sound_data.sound_id,
+                        gain: trigger.sound_data.gain,
+                        position: [position.x, position.y, position.z],
+                        handle: trigger.sound_data.handle,
+                    },
+                );
+            }
         } else if packet.id == AgentWearablesRequest::ID {
             if packet.decode::<AgentWearablesRequest>().is_ok() {
                 self.note_wearables(expect);
@@ -2889,12 +2993,13 @@ impl State {
                 self.request_agent_data_update(expect, &request)?;
             }
         } else if packet.id == EstateOwnerMessage::ID {
-            // `HandleEstateOwnerMessage` (LLClientView.cs 11017–11042) reads
-            // the method name and, for `setregioninfo`, gates on
+            // `HandleEstateOwnerMessage` (LLClientView.cs 11017–11341) reads
+            // the method name and switches on it. `setregioninfo` gates on
             // `CanIssueEstateCommand` and converts the nine parameter blocks
-            // into the `SetEstateFlagsRequest` arguments. The conversion runs
-            // here, as the pin runs it inside the client stack; the gate runs
-            // on the region side, where the staff state lives, and a gate
+            // into the `SetEstateFlagsRequest` arguments; `refreshmapvisibility`
+            // (11290–11316, Q740) reads nothing beyond the name. The decoding
+            // runs here, as the pin runs it inside the client stack; the gates
+            // run on the region side, where the staff state lives, and a gate
             // failure is silent — no alert, no write — exactly as a post the
             // region refuses. The packet's ids already matched this circuit:
             // `valid_packet_ids` ran first, as the pin's `NeedValidateIDs`
@@ -2902,13 +3007,16 @@ impl State {
             // method the pin does not act on, fewer than nine parameter
             // blocks, or a conversion that throws posts nothing: the pin's
             // job queue logs the exception and continues (JobEngine.cs
-            // 246–250) and the connection lives. The other method names
-            // (`getinfo`, the estate terrain and access cases) are later
-            // rows.
-            if let Ok(message) = packet.decode::<EstateOwnerMessage>()
-                && let Some(write) = crate::estate_owner_message::set_region_info(&message)
-            {
-                self.post_scene(expect.agent_id, SceneCall::SetRegionInfo(write));
+            // 246–250) and the connection lives, and the switch's `default`
+            // (11329–11341) logs an unknown method and answers nothing. The
+            // other method names (`getinfo`, the estate terrain and access
+            // cases) are later rows.
+            if let Ok(message) = packet.decode::<EstateOwnerMessage>() {
+                if let Some(write) = crate::estate_owner_message::set_region_info(&message) {
+                    self.post_scene(expect.agent_id, SceneCall::SetRegionInfo(write));
+                } else if crate::estate_owner_message::refresh_map_visibility(&message) {
+                    self.post_scene(expect.agent_id, SceneCall::RefreshMapVisibility);
+                }
             }
         } else if packet.id == UseCircuitCode::ID {
             if let Ok(code) = packet.decode::<UseCircuitCode>()
@@ -5132,7 +5240,33 @@ mod regression_tests;
 mod derez_collect_tests {
     use super::collect_derez;
     use std::collections::{HashMap, HashSet};
+    use std::sync::Mutex;
     use uuid::Uuid;
+
+    /// `refuse_hits` reads the `udp.derez-transactions` counter, which lives
+    /// in `ferroan_diag`'s process-global state - one `OnceLock<Mutex<State>>`
+    /// shared by every test in this binary - and `cargo test` runs a binary's
+    /// tests on parallel threads. The fuzz test below drives `collect_derez`
+    /// past the cap and so raises that counter while the cap test reads it
+    /// around its own single refusal; a refusal from the fuzz landing between
+    /// two of those reads reddens the cap test on any runner busy enough to
+    /// interleave them (PR #675's CI leg went red exactly there). The two
+    /// tests that touch the counter hold this lock for their whole bodies,
+    /// the way the groups bound probes serialise on `BOUNDS_SERIAL`
+    /// (`crates/ferroan-services/src/groups/tests.rs`), so no sibling can
+    /// land a refusal between two reads. The crate's other tests never reach
+    /// the guard: the only other test that feeds `DeRezObject` packets through
+    /// the production caller keeps at most one transaction pending, under the
+    /// cap of eight, so the guard never fires for it.
+    static DEREZ_SERIAL: Mutex<()> = Mutex::new(());
+
+    /// Takes [`DEREZ_SERIAL`], surviving a sibling's panic: a run that already
+    /// has a failure reports that failure, not a poison error here.
+    fn lock_derez_serial() -> std::sync::MutexGuard<'static, ()> {
+        DEREZ_SERIAL
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+    }
 
     #[test]
     fn a_split_delete_waits_until_every_packet_and_ignores_a_repeat() {
@@ -5165,6 +5299,8 @@ mod derez_collect_tests {
     /// never enters the map.
     #[test]
     fn a_new_derez_transaction_past_the_cap_is_refused() {
+        // Serialised against the fuzz test below; see DEREZ_SERIAL.
+        let _serial = lock_derez_serial();
         let before = refuse_hits();
         let mut pending = HashMap::new();
         for n in 0..super::MAX_DEREZ_TRANSACTIONS {
@@ -5277,6 +5413,8 @@ mod derez_collect_tests {
     /// `MAX_DEREZ_TRANSACTIONS × 256 × 1024` ids held across them.
     #[test]
     fn the_collector_matches_the_pin_and_stays_bounded_on_fuzzed_sequences() {
+        // Serialised against the cap test above; see DEREZ_SERIAL.
+        let _serial = lock_derez_serial();
         let mut rng = FuzzRng(0x0579_0000_0000_0003);
         let transactions: Vec<Uuid> = (0..12u128).map(|n| Uuid::from_u128(n + 1)).collect();
         let mut pending = HashMap::new();
@@ -5740,6 +5878,8 @@ mod tests {
                 | SceneCall::ObjectBuy { .. }
                 | SceneCall::ParcelPropertiesUpdate { .. }
                 | SceneCall::ParcelSetOtherCleanTime { .. }
+                | SceneCall::ParcelInfoRequest(_)
+                | SceneCall::ParcelReturnObjects { .. }
                 | SceneCall::ObjectDeselect(_)
                 | SceneCall::MultipleObjectUpdate(_)
                 | SceneCall::PrimAppearance(_)
@@ -5753,7 +5893,9 @@ mod tests {
                 | SceneCall::SitRequest { .. }
                 | SceneCall::AgentSit
                 | SceneCall::ObjectDuplicate { .. }
-                | SceneCall::SetRegionInfo(_) => Ok(SceneReply::Applied),
+                | SceneCall::SetRegionInfo(_)
+                | SceneCall::RefreshMapVisibility
+                | SceneCall::SoundTrigger { .. } => Ok(SceneReply::Applied),
                 SceneCall::AgentDataUpdateRequest => Ok(SceneReply::Missing),
                 SceneCall::Departure => Ok(SceneReply::Departure(crate::circuit::SceneDeparture {
                     flying: false,
