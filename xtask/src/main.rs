@@ -455,9 +455,11 @@ usage: cargo xtask check [--docs-only]
        cargo xtask linkset-data generate|verify
        cargo xtask oar-parcels generate|verify
        cargo xtask parcel-props generate|verify
+       cargo xtask return generate|verify
        cargo xtask god-land generate|verify
        cargo xtask oar-assets generate|verify
        cargo xtask oar-settings generate|verify
+       cargo xtask environment-module generate|verify
        cargo xtask sit-oracle verify
        cargo xtask sit-height generate|verify
        cargo xtask wind generate|verify
@@ -592,6 +594,8 @@ fn main() -> ExitCode {
         ["parcel-props", "verify"] => {
             access_oracle::run("parcel-props", "ParcelPropsOracle", false)
         }
+        ["return", "generate"] => access_oracle::run("return", "ReturnOracle", true),
+        ["return", "verify"] => access_oracle::run("return", "ReturnOracle", false),
         ["god-land", "generate"] => access_oracle::run("god-land", "GodLandOracle", true),
         ["god-land", "verify"] => access_oracle::run("god-land", "GodLandOracle", false),
         ["oar-assets", "generate"] => access_oracle::run("oar-assets", "OarAssetsOracle", true),
@@ -601,6 +605,12 @@ fn main() -> ExitCode {
         }
         ["oar-settings", "verify"] => {
             access_oracle::run("oar-settings", "OarSettingsOracle", false)
+        }
+        ["environment-module", "generate"] => {
+            access_oracle::run("environment-module", "EnvironmentModuleOracle", true)
+        }
+        ["environment-module", "verify"] => {
+            access_oracle::run("environment-module", "EnvironmentModuleOracle", false)
         }
         ["region-write", "generate"] => {
             access_oracle::run("region-write", "RegionWriteOracle", true)

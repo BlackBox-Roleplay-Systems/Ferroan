@@ -203,6 +203,13 @@ pub struct RegionConfig {
     pub estate_kind: Option<ferroan_scene::ObjectStoreKind>,
     pub handshake: HandshakeConfig,
     pub circuit_timing: CircuitTiming,
+    /// `[ClientStack.LindenCaps]` `Cap_EnvironmentSettings`, the gate
+    /// `EnvironmentModule.Initialise` (76-92) reads: `None` when the section
+    /// is absent — the module returns without a log line — and otherwise the
+    /// key's value, the empty string when the key is absent, the pin's
+    /// `GetString` default at 83. The module enables only on `localhost`;
+    /// the shipped `RegionServerDefaults.ini` 926 sets it.
+    pub environment_settings_cap: Option<String>,
     /// `[ClientStack.LindenUDP]` client and scene throttle caps.
     pub circuit_throttle: CircuitThrottle,
     /// Deadline for ViaLogin circuits which have not opened a viewer connection.
@@ -728,6 +735,7 @@ impl RegionConfig {
             handshake,
             circuit_timing: circuit_timing(server)?,
             circuit_throttle: circuit_throttle(server)?,
+            environment_settings_cap: environment_settings_cap(server),
             login_connect_wait: login_connect_wait(server)?,
             fly_slow: boolean(server, "Startup", "enableflyslow")?,
             allow_god_functions: allow_god_functions(server)?,
@@ -1117,6 +1125,26 @@ fn circuit_throttle(config: &Config) -> Result<CircuitThrottle, RegionConfigErro
     })
 }
 
+/// `[ClientStack.LindenCaps]` `Cap_EnvironmentSettings`, the gate
+/// `EnvironmentModule.Initialise` (76-92) reads: `None` without the section —
+/// the pin's `source.Configs[...]` answers null and the module returns with
+/// no log line — and otherwise the key's value, `""` without the key, the
+/// `GetString` default at 83. The section name is case-sensitive here as
+/// everywhere in this reader; the shipped `RegionServerDefaults.ini` 926
+/// carries the section with the key set to `localhost`.
+fn environment_settings_cap(config: &Config) -> Option<String> {
+    const SECTION: &str = "ClientStack.LindenCaps";
+    if !config.section_names().any(|name| name == SECTION) {
+        return None;
+    }
+    Some(
+        config
+            .get(SECTION, "Cap_EnvironmentSettings")
+            .unwrap_or("")
+            .to_owned(),
+    )
+}
+
 /// `RegionInfo` reads `MaxPrims` from the region section. Absent keeps 15,000.
 /// `GetInt` throws when the text is not a signed 32-bit integer.
 fn object_capacity(regions: &Config, name: &str) -> Result<i32, RegionConfigError> {
@@ -1138,10 +1166,21 @@ fn agent_capacity(regions: &Config, name: &str) -> Result<i32, RegionConfigError
     }
 }
 
-/// Nini `GetInt`: `Convert.ToInt32` of the text, surrounding white space and
-/// a sign allowed.
+/// Nini `GetInt` over the text `ferroan-config`'s parser stored. The parser
+/// trims the value's leading ASCII and trailing Unicode white space as Nini's
+/// parser does, and [`ferroan_services::parse_i32`] is the pinned runtime's
+/// own integer rule over the stored text: the six whitespace characters .NET
+/// allows at either end, NULs trailing them, an optional sign and ASCII
+/// digits, and nothing else. The probe in `docs/found/Q460.md` ran the pin's
+/// `GetInt` end to end over the pin's own `nini-core.dll` under .NET 10.0.15,
+/// and the pin's answers for the twenty recorded spellings are in
+/// `fixtures/friends/dotnet-parse.json`: `"23\0"` answers 23, while a leading
+/// or interior NUL, a leading U+00A0 or U+2000, an empty value, `3.5` and
+/// `2147483648` throw — the last as its `OverflowException`, which `None`
+/// stands for here, as every site answers a throw with its own refusal or
+/// default.
 fn csharp_int(text: &str) -> Option<i32> {
-    text.trim().parse().ok()
+    ferroan_services::parse_i32(text)
 }
 
 /// `[Economy]`: `SampleMoneyModule.ReadConfigAndPopulate` (248–284) at Pin10.
@@ -2282,6 +2321,25 @@ mod tests {
         );
         regions.set("Ferroan Test", "MaxPrims", "not prims");
         assert!(RegionConfig::from_configs(&server(), &regions).is_err());
+    }
+
+    /// The region-section reads are the pin's Nini `GetInt` over what Nini's
+    /// parser stored, so the two spellings the first-pass review flagged
+    /// answer as the probe does (`docs/found/Q460.md`, on the pin's own
+    /// `nini-core.dll` under .NET 10.0.15): a NUL tail parses, and a leading
+    /// U+00A0 throws out of `Initialise` and stops startup.
+    #[test]
+    fn the_region_int_sites_take_the_pinned_nini_edges() {
+        let mut regions = regions();
+        regions.set("Ferroan Test", "MaxPrims", "\u{a0}5");
+        assert!(RegionConfig::from_configs(&server(), &regions).is_err());
+        regions.set("Ferroan Test", "MaxPrims", "4\u{0}");
+        assert_eq!(
+            RegionConfig::from_configs(&server(), &regions)
+                .unwrap()
+                .object_capacity,
+            4
+        );
     }
 
     /// Q614: no `[Economy]` keys is the shipped region — the master ini's
