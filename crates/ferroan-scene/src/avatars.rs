@@ -244,6 +244,27 @@ pub enum AvatarPacket {
     /// this rides the avatar feed the way `ParcelOverlay` does, reliable and
     /// zero-coded as the template marks packet 55.
     ParcelInfoReply(Box<ferroan_protocol::msgs::ParcelInfoReply>),
+    /// `LLClientView.SendTriggeredSound` (3327–3339): one viewer's
+    /// `SoundTrigger`. `SoundModule.TriggerSound` and
+    /// `TriggerSoundLimited` send one per root presence they serve.
+    TriggeredSound(TriggeredSound),
+}
+
+/// The seven fields `SendTriggeredSound` writes into `SoundData`, in the
+/// order the packet carries them. `handle` is the region handle for
+/// `TriggerSoundLimited` (451) and the packet's own `Handle` for
+/// `TriggerSound` (206), which `HandleSoundTrigger` reads from the viewer.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TriggeredSound {
+    pub sound_id: Uuid,
+    pub owner_id: Uuid,
+    pub object_id: Uuid,
+    pub parent_id: Uuid,
+    pub handle: u64,
+    /// `Position`: the region-local position the sound is triggered at.
+    pub position: [f32; 3],
+    /// `Gain`, already narrowed to a `float` as the pin narrows it.
+    pub gain: f32,
 }
 
 // Normalization follows OpenMetaverse.Types/Vector3.cs at a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b.
