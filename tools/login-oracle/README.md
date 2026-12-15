@@ -65,7 +65,7 @@ answered nothing. The region's is `answered` with a `null` beside it, where
 thirty-two of the thirty-seven rows are that — and the GridUser record's is
 `null: true` alone, for the one case whose record is null. That stub carries no
 `answered` key, because in the region's block the word means "configured" and
-would say the opposite here. `LLLoginService.cs` 503 and 511 both open with
+would say the opposite here. `LLLoginService.cs` 502 and 511 both open with
 `guinfo is not null`, so a null record skips the duplicate-presence branch whole,
 and the recording is the only place that route is compared against the pin rather
 than against Ferroan's own unit test.

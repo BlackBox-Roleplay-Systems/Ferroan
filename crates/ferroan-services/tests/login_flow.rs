@@ -177,7 +177,7 @@ impl Store {
                 real_id: uuid_of(auth, "real_id"),
             },
             // The recording carries `null: true` and nothing else for the one case
-            // whose record is null, which is the pin's `guinfo is not null` at 503
+            // whose record is null, which is the pin's `guinfo is not null` at 502
             // and 511, and `null` is the word the region stub's block already uses
             // for a null answer; every other case answers a row and carries no such
             // field, so the default is the row and the thirty-six beside it are read
@@ -1151,7 +1151,7 @@ async fn the_admission_matches_the_recording() {
     // region is nil and the login goes on past the branch: the pin answered
     // `InventoryProblem` and made no `LoggedOut` call, and Ferroan admitted.
     // The eleventh is `live-session-null-grid-user`, which reaches it because
-    // 503's and 511's `guinfo is not null` fails on a record that is not there
+    // 502's and 511's `guinfo is not null` fails on a record that is not there
     // and both branches are skipped whole: the pin made four calls and no
     // fifth — `GetUserAccount`, `Authenticate`, `GetGridUserInfo`, then the
     // inventory skeleton, with no presence call because the branch's guard

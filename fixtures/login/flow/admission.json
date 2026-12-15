@@ -1066,7 +1066,7 @@
     },
     {
       "id": "live-session-null-grid-user",
-      "rule": "the grid-user service answers no record, so 503's `guinfo is not null` fails and the branch is skipped whole",
+      "rule": "the grid-user service answers no record, so 502's `guinfo is not null` fails and the branch is skipped whole",
       "config": "[LoginService]\nUserAccountService = <oracle-assembly>\nAuthenticationService = <oracle-assembly>\n",
       "request": {
         "first_name": "Fixture",

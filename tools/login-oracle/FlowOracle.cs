@@ -831,14 +831,14 @@ static class FlowOracle
                 rig.Inventory(nullSkeleton: false);
             });
 
-        // 503 and 511 both open with `guinfo is not null`, and every recorded case
+        // 502 and 511 both open with `guinfo is not null`, and every recorded case
         // above answers a record, so this is the first conjunct's own case: the
         // grid-user service answers no record at all, both branches are skipped
         // whole and the login goes on to the inventory gate the way the nil-region
         // case does. The pin makes no LoggedOut call and posts no god-kill, and
         // that is what Ferroan's `None` path has to answer — until now it was
         // answered only by Ferroan's own unit test.
-        yield return ("live-session-null-grid-user", "the grid-user service answers no record, so 503's `guinfo is not null` fails and the branch is skipped whole",
+        yield return ("live-session-null-grid-user", "the grid-user service answers no record, so 502's `guinfo is not null` fails and the branch is skipped whole",
             rig =>
             {
                 rig.Account(0);
@@ -1550,7 +1550,7 @@ static class FlowOracle
         public void AnswerNilRegion() => m_nilRegion = true;
 
         /// <summary>
-        /// The grid-user service answers no record at all. 503 and 511 both open
+        /// The grid-user service answers no record at all. 502 and 511 both open
         /// with <c>guinfo is not null</c>, so this is the first conjunct of the
         /// duplicate-presence branch and the only one no recorded case reached
         /// before now: every other case answers a row, one of them a nil region.
@@ -1584,9 +1584,10 @@ static class FlowOracle
             Log.Add(Sig("GetGridUserInfo", Render(userID)));
             if (m_null)
             {
-                // 503 and 511 both open with `guinfo is not null`, so this is the
+                // 502 and 511 both open with `guinfo is not null`, so this is the
                 // answer that skips both branches whole: no LoggedOut, no god-kill
-                // POST, and the admission goes on to the inventory gate at 525.
+                // POST, and the admission goes on to the skeleton fetch at 539,
+                // which this case answers empty and the pin refuses at 545.
                 return null;
             }
             return new GridUserInfo
