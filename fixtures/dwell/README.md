@@ -77,8 +77,9 @@ the circuit routes it to the same bucket.
 - `ferroan-client`'s `the_dwell_reply_matches_the_captured_datagram`
   observes the reply waiting on the land bucket — the routing the capture's
   category stands for — with the task outbox empty, compares the circuit's
-  re-encoded reply against `reply.bin` byte for byte, re-encodes the capture
-  through Ferroan's writer, and checks the digest;
+  reply against `reply.bin` on its packet number, reliable and zerocoded bits
+  and decoded body, re-encodes the capture byte for byte through Ferroan's
+  writer, and checks the digest over the capture's text and bytes;
   `the_dwell_request_forwards_its_local_id` forwards the request and drops a
   mismatched session at the generic check.
 - `ferroan-region`'s `a_dwell_request_answers_the_seated_viewer_over_the_wire`
