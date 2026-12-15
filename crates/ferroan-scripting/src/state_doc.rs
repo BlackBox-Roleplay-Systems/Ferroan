@@ -1737,7 +1737,7 @@ const STATE_SCHEMA_VERSION: i32 = 1;
 pub const STATE_LIST_DEPTH: u64 = 252;
 
 /// One value of a `<param>`, `<plugin>` or list `<item>` element, as
-/// [`GetXMLObject`] (`XMRInstCapture.cs` 321-343) writes it: the `type`
+/// [`GetXMLObject`] (`XMRInstCapture.cs` 321-339) writes it: the `type`
 /// attribute is the value's CLR type name — or `list` for a list — and the
 /// text is `o.ToString()`. The variants are the types the reader's allow-list
 /// resolves (`IsAllowedXStateType`, `XMRInstCtor.cs` 1179-1186, over the
@@ -1749,7 +1749,7 @@ pub const STATE_LIST_DEPTH: u64 = 252;
 /// `NullReferenceException` out of the capture and no document ever carries
 /// one.
 ///
-/// [`GetXMLObject`]: `XMRInstCapture.cs` 321-343
+/// [`GetXMLObject`]: `XMRInstCapture.cs` 321-339
 #[derive(Clone, Debug, PartialEq)]
 pub enum StateValue {
     /// `System.Boolean`: the text is `True` or `False`, `bool.ToString()`.
@@ -2136,12 +2136,12 @@ fn write_value(
 }
 
 /// One `<DetectParams>` element: the ten attributes [`GetXMLDetect`]
-/// (`XMRInstCapture.cs` 253-301) writes, in the element's own order — the
+/// (`XMRInstCapture.cs` 252-297) writes, in the element's own order — the
 /// keys, link number and type as their plain texts, the three vectors and the
 /// rotation through their six-decimal patterns, the name verbatim — each
 /// value escaped as an attribute value, the element empty and self-closing.
 ///
-/// [`GetXMLDetect`]: `XMRInstCapture.cs` 253-301
+/// [`GetXMLDetect`]: `XMRInstCapture.cs` 252-297
 fn write_detect(doc: &mut Doc, record: &DetectParam, patterns: &Patterns) -> Result<(), Failure> {
     doc.open("DetectParams")?;
     doc.attribute("key", &record.key.to_string())?;
@@ -2183,7 +2183,7 @@ fn rotation_text(components: &[f64; 4], patterns: &Patterns) -> Result<String, F
     )
 }
 
-/// `BuildGlobalsSignature` (`XMRInstMain.cs` 250-278): `sz=` the eleven
+/// `BuildGlobalsSignature` (`XMRInstMain.cs` 250-298): `sz=` the eleven
 /// object-code sizes in `glblSizes` order — the [`GlobalArray::ALL`] order —
 /// then one `;typeName:` group per declared type name in ordinal order, its
 /// slots as `index=name` pairs in ascending index order. A script with no
@@ -4354,7 +4354,7 @@ mod write_tests {
         assert!(matches!(err, Failure::Object(_)), "{err:?}");
     }
 
-    /// `BuildGlobalsSignature` (XMRInstMain.cs 250-278) against the two
+    /// `BuildGlobalsSignature` (XMRInstMain.cs 250-298) against the two
     /// captures' own attributes and the ordering rules: type names in
     /// ordinal order, slots in ascending index order, whatever order the
     /// declarations arrive in.
@@ -4694,7 +4694,7 @@ mod write_tests {
     }
 
     /// The `<DetectParams>` element: the ten attributes `GetXMLDetect`
-    /// (XMRInstCapture.cs 253-301) writes, in the element's own order, the
+    /// (XMRInstCapture.cs 252-297) writes, in the element's own order, the
     /// values the queued capture's record carries and the texts its element
     /// holds — the full-precision rotation rendering to six decimals, the
     /// vectors escaped as attribute values.
