@@ -91,7 +91,7 @@ use ferroan_protocol::msgs::ChatFromSimulator;
 use ferroan_scripting::scene_ids::{
     SCENE_CHECK_ODE, SCENE_CLEAR_INERTIA, SCENE_CLOSE_REMOTE_DATA_CHANNEL,
     SCENE_GET_AND_RESET_TIME, SCENE_GET_ANIMATION, SCENE_GET_ANIMATION_LIST,
-    SCENE_GET_ANIMATION_OVERRIDE, SCENE_GET_BOUNDING_BOX, SCENE_GET_DATE,
+    SCENE_GET_ANIMATION_OVERRIDE, SCENE_GET_BOUNDING_BOX, SCENE_GET_DATE, SCENE_GET_ENV,
     SCENE_GET_GEOMETRIC_CENTER, SCENE_GET_GMT_CLOCK, SCENE_GET_INERTIA_DATA,
     SCENE_GET_LINK_GLTF_OVERRIDES, SCENE_GET_LINK_NOTECARD_LINE, SCENE_GET_LINK_NOTECARD_SEGMENT,
     SCENE_GET_LINK_NUMBER_OF_NOTECARD_LINES, SCENE_GET_LINK_SIT_FLAGS, SCENE_GET_MATERIAL_OVERRIDE,
@@ -1179,7 +1179,7 @@ pub(crate) struct InertiaObservation {
     pub(crate) forwarded: Vec<(u32, ferroan_physics::InertiaData)>,
 }
 
-enum Request {
+pub(crate) enum Request {
     CameraReply {
         agent: Uuid,
         viewer: u32,
@@ -1871,6 +1871,27 @@ enum Request {
         call: SceneCall,
         reply: Sender<SceneAnswer>,
     },
+    /// The live region facts the `llRequestSimulatorData` lane body reads
+    /// (Q460): the body runs on a lane worker and must not hold the scene,
+    /// so the facts cross the frame's own request channel as owned data —
+    /// the pin's body reads `World.RegionInfo` on the service thread, and
+    /// this is the same read with the ownership the lane's body rule needs.
+    /// The answer is `None` only where the frame stopped mid-call; a live
+    /// frame always answers `Some`.
+    SimulatorFacts {
+        reply: Sender<Option<crate::simulator_data::SimulatorFacts>>,
+    },
+    /// The region's simulator geometry (Q460), installed by the region
+    /// before its scripts start.
+    SimulatorGeo {
+        geo: crate::simulator_data::SimulatorGeo,
+        reply: oneshot::Sender<()>,
+    },
+    /// The region's neighbour grid (Q460), installed beside the geometry.
+    SimulatorGrid {
+        grid: Arc<dyn crate::simulator_data::SimulatorGrid>,
+        reply: oneshot::Sender<()>,
+    },
     /// The stored scale of one part, for the scene-call replay test
     /// (Q432c). Test-only.
     #[cfg(test)]
@@ -2513,6 +2534,33 @@ struct Scene {
     /// (Q616a), which the `RegionInfo` packet reads. Installed before logins
     /// and replaced when a write lands.
     region_info: crate::region_info::RegionInfoModel,
+    /// The config-resolved environment strings `llGetEnv` answers
+    /// (Q460), read once at open because the region ini does not change
+    /// after it: the `[Chat]` distances and the `[GridInfoService]` and
+    /// grid-name texts. A `[Chat]` distance the pin's `GetInt` cannot
+    /// convert refused the open, as the pin's `PhloxEngine.Initialise`
+    /// throw refuses region startup.
+    sim_env: crate::simulator_data::SimulatorEnv,
+    /// The region's geometry and identity for the two environment functions
+    /// (Q460): the world location, the sizes, the external host, the scope
+    /// and the version texts. The region installs it through
+    /// [`TerrainFrame::set_simulator_geo`] before its scripts start; the
+    /// default is the fresh-`RegionInfo` state.
+    sim_geo: crate::simulator_data::SimulatorGeo,
+    /// The region's neighbour grid for `llRequestSimulatorData` (Q460),
+    /// installed through [`TerrainFrame::set_simulator_grid`]. `None` is
+    /// the pin's null `World.GridService`: the neighbour lookup answers the
+    /// body's default reply.
+    sim_grid: Option<Arc<dyn crate::simulator_data::SimulatorGrid>>,
+    /// The run loop's frame counter, mirrored for the `llGetEnv` handler
+    /// (Q460): `World.Frame` (Scene.cs 1755), which the loop increments
+    /// once per tick. The handler reads the mirror; the loop keeps its own
+    /// counter for `Request::Frames`.
+    frame_count: u64,
+    /// `Scene.m_unixStartTime` (Scene.cs 1657): the Unix seconds the region
+    /// started, read at the top of the run loop. `region_start_time` answers
+    /// it and `region_up_time` the difference from now (Q460).
+    unix_start: i64,
     /// The region's OSSL gate (Q418, D167), the one built from the region ini
     /// at the start and given to the script thread for its pure `os*` bodies.
     /// The frame's scene-call handler reads this same gate for the gated
@@ -2874,8 +2922,10 @@ pub const GIVE_JOBS: usize = 16;
 pub const NOTECARD_JOBS: usize = 16;
 
 /// One `script.rez-requests` slot. Dropping it, when the frame has handled
-/// the request or the channel is gone, frees the slot.
-struct RezTicket(Arc<AtomicUsize>);
+/// the request or the channel is gone, frees the slot. `pub(crate)`: the
+/// `Request::RezScript` variant carries it, and the request enum is
+/// crate-visible for the simulator-data lane body's facts request (Q460).
+pub(crate) struct RezTicket(Arc<AtomicUsize>);
 
 impl RezTicket {
     /// Take a slot, or refuse and report when [`REZ_REQUESTS`] are waiting.
@@ -3320,6 +3370,12 @@ impl TerrainFrame {
         // the engine's two anti-abuse switches beside the gate, in the same
         // throw-on-a-bad-boolean shape (Q348).
         let throttles = EngineThrottles::from_config(&frame_physics.config)?;
+        // `PhloxEngine.Initialise` (`PhloxEngine.cs` 279-285) reads the
+        // `[Chat]` distances beside the gate and the throttles, and a
+        // `GetInt` throw there fails region startup the same way (Q460).
+        // The read resolves the environment strings `llGetEnv` answers; the
+        // grid name and the `[GridInfoService]` texts come with it.
+        let sim_env = crate::simulator_data::SimulatorEnv::from_config(&frame_physics.config)?;
         // `Scene.m_update_terrain` (`Scene.cs` 388, 1158): the terrain tick's
         // period, read from the region's config before the first frame, as
         // the scene constructor reads it. A value the frame test cannot divide
@@ -3418,6 +3474,11 @@ impl TerrainFrame {
             external_hostname: String::new(),
             money: crate::money::MoneyModule::default(),
             region_info: crate::region_info::RegionInfoModel::default(),
+            sim_env,
+            sim_geo: crate::simulator_data::SimulatorGeo::default(),
+            sim_grid: None,
+            frame_count: 0,
+            unix_start: 0,
             ossl: Arc::clone(&ossl),
             npc: crate::npc::NpcModule::default(),
             npcs: HashMap::new(),
@@ -4205,6 +4266,35 @@ impl TerrainFrame {
     ) -> Result<Pending<()>, TerrainError> {
         let (reply, answer) = pending();
         self.request(Request::RegionInfoModel { model, reply })?;
+        Ok(answer)
+    }
+
+    /// The region's simulator geometry and identity (Q460): the world
+    /// location, the sizes, the external host name, the scope and the
+    /// version texts `llGetEnv` and `llRequestSimulatorData` read. The
+    /// region installs it after the terrain loads and before its scripts
+    /// start, as [`Self::set_region_info_model`] does; a frame that
+    /// installed nothing answers the fresh-`RegionInfo` state
+    /// ([`crate::simulator_data::SimulatorGeo::default`]).
+    pub fn set_simulator_geo(
+        &self,
+        geo: crate::simulator_data::SimulatorGeo,
+    ) -> Result<Pending<()>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::SimulatorGeo { geo, reply })?;
+        Ok(answer)
+    }
+
+    /// The region's neighbour grid (Q460), installed beside the geometry:
+    /// the pin's `World.GridService` for `llRequestSimulatorData`'s
+    /// neighbour lookup (LSLSystemAPI.cs 16875). A region that installs
+    /// none answers the pin's null service: the default reply.
+    pub fn set_simulator_grid(
+        &self,
+        grid: Arc<dyn crate::simulator_data::SimulatorGrid>,
+    ) -> Result<Pending<()>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::SimulatorGrid { grid, reply })?;
         Ok(answer)
     }
 
@@ -7209,6 +7299,29 @@ fn answer(
             let answer = scene.scene_call(&call, map, physics);
             let _ = reply.send(answer);
         }
+        Request::SimulatorFacts { reply } => {
+            // Q460: the live region facts the `llRequestSimulatorData` lane
+            // body reads — the pin's `World.RegionInfo` reads on the service
+            // thread (LSLSystemAPI.cs 16861-16878), answered here where the
+            // frame owns the scene state (D39). A live frame always answers
+            // `Some`; the body reads a dropped reply or a failed send as the
+            // pin's null-region guard.
+            let _ = reply.send(Some(crate::simulator_data::SimulatorFacts {
+                region_name: scene.region_info.sim_name.clone(),
+                maturity: scene.region_info.settings.maturity,
+                world_loc: scene.sim_geo.world_loc,
+                scope_id: scene.sim_geo.scope_id,
+                grid: scene.sim_grid.clone(),
+            }));
+        }
+        Request::SimulatorGeo { geo, reply } => {
+            scene.sim_geo = geo;
+            let _ = reply.send(());
+        }
+        Request::SimulatorGrid { grid, reply } => {
+            scene.sim_grid = Some(grid);
+            let _ = reply.send(());
+        }
         #[cfg(test)]
         Request::PartScale { local_id, reply } => {
             let scale = scene.objects.part_scale(local_id);
@@ -8556,6 +8669,12 @@ fn run(
     bridge_tx: Sender<Request>,
 ) {
     let layers = map.as_ref().map(compress::land_layers).unwrap_or_default();
+    // `Scene.Start()` (`Scene.cs` 1657) stamps `m_unixStartTime` before the
+    // first frame runs, and `llGetEnv`'s `region_start_time` and
+    // `region_up_time` read it (Q460). The top of the run loop is the same
+    // instant: the scripts start below, and the clock the getters read is
+    // the same one the difference comes from.
+    scene.unix_start = scene.wall_now().secs;
     // The frame's own period, not `[Startup] FrameTime`. The region's ini
     // supplies `[Jolt]` and `[Startup] physics`. Drop detaches this thread;
     // the frame does not join it. Ordinary startup leaves `stock_heartbeat`
@@ -8601,6 +8720,7 @@ fn run(
             // the frame's own request channel. Installed before the first
             // request, as the gate is: a thread without one refuses every
             // scene call with the entry's own text.
+            let facts_tx = bridge_tx.clone();
             let bridge = FrameBridge {
                 tx: bridge_tx,
                 in_flight: AtomicBool::new(false),
@@ -8608,6 +8728,18 @@ fn run(
             if let Err(error) = thread.set_scene_bridge(Arc::new(bridge)) {
                 log::error!(
                     "ferroan-scene: the scene-call bridge did not reach the script thread: {error}"
+                );
+            }
+            // The `llRequestSimulatorData` service body (Q460): the first
+            // production lane body, installed before the first request as
+            // the gate and the bridge are. The body runs on a lane worker
+            // and reads the region's live facts through the frame's own
+            // request channel — the clone above — because the frame thread
+            // owns the scene state (D39) and a worker must not hold it.
+            let lane = crate::simulator_data::registration(facts_tx);
+            if let Err(error) = thread.lane_register("llRequestSimulatorData", lane) {
+                log::error!(
+                    "ferroan-scene: the simulator-data lane body did not reach the script thread: {error}"
                 );
             }
             let thread = Arc::new(thread);
@@ -8672,6 +8804,11 @@ fn run(
             // is still a miss here, so no reply waits on a paused region.
             deliver_camera_replies(&mut scene);
             frames = tick(&mut scene, map.as_mut(), frames);
+            // The `llGetEnv` handler's mirror of the counter (Q460): the
+            // handler runs inside `answer`, which the request arms read the
+            // counter through, and the loop's own copy stays for
+            // `Request::Frames`.
+            scene.frame_count = frames;
             note_script_frame(&mut scene);
             pump_remote_data(&mut scene);
             next = next_tick(next, now);
@@ -13235,6 +13372,7 @@ impl Scene {
             SCENE_GET_TIMESTAMP => self.scene_get_timestamp(call),
             SCENE_GET_GMT_CLOCK => self.scene_get_gmt_clock(call),
             SCENE_GET_UNIX_TIME => self.scene_get_unix_time(call),
+            SCENE_GET_ENV => self.scene_get_env(call),
             SCENE_GET_PHYSICS_ENGINE_TYPE => self.scene_get_physics_engine_type(call),
             SCENE_GET_PHYSICS_ENGINE_NAME => self.scene_get_physics_engine_name(),
             SCENE_CHECK_ODE => self.scene_check_ode(),
@@ -15621,6 +15759,28 @@ impl Scene {
             Some(nanos) => WallNow::from_unix_nanos(nanos),
             None => WallNow::now(),
         }
+    }
+
+    /// `llGetEnv` (Q460): the key table of `LSLSystemAPI.cs` 16912-16954
+    /// over the config-resolved environment strings, the installed geometry,
+    /// the live region model, and the frame's own counter and clock — the
+    /// reads the pin's body makes of `World`, its engine and its config. The
+    /// pin's null-region guard answers "", and a stopped frame refuses the
+    /// call before the handler, so the table is the whole answer space.
+    fn scene_get_env(&self, call: &SceneCall) -> SceneAnswer {
+        let Some(name) = call.args.texts.first() else {
+            return SceneAnswer::Failed("llGetEnv arrived without its name".into());
+        };
+        let text = crate::simulator_data::env_answer(
+            &self.sim_env,
+            &self.sim_geo,
+            &self.region_info,
+            self.frame_count,
+            self.unix_start,
+            self.wall_now().secs,
+            name,
+        );
+        SceneAnswer::Value(SceneValue::Text(text))
     }
 
     /// `llGetWallclock` (Q510):
@@ -19373,6 +19533,7 @@ mod tests {
     mod probes;
     mod region_identity_replay;
     mod scale_replay;
+    mod simulator_data_replay;
     mod speed_replay;
     mod stored_arrival;
     mod text_replay;
@@ -19441,6 +19602,11 @@ mod tests {
             external_hostname: String::new(),
             money: crate::money::MoneyModule::default(),
             region_info: crate::region_info::RegionInfoModel::default(),
+            sim_env: test_sim_env(),
+            sim_geo: crate::simulator_data::SimulatorGeo::default(),
+            sim_grid: None,
+            frame_count: 0,
+            unix_start: 0,
             ossl: bare_gate(),
             npc: crate::npc::NpcModule::default(),
             npcs: HashMap::new(),
@@ -34974,6 +35140,13 @@ mod tests {
         Arc::new(OsslGate::new(&Config::default()).expect("an empty config reads an OSSL gate"))
     }
 
+    /// The environment strings an empty config reads (Q460): the pin's
+    /// defaults, the state a hand-driven scene's fresh region holds.
+    fn test_sim_env() -> crate::simulator_data::SimulatorEnv {
+        crate::simulator_data::SimulatorEnv::from_config(&Config::default())
+            .expect("an empty config reads the simulator environment")
+    }
+
     /// A scene driven by hand, without the frame thread, so the frame count
     /// is exact.
     fn bare_scene() -> Scene {
@@ -34999,6 +35172,11 @@ mod tests {
             external_hostname: String::new(),
             money: crate::money::MoneyModule::default(),
             region_info: crate::region_info::RegionInfoModel::default(),
+            sim_env: test_sim_env(),
+            sim_geo: crate::simulator_data::SimulatorGeo::default(),
+            sim_grid: None,
+            frame_count: 0,
+            unix_start: 0,
             ossl: bare_gate(),
             npc: crate::npc::NpcModule::default(),
             npcs: HashMap::new(),
