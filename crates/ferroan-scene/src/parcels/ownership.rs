@@ -648,9 +648,12 @@ mod tests {
         );
     }
 
-    /// A parcel with no group never deeds (1178-1179): the packet's group can
+    /// A parcel with no group never deeds (1178-1181): the packet's group can
     /// neither be zero and equal it nor be nonzero and equal it, so every
-    /// deed of an ungrouped parcel is the pin's silent return.
+    /// deed of an ungrouped parcel is the pin's silent return. The gate's own
+    /// ungrouped rule sits behind that group check, so no packet reaches it —
+    /// the direct reads below pin it, for the owner holding the power and for
+    /// the administrator, the rule preceding both (1180-1183).
     #[test]
     fn an_ungrouped_parcel_never_deeds() {
         let mut current = parcel(parcel_owner());
@@ -666,6 +669,22 @@ mod tests {
         assert!(
             deed(&current, &ctx, Uuid::nil()).is_none(),
             "the zero group is refused before the gate"
+        );
+
+        // The gate read directly: the actor is the owner and the lookup
+        // answers `LandDeed` for every group, the nil one included, so the
+        // ungrouped rule is the only thing refusing — and the administrator
+        // read pins the rule's place before the administrator branch.
+        let always = |_group: Uuid| Some(powers::LAND_DEED);
+        let owner_ctx = context_for(parcel_owner(), &always, false, false, true);
+        assert!(
+            !can_deed(&owner_ctx, &current),
+            "the gate refuses the ungrouped parcel before the owner rule"
+        );
+        let admin_ctx = context_for(admin, &always, true, false, true);
+        assert!(
+            !can_deed(&admin_ctx, &current),
+            "the ungrouped rule precedes the administrator rule (1180-1183)"
         );
     }
 
