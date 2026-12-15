@@ -478,22 +478,19 @@ impl DetectVars {
     /// `llDetectedTouchPos` (`LSLSystemAPI.cs` 5251): the record's touch
     /// position, or zero out of range.
     pub fn touch_pos(&self, n: i32) -> [f32; 3] {
-        self.get(n)
-            .map_or([0.0; 3], |record| record.touch_pos)
+        self.get(n).map_or([0.0; 3], |record| record.touch_pos)
     }
 
     /// `llDetectedTouchNormal` (`LSLSystemAPI.cs` 5250): the record's touch
     /// normal, or zero out of range.
     pub fn touch_normal(&self, n: i32) -> [f32; 3] {
-        self.get(n)
-            .map_or([0.0; 3], |record| record.touch_normal)
+        self.get(n).map_or([0.0; 3], |record| record.touch_normal)
     }
 
     /// `llDetectedTouchBinormal` (`LSLSystemAPI.cs` 5248): the record's touch
     /// binormal, or zero out of range.
     pub fn touch_binormal(&self, n: i32) -> [f32; 3] {
-        self.get(n)
-            .map_or([0.0; 3], |record| record.touch_binormal)
+        self.get(n).map_or([0.0; 3], |record| record.touch_binormal)
     }
 }
 

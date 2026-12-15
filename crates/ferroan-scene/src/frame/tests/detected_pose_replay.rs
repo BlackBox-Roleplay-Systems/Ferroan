@@ -79,7 +79,16 @@ const POSE_INVALID_TEXCOORD: [f32; 3] = [-1.0, -1.0, 0.0];
 /// them: the four pose fields, then the six touch-surface ones under the
 /// abbreviations the script uses.
 const POSE_KEYS: [&str; 10] = [
-    "pos", "vel", "grab", "rot", "uv", "face", "tpos", "tnormal", "tbinormal", "st",
+    "pos",
+    "vel",
+    "grab",
+    "rot",
+    "uv",
+    "face",
+    "tpos",
+    "tnormal",
+    "tbinormal",
+    "st",
 ];
 
 /// The recording's script file: both halves behind a `// == <name> ==` marker,
@@ -121,7 +130,11 @@ fn pose_recording() -> PoseRecording {
         .trim()
         .trim_start_matches("SHA-256 (")
         .trim_end_matches(')');
-    assert_eq!(pose_sha256(bytes), want, "the recording's digest does not cover it");
+    assert_eq!(
+        pose_sha256(bytes),
+        want,
+        "the recording's digest does not cover it"
+    );
 
     let text = String::from_utf8(bytes.to_vec()).expect("the recording is UTF-8");
     let mut pin = String::new();
@@ -177,7 +190,10 @@ fn pose_recording() -> PoseRecording {
                 section.surface = Some(true);
                 assert_eq!(words[1], "face", "a surface line does not name the face");
                 let face: i32 = words[2].parse().expect("the surface face is a number");
-                assert_eq!(face, POSE_FACE, "the run touched face {face}, not {POSE_FACE}");
+                assert_eq!(
+                    face, POSE_FACE,
+                    "the run touched face {face}, not {POSE_FACE}"
+                );
                 let mut index = 3;
                 for (key, want) in [
                     ("st", POSE_ST),
@@ -186,7 +202,10 @@ fn pose_recording() -> PoseRecording {
                     ("binormal", POSE_BINORMAL),
                     ("position", POSE_TOUCH_POS),
                 ] {
-                    assert_eq!(words[index], key, "a surface line's {index}th word is not {key}");
+                    assert_eq!(
+                        words[index], key,
+                        "a surface line's {index}th word is not {key}"
+                    );
                     assert_eq!(
                         pose_triple(words[index + 1]),
                         want,
@@ -217,7 +236,9 @@ fn pose_recording() -> PoseRecording {
                 assert_eq!(words.len(), 3, "a said line has extra words: {line}");
                 let channel: i32 = words[1].parse().expect("the said channel is a number");
                 assert_eq!(channel, 0, "the recording holds a say on channel {channel}");
-                pose_current(&mut sections).says.push(pose_hex_decode(words[2]));
+                pose_current(&mut sections)
+                    .says
+                    .push(pose_hex_decode(words[2]));
             }
             Some("queue") => {
                 assert_eq!(words.len(), 2, "a queue line has extra words: {line}");
@@ -311,20 +332,36 @@ fn pose_detect(sections: &mut [PoseSection], words: &[&str], line: &str) {
         .get(1)
         .unwrap_or_else(|| panic!("a detect line has no event"))
         .to_string();
-    assert!(words.len() >= 3, "a detect line has neither a count nor an index: {line}");
+    assert!(
+        words.len() >= 3,
+        "a detect line has neither a count nor an index: {line}"
+    );
     if words.len() == 3 {
         // The count line. A null array is recorded as `null` and not as the
         // empty one, because the engine's post path always carries an array
         // (`ConvertDetectParams` turns even a null into `Array.Empty`,
         // `PhloxEngine.cs` 2477-2479), so a null here would mean the post did
         // not come through that path.
-        assert_ne!(words[2], "null", "the recorded {event} post carried no detect array");
+        assert_ne!(
+            words[2], "null",
+            "the recorded {event} post carried no detect array"
+        );
         let count: usize = words[2].parse().expect("the detect count is a number");
-        assert_eq!(count, 1, "the recorded {event} carries {count} records, not one");
+        assert_eq!(
+            count, 1,
+            "the recorded {event} carries {count} records, not one"
+        );
         return;
     }
-    assert_eq!(words[2], "0", "the recorded {event} carries more than one record");
-    assert_eq!((words.len() - 3) % 2, 0, "a detect record line has a bare word: {line}");
+    assert_eq!(
+        words[2], "0",
+        "the recorded {event} carries more than one record"
+    );
+    assert_eq!(
+        (words.len() - 3) % 2,
+        0,
+        "a detect record line has a bare word: {line}"
+    );
     let section = pose_current(sections);
     section.records.push(PoseRecord {
         event: event.clone(),
@@ -585,8 +622,7 @@ fn pose_pump(thread: &ScriptThread, item: Uuid, now: u64, what: &str) {
     assert!(
         !report.capped,
         "the {what} drain hit a cap after {} passes and {} drives",
-        report.passes,
-        report.drives
+        report.passes, report.drives
     );
     assert!(
         thread.session_state(item).unwrap().is_some(),
@@ -662,7 +698,8 @@ fn pose_compare(got: &[Vec<u8>], want: &[Vec<u8>], what: &str) {
     );
     for (index, (want, got)) in want.iter().zip(got).enumerate() {
         assert_eq!(
-            got, want,
+            got,
+            want,
             "the {what} says line {index}: Ferroan said {:?}, the pin recorded {:?}",
             String::from_utf8_lossy(got),
             String::from_utf8_lossy(want)
@@ -682,21 +719,9 @@ fn pose_expect_reads(prefix: &str, record: &DetectRecord, says: &[Vec<u8>], what
         says.len()
     );
     let want = [
-        format!(
-            "{prefix}{} <{}>",
-            POSE_KEYS[0],
-            pose_lsl_vec(record.pos)
-        ),
-        format!(
-            "{prefix}{} <{}>",
-            POSE_KEYS[1],
-            pose_lsl_vec(record.vel)
-        ),
-        format!(
-            "{prefix}{} <{}>",
-            POSE_KEYS[2],
-            pose_lsl_vec(record.grab)
-        ),
+        format!("{prefix}{} <{}>", POSE_KEYS[0], pose_lsl_vec(record.pos)),
+        format!("{prefix}{} <{}>", POSE_KEYS[1], pose_lsl_vec(record.vel)),
+        format!("{prefix}{} <{}>", POSE_KEYS[2], pose_lsl_vec(record.grab)),
         format!("{prefix}{} {}", POSE_KEYS[3], pose_lsl_rot(record.rot)),
         format!(
             "{prefix}{} <{}>",
@@ -728,8 +753,7 @@ fn pose_expect_reads(prefix: &str, record: &DetectRecord, says: &[Vec<u8>], what
     for (index, (line, want)) in says.iter().zip(&want).enumerate() {
         let line = String::from_utf8_lossy(line).into_owned();
         assert_eq!(
-            line,
-            *want,
+            line, *want,
             "the {what} read's line {index} ({}) is not the record's field's answer",
             POSE_KEYS[index]
         );
@@ -792,20 +816,33 @@ fn the_detected_pose_recording_carries_the_rows_four_cases() {
         record.pos, POSE_TOUCHER_AT,
         "the record's position is not the toucher's"
     );
-    assert_ne!(record.pos, POSE_PRIM_AT, "the record's position is the prim's");
-    assert_eq!(record.key, POSE_TOUCHER, "the record's key is not the toucher's");
+    assert_ne!(
+        record.pos, POSE_PRIM_AT,
+        "the record's position is the prim's"
+    );
+    assert_eq!(
+        record.key, POSE_TOUCHER,
+        "the record's key is not the toucher's"
+    );
     assert_eq!(
         record.owner, POSE_TOUCHER,
         "the record's owner is not the toucher's"
     );
-    assert_eq!(record.grab, [0.0f32; 3], "touch_start carries a grab offset");
+    assert_eq!(
+        record.grab, [0.0f32; 3],
+        "touch_start carries a grab offset"
+    );
     pose_expect_reads("", record, &surface.says[..10], "surface");
 
     // A touch with no surface data: the six surface fields are the pin's
     // invalid defaults, and the pose fields are still the toucher's — which is
     // what tells this case apart from an index past the count, where all ten
     // answers are the invalid record's.
-    assert_eq!(nosurface.surface, Some(false), "the no-surface section's line");
+    assert_eq!(
+        nosurface.surface,
+        Some(false),
+        "the no-surface section's line"
+    );
     let bare = &nosurface.records[0].record;
     assert_eq!(bare.touch_face, POSE_INVALID_FACE, "the invalid face");
     assert_eq!(bare.touch_st, POSE_INVALID_TEXCOORD, "the invalid ST");
@@ -815,7 +852,10 @@ fn the_detected_pose_recording_carries_the_rows_four_cases() {
         [[0.0f32; 3], [0.0; 3], [0.0; 3]],
         "the no-surface record's normal, binormal and touch position are not zero"
     );
-    assert_eq!(bare.pos, record.pos, "the two touches disagree on the position");
+    assert_eq!(
+        bare.pos, record.pos,
+        "the two touches disagree on the position"
+    );
     assert_eq!(bare.key, record.key, "the two touches disagree on the key");
     pose_expect_reads("", bare, &nosurface.says[..10], "no-surface");
 
@@ -827,8 +867,7 @@ fn the_detected_pose_recording_carries_the_rows_four_cases() {
         "the grab-offset line"
     );
     assert_eq!(
-        grab.records[0].record.grab,
-        [0.0f32; 3],
+        grab.records[0].record.grab, [0.0f32; 3],
         "the touch_start carried an offset"
     );
     assert!(
@@ -871,7 +910,12 @@ fn the_detected_pose_recording_carries_the_rows_four_cases() {
     // the one that tells an absent record from a present one whose rotation is
     // zero.
     let invalid = DetectRecord::default();
-    pose_expect_reads("far ", &invalid, &surface.says[10..20], "the far surface reads");
+    pose_expect_reads(
+        "far ",
+        &invalid,
+        &surface.says[10..20],
+        "the far surface reads",
+    );
     let far_rot = String::from_utf8_lossy(&surface.says[13]).into_owned();
     assert!(
         far_rot.starts_with("far rot <0.00000, 0.00000, 0.00000, 0.00000>"),
@@ -886,8 +930,7 @@ fn the_detected_pose_recording_carries_the_rows_four_cases() {
     // identity value in prose and carries no constant for it.
     let near_rot = String::from_utf8_lossy(&surface.says[3]).into_owned();
     assert_ne!(
-        near_rot,
-        "rot <0.00000, 0.00000, 0.00000, 0.00000>",
+        near_rot, "rot <0.00000, 0.00000, 0.00000, 0.00000>",
         "the in-range rotation answered the out-of-range record's default"
     );
     let norm: f32 = record
@@ -971,10 +1014,7 @@ fn the_nosurface_section_matches_the_phlox_recording() {
         .set_region_clock(Some(POSE_BASE_MS))
         .expect("the clock froze");
     let (says, rx) = start_pose_script(&frame, "pose");
-    assert!(
-        says.is_empty(),
-        "the pose script said lines at the start"
-    );
+    assert!(says.is_empty(), "the pose script said lines at the start");
 
     pose_post(&thread, pose_touch_start(&record), "no-surface touch");
     pose_pump(&thread, item, POSE_BASE_MS, "no-surface touch");
@@ -1016,8 +1056,16 @@ fn the_grab_section_matches_the_phlox_recording() {
         .unwrap_or_else(|| panic!("the grab section recorded no folded offset"))
         .record
         .clone();
-    assert_eq!(touch.grab, [0.0f32; 3], "the recorded touch carried an offset");
-    assert_eq!(section.says.len(), 33, "the grab section recorded {} says", section.says.len());
+    assert_eq!(
+        touch.grab, [0.0f32; 3],
+        "the recorded touch carried an offset"
+    );
+    assert_eq!(
+        section.says.len(),
+        33,
+        "the grab section recorded {} says",
+        section.says.len()
+    );
 
     let frame = pose_frame();
     let thread = pose_thread(&frame);
@@ -1026,10 +1074,7 @@ fn the_grab_section_matches_the_phlox_recording() {
         .set_region_clock(Some(POSE_BASE_MS))
         .expect("the clock froze");
     let (says, rx) = start_pose_script(&frame, "grab");
-    assert!(
-        says.is_empty(),
-        "the grab script said lines at the start"
-    );
+    assert!(says.is_empty(), "the grab script said lines at the start");
 
     // The grab: `touch_start` with the zero offset opens the sequence and arms
     // the first repeat.
