@@ -59,6 +59,30 @@ impl Bitmap {
         })
     }
 
+    /// A bitmap over pixels already in memory order, `width * height * 4`
+    /// bytes of straight RGBA. A non-positive edge, one past [`MAX_EDGE`], or
+    /// a buffer of the wrong length is `None`.
+    ///
+    /// Q673's prim pass answers its drawn tile this way: the rasterizer's
+    /// store is premultiplied and this one is straight, and the two hold the
+    /// same bytes while every alpha is 255, which the renderers that feed the
+    /// pass and the opaque prim colours guarantee.
+    pub fn from_bytes(width: i32, height: i32, rgba: Vec<u8>) -> Option<Bitmap> {
+        if width <= 0 || height <= 0 || width > MAX_EDGE || height > MAX_EDGE {
+            return None;
+        }
+        let width = width as usize;
+        let height = height as usize;
+        if rgba.len() != width * height * 4 {
+            return None;
+        }
+        Some(Bitmap {
+            width,
+            height,
+            rgba,
+        })
+    }
+
     /// `mapbmp.Width`, as an `int` the way the pin reads it.
     pub fn width(&self) -> i32 {
         self.width as i32

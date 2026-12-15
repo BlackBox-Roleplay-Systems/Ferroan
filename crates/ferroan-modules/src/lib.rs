@@ -49,10 +49,12 @@ pub mod colour;
 pub mod draw;
 pub mod map_tile;
 pub mod noise;
+pub mod prim_pass;
 pub mod shaded;
 pub mod textured;
 
 pub use bitmap::Bitmap;
 pub use colour::{Hsv, Rgba, html_to_rgba};
 pub use map_tile::{Fetch, MapColours, Terrain, TileFailure, create_map_tile};
+pub use prim_pass::Prim;
 pub use textured::Renderer as TexturedRenderer;

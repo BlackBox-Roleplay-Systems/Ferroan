@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 //! The pre-encode map tile bitmaps `tools/maptile-oracle` recorded from the pin
-//! (P5.57, Q672).
+//! (P5.57, Q672, and the prim pass of P5.57a, Q673).
 //!
 //! `cargo xtask maptile generate` builds a real Pin10 `Scene`, sets the
 //! heightmap and the region settings, stores the case's terrain textures through
@@ -18,6 +18,14 @@
 //! those inputs rather than reading them from a list of its own. A case whose
 //! heightmap digest does not match is a disagreement about the pattern, and one
 //! whose bitmap digest does not match is a disagreement about a renderer.
+//!
+//! Q673 adds `prims.txt` and `prims-digest.txt` beside `cases.txt`: the same
+//! terrain cases with prims in the scene, recording the read-back of every part
+//! `DrawObjectVolume` will see and the bitmap's pixels rather than only their
+//! digest, because the two rasterizers' antialiasing is not bit-identical and
+//! [section 5 item 1](../../../docs/plans/PHASE5-REGION-FEATURES.md) compares
+//! the prim pass within 2 per channel. The terrain half of those bitmaps is the
+//! Q672 renderer's, which `cases.txt` proves matches exactly.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -26,10 +34,11 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use ferroan_modules::{MapColours, Terrain, TileFailure, create_map_tile};
+use ferroan_modules::{MapColours, Prim, Terrain, TileFailure, create_map_tile};
 
 /// The names `tools/maptile-oracle`'s `Cases()` yields, in the order it yields
 /// them: seven shaded and twelve textured, at 16, 32 and 256 per side. The two
@@ -378,8 +387,15 @@ fn every_recorded_bitmap_matches_the_pin() {
         );
 
         let fetcher = |id: Uuid| fetch(&textures, id);
-        let map = create_map_tile(&terrain, case.textured, &case.colours(), &fetcher)
-            .unwrap_or_else(|error| panic!("case {}: {error}", case.name));
+        let map = create_map_tile(
+            &terrain,
+            case.textured,
+            &case.colours(),
+            &fetcher,
+            &[],
+            [256, 256],
+        )
+        .unwrap_or_else(|error| panic!("case {}: {error}", case.name));
         assert_eq!(
             (map.width(), map.height()),
             (case.width, case.height),
@@ -416,8 +432,17 @@ fn the_renderer_choice_shows_wherever_the_terrain_is_above_water() {
         let above_water = terrain.cells.iter().any(|cell| *cell > water_height);
         let colours = case.colours();
         let fetcher = |id: Uuid| fetch(&textures, id);
-        let chosen = create_map_tile(&terrain, case.textured, &colours, &fetcher).unwrap();
-        let other = create_map_tile(&terrain, !case.textured, &colours, &fetcher).unwrap();
+        let chosen =
+            create_map_tile(&terrain, case.textured, &colours, &fetcher, &[], [256, 256]).unwrap();
+        let other = create_map_tile(
+            &terrain,
+            !case.textured,
+            &colours,
+            &fetcher,
+            &[],
+            [256, 256],
+        )
+        .unwrap();
         if above_water {
             assert_ne!(
                 chosen.as_bytes(),
@@ -451,6 +476,325 @@ fn the_renderer_choice_shows_wherever_the_terrain_is_above_water() {
                     );
                 }
             }
+        }
+    }
+}
+
+/// The names `tools/maptile-oracle`'s `PrimCases()` yields, in the order it
+/// yields them. As with `CASE_NAMES`, these are read from the oracle's own
+/// `Name =` literals rather than from the fixture, so the assertion compares
+/// the recording against what the oracle defines and not against itself: a case
+/// renamed, added or dropped leaves this red until the two are changed together.
+const PRIM_CASE_NAMES: [&str; 10] = [
+    "prim-box-16",
+    "prim-inverse-16",
+    "prim-grey-16",
+    "prim-rotate-16",
+    "prim-tilt-16",
+    "prim-zsort-16",
+    "prim-filters-16",
+    "prim-outside-16",
+    "prim-nan-16",
+    "prim-textured-16",
+];
+
+/// The cases whose prims the pin's filters skip, so the recorded bitmap is the
+/// terrain renderer's alone. `prim-outside-16` is refused by
+/// `PositionIsInCurrentRegion` and `prim-nan-16` by the non-finite check at
+/// `MapImageModule.cs` 371-374. The two assertions below lean on this list in
+/// both directions: a case listed here whose recording carries a dot is a
+/// filter the pin does not have, and one left out whose recording is
+/// terrain-only is a filter the port dropped.
+const SKIPPED_PRIM_CASES: [&str; 2] = ["prim-outside-16", "prim-nan-16"];
+
+/// One recorded prim case: the terrain inputs of a `Case`, the prims the pin
+/// drew or skipped, the region sizes the position check reads, and the pixels.
+struct PrimCaseRecord {
+    name: String,
+    textured: bool,
+    width: i32,
+    height: i32,
+    water: f64,
+    start: [f64; 4],
+    range: [f64; 4],
+    terrain_textures: [Uuid; 4],
+    colours: [String; 5],
+    heightmap_digest: String,
+    pattern: String,
+    region: [i32; 2],
+    prims: Vec<Prim>,
+    pixels: Vec<u8>,
+}
+
+impl PrimCaseRecord {
+    fn colours(&self) -> MapColours {
+        MapColours::from_keys(
+            &self.colours[0],
+            [
+                self.colours[1].as_str(),
+                self.colours[2].as_str(),
+                self.colours[3].as_str(),
+                self.colours[4].as_str(),
+            ],
+        )
+        .unwrap_or_else(|error| panic!("case {}: {error}", self.name))
+    }
+
+    fn terrain(&self) -> Terrain<'static> {
+        Terrain {
+            cells: Cow::Owned(heightmap(&self.pattern, self.width, self.height)),
+            width: self.width,
+            height: self.height,
+            water_height: self.water,
+            start_heights: self.start,
+            height_ranges: self.range,
+            terrain_textures: self.terrain_textures,
+        }
+    }
+}
+
+/// One prim record as the oracle wrote it: thirteen `;`-separated fields,
+/// `local_id;px;py;pz;qx;qy;qz;qw;sx;sy;sz;pcode;tex`, the last `none` or four
+/// `,`-separated floats. The floats are C#'s shortest round-tripping `float`
+/// form, which `parse::<f32>()` answers with the same bits, `NaN` included.
+fn parse_prim_record(text: &str, line: usize, index: usize) -> Prim {
+    let parts: Vec<&str> = text.split(';').collect();
+    assert_eq!(
+        parts.len(),
+        13,
+        "prim record {index} of line {line} carries {} fields, not 13",
+        parts.len()
+    );
+    let float = |slot: usize| -> f32 {
+        parts[slot].parse().unwrap_or_else(|error| {
+            panic!("prim record {index} of line {line}, field {slot}: {error}")
+        })
+    };
+    let texture = if parts[12] == "none" {
+        None
+    } else {
+        let rgba: Vec<&str> = parts[12].split(',').collect();
+        assert_eq!(
+            rgba.len(),
+            4,
+            "prim record {index} of line {line}: the texture is not four channels"
+        );
+        let channel = |slot: usize| -> f32 {
+            rgba[slot].parse().unwrap_or_else(|error| {
+                panic!("prim record {index} of line {line}, texture channel {slot}: {error}")
+            })
+        };
+        Some([channel(0), channel(1), channel(2), channel(3)])
+    };
+    Prim {
+        local_id: parts[0].parse().unwrap_or_else(|error| {
+            panic!("prim record {index} of line {line}, local id: {error}")
+        }),
+        position: [float(1), float(2), float(3)],
+        rotation: [float(4), float(5), float(6), float(7)],
+        scale: [float(8), float(9), float(10)],
+        pcode: parts[11]
+            .parse()
+            .unwrap_or_else(|error| panic!("prim record {index} of line {line}, pcode: {error}")),
+        texture_rgba: texture,
+    }
+}
+
+/// `fixtures/maptile/prims.txt` and the digest beside it. A case line carries
+/// twenty-eight inputs, then one field per prim record, then the recorded
+/// pixels as base64: `29 + records` fields in all.
+fn prim_cases() -> Vec<PrimCaseRecord> {
+    let text = fs::read_to_string(fixtures().join("prims.txt"))
+        .unwrap_or_else(|error| panic!("prims.txt: {error}"));
+    let digest = fs::read_to_string(fixtures().join("prims-digest.txt"))
+        .unwrap_or_else(|error| panic!("prims-digest.txt: {error}"));
+    assert_eq!(
+        digest.trim(),
+        sha256_hex(text.as_bytes()),
+        "prims-digest.txt does not match prims.txt"
+    );
+
+    let mut lines = text.lines();
+    let first = lines.next().unwrap_or_else(|| panic!("prims.txt is empty"));
+    let Some(revision) = first.strip_prefix("pin ") else {
+        panic!("prims.txt line 1 is not a pin: {first:?}");
+    };
+    assert_eq!(
+        revision, FIXTURE_REVISION,
+        "the fixture was generated at {revision:?}, not at the recorded revision"
+    );
+    let layout = lines
+        .next()
+        .unwrap_or_else(|| panic!("prims.txt has no layout line"));
+    assert!(
+        layout.starts_with("layout colour-type ") && layout.contains(" alpha-type "),
+        "prims.txt line 2 is not the layout the oracle recorded: {layout:?}"
+    );
+
+    let mut parsed = Vec::new();
+    for (index, text_line) in lines.enumerate() {
+        let line = index + 3;
+        assert!(
+            text_line.starts_with("case "),
+            "prims.txt line {line} is not a case: {text_line:?}"
+        );
+        let fields: Vec<&str> = text_line.split(' ').collect();
+        assert!(
+            fields.len() >= 29,
+            "case at line {line} carries {} fields, fewer than the twenty-eight inputs and a pixel list",
+            fields.len()
+        );
+        assert_eq!(fields[0], "case");
+        let records = fields[27]
+            .parse::<usize>()
+            .unwrap_or_else(|error| panic!("case at line {line}, prim count: {error}"));
+        assert!(records > 0, "case at line {line} holds no prims");
+        assert_eq!(
+            fields.len(),
+            29 + records,
+            "case at line {line} carries {} fields, not 29 + {records} prim records",
+            fields.len()
+        );
+        let number = |slot: usize| -> f64 {
+            fields[slot]
+                .parse()
+                .unwrap_or_else(|error| panic!("case field {slot} of line {line}: {error}"))
+        };
+        let texture = |slot: usize| -> Uuid {
+            fields[slot].parse().unwrap_or_else(|error| {
+                panic!("terrain texture field {slot} of line {line}: {error}")
+            })
+        };
+        let prims = fields[28..28 + records]
+            .iter()
+            .enumerate()
+            .map(|(index, record)| parse_prim_record(record, line, index))
+            .collect();
+        let pixels = STANDARD
+            .decode(fields[28 + records])
+            .unwrap_or_else(|error| panic!("case at line {line}, pixels: {error}"));
+        assert_eq!(
+            pixels.len(),
+            (fields[3].parse::<i32>().unwrap() * fields[4].parse::<i32>().unwrap()) as usize * 4,
+            "case at line {line} records {} pixel bytes for a {}x{} tile",
+            pixels.len(),
+            fields[3],
+            fields[4]
+        );
+        parsed.push(PrimCaseRecord {
+            name: fields[1].to_owned(),
+            textured: match fields[2] {
+                "shaded" => false,
+                "textured" => true,
+                other => panic!("case at line {line} names renderer {other:?}"),
+            },
+            width: fields[3].parse().unwrap(),
+            height: fields[4].parse().unwrap(),
+            water: number(5),
+            start: [number(6), number(7), number(8), number(9)],
+            range: [number(10), number(11), number(12), number(13)],
+            terrain_textures: [texture(14), texture(15), texture(16), texture(17)],
+            colours: [
+                fields[18].to_owned(),
+                fields[19].to_owned(),
+                fields[20].to_owned(),
+                fields[21].to_owned(),
+                fields[22].to_owned(),
+            ],
+            heightmap_digest: fields[23].to_owned(),
+            pattern: fields[24].to_owned(),
+            region: [fields[25].parse().unwrap(), fields[26].parse().unwrap()],
+            prims,
+            pixels,
+        });
+    }
+    let names: Vec<&str> = parsed.iter().map(|case| case.name.as_str()).collect();
+    assert_eq!(
+        names,
+        PRIM_CASE_NAMES.to_vec(),
+        "the fixture does not record the prim cases the oracle defines, in the order it defines them"
+    );
+    parsed
+}
+
+/// Every recorded prim case: the heightmap this side rebuilds digests to the
+/// recorded one, the bitmap `create_map_tile` answers matches the recorded
+/// pixels within the section 5 item 1 tolerance of 2 per channel, and the
+/// recording itself proves the pass ran — a drawn case carries a dot the
+/// terrain renderer alone does not answer, and a skipped one answers nothing.
+#[test]
+fn every_recorded_prim_bitmap_matches_the_pin() {
+    let textures = textures();
+    for case in prim_cases() {
+        let terrain = case.terrain();
+        assert_eq!(
+            sha256_hex(&flatten(&terrain.cells)),
+            case.heightmap_digest,
+            "case {}: the heightmap this side rebuilt is not the one the pin drew",
+            case.name
+        );
+
+        let fetcher = |id: Uuid| fetch(&textures, id);
+        let map = create_map_tile(
+            &terrain,
+            case.textured,
+            &case.colours(),
+            &fetcher,
+            &case.prims,
+            case.region,
+        )
+        .unwrap_or_else(|error| panic!("case {}: {error}", case.name));
+        assert_eq!(
+            (map.width(), map.height()),
+            (case.width, case.height),
+            "case {}: the bitmap is not the heightmap's size",
+            case.name
+        );
+        assert_eq!(
+            map.as_bytes().len(),
+            case.pixels.len(),
+            "case {}: the bitmap is not the recorded pixel count",
+            case.name
+        );
+        for (index, (got, want)) in map.as_bytes().iter().zip(&case.pixels).enumerate() {
+            assert!(
+                got.abs_diff(*want) <= 2,
+                "case {}: byte {index} of {} is {got}, the pin recorded {want}",
+                case.name,
+                case.width * case.height * 4
+            );
+        }
+
+        // The recording proves the pass ran. The terrain renderer alone answers
+        // the same bitmap for a case the pin skipped and a different one for a
+        // case it drew, so a port that dropped the pass entirely would fail the
+        // drawn cases here and not only in the byte loop above.
+        let bare = create_map_tile(
+            &terrain,
+            case.textured,
+            &case.colours(),
+            &fetcher,
+            &[],
+            case.region,
+        )
+        .unwrap_or_else(|error| panic!("case {}: {error}", case.name));
+        let dot = bare
+            .as_bytes()
+            .iter()
+            .zip(&case.pixels)
+            .any(|(got, want)| got.abs_diff(*want) > 2);
+        if SKIPPED_PRIM_CASES.contains(&case.name.as_str()) {
+            assert!(
+                !dot,
+                "case {}: the pin skipped every prim, so the recording is not the terrain renderer's alone",
+                case.name
+            );
+        } else {
+            assert!(
+                dot,
+                "case {}: the recording carries no dot, so the comparison above proves nothing",
+                case.name
+            );
         }
     }
 }
