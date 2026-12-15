@@ -196,9 +196,18 @@ fn seed_and_compare(database: &str, run: &Path) -> Result<usize, String> {
         &csharp_log,
         run,
     )?;
-    let mut rust = start_side(
+    // A failed Rust start still stops the C# server above, the way the seed
+    // phase stops its side before propagating: an error return must not
+    // leave a GridServer holding the database and the port.
+    let mut rust = match start_side(
         "ferroan", rust_port, database, RUST_REALM, false, &rust_log, run,
-    )?;
+    ) {
+        Ok(side) => side,
+        Err(error) => {
+            crate::form_compare::stop_running(&mut csharp);
+            return Err(error);
+        }
+    };
     let records = (|| {
         wait_side(&mut csharp, "csharp", csharp_port, &csharp_log)?;
         wait_side(&mut rust, "ferroan", rust_port, &rust_log)?;
