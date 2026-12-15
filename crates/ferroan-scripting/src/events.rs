@@ -2409,7 +2409,13 @@ mod tests {
     /// a post that carried records would not be this path, and a post that
     /// carried none at all is not representable here: Ferroan's array is not
     /// optional, and `PostedEvent::new` gives every session post
-    /// `DetectVars::empty`. The kind is the ordinary one, not an overflow kind:
+    /// `DetectVars::empty`. The two `.detect().len()` assertions below pin that
+    /// construction and nothing more: they redden if a session post ever queued
+    /// a records-carrying event, and the accessor is not blind —
+    /// `the_queue_carries_each_events_detect_array` above reads a one-record
+    /// array back through it — so no behavioural change to the delivery can
+    /// redden them, and the array is structural here rather than observed. The
+    /// kind is the ordinary one, not an overflow kind:
     /// past `EVENT_QUEUE_DEPTH` a link message is dropped as a listen event is
     /// dropped (`ProcessEventQueue` 1817-1830 at Pin10), and only `on_rez`,
     /// `state_entry`, `state_exit` and `timer` pass.
