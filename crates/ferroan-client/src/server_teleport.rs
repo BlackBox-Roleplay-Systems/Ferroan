@@ -19,9 +19,11 @@
 //! hub when its `UseCircuitCode` opens, the way a chat seat does
 //! (`crate::chat`), and the seat's command queue is the only path a
 //! server-initiated teleport has to the loop that can send for that viewer.
-//! The queue is bounded (`SERVER_TELEPORT_QUEUE`): a full queue or an absent
-//! seat drops the command and reports `client.server-teleport-queue`, and the
-//! frame's caller carries the refusal.
+//! The queue is bounded (`SERVER_TELEPORT_QUEUE`): a full queue drops the
+//! command and reports `client.server-teleport-queue`, and an absent seat —
+//! one that never opened or whose serve ended — drops it as the pin's null
+//! presence leg does, with no packet (`Scene.cs` 5391-5393). The frame's
+//! caller carries the refusal either way.
 //!
 //! `Home` needs one async leg the viewer's request never has: the pin's
 //! `TeleportHome` reads the agent's stored home from `GridUserService`
@@ -162,9 +164,14 @@ impl ServerTeleportHub {
                 );
                 false
             }
-            // The channel is closed only while its seat is being dropped, and
-            // the map still holds it: the same absence as above, one step
-            // later. The guard removes the seat when the serve ends.
+            // Defensive: unreachable while the seat's own ordering holds.
+            // `deliver` sends under the hub's mutex, and the seat drops its
+            // guard — which removes the registration under that same mutex —
+            // before its receiver, so a sender that finds a seat in the map
+            // always finds a live receiver. The reachable absence is the
+            // branch above, the pin's silent null leg; this arm answers the
+            // same `false`, and the frame's caller carries the refusal either
+            // way (no command vanishes without the caller holding it).
             Err(mpsc::error::TrySendError::Closed(_)) => false,
         }
     }
