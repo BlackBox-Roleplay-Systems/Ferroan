@@ -225,8 +225,8 @@ mod tests {
 
     impl Fixture {
         fn new(name: &str) -> Self {
-            let dir =
-                std::env::temp_dir().join(format!("ferroan-limit-ids-{}-{name}", std::process::id()));
+            let dir = std::env::temp_dir()
+                .join(format!("ferroan-limit-ids-{}-{name}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).expect("create fixture directory");
             Fixture(dir)
@@ -290,14 +290,20 @@ mod tests {
 
         let stale = fixture("stale");
         stale.write("docs/limits/tmp.stale.md", &entry("tmp.stale"));
-        assert!(!check(&stale.0), "an entry file for an uncatalogued id passes");
+        assert!(
+            !check(&stale.0),
+            "an entry file for an uncatalogued id passes"
+        );
 
         let wrong_id = fixture("wrong-id");
         wrong_id.write(
             "docs/limits/tmp.aaa.md",
             "# `tmp.zzz`\n\n| id | value |\n| --- | --- |\n| `tmp.zzz` | 1 |\n",
         );
-        assert!(!check(&wrong_id.0), "an entry file holding another id passes");
+        assert!(
+            !check(&wrong_id.0),
+            "an entry file holding another id passes"
+        );
 
         let not_md = fixture("not-md");
         not_md.write("docs/limits/notes.txt", "notes\n");
@@ -308,7 +314,10 @@ mod tests {
         assert!(!check(&directory.0), "a directory in the folder passes");
 
         let no_call_site = fixture("no-call-site");
-        no_call_site.write("crates/ferroan-other/src/lib.rs", "pub fn pair() -> usize { 0 }\n");
+        no_call_site.write(
+            "crates/ferroan-other/src/lib.rs",
+            "pub fn pair() -> usize { 0 }\n",
+        );
         assert!(!check(&no_call_site.0), "a const with no call site passes");
     }
 }

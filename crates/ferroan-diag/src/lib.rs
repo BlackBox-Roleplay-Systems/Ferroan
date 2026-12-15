@@ -1084,7 +1084,10 @@ mod tests {
             let path = dir.join(format!("{id}.md"));
             let text = std::fs::read_to_string(&path)
                 .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
-            assert!(text.contains(&format!("`{id}`")), "{id} does not name itself");
+            assert!(
+                text.contains(&format!("`{id}`")),
+                "{id} does not name itself"
+            );
         }
     }
 
