@@ -43176,8 +43176,12 @@ mod tests {
                         audience.tag
                     );
                 }
-                // The actor with no presence is no client: the walk recorded
-                // it hearing nothing at all.
+                // The actor with no presence is no client — the oracle's
+                // audience setup records that an actor with no presence is
+                // neither seated nor connected — and a refused case reaches
+                // neither walk, so the recorded zero is the model's; the
+                // frame's real proof for this recipient is the properties
+                // comparison above, against the actual capture.
                 None => {
                     assert_eq!(
                         audience.overlays, 0,
