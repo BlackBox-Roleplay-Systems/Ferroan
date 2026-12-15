@@ -1139,6 +1139,69 @@ fn write_fixture(root: &Path, dll: &Path, pin: &str) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// Q717 (P5.13g): the region-settings reopen proofs. Builds the region-store
+/// oracle and runs the two `regionwrite_reopen` tests in `ferroan-region`
+/// against it: a viewer region-info write whose row the pin's own loader
+/// reopens, and a pin-written decoy row Ferroan reopens and its viewer sees.
+/// The judge on the store side is the pin's `settings-read`/`settings-store`;
+/// on the viewer side it is the region-write fixture's `flags` lines, the
+/// pin's `HandleRegionInfoRequest` block for the same values.
+///
+/// The proof requires the harness's own lines for both tests and their
+/// run sentinels, the way the D180 load proof does: both tests skip green
+/// without the oracle environment, so a skip must not read as a pass.
+pub fn reopen() -> ExitCode {
+    let root = crate::repo_root();
+    let dll = match build_oracle() {
+        Ok(path) => path,
+        Err(code) => return code,
+    };
+    let mut command = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
+    command
+        .current_dir(root)
+        .env("FERROAN_REGIONSTORE", "1")
+        .env("FERROAN_REGIONSTORE_ORACLE", &dll)
+        .args([
+            "test",
+            "-p",
+            "ferroan-region",
+            "--lib",
+            "regionwrite_reopen",
+            "--",
+            "--nocapture",
+        ]);
+    println!("$ cargo test -p ferroan-region --lib regionwrite_reopen");
+    match command.output() {
+        Ok(output) => {
+            let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+            if !output.status.success() {
+                eprintln!("{LABEL}: the reopen proofs exited with {}", output.status);
+                eprint!("{stdout}");
+                return ExitCode::FAILURE;
+            }
+            let proof_ran = stdout
+                .contains("regionwrite_reopen_viewer_write_pin_reads_the_same_flags ... ")
+                && stdout
+                    .contains("regionwrite_reopen_pin_written_row_viewer_sees_the_same_flags ... ")
+                && stdout.contains("regionwrite reopen: the viewer write ran")
+                && stdout.contains("regionwrite reopen: the pin-written row ran")
+                && stdout.contains("test result: ok. 2 passed");
+            if proof_ran {
+                print!("{stdout}");
+                ExitCode::SUCCESS
+            } else {
+                eprintln!("{LABEL}: the reopen proofs did not run — their output lacks a test's own line, a run sentinel or the two-pass count:");
+                eprint!("{stdout}");
+                ExitCode::FAILURE
+            }
+        }
+        Err(error) => {
+            eprintln!("{LABEL}: could not run cargo: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 fn verify_fixture(root: &Path, dll: &Path) -> ExitCode {
     let mut command = Command::new("cargo");
     command
