@@ -2589,6 +2589,36 @@ mod tests {
         }
     }
 
+    /// The `connect-string` labels `the_connect_string_is_wired_from_the_ini_to_the_store`
+    /// drives a store over, since each of them reaches the filesystem.
+    ///
+    /// `?` is not a legal Windows filename character, so on that host SQLite
+    /// cannot create the file the pin created for `bots?v2.db` and the store
+    /// answers an `Err` there rather than the open the recording carries; the
+    /// gate drops that one label and keeps the other five, which are legal there
+    /// — `;` included, since the store refuses that name before it opens. macOS
+    /// allows `?` in a name, so this is gated on `windows` and not on `unix`.
+    /// The resolver comparison in
+    /// `bot_persistence_verdicts_match_the_persistence_oracle` reads ini text and
+    /// creates no file, so it carries all six on every host.
+    #[cfg(not(windows))]
+    const CONNECT_STORE_LABELS: [&str; 6] = [
+        "question",
+        "percent",
+        "hash",
+        "badescape",
+        "semicolon",
+        "quotedsemicolon",
+    ];
+    #[cfg(windows)]
+    const CONNECT_STORE_LABELS: [&str; 5] = [
+        "percent",
+        "hash",
+        "badescape",
+        "semicolon",
+        "quotedsemicolon",
+    ];
+
     /// Q632's connect string, wired end to end: the ini text `connect-string`
     /// handed the pin's Nini goes through this repository's own reader and
     /// resolver and into `BotPersistenceStore::initialize`, and what that store
@@ -2609,14 +2639,7 @@ mod tests {
         // The same base the resolver tests use, with the scenario's section
         // appended, so the only variable is `[BotPersistence]`.
         let base = "[Network]\nhttp_listener_port=9100\nbind_ip_address=127.0.0.2\n[GridService]\nGridServerURI=http://127.0.0.1:8003\n[PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n[GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n[Map]\nGenerateMaptiles=false\n";
-        for label in [
-            "question",
-            "percent",
-            "hash",
-            "badescape",
-            "semicolon",
-            "quotedsemicolon",
-        ] {
+        for label in CONNECT_STORE_LABELS {
             let section = unesc(&recorded_from(
                 &table,
                 "connect-string",

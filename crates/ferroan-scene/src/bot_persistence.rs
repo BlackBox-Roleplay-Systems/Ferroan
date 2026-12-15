@@ -1615,6 +1615,19 @@ mod tests {
         dir.assert_removed();
     }
 
+    /// The four configured names `connect-string` records that the store has to
+    /// *create* a file for, in the fixture's order.
+    ///
+    /// `?` is not a legal Windows filename character, so on that host SQLite
+    /// cannot create the file the pin created for `bots?v2.db` and there is
+    /// nothing for this comparison to compare; the gate drops that one label and
+    /// keeps the other three, which are legal there. macOS allows `?` in a name,
+    /// so this is gated on `windows` and not on `unix`.
+    #[cfg(not(windows))]
+    const CONNECT_FILE_LABELS: [&str; 4] = ["question", "percent", "hash", "badescape"];
+    #[cfg(windows)]
+    const CONNECT_FILE_LABELS: [&str; 3] = ["percent", "hash", "badescape"];
+
     /// The four characters a configured `DatabaseFile` can carry that the pin's
     /// `Data Source={dbPath}` (172) reads as part of the file's name: `?`, a
     /// valid `%` escape, `#` and an invalid `%` escape.
@@ -1628,7 +1641,8 @@ mod tests {
     /// passing quietly. `question` and `percent` are the two that tell the
     /// connect string apart: a URL form splits `bots?v2.db` at its `?` and
     /// percent-decodes `50%2Ff.db` into a subdirectory, and neither answers an
-    /// `Ok` store over the name the pin opened.
+    /// `Ok` store over the name the pin opened. The labels are
+    /// [`CONNECT_FILE_LABELS`], which drops `question` on Windows.
     #[tokio::test]
     async fn the_connect_string_opens_the_file_the_configured_name_names() {
         let table = oracle();
@@ -1636,7 +1650,7 @@ mod tests {
         // the recording's `basename` column carries and the comparison is of the
         // whole name and not of a shape.
         let oracle_region = oracle_region_id(&table);
-        for label in ["question", "percent", "hash", "badescape"] {
+        for label in CONNECT_FILE_LABELS {
             let key = |suffix: &str| format!("{label}_{suffix}");
             let dir =
                 ferroan_testkit::TempDir::new(&format!("ferroan-bot-persistence-connect-{label}"));
