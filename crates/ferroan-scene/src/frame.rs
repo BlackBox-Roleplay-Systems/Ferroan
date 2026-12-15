@@ -37791,6 +37791,9 @@ mod tests {
     /// the three the row names.
     #[tokio::test]
     async fn a_parcel_divide_the_pin_refuses_stores_and_sends_nothing() {
+        // Serialises these two pre-walk refusals against the readout test's
+        // exact counter delta in `parcels::divide`.
+        let _limits = crate::parcels::limits_lock();
         let owner = default_parcel_owner();
         let parcels = divide_cover(owner);
         let mut scene = scene_with(&parcels);

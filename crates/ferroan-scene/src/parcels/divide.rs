@@ -824,6 +824,9 @@ mod tests {
     #[test]
     fn a_selection_that_crosses_a_border_stores_nothing() {
         let map = east_west();
+        // Serialises this test's pre-walk refusal against the readout test's
+        // exact counter delta.
+        let _limits = crate::parcels::limits_lock();
         // West of x=128 is local id 1 and east is local id 2, so a selection
         // over both is not a proper subset of one parcel.
         assert!(divide(&map, OWNER, &OPEN, (64, 0, 192, 256)).is_none());
@@ -879,6 +882,9 @@ mod tests {
     #[test]
     fn a_selection_not_wholly_inside_the_region_refuses_without_walking() {
         let map = cover();
+        // Serialises these five pre-walk refusals against the readout test's
+        // exact counter delta.
+        let _limits = crate::parcels::limits_lock();
         for selection in [
             // North equal to South: the inner range is empty and the outer
             // count is the packet's alone.
@@ -917,6 +923,42 @@ mod tests {
         assert!(
             outcome.map.contains_point(1, 2, 250),
             "the rest stays the parent's"
+        );
+    }
+
+    /// The pre-walk bound's readout: the refusal moves the
+    /// `parcel.divide-walk` counter by one and an admissible divide moves it
+    /// by none. That is what kills a dropped report — the outcome assertions
+    /// cannot, because the walk-only bound and the pre-check answer `None` for
+    /// every input of the class. The configured and observed numbers reach the
+    /// log ring, which has no reader, so they are documentation no test can
+    /// hold; the LIMITS row's `physics.prim-finite` records the same boundary.
+    /// The lock keeps the delta exact: every test that fires the id holds it
+    /// while it does.
+    #[test]
+    fn the_walk_refusal_reports_the_limit_and_an_admissible_divide_does_not() {
+        let _limits = crate::parcels::limits_lock();
+        let map = cover();
+        let before = crate::parcels::limit_hits("parcel.divide-walk", "refuse");
+        // East one metre past the edge: the pre-walk check refuses it.
+        assert!(
+            divide(&map, OWNER, &OPEN, (0, 0, 257, 4)).is_none(),
+            "a selection not wholly inside the region stores nothing"
+        );
+        assert_eq!(
+            crate::parcels::limit_hits("parcel.divide-walk", "refuse"),
+            before + 1,
+            "the refusal reports under its own id"
+        );
+        // East exactly at the edge is inside: the strip divides, and nothing
+        // is reported.
+        let outcome =
+            divide(&map, OWNER, &OPEN, (0, 0, 256, 4)).expect("the edge strip subdivides");
+        assert_eq!(outcome.created.area, 1024, "256 m by 4 m");
+        assert_eq!(
+            crate::parcels::limit_hits("parcel.divide-walk", "refuse"),
+            before + 1,
+            "an admissible divide reports nothing"
         );
     }
 
@@ -1454,6 +1496,9 @@ mod tests {
     /// cell map behind, and refuses exactly what the pin refused.
     #[test]
     fn every_case_matches_the_pin() {
+        // The past-edge cases' pre-walk refusals move the parcel.divide-walk
+        // counter; the lock keeps the readout test's delta exact.
+        let _limits = crate::parcels::limits_lock();
         let fixture = divide_fixture();
         assert!(
             fixture.cases.len() >= 29,
