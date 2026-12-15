@@ -1,0 +1,1 @@
+The MySQL Presence v4 store follows `Source/OpenSim.Data.MySQL/MySQLPresenceData.cs`, `MySQLGenericTableHandler.cs`, `MySQLFramework.cs` and `Resources/Presence.migrations` at the same Pin8 revision (BSD-3-Clause, copyright OpenSimulator contributors).
