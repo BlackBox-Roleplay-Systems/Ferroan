@@ -56,7 +56,7 @@
 //
 // The parcel prim count additions follow
 //   Source/OpenSim.Region.CoreModules/World/Land/PrimCountModule.cs
-//   (87–90, 167–217, 279–290 and 445–460) at OpenSim-NGC/OpenSim-Tranquillity
+//   (87–90, 167–219, 279–290 and 445–480) at OpenSim-NGC/OpenSim-Tranquillity
 //   7dbaf74dd6d4c520d31875b7e37a31fade29323a (Pin10); the file is identical at
 //   KanikaBreed/OpenSim-Tranquillity 41f18f983bb2bfc82e033fed410d361ba57d5aa4
 //   (Pin9). No C# source is copied.

@@ -43,6 +43,51 @@ moves these cases with it.
   part's and the group's sitting sets, so `GetSittingAvatarsCount` answers
   one for the group whichever part the sitter holds.
 
+## Cases
+
+The eleven cases `observations.json` records, each fixing one rule of
+`AddObject` and the getters:
+
+- `owner-group-others-buckets` — the three buckets: the parcel owner's prim
+  counts as Owner, a stranger's prim in the parcel's group counts as Group,
+  and a stranger's prim with no group match counts as Others.
+- `group-bucket-needs-parcel-group` — the Group bucket needs a parcel group:
+  with the parcel group nil, a group-tagged prim falls to Others (the
+  `!GroupID.IsZero` guard at 214–215).
+- `selected-counts` — a selected prim adds its part count to Selected; an
+  unselected one does not.
+- `sitting-counts-as-selected` — a sitting avatar counts the prim as selected
+  (209–210, `GetSittingAvatarsCount` > 0) without it being selected.
+- `sitting-on-child-counts` — `GetSittingAvatarsCount` counts a sitter on any
+  part, so a sitter on a child of a two-part linkset selects the whole group
+  (Selected += 2). The recorded file carries the `sitting` flag but not the
+  part index — the oracle seats the sitter on the child (`SittingPart = 1`)
+  and drops that fact before serialization — so the case replays as "a sitter
+  holds the group" and does not itself witness the child-part distinction.
+  The resolution is pinned by the frame tests
+  `a_sitter_on_a_child_part_selects_the_whole_linkset`,
+  `a_sitter_on_a_runtime_linkset_child_counts_the_group_as_selected` and
+  `an_npc_sitter_on_a_runtime_linkset_child_counts_the_group_as_selected`,
+  which drive the sit through the real doors and read the count off the
+  parcel element.
+- `attachment-not-counted` — an attachment is not counted (169–170 skips
+  `IsAttachment`): it reaches no bucket and not the total or the simwide
+  total.
+- `temporary-not-counted` — a `TemporaryOnRez` root is not counted
+  (171–172).
+- `ownership-change-before-read` — a buy's `SetOwner` moves the count: the
+  prim is built owned by a stranger and re-owned to the parcel owner before
+  the first read, so the tainted module recounts from the new owner
+  (`SetOwner` itself writes no taint at the pin — TB383).
+- `simwide-sums-across-parcels` — the simwide total is keyed by land owner
+  and sums across parcels: one prim on each of two parcels the same owner
+  holds gives each parcel a `SimWideTotalPrims` of 2.
+- `linkset-crosses-boundary` — a two-part linkset on the east parcel counts 2
+  there and 0 on the west. The move across the boundary is driven end to end
+  by the Rust frame test; this pins the resulting per-parcel counts.
+- `linkset-counts-once` — a two-part linkset counts once, at its root's
+  parcel, with its member count (`GetPartCount`).
+
 ## Regenerating
 
 `cargo xtask prim-count generate` rebuilds the oracle against the scratch
