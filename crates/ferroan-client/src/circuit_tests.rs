@@ -614,6 +614,87 @@ async fn the_terrain_patches_leave_on_the_land_bucket_as_layer_data() {
     }
 }
 
+/// A viewer that stops acknowledging stalls the land bucket at `ACK_STALL`, the
+/// same comparison `drain_land` sends on, so the frame's terrain patches stay in
+/// the feed and `region.terrain-patches` is the bound that grows: moving them
+/// onto `pending_land` now would pile a queue nothing drains. This is the
+/// terrain half of the shape `take_avatar_packets` gives the avatar queue, and
+/// dropping the transfer gate reddens it, because the patches would move to
+/// `pending_land` and the feed would never fill. The window is filled past the
+/// stall exactly as `a_full_reliable_window_holds_the_wind_update_to_the_same_bound`
+/// fills it. `terrain_arrival` inherits `sample_land`'s two overlay chunks, and
+/// the same stall holds them in `pending_land` (`drain_land` gated), so the test
+/// reads `pending_land` against the count the arrival staged: the terrain gate
+/// holds when that count does not grow and the feed is not drained.
+#[tokio::test(start_paused = true)]
+async fn a_stalled_window_leaves_terrain_patches_in_the_feed() {
+    let expect = identity(Uuid::from_u128(1));
+    let source = Arc::new(TerrainSource::default());
+    let mut state = State::new(captured_config(), terrain_arrival(Arc::clone(&source)));
+    state.peer = Some(peer());
+    let io = FakeIo::default();
+    for _ in 0..=ACK_STALL {
+        state
+            .send_payload(
+                &io,
+                peer(),
+                Payload {
+                    bytes: vec![0xff, 0xff, 0x00, 0x01, 1],
+                    coding: Coding::Plain,
+                    reliable: true,
+                },
+                true,
+            )
+            .await
+            .unwrap();
+    }
+    io.sent.lock().unwrap().clear();
+    complete(&mut state, &io, &expect, 1).await;
+    assert!(
+        state.unacked.len() > ACK_STALL,
+        "the window is past the stall before the patches arrive: {}",
+        state.unacked.len()
+    );
+    // The arrival's own overlay chunks, held in place by the same stall. The
+    // terrain gate holds when this count does not grow after the patches arrive.
+    let baseline = state.pending_land.len();
+
+    // The frame's terrain patches arrive and the stalled bucket leaves them in
+    // the feed: nothing moves onto `pending_land`, so nothing drains it either.
+    source.patches.lock().unwrap().extend_from_slice(&[
+        ferroan_scene::TerrainLayer {
+            kind: 0x4c,
+            data: vec![0x08, 0x01, 16, 0x4c, 7, 7],
+        },
+        ferroan_scene::TerrainLayer {
+            kind: 0x4c,
+            data: vec![1, 2, 3],
+        },
+    ]);
+    // Mirror the overlay stall test: advance the throttle, then one maintain.
+    state.advance_throttle(Duration::from_millis(200));
+    state.maintain(&io).await.unwrap();
+    assert!(
+        state.unacked.len() > ACK_STALL,
+        "the window is still past the stall after maintain: {}",
+        state.unacked.len()
+    );
+    assert_eq!(
+        state.pending_land.len(),
+        baseline,
+        "the stalled bucket neither sent its own packets nor gained the terrain patches"
+    );
+    assert_eq!(
+        source.patches.lock().unwrap().len(),
+        2,
+        "the patches wait in the feed, where region.terrain-patches bounds them"
+    );
+    assert!(
+        terrain_layers(&io.sent.lock().unwrap()).is_empty(),
+        "a stalled feed sends no terrain patch"
+    );
+}
+
 /// The wind bucket gates the wind packet, not the land one: a dry wind bucket
 /// holds the packet and refilling time lets it leave.
 #[tokio::test]

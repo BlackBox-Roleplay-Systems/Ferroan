@@ -345,8 +345,9 @@ pub const REGION_TERRAIN_SAVES: &str = "region.terrain-saves";
 /// and the viewer's circuit has not taken yet (`region.terrain-patches`,
 /// Q624). The pin writes each tainted patch straight out
 /// (`SendToClients`' legacy branch, `TerrainModule.cs` 1152-1161); Ferroan
-/// queues them per viewer and the circuit moves them onto its land bucket,
-/// so a viewer that stops acknowledging leaves them here. A push past the
+/// queues them per viewer and the circuit moves them onto its land bucket
+/// only while that bucket's ACK gate has room, so a viewer that stops
+/// acknowledging leaves them here. A push past the
 /// bound refuses the newest patch and reports this limit, as
 /// `region.avatar-packets` does for the avatar queue.
 pub const REGION_TERRAIN_PATCHES: &str = "region.terrain-patches";

@@ -1695,9 +1695,21 @@ impl State {
     /// spiral's land path says "zero code is not as spec" (1783) and stays
     /// plain, like the arrival's own land packets — and each payload is
     /// reliable, so they join `pending_land` and ride out on the land
-    /// bucket's ACK gate. An encode failure already reported (`UDP_DATAGRAM`);
-    /// a one-patch `LayerData` stays far under the datagram bound.
+    /// bucket's ACK gate. The transfer waits on that same gate. `drain_land`
+    /// sends while `unacked` is at or below `ACK_STALL`, and past it nothing
+    /// leaves, so a viewer that stops acknowledging would otherwise leave
+    /// patches piling onto `pending_land` with nothing draining it. They wait
+    /// in the feed instead, where `region.terrain-patches` bounds them, the
+    /// shape `take_avatar_packets` gives the avatar queue and
+    /// `region.avatar-packets`. An encode failure already reported
+    /// (`UDP_DATAGRAM`); a one-patch `LayerData` stays far under the bound.
     fn take_terrain_patches(&mut self) {
+        // The land bucket's ACK gate, the comparison `drain_land` sends on:
+        // past the stall nothing leaves, so moving patches now would only grow
+        // a queue nothing drains. They stay in the feed, bounded there.
+        if self.unacked.len() > ACK_STALL {
+            return;
+        }
         let layers = self
             .feed
             .as_ref()
