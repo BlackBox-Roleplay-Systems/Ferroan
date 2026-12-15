@@ -1079,7 +1079,10 @@ mod tests {
             bytes.iter().map(|byte| format!("{byte:02X}")).collect()
         }
         fn unhex(value: &str, line: &str) -> Vec<u8> {
-            assert!(value.len() % 2 == 0, "{line}: the hex has an odd length");
+            assert!(
+                value.len().is_multiple_of(2),
+                "{line}: the hex has an odd length"
+            );
             (0..value.len() / 2)
                 .map(|index| {
                     u8::from_str_radix(&value[index * 2..index * 2 + 2], 16)
