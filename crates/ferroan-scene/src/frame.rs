@@ -20155,7 +20155,13 @@ impl Scene {
     /// each subscribed group (`Scene.cs` 2171-2184 behind the frame gate at
     /// 1880-1882), and the subscription is the `Backup` flag: an attachment is
     /// never subscribed (`AttachToBackup` returns at `SceneObjectGroup.cs`
-    /// 2360-2362), so no attached group autoreturns. The enumeration is
+    /// 2360-2362), so no attached group autoreturns. The pin carries a second
+    /// guard under it — `DeRezObjects` removes an attachment from the list
+    /// itself (2915-2921, the tautology TB184 records) — and so does
+    /// [`Self::return_objects`], which makes the sweep's own skip redundant
+    /// with the decision: removing the skip leaves the attachment test green,
+    /// because the second guard takes the box. Both guards stay, each where
+    /// the pin keeps it. The enumeration is
     /// [`StoredScene::return_candidates`](crate::stored_scene::StoredScene::return_candidates)'s —
     /// the stored and runtime roots, hidden and link members gone — with the
     /// preamble's guards over them: `inTransit` (3232), `UUID.IsZero()`
