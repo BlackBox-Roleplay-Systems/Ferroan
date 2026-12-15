@@ -26,6 +26,14 @@
   </Target>
 
   <ItemGroup>
+    <!-- `probe/` is the rounding probe the circuit's `divide_bound` takes its
+         expected values from. It is a separate project with its own entry
+         point, so the SDK's default `**/*.cs` glob must not reach it. -->
+    <Compile Remove="probe/**" />
+    <None Remove="probe/**" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="$(FerroanRef)/OpenSim-Tranquillity/Source/OpenSim.Framework/OpenSim.Framework.csproj">
       <Private>true</Private>
       <AdditionalProperties>GeneratePackageOnBuild=false</AdditionalProperties>
