@@ -2,6 +2,8 @@
 
 The Hypergrid groups connector's arrival decision table (P5.23j, Q756), recorded at Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a` by [tools/hg-arrival-oracle](../../tools/hg-arrival-oracle/README.md) on .NET 10.0.14.
 
+The seventeen-case table is a **transcription, not a pin recording** ([D256](../../docs/DECISIONS.md)): the oracle re-derives the handler's gates and forward loop in its own C# from the pin's lines 165–179 — it runs no OpenMetaverse, Nini or Tranquillity code — so the digest proves that the Rust port and the transcription agree and that the table covers every condition the row names, not that the reading of those lines is the pin's. The fetch half carries no such caveat: it is the pin's compiled code, recorded by [tools/offlineim-oracle](../../tools/offlineim-oracle/README.md) and read back by the test below.
+
 | File | What it is |
 | --- | --- |
 | [cases.json](cases.json) | The input: seventeen gate combinations and fetch answers, each with the handler's six reads and what `GetMessages` answered. |

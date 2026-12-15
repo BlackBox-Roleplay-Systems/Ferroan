@@ -24,11 +24,14 @@
 // and this transcription are one reading of 165–179, so a misreading of those
 // lines passes both sides. The digest records that the two agree and that the
 // table covers every condition the row names, not that the reading is the
-// pin's. What would settle it is the row's own closing, a two-grid live setup
-// against C#, which needs the second grid P1.14a has not landed; building the
-// pin's connector instead needs a whole region (ScenePresence, IClientAPI, the
-// scene's AuthenticateHandler, the module loader). docs/found/Q756.md records
-// both, and the fetch described below is the pin's compiled code, not a reading.
+// pin's. The departure from D13's letter — an oracle must run OpenMetaverse,
+// Nini or Tranquillity C# code to produce the expected result — is booked as
+// D256 (docs/DECISIONS.md). What would settle it is the row's own closing,
+// a two-grid live setup against C#, which needs the second grid P1.14a has
+// not landed; building the pin's connector instead needs a whole region
+// (ScenePresence, IClientAPI, the scene's AuthenticateHandler, the module
+// loader). docs/found/Q756.md records both, and the fetch described below is
+// the pin's compiled code, not a reading.
 //
 // The fetch's own behaviour — the stored set decoded, then the rows deleted,
 // and no delete when the set is empty — is the pin's real code, recorded by

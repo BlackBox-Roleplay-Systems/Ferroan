@@ -11,8 +11,8 @@
 //! the port of `GroupsServiceHGConnectorModule.OnCompleteMovementToRegion`
 //! 162–179 at Pin10 `7dbaf74dd6d4c520d31875b7e37a31fade29323a` — over the
 //! transfer module the arriving visitor is a root of, and the canonical line
-//! each case produces is compared with the line the oracle recorded from the
-//! pin's source. A gate the handler reads wrong, a forwarded message dropped
+//! each case produces is compared with the line the oracle transcribed from the
+//! pin's source — a transcription, not a pin recording (D256). A gate the handler reads wrong, a forwarded message dropped
 //! or reordered, or a fetch answered where a gate is closed changes a line and
 //! breaks the digest. The last test reads the fetch's half of that contract off
 //! the compiled pin's own recording
