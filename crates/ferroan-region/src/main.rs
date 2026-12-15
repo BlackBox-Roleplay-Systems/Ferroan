@@ -13056,7 +13056,7 @@ mod tests {
     /// `HandleRegionInfoRequest` (`EstateManagementModule.cs` 1894-1920) reads
     /// no permission, so every client that can ask can read the Region tab.
     /// Q715's `getinfo` is the row that gates on `CanIssueEstateCommand`
-    /// (`LLClientView.cs` 11026), and a gate added here would make this test
+    /// (`LLClientView.cs` 11025), and a gate added here would make this test
     /// red for the wrong reason.
     #[tokio::test]
     async fn a_region_info_request_through_scene_call_reaches_the_requester() {

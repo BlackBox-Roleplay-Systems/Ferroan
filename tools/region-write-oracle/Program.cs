@@ -1348,7 +1348,7 @@ public static class Program
     ///
     /// The handler reads no permission, so there is no gate row: that absence
     /// is the observation, and Q715's `getinfo` is the row that has one
-    /// (`LLClientView.cs` 11026). `GetRegionFlags` (134-191) contributes
+    /// (`LLClientView.cs` 11025). `GetRegionFlags` (134-191) contributes
     /// `regionFlags`, and each of its nineteen conditions is flipped once from
     /// the fresh defaults so a bit is attributable to the field that sets it.
     /// `FixedSun` is commented out at 165-166 and the `estate-fixed_sun` row
