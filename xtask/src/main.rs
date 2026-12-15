@@ -457,6 +457,7 @@ usage: cargo xtask check [--docs-only]
        cargo xtask linkset-data generate|verify
        cargo xtask oar-parcels generate|verify
        cargo xtask parcel-props generate|verify
+       cargo xtask parcel-info generate|verify
        cargo xtask prim-count generate|verify
        cargo xtask return generate|verify
        cargo xtask oar-assets generate|verify
@@ -597,6 +598,8 @@ fn main() -> ExitCode {
         ["parcel-props", "verify"] => {
             access_oracle::run("parcel-props", "ParcelPropsOracle", false)
         }
+        ["parcel-info", "generate"] => access_oracle::run("parcel-info", "ParcelInfoOracle", true),
+        ["parcel-info", "verify"] => access_oracle::run("parcel-info", "ParcelInfoOracle", false),
         ["prim-count", "generate"] => access_oracle::run("prim-count", "PrimCountOracle", true),
         ["prim-count", "verify"] => access_oracle::run("prim-count", "PrimCountOracle", false),
         ["return", "generate"] => access_oracle::run("return", "ReturnOracle", true),
