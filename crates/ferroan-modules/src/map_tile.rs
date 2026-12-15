@@ -213,7 +213,7 @@ pub enum TileFailure {
     /// `docs/LIMITS.md`.
     PrimCount { configured: u64, observed: u64 },
     /// Two prims share a `LocalId`. The pin's `z_sort.Add`
-    /// (`MapImageModule.cs` 556) throws `ArgumentException` there, the throw
+    /// (`MapImageModule.cs` 557) throws `ArgumentException` there, the throw
     /// leaves `DrawObjectVolume` and `CreateMapTile`'s `catch (Exception)`
     /// (137–141) turns it into a null tile. A real scene's parts have unique
     /// ids, so this is the caller's data, not the scene's.

@@ -1152,7 +1152,7 @@ static class Oracle
         };
         yield return new PrimCase
         {
-            // A part at a NaN position: the pin's non-finite check (360-363)
+            // A part at a NaN position: the pin's non-finite check (371-374)
             // skips it, and neither rasterizer paints a NaN polygon.
             Name = "prim-nan-16",
             Pattern = "flat:20",
