@@ -1581,10 +1581,11 @@ mod tests {
     ///
     /// What it does not prove is which value goes in which field. That is the
     /// mapping `RegionInfoModel::packet` writes, and the tests above pin it
-    /// per field against the C# lines in this file's header. A capture driven
-    /// by a real `SendRegionInfoToEstateMenu` call would close that too; none
-    /// exists, and [docs/found/Q616a.md](../../../docs/found/Q616a.md) records
-    /// the gap.
+    /// per field against the C# lines in this file's header.
+    /// [`the_packet_carries_the_args_the_pin_hands_the_client`] is the oracle
+    /// half: it runs the pin's own `HandleRegionInfoRequest` over the recorded
+    /// args and compares this builder's packet to them, which is what
+    /// [docs/found/Q616a.md](../../../docs/found/Q616a.md) asked for.
     #[test]
     fn the_typed_encoder_reproduces_the_pin_built_packet() {
         use ferroan_protocol::{Msg, MsgId, parse_packet};
@@ -1655,6 +1656,393 @@ mod tests {
             Some(0),
             "the empty variable block writes its zero count last"
         );
+    }
+
+    /// The args the pin's own `HandleRegionInfoRequest` handed the client, as
+    /// `fixtures/region-write/cases.txt` records them (Q714).
+    #[derive(Debug, PartialEq)]
+    struct RecordedArgs {
+        calls: i32,
+        other: String,
+        billable_factor: f32,
+        estate_id: u32,
+        max_agents: i32,
+        object_bonus_factor: f32,
+        parent_estate_id: u32,
+        price_per_meter: i32,
+        redirect_grid_x: i32,
+        redirect_grid_y: i32,
+        region_flags: u32,
+        sim_access: u8,
+        sun_hour: f32,
+        terrain_lower_limit: f32,
+        terrain_raise_limit: f32,
+        use_estate_sun: bool,
+        water_height: f32,
+        sim_name: String,
+        region_type: String,
+        agent_capacity: i32,
+        objects_capacity: i32,
+    }
+
+    /// Every `request` row of the fixture, keyed by its name.
+    ///
+    /// The row's right half is space-separated `key=value` tokens, which holds
+    /// because the oracle's two strings carry none: `simName` is the test
+    /// scene's region name and `regionType` is empty on every row. A seed that
+    /// put a space in either would split here, and the parse below would fail
+    /// on the missing key rather than read the wrong value.
+    fn recorded_request_args() -> Vec<(String, RecordedArgs)> {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../fixtures/region-write/cases.txt"
+        );
+        let text = std::fs::read_to_string(path)
+            .unwrap_or_else(|error| panic!("cannot read {path}: {error}"));
+        text.lines()
+            .filter_map(|line| {
+                let rest = line.strip_prefix("request ")?;
+                let (name, tail) = rest.split_once(" -> ")?;
+                let mut args = RecordedArgs {
+                    calls: 0,
+                    other: String::new(),
+                    billable_factor: 0.0,
+                    estate_id: 0,
+                    max_agents: 0,
+                    object_bonus_factor: 0.0,
+                    parent_estate_id: 0,
+                    price_per_meter: 0,
+                    redirect_grid_x: 0,
+                    redirect_grid_y: 0,
+                    region_flags: 0,
+                    sim_access: 0,
+                    sun_hour: 0.0,
+                    terrain_lower_limit: 0.0,
+                    terrain_raise_limit: 0.0,
+                    use_estate_sun: false,
+                    water_height: 0.0,
+                    sim_name: String::new(),
+                    region_type: String::new(),
+                    agent_capacity: 0,
+                    objects_capacity: 0,
+                };
+                for token in tail.split(' ') {
+                    let (key, value) = token.split_once('=')?;
+                    match key {
+                        "calls" => args.calls = value.parse().ok()?,
+                        "other" => args.other = value.to_owned(),
+                        "billable_factor" => args.billable_factor = value.parse().ok()?,
+                        "estate_id" => args.estate_id = value.parse().ok()?,
+                        "max_agents" => args.max_agents = value.parse().ok()?,
+                        "object_bonus_factor" => args.object_bonus_factor = value.parse().ok()?,
+                        "parent_estate_id" => args.parent_estate_id = value.parse().ok()?,
+                        "price_per_meter" => args.price_per_meter = value.parse().ok()?,
+                        "redirect_grid_x" => args.redirect_grid_x = value.parse().ok()?,
+                        "redirect_grid_y" => args.redirect_grid_y = value.parse().ok()?,
+                        "region_flags" => args.region_flags = value.parse().ok()?,
+                        "sim_access" => args.sim_access = value.parse().ok()?,
+                        "sun_hour" => args.sun_hour = value.parse().ok()?,
+                        "terrain_lower_limit" => args.terrain_lower_limit = value.parse().ok()?,
+                        "terrain_raise_limit" => args.terrain_raise_limit = value.parse().ok()?,
+                        "use_estate_sun" => args.use_estate_sun = value == "True",
+                        "water_height" => args.water_height = value.parse().ok()?,
+                        "sim_name" => args.sim_name = value.to_owned(),
+                        "region_type" => args.region_type = value.to_owned(),
+                        "agent_capacity" => args.agent_capacity = value.parse().ok()?,
+                        "objects_capacity" => args.objects_capacity = value.parse().ok()?,
+                        other => panic!("the fixture row {name} carries an unknown key {other}"),
+                    };
+                }
+                Some((name.to_owned(), args))
+            })
+            .collect()
+    }
+
+    /// The model Ferroan holds for the scene the oracle seeded under `row`.
+    ///
+    /// Every row but the two combined ones flips exactly one field from the
+    /// C# fresh defaults, which is what
+    /// [`RegionInfoModel::default`] already is apart from the test scene's
+    /// region name. `estate-fixed_sun` sets a field Ferroan's model does not
+    /// hold: `EstateSettings.FixedSun` is commented out of `GetRegionFlags` at
+    /// 165-166, so the default model is the right one and the row's word must
+    /// carry no `SunFixed` bit.
+    fn seeded_model(row: &str) -> RegionInfoModel {
+        let mut model = RegionInfoModel {
+            sim_name: "WriteFixture".to_owned(),
+            ..Default::default()
+        };
+        let settings = &mut model.settings;
+        let estate = &mut model.estate;
+        match row {
+            "fresh" | "estate-fixed_sun" => {}
+            "settings-allow_damage" => settings.allow_damage = true,
+            "settings-block_terraform" => settings.block_terraform = true,
+            "settings-allow_land_resell_false" => settings.allow_land_resell = false,
+            "settings-disable_collisions" => settings.disable_collisions = true,
+            "settings-disable_scripts" => settings.disable_scripts = true,
+            "settings-disable_physics" => settings.disable_physics = true,
+            "settings-block_fly" => settings.block_fly = true,
+            "settings-restrict_pushing" => settings.restrict_pushing = true,
+            "settings-allow_land_join_divide_false" => settings.allow_land_join_divide = false,
+            "settings-block_show_in_search" => settings.block_show_in_search = true,
+            "settings-god_block_search" => settings.god_block_search = true,
+            "settings-casino" => settings.casino = true,
+            "settings-sandbox" => settings.sandbox = true,
+            "settings-agent_limit_77" => settings.agent_limit = 77,
+            "settings-object_bonus_2.5" => settings.object_bonus = 2.5,
+            "settings-maturity_2" => settings.maturity = 2,
+            "settings-water_height_33.5" => settings.water_height = 33.5,
+            "settings-terrain_raise_limit_55" => settings.terrain_raise_limit = 55.0,
+            "settings-terrain_lower_limit_-40" => settings.terrain_lower_limit = -40.0,
+            "estate-estate_id_120" => estate.estate_id = 120,
+            "estate-parent_estate_id_7" => estate.parent_estate_id = 7,
+            "estate-price_per_meter_3" => estate.price_per_meter = 3,
+            "estate-redirect_grid_x_5" => estate.redirect_grid_x = 5,
+            "estate-redirect_grid_y_-6" => estate.redirect_grid_y = -6,
+            "estate-billable_factor_1.25" => estate.billable_factor = 1.25,
+            "estate-allow_voice_false" => estate.allow_voice = false,
+            "estate-allow_landmark_false" => estate.allow_landmark = false,
+            "estate-allow_set_home_false" => estate.allow_set_home = false,
+            "estate-block_dwell" => estate.block_dwell = true,
+            "estate-reset_home_on_teleport" => estate.reset_home_on_teleport = true,
+            "estate-allow_environment_override" => estate.allow_environment_override = true,
+            "boundary-agent_limit_300" => settings.agent_limit = 300,
+            "boundary-agent_limit_negative" => settings.agent_limit = -5,
+            "boundary-agent_limit_255" => settings.agent_limit = 255,
+            "boundary-maturity_-1" => settings.maturity = -1,
+            "boundary-maturity_0" => settings.maturity = 0,
+            "boundary-maturity_13" => settings.maturity = 13,
+            "boundary-maturity_14" => settings.maturity = 14,
+            "boundary-maturity_21" => settings.maturity = 21,
+            "boundary-maturity_22" => settings.maturity = 22,
+            "boundary-maturity_100" => settings.maturity = 100,
+            "boundary-object_bonus_negative" => settings.object_bonus = -1.5,
+            "boundary-water_height_zero" => settings.water_height = 0.0,
+            "capacity-agent_capacity_250" => model.agent_capacity = 250,
+            "capacity-agent_capacity_negative" => model.agent_capacity = -1,
+            "flags-all_nineteen_set" => {
+                settings.allow_damage = true;
+                settings.block_terraform = true;
+                settings.allow_land_resell = false;
+                settings.disable_collisions = true;
+                settings.disable_scripts = true;
+                settings.disable_physics = true;
+                settings.block_fly = true;
+                settings.restrict_pushing = true;
+                settings.allow_land_join_divide = true;
+                settings.block_show_in_search = true;
+                settings.god_block_search = true;
+                settings.casino = true;
+                settings.sandbox = true;
+                estate.block_dwell = true;
+                estate.reset_home_on_teleport = true;
+                estate.allow_environment_override = true;
+            }
+            "every_field_distinct" => {
+                settings.allow_damage = true;
+                settings.block_terraform = true;
+                settings.disable_collisions = true;
+                settings.disable_scripts = true;
+                settings.disable_physics = true;
+                settings.block_fly = true;
+                settings.restrict_pushing = true;
+                settings.block_show_in_search = true;
+                settings.god_block_search = true;
+                settings.casino = true;
+                settings.sandbox = true;
+                settings.agent_limit = 77;
+                settings.object_bonus = 2.5;
+                settings.maturity = 2;
+                settings.water_height = 33.5;
+                settings.terrain_raise_limit = 55.0;
+                settings.terrain_lower_limit = -40.0;
+                estate.estate_id = 120;
+                estate.parent_estate_id = 7;
+                estate.price_per_meter = 3;
+                estate.redirect_grid_x = 5;
+                estate.redirect_grid_y = -6;
+                estate.billable_factor = 1.25;
+            }
+            other => panic!("the fixture names a row {other} this table does not seed"),
+        }
+        model
+    }
+
+    /// The Region tab's read against the pin's own arguments (Q714).
+    ///
+    /// Every `request` row of `fixtures/region-write/cases.txt` is the pinned
+    /// `EstateManagementModule.HandleRegionInfoRequest`
+    /// (`EstateManagementModule.cs` 1894-1920) run over a scene the oracle
+    /// seeds, with a dispatch proxy standing in for the viewer so the
+    /// `RegionInfoForEstateMenuArgs` the pin built are recorded rather than
+    /// sent. Those args are what `LLClientView.SendRegionInfoToEstateMenu`
+    /// (6635-6677) turns into the packet, so this test builds the model
+    /// Ferroan holds for the same seed, calls [`RegionInfoModel::packet`], and
+    /// compares every field through that mapping.
+    ///
+    /// This closes the gap [docs/found/Q616a.md](../../../docs/found/Q616a.md)
+    /// records. The packet's *encoding* was already pinned, by
+    /// `fixtures/oracle/packet/RegionInfo.bin` and the test above; what no
+    /// oracle had run was the pin's code saying which setting feeds which
+    /// field. It does not re-prove the text cut: `text_field` is Ferroan's own
+    /// function applied to the pin's string, and
+    /// [`the_text_fields_are_cut_like_stringtobytes`] is what pins the cut.
+    ///
+    /// The bijection is the guard against a vacuous run. Every row the fixture
+    /// records must be in [`seeded_model`]'s table, and every row in that table
+    /// must be in the fixture, so a row that vanished cannot leave this test
+    /// passing on fewer cases and a row the table does not seed cannot slip
+    /// past unasserted.
+    #[test]
+    fn the_packet_carries_the_args_the_pin_hands_the_client() {
+        let recorded = recorded_request_args();
+        assert!(!recorded.is_empty(), "the fixture recorded no request row");
+        let seeded: Vec<&str> = [
+            "fresh",
+            "settings-allow_damage",
+            "settings-block_terraform",
+            "settings-allow_land_resell_false",
+            "settings-disable_collisions",
+            "settings-disable_scripts",
+            "settings-disable_physics",
+            "settings-block_fly",
+            "settings-restrict_pushing",
+            "settings-allow_land_join_divide_false",
+            "settings-block_show_in_search",
+            "settings-god_block_search",
+            "settings-casino",
+            "settings-sandbox",
+            "settings-agent_limit_77",
+            "settings-object_bonus_2.5",
+            "settings-maturity_2",
+            "settings-water_height_33.5",
+            "settings-terrain_raise_limit_55",
+            "settings-terrain_lower_limit_-40",
+            "estate-estate_id_120",
+            "estate-parent_estate_id_7",
+            "estate-price_per_meter_3",
+            "estate-redirect_grid_x_5",
+            "estate-redirect_grid_y_-6",
+            "estate-billable_factor_1.25",
+            "estate-allow_voice_false",
+            "estate-allow_landmark_false",
+            "estate-allow_set_home_false",
+            "estate-block_dwell",
+            "estate-reset_home_on_teleport",
+            "estate-allow_environment_override",
+            "estate-fixed_sun",
+            "boundary-agent_limit_300",
+            "boundary-agent_limit_negative",
+            "boundary-agent_limit_255",
+            "boundary-maturity_-1",
+            "boundary-maturity_0",
+            "boundary-maturity_13",
+            "boundary-maturity_14",
+            "boundary-maturity_21",
+            "boundary-maturity_22",
+            "boundary-maturity_100",
+            "boundary-object_bonus_negative",
+            "boundary-water_height_zero",
+            "capacity-agent_capacity_250",
+            "capacity-agent_capacity_negative",
+            "flags-all_nineteen_set",
+            "every_field_distinct",
+        ]
+        .to_vec();
+        assert_eq!(
+            seeded.len(),
+            recorded.len(),
+            "the table and the fixture disagree on the row count"
+        );
+
+        for (name, args) in &recorded {
+            let row = seeded
+                .iter()
+                .find(|candidate| *candidate == name)
+                .unwrap_or_else(|| panic!("the fixture records {name}, which the table omits"));
+            let model = seeded_model(row);
+            let packet = model.packet(Uuid::from_u128(9), Uuid::nil());
+            assert_mapping(name, args, &packet);
+        }
+    }
+
+    /// `SendRegionInfoToEstateMenu` (6641-6665) field by field, with the
+    /// three unchecked casts the pin makes on the way.
+    fn assert_mapping(name: &str, args: &RecordedArgs, packet: &msgs::RegionInfo) {
+        let (info, info2) = (&packet.region_info, &packet.region_info2);
+        assert_eq!(
+            info.billable_factor, args.billable_factor,
+            "{name}: BillableFactor"
+        );
+        assert_eq!(info.estate_id, args.estate_id, "{name}: EstateID");
+        // 6643 `(byte)args.maxAgents` and 6662 `(uint)args.maxAgents`, both
+        // unchecked: 300 sends the byte 44 and -5 sends 251, while the 32-bit
+        // field keeps the two's-complement word.
+        assert_eq!(info.max_agents, args.max_agents as u8, "{name}: MaxAgents");
+        assert_eq!(
+            info2.max_agents32, args.max_agents as u32,
+            "{name}: MaxAgents32"
+        );
+        assert_eq!(
+            info.object_bonus_factor, args.object_bonus_factor,
+            "{name}: ObjectBonusFactor"
+        );
+        assert_eq!(
+            info.parent_estate_id, args.parent_estate_id,
+            "{name}: ParentEstateID"
+        );
+        assert_eq!(
+            info.price_per_meter, args.price_per_meter,
+            "{name}: PricePerMeter"
+        );
+        assert_eq!(
+            info.redirect_grid_x, args.redirect_grid_x,
+            "{name}: RedirectGridX"
+        );
+        assert_eq!(
+            info.redirect_grid_y, args.redirect_grid_y,
+            "{name}: RedirectGridY"
+        );
+        assert_eq!(info.region_flags, args.region_flags, "{name}: RegionFlags");
+        assert_eq!(info.sim_access, args.sim_access, "{name}: SimAccess");
+        assert_eq!(info.sun_hour, args.sun_hour, "{name}: SunHour");
+        assert_eq!(
+            info.terrain_lower_limit, args.terrain_lower_limit,
+            "{name}: TerrainLowerLimit"
+        );
+        assert_eq!(
+            info.terrain_raise_limit, args.terrain_raise_limit,
+            "{name}: TerrainRaiseLimit"
+        );
+        // 1911 puts the literal `false` in the args and 6654 copies it, so
+        // neither side ever reads `RegionSettings.UseEstateSun`, which
+        // defaults to true.
+        assert!(
+            !args.use_estate_sun,
+            "{name}: the args carry the literal at 1911"
+        );
+        assert!(!info.use_estate_sun, "{name}: UseEstateSun");
+        assert_eq!(info.water_height, args.water_height, "{name}: WaterHeight");
+        // 6656 `Utils.StringToBytes` and 6663 `Util.StringToBytes256`.
+        assert_eq!(info.sim_name, text_field(&args.sim_name), "{name}: SimName");
+        assert_eq!(
+            info2.product_name,
+            text_field(&args.region_type),
+            "{name}: ProductName"
+        );
+        // 6660-6661 `(uint)args.AgentCapacity` and `(uint)args.ObjectsCapacity`.
+        assert_eq!(
+            info2.hard_max_agents, args.agent_capacity as u32,
+            "{name}: HardMaxAgents"
+        );
+        assert_eq!(
+            info2.hard_max_objects, args.objects_capacity as u32,
+            "{name}: HardMaxObjects"
+        );
+        // The handler reaches exactly one member of the client, once.
+        assert_eq!(args.calls, 1, "{name}: one call per request");
+        assert_eq!(args.other, "-", "{name}: no other client member is touched");
     }
 
     /// A [`RegionInfoWrite`] lands field by field on the live model: every
