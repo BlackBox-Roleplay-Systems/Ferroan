@@ -3940,8 +3940,8 @@ mod tests {
     /// Setup_SceneCommandsModule=disabled`, the one word
     /// `RegionModulesControllerPlugin.cs` 352-356 skips a non-shared module
     /// on, so the pin's `Scene.RequestModuleInterface<ISceneCommandsModule>()`
-    /// answers null and `HandleEstateDebugRegionRequest`'s `if (scm != null)`
-    /// (`EstateManagementModule.cs` 1646) does not run. The stored half is
+    /// (1646) answers null and `HandleEstateDebugRegionRequest`'s
+    /// `if (scm != null)` (1648) does not run. The stored half is
     /// unconditional — the pin's own comment at 1643 says it "pauses or resumes
     /// the scripts whether or not the scene commands module is loaded" — so the
     /// three flags and `Scene.ScriptsEnabled` still land, and the physics
@@ -3970,7 +3970,7 @@ mod tests {
         movement(&socket, owner, 2).await;
         wait_arrival(&socket).await;
 
-        // The row's `physics_before` and the fresh model's two values. The
+        // The row's `physics_before` and the fresh model's four values. The
         // read is `estate_debug` with the module absent, which changes nothing.
         assert!(
             frame
@@ -3992,7 +3992,7 @@ mod tests {
         // All three on, the fixture's `all-on` input: parameter 0 is
         // `scripted`, 1 `collisionEvents` and 2 `physics`
         // (`LLClientView.cs` 11207-11209), and `"1"` is true in
-        // `convertParamStringToBool`'s table (6491-6500).
+        // `convertParamStringToBool`'s table (6494).
         for parameter in ["1", "1", "1"] {
             message.param_list.push(ParamList {
                 parameter: parameter.as_bytes().to_vec(),
