@@ -11,11 +11,11 @@ engine; the first lines of `store.txt` record the pin, those packages, the two p
 files compiled in, the doubles and the pinned methods the run drove.
 
 `store.txt` holds one block per scenario, each a list of `key value` lines in the
-format `fixtures/npc` uses. Sixteen scenarios, in this order: `error-codes`,
+format `fixtures/npc` uses. Seventeen scenarios, in this order: `error-codes`,
 `section-missing`, `enabled-false`, `enabled-key-missing`, `section-lower-miss`,
 `defaults`, `explicit-values`, `dotfile-database`, `remove-persistent`,
-`row-columns`, `file-name-split`, `schema-columns`, `caps-defaults`,
-`caps-configured`, `ttl` and `appearance-data`.
+`row-columns`, `file-name-split`, `connect-string`, `schema-columns`,
+`caps-defaults`, `caps-configured`, `ttl` and `appearance-data`.
 
 **Every value the run draws at runtime is recorded as a relation, never as a
 literal.** The born instants behind `created_at`, `updated_at` and `expires_at`
@@ -28,7 +28,8 @@ created file's *base* name — `botpersistence_00000632-0000-4000-8000-000000a00
 `custom_00000632-0000-4000-8000-000000a00001.db` and
 `_00000632-0000-4000-8000-000000a00001.hidden` — and their directory only as
 `db_dir_matches_resolved true`; `file-name-split` records the base names of its own
-three the same way and no directory line for them. The `*_dirname` keys further
+three and `connect-string` the base names of its six the same way, and neither
+records a directory line for them. The `*_dirname` keys further
 down that scenario are a different thing: the directory the pin's own arithmetic
 *computed* for each name, recorded rather than read off disk, and two of them belong
 to names that create no file at all. The region id in all of them is a fixed
@@ -150,6 +151,30 @@ pair for each of the two that create nothing, the empty value and `data/`. The
 three `Require` calls at the end of `FileNameSplit` check each replayed file name
 against the basename read off the file the pinned `Initialize` actually created, so
 the arithmetic and the disk cannot drift apart without the generation failing.
+
+`connect-string` is what the pin's `Data Source={dbPath}` (172) does to the
+characters a configured `DatabaseFile` can carry, measured through the compiled
+pin's own `Initialize` and not through a probe of the engine. Six names, each a
+sub-run over its own ini, and each carrying ten keys under its own label. The four
+that read literally — `bots?v2.db`, `50%2Ff.db`, `bots#v2.db` and `50%off.db` —
+each record `file_created true`, `stray 0` and the pin's 159–160 initialised line,
+so the base name is one the pin really opened and nothing else appeared beside it;
+a `50%2Ff.db` that decoded would have created a `50` directory and shown up as a
+stray. `"bots;x.db"` records the opposite on all four: `enabled`, `initialized` and
+`file_created` false, `stray 0`, and `log_is_initialize_failure true` with
+`log_is_initialized false` — the catch at 162–166 ran, which is the pin's own
+answer and not an inference from fields that could agree by accident.
+
+The sixth is the one a hand-built connection string cannot show. Unquoted
+`bots;x.db` records `configured bots`: Nini cuts the value at the `;` as a comment,
+so the manager never sees the `;`, and the pin opens `bots_<region id>` — with no
+extension, `Path.GetExtension("bots")` answering the empty string — with
+persistence on. An ini value is therefore not the name the manager gets, and the
+refusal [D254](../../docs/DECISIONS.md)'s fix adds belongs on the resolved path
+and not on the configured text. `<label>_ini_text` carries the text each sub-run
+handed Nini and `<label>_configured` carries the `m_databasePath` the manager read
+back, with `ConnectString` requiring the two to agree on the expected name at
+generation time.
 
 `schema-columns` dumps the created file from SQLite itself rather than from the
 `CREATE TABLE` text at 186–221: one `column_<name> <type> <notnull>

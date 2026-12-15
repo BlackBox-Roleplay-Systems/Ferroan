@@ -123,7 +123,7 @@ namespace, with a note at the type about what it leaves out:
   real file, and compiling it would drag in the NPC module, the outfit store and
   the scene's rez path for members this row never reaches.
 
-## The sixteen scenarios
+## The seventeen scenarios
 
 The six scenarios that hand the pin an ini — `section-missing`, `enabled-false`,
 `enabled-key-missing`, `section-lower-miss`, `defaults` and `explicit-values` — each
@@ -199,6 +199,28 @@ happens to agree with it.
   replayed file name against the basename read off the file the pin really created,
   so a `PinPathParts` that drifted from the pin fails the generation rather than
   recording a wrong column.
+- `connect-string` — which file the pin's `Data Source={dbPath}` (172) really
+  opens for the characters a configured `DatabaseFile` can carry, and whether
+  persistence stays on. Six names, each a sub-run of the real `Initialize` over
+  its own ini: `bots?v2.db`, `50%2Ff.db`, `bots#v2.db` and `50%off.db`, which all
+  create the literal file they name; `"bots;x.db"`, quoted so the `;` survives
+  Nini's comment rule, which throws in the connection-string parse and leaves
+  persistence off; and `bots;x.db` unquoted, which never reaches the path because
+  Nini cuts the value at the `;`. Each carries ten keys under its own label —
+  `<label>_ini_text`, the text handed Nini; `<label>_configured`, the
+  manager's own `m_databasePath`, cross-checked against what this file expected
+  at generation time; `<label>_enabled` and `<label>_initialized`;
+  `<label>_file_created`, a literal `File.Exists` over the path 147–152 builds and
+  not `Rig.FileCreated`, whose glob would treat the `?` in a search pattern as a
+  one-character wildcard; `<label>_basename`; `<label>_stray`, the base
+  directory's entries the run added beyond that file and its `-wal`/`-shm` pair, so
+  a name that decoded into a subdirectory shows up as a stray and not as nothing;
+  and the three `log_*` columns, which say whether the pin's 159–160 or its
+  162–166 catch line ran. Their text carries the region name and the absolute
+  path, both runtime values, and is not recorded. This is the scenario
+  [D254](../../docs/DECISIONS.md)'s fix is measured against, and the one that
+  showed an ini value is not the name the manager gets: the unquoted `;` is cut by
+  the parser on both sides, so the refusal belongs on the resolved path.
 - `schema-columns` — the created file's real schema, dumped from SQLite. See
   "Two counts that differ from the brief" below.
 - `caps-defaults` — the three boundary pairs at the field defaults 10/15/50, each
