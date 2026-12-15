@@ -2333,34 +2333,55 @@ fn map_visibility_refresh(frame: &TerrainFrame, staff: StaffGate, agent: Uuid) -
 }
 
 /// The (260) `estateaccessdelta` manager delta (Q617): the gates, the owner
-/// drop and the manager list are [`StaffGate::estate_access_delta`]'s, and
-/// the alert and the `setaccess` reply go to the frame, which queues them on
-/// the requesting viewer's feed and carries the changed list to the parcel
+/// drop and the manager list are [`StaffGate::estate_access_delta_posted`]'s,
+/// and the alert and the `setaccess` reply go to the frame, which queues them
+/// on the requesting viewer's feed and carries the changed list to the parcel
 /// map's estate row mirror. The pin's identities are the one live
 /// `EstateSettings` object; Ferroan's are the shared cell inside the gate,
 /// so the committed list is visible to every clone — admission, the caps
 /// gate, this closure — before the frame answers. A stopped frame warns and
 /// drops the delta; the circuit still gets its `Applied`, because the (260)
 /// message has no error reply in the pin and the connection lives.
+///
+/// The **posted** form is what keeps the mirror agreeing with the gate. Each
+/// login is served by its own task and the region spawns one per accepted
+/// agent, so two circuits reach this closure at once; with the commit and the
+/// hand-off as two steps they can be taken in one order and queued in the
+/// other, and the frame would then install the earlier list last — leaving the
+/// mirror holding a list older than the gate's until the next delta, and
+/// refusing at the parcel edits' `IsEstateManagerOrOwner` read a manager the
+/// gate had just admitted. The pin has no such window because every one of its
+/// reads goes through the one live object. `estate_access_delta_posted` calls
+/// the callback with the identities lock still held, so the frame queue's
+/// order is the commit's order.
 fn estate_access_delta(
     frame: &TerrainFrame,
     staff: StaffGate,
     agent: Uuid,
     delta: ferroan_client::EstateAccessDeltaMessage,
 ) -> SceneAnswer {
-    let send = staff.estate_access_delta(agent, delta.invoice, delta.access_type, delta.user);
-    if send.alert.is_none() && send.managers.is_none() {
-        // The pin's drop: the outer gate, the owner drop, or no manager bit.
-        // No alert, no list, no change.
-        return SceneAnswer::Ready(Ok(SceneReply::Applied));
-    }
-    match frame.estate_access_delta(agent, send) {
-        Ok(_) => {}
-        Err(error) => {
-            tracing::warn!("ferroan-region: the estate access delta was not queued: {error}");
-        }
-    }
-    SceneAnswer::Ready(Ok(SceneReply::Applied))
+    staff.estate_access_delta_posted(
+        agent,
+        delta.invoice,
+        delta.access_type,
+        delta.user,
+        |send| {
+            if send.alert.is_none() && send.managers.is_none() {
+                // The pin's drop: the outer gate, the owner drop, or no manager
+                // bit. No alert, no list, no change.
+                return SceneAnswer::Ready(Ok(SceneReply::Applied));
+            }
+            match frame.estate_access_delta(agent, send) {
+                Ok(_) => {}
+                Err(error) => {
+                    tracing::warn!(
+                        "ferroan-region: the estate access delta was not queued: {error}"
+                    );
+                }
+            }
+            SceneAnswer::Ready(Ok(SceneReply::Applied))
+        },
+    )
 }
 
 /// `GroupsModule.SendDataUpdate`: the 387 `AgentDataUpdate` for one agent.
@@ -4641,6 +4662,114 @@ mod tests {
             "the mirror took the committed list"
         );
         assert!(gate.managers().contains(&added), "the gate's own read");
+    }
+
+    /// The dispatch closure commits and hands off as **one ordered step** (Q617),
+    /// which is what keeps the parcel map's mirror agreeing with the gate when two
+    /// circuits reach it at once. Each login is served by its own task and the
+    /// region spawns one per accepted agent (`serve_login` inside the per-agent
+    /// `running.spawn(serve(agent, stopping))`), so this drives the real closure
+    /// from two threads the way two viewers would.
+    ///
+    /// What it proves and what it does not. It proves the lock scope does not
+    /// deadlock: the identities lock is now held across a post to the frame's
+    /// request channel, and a frame thread that ever took the same lock would
+    /// turn every concurrent delta into a hang rather than a failure. It proves
+    /// the mirror ends holding both committed ids, which is the convergence the
+    /// lost update broke. It is **not** a race reproduction — the window between
+    /// a commit and a hand-off is a few instructions wide, so a build taking them
+    /// as two steps would pass this almost every run. The ordering itself is
+    /// proved deterministically by `StaffGate`'s
+    /// `estate_access_delta_posted_holds_the_commit_across_the_post`, which stops
+    /// inside the callback with the lock still held and asserts a second task
+    /// cannot commit until it is released.
+    #[test]
+    fn the_estate_access_delta_helper_orders_two_concurrent_circuits() {
+        use ferroan_client::EstateAccessDeltaMessage;
+        use std::sync::mpsc;
+
+        let owner = Uuid::from_u128(42);
+        let first = Uuid::from_u128(44);
+        let second = Uuid::from_u128(45);
+        let frame = Arc::new(
+            TerrainFrame::start_region(
+                None,
+                Some(ferroan_scene::parcels::test_parcel_cover(owner, 0)),
+            )
+            .unwrap(),
+        );
+        let gate = estate_gate(owner);
+        assert!(
+            gate.managers().is_empty(),
+            "the helper's own list starts empty"
+        );
+
+        let (done_tx, done_rx) = mpsc::channel::<&'static str>();
+        for (who, user) in [("A", first), ("B", second)] {
+            let frame = Arc::clone(&frame);
+            let gate = gate.clone();
+            let done_tx = done_tx.clone();
+            std::thread::spawn(move || {
+                let delta = EstateAccessDeltaMessage {
+                    invoice: Uuid::from_u128(77),
+                    access_type: 256,
+                    user,
+                };
+                let answer = estate_access_delta(&frame, gate, owner, delta);
+                assert!(
+                    matches!(answer, SceneAnswer::Ready(Ok(SceneReply::Applied))),
+                    "the (260) message has no error reply in the pin"
+                );
+                done_tx.send(who).expect("the done channel is live");
+            });
+        }
+        drop(done_tx);
+
+        // Two posts to an unbounded channel. A hang past this bound is the
+        // deadlock the lock scope must not have, and it is reported as one
+        // rather than left to stop the suite.
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        let mut seen = Vec::new();
+        while seen.len() < 2 {
+            match done_rx.recv_timeout(Duration::from_millis(50)) {
+                Ok(who) => seen.push(who),
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "only {seen:?} of the two circuits finished: the commit and \
+                         the hand-off of it are deadlocked on the identities lock"
+                    );
+                }
+                Err(other) => panic!("the done channel failed: {other:?}"),
+            }
+        }
+        seen.sort();
+        assert_eq!(seen, vec!["A", "B"], "both circuits answered");
+
+        // The frame thread installs the mirror from the queue, in queue order.
+        let parcels = frame.parcels().expect("the map");
+        let settled = std::time::Instant::now() + Duration::from_secs(10);
+        while !(parcels.is_estate_staff(first) && parcels.is_estate_staff(second)) {
+            assert!(
+                std::time::Instant::now() < settled,
+                "the mirror took {} but not both",
+                if parcels.is_estate_staff(first) {
+                    "the first"
+                } else {
+                    "neither"
+                }
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(
+            gate.managers(),
+            vec![first, second],
+            "the gate's own list carries both commits"
+        );
+        assert!(
+            parcels.is_estate_staff(first) && parcels.is_estate_staff(second),
+            "the mirror agrees with the gate"
+        );
     }
 
     /// The next `setaccess` 260 datagram whose block count is `blocks`,

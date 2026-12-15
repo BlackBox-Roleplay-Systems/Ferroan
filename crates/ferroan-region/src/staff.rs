@@ -370,28 +370,68 @@ impl StaffGate {
         access_type: i16,
         user: Uuid,
     ) -> EstateDeltaSend {
-        // The outer gate (11149): a failure is the pin's silent return.
+        // The one path the region's dispatch closure runs, with an identity
+        // callback: the gates, the commit and the callback all happen inside a
+        // single acquisition of the identities lock. There is no second
+        // implementation for a caller to pick by accident.
+        self.estate_access_delta_posted(agent, invoice, access_type, user, |send| send)
+    }
+
+    /// [`Self::estate_access_delta`] as **one ordered step**: `post` is called
+    /// with the snapshot while the identities lock is still held, so the commit
+    /// and the caller's hand-off of it cannot be separated by another circuit.
+    ///
+    /// The parcel map's estate row mirror is installed by the frame thread from
+    /// the snapshot this hands over, and the pin needs no mirror because every
+    /// read goes through its one live `EstateSettings`. Each login is served by
+    /// its own task and the region spawns one per accepted agent, so two circuits
+    /// reach this method at once; with the commit and the hand-off as two steps
+    /// they can commit in one order and reach the frame queue in the other,
+    /// leaving the mirror holding a list older than this gate's permanently until
+    /// the next delta, and so refusing at `IsEstateManagerOrOwner` a manager the
+    /// gate has just admitted. Holding the lock across the post makes the queue
+    /// order the commit order.
+    ///
+    /// The post cannot lengthen the acquisition for long and cannot deadlock: the
+    /// frame's request channel is unbounded (`std::sync::mpsc::channel`, so
+    /// `Sender::send` never blocks and only fails once the frame is gone, which
+    /// is the stopped-frame arm the caller warns on), and the frame thread lives
+    /// in another crate and never takes this lock.
+    pub fn estate_access_delta_posted<F, R>(
+        &self,
+        agent: Uuid,
+        invoice: Uuid,
+        access_type: i16,
+        user: Uuid,
+        post: F,
+    ) -> R
+    where
+        F: FnOnce(EstateDeltaSend) -> R,
+    {
+        // The outer gate (11149): a failure is the pin's silent return. Read
+        // before the lock because `can_issue_estate_command` takes the
+        // identities itself, and a `std` mutex is not reentrant.
         if !self.can_issue_estate_command(agent) {
-            return EstateDeltaSend::default();
+            return post(EstateDeltaSend::default());
         }
         let bits = i32::from(access_type);
         if bits & (MANAGER_ADD | MANAGER_REMOVE) == 0 {
-            return EstateDeltaSend::default();
+            return post(EstateDeltaSend::default());
         }
         let mut identities = self.lock_identities();
         // The owner drop (816–817): the request never queues, whatever the
         // bits and the actor are — the estate owner is not a manager, and
         // the pin refuses to process a delta naming it.
         if user == identities.owner {
-            return EstateDeltaSend::default();
+            return post(EstateDeltaSend::default());
         }
         // The owner-only gate (1206–1210): an administrator or the estate
         // owner; an estate manager who is not the owner is told it failed.
         if !self.owner_gate(agent, &identities) {
-            return EstateDeltaSend {
+            return post(EstateDeltaSend {
                 alert: Some(PERMISSIONS_ALERT.to_owned()),
                 managers: None,
-            };
+            });
         }
         let mut alert = None;
         let mut changed = None;
@@ -418,10 +458,12 @@ impl StaffGate {
             }
             changed = Some(identities.managers.clone());
         }
-        EstateDeltaSend {
+        let send = EstateDeltaSend {
             alert,
             managers: changed.map(|managers| EstateManagersReply { invoice, managers }),
-        }
+        };
+        // Inside the acquisition, with the guard still held.
+        post(send)
     }
 
     /// `PermissionsModule.CanIssueEstateCommand` with `ownerCommand` true
@@ -730,6 +772,127 @@ mod tests {
                 .managers,
             vec![manager, added]
         );
+    }
+
+    /// The commit and the hand-off of it are **one ordered step** (Q617).
+    ///
+    /// Each login is served by its own task and the region spawns one per
+    /// accepted agent, so two circuits reach the dispatch closure at once. With
+    /// the commit and the frame post as two steps — what that closure ran before
+    /// — they can be taken in one order and queued in the other, and the frame
+    /// would then install the earlier list last: the parcel map's estate row
+    /// mirror would hold a list older than the gate's until the next delta, and
+    /// the parcel edits' `IsEstateManagerOrOwner` read would refuse a manager
+    /// the gate had just admitted. The pin has no such window, because every one
+    /// of its reads goes through the one live `EstateSettings`.
+    ///
+    /// Deterministic rather than a race reproduction. The first task stops
+    /// inside its callback with the lock still held, so the second cannot commit
+    /// at all until the test releases it; no scheduling decides the outcome.
+    /// Under two steps the second task's commit would land while the first was
+    /// still inside its callback, and the order assertion below would have
+    /// nothing to hold.
+    #[test]
+    fn estate_access_delta_posted_holds_the_commit_across_the_post() {
+        use std::sync::mpsc::{self, RecvTimeoutError};
+        use std::time::{Duration, Instant};
+
+        let owner = Uuid::from_u128(1);
+        let already = Uuid::from_u128(2);
+        let first = Uuid::from_u128(10);
+        let second = Uuid::from_u128(11);
+        let invoice = Uuid::from_u128(77);
+        let gate = sample(false, false, false, false);
+        assert_eq!(gate.managers(), vec![already], "the helper's own list");
+
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let (order_tx, order_rx) = mpsc::channel::<&'static str>();
+
+        let a = gate.clone();
+        let first_tx = order_tx.clone();
+        let first_handle = std::thread::spawn(move || {
+            a.estate_access_delta_posted(owner, invoice, MANAGER_ADD as i16, first, |send| {
+                assert_eq!(
+                    send.managers.expect("the owner's add answers").managers,
+                    vec![already, first]
+                );
+                entered_tx
+                    .send(())
+                    .expect("the test is waiting for the post");
+                release_rx.recv().expect("the test releases the first task");
+                first_tx.send("A").expect("the order channel is live");
+                "A"
+            })
+        });
+
+        entered_rx
+            .recv()
+            .expect("the first task reaches its callback");
+
+        // The second task cannot commit while the first still holds the lock.
+        // It announces itself before entering, so the wait below is a wait on a
+        // task that has started and is known to be inside the call rather than
+        // one that has not been scheduled yet; the bound is not what makes this
+        // deterministic, because the first task is inside its callback and will
+        // not leave until the test lets it, so a reply here means the lock was
+        // released before the hand-off.
+        let (started_tx, started_rx) = mpsc::channel();
+        let b = gate.clone();
+        let second_tx = order_tx.clone();
+        let second_handle = std::thread::spawn(move || {
+            started_tx
+                .send(())
+                .expect("the test is watching for the second task");
+            b.estate_access_delta_posted(owner, invoice, MANAGER_ADD as i16, second, |send| {
+                assert_eq!(
+                    send.managers.expect("the owner's add answers").managers,
+                    vec![already, first, second],
+                    "the second commit sees the first: the two are one ordered step"
+                );
+                second_tx.send("B").expect("the order channel is live");
+                "B"
+            })
+        });
+        started_rx.recv().expect("the second task enters");
+
+        match order_rx.recv_timeout(Duration::from_millis(500)) {
+            Ok(who) => panic!(
+                "the {who} delta reached its callback while the first still held the \
+                 identities lock, so the commit and the hand-off are two steps"
+            ),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(other) => panic!("the order channel failed: {other:?}"),
+        }
+        // Still inside the call, and so not committed: it is parked on the lock
+        // the first task holds. This is the reading the gate's own list cannot
+        // give from here — `managers()` takes that same lock, and calling it
+        // before the release below would block on the very task being waited
+        // for, which is a hang and not a failure.
+        assert!(
+            !second_handle.is_finished(),
+            "the second task returned while the first still held the identities lock"
+        );
+
+        release_tx
+            .send(())
+            .expect("the test releases the first task");
+        let started = Instant::now();
+        assert_eq!(first_handle.join().expect("the first task's callback"), "A");
+        assert_eq!(
+            second_handle.join().expect("the second task's callback"),
+            "B"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(30),
+            "both tasks finished"
+        );
+
+        // The hand-off order was the commit order, so the list the frame was
+        // handed last is the gate's own.
+        assert_eq!(order_rx.recv().expect("A's hand-off"), "A");
+        assert_eq!(order_rx.recv().expect("B's hand-off"), "B");
+        assert_eq!(gate.managers(), vec![already, first, second]);
     }
 
     /// The owner drop (816–817): a delta naming the estate owner is the
