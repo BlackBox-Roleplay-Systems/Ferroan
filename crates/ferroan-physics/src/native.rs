@@ -30920,12 +30920,7 @@ mod tests {
     /// the header's word. The read-out's eleventh field, the controller's own
     /// id, has no recorded line and is not compared here; the case body reads
     /// it to decide the rebuild.
-    fn compare_size_read(
-        case: &SizeProbeCase,
-        prefix: &str,
-        read: &SizeProbeRead,
-        user_data: u32,
-    ) {
+    fn compare_size_read(case: &SizeProbeCase, prefix: &str, read: &SizeProbeRead, user_data: u32) {
         let line = |key: &str| {
             case.fields
                 .get(&format!("{prefix}_{key}"))
