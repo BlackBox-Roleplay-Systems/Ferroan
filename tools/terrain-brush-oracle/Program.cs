@@ -284,6 +284,17 @@ static class Program
             Parcels: [new Parcel("all", "owner")],
             Actor: "owner", LowerLimit: -0.5,
             Brushes: [new Brush(Action: 2)]),
+        // `Lower`'s own floor, which is not the estate's: a map below the
+        // brush's amplitude drives the sphere's centre to a negative height and
+        // LowerSphere.cs 56-57 clamps that to exactly 0 instead of writing it.
+        // `lower-limit-clamp` above never reaches the floor — its 4 m amplitude
+        // off the default 18 m map stops at 14 — so without this row a `<` for
+        // the `<=`, or a written negative, replays green.
+        new("lower-clamps-to-zero",
+            Map: new MapSpec("flat", 2f),
+            Parcels: [new Parcel("all", "owner")],
+            Actor: "owner",
+            Brushes: [new Brush(Action: 2)]),
         // `Revert` blends back to `m_baked` (RevertSphere through 1420): the
         // slope map reverts to the flat 20 baseline at full strength, which
         // the event carries in `seconds`.
@@ -307,13 +318,28 @@ static class Program
             Parcels: [new Parcel("all", "owner")],
             Actor: "owner",
             Brushes: [new Brush(Action: 4, Seconds: 0.5f)]),
-        // `Flatten` drives the cells inside the falloff to the target height
-        // (FlattenSphere.cs 54-62), the target assigned outright at factor 1.
+        // `Flatten` drives the cells inside the falloff toward the target height
+        // (FlattenSphere.cs 54-62). At this strength 0.8 the factor
+        // `strength * (1 - distancefactor)` stays below 1 at every cell, so this
+        // row records the blend; the row below records the outright assignment a
+        // viewer's default strength reaches. This is the one case where the
+        // event's `height` (`rz`) lands.
         new("flatten-to-height",
             Map: new MapSpec("bump", 18f),
             Parcels: [new Parcel("all", "owner")],
             Actor: "owner",
             Brushes: [new Brush(Action: 0, Height: 22f, Seconds: 0.8f)]),
+        // The same brush at the strength the comment above the default `Brush`
+        // gives it: `seconds` 4 puts the factor at 1 or above inside the sphere,
+        // so FlattenSphere.cs 59-60 assigns the target outright for those cells
+        // and blends for the rest. A blend that assigns, or an assignment that
+        // blends, replays green on `flatten-to-height` alone — its factor never
+        // reaches 1 there — so both halves need a row of their own.
+        new("flatten-assigns-at-full-strength",
+            Map: new MapSpec("bump", 18f),
+            Parcels: [new Parcel("all", "owner")],
+            Actor: "owner",
+            Brushes: [new Brush(Action: 0, Height: 22f, Seconds: 4f)]),
         // An action outside the six (1382, 1428-1431): the debug line lands
         // and nothing changes. The captured line is recorded with the case.
         new("unknown-action",
