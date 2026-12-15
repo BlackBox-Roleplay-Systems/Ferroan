@@ -2750,22 +2750,29 @@ impl StoredScene {
     // registry, not the part.
 
     /// `RotLookAt`'s field writes (3345-3358): damping, strength and target
-    /// go in whatever they are, and only a strength above zero activates —
-    /// the `<= 0` refusal at 3349-3353 warns and returns after the fields
-    /// are written, so a part armed before keeps its active flag, and one
-    /// never armed stays inactive. The actor writes the pin comments out
-    /// (3820-3828) have no counterpart, and `QueueForUpdateCheck` (3358)
-    /// feeds the per-frame `UpdateLookAt` pump (5659) this turn does not
-    /// run: [docs/found/Q467.md] records both gaps.
+    /// go in whatever they are, and the activation rides the refusal's own
+    /// comparison — the pin returns at `APIDStrength <= 0` (3349-3353) after
+    /// the fields are written, so a part armed before keeps its active flag,
+    /// one never armed stays inactive, and a NaN strength falls through the
+    /// comparison and arms with the NaN standing in its field. The actor
+    /// writes the pin comments out (3820-3828) have no counterpart, and
+    /// `QueueForUpdateCheck` (3358) feeds the per-frame `UpdateLookAt` pump
+    /// (5659) this turn does not run: [docs/found/Q467.md] records both
+    /// gaps.
     pub(crate) fn arm_look_at(&self, root_id: u32, target: [f32; 4], strength: f32, damping: f32) {
         let mut runtime = self.runtime();
         let arm = runtime.look_at.entry(root_id).or_default();
         arm.damping = damping;
         arm.strength = strength;
         arm.target = target;
-        if strength > 0.0 {
-            arm.active = true;
+        // The pin's own refusal (3349-3353), in the pin's own shape: return
+        // at `<= 0` after the fields are written. A NaN strength is
+        // incomparable - the comparison false for it - and falls through to
+        // the activation, which a `> 0` test would leave below.
+        if strength <= 0.0 {
+            return;
         }
+        arm.active = true;
     }
 
     /// `StopLookAt`'s switch-off (3389-3393): answers whether the root's

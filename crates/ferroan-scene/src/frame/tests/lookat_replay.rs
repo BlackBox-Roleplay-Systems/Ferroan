@@ -955,6 +955,149 @@ fn the_zero_distance_refusal_writes_nothing() {
     );
 }
 
+/// The pin's NaN strength fall-through (`SceneObjectPart.cs` 3349-3353): the
+/// refusal compares `APIDStrength <= 0`, which is false for a NaN, so the arm
+/// activates with the NaN standing in its field. No recorded case carries a
+/// NaN strength on a physical root - the scripts' strengths are all literal
+/// positives, 0.0 and 1.5 - so the proof is at the frame level: the NaN call
+/// arms and keeps the NaN, and the zero-strength call beside it leaves the
+/// flag off with the fields standing, the pair the recording's `ph-weak`
+/// shows for 0.0.
+#[test]
+fn a_nan_strength_arms_through_the_pins_comparison() {
+    // The f0 block, past the recording's parts and the two frame tests' ids.
+    let part = Uuid::from_u128(0x4670_00f4);
+    let frame = lookat_frame(vec![vec![lookat_part(
+        part,
+        IDENTITY,
+        LOOKAT_PHYSICS,
+        ACTOR_AT,
+        [0.0; 3],
+        0,
+        None,
+    )]]);
+    let call = |strength: f32| SceneCall {
+        func: SCENE_ROT_LOOK_AT,
+        session: SessionId::Item(Uuid::nil()),
+        owner: SceneOwner::Part(part),
+        item: None,
+        args: SceneArgs {
+            rotations: vec![[0.0, 0.0, 0.70710677f32, 0.70710677]],
+            floats: vec![strength, 0.1],
+            ..SceneArgs::default()
+        },
+    };
+
+    // The NaN strength: the comparison is false, the arm activates, the NaN
+    // stands in its field.
+    let answer = scene_call_answer(&frame, call(f32::NAN));
+    assert_eq!(
+        answer,
+        SceneAnswer::Value(SceneValue::Void),
+        "the physical arm did not answer the pin's shape"
+    );
+    let state = read_lookat_state(&frame, part);
+    assert!(
+        state.look_at.active,
+        "a NaN strength did not arm through the pin's `<= 0` comparison"
+    );
+    assert!(
+        state.look_at.strength.is_nan(),
+        "the NaN strength did not stand in the field"
+    );
+
+    // The zero strength after the NaN arm: the pin's refusal returns after
+    // the fields are written, so the armed part keeps its active flag and
+    // the fields take the second call - the pair `ph-weak` records for a
+    // re-arm at 0.0 from an armed part.
+    let answer = scene_call_answer(&frame, call(0.0));
+    assert_eq!(
+        answer,
+        SceneAnswer::Value(SceneValue::Void),
+        "the zero-strength arm did not answer the pin's shape"
+    );
+    let state = read_lookat_state(&frame, part);
+    assert!(
+        state.look_at.active,
+        "the re-arm at zero lowered the active flag the pin keeps"
+    );
+    assert_eq!(
+        state.look_at.strength.to_bits(),
+        0.0f32.to_bits(),
+        "the re-arm's zero strength did not stand in the field"
+    );
+}
+
+/// The attachment refusal on the physical branch: the group the pin treats as
+/// an attachment arms nothing (`SceneObjectGroup.cs` 3814-3815, the same
+/// guard `SceneObjectPart.cs` 3335-3336 draws), and the call answers the
+/// pin's shape with the arm standing at its default. No recorded part is an
+/// attachment - the harness's parts are all scene prims - so the proof is at
+/// the frame level: set the attachment, call `llRotLookAt` at a strength that
+/// would arm, and the state stands. The offer escalation an attachment's
+/// writes ride (`ScheduleTerseUpdate`'s full word, 3457-3463, and
+/// `scene_target_omega`'s) needs a viewer feed to observe; the gap is
+/// recorded in [docs/found/Q467.md].
+#[test]
+fn an_attachment_refuses_the_physical_arm() {
+    // The f0 block, past the recording's parts and the two frame tests' ids.
+    let part = Uuid::from_u128(0x4670_00f5);
+    let frame = lookat_frame(vec![vec![lookat_part(
+        part,
+        IDENTITY,
+        LOOKAT_PHYSICS,
+        ACTOR_AT,
+        [0.0; 3],
+        0,
+        None,
+    )]]);
+    let local = frame
+        .objects
+        .local_id_of_uuid(part)
+        .expect("the frame holds the part");
+    frame.objects.set_attachment(local, 1);
+
+    let answer = scene_call_answer(
+        &frame,
+        SceneCall {
+            func: SCENE_ROT_LOOK_AT,
+            session: SessionId::Item(Uuid::nil()),
+            owner: SceneOwner::Part(part),
+            item: None,
+            args: SceneArgs {
+                rotations: vec![[0.0, 0.0, 0.70710677f32, 0.70710677]],
+                floats: vec![1.5, 0.25],
+                ..SceneArgs::default()
+            },
+        },
+    );
+    assert_eq!(
+        answer,
+        SceneAnswer::Value(SceneValue::Void),
+        "the attachment's arm did not answer the pin's shape"
+    );
+    let state = read_lookat_state(&frame, part);
+    assert!(
+        !state.look_at.active,
+        "the attachment armed the arm the pin refuses"
+    );
+    assert_eq!(
+        state.look_at.target,
+        [0.0, 0.0, 0.0, 1.0],
+        "the attachment wrote a target the pin's refusal leaves standing"
+    );
+    assert_eq!(
+        state.look_at.strength.to_bits(),
+        0.0f32.to_bits(),
+        "the attachment wrote a strength the pin's refusal leaves standing"
+    );
+    assert_eq!(
+        state.look_at.damping.to_bits(),
+        0.0f32.to_bits(),
+        "the attachment wrote a damping the pin's refusal leaves standing"
+    );
+}
+
 /// One scene call on the frame's request channel — the bridge's own shape
 /// (`FrameBridge::deliver`) — and the answer the frame's loop gave.
 fn scene_call_answer(frame: &TerrainFrame, call: SceneCall) -> SceneAnswer {
