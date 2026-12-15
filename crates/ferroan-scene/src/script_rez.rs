@@ -1600,6 +1600,118 @@ mod tests {
         assert_eq!(Refusal::JobQueue.sleep_ms(), 0, "Ferroan's own refusal");
     }
 
+    /// The item the pin's own overwrite case carries (`fixtures/rez/cases.json`,
+    /// case `own-overwrite-flags`: current 647168, next 8192, everyone 32768,
+    /// group 524288, flags 1835008), with next and group widened by the Export
+    /// bit so 1321's trim has a bit to take and the three overwrite masks are
+    /// three different numbers rather than the document's own.
+    fn overwrite_item() -> RezSourceItem {
+        let mut item = source_item();
+        // 0x9E000: the same mask the document carries, so a case whose gate is
+        // shut shows the document's value untouched.
+        item.current_permissions = 0x0009_E000;
+        // 0x12000: the Export bit (0x10000) and `All`'s bit 13 (0x2000).
+        item.next_permissions = 0x0001_2000;
+        // 0x8000, `All`'s bit 15.
+        item.everyone_permissions = 0x0000_8000;
+        // 0x90000: bit 19 plus the Export bit, which the trim takes from group.
+        item.group_permissions = 0x0009_0000;
+        // 0x1C0000: the three overwrite bits and no slam bit (0x100), so 1284's
+        // slam is false and the gate at 1285 turns on the owner alone.
+        item.flags = ITEM_FLAG_OVERWRITE_GROUP
+            | ITEM_FLAG_OVERWRITE_EVERYONE
+            | ITEM_FLAG_OVERWRITE_NEXT_OWNER;
+        item
+    }
+
+    /// The permission half of `GetRezReadySceneObjects` (1284–1321): the two
+    /// gates and the order the masks are written in.
+    ///
+    /// Every expected number is derived by hand from the C# lines quoted at the
+    /// assertion, over the document [`pin_asset`] reads — the pin's own
+    /// `<SceneObjectGroup>`, whose root carries base 647168, owner 647168,
+    /// everyone 524288, group 524288, next 548864, owner `…0001` and last owner
+    /// `…0003` — and not from a call into the helpers this row composes, which
+    /// is the code under test. The document carries no task items, so
+    /// `ChangeInventoryOwner`'s own write (1310) has nothing to change here and
+    /// is Q73's recorded helper rather than this test's.
+    #[test]
+    fn the_permission_half_follows_the_pins_order_and_its_two_gates() {
+        let document_owner =
+            Uuid::parse_str("00000000-0000-4000-8000-000000000001").expect("the document's owner");
+        let document_last_owner = Uuid::parse_str("00000000-0000-4000-8000-000000000003")
+            .expect("the document's last owner");
+        let new_owner = Uuid::from_u128(0x2222);
+
+        // **The gate open.** 1285's `rootPart.OwnerID != NewOwner` is true, so
+        // 1287's `PropagatePermissions()` — true with no handler subscribed
+        // (`Scene.Permissions.cs` 251–262), which is what `job.propagate` stands
+        // for — opens the body.
+        let rez = plan(&job_for(overwrite_item()), &pin_asset(), &mut Allow)
+            .expect("the pin's document must plan");
+        let root = &rez.placed[0].group.parts[0];
+        // 1291–1296 write the item's three masks first, so 1299's
+        // `ApplyNextOwnerPermissions` cuts by `next` = 0x12000: base keeps
+        // `next | Export` = 0x12000 out of 0x9E000, owner keeps `next`, everyone
+        // is cut to zero and group is zeroed. 1321's trim then takes
+        // `All | Export` = 0x9E000 from base and owner, which leaves both at
+        // 0x12000 = 73728.
+        assert_eq!(root.base_mask, 73728, "1299 cut by 0x12000, 1321 keeps it");
+        assert_eq!(root.owner_mask, 73728, "1299 cut by 0x12000, 1321 keeps it");
+        // 1313 re-writes everyone from the item after the apply cut it: 0x8000,
+        // which 1321's `All | Export` keeps = 32768.
+        assert_eq!(root.everyone_mask, 32768, "1313 after 1299, then 1321");
+        // 1315 re-writes next to 0x12000 and 1321's trim takes `All` alone, so
+        // the Export bit goes = 8192.
+        assert_eq!(root.next_owner_mask, 8192, "1315 after 1299, then 1321");
+        // 1317 re-writes group to 0x90000 and the trim's `All` takes the Export
+        // bit = 524288.
+        assert_eq!(root.group_mask, 524288, "1317 after 1299, then 1321");
+        // 1305–1310: the owner moves to the new owner, and because the group id
+        // 1281 set is not the owner's, the last owner moves with it.
+        assert_eq!(root.owner_id, new_owner, "1309");
+        assert_eq!(root.last_owner_id, document_owner, "1307–1308");
+
+        // **The gate shut by the owner.** The document's owner is already the new
+        // owner and 1284's slam is false, so 1285 does not open: no apply step,
+        // and the document's base and owner masks reach the trim untouched. The
+        // three masks at 1313–1318 sit outside the gate and still run.
+        let mut job = job_for(overwrite_item());
+        job.owner = document_owner;
+        let rez = plan(&job, &pin_asset(), &mut Allow).expect("the pin's document must plan");
+        let root = &rez.placed[0].group.parts[0];
+        assert_eq!(root.base_mask, 647168, "1299 never ran: the document's own");
+        assert_eq!(
+            root.owner_mask, 647168,
+            "1299 never ran: the document's own"
+        );
+        assert_eq!(root.everyone_mask, 32768, "1313 runs outside the gate");
+        assert_eq!(root.next_owner_mask, 8192, "1315 runs outside the gate");
+        assert_eq!(root.group_mask, 524288, "1317 runs outside the gate");
+        assert_eq!(root.owner_id, document_owner, "1305 did not fire");
+        assert_eq!(
+            root.last_owner_id, document_last_owner,
+            "1307–1308 did not fire"
+        );
+
+        // **The gate shut by propagate.** The owner differs, so 1305–1318 still
+        // move the owner and write the three masks, but 1287 alone is shut: no
+        // apply step, and the document's base and owner survive as they did
+        // above. The two shut cases differ only in the owner block, which is the
+        // point: the gate at 1285 has two halves and only one of them is 1287.
+        let mut job = job_for(overwrite_item());
+        job.propagate = false;
+        let rez = plan(&job, &pin_asset(), &mut Allow).expect("the pin's document must plan");
+        let root = &rez.placed[0].group.parts[0];
+        assert_eq!(root.base_mask, 647168, "1287 shut: the document's own");
+        assert_eq!(root.owner_mask, 647168, "1287 shut: the document's own");
+        assert_eq!(root.everyone_mask, 32768, "1313");
+        assert_eq!(root.next_owner_mask, 8192, "1315");
+        assert_eq!(root.group_mask, 524288, "1317");
+        assert_eq!(root.owner_id, new_owner, "1309");
+        assert_eq!(root.last_owner_id, document_owner, "1307–1308");
+    }
+
     fn source_item() -> RezSourceItem {
         RezSourceItem {
             id: Uuid::from_u128(0x4501),
