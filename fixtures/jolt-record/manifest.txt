@@ -84,3 +84,4 @@ shape-type
 push-box
 push-scale
 avatar-marker
+boat
