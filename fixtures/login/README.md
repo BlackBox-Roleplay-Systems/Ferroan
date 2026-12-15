@@ -64,20 +64,21 @@ cargo xtask login flow verify
   `[LoginService]` beating `[Hypergrid]` and `[Startup]` for `GatekeeperURI`,
   which is what `Util.GetConfigVarFromSections` (2154–2174) does by carrying the
   running value as the next section's default.
-- `flow/admission.json` — thirty-five cases, each carrying the config, the eleven
+- `flow/admission.json` — thirty-seven cases, each carrying the config, the eleven
   `Login` arguments, the reply, the three console commands the constructor
   registered, the ordered call log of every service call the admission made and
   every HTTP request it sent. The reply is named by the
   `LLFailedLoginResponse` static the pin returned, so the eight refusals are told
   apart by the recording and not by a transcription of their text. The client
   rule's two arms are separated by an anchored pattern in both directions, the
-  duplicate-presence branch is recorded three ways (stale, live, and switched
-  off), the exception path is recorded twice — once from a null skeleton
+  duplicate-presence branch is recorded five ways (stale, live, past the
+  branch by a nil `LastRegionID`, past it by no record at all, and
+  switched off), the exception path is recorded twice — once from a null skeleton
   whose count throws at 540 and once from a store that refuses — and the token
   rule at 489 is recorded four ways, the plain refusal beside the braced and
   the `urn:uuid:` spellings the pin's `UUID.TryParse` takes and the dashed
   form it refuses. Seven `SetLevel` cases and one console case share the file
-  and are checked by their own tests. The thirty-fifth is
+  and are checked by their own tests. The twenty-second is
   `live-session-message-key-controls`, whose `[Messaging] MessageKey` carries a
   carriage return, a line feed, a tab, a vertical tab, a form feed, a NUL, a
   DEL, a no-break space and the three entity characters; the ini format is

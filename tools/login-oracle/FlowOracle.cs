@@ -831,6 +831,23 @@ static class FlowOracle
                 rig.Inventory(nullSkeleton: false);
             });
 
+        // 503 and 511 both open with `guinfo is not null`, and every recorded case
+        // above answers a record, so this is the first conjunct's own case: the
+        // grid-user service answers no record at all, both branches are skipped
+        // whole and the login goes on to the inventory gate the way the nil-region
+        // case does. The pin makes no LoggedOut call and posts no god-kill, and
+        // that is what Ferroan's `None` path has to answer — until now it was
+        // answered only by Ferroan's own unit test.
+        yield return ("live-session-null-grid-user", "the grid-user service answers no record, so 503's `guinfo is not null` fails and the branch is skipped whole",
+            rig =>
+            {
+                rig.Account(0);
+                rig.Authenticate(Token.ToString(), RealId);
+                rig.GridUserInfo(online: true, nullRow: true);
+                rig.PresenceAgents(1);
+                rig.Inventory(nullSkeleton: false);
+            });
+
         yield return ("allow-duplicate-presences", "the [PresenceService] key turns duplicate presences on, so the branch is skipped whole",
             rig =>
             {
@@ -1019,12 +1036,16 @@ static class FlowOracle
             return this;
         }
 
-        public Rig GridUserInfo(bool online, bool nilRegion = false)
+        public Rig GridUserInfo(bool online, bool nilRegion = false, bool nullRow = false)
         {
             m_recorders.GridUser.Answer(online);
             if (nilRegion)
             {
                 m_recorders.GridUser.AnswerNilRegion();
+            }
+            if (nullRow)
+            {
+                m_recorders.GridUser.AnswerNull();
             }
             return this;
         }
@@ -1514,6 +1535,7 @@ static class FlowOracle
     {
         bool m_online;
         bool m_nilRegion;
+        bool m_null;
 
         public GridUserStub(CallLog log) : base(log, "IGridUserService") { }
 
@@ -1527,21 +1549,46 @@ static class FlowOracle
         /// </summary>
         public void AnswerNilRegion() => m_nilRegion = true;
 
+        /// <summary>
+        /// The grid-user service answers no record at all. 503 and 511 both open
+        /// with <c>guinfo is not null</c>, so this is the first conjunct of the
+        /// duplicate-presence branch and the only one no recorded case reached
+        /// before now: every other case answers a row, one of them a nil region.
+        /// </summary>
+        public void AnswerNull() => m_null = true;
+
         /// <summary>The region the record answers, nil when the case asked for nil.</summary>
         UUID LastRegion() => m_nilRegion ? UUID.Zero : RegionId;
 
-        /// <summary>What the case configured this stub to answer.</summary>
-        public string Describe() => JsonObj(
-            ("online", m_online ? "true" : "false"),
-            ("last_region", JsonString(LastRegion().ToString())),
-            ("last_position", "\"128.5, 130.25, 30\""),
-            ("last_look_at", "\"0, 1, 0\""));
+        /// <summary>
+        /// What the case configured this stub to answer. A case whose record is
+        /// null carries <c>null: true</c> and nothing else, the marker
+        /// <c>login_flow.rs</c> reads and the same word <c>GridStub</c> uses for
+        /// the same answer; every other case answers a row and carries no such
+        /// field, so the other rows' <c>stubs</c> block does not move. This stub
+        /// carries no <c>answered</c> key, which in <c>GridStub</c> means "the
+        /// case never configured the stub" and would say the opposite here.
+        /// </summary>
+        public string Describe() => m_null
+            ? JsonObj(("null", "true"))
+            : JsonObj(
+                ("online", m_online ? "true" : "false"),
+                ("last_region", JsonString(LastRegion().ToString())),
+                ("last_position", "\"128.5, 130.25, 30\""),
+                ("last_look_at", "\"0, 1, 0\""));
 
         public override object Proxy(CallLog log) => Recorder.For<IGridUserService>(log, this);
 
         public GridUserInfo GetGridUserInfo(string userID)
         {
             Log.Add(Sig("GetGridUserInfo", Render(userID)));
+            if (m_null)
+            {
+                // 503 and 511 both open with `guinfo is not null`, so this is the
+                // answer that skips both branches whole: no LoggedOut, no god-kill
+                // POST, and the admission goes on to the inventory gate at 525.
+                return null;
+            }
             return new GridUserInfo
             {
                 UserID = userID,

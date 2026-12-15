@@ -176,12 +176,22 @@ impl Store {
                 token: text_of(auth, "token"),
                 real_id: uuid_of(auth, "real_id"),
             },
-            grid_user: Some(GridUserInfoRow {
-                online: grid_user["online"].as_bool().unwrap_or(false),
-                last_region: uuid_of(grid_user, "last_region"),
-                last_position: text_of(grid_user, "last_position"),
-                last_look: text_of(grid_user, "last_look_at"),
-            }),
+            // The recording carries `null: true` and nothing else for the one case
+            // whose record is null, which is the pin's `guinfo is not null` at 503
+            // and 511, and `null` is the word the region stub's block already uses
+            // for a null answer; every other case answers a row and carries no such
+            // field, so the default is the row and the thirty-six beside it are read
+            // exactly as before.
+            grid_user: if grid_user["null"].as_bool().unwrap_or(false) {
+                None
+            } else {
+                Some(GridUserInfoRow {
+                    online: grid_user["online"].as_bool().unwrap_or(false),
+                    last_region: uuid_of(grid_user, "last_region"),
+                    last_position: text_of(grid_user, "last_position"),
+                    last_look: text_of(grid_user, "last_look_at"),
+                })
+            },
             region: match region["answered"].as_bool().unwrap_or(false) {
                 false => None,
                 true if region["null"].as_bool().unwrap_or(false) => None,
@@ -1127,8 +1137,8 @@ async fn the_admission_matches_the_recording() {
             );
         }
     }
-    // Thirty-six cases: twenty-eight the admission answers, seven SetLevel and
-    // one console (both in their own tests below), and of the twenty-eight ten
+    // Thirty-seven cases: twenty-nine the admission answers, seven SetLevel and
+    // one console (both in their own tests below), and of the twenty-nine eleven
     // reach the inventory service the row does not port, leaving eighteen
     // compared whole. The two of those beyond the fifteen the recording had
     // before are `braced-token` and `urn-token`, which the pin refuses at 489
@@ -1140,8 +1150,16 @@ async fn the_admission_matches_the_recording() {
     // service because 511's `!LastRegionID.IsZero()` fails on a record whose
     // region is nil and the login goes on past the branch: the pin answered
     // `InventoryProblem` and made no `LoggedOut` call, and Ferroan admitted.
+    // The eleventh is `live-session-null-grid-user`, which reaches it because
+    // 503's and 511's `guinfo is not null` fails on a record that is not there
+    // and both branches are skipped whole: the pin made four calls and no
+    // fifth — `GetUserAccount`, `Authenticate`, `GetGridUserInfo`, then the
+    // inventory skeleton, with no presence call because the branch's guard
+    // fails before `presence_agents` is reached — answered
+    // `InventoryProblem`, posted no god-kill and made no `LoggedOut` call, and
+    // Ferroan admitted.
     assert_eq!(compared, 18, "the recording's refusal cases changed count");
-    assert_eq!(passed, 10, "the recording's past-522 cases changed count");
+    assert_eq!(passed, 11, "the recording's past-522 cases changed count");
 }
 
 #[test]
