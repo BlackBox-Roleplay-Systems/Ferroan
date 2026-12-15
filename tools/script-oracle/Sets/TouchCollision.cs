@@ -33,6 +33,14 @@ internal static partial class Program
     // The avatar that grabs the prim, as SceneHelpers.GenerateAgentData names it:
     // "testfirstname testlastname". Its detect record carries the key, name, type
     // and position BuildTouchDetectParams fills from the scene presence.
+    //
+    // These carry the set's own names because the detect set (P4.19a) declares
+    // the same agent id under `ToucherId` and its own `ToucherAt`, and both
+    // sets' constants live on the shared partial `Program` type: the duplicate
+    // names stopped the oracle's C# from building (CS0102), and no recording —
+    // Q533's speed set included — can be generated over that red. The rename
+    // kept this set's values, and its re-recording at the pin came back
+    // byte-identical (fixtures/script-oracle/touchcollision.txt).
     private static readonly UUID GrabberId = new("00000000-0000-0000-0000-000000005555");
     private static readonly Vector3 GrabberAt = new(12.5f, 50f, 23f);
 
