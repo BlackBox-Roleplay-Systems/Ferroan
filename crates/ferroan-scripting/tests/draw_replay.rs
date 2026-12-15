@@ -13,7 +13,11 @@
 //! pure integer cap, the three-argument form told apart by arity, negative
 //! and large integers, and one chain of the two so the returned list text
 //! feeds the next call — and `polygon`, the two list-taking draw calls with
-//! the pin's refusals and one float-element case. Every fact is the
+//! the pin's refusals and the float-element cases that carry the fixed-six
+//! rule's own edges — both rounding directions of a tie, the negative zero
+//! the Halcyon rule keeps signless, the underflow to all zeros, the huge
+//! value's full expansion and the widening's seven-significant-digit trap —
+//! from the pin's engine. Every fact is the
 //! function's own return value: each case says its result beside its name on
 //! channel 0, so the said bytes are the whole compare, and the recording's
 //! `script` line ties each section to its own source's hash.

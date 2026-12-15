@@ -13,10 +13,13 @@
 // - polygon: `osDrawPolygon` and `osDrawFilledPolygon`, the two list-taking
 //   draw calls — the pure list kind's first runtime walk — with the pin's
 //   refusals (mismatched lengths, fewer than three points, both the empty
-//   string with no draw list prefix), one float-element case that pins the
-//   element rendering the pin's `GetLSLStringItem` answers, the key and text
-//   element branches the walk carries across as text, and the vector and
-//   rotation elements' fixed-six wrappers.
+//   string with no draw list prefix), the element rendering the pin's
+//   `GetLSLStringItem` answers and the fixed-six rule's own edges the
+//   recording now carries from the pin's engine — the ties in both rounding
+//   directions, the signless negative zero, the underflow to all zeros, the
+//   huge value's full expansion and the widening's seven-significant-digit
+//   trap — the key and text element branches the walk carries across as
+//   text, and the vector and rotation elements' fixed-six wrappers.
 //
 // The draw calls are pure string builders: every fact is the function's own
 // return value, which each case says beside its name, so the recording holds
@@ -65,9 +68,10 @@ internal static partial class Program
     };
 
     // The polygon section's cases: both keywords' happy paths, the two
-    // refusals, the float-element rendering, the key and text element
-    // branches the walk carries across as text, and the vector and rotation
-    // wrappers the pin's element getter answers.
+    // refusals, the float-element rendering and the fixed-six rule's own
+    // edges the recording now carries from the pin's engine, the key and
+    // text element branches the walk carries across as text, and the vector
+    // and rotation wrappers the pin's element getter answers.
     private static readonly (string Name, string Expr)[] DrawPolygonCases =
     {
         ("tri", "osDrawPolygon(\"P \", [0, 10, 20], [0, 10, 0])"),
@@ -75,6 +79,16 @@ internal static partial class Program
         ("mismatch", "osDrawPolygon(\"D \", [1, 2], [1, 2, 3])"),
         ("short", "osDrawPolygon(\"D \", [1, 2], [1, 2])"),
         ("float", "osDrawPolygon(\"\", [1, 2.5, 3], [0.5, 1, 2])"),
+        // The float rule's edges, so the pin's own engine answers them and
+        // the recording carries the text: the ties in both rounding
+        // directions and both signs, the negative zero the Halcyon rule
+        // keeps signless, the underflow to all zeros, the huge value's full
+        // expansion, and the widening's seven-significant-digit trap.
+        ("tie", "osDrawPolygon(\"\", [1, 0.0078125, 0.0234375], [-0.0078125, 1, 2])"),
+        ("negzero", "osDrawPolygon(\"\", [1, -0.0, 3], [0, 1, 2])"),
+        ("underflow", "osDrawPolygon(\"\", [1, 0.0000004, 3], [0, 1, 2])"),
+        ("huge", "osDrawPolygon(\"\", [1, 1e20, 3], [0, 1, 2])"),
+        ("widen", "osDrawPolygon(\"\", [2147483520.0, 1, 2], [0, 1, 2])"),
         ("key", "osDrawPolygon(\"k \", [(key)\"00000000-0000-0000-0000-000000000001\", 2, 3], [1, 2, 3])"),
         ("text", "osDrawPolygon(\"t \", [\"a\", 2, 3], [1, 2, 3])"),
         ("vec", "osDrawPolygon(\"v \", [<1, 2, 3>, 0, 0], [0, 0, 0])"),
