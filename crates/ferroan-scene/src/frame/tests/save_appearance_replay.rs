@@ -74,6 +74,12 @@ const SAVE_APPEARANCE_WAIT: Duration = Duration::from_secs(60);
 const SAVE_APPEARANCE_PART: u128 = 0x5150_0001;
 const SAVE_APPEARANCE_ITEM: u128 = 0x5150_0011;
 
+/// The part uuid the frame stores nothing under, which the gone-host test
+/// addresses: the pin's `m_host == null` half (`LSLSystemAPI.cs` 13266) is the
+/// addressed part no longer resolving, and a call can only ask for a part the
+/// store does not hold.
+const SAVE_APPEARANCE_GONE_PART: u128 = 0x5150_0002;
+
 /// The ids the oracle's sections seat and name (SaveAppearance.cs), which the
 /// replay seats or leaves out by name and never draws for itself. Each is
 /// asserted to appear in the recording's `seated` lines, and the absent one is
@@ -1172,6 +1178,17 @@ fn the_long_name_is_refused_before_the_write() {
     // past it (`docs/found/Q515.md`, `docs/LIMITS.md`). Both sides of the bound
     // are driven here, because a bound that refused everything would pass the
     // upper half alone.
+    //
+    // The documented number as a literal beside the bound it documents: both
+    // names below derive from the constant, so the test stays green at every
+    // value of it and the LIMITS.md row drifts silently. The pin makes a change
+    // to either redden this test — the self-review's check 4.
+    assert_eq!(
+        crate::bot::OUTFIT_NAME_BYTES,
+        255,
+        "the name bound is not the number `docs/LIMITS.md`'s \
+         `region.bot-outfit-name-bytes` row documents"
+    );
     let ini = "[Startup]\nphysics = Jolt\n[OSSL]\nOSFunctionThreatLevel = VeryHigh\n";
     let owner = Uuid::parse_str(SAVE_APPEARANCE_OWNER).expect("the owner");
     let avatar = Uuid::parse_str(SAVE_APPEARANCE_AVATAR).expect("the avatar");
@@ -1351,6 +1368,86 @@ fn an_unparseable_agent_key_answers_the_all_zeros_key_with_no_shout() {
 }
 
 #[test]
+fn the_gone_host_answers_the_all_zeros_key_with_no_shout() {
+    // The pin's owner body refuses a call whose host is gone — `var mgr =
+    // NpcMgr(); if (mgr == null || m_host == null) return UUID.Zero.ToString();`
+    // (`LSLSystemAPI.cs` 13266) — with the all-zeros key and no shout. The
+    // module half has no counterpart here, the frame always holding its bot
+    // session (`docs/found/Q515.md`); the gone-host half is the addressed part
+    // no longer resolving, the same rule `scene_make_notecard` runs and one the
+    // crate README names among the refusals. No recording can carry it — every
+    // section's script lives on a part the harness holds for the whole run — so
+    // the handler's two resolution arms are driven through the request channel
+    // here, as the unparseable agent key is driven beside them, and the
+    // undelayed shape is what tells them from the write's own shouted refusal.
+    let ini = "[Startup]\nphysics = Jolt\n[OSSL]\nOSFunctionThreatLevel = VeryHigh\n";
+    let owner = Uuid::parse_str(SAVE_APPEARANCE_OWNER).expect("the owner");
+    let frame = save_appearance_frame(ini, owner);
+
+    // The part uuid the store holds nothing under: `scene_owner_local`'s
+    // `local_id_of_uuid` answers None, and the call dies there.
+    let answer = scene_call_owned(
+        &frame,
+        ferroan_scripting::scene_ids::SCENE_OWNER_SAVE_APPEARANCE,
+        SceneOwner::Part(Uuid::from_u128(SAVE_APPEARANCE_GONE_PART)),
+        vec![b"outfit".to_vec()],
+    );
+    match answer {
+        SceneAnswer::Value(SceneValue::Key(key)) => assert_eq!(
+            String::from_utf8_lossy(&key),
+            NULL_KEY_TEXT,
+            "the gone part answered a key of its own"
+        ),
+        other => panic!("the gone part answered {other:?}, not the undelayed all-zeros key"),
+    }
+
+    // A local id no stored part carries: the id resolves and
+    // `objects.script_part` answers None. `u32::MAX` is past every id a
+    // one-part frame can allocate.
+    let answer = scene_call_owned(
+        &frame,
+        ferroan_scripting::scene_ids::SCENE_OWNER_SAVE_APPEARANCE,
+        SceneOwner::Local(u64::from(u32::MAX)),
+        vec![b"outfit".to_vec()],
+    );
+    match answer {
+        SceneAnswer::Value(SceneValue::Key(key)) => assert_eq!(
+            String::from_utf8_lossy(&key),
+            NULL_KEY_TEXT,
+            "the partless local id answered a key of its own"
+        ),
+        other => {
+            panic!("the partless local id answered {other:?}, not the undelayed all-zeros key")
+        }
+    }
+
+    // An id past u32's range: `u32::try_from` refuses it, so
+    // `scene_owner_local` answers None as it does for the gone part.
+    let answer = scene_call_owned(
+        &frame,
+        ferroan_scripting::scene_ids::SCENE_OWNER_SAVE_APPEARANCE,
+        SceneOwner::Local(u64::MAX),
+        vec![b"outfit".to_vec()],
+    );
+    match answer {
+        SceneAnswer::Value(SceneValue::Key(key)) => assert_eq!(
+            String::from_utf8_lossy(&key),
+            NULL_KEY_TEXT,
+            "the out-of-range local id answered a key of its own"
+        ),
+        other => {
+            panic!("the out-of-range local id answered {other:?}, not the undelayed all-zeros key")
+        }
+    }
+
+    assert_eq!(
+        outfit_names(&frame, owner).len(),
+        0,
+        "a gone-host call stored an outfit"
+    );
+}
+
+#[test]
 fn the_entry_cap_refuses_at_the_door_and_reports_it() {
     // The pin reads no count cap: `BotManager.cs` 1611-1622 inserts under the
     // owner's entry for the folded key with no test on how many it already
@@ -1361,6 +1458,17 @@ fn the_entry_cap_refuses_at_the_door_and_reports_it() {
     // and not through the store, because the claim is about the call a script can
     // make: the cap's own entries are silent and stored, the one past it answers
     // the all-zeros key, reports once, and leaves the store as it was.
+    //
+    // The documented number as a literal beside the bound it documents, for the
+    // reason the name bound's pin gives: the loop below derives from the
+    // constant, so only this pin reddens when the constant or the LIMITS.md row
+    // moves. The self-review's check 4.
+    assert_eq!(
+        crate::bot::OUTFIT_ENTRIES_CAP,
+        1024,
+        "the entry cap is not the number `docs/LIMITS.md`'s \
+         `region.bot-outfit-entries` row documents"
+    );
     let ini = "[Startup]\nphysics = Jolt\n[OSSL]\nOSFunctionThreatLevel = VeryHigh\n";
     let owner = Uuid::parse_str(SAVE_APPEARANCE_OWNER).expect("the owner");
     let avatar = Uuid::parse_str(SAVE_APPEARANCE_AVATAR).expect("the avatar");
@@ -1432,6 +1540,24 @@ fn owner_save_appearance_call(frame: &TerrainFrame, name: &str) -> SceneAnswer {
 }
 
 fn scene_call(frame: &TerrainFrame, func: i32, texts: Vec<Vec<u8>>) -> SceneAnswer {
+    scene_call_owned(
+        frame,
+        func,
+        SceneOwner::Part(Uuid::from_u128(SAVE_APPEARANCE_PART)),
+        texts,
+    )
+}
+
+/// [`scene_call`] addressed at a part of the drive's choosing, which the
+/// gone-host refusals need: every other drive here addresses the stored part,
+/// and the pin's `m_host == null` (13266) answers only a call whose part the
+/// store no longer resolves.
+fn scene_call_owned(
+    frame: &TerrainFrame,
+    func: i32,
+    owner: SceneOwner,
+    texts: Vec<Vec<u8>>,
+) -> SceneAnswer {
     let args = SceneArgs {
         texts,
         ..SceneArgs::default()
@@ -1442,7 +1568,7 @@ fn scene_call(frame: &TerrainFrame, func: i32, texts: Vec<Vec<u8>>) -> SceneAnsw
             call: SceneCall {
                 func,
                 session: SessionId::Item(Uuid::from_u128(SAVE_APPEARANCE_ITEM)),
-                owner: SceneOwner::Part(Uuid::from_u128(SAVE_APPEARANCE_PART)),
+                owner,
                 item: None,
                 args,
             },
