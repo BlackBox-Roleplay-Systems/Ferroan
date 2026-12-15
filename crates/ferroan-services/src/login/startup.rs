@@ -54,7 +54,7 @@
 //!   [`ACCESS_CONTROL_BYTE_CAP`], each key on its own and the four not
 //!   summed, and a longer value refuses the startup with a warning and a
 //!   `login.access-control-bytes` report. The pin accepts any length: it
-//!   hands the two client patterns to `new Regex` (148, 161) and keeps the
+//!   hands the two client patterns to `new Regex` (148, 162) and keeps the
 //!   two lists as text (171–172).
 //! - the welcome download is bounded at [`WELCOME_BYTE_CAP`] and reported
 //!   under `login.welcome-bytes`. The pin's own ceiling is its client's
@@ -73,7 +73,7 @@
 //! it. The section's three calls choose between selector arguments and have
 //! no observable effect here.
 //!
-//! The regexes carry `RegexOptions.IgnoreCase` (148, 161). `ferroan_regex`'s
+//! The regexes carry `RegexOptions.IgnoreCase` (148, 162). `ferroan_regex`'s
 //! public parse takes the case *mapping* and not the option set, so the fold
 //! is expressed as a leading `(?i)`, which .NET reads over the whole pattern
 //! exactly as the option does; the pattern text is internal to the match and
@@ -206,9 +206,9 @@ pub struct Startup {
     pub allowed_clients: Option<ClientPattern>,
     /// `DeniedClients` (157–169), compiled case-insensitively or unset.
     pub denied_clients: Option<ClientPattern>,
-    /// `DeniedMacs` (171), matched by `Contains` at 421.
+    /// `DeniedMacs` (171), matched by `Contains` at 422.
     pub denied_macs: String,
-    /// `DeniedID0s` (172), matched by `Contains` at 431.
+    /// `DeniedID0s` (172), matched by `Contains` at 432.
     pub denied_id0s: String,
     /// `MessageUrl` (174), the download's address. Empty means no download.
     pub message_url: String,
