@@ -258,6 +258,19 @@ pub const REGION_LINKSET_PRIMS: &str = "region.linkset-prims";
 /// Most bytes a `prims.linksetdata` cell can carry and still load into a
 /// store (Q667).
 pub const REGION_LINKSET_COLUMN_BYTES: &str = "region.linkset-column-bytes";
+/// The parsed notecards one region's notecard cache holds (Q375). The pin's
+/// `PhloxNotecardCache` has no bound; a card over the bound is answered from
+/// its fetch and not cached.
+pub const REGION_NOTECARD_CACHE_ENTRIES: &str = "region.notecard-cache-entries";
+/// The bytes one region's notecard cache holds: the stored cards' text plus
+/// 32 bytes per line (Q375). The pin's cache has no bound; a card over the
+/// bound is answered from its fetch and not cached.
+pub const REGION_NOTECARD_CACHE_BYTES: &str = "region.notecard-cache-bytes";
+/// The notecard fetch jobs one region's queue holds and the region's notecard
+/// worker has not taken yet (Q375). The pin queues every miss on the process-wide
+/// thread pool with no bound; a full queue answers the read the fetch-failure
+/// shape — the query key, the fetch's pause and the miss shout — and reports here.
+pub const REGION_NOTECARD_FETCH_JOBS: &str = "region.notecard-fetch-jobs";
 /// Maximum root and child prims retained for one linkset (D42).
 pub const MAX_LINKSET_PRIMS: u64 = 10_000;
 pub const OBJECT_COALESCED_PRIMS: &str = "object.coalesced-prims";
@@ -531,6 +544,14 @@ pub const SCRIPT_LISTEN_TEXT_BYTES: &str = "script.listen-text-bytes";
 /// data under the module's own member-value cap. Ferroan's own bound — the
 /// pin's pump passes all three uncapped — refused before the copy.
 pub const SCRIPT_REMOTE_DATA_POST: &str = "script.remote-data-post-bytes";
+/// The bytes a posted `dataserver` event's answer text may carry (Q375).
+/// Ferroan's own bound — the pin's fan-out posts the answer's text whole
+/// (`PhloxEngine.cs` 2137-2163 at Pin10) — refused before the command
+/// queues: 1 MiB, above sixteen times the largest line a region's notecard
+/// reader answers (`NotecardLineReadCharsMax`'s 65,535 cap) and every
+/// count answer and EOF marker, so only a segment of a card whose single
+/// line runs past the bound is refused where the pin would carry it whole.
+pub const SCRIPT_DATASERVER_POST: &str = "script.dataserver-post-bytes";
 pub const SCRIPT_START_SAYS: &str = "script.start-says";
 pub const SCRIPT_START_CHAT_QUEUE: &str = "script.start-chat-queue";
 pub const SCRIPT_REGION_START_SLICES: &str = "script.region-start-slices";
@@ -698,6 +719,12 @@ pub const IMAGE_DIMENSION: &str = "modules.image-dimension";
 
 /// Bytes in the URL one image fetch is asked for.
 pub const IMAGE_URL_BYTES: &str = "modules.image-url-bytes";
+
+/// Samples in one bitmap a vector draw encodes to a JPEG 2000 codestream.
+pub const VECTOR_CODESTREAM_SAMPLES: &str = "modules.vector-codestream-samples";
+
+/// Pixels in one glyph's coverage pixmap a vector draw's text rasterises.
+pub const VECTOR_GLYPH_SAMPLES: &str = "modules.vector-glyph-samples";
 
 /// Wind volumes alive at one time in one region.
 pub const WIND_VOLUMES_REGION: &str = "wind.volumes-region";
