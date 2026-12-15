@@ -108,8 +108,11 @@ use crate::objects::ObjectStoreKind;
 pub const MAX_SPAWN_POINTS: i64 = 256;
 const SPAWN_FETCH: i64 = MAX_SPAWN_POINTS + 1;
 
-const MIN_TERRAIN: f64 = -100.0;
-const MAX_TERRAIN: f64 = 4000.0;
+/// `Constants.MinTerrainHeightmap` (`Constants.cs` 60). The OAR settings load
+/// and the live terrain write (Q621) both clamp through it.
+pub(crate) const MIN_TERRAIN: f64 = -100.0;
+/// `Constants.MaxTerrainHeightmap` (`Constants.cs` 61).
+pub(crate) const MAX_TERRAIN: f64 = 4000.0;
 const MIN_WATER: f64 = 0.0;
 const MAX_WATER: f64 = 8000.0;
 /// `DEFAULT_TERRAIN_TEXTURE_1` to `_4` (`RegionSettings.cs`). The OAR
