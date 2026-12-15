@@ -71,6 +71,7 @@ use std::time::Duration;
 use ferroan_client::{MapBlockRow, REGION_SIZE};
 use ferroan_diag::{Kind, NEIGHBOUR_DNS, REGION_PRESENCE_LOGOUT};
 use ferroan_http::{Field, FieldMap};
+use ferroan_scene::simulator_data::NeighbourRegion;
 use uuid::Uuid;
 
 /// A neighbour name is looked up for at most this long. `Dns.GetHostEntry` waits
@@ -555,6 +556,48 @@ impl GridClient {
         Ok(Some(located))
     }
 
+    /// `GetRegionByName` (GridServicesConnector.cs 293-327): the region the
+    /// grid knows under `name` within `scope`, or `None` — the grid's "no
+    /// such region", which `llRequestSimulatorData` (Q460) answers with the
+    /// pin's default reply. The connector posts SCOPEID, NAME and METHOD,
+    /// parses the reply, and reads a `result` map through the `GridRegion`
+    /// kvp constructor (IGridService.cs 326-408); an empty reply, a
+    /// `result` that is not a map, a constructor throw and a transport
+    /// failure all answer `None`, the way the connector's catch does.
+    ///
+    /// The body keeps `locX`/`locY` (the metres the wire carries and the
+    /// POS answer casts to uint), the response's own `flags` word, `access`
+    /// through `ConvertAccessLevelToMaturity` and `regionSecret`. The
+    /// constructor also hard-reads `uuid`, `sizeX`, `sizeY`, `regionName`
+    /// and `owner_uuid`, and a cell it cannot read fails the whole lookup
+    /// there; those reads are ported too, with the range row's own
+    /// acceptance ([`parse_range_row`]), so a reply a real grid would
+    /// refuse answers `None` here the way the pin's catch answers it
+    /// (docs/found/Q460.md).
+    pub async fn region_by_name(
+        &self,
+        scope: Uuid,
+        name: &str,
+    ) -> Result<Option<NeighbourRegion>, GridError> {
+        let mut fields = FieldMap::new();
+        for (key, value) in [
+            ("SCOPEID", scope.to_string()),
+            ("NAME", name.to_string()),
+            ("METHOD", "get_region_by_name".to_string()),
+        ] {
+            fields.insert(key.to_owned(), Field::Str(value));
+        }
+        let reply = grid_form(&self.endpoint, &fields).await?;
+        // `replyData.TryGetValue("result", ...) && tmpo is Dictionary`:
+        // a `result` that is not a map — the handler's "null" string for a
+        // name the grid does not know, the refusal and the empty reply
+        // alike — is no region (GridServerPostHandler.cs 323-340).
+        let Some(Field::Map(region)) = reply.get("result") else {
+            return Ok(None);
+        };
+        Ok(parse_neighbour(region))
+    }
+
     /// `GetRegionRange` (GridServicesConnector.cs 425-474): every grid region
     /// whose cell falls in the rectangle, in the order the service listed them.
     ///
@@ -618,6 +661,48 @@ impl GridClient {
             rows.push(row);
         }
         Ok(rows)
+    }
+}
+
+/// The production neighbour grid (Q460): [`GridClient::region_by_name`]
+/// driven to completion on the lane worker, where the pin's service thread
+/// runs its lookup (LSLSystemAPI.cs 16875). The client is async and the
+/// lane body is not, and the worker is a plain thread with no runtime of
+/// its own, so the call blocks on the region's runtime handle — inside the
+/// lane's 35 s deadline, with the client's own 30 s transport deadline
+/// answering first. A transport failure is the connector's catch
+/// (GridServicesConnector.cs 320-323, which logs and answers null): the
+/// lookup fails here as `None`, the body answers the pin's default reply,
+/// and the log line names the scope and the name the way the catch does.
+#[derive(Clone)]
+pub struct LaneSimulatorGrid {
+    client: GridClient,
+    runtime: tokio::runtime::Handle,
+}
+
+impl LaneSimulatorGrid {
+    /// The grid client and the runtime whose handle the worker blocks on.
+    pub fn new(client: GridClient, runtime: tokio::runtime::Handle) -> Self {
+        Self { client, runtime }
+    }
+}
+
+impl ferroan_scene::simulator_data::SimulatorGrid for LaneSimulatorGrid {
+    fn region_by_name(&self, scope_id: Uuid, name: &str) -> Option<NeighbourRegion> {
+        match self
+            .runtime
+            .block_on(self.client.region_by_name(scope_id, name))
+        {
+            Ok(region) => region,
+            Err(error) => {
+                tracing::warn!(
+                    scope = %scope_id,
+                    name,
+                    "grid region-by-name lookup failed: {error}"
+                );
+                None
+            }
+        }
     }
 }
 
@@ -708,6 +793,96 @@ fn parse_range_row(map: &FieldMap) -> Option<MapBlockRow> {
         // `UUID.TryParse` (387-391) leaves the field at zero when it fails.
         terrain_image: image(map, "regionMapTexture"),
         parcel_image: image(map, "parcelMapTexture"),
+    })
+}
+
+/// The same `GridRegion` kvp constructor (IGridService.cs 326-409), read for
+/// the fields `llRequestSimulatorData` keeps (Q460): `locX`/`locY` (the
+/// metres the POS answer casts to uint), the response's own `flags` word —
+/// which Ferroan reads instead of the pin's second `GetRegionFlags` question
+/// (LSLSystemAPI.cs 16880; docs/found/Q460.md records the one case the two
+/// diverge in) — `access` through `Util.ConvertAccessLevelToMaturity`
+/// (Util.cs 2689-2697: at most 13 is 0, at most 21 is 1, anything else 2),
+/// and `regionSecret`.
+///
+/// The throw semantics are the range row's: the eight hard-read keys
+/// (`uuid`, `locX`, `locY`, `sizeX`, `sizeY`, `access`, `flags`,
+/// `owner_uuid`) refuse a cell the constructor cannot read, and `regionName`
+/// takes the range row's own string test. `regionSecret` is kept, so its
+/// `(string)` cast (385-386) is too: a value the reply's parser did not
+/// yield as a string fails the lookup the way the cast's throw does. The
+/// lenient reads stay unvalidated, as in [`parse_range_row`]: the ports
+/// `TryParse` never throw, and `Token` and `viewerLocalAddress` are text the
+/// body does not read.
+fn parse_neighbour(map: &FieldMap) -> Option<NeighbourRegion> {
+    match map.get("uuid") {
+        // `new UUID((string)kvp["uuid"])` (327-329): the constructor's own
+        // acceptance, as in the range row.
+        None => {}
+        Some(Field::Str(text)) => {
+            ferroan_services::groups::omv_uuid_ctor(text).ok()?;
+        }
+        _ => return None,
+    }
+    // `Convert.ToInt32` (330-334): the metres, absent as the zero initial.
+    let loc_x = taken_i32(map, "locX", 0)?;
+    let loc_y = taken_i32(map, "locY", 0)?;
+    // `Convert.ToInt32` (336-345): read and refused like the range row's;
+    // the body keeps neither size.
+    taken_i32(map, "sizeX", REGION_SIZE)?;
+    taken_i32(map, "sizeY", REGION_SIZE)?;
+    // The `(string)` cast (347-348): refused as a non-string, kept as text
+    // the body does not read.
+    match map.get("regionName") {
+        None | Some(Field::Str(_)) => {}
+        _ => return None,
+    }
+    // `Convert.ToByte` (350-354) then `ConvertAccessLevelToMaturity`: the
+    // maturity the RATING answer reads, absent as the zero initial.
+    let maturity = match map.get("access") {
+        None => 0,
+        Some(Field::Str(text)) => {
+            let access = u8::try_from(trim_pin_whitespace(text).parse::<i64>().ok()?).ok()?;
+            if access <= 13 {
+                0
+            } else if access <= 21 {
+                1
+            } else {
+                2
+            }
+        }
+        _ => return None,
+    };
+    // `Convert.ToInt32` (356-357), behind the constructor's null test: a
+    // malformed word refuses the lookup like the range row's, and an absent
+    // one is the zero the Hyperlink test reads as unset.
+    let flags = match map.get("flags") {
+        None => 0,
+        Some(Field::Str(text)) => trim_pin_whitespace(text).parse::<i32>().ok()?,
+        _ => return None,
+    };
+    // `new UUID(kvp["owner_uuid"].ToString())` (388-389): the throw the
+    // `uuid` key makes on the same malformed id, refused the same way.
+    match map.get("owner_uuid") {
+        None => {}
+        Some(Field::Str(text)) => {
+            ferroan_services::groups::omv_uuid_ctor(text).ok()?;
+        }
+        _ => return None,
+    }
+    // The `(string)` cast (385-386): absent is the empty initial, and a
+    // value the parser did not yield as a string fails the lookup.
+    let secret = match map.get("regionSecret") {
+        None => String::new(),
+        Some(Field::Str(text)) => text.clone(),
+        _ => return None,
+    };
+    Some(NeighbourRegion {
+        loc_x,
+        loc_y,
+        flags,
+        maturity,
+        secret,
     })
 }
 
@@ -1082,6 +1257,239 @@ mod tests {
         assert!(!presence.verify(agent, session).await.unwrap());
         assert!(remaining.lock().unwrap().is_empty());
         serving.abort();
+    }
+
+    /// Q460: the name lookup reads the pin's recorded envelopes — the full
+    /// result map the grid answers a bare name with, and the "null" result a
+    /// name that matches nothing answers (fixtures/grid/service-mysql.json,
+    /// recorded at Pin10 by the grid cross suite's pinned server). The parsed
+    /// fields are the ones `llRequestSimulatorData` keeps: the metres, the
+    /// flags word, the access-derived maturity and the secret.
+    #[tokio::test]
+    async fn region_by_name_reads_the_recorded_envelope() {
+        use std::sync::{Arc, Mutex};
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../../../fixtures/grid/service-mysql.json"))
+                .unwrap();
+        assert_eq!(
+            fixture["pin"].as_str().unwrap(),
+            "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+            "the fixture's pin moved"
+        );
+        let steps = fixture["steps"].as_array().unwrap();
+        let found = steps
+            .iter()
+            .find(|s| s["label"] == "region by a bare name")
+            .expect("the fixture records a bare-name lookup");
+        let missing = steps
+            .iter()
+            .find(|s| s["label"] == "region by a name that matches nothing")
+            .expect("the fixture records a no-match lookup");
+        let decode = |text: &str| -> String {
+            String::from_utf8(
+                (0..text.len())
+                    .step_by(2)
+                    .map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap())
+                    .collect(),
+            )
+            .unwrap()
+        };
+        let bodies: Vec<String> = vec![
+            decode(found["reply"].as_str().unwrap()),
+            decode(missing["reply"].as_str().unwrap()),
+        ];
+        let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+        let recorded = Arc::clone(&seen);
+        let queued = Arc::new(Mutex::new(bodies));
+        let next_bodies = Arc::clone(&queued);
+        let app = axum::Router::new().fallback(move |body: String| {
+            recorded.lock().unwrap().push(body);
+            let next = next_bodies.lock().unwrap().remove(0);
+            async move {
+                (
+                    axum::http::StatusCode::OK,
+                    [(axum::http::header::CONTENT_TYPE, "application/xml")],
+                    next,
+                )
+            }
+        });
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", socket.local_addr().unwrap());
+        let serving = tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
+        let client = GridClient {
+            endpoint: format!("{base}/grid"),
+        };
+        let scope = Uuid::parse_str("dddddddd-dddd-4000-8000-000000000001").unwrap();
+        let region = client.region_by_name(scope, "Ferroan").await.unwrap();
+        assert_eq!(
+            region,
+            Some(NeighbourRegion {
+                loc_x: 32768,
+                loc_y: 8192,
+                flags: 7,
+                // `access` 13: ConvertAccessLevelToMaturity's first step (0).
+                maturity: 0,
+                secret: "register-secret".to_owned(),
+            }),
+            "the recorded map did not parse into the fields the body keeps"
+        );
+        // The request carries the connector's three fields (GridServicesConnector.cs
+        // 295-299): the scope, the name and the method.
+        let request = seen.lock().unwrap()[0].clone();
+        assert!(request.contains("METHOD=get_region_by_name"), "{request}");
+        assert!(request.contains("NAME=Ferroan"), "{request}");
+        assert!(request.contains(&format!("SCOPEID={scope}")), "{request}");
+        // The no-match reply: the connector's null, the body's default answer.
+        let none = client.region_by_name(scope, "Nobody Here").await.unwrap();
+        assert_eq!(none, None);
+        serving.abort();
+    }
+
+    /// The constructor's throw semantics on cells the recorded envelopes do
+    /// not carry: a malformed `locX`, an access outside the byte, a malformed
+    /// flags word, a malformed `uuid` or `owner_uuid`, a malformed `sizeX`
+    /// and a non-string `regionSecret` each fail the whole lookup, the way
+    /// the constructor's throw reaches the connector's catch; an absent
+    /// `flags` or `access` falls back to the field initials the pin keeps
+    /// (IGridService.cs 258-266), and a negative `locX` parses as the int the
+    /// POS answer casts to uint. The synthetic cells are Ferroan's own — the
+    /// recorded fixture carries none of them (docs/found/Q460.md).
+    #[test]
+    fn parse_neighbour_refuses_the_cells_the_constructor_throws_on() {
+        let str_field = |text: &str| Field::Str(text.to_owned());
+        let base = [
+            ("uuid", "dddddddd-dddd-4000-8000-000000000001"),
+            ("locX", "32768"),
+            ("locY", "8192"),
+            ("sizeX", "256"),
+            ("sizeY", "256"),
+            ("regionName", "Ferroan"),
+            ("flags", "7"),
+            ("access", "13"),
+            ("regionSecret", "register-secret"),
+            ("owner_uuid", "00000000-0000-4000-8000-0000000000ff"),
+        ];
+        let map_with = |overrides: &[(&str, Field)], drops: &[&str]| {
+            let mut map = FieldMap::new();
+            for (key, value) in base {
+                if !drops.contains(&key) {
+                    map.insert((*key).to_owned(), str_field(value));
+                }
+            }
+            for (key, value) in overrides {
+                map.insert((*key).to_owned(), value.clone());
+            }
+            map
+        };
+        let whole = NeighbourRegion {
+            loc_x: 32768,
+            loc_y: 8192,
+            flags: 7,
+            maturity: 0,
+            secret: "register-secret".to_owned(),
+        };
+        assert_eq!(parse_neighbour(&map_with(&[], &[])), Some(whole.clone()));
+        // The malformed cells: each refuses the whole lookup.
+        for key in [
+            "uuid",
+            "locX",
+            "locY",
+            "sizeX",
+            "sizeY",
+            "flags",
+            "owner_uuid",
+        ] {
+            let mut map = map_with(&[], &[]);
+            map.insert(key.to_owned(), str_field("north"));
+            assert_eq!(parse_neighbour(&map), None, "a malformed {key} parsed");
+        }
+        let mut map = map_with(&[], &[]);
+        map.insert("regionSecret".to_owned(), Field::List(vec!["a".to_owned()]));
+        assert_eq!(
+            parse_neighbour(&map),
+            None,
+            "a non-string regionSecret parsed"
+        );
+        let mut map = map_with(&[], &[]);
+        map.insert("regionName".to_owned(), Field::Int(1));
+        assert_eq!(
+            parse_neighbour(&map),
+            None,
+            "a non-string regionName parsed"
+        );
+        // The access byte: outside 0..=255 the constructor's Convert.ToByte
+        // throws; inside it, the maturity boundaries (Util.cs 2689-2697).
+        for access in ["300", "-1", "256"] {
+            let map = map_with(&[("access", str_field(access))], &[]);
+            assert_eq!(parse_neighbour(&map), None, "access {access} parsed");
+        }
+        for (access, maturity) in [
+            ("0", 0),
+            ("13", 0),
+            ("14", 1),
+            ("21", 1),
+            ("22", 2),
+            ("42", 2),
+        ] {
+            let map = map_with(&[("access", str_field(access))], &[]);
+            assert_eq!(
+                parse_neighbour(&map).map(|r| r.maturity),
+                Some(maturity),
+                "access {access} did not derive maturity {maturity}"
+            );
+        }
+        // The absent cells: the field initials the constructor leaves.
+        assert_eq!(
+            parse_neighbour(&map_with(&[], &["flags"])),
+            Some(NeighbourRegion {
+                flags: 0,
+                ..whole.clone()
+            }),
+            "an absent flags did not fall back to zero"
+        );
+        assert_eq!(
+            parse_neighbour(&map_with(&[], &["access", "regionSecret"])),
+            Some(NeighbourRegion {
+                maturity: 0,
+                secret: String::new(),
+                ..whole.clone()
+            }),
+            "an absent access or secret did not fall back to the initials"
+        );
+        assert_eq!(
+            parse_neighbour(&map_with(&[], &["locY"])),
+            Some(NeighbourRegion {
+                loc_y: 0,
+                ..whole.clone()
+            }),
+            "an absent locY did not fall back to zero"
+        );
+        // A negative locX parses as the int the POS answer casts to uint.
+        assert_eq!(
+            parse_neighbour(&map_with(&[("locX", str_field("-256"))], &[])).map(|r| r.loc_x),
+            Some(-256)
+        );
+    }
+
+    /// The lane grid drives the client to completion on the worker thread and
+    /// answers the connector's catch: a transport failure is `None`, the
+    /// body's default reply, not a panic. The call runs from a plain thread —
+    /// the lane worker's position — on the runtime's own handle.
+    #[test]
+    fn the_lane_grid_answers_none_when_the_transport_fails() {
+        use ferroan_scene::simulator_data::SimulatorGrid;
+        // The production runtime (serve) is multi-threaded with every driver
+        // on; the HTTP client inside block_on needs the timers and the IO
+        // driver, which a bare current-thread builder leaves off.
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let grid = LaneSimulatorGrid::new(
+            GridClient::from_base("http://127.0.0.1:1/grid"),
+            runtime.handle().clone(),
+        );
+        assert_eq!(grid.region_by_name(Uuid::nil(), "Ferroan"), None);
     }
 
     #[tokio::test]
