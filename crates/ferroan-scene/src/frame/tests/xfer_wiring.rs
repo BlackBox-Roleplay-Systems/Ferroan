@@ -1,0 +1,364 @@
+// Copyright (c) 2026 Ferroan contributors
+// SPDX-License-Identifier: MIT
+
+//! The Xfer machine through the frame thread (P5.18j, Q735).
+//!
+//! Every test here drives the public frame API — the posts the circuit's
+//! `SceneCall` arms reach — and reads the viewer's own feed, so what is
+//! checked is the chunk the viewer would be sent, not a counter. The pin's
+//! numbers live in the module's unit tests beside `xfer.rs` and in the
+//! oracle recording under `fixtures/xfer`; what is added here is the wiring
+//! they cannot see: that the request's chunks and the ack's chunks ride the
+//! transfer owner's feed even when another viewer acks (`AckPacket` ignores
+//! the client, TB236), and that the frame tick itself drives the resend the
+//! way the pin's heartbeat subscription does (`XferModule.cs` 79, 111-144).
+//! The last test re-seeds the module's clocks through the test-only gate
+//! seam, because the pin's first tick waits 30.75 s on the wall clock (70).
+
+use super::*;
+use crate::xfer::XferChunk;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+const AGENT: Uuid = Uuid::from_u128(0x7335_0000_0000_0000_0000_0000_0000_0001);
+const OTHER: Uuid = Uuid::from_u128(0x7335_0000_0000_0000_0000_0000_0000_0002);
+
+const DEFAULT_THROTTLE: i64 = 18_500;
+const DEFAULT_PING: i64 = 20;
+const LAST_PACKET_BIT: u32 = 0x8000_0000;
+
+/// The pattern both the fixture oracle and these tests fill files with, so
+/// the replay can compare a slice by its bytes alone (the module's unit
+/// tests use the same pattern).
+fn file_bytes(len: usize) -> Vec<u8> {
+    (0..len).map(|i| (i % 251) as u8).collect()
+}
+
+/// The `AvatarPacket::Xfer` chunks the feed holds, in queue order.
+fn xfer_chunks(feed: &ViewerFeed) -> Vec<XferChunk> {
+    feed.take_avatar_packets(usize::MAX)
+        .into_iter()
+        .filter_map(|packet| match packet {
+            AvatarPacket::Xfer(chunk) => Some(chunk),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Attach, log in and arrive, so the viewer's feed is the one the scene
+/// sends to — the same rooted view the health tests use.
+fn rooted(frame: &TerrainFrame, agent: Uuid) -> Arc<ViewerFeed> {
+    let feed = frame.new_feed();
+    let seeds = Arc::new(AtomicBool::new(false));
+    let link = ViewerLink {
+        feed: Arc::clone(&feed),
+        seeds_sent: Arc::clone(&seeds),
+        circuit_open: Arc::new(AtomicBool::new(true)),
+        look: look_of(&agent.as_u128().to_string()),
+        teleport_flags: 1 << 7,
+        rights: DeleteRights::default(),
+        viewer_god: false,
+    };
+    frame.attach(agent, link).unwrap().blocking_wait().unwrap();
+    seeds.store(true, Ordering::Release);
+    frame.handshake_reply(agent, 0x7).unwrap();
+    login(frame, agent, pose_at([128.0, 128.0, 25.0]));
+    reuse(frame, agent);
+    wait_frames(frame, 2);
+    feed
+}
+
+/// One op plus the frames it takes to land: the posts are applied on the
+/// frame thread, so a read after this sees the module's answer.
+fn settle(frame: &TerrainFrame) -> () {
+    wait_frames(frame, 2);
+}
+
+#[test]
+fn the_request_walks_the_whole_file_out_through_the_feed() {
+    let frame = TerrainFrame::start_without_map().unwrap();
+    let feed = rooted(&frame, AGENT);
+    frame.xfer_initialise().unwrap();
+    let bytes = file_bytes(2_500);
+    frame
+        .xfer_add_file("terrain-ish".to_owned(), bytes.clone())
+        .unwrap();
+    settle(&frame);
+
+    // The request itself: the default readings (task drip 18500, ping 20)
+    // size the burst to one packet, so packet 0 goes out and nothing else
+    // until the ack (269-273, the module's `StartSend`).
+    frame
+        .xfer_request(
+            AGENT,
+            100,
+            "terrain-ish".to_owned(),
+            DEFAULT_THROTTLE,
+            DEFAULT_PING,
+        )
+        .unwrap();
+    settle(&frame);
+    let chunks = xfer_chunks(&feed);
+    assert_eq!(chunks.len(), 1, "the start burst is one packet");
+    let chunk = &chunks[0];
+    assert_eq!(chunk.agent, AGENT);
+    assert_eq!(chunk.xfer_id, 100);
+    assert_eq!(chunk.packet, 0);
+    assert_eq!(chunk.offset, 0);
+    assert_eq!(chunk.len, 1_000);
+    assert_eq!(chunk.total_len, 2_500);
+    assert_eq!(chunk.data.as_ref(), bytes.as_slice());
+    assert_eq!(
+        chunk.payload(),
+        [&2_500_u32.to_le_bytes(), &bytes[0..1_000]].concat(),
+        "the first packet carries the total length"
+    );
+
+    // The ack walk: each ack sends the next packet, the last one carries
+    // the high bit, and the repeat ack of it completes the transfer
+    // (`AckPacket` 290-300, `SendPacket` 411-425).
+    frame.xfer_confirm(100, 0).unwrap();
+    settle(&frame);
+    let chunks = xfer_chunks(&feed);
+    assert_eq!(chunks.len(), 1);
+    assert_eq!(
+        (chunks[0].packet, chunks[0].offset, chunks[0].len),
+        (1, 1_000, 1_000)
+    );
+    assert_eq!(chunks[0].payload(), bytes[1_000..2_000].to_vec());
+
+    frame.xfer_confirm(100, 1).unwrap();
+    settle(&frame);
+    let chunks = xfer_chunks(&feed);
+    assert_eq!(chunks.len(), 1);
+    assert_eq!(
+        (chunks[0].packet, chunks[0].offset, chunks[0].len),
+        (2 | LAST_PACKET_BIT, 2_000, 500),
+        "the last packet number carries the high bit"
+    );
+    assert_eq!(chunks[0].payload(), bytes[2_000..2_500].to_vec());
+
+    // The repeat ack completes: `done()` runs, the transfer leaves the
+    // table, and nothing goes out (444-448).
+    frame.xfer_confirm(100, 2 | LAST_PACKET_BIT).unwrap();
+    settle(&frame);
+    assert!(xfer_chunks(&feed).is_empty(), "completion sends nothing");
+
+    // And the next ack finds no transfer (294).
+    frame.xfer_confirm(100, 2 | LAST_PACKET_BIT).unwrap();
+    settle(&frame);
+    assert!(
+        xfer_chunks(&feed).is_empty(),
+        "a gone transfer acks to nothing"
+    );
+}
+
+#[test]
+fn an_unknown_name_yields_no_chunks() {
+    let frame = TerrainFrame::start_without_map().unwrap();
+    let feed = rooted(&frame, AGENT);
+    frame.xfer_initialise().unwrap();
+    frame
+        .xfer_add_file("terrain-ish".to_owned(), file_bytes(10))
+        .unwrap();
+    settle(&frame);
+
+    // The warning path (286): nothing goes out, and the registered file is
+    // untouched — a later request for the real name still walks.
+    frame
+        .xfer_request(
+            AGENT,
+            101,
+            "ghost".to_owned(),
+            DEFAULT_THROTTLE,
+            DEFAULT_PING,
+        )
+        .unwrap();
+    settle(&frame);
+    assert!(xfer_chunks(&feed).is_empty(), "not found sends nothing");
+
+    frame
+        .xfer_request(
+            AGENT,
+            102,
+            "terrain-ish".to_owned(),
+            DEFAULT_THROTTLE,
+            DEFAULT_PING,
+        )
+        .unwrap();
+    settle(&frame);
+    let chunks = xfer_chunks(&feed);
+    assert_eq!(chunks.len(), 1, "the real name still walks");
+    assert_eq!(chunks[0].xfer_id, 102);
+}
+
+#[test]
+fn abort_ends_the_transfer_and_later_acks_are_unknown() {
+    let frame = TerrainFrame::start_without_map().unwrap();
+    let feed = rooted(&frame, AGENT);
+    frame.xfer_initialise().unwrap();
+    frame
+        .xfer_add_file("terrain-ish".to_owned(), file_bytes(2_500))
+        .unwrap();
+    settle(&frame);
+    frame
+        .xfer_request(
+            AGENT,
+            110,
+            "terrain-ish".to_owned(),
+            DEFAULT_THROTTLE,
+            DEFAULT_PING,
+        )
+        .unwrap();
+    settle(&frame);
+    assert_eq!(xfer_chunks(&feed).len(), 1, "the start packet");
+
+    // `AbortXfer` (302-306) ends the transfer: nothing goes out, and the
+    // ack that would have sent packet 1 finds no transfer.
+    frame.xfer_abort(110).unwrap();
+    settle(&frame);
+    assert!(xfer_chunks(&feed).is_empty(), "abort sends nothing");
+
+    frame.xfer_confirm(110, 0).unwrap();
+    settle(&frame);
+    assert!(
+        xfer_chunks(&feed).is_empty(),
+        "the aborted transfer acks to nothing"
+    );
+}
+
+#[test]
+fn the_frame_tick_resends_a_stalled_transfer_through_the_feed() {
+    let frame = TerrainFrame::start_without_map().unwrap();
+    let feed = rooted(&frame, AGENT);
+    frame.xfer_initialise().unwrap();
+    // Re-seed the module's clocks 31 s back so the frame loop's own tick —
+    // the `OnRegionHeartbeatEnd` subscription the pin makes at 79 — reaches
+    // its resend inside the test instead of after the pin's 30.75 s first
+    // tick (70). The gate math stays the module's.
+    frame.xfer_gate_to(scene_now_ms()).unwrap();
+    frame
+        .xfer_add_file("terrain-ish".to_owned(), file_bytes(2_500))
+        .unwrap();
+    settle(&frame);
+    frame
+        .xfer_request(
+            AGENT,
+            120,
+            "terrain-ish".to_owned(),
+            DEFAULT_THROTTLE,
+            DEFAULT_PING,
+        )
+        .unwrap();
+    settle(&frame);
+    // Drain the request's own start packet, so what arrives next can only
+    // be the resend.
+    let start = xfer_chunks(&feed);
+    assert_eq!(start.len(), 1);
+
+    // The transfer's resend deadline is the start plus the ping-slack and
+    // the five-ping timeout clamped to 1 s (457-478): no viewer acks here,
+    // so the sweep fires within a couple of seconds and re-sends the walk
+    // from packet 0 (the burst is the un-acked span, `SendBurst` 427-455).
+    let deadline = Instant::now() + Duration::from_secs(8);
+    let mut resent = Vec::new();
+    while resent.is_empty() && Instant::now() < deadline {
+        resent.extend(xfer_chunks(&feed));
+        if resent.is_empty() {
+            std::thread::sleep(Duration::from_millis(25));
+        }
+    }
+    assert!(!resent.is_empty(), "the frame tick never drove the resend");
+    let packets: Vec<(u32, usize)> = resent
+        .iter()
+        .map(|chunk| (chunk.packet, chunk.offset))
+        .collect();
+    assert_eq!(
+        packets,
+        vec![(0, 0), (1, 1_000)],
+        "the first resend re-sends the un-acked span"
+    );
+    assert!(
+        resent.iter().all(|chunk| chunk.xfer_id == 120),
+        "the resend rides the transfer's own id"
+    );
+}
+
+#[test]
+fn a_replaced_file_serves_the_new_bytes_through_the_feed() {
+    let frame = TerrainFrame::start_without_map().unwrap();
+    let feed = rooted(&frame, AGENT);
+    frame.xfer_initialise().unwrap();
+    let first = file_bytes(1_000);
+    let second: Vec<u8> = (0..2_000).map(|i| (i % 199) as u8).collect();
+    frame
+        .xfer_add_file("terrain-ish".to_owned(), first)
+        .unwrap();
+    settle(&frame);
+    // The same name again: the references go to 2 and the data is replaced
+    // (160-165), so the viewer gets the new bytes under the old name.
+    frame
+        .xfer_add_file("terrain-ish".to_owned(), second.clone())
+        .unwrap();
+    settle(&frame);
+
+    frame
+        .xfer_request(
+            AGENT,
+            130,
+            "terrain-ish".to_owned(),
+            DEFAULT_THROTTLE,
+            DEFAULT_PING,
+        )
+        .unwrap();
+    settle(&frame);
+    let chunks = xfer_chunks(&feed);
+    assert_eq!(chunks.len(), 1);
+    assert_eq!(chunks[0].total_len, 2_000, "the replacement's length");
+    assert_eq!(chunks[0].len, 1_000);
+    assert_eq!(chunks[0].data.as_ref(), second.as_slice());
+    assert_eq!(
+        chunks[0].payload(),
+        [&2_000_u32.to_le_bytes(), &second[0..1_000]].concat(),
+        "the replacement's bytes, not the first file's"
+    );
+}
+
+#[test]
+fn the_ack_of_one_viewer_feeds_the_transfer_owner_not_the_acker() {
+    let frame = TerrainFrame::start_without_map().unwrap();
+    let owner = rooted(&frame, AGENT);
+    let acker = rooted(&frame, OTHER);
+    frame.xfer_initialise().unwrap();
+    frame
+        .xfer_add_file("terrain-ish".to_owned(), file_bytes(2_500))
+        .unwrap();
+    settle(&frame);
+    frame
+        .xfer_request(
+            AGENT,
+            140,
+            "terrain-ish".to_owned(),
+            DEFAULT_THROTTLE,
+            DEFAULT_PING,
+        )
+        .unwrap();
+    settle(&frame);
+    assert_eq!(xfer_chunks(&owner).len(), 1, "the owner's start packet");
+    assert!(xfer_chunks(&acker).is_empty(), "the acker gets nothing");
+
+    // `AckPacket` (290-300) takes the xfer id and the packet number and no
+    // client at all: the ack of any viewer advances the transfer, and the
+    // chunks ride the transfer's own `remoteClient` (318) — the owner's
+    // feed, never the acker's (TB236).
+    frame.xfer_confirm(140, 0).unwrap();
+    settle(&frame);
+    let chunks = xfer_chunks(&owner);
+    assert_eq!(chunks.len(), 1, "the owner's feed carries the next packet");
+    assert_eq!(chunks[0].packet, 1);
+    assert_eq!(chunks[0].agent, AGENT);
+    assert!(
+        xfer_chunks(&acker).is_empty(),
+        "the acker's feed stays empty"
+    );
+}

@@ -2405,6 +2405,52 @@ enum Inbound {
     RefreshMapVisibility {
         agent: Uuid,
     },
+    /// `IXfer.Initialise` (Q735): the region opens the download machine's
+    /// two clocks, as the pin's module load does (`XferModule.cs` 68-72).
+    /// The handler reads the scene's own clock, so no reading rides the post.
+    XferInitialise,
+    /// `IXfer.AddNewFile` (`XferModule.cs` 155, Q735): a producer registered
+    /// a file for viewer download. The pin's callers are the terrain download
+    /// (P5.18e), the mute list and the task inventory; this is the producer
+    /// seam those rows call. A Ferroan bound refusal answers through the
+    /// diagnostics, as the module's doc records.
+    XferAddFile {
+        file_name: String,
+        data: Vec<u8>,
+    },
+    /// `RequestXfer` (`XferModule.cs` 258, Q735): the viewer asked for a
+    /// registered file by name. `task_throttle` and `ping_ms` are the
+    /// circuit's readings at arrival — `GetAgentThrottleSilent(Task)` and
+    /// `PingTimeMS` (269-270), which the frame thread cannot read — and the
+    /// chunks the request started ride the agent's viewer feed.
+    XferRequest {
+        agent: Uuid,
+        xfer_id: u64,
+        file_name: String,
+        task_throttle: i64,
+        ping_ms: i64,
+    },
+    /// `ConfirmXferPacket` (`XferModule.cs` 290, Q735): the viewer acked a
+    /// packet. `packet` still carries the high bit when the ack was for the
+    /// last one, as `AckPacket` (441) masks it. The chunks the ack sent ride
+    /// the feed of the transfer's own agent, not the acker's: the pin's
+    /// handler ignores which client acked (TB236).
+    XferConfirm {
+        xfer_id: u64,
+        packet: u32,
+    },
+    /// `AbortXfer` (`XferModule.cs` 302, Q735): the viewer ended a transfer.
+    XferAbort {
+        xfer_id: u64,
+    },
+    /// Tests only (Q735): re-seed the download machine's clocks so a short
+    /// test reaches the frame loop's own tick instead of waiting out the
+    /// pin's 30.75 s first tick (70, 119). The gate math is the module's;
+    /// this only moves its reading back.
+    #[cfg(test)]
+    XferGateTo {
+        now_ms: i64,
+    },
 }
 
 /// `m_reprioritizationBusy` and the last position, draw and tick
@@ -2706,6 +2752,15 @@ struct Scene {
     /// `sendRegionHandshakeToAll` (205-208) always has the estate module
     /// beside it, so a region that fans out without one has a wiring bug.
     handshake_builder: Option<crate::terrain_handshake::HandshakeBuilder>,
+    /// The region's Xfer download machine (`XferModule.cs` 39, Q735): the
+    /// files producers registered for viewer download and the transfers their
+    /// requests started. One instance per region, as `INonSharedRegionModule`
+    /// makes it, on the frame thread: the viewer's `RequestXfer`,
+    /// `ConfirmXferPacket` and `AbortXfer` arrive as inbound posts, and the
+    /// frame tick drives the resend and expiry sweep where the pin subscribes
+    /// `OnRegionHeartbeatEnd` (79). It starts uninitialised, as the pin's two
+    /// clock fields start at 0, until [`TerrainFrame::xfer_initialise`] runs.
+    xfer: crate::xfer::XferModule,
     /// The `ParcelInfoRequest` reply cache (`LandManagementModule.cs` 99,
     /// Q701b). The frame thread owns it: no lock and no timer thread, the
     /// purge riding the frame tick the way `appearance_due` stands in for
@@ -3722,6 +3777,7 @@ impl TerrainFrame {
             region_info: crate::region_info::RegionInfoModel::default(),
             terrain: crate::terrain_handshake::TerrainSettings::default(),
             handshake_builder: None,
+            xfer: crate::xfer::XferModule::new(),
             parcel_info: crate::parcels::info::ParcelInfoCache::default(),
             sim_env,
             sim_geo: crate::simulator_data::SimulatorGeo::default(),
@@ -4818,6 +4874,66 @@ impl TerrainFrame {
     /// `ObjectSelect`. The part is marked selected when the viewer may change it.
     pub fn object_select(&self, agent: Uuid, local_ids: Vec<u32>) -> Result<(), TerrainError> {
         self.push(Inbound::ObjectSelect { agent, local_ids })
+    }
+
+    /// `IXfer.Initialise` (`XferModule.cs` 68-72, Q735): open the download
+    /// machine's two clocks at region open, as the pin's module load does.
+    /// The frame thread reads its own clock; the first tick then waits about
+    /// 30.75 s and the first expiry sweep about 330 s (70-71).
+    pub fn xfer_initialise(&self) -> Result<(), TerrainError> {
+        self.push(Inbound::XferInitialise)
+    }
+
+    /// [`Inbound::XferAddFile`] (`XferModule.cs` 155, Q735): the producer
+    /// seam — a file the region will answer a viewer's request with. The pin
+    /// returns true unconditionally and its three callers ignore the answer;
+    /// a Ferroan bound refusal surfaces through the diagnostics, not through
+    /// this post, and the viewer's request then answers not found (286).
+    pub fn xfer_add_file(&self, file_name: String, data: Vec<u8>) -> Result<(), TerrainError> {
+        self.push(Inbound::XferAddFile { file_name, data })
+    }
+
+    /// [`Inbound::XferRequest`] (`XferModule.cs` 258, Q735): the viewer asked
+    /// for a registered file. `task_throttle` and `ping_ms` are the circuit's
+    /// readings at arrival; the chunks the request started ride the agent's
+    /// viewer feed as [`AvatarPacket::Xfer`].
+    pub fn xfer_request(
+        &self,
+        agent: Uuid,
+        xfer_id: u64,
+        file_name: String,
+        task_throttle: i64,
+        ping_ms: i64,
+    ) -> Result<(), TerrainError> {
+        self.push(Inbound::XferRequest {
+            agent,
+            xfer_id,
+            file_name,
+            task_throttle,
+            ping_ms,
+        })
+    }
+
+    /// [`Inbound::XferConfirm`] (`XferModule.cs` 290, Q735): the viewer acked
+    /// a packet of a transfer; the chunks the ack sent ride the feed of the
+    /// transfer's own agent.
+    pub fn xfer_confirm(&self, xfer_id: u64, packet: u32) -> Result<(), TerrainError> {
+        self.push(Inbound::XferConfirm { xfer_id, packet })
+    }
+
+    /// [`Inbound::XferAbort`] (`XferModule.cs` 302, Q735): the viewer ended
+    /// a transfer.
+    pub fn xfer_abort(&self, xfer_id: u64) -> Result<(), TerrainError> {
+        self.push(Inbound::XferAbort { xfer_id })
+    }
+
+    /// Tests only (Q735): re-seed the module's clocks so the frame loop's own
+    /// tick reaches its resend instead of waiting out the pin's 30.75 s first
+    /// tick. The gate math is the module's; this only moves its reading back
+    /// by 31 s, which opens the 750 ms gate (119) and the expiry gate with it.
+    #[cfg(test)]
+    pub fn xfer_gate_to(&self, now_ms: i64) -> Result<(), TerrainError> {
+        self.push(Inbound::XferGateTo { now_ms })
     }
 
     /// `DeRezObject` Delete for roots this agent may delete. With trash the
@@ -6848,6 +6964,50 @@ fn apply(post: Inbound, scene: &mut Scene) {
         Inbound::SoundTrigger(sound) => scene.trigger_sound(&sound),
         Inbound::SoundTriggerLimited(limited) => scene.trigger_sound_limited(&limited),
         Inbound::RefreshMapVisibility { agent } => scene.refresh_map_visibility(agent),
+        // Q735's Xfer machine: the posts below are the pin's event handlers
+        // (`NewClient` 199-204 wires the three viewer events, and the frame
+        // tick stands in for `OnRegionHeartbeatEnd` 79). Every chunk the
+        // module answers with rides the feed of the transfer's own agent.
+        Inbound::XferInitialise => scene.xfer.initialise(scene_now_ms()),
+        Inbound::XferAddFile { file_name, data } => {
+            // 159: the pin reads its own clock inside `AddNewFile`.
+            let now = scene_now_ms();
+            scene.xfer.add_new_file(&file_name, data, now);
+        }
+        Inbound::XferRequest {
+            agent,
+            xfer_id,
+            file_name,
+            task_throttle,
+            ping_ms,
+        } => {
+            let now = scene_now_ms();
+            if let crate::xfer::RequestOutcome::Started { chunks } =
+                scene
+                    .xfer
+                    .request_xfer(agent, xfer_id, &file_name, task_throttle, ping_ms, now)
+            {
+                scene.deliver_xfer_chunks(chunks);
+            }
+        }
+        Inbound::XferConfirm { xfer_id, packet } => {
+            let now = scene_now_ms();
+            if let crate::xfer::AckOutcome::Sent { chunks } =
+                scene.xfer.ack_packet(xfer_id, packet, now)
+            {
+                scene.deliver_xfer_chunks(chunks);
+            }
+        }
+        Inbound::XferAbort { xfer_id } => {
+            scene.xfer.abort_xfer(xfer_id);
+        }
+        #[cfg(test)]
+        Inbound::XferGateTo { now_ms } => {
+            // The first tick waits 30 s past the open (70) and the gate is
+            // 750 ms (119): seeding the clocks 31 s back opens both for the
+            // next frame, and the expiry gate with them.
+            scene.xfer.initialise(now_ms.saturating_sub(31_000));
+        }
         Inbound::ObjectLink {
             agent,
             parent,
@@ -9547,6 +9707,11 @@ fn tick(scene: &mut Scene, map: Option<&mut Heightmap>, frames: u64) -> u64 {
     note_parcel_crossings(scene);
     update_presences(scene);
     heartbeat_end(scene);
+    // `OnRegionHeartbeatEnd` (XferModule.cs 79, Q735): the Xfer machine's
+    // resend and expiry sweep, gated at 750 ms inside the module (119). The
+    // pin hands the work to the .NET thread pool (128-138); the frame thread
+    // runs it, as the module's note records.
+    xfer_tick(scene);
     scene.send_animation_packs();
     // `HandleAppearanceUpdateTimer`: a due `AgentSetAppearance` broadcast and
     // row write. C#'s timer is a separate 500 ms loop; the frame's tick stands
@@ -12094,6 +12259,20 @@ impl Scene {
     fn send(&self, to: &Uuid, packet: AvatarPacket) {
         if let Some(viewer) = self.viewers.get(to) {
             viewer.link.feed.send_avatar_packet(packet);
+        }
+    }
+
+    /// The feed half of the Xfer machine (Q735): every chunk the module
+    /// produced rides the feed of the agent the transfer belongs to — the
+    /// request's agent for an ack's chunks too, because the pin's
+    /// `AckPacket` (290-300) ignores which client acked (TB236). A viewer
+    /// whose circuit is gone leaves its chunks with the feed, as the pin's
+    /// sends to a closed client leave them: the transfer lives on its resend
+    /// until the expiry drops it (`checkTime` 457-486).
+    fn deliver_xfer_chunks(&self, chunks: Vec<crate::xfer::XferChunk>) {
+        for chunk in chunks {
+            let agent = chunk.agent;
+            self.send(&agent, AvatarPacket::Xfer(chunk));
         }
     }
 
@@ -21478,6 +21657,17 @@ fn heartbeat_end(scene: &mut Scene) {
     }
 }
 
+/// One `OnTimeTick` (`XferModule.cs` 111-144, Q735) on the frame thread: the
+/// module's own 750 ms gate and idle skip decide whether the sweep runs, and
+/// the resends it answers with ride the feeds the same way the request's
+/// chunks do. The dropped ids and the expired names are the module's
+/// readouts; the pin logs neither (240-247, 193-194), so nothing logs them
+/// here either.
+fn xfer_tick(scene: &mut Scene) {
+    let outcome = scene.xfer.on_time_tick(scene_now_ms());
+    scene.deliver_xfer_chunks(outcome.chunks);
+}
+
 /// `ScenePresence.MOVEMENT`: more than half a metre, as a squared length.
 const MOVEMENT_SQ: f32 = 0.25;
 
@@ -21609,6 +21799,7 @@ mod tests {
     mod text_replay;
     mod time_replay;
     mod viewer_cache_fixture;
+    mod xfer_wiring;
     use std::time::Duration;
 
     use super::*;
@@ -21680,6 +21871,7 @@ mod tests {
             region_info: crate::region_info::RegionInfoModel::default(),
             terrain: crate::terrain_handshake::TerrainSettings::default(),
             handshake_builder: None,
+            xfer: crate::xfer::XferModule::new(),
             parcel_info: crate::parcels::info::ParcelInfoCache::default(),
             sim_env: test_sim_env(),
             sim_geo: crate::simulator_data::SimulatorGeo::default(),
@@ -39143,8 +39335,8 @@ mod tests {
     }
 
     /// The agent ids of the full updates, appearances, animations, kills,
-    /// create-update, region-info and parcel-info replies, in the order a
-    /// feed holds them. A parcel overlay chunk reports its sequence number
+    /// create-update, region-info, parcel-info and Xfer chunks, in the order
+    /// a feed holds them. A parcel overlay chunk reports its sequence number
     /// under `O`.
     fn packet_kinds(feed: &ViewerFeed) -> Vec<(char, u128)> {
         feed.take_avatar_packets(usize::MAX)
@@ -39167,6 +39359,9 @@ mod tests {
                 AvatarPacket::ParcelOverlay { sequence_id, .. } => {
                     Some(('O', u128::try_from(sequence_id).unwrap_or(u128::MAX)))
                 }
+                // An Xfer chunk (Q735) falls on the viewer's own request,
+                // ack or the module's resend, never on an arrival.
+                AvatarPacket::Xfer(chunk) => Some(('X', chunk.agent.as_u128())),
                 // The frame thread's clock decides when a minimap list, a stats
                 // report or a heal tick's send falls (Q572: 1344–1358).
                 // The money answers (Q614, Q615), the sit response (Q198a)
@@ -39859,6 +40054,7 @@ mod tests {
             region_info: crate::region_info::RegionInfoModel::default(),
             terrain: crate::terrain_handshake::TerrainSettings::default(),
             handshake_builder: None,
+            xfer: crate::xfer::XferModule::new(),
             parcel_info: crate::parcels::info::ParcelInfoCache::default(),
             sim_env: test_sim_env(),
             sim_geo: crate::simulator_data::SimulatorGeo::default(),

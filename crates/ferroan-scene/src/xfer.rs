@@ -736,7 +736,9 @@ impl XferModule {
     /// for the readout; this is that readout.
     #[must_use]
     pub fn file_name_of(&self, xfer_id: u64) -> Option<&str> {
-        self.transfers.get(&xfer_id).map(|transfer| transfer.file_name.as_str())
+        self.transfers
+            .get(&xfer_id)
+            .map(|transfer| transfer.file_name.as_str())
     }
 }
 
@@ -883,7 +885,9 @@ impl Transfer {
         // 461-480
         if !self.is_deleted {
             let time_ms = now_ms.saturating_sub(self.last_ack_time_ms);
-            let tout = 5_i64.saturating_mul(self.ping_ms).clamp(TIMEOUT_MIN_MS, TIMEOUT_MAX_MS);
+            let tout = 5_i64
+                .saturating_mul(self.ping_ms)
+                .clamp(TIMEOUT_MIN_MS, TIMEOUT_MAX_MS);
             if time_ms > tout {
                 self.retries += 1;
                 if self.retries > MAX_RETRIES {

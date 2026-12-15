@@ -10,11 +10,11 @@
 //! `crates/ferroan-scene/tests/xfer_fixture.rs`; the wire bytes these chunks
 //! become ride the circuit's own tests in `crates/ferroan-client`.
 
-use std::sync::{Mutex, Arc};
+use std::sync::{Arc, Mutex};
 
 use super::{
-    clamp_ping, i64_to_i32, send_xfer_packet, XferChunk, XferModule, LAST_PACKET_BIT, MAX_FILES,
-    MAX_FILE_BYTES, MAX_NAME_BYTES, MAX_TRANSFERS, PACKET_PAYLOAD,
+    LAST_PACKET_BIT, MAX_FILE_BYTES, MAX_FILES, MAX_NAME_BYTES, MAX_TRANSFERS, PACKET_PAYLOAD,
+    XferChunk, XferModule, clamp_ping, i64_to_i32, send_xfer_packet,
 };
 use uuid::Uuid;
 
@@ -47,7 +47,9 @@ fn refuse_count(limit: &str) -> u64 {
 /// Runs `f` between two readings of one refuse counter and returns the
 /// delta and whatever `f` answered.
 fn bound<T>(limit: &str, f: impl FnOnce() -> T) -> (T, u64) {
-    let _guard = LIMIT_METRICS.lock().unwrap_or_else(|poison| poison.into_inner());
+    let _guard = LIMIT_METRICS
+        .lock()
+        .unwrap_or_else(|poison| poison.into_inner());
     let before = refuse_count(limit);
     let out = f();
     let after = refuse_count(limit);
@@ -91,7 +93,14 @@ fn an_empty_file_is_one_packet_carrying_four_zero_bytes() {
     // framing (`LLClientView.cs` 3011-3027) writes the four total-length
     // bytes alone, so the chunk carries them with a zero length.
     let mut module = module_with("empty", 0);
-    let out = request(&mut module, 7, "empty", DEFAULT_THROTTLE, DEFAULT_PING, T0 + 1);
+    let out = request(
+        &mut module,
+        7,
+        "empty",
+        DEFAULT_THROTTLE,
+        DEFAULT_PING,
+        T0 + 1,
+    );
     let super::RequestOutcome::Started { chunks } = out else {
         panic!("the request should have started, got {out:?}");
     };
@@ -119,7 +128,14 @@ fn a_whole_payload_file_has_one_packet_and_completes_on_the_repeat_ack() {
     let data = file_bytes(PACKET_PAYLOAD as usize);
     let mut module = initialised_module();
     assert!(module.add_new_file("full", data.clone(), T0));
-    let out = request(&mut module, 3, "full", DEFAULT_THROTTLE, DEFAULT_PING, T0 + 1);
+    let out = request(
+        &mut module,
+        3,
+        "full",
+        DEFAULT_THROTTLE,
+        DEFAULT_PING,
+        T0 + 1,
+    );
     let super::RequestOutcome::Started { chunks } = out else {
         panic!("the request should have started");
     };
@@ -142,8 +158,15 @@ fn a_whole_payload_file_has_one_packet_and_completes_on_the_repeat_ack() {
     );
     assert!(module.is_transferring(3), "the transfer is still live");
     let acked = module.ack_packet(3, LAST_PACKET_BIT, T0 + 3);
-    assert_eq!(acked, super::AckOutcome::Complete, "the repeat ack completes");
-    assert!(!module.is_transferring(3), "296-297: removed with the answer");
+    assert_eq!(
+        acked,
+        super::AckOutcome::Complete,
+        "the repeat ack completes"
+    );
+    assert!(
+        !module.is_transferring(3),
+        "296-297: removed with the answer"
+    );
     assert_eq!(
         module.ack_packet(3, LAST_PACKET_BIT, T0 + 4),
         super::AckOutcome::Unknown,
@@ -158,7 +181,14 @@ fn a_partial_file_walks_packet_by_packet_under_acks() {
     // `pkt * PacketPayload` (424).
     let data = file_bytes(2500);
     let mut module = module_with("partial", 2500);
-    let out = request(&mut module, 11, "partial", DEFAULT_THROTTLE, DEFAULT_PING, T0);
+    let out = request(
+        &mut module,
+        11,
+        "partial",
+        DEFAULT_THROTTLE,
+        DEFAULT_PING,
+        T0,
+    );
     let super::RequestOutcome::Started { chunks } = out else {
         panic!("the request should have started");
     };
@@ -184,7 +214,11 @@ fn a_partial_file_walks_packet_by_packet_under_acks() {
     let super::AckOutcome::Sent { chunks } = acked else {
         panic!("ack 1 should send the next packet");
     };
-    assert_eq!(chunks[0].packet, 2 | LAST_PACKET_BIT, "413-417: the last bit");
+    assert_eq!(
+        chunks[0].packet,
+        2 | LAST_PACKET_BIT,
+        "413-417: the last bit"
+    );
     assert_eq!(chunks[0].offset, 2000);
     assert_eq!(chunks[0].len, 500, "327: the remainder");
     assert_eq!(chunks[0].payload(), data[2000..2500].to_vec());
@@ -199,7 +233,10 @@ fn a_partial_file_walks_packet_by_packet_under_acks() {
     let acked = module.ack_packet(11, 2 | LAST_PACKET_BIT, T0 + 4);
     assert_eq!(acked, super::AckOutcome::Complete);
     assert_eq!(module.transfer_count(), 0);
-    assert!(module.file_name_of(11).is_none(), "the readout leaves with it");
+    assert!(
+        module.file_name_of(11).is_none(),
+        "the readout leaves with it"
+    );
 }
 
 #[test]
@@ -237,8 +274,7 @@ fn the_burst_is_the_throttle_times_the_ping_shifted_and_capped() {
         );
         for (position, chunk) in chunks.iter().enumerate() {
             assert_eq!(
-                chunk.packet,
-                position as u32,
+                chunk.packet, position as u32,
                 "case {index}: packets go out in order, none with the high bit"
             );
             assert_eq!(chunk.offset, position * PACKET_PAYLOAD as usize);
@@ -259,7 +295,8 @@ fn a_burst_never_reaches_past_the_last_packet() {
     assert_eq!(chunks.len(), 2);
     assert_eq!(chunks[0].packet, 0);
     assert_eq!(
-        chunks[1].packet, 1 | LAST_PACKET_BIT,
+        chunks[1].packet,
+        1 | LAST_PACKET_BIT,
         "the last packet of a two-packet file carries the bit"
     );
     assert_eq!(chunks[1].len, 500);
@@ -296,7 +333,14 @@ fn an_ack_past_the_last_packet_stalls_the_transfer_until_the_abort() {
     // or by `AbortXfer` (302-312) — the pin's behavior for a viewer that acks
     // numbers it never received, kept as is.
     let mut module = module_with("stalled", 2500);
-    request(&mut module, 13, "stalled", DEFAULT_THROTTLE, DEFAULT_PING, T0);
+    request(
+        &mut module,
+        13,
+        "stalled",
+        DEFAULT_THROTTLE,
+        DEFAULT_PING,
+        T0,
+    );
     for now in [T0 + 1, T0 + 2, T0 + 3, T0 + 4] {
         let acked = module.ack_packet(13, 5, now);
         let super::AckOutcome::Sent { .. } = acked else {
@@ -306,7 +350,10 @@ fn an_ack_past_the_last_packet_stalls_the_transfer_until_the_abort() {
     assert!(module.is_transferring(13));
     assert!(module.abort_xfer(13), "the abort ends it");
     assert!(!module.is_transferring(13));
-    assert!(!module.abort_xfer(13), "302-312: an unknown id answers false");
+    assert!(
+        !module.abort_xfer(13),
+        "302-312: an unknown id answers false"
+    );
 }
 
 #[test]
@@ -317,7 +364,14 @@ fn resends_fire_past_five_ping_times_and_the_fifth_expiry_drops() {
     // and re-sends from `lastAckPacket + 1` — with no ack ever arriving that
     // grows from the first packet each time.
     let mut module = module_with("resend", 2500);
-    request(&mut module, 21, "resend", DEFAULT_THROTTLE, DEFAULT_PING, T0);
+    request(
+        &mut module,
+        21,
+        "resend",
+        DEFAULT_THROTTLE,
+        DEFAULT_PING,
+        T0,
+    );
     // The default readings shift the burst to zero, so the start sent packet
     // 0 alone. The deadline is `T0 + 1000` (the burst's slack) and the
     // timeout is 5 * 20 clamped up to 1000, so the wait must pass
@@ -434,10 +488,19 @@ fn expire_files_gates_at_120_seconds_and_no_reference_reaches_zero() {
     let mut module = module_with("old", 10);
     // `Initialise` (70-71) put the sweep gate at T0 + 210 s, and the gate
     // needs more than 120 s past it before the sweep runs at all.
-    assert!(module.expire_files(T0 + 330_000).is_empty(), "gate exactly shut");
-    assert!(module.expire_files(T0 + 330_001).is_empty(), "the sweep runs");
+    assert!(
+        module.expire_files(T0 + 330_000).is_empty(),
+        "gate exactly shut"
+    );
+    assert!(
+        module.expire_files(T0 + 330_001).is_empty(),
+        "the sweep runs"
+    );
     // The sweep ran at T0 + 330_001: the next gate opens past T0 + 450_001.
-    assert!(module.expire_files(T0 + 450_001).is_empty(), "gate shut again");
+    assert!(
+        module.expire_files(T0 + 450_001).is_empty(),
+        "gate shut again"
+    );
     assert!(module.expire_files(T0 + 450_002).is_empty());
     assert_eq!(module.file_count(), 1, "the file survived every sweep");
 }
@@ -448,13 +511,22 @@ fn on_time_tick_gates_at_750_ms_and_skips_an_idle_region() {
     // last tick; both dictionaries empty advances the gate alone.
     let mut bare = XferModule::new();
     let out = bare.on_time_tick(T0 + 10_000_000);
-    assert!(!out.ran && !out.idle, "an uninitialised module does nothing");
+    assert!(
+        !out.ran && !out.idle,
+        "an uninitialised module does nothing"
+    );
 
     let mut module = initialised_module();
     let out = module.on_time_tick(T0 + 30_750);
-    assert!(!out.ran, "30.75 s is the first tick's floor and not past it");
+    assert!(
+        !out.ran,
+        "30.75 s is the first tick's floor and not past it"
+    );
     let out = module.on_time_tick(T0 + 30_751);
-    assert!(out.ran && out.idle, "the first tick past the floor runs idle");
+    assert!(
+        out.ran && out.idle,
+        "the first tick past the floor runs idle"
+    );
     let out = module.on_time_tick(T0 + 31_000);
     assert!(!out.ran, "the gate moved to T0 + 30751 and 750 is not past");
 
@@ -507,13 +579,31 @@ fn add_new_file_increments_replaces_and_lets_two_requests_share_one_name() {
     assert_eq!(module.refs_of("shared"), Some(1));
     assert!(module.add_new_file("shared", vec![0xBB, 0xCC], T0 + 5));
     assert_eq!(module.refs_of("shared"), Some(2), "162: the increment");
-    let out = request(&mut module, 71, "shared", DEFAULT_THROTTLE, DEFAULT_PING, T0 + 6);
+    let out = request(
+        &mut module,
+        71,
+        "shared",
+        DEFAULT_THROTTLE,
+        DEFAULT_PING,
+        T0 + 6,
+    );
     let super::RequestOutcome::Started { chunks } = out else {
         panic!("the first request starts");
     };
-    assert_eq!(chunks[0].payload(), vec![2, 0, 0, 0, 0xBB, 0xCC], "the new data");
+    assert_eq!(
+        chunks[0].payload(),
+        vec![2, 0, 0, 0, 0xBB, 0xCC],
+        "the new data"
+    );
     assert_eq!(module.refs_of("shared"), Some(1), "219-222: the decrement");
-    let out = request(&mut module, 72, "shared", DEFAULT_THROTTLE, DEFAULT_PING, T0 + 7);
+    let out = request(
+        &mut module,
+        72,
+        "shared",
+        DEFAULT_THROTTLE,
+        DEFAULT_PING,
+        T0 + 7,
+    );
     assert!(matches!(out, super::RequestOutcome::Started { .. }));
     assert!(
         module.refs_of("shared").is_none(),
@@ -552,7 +642,11 @@ fn a_request_for_a_missing_name_reports_not_found_with_the_cut_name() {
     let super::RequestOutcome::NotFound { name } = out else {
         panic!("not found");
     };
-    assert_eq!(name.len(), MAX_NAME_BYTES - 1, "the cut backs off the boundary");
+    assert_eq!(
+        name.len(),
+        MAX_NAME_BYTES - 1,
+        "the cut backs off the boundary"
+    );
     assert!(name.as_bytes().iter().all(|b| *b == b'a'));
     assert_eq!(module.transfer_count(), 0);
 }
@@ -663,9 +757,18 @@ fn the_transfer_bound_refuses_and_leaves_the_file_alone() {
             assert!(module.add_new_file(&format!("t{index}"), vec![index as u8], T0));
         }
         for index in 0..MAX_TRANSFERS {
-            let out =
-                request(&mut module, 1_000 + index as u64, &format!("t{index}"), 18_500, 20, T0);
-            assert!(matches!(out, super::RequestOutcome::Started { .. }), "transfer {index}");
+            let out = request(
+                &mut module,
+                1_000 + index as u64,
+                &format!("t{index}"),
+                18_500,
+                20,
+                T0,
+            );
+            assert!(
+                matches!(out, super::RequestOutcome::Started { .. }),
+                "transfer {index}"
+            );
         }
         assert_eq!(module.transfer_count(), MAX_TRANSFERS);
         // Every registered file was spent by its request, so the table is
@@ -688,7 +791,14 @@ fn the_transfer_bound_refuses_and_leaves_the_file_alone() {
 fn abort_xfer_ends_a_live_transfer_and_misses_an_unknown_id() {
     // 302-312: `done()` runs and the transfer leaves the table.
     let mut module = module_with("abort", 2500);
-    request(&mut module, 111, "abort", DEFAULT_THROTTLE, DEFAULT_PING, T0);
+    request(
+        &mut module,
+        111,
+        "abort",
+        DEFAULT_THROTTLE,
+        DEFAULT_PING,
+        T0,
+    );
     assert!(module.is_transferring(111));
     assert!(module.abort_xfer(111));
     assert!(!module.is_transferring(111));
@@ -699,9 +809,7 @@ fn abort_xfer_ends_a_live_transfer_and_misses_an_unknown_id() {
     request(&mut module, 112, "done", DEFAULT_THROTTLE, DEFAULT_PING, T0);
     assert_eq!(
         module.ack_packet(112, LAST_PACKET_BIT, T0 + 1),
-        super::AckOutcome::Sent {
-            chunks: Vec::new()
-        },
+        super::AckOutcome::Sent { chunks: Vec::new() },
         "the empty file's first ack sends nothing past packet 0"
     );
     assert_eq!(
@@ -783,7 +891,11 @@ fn the_chunk_payload_clips_at_the_buffer_end() {
         data: Arc::from(&b"0123456789"[..]),
         total_len: 10,
     };
-    assert_eq!(chunk.payload(), b"89".to_vec(), "the slice clips at the end");
+    assert_eq!(
+        chunk.payload(),
+        b"89".to_vec(),
+        "the slice clips at the end"
+    );
     let clipped = XferChunk {
         offset: 12,
         ..chunk

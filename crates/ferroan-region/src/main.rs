@@ -542,6 +542,14 @@ async fn serve(mut config: RegionConfig) -> Result<(), RunError> {
                 tracing::warn!("ferroan-region: the simulator grid was not installed: {error}");
             }
         }
+        // Q735: the Xfer download machine's two clocks open with the region,
+        // as the pin's module load does (`XferModule.Initialise` 68-72): the
+        // first tick waits about 30.75 s and the first expiry sweep about
+        // 330 s from here. The post needs no wait — no viewer request arrives
+        // before the frame thread drains it.
+        if let Err(error) = frame.xfer_initialise() {
+            tracing::warn!("ferroan-region: the xfer module was not initialised: {error}");
+        }
     }
     // `Scene.cs` 1105–1118 would install `MaptileStaticUUID` on
     // `RegionSettings.TerrainImageID` here when `GenerateMaptiles` is false.
@@ -2829,6 +2837,19 @@ fn scene_call(frame: &TerrainFrame, agent: Uuid, call: SceneCall) -> SceneAnswer
             position,
             handle,
         })),
+        // Q735's Xfer machine: the circuit decodes the three viewer packets
+        // (`LLClientView.cs` 10348-10370) and posts them; the chunks the
+        // module answers with ride the viewer feed back, so these arms carry
+        // no reply. The request's two readings are the circuit's at arrival,
+        // as the post's doc records.
+        SceneCall::XferRequest {
+            xfer_id,
+            file_name,
+            task_throttle,
+            ping_ms,
+        } => queued(frame.xfer_request(agent, xfer_id, file_name, task_throttle, ping_ms)),
+        SceneCall::XferConfirm { xfer_id, packet } => queued(frame.xfer_confirm(xfer_id, packet)),
+        SceneCall::XferAbort { xfer_id } => queued(frame.xfer_abort(xfer_id)),
     }
 }
 
@@ -3845,6 +3866,14 @@ impl ferroan_client::EntityUpdates for SceneFeed {
                 ferroan_scene::AvatarPacket::TriggeredSound(sound) => {
                     out.push(ferroan_client::AvatarPacket::TriggeredSound(
                         ferroan_client::triggered_sound(&sound),
+                    ));
+                }
+                // The frame's download machine produced the chunk (Q735); the
+                // circuit frames it into the message `SendXferPacket` writes,
+                // plain and not reliable as the pin's hand-built header is.
+                ferroan_scene::AvatarPacket::Xfer(chunk) => {
+                    out.push(ferroan_client::AvatarPacket::Xfer(
+                        ferroan_scene::xfer::send_xfer_packet(&chunk),
                     ));
                 }
             }
@@ -11715,6 +11744,136 @@ mod tests {
         assert_eq!(
             packets_for(other),
             (vec![(stand.animation, 1), (held.animation, 9)], Vec::new())
+        );
+    }
+
+    /// Q735's region-binary path: `scene_call` hands the circuit's three xfer
+    /// posts to the frame, and the `SceneFeed` turns the chunks the frame's
+    /// machine answers with into the wire message. The circuit-side tests
+    /// walk the same machine through their own feed adapter; this one walks
+    /// the production conversion, so a dropped arm in either match fails
+    /// here rather than at a viewer.
+    #[tokio::test]
+    async fn the_xfer_posts_reach_the_viewer_through_scene_call_and_the_feed() {
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let agent = Uuid::from_u128(99);
+        let feed = frame.new_feed();
+        frame
+            .attach(
+                agent,
+                ferroan_scene::ViewerLink {
+                    feed: Arc::clone(&feed),
+                    seeds_sent: Arc::new(true.into()),
+                    circuit_open: Arc::new(true.into()),
+                    look: Arc::new(ferroan_scene::AvatarLook {
+                        first_name: "Test".into(),
+                        last_name: "User".into(),
+                        title: String::new(),
+                        texture: Vec::new(),
+                        visual_params: Vec::new(),
+                        height: 1.8,
+                        hover: 0.0,
+                    }),
+                    teleport_flags: 0,
+                    rights: Default::default(),
+                    viewer_god: false,
+                },
+            )
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        let adapter = SceneFeed {
+            feed,
+            viewer: agent,
+            region_handle: 7,
+            object_animations: Arc::default(),
+            supports_pbr: Arc::default(),
+            viewer_objects_cache: false,
+            events: None,
+        };
+
+        let bytes: Vec<u8> = (0..2_500).map(|i| (i % 251) as u8).collect();
+        frame
+            .xfer_add_file("terrain-ish".to_owned(), bytes.clone())
+            .unwrap();
+        frame.frames().unwrap().wait().await.unwrap();
+
+        // The request answers applied, and the start packet rides the feed.
+        let reply = scene_call(
+            &frame,
+            agent,
+            SceneCall::XferRequest {
+                xfer_id: 100,
+                file_name: "terrain-ish".to_owned(),
+                task_throttle: 18_500,
+                ping_ms: 20,
+            },
+        )
+        .reply()
+        .await
+        .unwrap();
+        assert!(matches!(reply, SceneReply::Applied));
+        frame.frames().unwrap().wait().await.unwrap();
+        let packets = adapter.take_avatar_packets(usize::MAX);
+        assert_eq!(packets.len(), 1, "the stop-and-wait start burst");
+        let ferroan_client::AvatarPacket::Xfer(message) = &packets[0] else {
+            panic!("an xfer chunk");
+        };
+        assert_eq!(message.xfer_id.id, 100);
+        assert_eq!(message.xfer_id.packet, 0);
+        assert_eq!(
+            message.data_packet.data,
+            [&2_500_u32.to_le_bytes(), &bytes[0..1_000]].concat(),
+            "the first packet carries the total length"
+        );
+
+        // The confirm walks the next packet out the same way.
+        let reply = scene_call(
+            &frame,
+            agent,
+            SceneCall::XferConfirm {
+                xfer_id: 100,
+                packet: 0,
+            },
+        )
+        .reply()
+        .await
+        .unwrap();
+        assert!(matches!(reply, SceneReply::Applied));
+        frame.frames().unwrap().wait().await.unwrap();
+        let packets = adapter.take_avatar_packets(usize::MAX);
+        assert_eq!(packets.len(), 1);
+        let ferroan_client::AvatarPacket::Xfer(message) = &packets[0] else {
+            panic!("an xfer chunk");
+        };
+        assert_eq!(message.xfer_id.id, 100);
+        assert_eq!(message.xfer_id.packet, 1);
+        assert_eq!(message.data_packet.data, bytes[1_000..2_000].to_vec());
+
+        // The abort ends the transfer: the ack that follows finds nothing
+        // and nothing rides the feed.
+        let reply = scene_call(&frame, agent, SceneCall::XferAbort { xfer_id: 100 })
+            .reply()
+            .await
+            .unwrap();
+        assert!(matches!(reply, SceneReply::Applied));
+        let reply = scene_call(
+            &frame,
+            agent,
+            SceneCall::XferConfirm {
+                xfer_id: 100,
+                packet: 1,
+            },
+        )
+        .reply()
+        .await
+        .unwrap();
+        assert!(matches!(reply, SceneReply::Applied));
+        frame.frames().unwrap().wait().await.unwrap();
+        assert!(
+            adapter.take_avatar_packets(usize::MAX).is_empty(),
+            "the aborted transfer sends nothing"
         );
     }
 
