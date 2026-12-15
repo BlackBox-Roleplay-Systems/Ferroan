@@ -106,6 +106,7 @@ mod estate_store;
 pub mod features;
 mod frame;
 mod gltf;
+pub mod grid_info;
 pub mod health;
 mod height;
 pub mod iar;
@@ -116,10 +117,12 @@ mod keyframe;
 pub mod land_id;
 mod link;
 pub mod linkset_store;
+pub mod map_refresh;
 pub mod media_write;
 mod merge;
 pub mod money;
 mod motion;
+pub mod notecard;
 pub mod npc;
 pub mod oar;
 pub mod oar_owners;
@@ -153,6 +156,7 @@ mod sky;
 pub mod sound;
 mod store;
 mod stored_scene;
+pub mod terrain_handshake;
 mod viewer_cache;
 mod viewer_environment;
 pub use stored_scene::{
@@ -207,6 +211,7 @@ pub use estate::{
 pub use estate_store::{EstateBan, StoredEstate, link_region, load_estate, write_estate};
 pub use ferroan_physics::CameraReply;
 pub use region_info::{EstateInfo, RegionInfoModel, RegionInfoSettings, RegionInfoWrite};
+pub use terrain_handshake::{HandshakeBuilder, TerrainApplied, TerrainSettings, TerrainWrite};
 // The frame's script-thread types cross to the region walk through the
 // scene's own API (`RegionScriptOutcome`), so the walk names them here and
 // the engine stays linked through the scene alone (P4.17, D123). The frame's
@@ -290,9 +295,9 @@ pub use take::{
 pub use viewer_environment::ViewerEnvironment;
 pub use walk::AVATAR_SIZE_Z;
 pub use water::WaterData;
-pub use xml::blank_part;
 pub use xml::{
     CreatorNames, ObjectXmlOptions, from_coalesced_xml, from_coalesced_xml_data, from_original_xml,
     from_xml2, to_coalesced_xml, to_original_xml, to_original_xml_in_region, to_xml2,
     to_xml2_in_region, to_xml2_in_region_with, to_xml2_with,
 };
+pub use xml::{blank_item, blank_part};

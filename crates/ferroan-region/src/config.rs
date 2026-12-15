@@ -337,6 +337,13 @@ pub struct RegionConfig {
     /// or `true`/`false` stops startup, as the pin's `GetInt`/`GetBoolean`
     /// throwing out of `Initialise` does.
     pub npc: ferroan_scene::npc::NpcModuleConfig,
+    /// The `[Map]`/`[Startup]` `WorldMapModule` key (Q740): whether the pin's
+    /// world map module registers `IWorldMapModule` on the scene, which the
+    /// `refreshmapvisibility` estate command's first check reads
+    /// (`LLClientView.cs` 11293). The default is the shipped region — the key
+    /// commented out at `RegionServerDefaults.ini` 503, so it resolves to its
+    /// `"WorldMap"` default and the module registers.
+    pub world_map_module: ferroan_scene::map_refresh::WorldMapModule,
     /// Region store for prims. `[SimulationDataStore]` replaces
     /// `[DatabaseService]` when its key is present. SQLite, MySQL and
     /// PostgreSQL providers are kept. A null provider leaves this empty.
@@ -765,6 +772,7 @@ impl RegionConfig {
             grid_economy_url,
             agent_capacity: agent_capacity(regions, name)?,
             npc: npc_config(server)?,
+            world_map_module: world_map_module(server),
             object_store: object_store(server),
             udp_capture: server
                 .get("ClientStack.LindenUDP", "CaptureFile")
@@ -1295,6 +1303,37 @@ fn npc_config(server: &Config) -> Result<ferroan_scene::npc::NpcModuleConfig, Re
         config.max_npcs_per_scene = npc_int(server)?;
     }
     Ok(config)
+}
+
+/// The `[Map]`/`[Startup]` `WorldMapModule` key (Q740): whether the pin's
+/// world map module registers `IWorldMapModule` on the scene.
+///
+/// `Util.GetConfigVarFromSections` visits `Map`, then `Startup`; the latter
+/// overwrites any value found before it, an explicitly empty value included
+/// (`Util.cs` 2154–2173). Each visited section reads the key with the value
+/// resolved so far as its own default, so a section present without the key
+/// changes nothing: `[Map]`'s value stands, and with no key in either section
+/// the original default stands — the fixture's `startup-present-map-none` and
+/// `startup-present-no-map` rows measure the layered RegionServer.ini shape,
+/// a `[Startup]` section carrying another key and none of `WorldMapModule`.
+/// `WorldMapModule.Initialise` enables the module when
+/// the resolved key is `"WorldMap"` — the key's own default, so an absent key
+/// registers the module (`WorldMapModule.cs` 140–153) — and
+/// `HGWorldMapModule.Initialise` enables the hypergrid subclass when it is
+/// `"HGWorldMap"` (`HGWorldMapModule.cs` 55–64). Both register the interface
+/// through `AddRegion` (`WorldMapModule.cs` 156–181, the inherited
+/// `HGWorldMapModule.cs` 83–88), which is what the `refreshmapvisibility`
+/// case's `RequestModuleInterface<IWorldMapModule>()` finds
+/// (`LLClientView.cs` 11293); any other value — `""` included — registers
+/// neither, and the case answers its missing-module alert. The comparison is
+/// the pin's string `==`: exact, case-sensitive, and the quoted forms the
+/// ini parser strips arrive unquoted, as Nini delivers them.
+fn world_map_module(server: &Config) -> ferroan_scene::map_refresh::WorldMapModule {
+    let key = server
+        .get("Startup", "WorldMapModule")
+        .or_else(|| server.get("Map", "WorldMapModule"))
+        .unwrap_or("WorldMap");
+    ferroan_scene::map_refresh::WorldMapModule::new(key == "WorldMap" || key == "HGWorldMap")
 }
 
 /// Nini `GetInt` over `[NPC] MaxNumberNPCsPerScene`: absent keeps the field
@@ -3258,6 +3297,71 @@ mod tests {
         assert_eq!(seen, 15, "every recorded value shape was replayed");
     }
 
+    /// The `[Map]`/`[Startup]` `WorldMapModule` key (Q740): the registration
+    /// the `refreshmapvisibility` case's `RequestModuleInterface<IWorldMapModule>()`
+    /// finds, replayed off the pin. The fixture's `mapkey` rows run the
+    /// pin's own `WorldMapModule.Initialise` (WorldMapModule.cs 138-153) and
+    /// `HGWorldMapModule.Initialise` (HGWorldMapModule.cs 55-64) over Nini
+    /// configs and record both instances' `m_Enabled` — the flag
+    /// `AddRegion`'s registration gate (WorldMapModule.cs 156-181, the
+    /// inherited HGWorldMapModule.cs 83-88) reads. The stock plugin
+    /// registration loads both classes (PluginRegistration.cs 157/159), and
+    /// the resolver above enables on either word, so every recorded row is
+    /// asserted as `base || hg`. The rows carry the absent-key default the
+    /// shipped region resolves (`RegionServerDefaults.ini` 503 leaves the
+    /// key commented out), the two enabling words, the empty, `None` and
+    /// case-mismatched values — the pin's string `==` is exact — and the
+    /// three section-overwrite shapes `Util.GetConfigVarFromSections`
+    /// (Util.cs 2154-2173) decides, an explicitly empty value included.
+    #[test]
+    fn the_world_map_module_key_registers_the_module_it_names() {
+        let recording = include_str!("../../../fixtures/map-refresh/cases.txt");
+        let mut rows = 0;
+        for line in recording.lines().filter(|line| line.starts_with("mapkey ")) {
+            let rest = &line["mapkey ".len()..];
+            let name = rest.split_whitespace().next().unwrap_or_default();
+            let field = |key: &str| {
+                rest.split_whitespace()
+                    .find_map(|word| word.strip_prefix(key))
+                    .unwrap_or_else(|| panic!("{name}: the row has no {key} field"))
+            };
+            let flag = |value: &str, key: &str| match value {
+                "true" => true,
+                "false" => false,
+                other => panic!("{name}: {key} is {other:?}"),
+            };
+            let (map, startup) = (field("map="), field("startup="));
+            let (base, hg) = (flag(field("base="), "base="), flag(field("hg="), "hg="));
+
+            let mut server = server();
+            if map != "-" {
+                server.set("Map", "WorldMapModule", map);
+            }
+            if startup != "-" {
+                server.set("Startup", "WorldMapModule", startup);
+            }
+            // The layered-ini rows: a [Startup] section present without the
+            // key, carrying another key instead.
+            if let Some(other) = rest
+                .split_whitespace()
+                .find_map(|word| word.strip_prefix("startup-other="))
+            {
+                let (key, value) = other
+                    .split_once('=')
+                    .unwrap_or_else(|| panic!("{name}: startup-other is not key=value"));
+                server.set("Startup", key, value);
+            }
+            let config = RegionConfig::from_configs(&server, &regions()).unwrap();
+            assert_eq!(
+                config.world_map_module.enabled(),
+                base || hg,
+                "{name}: [Map]={map:?} [Startup]={startup:?} (base={base}, hg={hg})"
+            );
+            rows += 1;
+        }
+        assert_eq!(rows, 13, "the fixture's mapkey rows");
+    }
+
     #[test]
     fn stored_prim_collisions_follow_startup_and_default_to_enabled() {
         let mut server = server();
@@ -3540,6 +3644,61 @@ mod tests {
         assert_eq!(region.udp_bind, "127.0.0.1:9100".parse().unwrap());
         assert_eq!(region.server_uri, "http://127.0.0.1:9100/");
         assert_eq!(region.size, [256, 256]);
+    }
+
+    /// `RegionConfig::handle()` against the capture: the fixture records the
+    /// pin's own `RegionInfo.RegionHandle` beside the world locs the oracle
+    /// configured — `Util.UIntsToLong(WorldLocX, WorldLocY)`, `(X << 32) | Y`
+    /// (`Util.cs` 398-401, `RegionInfo.cs` 427-430) — and the pin's production
+    /// region reaches those world locs through the `RegionLocX`/`RegionLocY`
+    /// setters, which multiply the configured map coordinates by 256
+    /// (`RegionInfo.cs` 399-411). A config at `Location = world loc / 256`
+    /// must therefore advertise exactly the recorded handle: a packer that
+    /// swapped the halves, or that dropped or doubled the `* 256`, answers a
+    /// handle no recorded case carries, and the handshake and the parcel-info
+    /// reply would disagree with the pin while every literal-only test stayed
+    /// green — the literal above restates this formula, and only the recording
+    /// says the formula is the pin's.
+    #[test]
+    fn the_advertised_handle_is_the_packing_of_the_recorded_world_locs() {
+        let text = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../fixtures/parcel-info/observations.json"),
+        )
+        .expect("the fixture reads");
+        let fixture: serde_json::Value = serde_json::from_str(&text).expect("the fixture parses");
+        let mut checked = 0;
+        for case in fixture["cases"].as_array().expect("the cases") {
+            let input = &case["input"];
+            let world_x = input["worldLocX"].as_u64().expect("the world X");
+            let world_y = input["worldLocY"].as_u64().expect("the world Y");
+            let recorded = case["observed"]["regionHandle"]
+                .as_str()
+                .expect("the recorded handle")
+                .parse::<u64>()
+                .expect("the recorded handle parses");
+            // The pin's world locs sit on 256 m grid points — the setters
+            // multiply the map coordinates by `Constants.RegionSize` — so the
+            // configured location is the world loc over 256.
+            assert_eq!(world_x % 256, 0, "the world X is on a grid point");
+            assert_eq!(world_y % 256, 0, "the world Y is on a grid point");
+            let mut regions = regions();
+            regions.set(
+                "Ferroan Test",
+                "Location",
+                &format!("{},{}", world_x / 256, world_y / 256),
+            );
+            let config = RegionConfig::from_configs(&server(), &regions).unwrap();
+            assert_eq!(
+                config.handle(),
+                recorded,
+                "the case's recorded handle is the config's packing"
+            );
+            checked += 1;
+        }
+        // Every case the fixture carries: the floor catches a lost case the
+        // way the replay's does.
+        assert!(checked >= 38, "only {checked} cases checked");
     }
 
     #[test]

@@ -168,8 +168,9 @@ pub fn grid_mysql_cross() -> ExitCode {
 }
 
 /// Record or verify the `POST /grid` replies of the pinned `GridService` and
-/// `GridServerPostHandler` on the Null and MySQL providers, then replay the
-/// recorded replies through the Rust handler.
+/// `GridServerPostHandler` on the Null and MySQL providers, the grid info
+/// surface of the pinned `GridInfoHandlers`, then replay the recorded replies
+/// through the Rust handler and the Rust status router.
 ///
 /// The MySQL connection string defaults to the containers
 /// `cargo xtask schema servers` uses; a value already in the environment wins.
@@ -212,32 +213,41 @@ pub fn grid_service(writing: bool) -> ExitCode {
         }
     }
 
-    let mut command = Command::new("cargo");
-    command
-        .current_dir(&root)
-        .env("FERROAN_REGIONS_ADO_MYSQL", &ado)
-        .args([
-            "test",
-            "--no-fail-fast",
-            "-p",
-            "ferroan-services",
-            "--test",
-            "grid_service",
-            "--",
-            "--nocapture",
-        ]);
-    println!("$ cargo test --no-fail-fast -p ferroan-services --test grid_service");
-    match command.status() {
-        Ok(status) if status.success() => ExitCode::SUCCESS,
-        Ok(status) => {
-            eprintln!("grid: service replay exited with {status}");
-            ExitCode::FAILURE
-        }
-        Err(error) => {
-            eprintln!("grid: could not run cargo: {error}");
-            ExitCode::FAILURE
+    // The `/grid` replay drives the recorded handler and console steps; the
+    // `gridinfo.json` replay (written by both oracle runs above, backend
+    // independent) drives the status router.
+    for (package, target) in [
+        ("ferroan-services", "grid_service"),
+        ("ferroan-robust", "grid_info"),
+    ] {
+        let mut command = Command::new("cargo");
+        command
+            .current_dir(&root)
+            .env("FERROAN_REGIONS_ADO_MYSQL", &ado)
+            .args([
+                "test",
+                "--no-fail-fast",
+                "-p",
+                package,
+                "--test",
+                target,
+                "--",
+                "--nocapture",
+            ]);
+        println!("$ cargo test --no-fail-fast -p {package} --test {target}");
+        match command.status() {
+            Ok(status) if status.success() => {}
+            Ok(status) => {
+                eprintln!("grid: {package} {target} replay exited with {status}");
+                return ExitCode::FAILURE;
+            }
+            Err(error) => {
+                eprintln!("grid: could not run cargo: {error}");
+                return ExitCode::FAILURE;
+            }
         }
     }
+    ExitCode::SUCCESS
 }
 
 /// The same cross-read against the pinned PostgreSQL plugin: Rust writes
@@ -621,6 +631,41 @@ pub fn experience_reply(writing: bool) -> ExitCode {
             ("experience-reply", "replies.json", None),
             ("experience-whitespace", "whitespace.json", None),
         ],
+    )
+}
+
+/// Record or check the region client's seven key-value calls (Q642, P5.53):
+/// the pinned `ExperienceServicesConnector`'s 317–519 methods run against the
+/// pinned experience service over MySQL through the recording handler, so the
+/// fixture keeps each posted `METHOD=accesskvdatabase` form, the service's
+/// reply bytes and the connector's own return value. A second capture and not
+/// more cases in `connector.json`, because Q641's case count and byte size are
+/// quoted in five documents. Skips when `FERROAN_EXPERIENCE_ADO_MYSQL` is
+/// unset, as the other two experience legs do.
+pub fn experience_connector_kv(writing: bool) -> ExitCode {
+    service_http(
+        &EXPERIENCE_SERVICE,
+        writing,
+        &[(
+            "experience-connector-kv",
+            "connector-kv.json",
+            Some("FERROAN_EXPERIENCE_ADO_MYSQL"),
+        )],
+    )
+}
+
+/// Record or check the same seven calls' parse acceptance over hand-made
+/// replies (Q642, P5.53): the ordinal `== "success"` compare at 335, 448 and
+/// 506, the `ContainsKey("value")` guard at 337, `int.Parse` of the count at
+/// 452 and 510, `GetKeys` taking every value of the reply at 480–482, the
+/// writes' `error` fallback at 373, 402 and 428, and the empty reply each
+/// method's own test answers. No store and no service starts, so this leg
+/// always runs and needs no `FERROAN_EXPERIENCE_ADO_MYSQL`.
+pub fn experience_reply_kv(writing: bool) -> ExitCode {
+    service_http(
+        &EXPERIENCE_SERVICE,
+        writing,
+        &[("experience-reply-kv", "replies-kv.json", None)],
     )
 }
 

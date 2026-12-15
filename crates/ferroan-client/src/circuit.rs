@@ -102,8 +102,8 @@ use ferroan_protocol::msgs::{
     MultipleObjectUpdate, ObjectAdd, ObjectBuy, ObjectClickAction, ObjectDelink, ObjectDescription,
     ObjectDeselect, ObjectDuplicate, ObjectExtraParams, ObjectFlagUpdate, ObjectImage, ObjectLink,
     ObjectMaterial, ObjectName, ObjectPermissions, ObjectSaleInfo, ObjectSelect, ObjectShape,
-    PacketAck, ParcelOverlay, ParcelPropertiesRequest, ParcelPropertiesUpdate, ParcelReturnObjects,
-    ParcelSetOtherCleanTime, RegionHandshakeReply, RequestMultipleObjects,
+    PacketAck, ParcelInfoRequest, ParcelOverlay, ParcelPropertiesRequest, ParcelPropertiesUpdate,
+    ParcelReturnObjects, ParcelSetOtherCleanTime, RegionHandshakeReply, RequestMultipleObjects,
     RequestObjectPropertiesFamily, RequestPayPrice, RezObject, SetAlwaysRun, SoundTrigger,
     StartPingCheck, TeleportLocal, TeleportLocationRequest, UUIDNameRequest, UseCircuitCode,
     logout_reply, packet_ack, start_ping_check,
@@ -451,6 +451,12 @@ pub enum SceneCall {
     /// `ParcelSetOtherCleanTime` (Q647). One post, no answer. The general id
     /// check already covered the agent and the session.
     ParcelSetOtherCleanTime { local_id: i32, seconds: i32 },
+    /// `ParcelInfoRequest` (Q701b). The requested parcel id, the one field
+    /// `HandleParcelInfoRequest` reads (`LLClientView.cs` 10828-10836); the
+    /// general id check already covered the agent and the session, and the
+    /// answer is the `ParcelInfoReply` on the agent's feed. One post, no
+    /// answer.
+    ParcelInfoRequest(Uuid),
     /// `ParcelReturnObjects` (Q657): the parcel's local id and the packet's
     /// return type, the owner list and the task id list in packet order.
     /// `HandleParcelReturnObjects` (`LLClientView.cs` 10975-10990) reads all
@@ -527,6 +533,23 @@ pub enum SceneCall {
     /// post, no answer. The region gates it, writes the settings, stores the
     /// row and fans the packet out; a refused post waits on nothing.
     SetRegionInfo(crate::estate_owner_message::SetRegionInfoMessage),
+    /// `EstateOwnerMessage` with the method `texturedetail` (Q621), one post
+    /// per packet carrying every parameter block the pin's `foreach`
+    /// (LLClientView.cs 11059–11070) converted, in order. The region gates the
+    /// post, reads the requesting viewer's terrain-PBR flag and writes each
+    /// block; an empty post is never made, because the pin's walk fires no
+    /// event for no blocks.
+    SetTerrainTextures(Vec<crate::estate_owner_message::TerrainTextureMessage>),
+    /// `EstateOwnerMessage` with the method `textureheights` (Q621), the same
+    /// shape for 11077–11089.
+    SetTerrainHeights(Vec<crate::estate_owner_message::TerrainHeightsMessage>),
+    /// `EstateOwnerMessage` with the method `refreshmapvisibility`
+    /// (LLClientView.cs 11290–11316), which reads no field of the packet
+    /// beyond the method name. One post, no answer. The region gates it on
+    /// the estate command, then the frame runs the world map module check,
+    /// the shared two-minute cooldown and the regeneration, answering with
+    /// the case's alert to this client; a refused post waits on nothing.
+    RefreshMapVisibility,
     /// A viewer's `SoundTrigger`. `HandleSoundTrigger`
     /// (`LLClientView.cs` 9516–9525) reads the packet's `SoundID`, `Gain`,
     /// `Position` and `Handle`, and substitutes the circuit's own agent id for
@@ -1444,6 +1467,16 @@ impl State {
                     stamped.agent_data.session_id = self.viewer_session;
                     encode_payload(&stamped)?
                 }
+                // `SendRegionHandshake` (Q621) writes the same packet the
+                // login send does, from `RegionHandshakeHeader`
+                // (`LLClientView.cs` 921–927: reliable and zero-coded, id 148)
+                // and `m_udpServer.SendUDPPacket` at 1049, so
+                // `encode_payload`'s two rules give the wire's bytes. The
+                // packet carries no `AgentData`, so there is no session to
+                // stamp. The pin's throttle category is `Unknown`, which this
+                // circuit does not model; the task outbox carries it as it
+                // carries `CreateUpdate` and `BulkUpdate` (Q213, Q683).
+                AvatarPacket::RegionHandshake(packet) => encode_payload(packet.as_ref())?,
                 // `SendHealth` writes the `HealthMessage` through `OutPacket`,
                 // which is reliable, and the template declares it zerocoded.
                 AvatarPacket::Health(health) => {
@@ -1478,6 +1511,13 @@ impl State {
                     message.parcel_data.data = data.to_vec();
                     encode_payload(&message)?
                 }
+                // `SendParcelInfo` writes the reply through `OutPacket` on
+                // the land category (`LLClientView.cs` 3868), which is
+                // reliable, and the template marks packet 55 `Zerocoded`, so
+                // `encode_payload`'s two default rules both apply as written.
+                // The category deviation is `ParcelOverlay`'s: the avatar
+                // outbox carries it.
+                AvatarPacket::ParcelInfoReply(packet) => encode_payload(packet.as_ref())?,
                 // `SendTriggeredSound` is `OutPacket` on the task category, and
                 // the generated `SoundTriggerPacket` sets `Header.Reliable`
                 // while leaving `Zerocoded` clear, so `encode_payload`'s
@@ -2425,6 +2465,17 @@ impl State {
                     },
                 );
             }
+        } else if packet.id == ParcelInfoRequest::ID {
+            // HandleParcelInfoRequest reads only `Data.ParcelID`
+            // (`LLClientView.cs` 10828-10836); NeedValidateIDs already
+            // covered the agent and the session. The handler's answer is the
+            // `ParcelInfoReply` on the agent's feed, not a return here.
+            if let Ok(request) = packet.decode::<ParcelInfoRequest>() {
+                self.post_scene(
+                    expect.agent_id,
+                    SceneCall::ParcelInfoRequest(request.data.parcel_id),
+                );
+            }
         } else if packet.id == ParcelReturnObjects::ID {
             // HandleParcelReturnObjects (LLClientView.cs 10975-10990) reads
             // the packet's own ids and checks no AgentData id; the general
@@ -2962,12 +3013,13 @@ impl State {
                 self.request_agent_data_update(expect, &request)?;
             }
         } else if packet.id == EstateOwnerMessage::ID {
-            // `HandleEstateOwnerMessage` (LLClientView.cs 11017–11042) reads
-            // the method name and, for `setregioninfo`, gates on
+            // `HandleEstateOwnerMessage` (LLClientView.cs 11017–11341) reads
+            // the method name and switches on it. `setregioninfo` gates on
             // `CanIssueEstateCommand` and converts the nine parameter blocks
-            // into the `SetEstateFlagsRequest` arguments. The conversion runs
-            // here, as the pin runs it inside the client stack; the gate runs
-            // on the region side, where the staff state lives, and a gate
+            // into the `SetEstateFlagsRequest` arguments; `refreshmapvisibility`
+            // (11290–11316, Q740) reads nothing beyond the name. The decoding
+            // runs here, as the pin runs it inside the client stack; the gates
+            // run on the region side, where the staff state lives, and a gate
             // failure is silent — no alert, no write — exactly as a post the
             // region refuses. The packet's ids already matched this circuit:
             // `valid_packet_ids` ran first, as the pin's `NeedValidateIDs`
@@ -2975,13 +3027,32 @@ impl State {
             // method the pin does not act on, fewer than nine parameter
             // blocks, or a conversion that throws posts nothing: the pin's
             // job queue logs the exception and continues (JobEngine.cs
-            // 246–250) and the connection lives. The other method names
-            // (`getinfo`, the estate terrain and access cases) are later
-            // rows.
-            if let Ok(message) = packet.decode::<EstateOwnerMessage>()
-                && let Some(write) = crate::estate_owner_message::set_region_info(&message)
-            {
-                self.post_scene(expect.agent_id, SceneCall::SetRegionInfo(write));
+            // 246–250) and the connection lives, and the switch's `default`
+            // (11329–11341) logs an unknown method and answers nothing.
+            // `texturecommit` (11092–11094) is Q623 and `setregionterrain`
+            // (11095+) is Q622; `getinfo` and the access cases are later rows.
+            if let Ok(message) = packet.decode::<EstateOwnerMessage>() {
+                if let Some(write) = crate::estate_owner_message::set_region_info(&message) {
+                    self.post_scene(expect.agent_id, SceneCall::SetRegionInfo(write));
+                }
+                // Q621: the two terrain methods walk every parameter block and
+                // fire one event per block (11056–11073 and 11074–11091), so
+                // one packet posts one call carrying the converted prefix. A
+                // packet with no block that converts posts nothing, as the
+                // pin's walk fires no event.
+                if let Some(textures) = crate::estate_owner_message::terrain_textures(&message)
+                    && !textures.is_empty()
+                {
+                    self.post_scene(expect.agent_id, SceneCall::SetTerrainTextures(textures));
+                }
+                if let Some(heights) = crate::estate_owner_message::terrain_heights(&message)
+                    && !heights.is_empty()
+                {
+                    self.post_scene(expect.agent_id, SceneCall::SetTerrainHeights(heights));
+                }
+                if crate::estate_owner_message::refresh_map_visibility(&message) {
+                    self.post_scene(expect.agent_id, SceneCall::RefreshMapVisibility);
+                }
             }
         } else if packet.id == UseCircuitCode::ID {
             if let Ok(code) = packet.decode::<UseCircuitCode>()
@@ -5843,6 +5914,7 @@ mod tests {
                 | SceneCall::ObjectBuy { .. }
                 | SceneCall::ParcelPropertiesUpdate { .. }
                 | SceneCall::ParcelSetOtherCleanTime { .. }
+                | SceneCall::ParcelInfoRequest(_)
                 | SceneCall::ParcelReturnObjects { .. }
                 | SceneCall::ObjectDeselect(_)
                 | SceneCall::MultipleObjectUpdate(_)
@@ -5858,6 +5930,9 @@ mod tests {
                 | SceneCall::AgentSit
                 | SceneCall::ObjectDuplicate { .. }
                 | SceneCall::SetRegionInfo(_)
+                | SceneCall::SetTerrainTextures(_)
+                | SceneCall::SetTerrainHeights(_)
+                | SceneCall::RefreshMapVisibility
                 | SceneCall::SoundTrigger { .. } => Ok(SceneReply::Applied),
                 SceneCall::AgentDataUpdateRequest => Ok(SceneReply::Missing),
                 SceneCall::Departure => Ok(SceneReply::Departure(crate::circuit::SceneDeparture {

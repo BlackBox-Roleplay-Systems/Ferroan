@@ -120,20 +120,20 @@ use std::time::{Duration, Instant};
 
 use ferroan_diag::{
     Action, Hit, Kind, SCRIPT_CHAT_BYTES, SCRIPT_CHAT_NAME, SCRIPT_CHUNK_BYTES,
-    SCRIPT_COMMAND_QUEUE, SCRIPT_MIN_DELAY_EVENTS, SCRIPT_OBJECT_POST_DETECT,
-    SCRIPT_PERMS_SESSIONS, SCRIPT_POSTED_EVENTS, SCRIPT_REGION_HELD, SCRIPT_REGION_PUMP_DRIVES,
-    SCRIPT_REGION_PUMP_PASSES, SCRIPT_REGION_START_SLICES, SCRIPT_REMOTE_DATA_POST, SCRIPT_REZZED,
-    SCRIPT_RUN_QUEUE, SCRIPT_SLEEP_HEAP, SCRIPT_SNAPSHOT_BYTES, SCRIPT_THREAD_MAILBOX, drop_bound,
-    hit, refuse,
+    SCRIPT_COMMAND_QUEUE, SCRIPT_DATASERVER_POST, SCRIPT_MIN_DELAY_EVENTS,
+    SCRIPT_OBJECT_POST_DETECT, SCRIPT_PERMS_SESSIONS, SCRIPT_POSTED_EVENTS, SCRIPT_REGION_HELD,
+    SCRIPT_REGION_PUMP_DRIVES, SCRIPT_REGION_PUMP_PASSES, SCRIPT_REGION_START_SLICES,
+    SCRIPT_REMOTE_DATA_POST, SCRIPT_REZZED, SCRIPT_RUN_QUEUE, SCRIPT_SLEEP_HEAP,
+    SCRIPT_SNAPSHOT_BYTES, SCRIPT_THREAD_MAILBOX, drop_bound, hit, refuse,
 };
 use uuid::Uuid;
 
 use crate::detect::DetectVars;
 use crate::events::{
-    EVENT_QUEUE_DEPTH, EventQueue, ListenPost, ObjectEvent, ObjectPost, POST_DATA_BYTES,
-    POST_DETECT_KEY_BYTES, POST_DETECT_NAME_BYTES, POST_DETECT_RECORDS, POST_KEY_BYTES,
-    POST_MESSAGE_BYTES, POST_NAME_BYTES, PostRef, Posted, PostedEvent, PostedQueue, RemoteDataPost,
-    SessionPost,
+    DataserverPost, EVENT_QUEUE_DEPTH, EventQueue, ListenPost, ObjectEvent, ObjectPost,
+    POST_DATA_BYTES, POST_DATASERVER_BYTES, POST_DETECT_KEY_BYTES, POST_DETECT_NAME_BYTES,
+    POST_DETECT_RECORDS, POST_KEY_BYTES, POST_MESSAGE_BYTES, POST_NAME_BYTES, PostRef, Posted,
+    PostedEvent, PostedQueue, RemoteDataPost, SessionPost,
 };
 use crate::executor::{
     self, CHUNK_BYTES, ExecError, Executor, HeadOutcome, HostSay, HostScriptRun, MemoryFault,
@@ -778,6 +778,28 @@ enum Command {
     PostedEvents {
         item: Uuid,
         reply: Sender<Option<PostedEvents>>,
+    },
+    /// Post one `dataserver` event to the held region-start session `item`
+    /// (Q375's fetch-answer seam: the region's notecard fan-out posts the
+    /// answer to every script of the prim once its fetch lands). Like
+    /// `PostRemoteData` this carries no reply and is never blocked on, and
+    /// an item the thread does not hold is dropped, as the pin's
+    /// `PostScriptEvent` answers false when the item is not registered and
+    /// the fan-out moves on (`PhloxEngine.cs` 2155-2163).
+    PostDataserver {
+        item: Uuid,
+        post: DataserverPost,
+    },
+    /// Hand the held region-start session `item` one DEBUG_CHANNEL say the
+    /// frame owes it outside a call (Q375's fetch-failure shout: the pin's
+    /// `ShoutError` on the thread pool's own thread, `LSLSystemAPI.cs`
+    /// 426, 437 — no pause, no event). The text arrives already cut and
+    /// prefixed as the pin's `ShoutError` cuts and prefixes it. Like
+    /// `PostRemoteData` this carries no reply and is never blocked on, and
+    /// an item the thread does not hold is dropped, as its event was.
+    PostShout {
+        item: Uuid,
+        text: String,
     },
     /// The timer state of the held region-start session `item`, if it is
     /// held (P4.6's observation seam: the recording's engine read-backs).
@@ -1919,7 +1941,19 @@ fn object_post(
     Ok(())
 }
 
-/// The clock ticks one engine sleep of seconds makes, whole milliseconds up.
+/// The clock ticks one engine sleep of seconds makes, in whole
+/// milliseconds — rounded, not counted up. The engine's sleep field is
+/// float seconds and the host's sleeps write integer milliseconds through
+/// it (`ms / 1000.0f`), so the float's own error lands four of the row's
+/// five pause values a hair above their exact reading: 100 ms comes back
+/// as 100.000001490, 50 ms as 50.000000745, 25 ms as 25.000000373 and
+/// 1 ms as 1.000000047, while 15 ms comes back as 14.999999665 — all five
+/// measured. The pin's `ScriptSleep` adds the exact integer to `NextWakeup`
+/// (`LSLSystemAPI.cs` 248 at Pin10), so the round recovers the millisecond
+/// the host wrote for every value the rows carry; the ceil would over-tick
+/// the four that land above by one — the 1 ms pause to 2. A raw `llSleep`
+/// fraction the pin truncates (`(int)(sec * 1000)`, 2824) rounds the same
+/// way for every value its recordings hold.
 fn sleep_ms(sleep: f32) -> u64 {
     let millis = f64::from(sleep) * 1000.0;
     if !millis.is_finite() || millis <= 0.0 {
@@ -1927,7 +1961,7 @@ fn sleep_ms(sleep: f32) -> u64 {
     }
     // The float-to-int cast saturates, so an absurdly large sleep saturates
     // at `i128::MAX` and `try_from` falls back to `u64::MAX`.
-    u64::try_from(millis.ceil() as i128).unwrap_or(u64::MAX)
+    u64::try_from(millis.round() as i128).unwrap_or(u64::MAX)
 }
 
 /// Milliseconds on the script thread's own monotonic clock since `epoch`.
@@ -2091,10 +2125,21 @@ fn drive_held(
     // events to, which the bridge carries so a handler can name the script
     // that called (Q443). A restored session has no owner yet and runs
     // without one.
+    let drive_started = Instant::now();
     let continued = {
         let _context = drive_context(bridge, held.owner, SessionId::Item(item), Some(item));
         executor::region_continue(&mut held.session, clock, held.facts, held.posted.front())
     };
+    // The drive is the scheduler's timeslice, so its elapsed folds into the
+    // session's decaying execution time as the pin's slice-end write does
+    // (Q772, PhloxExecutionScheduler.cs 1467-1471); a faulted drive is the
+    // pin's terminated slice, which that guard skips.
+    if continued.is_ok() {
+        runtime.note_drive(
+            SessionId::Item(item),
+            drive_started.elapsed().as_secs_f64() * 1000.0,
+        );
+    }
     match continued {
         Ok((mut state, drive)) => {
             state.paused = false;
@@ -2422,10 +2467,21 @@ fn run_delivery(
     // The drive runs under the session's scene-call context (Q432c), as
     // `drive_held`'s does: a scene call the delivered handler makes is
     // answered by the region frame's bridge for this session's part.
+    let drive_started = Instant::now();
     let posted = {
         let _context = drive_context(bridge, held.owner, SessionId::Item(item), Some(item));
         executor::region_post(&mut held.session, kind, arg, clock, held.facts)
     };
+    // The delivered event runs in a timeslice as the pin's scheduler runs
+    // it, so its elapsed folds into the session's decaying execution time
+    // (Q772, PhloxExecutionScheduler.cs 1467-1471); a faulted delivery is
+    // the pin's terminated slice, which that guard skips.
+    if posted.is_ok() {
+        runtime.note_drive(
+            SessionId::Item(item),
+            drive_started.elapsed().as_secs_f64() * 1000.0,
+        );
+    }
     match posted {
         Ok((mut state, drive)) => {
             state.paused = false;
@@ -4239,6 +4295,64 @@ impl ScriptThread {
         rx.recv().map_err(|_| ScheduleError::Closed)
     }
 
+    /// Post one `dataserver` event to the held region-start session `item`
+    /// (Q375's fetch-answer seam): the region's notecard fan-out posts the
+    /// answer to every script of the prim once its fetch lands, the asker's
+    /// copy and the marked others' alike, through here.
+    ///
+    /// As [`ScriptThread::post_remote_data`] this never waits, for the
+    /// reason it states: the frame posts while the script thread may sit
+    /// inside a scene call whose answer the frame owes, so a wait for
+    /// admission would deadlock the call in flight; the send is the queue's
+    /// own `try_send`, and a full queue is [`ScheduleError::Backlog`] the
+    /// caller can log. An item the thread does not hold is dropped on the
+    /// command loop, as the pin's `PostScriptEvent` answers false when the
+    /// item is not registered and the fan-out moves on
+    /// (`PhloxEngine.cs` 2155-2163 at Pin10).
+    ///
+    /// The cap is Ferroan's own bound, not the pin's: the fan-out posts the
+    /// answer's text whole, and the text's own bound is the notecard the
+    /// answer came from. [`POST_DATASERVER_BYTES`] refuses a longer one
+    /// before the command queues, reported under
+    /// `script.dataserver-post-bytes`; the readout's observed value is the
+    /// byte length that would have been copied. The notecard fan-out checks
+    /// the same bound before it copies the answer for each script, so one
+    /// over-bound answer reports once rather than once per script; this
+    /// check stays as the API's own backstop for any other caller.
+    pub fn post_dataserver(&self, item: Uuid, post: DataserverPost) -> Result<(), ScheduleError> {
+        let data_len = u64::try_from(post.data.len()).unwrap_or(u64::MAX);
+        if data_len > count(POST_DATASERVER_BYTES) {
+            refuse(
+                SCRIPT_DATASERVER_POST,
+                Kind::Hard,
+                count(POST_DATASERVER_BYTES),
+                data_len,
+                "dataserver-post",
+            );
+            return Err(ScheduleError::Engine(
+                "dataserver data exceeds the cap".to_owned(),
+            ));
+        }
+        self.submit(Command::PostDataserver { item, post })
+    }
+
+    /// Hand the held region-start session `item` one DEBUG_CHANNEL say the
+    /// frame owes it outside a call (Q375's fetch-failure shout). The pin
+    /// runs that shout on the thread pool's own thread — `ShoutError` with
+    /// no pause and no event (`LSLSystemAPI.cs` 426, 437) — and the session
+    /// hears it through the same sink its calls' says ride; this does the
+    /// same, the text arriving already cut to the chat's bound and prefixed
+    /// as the pin's `ShoutError` cuts and prefixes it (`script_error_shout`
+    /// in `crates/ferroan-scene/src/notecard.rs` does the cutting).
+    ///
+    /// As [`ScriptThread::post_dataserver`] this never waits and an item the
+    /// thread does not hold is dropped on the command loop: the session's
+    /// fetch died with it, and the pin's shout — which names only the card —
+    /// has nowhere to land either.
+    pub fn post_shout(&self, item: Uuid, text: String) -> Result<(), ScheduleError> {
+        self.submit(Command::PostShout { item, text })
+    }
+
     /// Save every held script's thread, the region stop's save half.
     ///
     /// The command runs on the script thread's command loop, and that loop
@@ -4763,6 +4877,11 @@ fn script_main(
     lane_clock: Option<LaneClock>,
     runtime: Arc<SharedRuntime>,
 ) {
+    // The thread's accounting runtime for the scene-call entry's live VM
+    // memory publish (Q772): installed once, the runtime is the thread's
+    // for its whole life, and every scene call publishes its sample
+    // through it before the frame answers.
+    crate::scene::install_accounting(&runtime);
     let name = std::thread::current()
         .name()
         .unwrap_or(THREAD_NAME)
@@ -4969,6 +5088,12 @@ fn script_main(
                             // a `state_entry` that reads `llGetTime` is
                             // answered 0 on a still clock (Q510).
                             runtime.mark(SessionId::Item(item), runtime.now_ms());
+                            // The start drive's wall clock, which folds into
+                            // the session's decaying execution time when the
+                            // drive ran and completed (Q772), as the pin's
+                            // slice-end write does (PhloxExecutionScheduler.cs
+                            // 1467-1471).
+                            let drive_started = Instant::now();
                             let opened = {
                                 let _context = drive_context(
                                     scene_bridge.as_ref(),
@@ -4978,6 +5103,17 @@ fn script_main(
                                 );
                                 executor::region_open(&source, change, run, clock, facts, url)
                             };
+                            // A parcel-paused start (`run` false) ran nothing
+                            // and folds nothing, as a pin slice that never ran
+                            // carries no execution time; a faulted drive is
+                            // the pin's terminated slice, which the guard at
+                            // 1467 skips.
+                            if run && opened.is_ok() {
+                                runtime.note_drive(
+                                    SessionId::Item(item),
+                                    drive_started.elapsed().as_secs_f64() * 1000.0,
+                                );
+                            }
                             match opened {
                                 Ok((mut session, mut state, drive)) => {
                                     let held_id = next_held;
@@ -5418,6 +5554,43 @@ fn script_main(
             Command::PostedEvents { item, reply } => {
                 let events = started.get_mut(&item).map(|held| held.posted_log.take());
                 let _ = reply.send(events);
+            }
+            Command::PostDataserver { item, post } => {
+                // The pin's fan-out posts through `PostScriptEvent`, which
+                // answers false when the item is not registered and moves
+                // on (`PhloxEngine.cs` 2155-2163): a script removed between
+                // the fetch answer and the post loses the event with no
+                // readout, and this does the same. The asker's copy queues
+                // ordinary and the marked others' under the half-depth
+                // pre-check, as the pin's scheduler admits them
+                // (`PhloxExecutionScheduler.cs` 1787, 1822), and a queued
+                // event makes the session runnable for its next drive —
+                // except one the lane holds, which waits in its posted
+                // queue until the answer resumes it, as the listen post's
+                // does (`PhloxExecutionScheduler.cs` 1846-1868: the pin
+                // starts an event only for a `Waiting` script).
+                if let Some(held) = started.get_mut(&item) {
+                    let queued = held.posted.push(SessionPost::Dataserver(post));
+                    if queued && !held.state.lane_parked {
+                        let _ = region_host.enqueue(held.held_id);
+                    }
+                }
+            }
+            Command::PostShout { item, text } => {
+                // The pin's fetch-failure shout, which runs on the thread
+                // pool's own thread and lands on the session's DEBUG_CHANNEL
+                // through the same chat path every say rides
+                // (`LSLSystemAPI.cs` 426, 437 through `ShoutError` 658-663):
+                // the sink takes the note as a drive's says do
+                // (`hand_says`), and an item the thread does not hold loses
+                // the shout with its event. The text arrives pre-cut; the
+                // frame's `script_error_shout` is the one construction.
+                if let Some(held) = started.get_mut(&item) {
+                    (held.sink)(RegionNote::Says(vec![HostSay {
+                        channel: DEBUG_CHANNEL,
+                        message: text.into_bytes(),
+                    }]));
+                }
             }
             Command::SessionState { item, reply } => {
                 let state = started.get(&item).map(|held| SessionState {
@@ -8446,6 +8619,327 @@ print(ll.UnescapeURL(\"%FF%41\"))
         thread.stop().unwrap();
     }
 
+    /// The dataserver post's cap (Q375): the answer's text is refused
+    /// before the command queues, on `script.dataserver-post-bytes`. The
+    /// pin's fan-out posts the text whole (`PhloxEngine.cs` 2137-2163 at
+    /// Pin10) and the bound is Ferroan's own — above sixteen times the
+    /// largest line a notecard reader answers — so only a segment of an
+    /// over-bound card's line is refused.
+    #[test]
+    fn an_oversize_dataserver_post_is_refused_before_it_is_queued() {
+        let mut thread = ScriptThread::start().unwrap();
+        let long_data = vec![b'a'; POST_DATASERVER_BYTES + 1];
+        let error = thread
+            .post_dataserver(
+                item(248),
+                DataserverPost {
+                    other_script: false,
+                    key: [0x71; 16],
+                    data: long_data,
+                },
+            )
+            .unwrap_err();
+        assert!(
+            matches!(&error, ScheduleError::Engine(text)
+                if text.contains("dataserver data exceeds the cap")),
+            "the over-long answer was not refused by the cap: {error}"
+        );
+        thread.stop().unwrap();
+    }
+
+    /// The engine sleep's float error, recovered — the review round's
+    /// sign-off on this row's ceil-to-round move, re-measured: the host
+    /// writes the pause's whole milliseconds through the engine's
+    /// float-seconds field (`static_cast<float>(sleep_ms) / 1000.0f`,
+    /// `executor.cpp` 2841), so the field reads four of the five values a
+    /// hair above their integer and one below; the round recovers the pin's
+    /// exact integer for every pause the rows carry — `ScriptSleep` adds
+    /// `(ulong)ms` to `NextWakeup` (`LSLSystemAPI.cs` 248 at Pin10) — while
+    /// a ceil would answer 2, 15, 26, 51 and 101 for 1, 15, 25, 50 and
+    /// 100 ms. The raw `llSleep` fractions, which the pin truncates out of
+    /// a float product (`(int)(sec * 1000)`, 2824), read back the same
+    /// whole numbers under the round for the values measured here
+    /// (`.scratch/logs/sleep-arithmetic-q375.log`, quoted in
+    /// docs/found/Q375.md).
+    #[test]
+    fn sleep_ms_recovers_the_pins_exact_integer_for_every_pause_the_rows_carry() {
+        for ms in [1u32, 15, 25, 50, 100] {
+            // The host's write, mirrored: whole milliseconds over 1000.0f,
+            // the cast the way `static_cast<float>` writes it.
+            assert_eq!(
+                sleep_ms((ms as f32) / 1000.0f32),
+                u64::from(ms),
+                "the {ms} ms pause did not recover its integer"
+            );
+        }
+        for (sec, ms) in [
+            (0.1f32, 100u64),
+            (0.05, 50),
+            (0.025, 25),
+            (0.015, 15),
+            (0.001, 1),
+            (600.0, 600000),
+        ] {
+            assert_eq!(
+                sleep_ms(sec),
+                ms,
+                "the {sec} s llSleep did not recover its integer"
+            );
+        }
+    }
+
+    /// The posted `dataserver` event reaches its handler with both of its
+    /// arguments (Q375): the query key as the engine's compact key — the
+    /// script's `(string)` renders it back to its canonical text — and the
+    /// answer's text, as the pin's fan-out posts them (`PhloxEngine.cs`
+    /// 2137-2163: the event's arguments are the queryId and the data).
+    #[test]
+    fn a_posted_dataserver_event_reaches_its_handler() {
+        let mut thread = ScriptThread::start().unwrap();
+        let source = b"default {\
+            state_entry() { llSay(0, \"entered\"); }\
+            dataserver(key query_id, string data) {\
+                llSay(0, (string)query_id + \"|\" + data);\
+            }\
+        }";
+        let (sink, notes) = channel_sink();
+        let start = thread
+            .region_start(
+                item(248),
+                asset(248),
+                source,
+                executor::CHANGED_REGION_START,
+                true,
+                sink,
+                test_routing(),
+                None,
+            )
+            .unwrap();
+        assert!(start.finished);
+        assert_eq!(collect_says(&notes, 1), vec![say(0, b"entered")]);
+        thread
+            .post_dataserver(
+                item(248),
+                DataserverPost {
+                    other_script: false,
+                    // The key renders as the canonical text below: fourteen
+                    // zero bytes and 03 75, the tail of the test's UUID.
+                    key: {
+                        let mut key = [0u8; 16];
+                        key[14] = 0x03;
+                        key[15] = 0x75;
+                        key
+                    },
+                    data: b"line one".to_vec(),
+                },
+            )
+            .unwrap();
+        // The start's say already left the channel, so this collects the
+        // handler's alone.
+        assert_eq!(
+            collect_says(&notes, 1),
+            vec![say(0, b"00000000-0000-0000-0000-000000000375|line one")],
+            "the posted event did not reach its handler with its arguments"
+        );
+        assert_quiet(&notes);
+        let state = thread
+            .session_state(item(248))
+            .unwrap()
+            .expect("the session is held");
+        assert!(
+            state.queue.is_empty(),
+            "the delivered event stayed in the posted queue"
+        );
+        assert_eq!(state.runstate, RunState::Waiting);
+        thread.stop().unwrap();
+    }
+
+    /// A dataserver post to an item the thread does not hold is dropped,
+    /// not refused: the pin's fan-out posts through `PostScriptEvent`,
+    /// which answers false when the item is not registered and the fan-out
+    /// moves on (`PhloxEngine.cs` 2155-2163 at Pin10), so a script removed
+    /// between the fetch answer and the post loses the event with no
+    /// readout (Q375).
+    #[test]
+    fn a_dataserver_post_to_a_gone_item_is_dropped() {
+        let mut thread = ScriptThread::start().unwrap();
+        thread
+            .post_dataserver(
+                item(249),
+                DataserverPost {
+                    other_script: true,
+                    key: [0x71; 16],
+                    data: b"answer".to_vec(),
+                },
+            )
+            .unwrap();
+        // The drop is silent: no session was made, and the thread still
+        // serves the next command.
+        assert!(thread.region_state(item(249)).unwrap().is_none());
+        thread
+            .region_start(
+                item(249),
+                asset(249),
+                REGION_START_ENTRY_ONLY,
+                executor::CHANGED_REGION_START,
+                true,
+                none(),
+                test_routing(),
+                None,
+            )
+            .unwrap();
+        assert!(thread.region_state(item(249)).unwrap().is_some());
+        thread.stop().unwrap();
+    }
+
+    /// A dataserver post the current state has no handler for is dropped,
+    /// not run, and the queue moves on the outcome (Q375): the pin's
+    /// delivery drops an event `FindEventHandler` finds no handler for
+    /// (`PhloxExecutionScheduler.cs` 1811), as the drive's head branch
+    /// does for the new kind.
+    #[test]
+    fn a_dataserver_post_without_a_handler_is_dropped() {
+        let mut thread = ScriptThread::start().unwrap();
+        // The state has no dataserver handler: nothing answers the post.
+        let source = b"default { state_entry() { llSay(0, \"entered\"); } }";
+        let (sink, notes) = channel_sink();
+        let start = thread
+            .region_start(
+                item(250),
+                asset(250),
+                source,
+                executor::CHANGED_REGION_START,
+                true,
+                sink,
+                test_routing(),
+                None,
+            )
+            .unwrap();
+        assert!(start.finished);
+        assert_eq!(collect_says(&notes, 1), vec![say(0, b"entered")]);
+        // The start's own trace may ride in between; the channel holds
+        // nothing else once the start settles.
+        while let Ok(note) = notes.try_recv() {
+            assert!(
+                matches!(note, RegionNote::Ran(_)),
+                "the start handed over {note:?}"
+            );
+        }
+        // The posted event joins the queue and makes the session runnable;
+        // the scheduler drives it before the next command, so the read-back
+        // below is the post-drop state.
+        thread
+            .post_dataserver(
+                item(250),
+                DataserverPost {
+                    other_script: false,
+                    key: [0x71; 16],
+                    data: b"answer".to_vec(),
+                },
+            )
+            .unwrap();
+        let state = thread
+            .session_state(item(250))
+            .unwrap()
+            .expect("the session is held");
+        assert!(
+            state.queue.is_empty(),
+            "the dropped event stayed in the posted queue"
+        );
+        assert_eq!(state.runstate, RunState::Waiting);
+        if let Ok(note) = notes.try_recv() {
+            panic!("the dropped event handed a note over: {note:?}");
+        }
+        thread.stop().unwrap();
+    }
+
+    /// The fetch-failure shout reaches the session's sink (Q375): the pin
+    /// runs `ShoutError` on the thread pool's own thread — on DEBUG_CHANNEL,
+    /// with no pause and no event (`LSLSystemAPI.cs` 426, 437, through 658-663)
+    /// — and the session hears it through the same sink its calls' says ride.
+    /// The note is the say itself: the debug channel and the exact text, and
+    /// nothing the shout queues or sleeps.
+    #[test]
+    fn a_posted_shout_reaches_its_session_sink() {
+        let mut thread = ScriptThread::start().unwrap();
+        let source = b"default { state_entry() { llSay(0, \"entered\"); } }";
+        let (sink, notes) = channel_sink();
+        let start = thread
+            .region_start(
+                item(251),
+                asset(251),
+                source,
+                executor::CHANGED_REGION_START,
+                true,
+                sink,
+                test_routing(),
+                None,
+            )
+            .unwrap();
+        assert!(start.finished);
+        assert_eq!(collect_says(&notes, 1), vec![say(0, b"entered")]);
+        thread
+            .post_shout(
+                item(251),
+                "Script error: Notecard 'card' could not be found.".to_owned(),
+            )
+            .unwrap();
+        assert_eq!(
+            collect_says(&notes, 1),
+            vec![say(
+                DEBUG_CHANNEL,
+                b"Script error: Notecard 'card' could not be found."
+            )],
+            "the shout did not reach the session's sink on the debug channel"
+        );
+        assert_quiet(&notes);
+        let state = thread
+            .session_state(item(251))
+            .unwrap()
+            .expect("the session is held");
+        assert!(
+            state.queue.is_empty(),
+            "the shout queued an event: {:?}",
+            state.queue
+        );
+        assert_eq!(
+            state.runstate,
+            RunState::Waiting,
+            "the shout left the session asleep or runnable"
+        );
+        thread.stop().unwrap();
+    }
+
+    /// A shout posted to an item the thread does not hold is dropped, not
+    /// refused (Q375): the session's fetch died with the script, and the
+    /// pin's shout — which names only the card — has nowhere to land either.
+    /// The drop is silent and the thread still serves the next command.
+    #[test]
+    fn a_posted_shout_to_a_gone_item_is_dropped() {
+        let mut thread = ScriptThread::start().unwrap();
+        thread
+            .post_shout(
+                item(252),
+                "Script error: Notecard 'card' could not be found.".to_owned(),
+            )
+            .unwrap();
+        assert!(thread.region_state(item(252)).unwrap().is_none());
+        thread
+            .region_start(
+                item(252),
+                asset(252),
+                REGION_START_ENTRY_ONLY,
+                executor::CHANGED_REGION_START,
+                true,
+                none(),
+                test_routing(),
+                None,
+            )
+            .unwrap();
+        assert!(thread.region_state(item(252)).unwrap().is_some());
+        thread.stop().unwrap();
+    }
+
     /// The started instance stays held by item id after its start
     /// finishes, as the pin keeps the interpreter in `m_AllScripts`
     /// (PhloxExecutionScheduler.cs:372). A second fresh start of the same
@@ -8952,6 +9446,153 @@ print(ll.UnescapeURL(\"%FF%41\"))
         thread.stop().unwrap();
     }
 
+    /// A parcel-paused start folds no execution time. The pin's slice that
+    /// never ran carries none, so the start's fold is guarded by the run flag
+    /// exactly as the pin's slice-end write is guarded by `!terminated`
+    /// (`PhloxExecutionScheduler.cs` 1467-1471, which Q772's three fold sites
+    /// mirror): a paused start compiled and queued, ran nothing, and what it
+    /// spent is not a completed slice's. The item still holds its mark — the
+    /// session is held paused, not refused — so the totals answer it with
+    /// `running` 1 and `time_s` exactly 0, and the running sibling beside it
+    /// is the control that makes that zero mean something: the same reading on
+    /// an item whose drive did run is positive, so the zero is the guard's and
+    /// not a mark nobody reads or a fold that lands on zero whatever runs.
+    #[test]
+    fn a_parcel_paused_start_folds_no_execution_time() {
+        let mut thread = ScriptThread::start().unwrap();
+        let paused = item(772);
+        let running = item(773);
+        for (id, part, run) in [(paused, asset(772), false), (running, asset(773), true)] {
+            thread
+                .region_start(
+                    id,
+                    part,
+                    REGION_START_ENTRY_ONLY,
+                    executor::CHANGED_REGION_START,
+                    run,
+                    none(),
+                    test_routing(),
+                    None,
+                )
+                .unwrap();
+        }
+        // Read before the stop: it retires every mark.
+        let runtime = thread.shared_runtime();
+        let held = runtime.script_totals(&[paused]);
+        assert_eq!(held.running, 1, "the paused item holds its mark");
+        assert_eq!(
+            held.time_s, 0.0,
+            "a parcel-paused start ran no slice, so it folds no execution time"
+        );
+        let drove = runtime.script_totals(&[running]);
+        assert_eq!(drove.running, 1, "the control item holds its mark too");
+        assert!(
+            drove.time_s > 0.0,
+            "the control: a drive that ran folds its wall-clock elapsed, so the \
+             zero above is the guard's and not a reading nobody takes"
+        );
+        thread.stop().unwrap();
+    }
+
+    /// A held continue drive folds its own elapsed, and the figure moves. The
+    /// pin charges the timeslice a drive runs (`PhloxExecutionScheduler.cs`
+    /// 1467-1471), so a session the scheduler wakes off its sleep heap and
+    /// drives again does not read the execution time it read before the wake.
+    ///
+    /// The assertion is that the reading *moved*, not that it rose. The fold is
+    /// `_execMs * 0.9 + ms * 0.1` (`Interpreter.cs` 143-150), which exceeds the
+    /// old figure only when the new drive's elapsed is larger than it — a
+    /// continue shorter than what the start had accumulated lowers it — so a
+    /// direction or a magnitude would pin nothing. What the fold guarantees is
+    /// inequality: `exec_ms` has no writer but [`SharedRuntime::note_drive`],
+    /// so a figure that did not move is a site that folded nothing, and the
+    /// two readings are equal only if the continue's elapsed happens to equal
+    /// the accumulated figure to the bit.
+    #[test]
+    fn a_held_continue_drive_moves_the_execution_time() {
+        let mut thread = ScriptThread::start().unwrap();
+        let item_id = item(775);
+        // The start's drive parks the script on the sleep heap, so the drive
+        // that resumes it is a separate one the scheduler runs later — after
+        // `region_start` has returned and the first reading is taken. The
+        // sleep is long enough that the reading cannot race the wake.
+        let source = b"default { state_entry() { llSleep(0.2); llSay(0, \"woke\"); } }";
+        let (sink, notes) = channel_sink();
+        thread
+            .region_start(
+                item_id,
+                asset(775),
+                source,
+                executor::CHANGED_REGION_START,
+                true,
+                sink,
+                test_routing(),
+                None,
+            )
+            .unwrap();
+        let runtime = thread.shared_runtime();
+        let before = runtime.script_totals(&[item_id]).time_s;
+        assert!(before > 0.0, "the start's completed drive folded");
+        // The say is handed over after the drive's fold, so the reading taken
+        // once it arrives carries the continue's elapsed.
+        assert_eq!(collect_says(&notes, 1), vec![say(0, b"woke")]);
+        let after = runtime.script_totals(&[item_id]).time_s;
+        assert_ne!(
+            after.to_bits(),
+            before.to_bits(),
+            "the held continue drive folded its elapsed into the decaying average"
+        );
+        thread.stop().unwrap();
+    }
+
+    /// A delivered event's drive folds its own elapsed and moves the same
+    /// reading, for the same reason: the pin runs a delivered event in a
+    /// timeslice and writes the slice's stopwatch at its end
+    /// (`PhloxExecutionScheduler.cs` 1467-1471), and `run_delivery` is the
+    /// drive that runs it. The inequality carries the same weight as the
+    /// continue's — see that test for why neither direction nor magnitude can
+    /// stand in for it.
+    #[test]
+    fn a_delivered_event_drive_moves_the_execution_time() {
+        let mut thread = ScriptThread::start().unwrap();
+        let item_id = item(776);
+        let source = b"default {\
+            state_entry() { }\
+            touch_start(integer count) { llSay(0, \"touched\"); }\
+        }";
+        let (sink, notes) = channel_sink();
+        thread
+            .region_start(
+                item_id,
+                asset(776),
+                source,
+                executor::CHANGED_REGION_START,
+                true,
+                sink,
+                test_routing(),
+                None,
+            )
+            .unwrap();
+        let runtime = thread.shared_runtime();
+        let before = runtime.script_totals(&[item_id]).time_s;
+        assert!(before > 0.0, "the start's completed drive folded");
+        // The post is the delivery's own entry: `region_post` answers after
+        // `post_region_event` has run the drive, and the say the handler makes
+        // is handed over after that drive's fold, so either arrival proves the
+        // fold happened.
+        thread
+            .region_post(item_id, RegionEvent::TouchStart)
+            .unwrap();
+        assert_eq!(collect_says(&notes, 1), vec![say(0, b"touched")]);
+        let after = runtime.script_totals(&[item_id]).time_s;
+        assert_ne!(
+            after.to_bits(),
+            before.to_bits(),
+            "the delivered event's drive folded its elapsed into the decaying average"
+        );
+        thread.stop().unwrap();
+    }
+
     /// A drive the scheduler runs that faults closes the session and hands
     /// the reason to the sink once.
     #[test]
@@ -8975,6 +9616,71 @@ print(ll.UnescapeURL(\"%FF%41\"))
         let note = notes.recv_timeout(NOTE_WAIT).unwrap();
         assert!(matches!(note, RegionNote::Fault(_)), "{note:?}");
         assert!(thread.region_state(item(17)).unwrap().is_none());
+        assert_quiet(&notes);
+        thread.stop().unwrap();
+    }
+
+    /// A faulted drive retires the item's run-time mark with its session, so
+    /// the four codes answer it as one the engine no longer holds: `running` 0
+    /// and `time_s` 0, the folded elapsed gone with it (Q510's retirement, the
+    /// accounting field Q772 adds to the same mark). A mark that outlived its
+    /// session would make code 9 count a script the engine dropped and codes
+    /// 12 and 10001 read a dead session's figures.
+    ///
+    /// This is also the reason the fold's `is_ok()` guards at the continue and
+    /// delivery sites carry no assertion of their own (docs/found/Q772.md, the
+    /// 15 December entry on the two unobservable fold guards): a guard's whole
+    /// job is to skip the fold of a drive that faulted, and the fault path this
+    /// test pins removes the mark a statement after the guard would have
+    /// written to it. `exec_ms` has exactly one reader —
+    /// [`SharedRuntime::script_totals`] — so no observation distinguishes a
+    /// faulted drive that folded from one that did not, and no test can make
+    /// either guard red. The folds themselves are not unobservable and are
+    /// pinned: [`a_held_continue_drive_moves_the_execution_time`] and
+    /// [`a_delivered_event_drive_moves_the_execution_time`] move the reading
+    /// through those two sites, and
+    /// [`a_parcel_paused_start_folds_no_execution_time`] pins the start site's
+    /// observable `run` guard. What no test can do is turn the `is_ok()` half
+    /// of any of the three red.
+    #[test]
+    fn a_faulted_drive_retires_the_item_s_run_time_mark() {
+        let mut thread = ScriptThread::start().unwrap();
+        let item_id = item(774);
+        // The start's drive sleeps, so the drive that faults is the resumed
+        // one the scheduler runs off the sleep heap, through `close_faulted`
+        // and not the start's own fault arm.
+        let source =
+            b"recurse() { recurse(); } default { state_entry() { llSleep(0.01); recurse(); } }";
+        let (sink, notes) = channel_sink();
+        thread
+            .region_start(
+                item_id,
+                asset(774),
+                source,
+                executor::CHANGED_REGION_START,
+                true,
+                sink,
+                test_routing(),
+                None,
+            )
+            .unwrap();
+        // The start's completed drive folded before the sleep, so the mark is
+        // not born empty and the zero below is the retirement's doing.
+        let before = thread.shared_runtime().script_totals(&[item_id]);
+        assert_eq!(
+            before.running, 1,
+            "the start holds its mark before the fault"
+        );
+        assert!(
+            before.time_s > 0.0,
+            "the start's completed drive folded, so the figure below is not a zero nothing wrote"
+        );
+        let note = notes.recv_timeout(NOTE_WAIT).unwrap();
+        assert!(matches!(note, RegionNote::Fault(_)), "{note:?}");
+        let after = thread.shared_runtime().script_totals(&[item_id]);
+        assert_eq!(after.running, 0, "the faulted session's mark is retired");
+        assert_eq!(after.time_s, 0.0, "and the elapsed it folded goes with it");
+        assert!(thread.region_state(item_id).unwrap().is_none());
         assert_quiet(&notes);
         thread.stop().unwrap();
     }
