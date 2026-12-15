@@ -1,0 +1,5 @@
+# `object.bulk-update-text`
+
+| id | value | where | soft or hard | configurable | C# at the pin |
+| --- | --- | --- | --- | --- | --- |
+| `object.bulk-update-text` | 255 bytes per text field (254 text bytes and the NUL terminator) | `crates/ferroan-scene/src/iar/push.rs`, `crates/ferroan-scene/src/create_update.rs` (the shared cut) | hard | no | `GenerateBulkUpdateFolderDataBlock` and `GenerateBulkUpdateItemDataBlock` (`LLClientView.cs` 2785–2797, 2804–2841) cut every folder and item Name and Description with the same `Util.StringToBytes256` the create-update row names, so the cut, the NUL and the empty-field rule are identical; the report carries the route `iar-bulk-update` so a load's push shows its own readout. The per-item LLSD event the same walk raises (`EventQueueGetHandlers.cs` 466–516) cuts its Name and Description with `new osUTF8(item.Name, 255)`; that overload's bytes are not source in the pin and are recorded by the fixture instead of assumed. The packet carries the cut text; the inventory keeps the full name and description. |
