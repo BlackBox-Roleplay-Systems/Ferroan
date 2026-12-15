@@ -442,20 +442,21 @@ impl std::fmt::Debug for EntityFeed {
 /// past `MAXPAYLOAD` starts the next packet. C# keeps the last such block in
 /// the packet without counting it, so the viewer never reads it (TB85); here
 /// it starts a packet like the others (D69).
-pub(crate) fn terse_packets<T: AsRef<[u8]>>(
+pub(crate) fn terse_packets<T: AsRef<[u8]>, U: AsRef<[u8]>>(
     region_handle: u64,
-    blocks: &[T],
+    blocks: &[(T, U)],
     time_dilation: f32,
 ) -> Vec<ImprovedTerseObjectUpdate> {
     let mut packets = Vec::new();
     let mut current: Vec<ObjectData> = Vec::new();
     let mut end = FIRST_BLOCK_AT;
-    for block in blocks {
+    for (block, texture) in blocks {
         let bytes = block.as_ref();
+        let texture = texture.as_ref();
         let block_bytes = if bytes.len() == AVATAR_TERSE_LEN {
             AVATAR_BLOCK_BYTES
         } else {
-            1 + bytes.len() + 2
+            1 + bytes.len() + 2 + texture.len()
         };
         end += block_bytes;
         if end >= MAX_PAYLOAD && !current.is_empty() {
@@ -468,7 +469,7 @@ pub(crate) fn terse_packets<T: AsRef<[u8]>>(
         }
         current.push(ObjectData {
             data: bytes.to_vec(),
-            texture_entry: Vec::new(),
+            texture_entry: texture.to_vec(),
         });
     }
     if !current.is_empty() {
@@ -496,10 +497,10 @@ fn packet(
 mod tests {
     use super::*;
 
-    fn block(id: u32) -> [u8; AVATAR_TERSE_LEN] {
+    fn block(id: u32) -> ([u8; AVATAR_TERSE_LEN], Vec<u8>) {
         let mut out = [0u8; AVATAR_TERSE_LEN];
         out[0..4].copy_from_slice(&id.to_le_bytes());
-        out
+        (out, Vec::new())
     }
 
     /// The list keeps its order, `You` and `Prey`, and an empty list still
@@ -681,7 +682,68 @@ mod tests {
             .map(|object| u32::from_le_bytes(object.data[0..4].try_into().unwrap()))
             .collect();
         assert_eq!(ids, (0..40).collect::<Vec<_>>());
-        assert!(terse_packets::<[u8; AVATAR_TERSE_LEN]>(7, &[], 1.0).is_empty());
+        assert!(terse_packets::<[u8; AVATAR_TERSE_LEN], Vec<u8>>(7, &[], 1.0).is_empty());
+    }
+
+    /// The pin's improved-terse block for the recorded textured prim, written
+    /// the way the template writes it, is byte for byte the recording's
+    /// (Q604): the `Data` variable writes the size byte and the 44-byte
+    /// block, and the `TextureEntry` variable writes the section behind its
+    /// `u16` count. The random asset id is the recording's token on both
+    /// sides, so what is compared here is the encoder against the pin's
+    /// `CreatePartImprovedTerseBlock`.
+    #[test]
+    fn the_recorded_improved_terse_texture_block_encodes_byte_for_byte() {
+        let document: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../fixtures/dynamic-texture/record.json"
+        ))
+        .expect("the dynamic texture recording parses");
+        let case = document["cases"]
+            .as_array()
+            .expect("the cases array")
+            .iter()
+            .find(|case| case["name"].as_str() == Some("vector_data_all_sides"))
+            .expect("the recording carries the wire case");
+        let wire = &case["wire"];
+        let hex = |text: &str| -> Vec<u8> {
+            assert!(text.len() % 2 == 0, "the recorded hex has a half byte");
+            (0..text.len() / 2)
+                .map(|index| {
+                    u8::from_str_radix(&text[index * 2..index * 2 + 2], 16).expect("a hex byte")
+                })
+                .collect()
+        };
+        let block = hex(wire["block_hex"].as_str().expect("the block hex"));
+        let section = hex(wire["texture_section_hex"]
+            .as_str()
+            .expect("the section hex"));
+        assert_eq!(block.len(), 44, "the block is the pin's 44 bytes");
+        assert_eq!(wire["size_byte"].as_u64(), Some(44), "the size byte");
+        // The section: the u16 total length, the u32 length, the entry.
+        let totlen = u16::from_le_bytes(section[0..2].try_into().expect("totlen"));
+        let len = u32::from_le_bytes(section[2..6].try_into().expect("len"));
+        assert_eq!(totlen as usize, len as usize + 4, "the pin's totlen");
+        assert_eq!(section.len(), 6 + len as usize, "the section's length");
+        let payload = section[6..].to_vec();
+
+        // The template's write of the same block: variable 1 behind its u8
+        // count, variable 2 behind its u16 count.
+        let mut expected = vec![44u8];
+        expected.extend_from_slice(&block);
+        expected.extend_from_slice(&section);
+
+        let data = ObjectData {
+            data: block,
+            texture_entry: {
+                let mut out = Vec::with_capacity(4 + payload.len());
+                out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+                out.extend_from_slice(&payload);
+                out
+            },
+        };
+        let mut writer = ferroan_protocol::Writer::new();
+        data.encode(&mut writer);
+        assert_eq!(writer.buf, expected);
     }
 
     /// Each stored ratio's region word is `FloatZeroOneToushort` of that ratio.

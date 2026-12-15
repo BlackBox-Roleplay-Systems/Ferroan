@@ -68,7 +68,11 @@ pub struct TaskPackets {
     /// `ObjectUpdateCached` bodies, reliable and not zero-coded. Each holds at
     /// most [`PROBES_PER_PACKET`] records.
     pub probes: Vec<Vec<u8>>,
-    pub terse: Vec<Vec<u8>>,
+    /// Terse blocks with their texture-entry sections (Q604): each pair is
+    /// the block and the `TextureEntry` field body behind it, empty for an
+    /// avatar block and for a prim block whose queued word carried no
+    /// `Textures` bit.
+    pub terse: Vec<(Vec<u8>, Vec<u8>)>,
     pub materials: Vec<Vec<u8>>,
     /// Reliable unencoded `ObjectAnimation` bodies, after terse and before materials.
     pub animations: Vec<Vec<u8>>,
@@ -91,7 +95,7 @@ pub struct TaskBatch {
     full: Option<FullPackets>,
     compressed: Option<FullPackets>,
     probes: Vec<ProbeRecord>,
-    terse: Vec<Vec<u8>>,
+    terse: Vec<(Vec<u8>, Vec<u8>)>,
     materials: Vec<Vec<u8>>,
     animations: Vec<Vec<u8>>,
     kills: Vec<u32>,
@@ -149,14 +153,22 @@ impl TaskBatch {
 
     /// An avatar block costs 63 bytes. A prim block without a texture entry costs 47.
     pub fn push_terse(&mut self, block: &[u8]) {
+        self.push_terse_with_texture(block, &[]);
+    }
+
+    /// A prim block whose queued word carried `Textures` (Q604): the block
+    /// and the texture-entry section behind it. The pin charges ~150 for a
+    /// textured prim block (`LLClientView.cs` 5274-5277, "aprox"); Ferroan
+    /// charges the block's exact bytes, 47 plus the section.
+    pub fn push_terse_with_texture(&mut self, block: &[u8], texture_entry: &[u8]) {
         self.slots -= 1;
         let body = if block.len() == AVATAR_TERSE_LEN {
             63
         } else {
-            47
+            47 + texture_entry.len() as i32
         };
         self.budget -= body + if self.terse.is_empty() { 18 } else { 0 };
-        self.terse.push(block.to_vec());
+        self.terse.push((block.to_vec(), texture_entry.to_vec()));
     }
 
     pub fn push_full(&mut self, block: &ObjectData, animation_count: Option<usize>) {
@@ -765,7 +777,7 @@ mod tests {
             );
         }
         assert_eq!(received, [(1, compressible), (3, vec![7])]);
-        assert_eq!(terse, vec![vec![9; AVATAR_TERSE_LEN]]);
+        assert_eq!(terse, vec![(vec![9; AVATAR_TERSE_LEN], Vec::new())]);
     }
 
     #[test]
