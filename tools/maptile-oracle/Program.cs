@@ -1012,8 +1012,10 @@ static class Oracle
         {
             // A 2 m cube south of centre with a white texture: the dot is
             // black, the inverse of white, and the Y flip about width - 1 puts
-            // it at rows 10 and 11, not 3 and 4. A port that dropped the flip,
-            // or flipped about the height, answers a different bitmap.
+            // it at rows 10 and 11, not 3 and 4. A port that dropped the flip
+            // answers a different bitmap; this case is square, so one flipped
+            // about the height answers the same one - prim-flip-16x32 below is
+            // the case that tells the two apart.
             Name = "prim-box-16",
             Pattern = "flat:20",
             Water = 10,
@@ -1179,6 +1181,28 @@ static class Oracle
             Prims = new[]
             {
                 new PrimSpec { Position = new Vector3(8, 8, 25) },
+            },
+        };
+        yield return new PrimCase
+        {
+            // The one non-square map: every case above is 16 by 16, so
+            // hm.Width - 1 and hm.Height - 1 are the same number and no
+            // recorded bitmap can tell the pin's flip about the width from a
+            // flip about the height. Here they are 15 and 31: a 2 m cube at
+            // (8, 4, 25) puts its centre row at 11 under the width flip and at
+            // 27 under the height one, and the pin's recording says which it
+            // drew. The quirk is the pin's own (633-646) and no production
+            // region reaches it - every region the pin serves is square - but
+            // the port's Terrain carries a width and a height nothing ties
+            // together, so the mirror is pinned here.
+            Name = "prim-flip-16x32",
+            Width = 16,
+            Height = 32,
+            Pattern = "flat:20",
+            Water = 10,
+            Prims = new[]
+            {
+                new PrimSpec { Position = new Vector3(8, 4, 25) },
             },
         };
     }

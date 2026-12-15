@@ -494,7 +494,7 @@ fn the_renderer_choice_shows_wherever_the_terrain_is_above_water() {
 /// `Name =` literals rather than from the fixture, so the assertion compares
 /// the recording against what the oracle defines and not against itself: a case
 /// renamed, added or dropped leaves this red until the two are changed together.
-const PRIM_CASE_NAMES: [&str; 10] = [
+const PRIM_CASE_NAMES: [&str; 11] = [
     "prim-box-16",
     "prim-inverse-16",
     "prim-grey-16",
@@ -505,6 +505,7 @@ const PRIM_CASE_NAMES: [&str; 10] = [
     "prim-outside-16",
     "prim-nan-16",
     "prim-textured-16",
+    "prim-flip-16x32",
 ];
 
 /// The cases whose prims the pin's filters skip, so the recorded bitmap is the
