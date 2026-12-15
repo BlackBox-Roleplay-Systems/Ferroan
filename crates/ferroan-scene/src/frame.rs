@@ -33282,6 +33282,103 @@ mod tests {
         }
     }
 
+    /// Q630: each of the five public doors hands the frame the kind and the
+    /// channel its pin method names, over a real frame. The fixture comparison
+    /// drives the frame's own request handler and so pins what the handler
+    /// raises for a kind it is handed; this pins the hand-off, which is the only
+    /// place a door can name the wrong type or the wrong channel. Two of those
+    /// channels are the pin's and not a Ferroan choice: `NPCModule.Say`'s
+    /// three-argument overload passes 0 (294–297), and `NPCAvatar.Broadcast`
+    /// passes 0 with `ChatTypeEnum.Broadcast` (158–161).
+    #[test]
+    fn the_five_chat_doors_carry_their_kind_and_channel() {
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let npc = frame
+            .create_npc(crate::npc::NpcCreate {
+                agent_id: Some(Uuid::from_u128(63016)),
+                first_name: "Speaker".to_owned(),
+                last_name: "Npc".to_owned(),
+                position: [128.0, 128.0, 25.0],
+                owner: Uuid::from_u128(63017),
+                sense_as_agent: true,
+                group_title: "- NPC -".to_owned(),
+                group_id: Uuid::from_u128(63018),
+                appearance: crate::npc::NpcAppearance {
+                    visual_params: vec![9, 8, 7],
+                    texture: vec![6, 5],
+                    height: 1.85,
+                    hover: 0.25,
+                },
+            })
+            .unwrap()
+            .blocking_wait()
+            .unwrap()
+            .expect("the npc");
+
+        for (name, verdict, kind, channel) in [
+            (
+                "npc_say",
+                frame
+                    .npc_say(npc, "hello")
+                    .unwrap()
+                    .blocking_wait()
+                    .unwrap(),
+                crate::npc::NpcChatKind::Say,
+                0i32,
+            ),
+            (
+                "npc_say_channel",
+                frame
+                    .npc_say_channel(npc, 5, "hello")
+                    .unwrap()
+                    .blocking_wait()
+                    .unwrap(),
+                crate::npc::NpcChatKind::Say,
+                5,
+            ),
+            (
+                "npc_shout",
+                frame
+                    .npc_shout(npc, 7, "hello")
+                    .unwrap()
+                    .blocking_wait()
+                    .unwrap(),
+                crate::npc::NpcChatKind::Shout,
+                7,
+            ),
+            (
+                "npc_whisper",
+                frame
+                    .npc_whisper(npc, 7, "hello")
+                    .unwrap()
+                    .blocking_wait()
+                    .unwrap(),
+                crate::npc::NpcChatKind::Whisper,
+                7,
+            ),
+            (
+                "npc_broadcast",
+                frame
+                    .npc_broadcast(npc, "hello")
+                    .unwrap()
+                    .blocking_wait()
+                    .unwrap(),
+                crate::npc::NpcChatKind::Broadcast,
+                0,
+            ),
+        ] {
+            let crate::npc::NpcChatVerdict::Raised(crate::npc::NpcChatRaised::Line(line)) = verdict
+            else {
+                panic!("{name}: the door raised no line, got {verdict:?}")
+            };
+            assert_eq!(line.kind, kind, "{name}: the type the pin method names");
+            assert_eq!(line.channel, channel, "{name}: the channel");
+            assert_eq!(line.message, "hello", "{name}: the text");
+            assert_eq!(line.name, "Speaker Npc", "{name}: the speaker's name");
+            assert_eq!(line.agent, npc, "{name}: the speaker's agent id");
+        }
+    }
+
     /// The full avatar blocks a feed carries for one agent, in order — the
     /// broadcasts `SendAvatarDataToAllAgents` (`ScenePresence.cs`
     /// 4455–4472) ends the sit and the stand with, read off a viewer's feed.
