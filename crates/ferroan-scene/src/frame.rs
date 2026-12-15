@@ -39582,15 +39582,33 @@ mod tests {
         );
     }
 
-    /// The `RegionInfo` packets one feed holds, in queue order (Q622).
-    fn region_infos(feed: &ViewerFeed) -> Vec<ferroan_protocol::msgs::RegionInfo> {
-        feed.take_avatar_packets(usize::MAX)
-            .into_iter()
-            .filter_map(|packet| match packet {
-                AvatarPacket::RegionInfo(info) => Some(*info),
-                _ => None,
-            })
-            .collect()
+    /// One take of a feed, split into the `RegionInfo` packets and the
+    /// `RegionHandshake` packets it holds, each in queue order (Q622).
+    ///
+    /// `take_avatar_packets` is destructive, so a test cannot read the two
+    /// kinds with two calls on one feed: the second sees the empty queue the
+    /// first left behind, and an assertion on it can never fail. A water write
+    /// that reused Q621's `sendRegionHandshakeToAll` tail — the one departure
+    /// the row's criterion forbids — would then pass a test that read the two
+    /// kinds one at a time. Taking the feed once and classifying the whole
+    /// batch is what makes "753-755 send no handshake on this path" a claim
+    /// this test can lose.
+    fn fan_out(
+        feed: &ViewerFeed,
+    ) -> (
+        Vec<ferroan_protocol::msgs::RegionInfo>,
+        Vec<ferroan_protocol::msgs::RegionHandshake>,
+    ) {
+        let mut infos = Vec::new();
+        let mut handshakes = Vec::new();
+        for packet in feed.take_avatar_packets(usize::MAX) {
+            match packet {
+                AvatarPacket::RegionInfo(info) => infos.push(*info),
+                AvatarPacket::RegionHandshake(handshake) => handshakes.push(*handshake),
+                _ => {}
+            }
+        }
+        (infos, handshakes)
     }
 
     /// The three water arguments of one write, at the values the fixture's
@@ -39664,18 +39682,16 @@ mod tests {
             "the two open circuits, not the closed one"
         );
         for feed in [&feed_one, &feed_two] {
-            let queued = region_infos(feed);
+            let (queued, sent) = fan_out(feed);
             assert_eq!(queued.len(), 1, "one packet per open client");
             assert_eq!(queued[0].region_info.water_height, 100.0);
             assert_eq!(queued[0].region_info.terrain_raise_limit, 20.0);
             assert_eq!(queued[0].region_info.terrain_lower_limit, -30.0);
-            assert!(
-                handshakes(feed).is_empty(),
-                "753-755 send no handshake on this path"
-            );
+            assert!(sent.is_empty(), "753-755 send no handshake on this path");
         }
-        assert!(region_infos(&closed_feed).is_empty());
-        assert!(handshakes(&closed_feed).is_empty());
+        let (closed_infos, closed_sent) = fan_out(&closed_feed);
+        assert!(closed_infos.is_empty());
+        assert!(closed_sent.is_empty());
 
         // 728-729: a value that is not a number returns before the first
         // assignment, so the model keeps what it had and the next fan-out
@@ -39696,11 +39712,15 @@ mod tests {
             .unwrap()
             .blocking_wait()
             .unwrap();
-        let queued = region_infos(&feed_one);
+        let (queued, sent) = fan_out(&feed_one);
         assert_eq!(queued.len(), 1);
         assert_eq!(
             queued[0].region_info.water_height, 100.0,
             "the refusal stored nothing"
+        );
+        assert!(
+            sent.is_empty(),
+            "the re-send after the refusal carries no handshake either"
         );
     }
 
