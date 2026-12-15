@@ -2819,13 +2819,19 @@ fn copy_sqlite_fixture(name: &str, dest: &Path) -> Result<(), String> {
 /// (`GridService.cs` 446–480) queries the box `posX-1 .. posX+sizeX+1` over
 /// the store and drops the queried region and every `Hyperlink` row;
 /// `GetRegionByName` (527–533) hands the name to `GetRegionByURI`
-/// (535–586), whose local branch takes it through `GetSpecific` (553),
-/// whose MySQL comparison folds case; `GetRegionRange` (726–740) snaps both
-/// corners down to multiples of `Constants.RegionSize` and lets the store
-/// widen its start by `Constants.MaximumRegionSize`. The wide box must hold
-/// both regions and the box that snaps between them must hold the home alone,
-/// so an implementation that ignores a corner, forgets the widening or keeps
-/// the queried region answers a different list.
+/// (535–586), whose local branch takes it through `GetSpecific` (553). The
+/// run this probe serves starts `ferroan-robust` on the Null region store —
+/// no database, the registrations living in the Rust process — so the case
+/// the name lookup must fold is the pin's Null provider's:
+/// `NullRegionData.cs` 67–82, whose line 76 compares with
+/// `StringComparison.InvariantCultureIgnoreCase`. The compare's MySQL store
+/// folds case through the column's collation rather than through C#
+/// (`MySQLRegionData.cs` 84–103, its `where` clause at 86). `GetRegionRange`
+/// (726–740) snaps both corners down to multiples of `Constants.RegionSize`
+/// and lets the store widen its start by `Constants.MaximumRegionSize`. The
+/// wide box must hold both regions and the box that snaps between them must
+/// hold the home alone, so an implementation that ignores a corner, forgets
+/// the widening or keeps the queried region answers a different list.
 ///
 /// The byte-for-byte equality with the pinned connector over copies of one
 /// store is `cargo xtask live compare grid --db mysql`'s job
