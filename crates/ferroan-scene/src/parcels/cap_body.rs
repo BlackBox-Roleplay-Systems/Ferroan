@@ -82,8 +82,8 @@
 //! The date arms (`Utils.DateTimeToUnixTime` under both integer conversions)
 //! carry the same saturating cast as the string arms, and the fixture's date
 //! rows probe them: the viewer's message never writes a date, and the pin's
-//! own date reading moves with the server's timezone — docs/found/Q660.md
-//! records both.
+//! own date reading moves with the server's timezone (TB361; D252 books the
+//! choice) — docs/found/Q660.md records both.
 
 use uuid::Uuid;
 
@@ -402,117 +402,36 @@ fn date_unix_u32(ticks: i64) -> u32 {
     }
 }
 
-/// `double.TryParse` under the pin's culture: surrounding whitespace, a sign,
-/// a decimal point and an exponent. The specials follow the fixture: en-US
-/// reads the bare `NaN` (the `int-string-arms` row records it as the NaN
-/// real) and refuses the ASCII infinity spellings — en-US's
-/// `PositiveInfinitySymbol` is `∞`, so `"Infinity"` fails the parse and the
-/// arm answers its default (`string-specials` records all three of its keys
-/// at 0) — and reads the `∞` symbol the culture carries. A hex float is a
-/// refusal too: `NumberStyles.Float` carries no hex flag, while Rust's parse
-/// reads one. The spellings past these families follow Rust's grammar; the
-/// fixture pins the families.
+/// The pin's string-arm parse: `ferroan_llsd::parse_double`, the rule
+/// `Utils.TryParseDouble` carries — `double.TryParse` under
+/// `NumberStyles.Float` and en-US — checked against .NET 10 in the LLSD
+/// crate rather than re-derived here, specials and whitespace set included
+/// (the signed `NaN` spellings read, the `∞` symbol reads, the ASCII
+/// infinity spellings and the hex float refuse). The fixture pins the
+/// families against it: en-US reads the bare `NaN` (the `int-string-arms`
+/// row records it as the NaN real, the helper's own signed quiet NaN) and
+/// refuses the ASCII infinity spellings — en-US's `PositiveInfinitySymbol`
+/// is `∞`, so `"Infinity"` fails the parse and the arm answers its default
+/// (`string-specials` records all three of its keys at 0) — and reads the
+/// `∞` symbol the culture carries (`parse-policy` records `pass_hours` as
+/// the infinite real).
 fn parse_en_us_double(text: &str) -> Result<f64, ()> {
-    let trimmed = text.trim_matches(|c: char| c.is_ascii_whitespace());
-    if trimmed.eq_ignore_ascii_case("nan") {
-        return Ok(f64::NAN);
-    }
-    let (negative, core) = match trimmed.strip_prefix('-') {
-        Some(rest) => (true, rest),
-        None => (false, trimmed.strip_prefix('+').unwrap_or(trimmed)),
-    };
-    if core == "∞" {
-        return Ok(if negative {
-            f64::NEG_INFINITY
-        } else {
-            f64::INFINITY
-        });
-    }
-    let lower = core.to_ascii_lowercase();
-    if lower == "inf" || lower == "infinity" || lower.contains('x') {
-        return Err(());
-    }
-    trimmed.parse::<f64>().map_err(|_| ())
+    ferroan_llsd::parse_double(text).ok_or(())
 }
 
-/// `UUID.TryParse` (Types' `UUID.cs`): leading spaces skipped, then either
-/// the hyphenated 36 — dashes at 8, 13, 18 and 23, hex elsewhere, everything
-/// from 36 on spaces — or the simple 32, hex throughout and everything from
-/// 32 on spaces. `Utils.HexNibble` throws on a character that is not hex,
-/// which the parse's catch turns into a refusal, so any non-hex character
-/// outside the allowed spaces answers the nil UUID. The byte order is the
-/// UUID's own big-endian layout, which the pin's struct fields spell out.
+/// `UUID.TryParse` (Types' `UUID.cs`), as `ferroan_llsd::parse_uuid_str`
+/// carries it and the LLSD crate's oracle-checked rule answers: leading
+/// U+0020 spaces skipped, then either the hyphenated 36 — dashes at 8, 13,
+/// 18 and 23, hex elsewhere, everything from 36 on spaces — or the simple
+/// 32, hex throughout and everything from 32 on spaces. `Utils.HexNibble`
+/// throws on a character that is not hex, which the parse's catch turns
+/// into a refusal, so any non-hex character outside the allowed spaces
+/// answers the nil UUID. The helper scans UTF-16 units, so a multi-byte
+/// character can neither pass for hex nor land a slice off a character
+/// boundary. The fixture's `uuid-forms` row pins the hyphenated, the
+/// simple, the leading-space and the braced shapes.
 fn parse_uuid(text: &str) -> Option<Uuid> {
-    let core = text.trim_start_matches(' ');
-    let bytes = core.as_bytes();
-    if bytes.len() < 32 {
-        return None;
-    }
-    let nibble = |index: usize| -> Option<u8> {
-        match bytes[index] {
-            b'0'..=b'9' => Some(bytes[index] - b'0'),
-            b'a'..=b'f' => Some(bytes[index] - b'a' + 10),
-            b'A'..=b'F' => Some(bytes[index] - b'A' + 10),
-            _ => None,
-        }
-    };
-    let from_pairs = |pairs: &[(usize, usize)]| -> Option<Uuid> {
-        let mut raw = [0u8; 16];
-        for (slot, (high, low)) in pairs.iter().enumerate() {
-            raw[slot] = (nibble(*high)? << 4) | nibble(*low)?;
-        }
-        Some(Uuid::from_bytes(raw))
-    };
-    if bytes[8] == b'-' {
-        if bytes.len() < 36 || !core[36..].bytes().all(|byte| byte == b' ') {
-            return None;
-        }
-        if bytes[13] != b'-' || bytes[18] != b'-' || bytes[23] != b'-' {
-            return None;
-        }
-        // Each pair is a byte's two hex nibbles: the pin's field order
-        // writes them big-endian, which is the UUID's own byte layout.
-        from_pairs(&[
-            (0, 1),
-            (2, 3),
-            (4, 5),
-            (6, 7),
-            (9, 10),
-            (11, 12),
-            (14, 15),
-            (16, 17),
-            (19, 20),
-            (21, 22),
-            (24, 25),
-            (26, 27),
-            (28, 29),
-            (30, 31),
-            (32, 33),
-            (34, 35),
-        ])
-    } else {
-        if !core[32..].bytes().all(|byte| byte == b' ') {
-            return None;
-        }
-        from_pairs(&[
-            (0, 1),
-            (2, 3),
-            (4, 5),
-            (6, 7),
-            (8, 9),
-            (10, 11),
-            (12, 13),
-            (14, 15),
-            (16, 17),
-            (18, 19),
-            (20, 21),
-            (22, 23),
-            (24, 25),
-            (26, 27),
-            (28, 29),
-            (30, 31),
-        ])
-    }
+    ferroan_llsd::parse_uuid_str(text)
 }
 
 /// `Vector3.Parse` (Types' `Vector3.cs`), the string arm of `AsVector3`:
@@ -589,28 +508,35 @@ fn parse_vector3(text: &str) -> Option<(f32, f32, f32)> {
 }
 
 /// A component under `float.TryParse(NumberStyles.Float, en-US)`: the
-/// surrounding whitespace the style allows, and nothing else.
+/// surrounding whitespace the style allows, and nothing else. The specials
+/// mirror [`ferroan_llsd::parse_double`]'s checked rule at f64 — the
+/// whitespace set, the signed `NaN` spellings, the `∞` symbol both signed,
+/// the ASCII infinity spellings and the hex float refused — but the parse
+/// itself stays in f32: the pin's `Vector3.Parse` rounds the decimal once,
+/// and parsing the component as a double and casting would round twice.
 fn parse_float(chars: &[char]) -> Option<f32> {
     let text: String = chars.iter().collect();
-    let trimmed = text.trim_matches(|c: char| c.is_ascii_whitespace());
-    // `Vector3.Parse` reads each component under `float.TryParse` with
-    // `NumberStyles.Float` and en-US, the same policy [`parse_en_us_double`]
-    // carries for the wider arms: the bare NaN reads, the ASCII infinity
-    // spellings and a hex float do not.
-    if trimmed.eq_ignore_ascii_case("nan") {
-        return Some(f32::NAN);
+    let trimmed = text.trim_matches(|c: char| matches!(c, '\t'..='\r' | ' '));
+    if trimmed.eq_ignore_ascii_case("nan")
+        || trimmed.eq_ignore_ascii_case("+nan")
+        || trimmed.eq_ignore_ascii_case("-nan")
+    {
+        // .NET's `Single.NaN`, the quiet NaN with the sign bit set, as the
+        // helper's `DOTNET_NAN` is for the double.
+        return Some(f32::from_bits(0xffc0_0000));
     }
-    let (negative, core) = match trimmed.strip_prefix('-') {
-        Some(rest) => (true, rest),
-        None => (false, trimmed.strip_prefix('+').unwrap_or(trimmed)),
-    };
-    if core == "∞" {
-        return Some(if negative {
-            f32::NEG_INFINITY
-        } else {
-            f32::INFINITY
-        });
+    match trimmed {
+        "∞" | "+∞" => return Some(f32::INFINITY),
+        "-∞" => return Some(f32::NEG_INFINITY),
+        _ => {}
     }
+    // The refusals read the unsigned core, as .NET's symbol match does: the
+    // sign is not part of any spelling, and Rust's parse reads the ASCII
+    // infinity spellings and the hex float the culture refuses.
+    let core = trimmed
+        .strip_prefix('-')
+        .or_else(|| trimmed.strip_prefix('+'))
+        .unwrap_or(trimmed);
     let lower = core.to_ascii_lowercase();
     if lower == "inf" || lower == "infinity" || lower.contains('x') {
         return None;
@@ -862,6 +788,18 @@ mod tests {
         );
         assert_eq!(as_uuid(&Llsd::Binary(vec![0; 16])), Uuid::nil());
         assert_eq!(as_uuid(&Llsd::Integer(1)), Uuid::nil());
+    }
+
+    /// A multi-byte character in a uuid string is refused, not panicked on:
+    /// the helper's scan reads UTF-16 units, so a two-byte character can
+    /// neither pass for hex nor land a slice off a character boundary. A
+    /// byte scan panics exactly here — the string runs 33 bytes and its 32nd
+    /// byte is the `é`'s second one.
+    #[test]
+    fn a_multi_byte_uuid_character_is_refused() {
+        let text = format!("{}é", "0".repeat(31));
+        assert_eq!(text.len(), 33, "33 bytes, 32 UTF-16 units");
+        assert_eq!(as_uuid(&Llsd::String(text.into())), Uuid::nil());
     }
 
     /// `AsVector3`'s array arm reads exactly three reals through `AsReal`;
