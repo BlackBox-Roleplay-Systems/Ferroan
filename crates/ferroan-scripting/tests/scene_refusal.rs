@@ -190,12 +190,7 @@ fn the_refused_list_stops_the_script_and_the_next_call_rebuilds_the_walk() {
         .run_quanta(PURE_REFUSAL, 0.001, 1.0)
         .expect("the pure refusal recorded");
     let lines: Vec<&str> = pure.printed.lines().collect();
-    assert_eq!(
-        lines.len(),
-        3,
-        "the pure run printed {:?}",
-        pure.printed
-    );
+    assert_eq!(lines.len(), 3, "the pure run printed {:?}", pure.printed);
     assert!(
         lines[0].contains("pure17=false") && lines[0].contains(PURE_LIST_REFUSAL),
         "the pure refusal does not carry the walk's pure-path text: {}",
