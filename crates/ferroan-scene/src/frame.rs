@@ -97,7 +97,8 @@ use ferroan_scripting::scene_ids::{
     SCENE_GET_GRID_NAME, SCENE_GET_GRID_NICK, SCENE_GET_INERTIA_DATA,
     SCENE_GET_LINK_GLTF_OVERRIDES, SCENE_GET_LINK_NOTECARD_LINE, SCENE_GET_LINK_NOTECARD_SEGMENT,
     SCENE_GET_LINK_NUMBER_OF_NOTECARD_LINES, SCENE_GET_LINK_SIT_FLAGS, SCENE_GET_MATERIAL_OVERRIDE,
-    SCENE_GET_NOTECARD_LINE, SCENE_GET_NOTECARD_SEGMENT, SCENE_GET_NUMBER_OF_NOTECARD_LINES,
+    SCENE_GET_MAX_SCALE_FACTOR, SCENE_GET_MIN_SCALE_FACTOR, SCENE_GET_NOTECARD_LINE,
+    SCENE_GET_NOTECARD_SEGMENT, SCENE_GET_NUMBER_OF_NOTECARD_LINES,
     SCENE_GET_OBJECT_ANIMATION_NAMES, SCENE_GET_OBJECT_DETAILS, SCENE_GET_OBJECT_PERM_MASK,
     SCENE_GET_PHYSICS_ENGINE_NAME, SCENE_GET_PHYSICS_ENGINE_TYPE, SCENE_GET_PST_WALLCLOCK,
     SCENE_GET_REGION_AGENT_COUNT, SCENE_GET_REGION_CORNER, SCENE_GET_REGION_FLAGS,
@@ -109,14 +110,15 @@ use ferroan_scripting::scene_ids::{
     SCENE_LOADED_CREATION_TIME, SCENE_MAKE_NOTECARD, SCENE_MAKE_NOTECARD_LIST,
     SCENE_OPEN_REMOTE_DATA_CHANNEL, SCENE_PARTICLE_SYSTEM, SCENE_REMOTE_DATA_REPLY,
     SCENE_REMOTE_DATA_SET_REGION, SCENE_RENDER_MATERIAL, SCENE_RESET_ANIMATION_OVERRIDE,
-    SCENE_RESET_TIME, SCENE_SCRIPT_DANGER, SCENE_SEND_REMOTE_DATA, SCENE_SET_ANIMATION_OVERRIDE,
-    SCENE_SET_CLICK_ACTION, SCENE_SET_INERTIA, SCENE_SET_INERTIA_AS_BOX,
-    SCENE_SET_INERTIA_AS_CYLINDER, SCENE_SET_INERTIA_AS_SPHERE, SCENE_SET_KEYFRAMED_MOTION,
-    SCENE_SET_LINK_GLTF_OVERRIDES, SCENE_SET_LINK_RENDER_MATERIAL, SCENE_SET_LINK_SIT_FLAGS,
-    SCENE_SET_OBJECT_PERM_MASK, SCENE_SET_OWNER_SPEED, SCENE_SET_PRIM_FLOAT_ON_WATER,
-    SCENE_SET_RENDER_MATERIAL, SCENE_SET_SCALE, SCENE_SET_SIT_TEXT, SCENE_SET_SPEED,
-    SCENE_SET_TEXT, SCENE_SET_TOUCH_TEXT, SCENE_START_ANIMATION, SCENE_START_OBJECT_ANIMATION,
-    SCENE_STOP_ANIMATION, SCENE_STOP_OBJECT_ANIMATION, SCENE_VOLUME_DETECT, SCENE_WATER,
+    SCENE_RESET_TIME, SCENE_SCALE_BY_FACTOR, SCENE_SCRIPT_DANGER, SCENE_SEND_REMOTE_DATA,
+    SCENE_SET_ANIMATION_OVERRIDE, SCENE_SET_CLICK_ACTION, SCENE_SET_INERTIA,
+    SCENE_SET_INERTIA_AS_BOX, SCENE_SET_INERTIA_AS_CYLINDER, SCENE_SET_INERTIA_AS_SPHERE,
+    SCENE_SET_KEYFRAMED_MOTION, SCENE_SET_LINK_GLTF_OVERRIDES, SCENE_SET_LINK_RENDER_MATERIAL,
+    SCENE_SET_LINK_SIT_FLAGS, SCENE_SET_OBJECT_PERM_MASK, SCENE_SET_OWNER_SPEED,
+    SCENE_SET_PRIM_FLOAT_ON_WATER, SCENE_SET_RENDER_MATERIAL, SCENE_SET_SCALE,
+    SCENE_SET_SIT_TEXT, SCENE_SET_SPEED, SCENE_SET_TEXT, SCENE_SET_TOUCH_TEXT,
+    SCENE_START_ANIMATION, SCENE_START_OBJECT_ANIMATION, SCENE_STOP_ANIMATION,
+    SCENE_STOP_OBJECT_ANIMATION, SCENE_VOLUME_DETECT, SCENE_WATER,
 };
 use ferroan_scripting::{
     CallContext, DataserverPost, EngineLayout, EngineThrottles, ExecError, HostSay, ItemFacts,
@@ -2000,6 +2002,13 @@ pub(crate) enum Request {
     /// (Q432c). Test-only.
     #[cfg(test)]
     PartScale {
+        local_id: u32,
+        reply: oneshot::Sender<Option<[f32; 3]>>,
+    },
+    /// The stored `OffsetPosition` of one part, for Q498's replay of the
+    /// linkset's scaled child offset. Test-only.
+    #[cfg(test)]
+    PartOffset {
         local_id: u32,
         reply: oneshot::Sender<Option<[f32; 3]>>,
     },
@@ -6453,6 +6462,20 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// The `OffsetPosition` one part reports, read the way Q498's replay
+    /// compares it: `llScaleByFactor` scales the non-root parts' offset
+    /// (`LSLSystemAPI.cs` 2070-2071), and the recording carries the child's
+    /// around its run. Tests only, as [`Self::part_scale`] is.
+    #[cfg(test)]
+    pub(crate) fn part_offset(
+        &self,
+        local_id: u32,
+    ) -> Result<Pending<Option<[f32; 3]>>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::PartOffset { local_id, reply })?;
+        Ok(answer)
+    }
+
     /// The array the region's stats reporter last published, installed for the
     /// scene-call replay (Q459's `llGetSimStats`). Tests only: the publish
     /// closure writes the real array on every beat, and a replay installs the
@@ -7908,6 +7931,11 @@ fn answer(
         Request::PartScale { local_id, reply } => {
             let scale = scene.objects.part_scale(local_id);
             let _ = reply.send(scale);
+        }
+        #[cfg(test)]
+        Request::PartOffset { local_id, reply } => {
+            let offset = scene.objects.part_offset(local_id);
+            let _ = reply.send(offset);
         }
         #[cfg(test)]
         Request::ReportedStats { values, reply } => {
@@ -14956,6 +14984,9 @@ impl Scene {
         match call.func {
             SCENE_GET_SCALE => self.scene_get_scale(call),
             SCENE_SET_SCALE => self.scene_set_scale(call),
+            SCENE_SCALE_BY_FACTOR => self.scene_scale_by_factor(call),
+            SCENE_GET_MAX_SCALE_FACTOR => self.scene_get_max_scale_factor(call),
+            SCENE_GET_MIN_SCALE_FACTOR => self.scene_get_min_scale_factor(call),
             SCENE_SET_TEXT => self.scene_set_text(call),
             SCENE_SET_TOUCH_TEXT => self.scene_set_touch_text(call),
             SCENE_SET_SIT_TEXT => self.scene_set_sit_text(call),
@@ -15359,6 +15390,93 @@ impl Scene {
         );
         self.offer_edit(&applied.offers);
         SceneAnswer::Value(SceneValue::Void)
+    }
+
+    /// `llScaleByFactor` (Q498): the pin's body at `LSLSystemAPI.cs`
+    /// 2049-2076. The null host — the gone part, whose group the bridge
+    /// cannot resolve — answers 0 (2052), and so does a factor at or below
+    /// zero (2053); a NaN factor is neither (both of the pin's tests are
+    /// false against it), so it rides the pin's own hole through the check
+    /// and the clamp to the limit, as [`StoredScene::apply_scale_by_factor`]
+    /// documents. The body checks no physics flag — a physical group scales
+    /// like any other, the recording's physical section carries the difference
+    /// from `llSetScale`'s no-op — and no permission, and the decision says
+    /// so. The group's own check, the per-part resize, the non-root offset
+    /// scaling and the full-update schedules run in
+    /// [`object_change::scale_by_factor`], applied by the frame thread through
+    /// the stored scene's change path (D39), so the change reaches the viewers
+    /// with this frame's offer, in frame order. The pin's `HasGroupChanged`
+    /// mark and `ScheduleGroupForFullUpdate` (2073-2075) carry the same
+    /// per-part full updates the offers are.
+    fn scene_scale_by_factor(&self, call: &SceneCall) -> SceneAnswer {
+        // The pin's answer for the null host and for a refused factor: 0,
+        // with nothing written anywhere.
+        let refused = SceneAnswer::Value(SceneValue::Int(0));
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return refused;
+        };
+        let Some(factor) = call.args.floats.first() else {
+            // The generated arm checked the marker's counts before the
+            // bridge ran; a call without its factor is the shape that
+            // check cannot produce.
+            return SceneAnswer::Failed("llScaleByFactor arrived without its factor".into());
+        };
+        if *factor <= 0.0 {
+            return refused;
+        }
+        match self.objects.apply_scale_by_factor(local_id, *factor) {
+            Some(applied) => {
+                self.offer_edit(&applied.offers);
+                SceneAnswer::Value(SceneValue::Int(1))
+            }
+            None => refused,
+        }
+    }
+
+    /// `llGetMaxScaleFactor` (Q498): the pin's body at `LSLSystemAPI.cs`
+    /// 2077-2091. The null host — and with it the gone part — answers 1
+    /// (2080); otherwise the fold runs over the group's parts, root first as
+    /// the stored group keeps them, through
+    /// [`crate::stored_scene::max_scale_factor`], which carries the pin's
+    /// `Math.Min` nesting, its `float.MaxValue` sentinel and its
+    /// `(float)Math.Round(…, 5)`. A part hidden mid-walk is the gone part's
+    /// answer: the group the bridge resolves is the group the fold reads.
+    fn scene_get_max_scale_factor(&self, call: &SceneCall) -> SceneAnswer {
+        let gone = SceneAnswer::Value(SceneValue::Float(1.0));
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return gone;
+        };
+        let Some(root_id) = self.objects.root_local(local_id) else {
+            return gone;
+        };
+        let Some(parts) = self.live_group_parts(root_id) else {
+            return gone;
+        };
+        SceneAnswer::Value(SceneValue::Float(crate::stored_scene::max_scale_factor(
+            &parts,
+        )))
+    }
+
+    /// `llGetMinScaleFactor` (Q498): the pin's body at `LSLSystemAPI.cs`
+    /// 2092-2109, the same resolution and the same walk as
+    /// [`Self::scene_get_max_scale_factor`], folded through
+    /// [`crate::stored_scene::min_scale_factor`]: the untouched maximum and
+    /// any fold at or below zero — a zero or negative axis — answer 1 (2107),
+    /// and the rest is the fold's reciprocal rounded to five places.
+    fn scene_get_min_scale_factor(&self, call: &SceneCall) -> SceneAnswer {
+        let gone = SceneAnswer::Value(SceneValue::Float(1.0));
+        let Some(local_id) = self.scene_owner_local(&call.owner) else {
+            return gone;
+        };
+        let Some(root_id) = self.objects.root_local(local_id) else {
+            return gone;
+        };
+        let Some(parts) = self.live_group_parts(root_id) else {
+            return gone;
+        };
+        SceneAnswer::Value(SceneValue::Float(crate::stored_scene::min_scale_factor(
+            &parts,
+        )))
     }
 
     /// `llSetText` (Q506): the pin's body at `LSLSystemAPI.cs` 9658-9661,
