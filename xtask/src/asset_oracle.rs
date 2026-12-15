@@ -168,8 +168,9 @@ pub fn grid_mysql_cross() -> ExitCode {
 }
 
 /// Record or verify the `POST /grid` replies of the pinned `GridService` and
-/// `GridServerPostHandler` on the Null and MySQL providers, then replay the
-/// recorded replies through the Rust handler.
+/// `GridServerPostHandler` on the Null and MySQL providers, the grid info
+/// surface of the pinned `GridInfoHandlers`, then replay the recorded replies
+/// through the Rust handler and the Rust status router.
 ///
 /// The MySQL connection string defaults to the containers
 /// `cargo xtask schema servers` uses; a value already in the environment wins.
@@ -212,32 +213,41 @@ pub fn grid_service(writing: bool) -> ExitCode {
         }
     }
 
-    let mut command = Command::new("cargo");
-    command
-        .current_dir(&root)
-        .env("FERROAN_REGIONS_ADO_MYSQL", &ado)
-        .args([
-            "test",
-            "--no-fail-fast",
-            "-p",
-            "ferroan-services",
-            "--test",
-            "grid_service",
-            "--",
-            "--nocapture",
-        ]);
-    println!("$ cargo test --no-fail-fast -p ferroan-services --test grid_service");
-    match command.status() {
-        Ok(status) if status.success() => ExitCode::SUCCESS,
-        Ok(status) => {
-            eprintln!("grid: service replay exited with {status}");
-            ExitCode::FAILURE
-        }
-        Err(error) => {
-            eprintln!("grid: could not run cargo: {error}");
-            ExitCode::FAILURE
+    // The `/grid` replay drives the recorded handler and console steps; the
+    // `gridinfo.json` replay (written by both oracle runs above, backend
+    // independent) drives the status router.
+    for (package, target) in [
+        ("ferroan-services", "grid_service"),
+        ("ferroan-robust", "grid_info"),
+    ] {
+        let mut command = Command::new("cargo");
+        command
+            .current_dir(&root)
+            .env("FERROAN_REGIONS_ADO_MYSQL", &ado)
+            .args([
+                "test",
+                "--no-fail-fast",
+                "-p",
+                package,
+                "--test",
+                target,
+                "--",
+                "--nocapture",
+            ]);
+        println!("$ cargo test --no-fail-fast -p {package} --test {target}");
+        match command.status() {
+            Ok(status) if status.success() => {}
+            Ok(status) => {
+                eprintln!("grid: {package} {target} replay exited with {status}");
+                return ExitCode::FAILURE;
+            }
+            Err(error) => {
+                eprintln!("grid: could not run cargo: {error}");
+                return ExitCode::FAILURE;
+            }
         }
     }
+    ExitCode::SUCCESS
 }
 
 /// The same cross-read against the pinned PostgreSQL plugin: Rust writes

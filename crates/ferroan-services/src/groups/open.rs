@@ -180,7 +180,7 @@ async fn change_notifier(
         Ok(grid) => {
             tracing::info!("[Groups.RobustConnector]: telling the region servers of group changes");
             let closer = grid.closer();
-            let service = grid.service();
+            let service = grid.service().clone();
             let servers: super::change_notice::ServerLister = std::sync::Arc::new(move || {
                 let service = service.clone();
                 Box::pin(async move { online_region_servers(&service).await })
@@ -669,6 +669,7 @@ mod tests {
             store,
             std::sync::Arc::new(SystemClock),
             GridSettings::default(),
+            Vec::new(),
         );
         let row = |last: u8, flags: &str, uri: Option<Option<&str>>| {
             let mut data = BTreeMap::new();
