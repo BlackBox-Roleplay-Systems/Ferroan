@@ -151,9 +151,9 @@ use crate::money::{BuyAction, MoneyAction, PayPriceAction};
 use crate::motion::{Body, Motion, MotionUpdate, NORMAL_SPEED, ReturnData, clock_ms};
 use crate::notecard::{
     NotecardCache, NotecardConfig, NotecardFetch, NotecardInbox, NotecardJob, NotecardRead,
-    count_miss_sleep, line_miss_sleep, link_count_not_found_body,
-    link_line_not_found_body, link_miss_sleep, link_notecard_assets, link_segment_not_found_body,
-    notecard_asset_in, notecard_not_found_body, script_error_shout,
+    count_miss_sleep, line_miss_sleep, link_count_not_found_body, link_line_not_found_body,
+    link_miss_sleep, link_notecard_assets, link_segment_not_found_body, notecard_asset_in,
+    notecard_not_found_body, script_error_shout,
 };
 use crate::obb::{quat_mul, rotate_vec};
 use crate::object_change::{self, Offer, PrimEdit};
