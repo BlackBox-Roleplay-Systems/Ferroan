@@ -119,6 +119,7 @@ jobs:
           cargo xtask iar verify
           cargo xtask terrain-member verify
           cargo xtask maptile verify
+          cargo xtask terrain-image verify
           cargo xtask object-media verify
           cargo xtask friends service-verify
           cargo xtask mutelist service-verify
