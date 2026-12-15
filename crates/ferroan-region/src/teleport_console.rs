@@ -214,6 +214,19 @@ fn num(word: &str) -> Result<f32, String> {
 
 /// The destination handle, decimal or `0x`-hex. A `u64` accepts every value
 /// the pack writes; nothing outside that range parses.
+///
+/// There is deliberately no bound past the `u64` parse, and no limit id goes
+/// with one: the handle is an identifier, not a size, so parsing it bounds
+/// what the value can be — no allocation, no growth, no count. The console
+/// is an authenticated operator surface (the way `diag dump` is), and the
+/// cross leg's whole purpose is a handle outside this region — the pin's
+/// `llTeleportAgentGlobalCoords` body passes any global handle, and this
+/// item's own live scenario teleports to the neighbour's. A neighbourhood
+/// check would refuse the form. A far handle rides the same source hop the
+/// viewer's own `TeleportLocationRequest` rides, with a viewer-supplied
+/// handle bounded the same way; a destination the hop cannot reach answers
+/// the pin's `TeleportFailed` through it. The position and the look carry
+/// their own finiteness guard, and the agent is parsed as a uuid.
 fn parse_handle(word: &str) -> Result<u64, String> {
     let (digits, radix) = match word.strip_prefix("0x").or_else(|| word.strip_prefix("0X")) {
         Some(digits) => (digits, 16),
@@ -346,22 +359,11 @@ mod tests {
         );
     }
 
-    /// The console dispatch runs the closure through `spawn_blocking`, and
-    /// the frame's answer waits there: the same call through the same
-    /// dispatch answers the same sentence.
-    #[tokio::test]
-    async fn the_command_answers_under_the_console_dispatch() {
-        let frame = Arc::new(TerrainFrame::start_without_map().unwrap());
-        let text = tokio::task::spawn_blocking(move || {
-            teleport_command(Some(&frame), &["region", AGENT, "256", "1", "2", "3"])
-        })
-        .await
-        .unwrap();
-        assert_eq!(
-            text,
-            format!("teleport: region refused for {AGENT}: no presence for the agent")
-        );
-    }
+    // The dispatch this command rides is tested where it lives: the real
+    // console router answers it in
+    // `crates/ferroan-region/tests/teleport_console_dispatch.rs`, through
+    // `register_console_command`, the session and the served line — not a
+    // reproduction of `spawn_blocking` here.
 
     #[test]
     fn the_handle_takes_decimal_and_hex() {
