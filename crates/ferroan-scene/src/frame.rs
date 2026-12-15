@@ -1677,7 +1677,7 @@ pub(crate) enum Request {
     /// requesting viewer's feed in that order, and the parcel map's estate
     /// row mirror carrying the changed list. The region decides — the gates,
     /// the owner drop and the manager list are `StaffGate`'s
-    /// (`EstateManagementModule.cs` 816–817, 927–933, 1202–1261) — and this
+    /// (`EstateManagementModule.cs` 816–817, 927–933, 1202–1262) — and this
     /// carries the decision to the viewer and the mirror.
     EstateAccessDelta {
         agent: Uuid,
@@ -4588,7 +4588,7 @@ impl TerrainFrame {
     /// feed, in the pin's order, and the parcel map's estate row mirror
     /// carrying the changed list. The region has already decided — the
     /// gates, the owner drop and the manager list are the pin's
-    /// (`EstateManagementModule.cs` 816–817, 927–933, 1202–1261) — and the
+    /// (`EstateManagementModule.cs` 816–817, 927–933, 1202–1262) — and the
     /// reply answers once the frame thread has queued both. The pin's
     /// `remote_client.IsActive` skip (911–912) has no Ferroan arm: the
     /// circuit posts while its viewer is seated, and [`TerrainFrame::send`]

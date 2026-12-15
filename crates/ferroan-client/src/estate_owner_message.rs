@@ -71,7 +71,7 @@
 // 540–568 and 571–631 at the same pin; the estate manager delta's gate,
 // list and replies are the region side's, in ferroan-region's `staff` and
 // `main`, following EstateManagementModule.cs 812–817, 908–931 and
-// 1202–1261 at the same pin.
+// 1202–1262 at the same pin.
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
 

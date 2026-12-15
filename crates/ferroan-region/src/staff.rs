@@ -435,7 +435,7 @@ impl StaffGate {
         }
         let mut alert = None;
         let mut changed = None;
-        // Manager add (1212–1240): the full list alerts once and commits
+        // Manager add (1212–1242): the full list alerts once and commits
         // nothing; otherwise `AddEstateManager` (`EstateSettings.cs`
         // 362–369) runs — which ignores a zero id and a duplicate — and the
         // reply is queued either way, the list unchanged for the two.
@@ -449,7 +449,7 @@ impl StaffGate {
                 changed = Some(identities.managers.clone());
             }
         }
-        // Manager remove (1242–1261): no cap and no already-there alert.
+        // Manager remove (1244–1262): no cap and no already-there alert.
         // `List.Remove` takes the first occurrence (`EstateSettings.cs`
         // 371–374), and the add's duplicate rule keeps at most one.
         if bits & MANAGER_REMOVE != 0 {
@@ -706,8 +706,8 @@ mod tests {
     /// The `estateaccessdelta` manager ladder (Q617), in the pin's order: the
     /// outer gate's silent drop (`LLClientView.cs` 11149), the owner drop
     /// (816–817), the owner-only gate's alert (1206–1210), the add with the
-    /// cap and the two ignores (1212–1240 through `EstateSettings.cs`
-    /// 362–369), and the remove with neither (1242–1261 through
+    /// cap and the two ignores (1212–1242 through `EstateSettings.cs`
+    /// 362–369), and the remove with neither (1244–1262 through
     /// `EstateSettings.cs` 371–374). The committed list is visible to every
     /// clone of the gate — the shared identities' whole reason — so the last
     /// read runs through a clone taken before the delta.
@@ -921,7 +921,7 @@ mod tests {
     /// commits nothing and answers no list — the pin queues no
     /// `sendManagers` entry, so the idle flush (886–889) has nothing to send
     /// this client — and the list stays at the cap. The remove has no cap
-    /// (1242–1261) and still answers the list it leaves.
+    /// (1244–1262) and still answers the list it leaves.
     #[test]
     fn estate_access_delta_alerts_when_the_list_is_full() {
         let owner = Uuid::from_u128(1);
@@ -938,7 +938,7 @@ mod tests {
         assert_eq!(gate.managers(), full, "the list stays at the cap");
 
         // Both bits in one request: the full add alerts, the remove runs
-        // (1242–1261 has no cap check) and the one answer carries the alert
+        // (1244–1262 has no cap check) and the one answer carries the alert
         // and the list the remove left, as the pin's single `sendManagers`
         // entry would. A fresh gate, the case above committed nothing.
         let mut gate = sample(false, false, false, false);
@@ -1081,7 +1081,7 @@ mod tests {
 
     /// Both manager bits in one request (768): the pin adds then removes, and
     /// the client's one `sendManagers` entry answers once with the final list
-    /// (1212–1261, flush 886–889). Ferroan answers each delta as it runs, and
+    /// (1212–1262, flush 886–889). Ferroan answers each delta as it runs, and
     /// one request carrying both bits is one delta: one answer, the list
     /// after both.
     #[test]
