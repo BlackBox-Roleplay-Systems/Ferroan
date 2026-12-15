@@ -1020,13 +1020,8 @@ fn creator_tail(
         // inputs are refused is unchanged and only the point of the refusal
         // moves earlier.
         let creator_text = creator.to_string();
-        let raw_len = home.len()
-            + 1
-            + creator_text.len()
-            + 1
-            + account.first.len()
-            + 1
-            + account.last.len();
+        let raw_len =
+            home.len() + 1 + creator_text.len() + 1 + account.first.len() + 1 + account.last.len();
         let overhead = 2 * "CreatorData".len() as u64 + 6;
         room(
             out,
@@ -1065,7 +1060,11 @@ fn ospa_for(
             // earlier. `make_ospa_len` is that length, computed without
             // building the string.
             let overhead = 2 * "CreatorUUID".len() as u64 + 6;
-            room(out, 1, overhead + make_ospa_len(&account.first, &account.last))?;
+            room(
+                out,
+                1,
+                overhead + make_ospa_len(&account.first, &account.last),
+            )?;
             Ok(Some(make_ospa(&account.first, &account.last)))
         }
         None => Ok(None),
@@ -1573,10 +1572,10 @@ mod tests {
             .unwrap_or_else(|error| panic!("the short home was refused with {error}"));
         let want = b"<CreatorData>".to_vec();
         assert!(
-            report
-                .members
-                .iter()
-                .any(|member| member.body.windows(want.len()).any(|window| window == want.as_slice())),
+            report.members.iter().any(|member| member
+                .body
+                .windows(want.len())
+                .any(|window| window == want.as_slice())),
             "the short home wrote no CreatorData element, so the leg below proves nothing"
         );
         let long = IarSaveOptions {
@@ -1586,10 +1585,9 @@ mod tests {
         let before = hits(IAR_SAVE_CONTROL_BYTES);
         let mut out = Vec::new();
         let result = save_iar(&mut out, &long, &user, "/", &mut seeded());
-        let error =
-            result.err().unwrap_or_else(|| {
-                panic!("the save wrote a CreatorData element past the control cap")
-            });
+        let error = result
+            .err()
+            .unwrap_or_else(|| panic!("the save wrote a CreatorData element past the control cap"));
         assert!(
             matches!(error, IarSaveError::ControlBytes { observed } if observed > 8 * 1024 * 1024),
             "the save failed with something else: {error}"
