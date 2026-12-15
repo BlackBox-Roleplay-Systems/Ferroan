@@ -678,6 +678,13 @@ async fn a_full_listener_channel_drops_without_stalling_the_packet_loop() {
         Err(mpsc::error::TryRecvError::Empty)
     ));
     assert!(state.arrived);
+    // The drop is a bound, so it leaves a readout (`docs/LIMITS.md`).
+    assert!(
+        ferroan_diag::metrics().lines().any(|line| line.starts_with(
+            "ferroan_limit_hits_total{limit=\"region.movement-listener\",action=\"drop\"}"
+        )),
+        "the dropped firing reported its limit"
+    );
 }
 
 #[tokio::test]

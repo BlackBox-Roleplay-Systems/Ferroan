@@ -90,8 +90,8 @@ use crate::viewer_bakes::{
 use crate::world_map::{CircuitWorldMap, MapBlockRequestData, WorldMap};
 use crate::{ArrivalConfig, HandshakeConfig};
 use ferroan_diag::{
-    self, Kind, REGION_INBOUND_RETRY, UDP_CIRCUIT_INBOX, UDP_DATAGRAM, UDP_PENDING_LOGIN_BURST,
-    UDP_PENDING_LOGINS, UDP_UNACKED, UDP_WEARABLES_PENDING,
+    self, Kind, REGION_INBOUND_RETRY, REGION_MOVEMENT_LISTENER, UDP_CIRCUIT_INBOX, UDP_DATAGRAM,
+    UDP_PENDING_LOGIN_BURST, UDP_PENDING_LOGINS, UDP_UNACKED, UDP_WEARABLES_PENDING,
 };
 use ferroan_protocol::msgs::{
     AgentAnimation, AgentCachedTexture, AgentDataUpdate, AgentDataUpdateRequest, AgentPause,
@@ -2360,9 +2360,19 @@ impl State {
                 // fetch consumes the stored set, so the firings that would
                 // queue behind an in-flight one would find the list empty
                 // anyway (`OfflineIMService.cs` 116–117), and the first firing
-                // cannot be dropped because the channel starts empty.
-                if let Some(listener) = self.arrival.movement.as_ref() {
-                    let _ = listener.try_send(MovementComplete);
+                // cannot be dropped because the channel starts empty. The drop
+                // carries the `region.movement-listener` readout.
+                if let Some(listener) = self.arrival.movement.as_ref()
+                    && listener.try_send(MovementComplete).is_err()
+                {
+                    let configured = listener.capacity() as u64;
+                    ferroan_diag::drop_bound(
+                        REGION_MOVEMENT_LISTENER,
+                        Kind::Hard,
+                        configured,
+                        configured + 1,
+                        "movement",
+                    );
                 }
                 let view = self.return_slot.as_ref().is_some_and(|slot| slot.is_view());
                 let child = self
