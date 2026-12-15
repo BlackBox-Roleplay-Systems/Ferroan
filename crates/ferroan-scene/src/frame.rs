@@ -454,10 +454,15 @@ fn normalized_rot(rot: [f32; 4]) -> [f32; 4] {
 /// (`OpenMetaverse.Types/Quaternion.cs` `Normalize`: `d = DotProduct(q, q);
 /// if (d > 1e-6) { d = Sqrt(d); q = Divide(q, d); }`, else the identity). The
 /// `RotationOffset` setter (`SceneObjectPart.cs` 1004-1006) runs it on every
-/// rotation it stores, so Q497's writes store the normalised rotation the
-/// setter would. It divides by the square root rather than multiplying by a
-/// reciprocal — the two round differently, and the probe measured the pin's
-/// SSE path against the divide form as equal and the multiply form as not.
+/// rotation it stores, so Q497's child writes store the normalised rotation
+/// the setter would; a root write does not — the root's getter reads the
+/// actor's `Orientation`, the value written, so `scene_set_rot`'s and
+/// `scene_set_local_rot`'s root branches store `normalized_rot`'s output
+/// un-re-normalised, the ulp the recording's `root-rot after` pins
+/// (docs/found/Q497.md). It divides by the square root rather than multiplying
+/// by a reciprocal — the two round differently, and the probe measured the
+/// pin's SSE path against the divide form as equal and the multiply form as
+/// not.
 fn pin_normalize(rot: [f32; 4]) -> [f32; 4] {
     let mag = rot[0] * rot[0] + rot[1] * rot[1] + rot[2] * rot[2] + rot[3] * rot[3];
     if mag > 1e-6 {
