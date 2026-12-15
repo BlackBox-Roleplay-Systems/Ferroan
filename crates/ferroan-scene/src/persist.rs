@@ -1775,10 +1775,11 @@ mod tests {
 
     // ---- The autoreturn decision (Q707) ----
     //
-    // The oracle fixture's replay lives beside the sweep that reads it; these
-    // unit tests pin the decision's own arms — the threshold straddle, the two
-    // match stays, the zero-group escape, the sitter — one at a time, each
-    // mutation-checked against the pin's block.
+    // These unit tests pin the decision's own arms — the threshold straddle,
+    // the two match stays, the zero-group escape, the sitter — one at a time,
+    // each mutation-checked against the pin's block. The oracle fixture's
+    // replay of the whole block follows them, and the sweep that reads the
+    // decision frame-side is tested in frame.rs.
 
     fn autoreturn() -> AutoreturnFacts {
         AutoreturnFacts {
@@ -1882,5 +1883,228 @@ mod tests {
         // with a sitter stays for the age alone, and the two answers agree.
         facts.age_ticks = 0;
         assert!(!autoreturn_eligible(&facts));
+    }
+
+    // ---- The autoreturn fixture replay (Q707) ----
+    //
+    // [tools/autoreturn-oracle](../../../../tools/autoreturn-oracle/README.md)
+    // runs the pin's own `Backup(false)` over a real scene per case and
+    // records the `DeRezObjects` call the autoreturn block makes (3281-3282)
+    // plus the `AddReturn` entries it leaves in `m_returns` (2255-2275, read
+    // out before the module-less drain clears them). The replay runs every
+    // case through the guards the block reads ahead of the decision and
+    // [`autoreturn_eligible`], and each leaving box's return target through
+    // [`crate::take::plan_bundles`]'s `Return` arms — the same code the
+    // frame's take queue runs — so the guards, the decision and the target
+    // are all Ferroan's own code, each compared against the pin's recording.
+
+    use serde::Deserialize;
+
+    #[derive(Deserialize)]
+    struct Fixture {
+        cases: Vec<Case>,
+    }
+
+    #[derive(Deserialize)]
+    struct Case {
+        input: Input,
+        expected: Expected,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Input {
+        name: String,
+        other_clean_time: i32,
+        land_owner: String,
+        land_has_group: bool,
+        objects: Vec<ObjectSpec>,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct ObjectSpec {
+        tag: String,
+        owner: String,
+        #[serde(default)]
+        group: Option<String>,
+        #[serde(default)]
+        last_owner: Option<String>,
+        age_minutes: f64,
+        #[serde(default)]
+        temporary: bool,
+        #[serde(default)]
+        attachment: bool,
+        #[serde(default)]
+        off_parcel: bool,
+        #[serde(default)]
+        sitter: Option<String>,
+    }
+
+    #[derive(Deserialize)]
+    struct Expected {
+        derez: Vec<RecordedCall>,
+        returns: Vec<RecordedReturn>,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct RecordedCall {
+        client_null: bool,
+        tags: Vec<String>,
+        group_id: String,
+        action: String,
+        destination_id: String,
+        add_to_returns: bool,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct RecordedReturn {
+        agent: String,
+        count: i32,
+        object_name: String,
+        location: String,
+        reason: String,
+    }
+
+    /// The fixture's identity uuids, the same constants the oracle writes.
+    fn fixture_identity(tag: &str) -> Uuid {
+        match tag {
+            "agent" => fixture_uuid(1),
+            "landOwner" => fixture_uuid(2),
+            "stranger" => fixture_uuid(3),
+            "group" => fixture_uuid(4),
+            "other" => fixture_uuid(5),
+            "zero" => Uuid::nil(),
+            other => panic!("the fixture names an unknown identity {other}"),
+        }
+    }
+
+    /// One of the fixture's uuids in its `00000000-0000-4000-8000-…` block.
+    fn fixture_uuid(low: u128) -> Uuid {
+        Uuid::from_u128(0x0000_0000_0000_4000_8000_0000_0000_0000 | low)
+    }
+
+    #[test]
+    fn the_autoreturn_fixture_replays_the_pins_block() {
+        let fixture: Fixture = serde_json::from_str(include_str!(
+            "../../../fixtures/autoreturn/observations.json"
+        ))
+        .unwrap();
+        assert_eq!(fixture.cases.len(), 18);
+        let zero = Uuid::nil().to_string();
+        for case in &fixture.cases {
+            let name = &case.input.name;
+            let input = &case.input;
+            // The guards the block reads before the parcel: a temporary
+            // object stays (3238), an attachment never subscribes at all
+            // (2360-2362), and a box over no land finds no parcel
+            // (3250-3255). The fixture's attachment case records the
+            // refusal's result, which is the same leave set.
+            let mut leaving: Vec<&ObjectSpec> = Vec::new();
+            for object in &input.objects {
+                if object.temporary || object.attachment || object.off_parcel {
+                    continue;
+                }
+                let facts = AutoreturnFacts {
+                    other_clean_time: input.other_clean_time,
+                    parcel_owner: fixture_identity(&input.land_owner),
+                    parcel_group: if input.land_has_group {
+                        fixture_identity("group")
+                    } else {
+                        Uuid::nil()
+                    },
+                    owner: fixture_identity(&object.owner),
+                    group: fixture_identity(object.group.as_deref().unwrap_or("zero")),
+                    // The age in the tick clock the `Rezzed` stamps read.
+                    // The half-minute straddle values are exact: a `.5`
+                    // minute is 3e8 ticks, well under the f64 integer range.
+                    age_ticks: (object.age_minutes * TICKS_PER_MINUTE as f64) as i64,
+                    // The sitter loop's three kinds: a live user keeps the
+                    // object, an NPC ("do not respect npcs", 3268) and a
+                    // deleted presence (3270) do not.
+                    sitter: object.sitter.as_deref() == Some("user"),
+                };
+                if autoreturn_eligible(&facts) {
+                    leaving.push(object);
+                }
+            }
+            // The leave set and the call shape: one call per leaving box,
+            // nobody as the agent, the two zero uuids, `Return`, and the
+            // returns flag false (3281-3282). The recording canonicalizes the
+            // tags sorted, so both sides sort before comparing.
+            let mut recorded_tags: Vec<String> = case
+                .expected
+                .derez
+                .iter()
+                .flat_map(|call| call.tags.iter().cloned())
+                .collect();
+            let mut ferroan_tags: Vec<String> = leaving.iter().map(|object| object.tag.clone()).collect();
+            recorded_tags.sort();
+            ferroan_tags.sort();
+            assert_eq!(
+                recorded_tags,
+                ferroan_tags,
+                "case {name}: the leaving set must be the recorded calls"
+            );
+            for call in &case.expected.derez {
+                assert!(call.client_null, "case {name}: the null-client route");
+                assert_eq!(call.tags.len(), 1, "case {name}: one box per call");
+                assert_eq!(call.action, "Return", "case {name}: the action");
+                assert_eq!(call.group_id, zero, "case {name}: the zero group");
+                assert_eq!(call.destination_id, zero, "case {name}: the zero destination");
+                assert!(!call.add_to_returns, "case {name}: the returns flag");
+            }
+            // Each leaving box's target through the real planner: the
+            // `Return` arms carry the block's ternary (3280) — the owner,
+            // or the last owner of a group-deeded object — and the merged
+            // record entries the pin's `AddReturn` leaves (2255-2275): one
+            // per agent, `count` the boxes, the first box's name in input
+            // order, the parcel position every on-parcel box carries, and
+            // the block's reason.
+            let mut entries: Vec<(String, i32, String)> = Vec::new();
+            for object in &leaving {
+                let mut part = crate::xml::blank_part();
+                part.name = object.tag.clone();
+                part.owner_id = fixture_identity(&object.owner);
+                part.group_id = fixture_identity(object.group.as_deref().unwrap_or("zero"));
+                part.last_owner_id = fixture_identity(object.last_owner.as_deref().unwrap_or("zero"));
+                let bundles = crate::take::plan_bundles(
+                    Uuid::nil(),
+                    crate::take::DerezAction::Return,
+                    Uuid::nil(),
+                    vec![crate::ObjectGroup {
+                        from_item_id: Uuid::nil(),
+                        rez_parameter: None,
+                        parts: vec![part],
+                    }],
+                    false,
+                );
+                assert_eq!(bundles.len(), 1, "case {name}: box {}", object.tag);
+                let target = bundles[0].item_owner.to_string();
+                match entries.iter_mut().find(|(agent, _, _)| *agent == target) {
+                    Some((_, count, _)) => *count += 1,
+                    None => entries.push((target, 1, object.tag.clone())),
+                }
+            }
+            entries.sort_by(|left, right| left.0.cmp(&right.0));
+            assert_eq!(
+                case.expected.returns.len(),
+                entries.len(),
+                "case {name}: one record entry per agent"
+            );
+            for (entry, recorded) in entries.iter().zip(&case.expected.returns) {
+                assert_eq!(&recorded.agent, &entry.0, "case {name}: the agent");
+                assert_eq!(recorded.count, entry.1, "case {name}: the count");
+                assert_eq!(
+                    recorded.object_name, entry.2,
+                    "case {name}: the first box's name"
+                );
+                // Every on-parcel box stands at the fixture's one position.
+                assert_eq!(recorded.location, "32, 40, 22", "case {name}: the position");
+                assert_eq!(recorded.reason, "parcel autoreturn", "case {name}");
+            }
+        }
     }
 }
