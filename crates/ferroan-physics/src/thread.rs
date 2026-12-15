@@ -1138,10 +1138,14 @@ impl Physics {
     /// (`vehicle_step.rs`'s `VehicleController::check_reset_motors`, which
     /// releases the motors after a gap of over a second, `VehicleController.cs`
     /// 1644). The harness sets it before every heartbeat
-    /// (`Harness.cs` 1872, 1913-1917) so it can step faster than real time; a
-    /// region leaves the C# field null and its controllers read the wall clock
-    /// (`JoltScene.cs` 165-167), so the region's feed is its own clock. A
-    /// controller made before the call reads what it holds.
+    /// (`Harness.cs` 1872, 1913-1917) so it can step faster than real time. A
+    /// region leaves the pin's field null and the pin's controllers read the
+    /// wall clock (`JoltScene.cs` 165-167, 186); nothing in a Ferroan region
+    /// calls this yet — the frame loop is the production feed once it is wired
+    /// — so until then a region's controllers read this stored clock, frozen
+    /// where the scene started it, and not the wall clock the pin's would read:
+    /// the behaviour gap `docs/found/Q161.md` records, with the probe that
+    /// proved it. A controller made before the call reads what it holds.
     pub fn set_scene_vehicle_clock(&self, ticks: i64) -> Result<(), NativeError> {
         self.with_scene(move |scene| {
             scene.set_vehicle_ticks(ticks);

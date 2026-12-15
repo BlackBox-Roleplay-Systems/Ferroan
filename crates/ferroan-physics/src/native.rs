@@ -13375,8 +13375,13 @@ impl RegionScene {
     /// (`vehicle_step.rs`'s `VehicleController::check_reset_motors`,
     /// `VehicleController.cs` 1644). The harness sets it before
     /// every heartbeat (`Harness.cs` 1872, 1913-1917); a controller made
-    /// before the call reads what it holds. The region's frame loop is the
-    /// production feed (`Physics::set_scene_vehicle_clock`).
+    /// before the call reads what it holds. Nothing in a region feeds this
+    /// yet: [`crate::thread::Physics::set_scene_vehicle_clock`] is the feed
+    /// the region's frame loop will use once it is wired, and until then a
+    /// region's controllers read this stored clock, frozen where the scene
+    /// started it, while the pin's region controllers read the wall clock
+    /// (`JoltScene.cs` 165-167, 186) — the behaviour gap `docs/found/Q161.md`
+    /// records with its probe.
     pub(crate) fn set_vehicle_ticks(&mut self, ticks: i64) {
         self.vehicle_ticks.store(ticks, Ordering::Relaxed);
     }
