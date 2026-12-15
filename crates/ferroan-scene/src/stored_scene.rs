@@ -64,6 +64,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use uuid::Uuid;
 
 use ferroan_diag::{Kind, OBJECT_MEDIA_LLSD, REGION_OBJECTS, refuse};
+use ferroan_scripting::ItemFacts;
 
 use crate::PhysicsInertia;
 use crate::entity_queue::{FULL_UPDATE, FULL_UPDATE_WITH_ANIM, MATERIAL_OVR};
@@ -98,6 +99,29 @@ fn script_item_grant(items: &[InventoryItem], item_id: Uuid) -> Option<(Uuid, i3
         .iter()
         .find(|item| item.item_id == item_id && item.asset_type == ASSET_TYPE_LSL_TEXT)
         .map(|item| (item.perms_granter, item.perms_mask))
+}
+
+/// The OSSL gate's item facts off the row the given item id names (Q533's
+/// review round): the four `TaskInventoryItem` fields the pin's
+/// `OsslGate.Test` reads — `OwnerID`, `CreatorID`, `GroupID` and
+/// `CurrentPermissions` (`OsslGate.cs` 216, 224-245 at Pin10) — the creator
+/// read as the pin's `TaskInventoryItem.CreatorID` carries it, the
+/// `CreatorIdentification` text through
+/// [`crate::object_properties::creator_uuid`]. Unlike [`script_item_grant`]'s
+/// read this makes no asset-type check: the `Type == 10` test belongs to the
+/// pin's `GetInventorySelf` — the permission path, Q476 — and the gate's own
+/// resolution, `OsslItem => m_host?.Inventory?.GetInventoryItem(m_itemID)`
+/// (`LSLSystemAPI.cs` 11746 at Pin10), has no counterpart of it.
+fn gate_item_facts(items: &[InventoryItem], item_id: Uuid) -> Option<ItemFacts> {
+    items
+        .iter()
+        .find(|item| item.item_id == item_id)
+        .map(|item| ItemFacts {
+            owner_id: item.owner_id,
+            creator_id: crate::object_properties::creator_uuid(&item.creator_id),
+            group_id: item.group_id,
+            current_permissions: item.current_permissions,
+        })
 }
 
 /// `region.object-media-llsd`, the reply cap `ObjectMedia::handle` enforces
@@ -2706,6 +2730,39 @@ impl StoredScene {
             }
         }
         script_item_grant(&entry.snapshot.items, item_id)
+    }
+
+    /// The OSSL gate's item facts for one inventory row of the addressed
+    /// part (Q533's review round): the row the pin's `OsslItem` names —
+    /// `m_host?.Inventory?.GetInventoryItem(m_itemID)` (`LSLSystemAPI.cs`
+    /// 11746 at Pin10), the host's inventory row under the item id the
+    /// drive's context carries (Q476) — resolved with
+    /// [`Self::script_part`]'s order: runtime first, then the posed overlay
+    /// over the admitted snapshot, then the snapshot. The four fields are
+    /// [`gate_item_facts`]'s, and as there the read makes no asset-type
+    /// check — the pin's gate path goes through `GetInventoryItem`, whose
+    /// only refusal is a row the part does not hold. `None` when the part is
+    /// hidden or unknown or holds no such row: the pin's null item, whose
+    /// branches the gate refuses.
+    pub(crate) fn script_item_facts(&self, local_id: u32, item_id: Uuid) -> Option<ItemFacts> {
+        if self.hidden(local_id) {
+            return None;
+        }
+        {
+            let runtime = self.runtime();
+            if let Some(prim) = runtime.parts.get(&local_id) {
+                return gate_item_facts(&prim.part.items, item_id);
+            }
+        }
+        let &index = self.by_local_id.get(&local_id)?;
+        let entry = self.parts.get(index)?;
+        {
+            let runtime = self.runtime();
+            if let Some(posed) = runtime.posed.get(&local_id) {
+                return gate_item_facts(&posed.part.items, item_id);
+            }
+        }
+        gate_item_facts(&entry.snapshot.items, item_id)
     }
 
     /// The root's `PrimFlags.Physics` bit for the addressed part, as
