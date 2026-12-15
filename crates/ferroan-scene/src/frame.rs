@@ -38072,8 +38072,6 @@ mod tests {
         let mut scene = bare_scene();
         let (edited, owner, _stranger, _god, mate, _ghost, _child, _owner_feed, stranger_feed, god_feed, mate_feed, ghost_feed, child_feed) =
             recheck_cast(&mut scene).await;
-        let owner_local = scene.viewers[&owner].local_id;
-        let mate_local = scene.viewers[&mate].local_id;
 
         // First the flip down, drained, so the flip back is the only traffic.
         let mut down = echo_args(&edited, edited.flags);

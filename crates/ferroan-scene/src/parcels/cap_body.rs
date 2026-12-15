@@ -718,7 +718,7 @@ mod tests {
         assert_eq!(as_u32(&Llsd::Binary(vec![0, 0, 0, 1, 9])), 1);
         assert_eq!(as_u32(&Llsd::Binary(vec![1])), 0);
         // 1734528000 seconds at 100-nanosecond ticks.
-        assert_eq!(as_u32(&Llsd::Date(1734528000_0000000)), 1734528000);
+        assert_eq!(as_u32(&Llsd::Date(17_345_280_000_000_000)), 1734528000);
     }
 
     /// The date arms under [`date_unix_u32`]: the saturating `(uint)` cast
@@ -732,8 +732,8 @@ mod tests {
         assert_eq!(as_u32(&Llsd::Date(-315360000000000)), 0);
         // 2040-01-01T00:00:00Z: 2208988800 seconds, past the int's end;
         // the uint-to-int cast wraps where a float cast would saturate.
-        assert_eq!(as_i32(&Llsd::Date(2208988800_0000000)), -2085978496);
-        assert_eq!(as_i32(&Llsd::Date(1734528000_0000000)), 1734528000);
+        assert_eq!(as_i32(&Llsd::Date(22_089_888_000_000_000)), -2085978496);
+        assert_eq!(as_i32(&Llsd::Date(17_345_280_000_000_000)), 1734528000);
     }
 
     /// `AsBoolean`'s content arms: the non-nil UUID, the non-empty map and
@@ -801,7 +801,7 @@ mod tests {
     fn a_multi_byte_uuid_character_is_refused() {
         let text = format!("{}é", "0".repeat(31));
         assert_eq!(text.len(), 33, "33 bytes, 32 UTF-16 units");
-        assert_eq!(as_uuid(&Llsd::String(text.into())), Uuid::nil());
+        assert_eq!(as_uuid(&Llsd::String(text)), Uuid::nil());
     }
 
     /// `AsVector3`'s array arm reads exactly three reals through `AsReal`;
