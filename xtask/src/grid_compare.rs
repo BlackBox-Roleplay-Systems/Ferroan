@@ -110,10 +110,13 @@ fn compare_mysql_inner() -> Result<String, String> {
     crate::form_compare::docker_mysql("SELECT 1;").map_err(|error| {
         format!("{error}\nstart the schema server first (cargo xtask schema servers)")
     })?;
-    crate::form_compare::create_database(Engine::Mysql, &database)?;
+    // The run directory comes before the database create: from the moment
+    // the database exists, every path below must reach the drop at the end
+    // of this function, and the directory has no dependency on it.
     let run = live::scratch_run().join("grid-compare");
     fs::create_dir_all(&run)
         .map_err(|error| format!("could not create {}: {error}", run.display()))?;
+    crate::form_compare::create_database(Engine::Mysql, &database)?;
     let outcome = (|| {
         let records = seed_and_compare(&database, &run)?;
         let rows = dump(&database, CSHARP_REALM)?;
