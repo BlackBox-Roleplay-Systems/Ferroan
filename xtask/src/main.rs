@@ -1257,6 +1257,27 @@ mod tests {
             assert!(workflow.contains("merge_group:"));
             assert!(workflow.contains("types: [checks_requested]"));
         }
+        // Q793: a draft pull request starts no job, and marking it ready
+        // re-runs the workflow through ready_for_review, so the required
+        // names report for real before a merge. Both workflows list that
+        // type. The guard skips a job on a draft pull request and lets every
+        // other event run: in ci.yml it guards scope (the needs edge then
+        // skips the Windows and macOS jobs), the Windows job next to its
+        // docs-only condition, and the Linux job, which has no needs edge;
+        // macOS keeps its schedule- and manual-only condition, which already
+        // excludes drafts. In live.yml it guards scope and the gate; the
+        // seven work jobs instead carry `github.event_name != 'pull_request'
+        // &&`, so a pull request never starts them and the full harness runs
+        // only in the merge queue, nightly or by hand.
+        let draft_guard = "github.event_name != 'pull_request' || !github.event.pull_request.draft";
+        for workflow in [&live, &ci] {
+            assert!(workflow.contains("types: [opened, synchronize, reopened, ready_for_review]"));
+        }
+        assert_eq!(ci.matches(draft_guard).count(), 3);
+        assert_eq!(live.matches(draft_guard).count(), 2);
+        let work_guard =
+            "if: github.event_name != 'pull_request' && needs.scope.outputs.docs_only != 'true'";
+        assert_eq!(live.matches(work_guard).count(), 7);
         assert_eq!(
             ci.matches("github.event.pull_request.base.sha || github.event.merge_group.base_sha")
                 .count(),
@@ -1327,6 +1348,12 @@ mod tests {
         assert!(gate.contains("runs-on: ubuntu-latest"));
         assert!(!gate.contains("self-hosted"));
         assert!(!gate.contains("FERROAN_SELF_HOSTED"));
+        // Q793: the gate skips a draft, takes the quick path on a pull
+        // request and reads the event name to tell the two paths apart.
+        assert!(gate.contains(
+            "if: always() && (github.event_name != 'pull_request' || !github.event.pull_request.draft)"
+        ));
+        assert!(gate.contains("EVENT_NAME: ${{ github.event_name }}"));
         let setup = fs::read_to_string(root.join(".github/actions/live-setup/action.yml")).unwrap();
         assert!(setup.contains("cargo xtask ci ensure-sqlite"));
         assert!(!setup.contains("apt-get"));

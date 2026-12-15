@@ -1,8 +1,12 @@
 name: Live harness
 
 on:
-  # Every pull request: main requires this check before a merge.
+  # Every pull request: main requires this check before a merge. A pull
+  # request runs only the scope job and the gate's quick path; the full
+  # harness runs on merge-queue batches, the nightly schedule and manual
+  # runs. A draft starts no job; marking it ready re-runs the workflow.
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   # A queued batch runs the same required check on its merge commit; the
   # trigger carries no branch filter, so it fires for a batch on whichever
   # branch the merge queue is enabled on (today, main only). Without this
@@ -27,6 +31,7 @@ jobs:
   scope:
     name: live scope
     runs-on: ubuntu-latest
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     # A cache miss compiles xtask before the work jobs start.
     timeout-minutes: 15
     outputs:
@@ -60,7 +65,7 @@ jobs:
   scenarios:
     name: live scenarios
     needs: scope
-    if: needs.scope.outputs.docs_only != 'true'
+    if: github.event_name != 'pull_request' && needs.scope.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -159,7 +164,7 @@ jobs:
   ferrobot:
     name: live ferrobot
     needs: scope
-    if: needs.scope.outputs.docs_only != 'true'
+    if: github.event_name != 'pull_request' && needs.scope.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -196,7 +201,7 @@ jobs:
   memory:
     name: live memory
     needs: scope
-    if: needs.scope.outputs.docs_only != 'true'
+    if: github.event_name != 'pull_request' && needs.scope.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -230,7 +235,7 @@ jobs:
   services_region:
     name: live services (region)
     needs: scope
-    if: needs.scope.outputs.docs_only != 'true'
+    if: github.event_name != 'pull_request' && needs.scope.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
@@ -294,7 +299,7 @@ jobs:
   services_grid:
     name: live services (grid)
     needs: scope
-    if: needs.scope.outputs.docs_only != 'true'
+    if: github.event_name != 'pull_request' && needs.scope.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
@@ -401,7 +406,7 @@ jobs:
   services_assets:
     name: live services (assets)
     needs: scope
-    if: needs.scope.outputs.docs_only != 'true'
+    if: github.event_name != 'pull_request' && needs.scope.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
@@ -524,7 +529,7 @@ jobs:
   images:
     name: live images
     needs: scope
-    if: needs.scope.outputs.docs_only != 'true'
+    if: github.event_name != 'pull_request' && needs.scope.outputs.docs_only != 'true'
     runs-on: ${{ vars.FERROAN_SELF_HOSTED == 'true' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('["self-hosted","linux","x64","ferroan"]') || 'ubuntu-latest' }}
     timeout-minutes: 45
     steps:
@@ -567,10 +572,16 @@ jobs:
           if-no-files-found: ignore
           include-hidden-files: true
 
+  # The required live check. On a merge-queue batch, a schedule or a manual
+  # run it fails unless every live job succeeded. On a pull request the seven
+  # work jobs are skipped by design and the gate takes a quick path: it
+  # succeeds when the scope job succeeded and every work job was skipped, and
+  # its summary says the full live harness runs in the merge queue. A draft
+  # starts nothing here; marking it ready re-runs the workflow.
   live:
     name: live (ubuntu-latest)
     needs: [scope, scenarios, ferrobot, memory, services_region, services_grid, services_assets, images]
-    if: always()
+    if: always() && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -592,8 +603,9 @@ jobs:
           key: rust-live-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'xtask/**') }}
           restore-keys: |
             rust-live-${{ runner.os }}-
-      - name: Fail unless every live job succeeded
+      - name: Check the live job results
         env:
+          EVENT_NAME: ${{ github.event_name }}
           SCOPE: ${{ needs.scope.result }}
           DOCS_ONLY: ${{ needs.scope.outputs.docs_only }}
           SCENARIOS: ${{ needs.scenarios.result }}

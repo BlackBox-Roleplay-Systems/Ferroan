@@ -10,9 +10,13 @@
 //! and a fetch or diff failure are not documentation-only, so the full suite
 //! still runs.
 //!
-//! `cargo xtask ci gate` is the required check `live (ubuntu-latest)`. It
-//! fails unless every parallel live job succeeded. A documentation-only run
-//! succeeds only when those jobs were skipped.
+//! `cargo xtask ci gate` is the required check `live (ubuntu-latest)`. On a
+//! `merge_group` batch, a schedule and a manual run it fails unless every
+//! parallel live job succeeded, and a documentation-only run succeeds only
+//! when those jobs were skipped. On a `pull_request` the seven work jobs are
+//! skipped by design and the full harness runs in the merge queue, so the
+//! gate takes a quick path: it succeeds when the scope job succeeded and
+//! every work job was skipped, and prints the note the job summary carries.
 //!
 //! `cargo xtask ci ensure-sqlite` installs the `sqlite3` command when it is
 //! missing and `apt-get` is on `PATH`. When `sqlite3` is already present it
@@ -152,17 +156,58 @@ fn evaluate(scope: &str, docs_only: &str, jobs: &[(&str, String)]) -> Result<(),
     Ok(())
 }
 
+/// The note the pull-request quick path prints and puts in the job summary.
+const QUICK_PATH_NOTE: &str = "Pull request: the full live harness runs on the merge queue, the nightly schedule and a manual run; the seven live jobs were skipped here.";
+
+/// The quick path on a `pull_request`: the scope job must have succeeded and
+/// every work job must have been skipped, because the full harness runs only
+/// in the merge queue. Any other result means a work job ran where it should
+/// not have, or the gate misread its inputs.
+fn evaluate_pull_request(scope: &str, jobs: &[(&str, String)]) -> Result<(), String> {
+    if scope != "success" {
+        return Err(format!("live scope result: {scope}"));
+    }
+    for (name, actual) in jobs {
+        if actual != "skipped" {
+            return Err(format!(
+                "{name} result: {actual} (expected skipped on a pull request)"
+            ));
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn gate() -> ExitCode {
     let read = |name: &str| env::var(name).map_err(|_| format!("{name} is not set"));
+    // A missing EVENT_NAME takes the strict path, so a hand run fails closed
+    // instead of guessing the quick path.
+    let event = env::var("EVENT_NAME").unwrap_or_default();
     let result = (|| {
         let mut jobs = Vec::with_capacity(LIVE_JOBS.len());
         for name in LIVE_JOBS {
             jobs.push((name, read(name)?));
         }
-        evaluate(&read("SCOPE")?, &read("DOCS_ONLY")?, &jobs)
+        if event == "pull_request" {
+            evaluate_pull_request(&read("SCOPE")?, &jobs)
+        } else {
+            evaluate(&read("SCOPE")?, &read("DOCS_ONLY")?, &jobs)
+        }
     })();
     match result {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(()) => {
+            if event == "pull_request" {
+                println!("{QUICK_PATH_NOTE}");
+                // Best effort: a summary that cannot be written never fails
+                // the required check.
+                if let Err(error) = crate::memory::publish_summary(
+                    "Live gate (pull request)",
+                    &[QUICK_PATH_NOTE.to_string()],
+                ) {
+                    eprintln!("ci gate: {error}");
+                }
+            }
+            ExitCode::SUCCESS
+        }
         Err(error) => {
             eprintln!("{error}");
             ExitCode::FAILURE
@@ -296,7 +341,7 @@ fn run_apt(args: &[&str], failure: &str) -> Result<(), String> {
 mod tests {
     use super::{
         LIVE_JOBS, SqliteInstall, db_client_install, documentation_only, evaluate,
-        paths_are_docs_only, sqlite_install,
+        evaluate_pull_request, paths_are_docs_only, sqlite_install,
     };
 
     #[test]
@@ -359,6 +404,26 @@ mod tests {
         assert!(evaluate("success", "true", &skipped).is_ok());
         skipped[0].1 = "success".into();
         assert!(evaluate("success", "true", &skipped).is_err());
+    }
+
+    #[test]
+    fn the_pull_request_gate_passes_only_when_every_live_job_was_skipped() {
+        let mut jobs = LIVE_JOBS.map(|name| (name, String::from("skipped")));
+        assert!(evaluate_pull_request("success", &jobs).is_ok());
+        // A scope job that did not succeed fails the quick path closed.
+        assert!(evaluate_pull_request("failure", &jobs).is_err());
+        assert!(evaluate_pull_request("skipped", &jobs).is_err());
+        for i in 0..jobs.len() {
+            for bad in ["success", "failure", "cancelled"] {
+                jobs[i].1 = bad.into();
+                assert!(
+                    evaluate_pull_request("success", &jobs).is_err(),
+                    "{} {bad}",
+                    jobs[i].0
+                );
+            }
+            jobs[i].1 = "skipped".into();
+        }
     }
 
     #[test]
