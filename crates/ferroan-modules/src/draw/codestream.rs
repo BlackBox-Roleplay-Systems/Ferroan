@@ -41,7 +41,9 @@ pub const DECOMPOSITION_LEVELS: u8 = 5;
 /// ceiling the walk makes unreachable; it is here so a caller that bypasses the
 /// walk cannot ask the encoder for an unbounded image. The bound runs before
 /// `pnj2k` is handed a single sample and reports
-/// `modules.vector-codestream-samples`.
+/// `modules.vector-codestream-samples`. A zero edge is refused under the same
+/// id before the product is formed, because a product with a zero factor is
+/// zero whatever the other edge is and the bound cannot see the image.
 pub const MAX_ENCODE_SAMPLES: u64 = 2048 * 2048;
 
 /// Why a bitmap could not be encoded.
@@ -52,6 +54,17 @@ pub enum EncodeError {
     /// `modules.vector-codestream-samples`.
     #[error("the image is {observed} samples, past the {configured} sample limit")]
     TooManySamples { configured: u64, observed: u64 },
+    /// One edge of the image is zero. The sample bound multiplies the two
+    /// edges, so a zero edge makes the product zero whatever the other edge
+    /// is and the bound cannot see the image: `encode(&[], u32::MAX, 0)`
+    /// clears it and hands `pnj2k` a declared width of 4,294,967,295, which
+    /// refuses the tile and leaves no readout under the limit id. The
+    /// parameter walk clamps each edge to 1..=2048
+    /// (`VectorRenderModule.cs` 331–338, 349–356), so this is a caller that
+    /// bypasses the walk; Ferroan refuses it before the product is formed and
+    /// reports `modules.vector-codestream-samples`.
+    #[error("the image is {width}x{height}: an edge is zero")]
+    ZeroEdge { width: u32, height: u32 },
     /// The pixel slice is not `width * height * 4` bytes, so the caller's
     /// dimensions and its rows disagree. An internal contract, not a bound.
     #[error(
@@ -79,10 +92,27 @@ pub enum EncodeError {
 ///
 /// # Errors
 ///
+/// [`EncodeError::ZeroEdge`] when an edge is zero,
 /// [`EncodeError::TooManySamples`] past [`MAX_ENCODE_SAMPLES`],
 /// [`EncodeError::PixelCount`] when the rows and the dimensions disagree, and
 /// [`EncodeError::Encoder`] when `pnj2k` refuses the image.
 pub fn encode(pixels: &[u8], width: u32, height: u32) -> Result<Vec<u8>, EncodeError> {
+    // A zero edge makes the product below zero whatever the other edge is, so
+    // the sample bound cannot see this image and `pnj2k` would be handed the
+    // declared dimensions. The parameter walk clamps each edge to 1..=2048
+    // (`VectorRenderModule.cs` 331–338, 349–356); a caller that bypasses the
+    // walk is refused here, before the product is formed, under the same limit
+    // id. The observed value is the zero sample count the image presents.
+    if width == 0 || height == 0 {
+        refuse(
+            VECTOR_CODESTREAM_SAMPLES,
+            Kind::Hard,
+            MAX_ENCODE_SAMPLES,
+            0,
+            ROUTE,
+        );
+        return Err(EncodeError::ZeroEdge { width, height });
+    }
     let samples = u64::from(width) * u64::from(height);
     if samples > MAX_ENCODE_SAMPLES {
         refuse(
@@ -284,6 +314,30 @@ mod tests {
         let pixels = pattern(8, 8);
         let error = encode(&pixels[..pixels.len() - 4], 8, 8).expect_err("short rows");
         assert!(matches!(error, EncodeError::PixelCount { .. }));
+    }
+
+    #[test]
+    fn a_zero_edge_is_refused_before_the_product_is_formed() {
+        // The sample bound multiplies the two edges, so a zero edge makes the
+        // product zero whatever the other is and the bound cannot see the
+        // image. Measured on the unfixed code, `encode(&[], u32::MAX, 0)`
+        // cleared it and reached `pnj2k`, which refused the tile with
+        // "invalid parameter: tiles of 4294967295x0" and left no readout under
+        // the limit id. Both orders are refused here, before the product is
+        // formed, and the refusal reports the id, the way the sample bound's
+        // own test does.
+        for (width, height) in [(u32::MAX, 0u32), (0, u32::MAX)] {
+            let error = encode(&[], width, height).expect_err("a zero edge is refused");
+            assert_eq!(
+                error,
+                EncodeError::ZeroEdge { width, height },
+                "{width}x{height} was not refused as a zero edge"
+            );
+        }
+        assert!(
+            ferroan_diag::metrics().contains(VECTOR_CODESTREAM_SAMPLES),
+            "the refusal left no readout under {VECTOR_CODESTREAM_SAMPLES}"
+        );
     }
 
     /// Decode a codestream to its RGBA rows with `pnj2k`, the one decoder both
