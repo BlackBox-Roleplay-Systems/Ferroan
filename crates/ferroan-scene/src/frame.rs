@@ -1718,6 +1718,23 @@ pub(crate) enum Request {
         terrain: crate::terrain_handshake::TerrainSettings,
         reply: oneshot::Sender<usize>,
     },
+    /// One viewer water write (Q622): `SetRegionTerrainSettings`
+    /// (`EstateManagementModule.cs` 720-756) assigns the water height and the
+    /// two terraforming limits of `RegionSettings`, runs `SetWaterLevel` when
+    /// physics is on and the height changed (747-748), and then hands the tail
+    /// to the region's worker. The reply is `Refused` on the non-finite return
+    /// at 728-729, where nothing was assigned and no tail step runs.
+    WriteWater {
+        write: crate::region_info::WaterWrite,
+        reply: oneshot::Sender<crate::region_info::WaterApplied>,
+    },
+    /// `ChangeWaterHeight` (2313-2325), the water height a script asks for:
+    /// the frame reads the region's two stored terraforming limits and runs the
+    /// same write. The reply is the same as [`Request::WriteWater`]'s.
+    ChangeWaterHeight {
+        height: f32,
+        reply: oneshot::Sender<crate::region_info::WaterApplied>,
+    },
     /// The resolved `[NPC]` section, installed before logins (Q627).
     NpcConfig {
         config: crate::npc::NpcModuleConfig,
@@ -4661,6 +4678,45 @@ impl TerrainFrame {
         Ok(answer)
     }
 
+    /// One viewer water write (Q622): `SetRegionTerrainSettings`
+    /// (`EstateManagementModule.cs` 720-756)'s assignment of the water height
+    /// and the two terraforming limits, with its `SetWaterLevel` when physics
+    /// is on and the height changed (747-748).
+    ///
+    /// The answer is [`WaterApplied::Refused`](crate::region_info::WaterApplied::Refused)
+    /// on the non-finite return at 728-729, where nothing was assigned and the
+    /// region's worker runs none of the tail steps (753-755); otherwise it
+    /// carries the post-write model, which the worker persists, and whether the
+    /// level reached the physics hand-off.
+    pub fn write_water(
+        &self,
+        write: crate::region_info::WaterWrite,
+    ) -> Result<Pending<crate::region_info::WaterApplied>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::WriteWater { write, reply })?;
+        Ok(answer)
+    }
+
+    /// `ChangeWaterHeight` (2313-2325): the water height a script asked for,
+    /// with the region's two stored terraforming limits read off the live
+    /// model and cast `(float)` as 2316 and 2318 do. A stored limit outside
+    /// the method's 0-to-100 and −100-to-0 ranges is therefore clamped by a
+    /// call that meant to move only the water.
+    ///
+    /// The pin reaches this through `OnRequestChangeWaterHeight`
+    /// (`OSSL_Api.cs` 1488-1492 for `osSetRegionWaterHeight`, subscribed at
+    /// `EstateManagementModule.cs` 104). The function body is P4.G15.2 (Q518),
+    /// which is gated on this row, so no caller installs it yet and this is the
+    /// seam that row calls.
+    pub fn change_water_height(
+        &self,
+        height: f32,
+    ) -> Result<Pending<crate::region_info::WaterApplied>, TerrainError> {
+        let (reply, answer) = pending();
+        self.request(Request::ChangeWaterHeight { height, reply })?;
+        Ok(answer)
+    }
+
     /// `ParcelPropertiesRequest`. The elements are queued before the answer.
     pub fn parcel_request(
         &self,
@@ -7433,6 +7489,29 @@ fn answer(
         Request::SendRegionHandshake { terrain, reply } => {
             let _ = reply.send(scene.send_region_handshake_to_all(&terrain));
         }
+        Request::WriteWater { write, reply } => {
+            let _ = reply.send(apply_water(scene, write));
+        }
+        Request::ChangeWaterHeight { height, reply } => {
+            // 2316 and 2318: `(float)Scene.RegionInfo.RegionSettings.TerrainRaiseLimit`
+            // and `…TerrainLowerLimit`, read off the live model the same way
+            // 734 reads the water height. The three sun arguments 2317, 2319
+            // and 2324 pass are the settings' and the estate's own, and
+            // 743-745 leave their assignments commented out, so the frame does
+            // not read them.
+            let (raise, lower) = (
+                scene.region_info.settings.terrain_raise_limit,
+                scene.region_info.settings.terrain_lower_limit,
+            );
+            let _ = reply.send(apply_water(
+                scene,
+                crate::region_info::WaterWrite {
+                    water_height: height,
+                    terrain_raise_limit: raise as f32,
+                    terrain_lower_limit: lower as f32,
+                },
+            ));
+        }
         Request::NpcConfig { config, reply } => {
             scene.npc = crate::npc::NpcModule::new(config);
             let _ = reply.send(());
@@ -9078,6 +9157,34 @@ fn apply_complexity_refusals(physics: &Physics, scene: &mut Scene) {
         // cleared flags make them.
         sync_prim_bodies(physics, scene, false);
     }
+}
+
+/// `SetRegionTerrainSettings`'s write onto the live model and its
+/// `SetWaterLevel` decision (Q622), shared by the (260) packet's three
+/// arguments and `ChangeWaterHeight`'s stored ones.
+///
+/// 736, 739 and 740 assign the model, which is what
+/// [`TerrainFrame::send_region_info_to_all`] builds the `RegionInfo` packet
+/// from and what the region's worker persists. The gate at 747-748 decides
+/// only the push: 736 assigns `RegionSettings.WaterHeight` whatever it says,
+/// and Ferroan's `water_height` is that setting — `llWater`
+/// (`LSLSystemAPI.cs` 10253-10256) and `GetNewRezLocation` read it, not the
+/// physics scene's copy — so the setting moves here and `water_pending`,
+/// which the hand-off pushes as `SetWaterLevel` pushes the backend, only when
+/// physics is on and the height changed.
+fn apply_water(
+    scene: &mut Scene,
+    write: crate::region_info::WaterWrite,
+) -> crate::region_info::WaterApplied {
+    let applied = write.apply(&mut scene.region_info.settings, scene.physics_enabled);
+    if let crate::region_info::WaterApplied::Done(done) = &applied {
+        scene.water_height = done.settings.water_height as f32;
+        if done.water_level {
+            // 748 passes the method's own clamped float, not the property's.
+            scene.water_pending = Some(done.water_height);
+        }
+    }
+    applied
 }
 
 /// Push the water height a `WaterHeight` request stored to the worker, as
@@ -39473,6 +39580,238 @@ mod tests {
                 .unwrap(),
             crate::terrain_handshake::TerrainApplied::Ignored
         );
+    }
+
+    /// The `RegionInfo` packets one feed holds, in queue order (Q622).
+    fn region_infos(feed: &ViewerFeed) -> Vec<ferroan_protocol::msgs::RegionInfo> {
+        feed.take_avatar_packets(usize::MAX)
+            .into_iter()
+            .filter_map(|packet| match packet {
+                AvatarPacket::RegionInfo(info) => Some(*info),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The three water arguments of one write, at the values the fixture's
+    /// `water260` rows use.
+    fn water_write(water: f32, raise: f32, lower: f32) -> crate::region_info::WaterWrite {
+        crate::region_info::WaterWrite {
+            water_height: water,
+            terrain_raise_limit: raise,
+            terrain_lower_limit: lower,
+        }
+    }
+
+    /// Q622's water write through the real feed: `WriteWater` moves the
+    /// installed model, the next `SendRegionInfoPacketToAll` (753) is the
+    /// packet every open client gets with the three new values, and **no**
+    /// handshake goes out. That last is the row's own criterion and the one
+    /// thing that tells this path apart from Q621's two terrain methods
+    /// (681-683, 710-712), which resend one — a port that reused their tail
+    /// would pass every settings assertion here and fail this.
+    ///
+    /// Two open viewers and one closed circuit, as Q621's handshake test does:
+    /// 753 is `Scene.ForEachClient` (2202-2209) and one viewer would not tell
+    /// a walk from a single send. The builder is installed so an empty
+    /// `handshakes` feed is the walk having run and sent nothing, and not the
+    /// no-builder case.
+    #[test]
+    fn a_water_write_fans_the_packet_out_and_sends_no_handshake() {
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let open_one = Uuid::from_u128(6221);
+        let open_two = Uuid::from_u128(6222);
+        let closed = Uuid::from_u128(6223);
+        let (_, feed_one, _) = attach(&frame, open_one);
+        let (_, feed_two, _) = attach(&frame, open_two);
+        let closed_feed = attach_closed(&frame, closed);
+        frame
+            .set_region_info_model(crate::region_info::RegionInfoModel::default())
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        frame
+            .set_handshake_builder(Arc::new(
+                |_agent: Uuid, _settings: &crate::terrain_handshake::TerrainSettings| {
+                    ferroan_protocol::msgs::RegionHandshake::default()
+                },
+            ))
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+
+        // 250 above the panel's 100 m, so the clamp and the assignment are
+        // told apart: the packet carries 100 and not 250.
+        let written = frame
+            .write_water(water_write(250.0, 20.0, -30.0))
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        let crate::region_info::WaterApplied::Done(done) = written else {
+            panic!("the arguments are finite");
+        };
+        assert_eq!(done.water_height, 100.0, "730 clamps to the panel maximum");
+        assert_eq!(done.last_water_height, 20.0, "734 read the stored height");
+        assert!(done.water_level, "physics is on and the height changed");
+
+        assert_eq!(
+            frame
+                .send_region_info_to_all()
+                .unwrap()
+                .blocking_wait()
+                .unwrap(),
+            2,
+            "the two open circuits, not the closed one"
+        );
+        for feed in [&feed_one, &feed_two] {
+            let queued = region_infos(feed);
+            assert_eq!(queued.len(), 1, "one packet per open client");
+            assert_eq!(queued[0].region_info.water_height, 100.0);
+            assert_eq!(queued[0].region_info.terrain_raise_limit, 20.0);
+            assert_eq!(queued[0].region_info.terrain_lower_limit, -30.0);
+            assert!(
+                handshakes(feed).is_empty(),
+                "753-755 send no handshake on this path"
+            );
+        }
+        assert!(region_infos(&closed_feed).is_empty());
+        assert!(handshakes(&closed_feed).is_empty());
+
+        // 728-729: a value that is not a number returns before the first
+        // assignment, so the model keeps what it had and the next fan-out
+        // still carries the written values. The fan-out here is the test's own
+        // because the worker's is not this test's; what the refusal proves is
+        // that nothing was assigned.
+        assert_eq!(
+            frame
+                .write_water(water_write(f32::NAN, 20.0, -30.0))
+                .unwrap()
+                .blocking_wait()
+                .unwrap(),
+            crate::region_info::WaterApplied::Refused
+        );
+        let _ = feed_one.take_avatar_packets(usize::MAX);
+        frame
+            .send_region_info_to_all()
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        let queued = region_infos(&feed_one);
+        assert_eq!(queued.len(), 1);
+        assert_eq!(
+            queued[0].region_info.water_height, 100.0,
+            "the refusal stored nothing"
+        );
+    }
+
+    /// 747-748 through the frame, and `ChangeWaterHeight` (2313-2325).
+    ///
+    /// The level is read back from the physics worker, as the Q114 test reads
+    /// it: the gate decides whether `water_pending` is stored at all, and the
+    /// hand-off is what pushes it. The second half is the row's other cited
+    /// method — `ChangeWaterHeight` forwards the height it was given and the
+    /// region's two stored limits, cast `(float)` at 2316 and 2318, so a
+    /// stored limit outside the method's range is clamped by a call that meant
+    /// to move only the water. That is the fixture's
+    /// `water260 change stored_limits_out_of_range` row.
+    #[test]
+    fn the_water_level_reaches_the_worker_only_through_the_gate() {
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let mut model = crate::region_info::RegionInfoModel::default();
+        // The oracle's seed, which the C# fresh defaults are not: raise 111.5
+        // and lower -111.5 sit inside the properties' ranges and outside the
+        // method's, so the clamps below have something to bite on.
+        model.settings.water_height = 21.5;
+        model.settings.terrain_raise_limit = 111.5;
+        model.settings.terrain_lower_limit = -111.5;
+        frame
+            .set_region_info_model(model)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        let worker_water = || {
+            frame
+                .scene_water_height()
+                .unwrap()
+                .blocking_wait()
+                .unwrap()
+                .unwrap()
+        };
+        // The startup level, which no write has touched yet.
+        assert_eq!(worker_water(), 20.0);
+
+        // Physics on and the height changed: 748 pushes.
+        let written = frame
+            .write_water(water_write(30.0, 50.0, -50.0))
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert!(matches!(
+            written,
+            crate::region_info::WaterApplied::Done(ref done) if done.water_level
+        ));
+        assert_eq!(worker_water(), 30.0, "the hand-off pushed 748's level");
+
+        // Physics off: 736 still assigns the model and 753 still fans out, but
+        // the worker keeps the level physics stopped at.
+        assert!(!frame.set_physics("False").unwrap().blocking_wait().unwrap());
+        frame
+            .write_water(water_write(40.0, 50.0, -50.0))
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert_eq!(
+            worker_water(),
+            30.0,
+            "747's first half is off, so SetWaterLevel does not run"
+        );
+
+        // `ChangeWaterHeight` with physics back on. The two writes above moved
+        // the stored limits to 50 and -50, so the seed goes back first: 2316
+        // and 2318 read the stored properties, and the fixture's `change
+        // stored_limits_out_of_range` row is the one that reads 111.5 and
+        // -111.5 and has 731 and 732 clamp them.
+        let mut model = crate::region_info::RegionInfoModel::default();
+        model.settings.water_height = 21.5;
+        model.settings.terrain_raise_limit = 111.5;
+        model.settings.terrain_lower_limit = -111.5;
+        frame
+            .set_region_info_model(model)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        assert!(frame.set_physics("True").unwrap().blocking_wait().unwrap());
+        let written = frame
+            .change_water_height(30.0)
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+        let crate::region_info::WaterApplied::Done(done) = written else {
+            panic!("the arguments are finite");
+        };
+        assert_eq!(done.settings.water_height, 30.0);
+        assert_eq!(
+            done.settings.terrain_raise_limit, 100.0,
+            "2316 read 111.5 and 731 clamped it"
+        );
+        assert_eq!(
+            done.settings.terrain_lower_limit, -100.0,
+            "2318 read -111.5 and 732 clamped it"
+        );
+        assert!(done.water_level, "21.5 became 30.0 with physics on");
+        assert_eq!(worker_water(), 30.0);
+
+        // A non-finite height is refused the same way, and the stored limits
+        // stay where the last write left them.
+        assert_eq!(
+            frame
+                .change_water_height(f32::NAN)
+                .unwrap()
+                .blocking_wait()
+                .unwrap(),
+            crate::region_info::WaterApplied::Refused
+        );
+        assert_eq!(worker_water(), 30.0);
     }
 
     /// `CompleteMovement` sends the newcomer's full update, then its

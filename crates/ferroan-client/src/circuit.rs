@@ -543,6 +543,15 @@ pub enum SceneCall {
     /// `EstateOwnerMessage` with the method `textureheights` (Q621), the same
     /// shape for 11077–11089.
     SetTerrainHeights(Vec<crate::estate_owner_message::TerrainHeightsMessage>),
+    /// `EstateOwnerMessage` with the method `setregionterrain` (Q622), the
+    /// nine arguments of `SetRegionTerrainSettings`
+    /// (`EstateManagementModule.cs` 720–723) converted at the circuit
+    /// (LLClientView.cs 11106–11114). One post, no answer, and a packet whose
+    /// length is not nine posts nothing (11098–11101). The region gates it,
+    /// clamps and writes the three water and limit fields, runs `SetWaterLevel`
+    /// when physics is on and the height changed (747–748) and fans `RegionInfo`
+    /// out to every client (753); the handshake is not sent on this path.
+    SetRegionTerrain(crate::estate_owner_message::RegionTerrainMessage),
     /// `EstateOwnerMessage` with the method `refreshmapvisibility`
     /// (LLClientView.cs 11290–11316), which reads no field of the packet
     /// beyond the method name. One post, no answer. The region gates it on
@@ -3029,8 +3038,9 @@ impl State {
             // job queue logs the exception and continues (JobEngine.cs
             // 246–250) and the connection lives, and the switch's `default`
             // (11329–11341) logs an unknown method and answers nothing.
-            // `texturecommit` (11092–11094) is Q623 and `setregionterrain`
-            // (11095+) is Q622; `getinfo` and the access cases are later rows.
+            // `setregionterrain` (11095–11125) is Q622 and wants exactly nine
+            // blocks; `texturecommit` (11092–11094) is Q623, and `getinfo` and
+            // the access cases are later rows.
             if let Ok(message) = packet.decode::<EstateOwnerMessage>() {
                 if let Some(write) = crate::estate_owner_message::set_region_info(&message) {
                     self.post_scene(expect.agent_id, SceneCall::SetRegionInfo(write));
@@ -3049,6 +3059,13 @@ impl State {
                     && !heights.is_empty()
                 {
                     self.post_scene(expect.agent_id, SceneCall::SetTerrainHeights(heights));
+                }
+                // Q622: `setregionterrain` (11095–11125) reads exactly nine
+                // parameter blocks and fires one event with all nine converted
+                // arguments, so one packet posts one call or nothing at all —
+                // there is no per-block walk and no converted prefix here.
+                if let Some(terrain) = crate::estate_owner_message::set_region_terrain(&message) {
+                    self.post_scene(expect.agent_id, SceneCall::SetRegionTerrain(terrain));
                 }
                 if crate::estate_owner_message::refresh_map_visibility(&message) {
                     self.post_scene(expect.agent_id, SceneCall::RefreshMapVisibility);
@@ -5932,6 +5949,7 @@ mod tests {
                 | SceneCall::SetRegionInfo(_)
                 | SceneCall::SetTerrainTextures(_)
                 | SceneCall::SetTerrainHeights(_)
+                | SceneCall::SetRegionTerrain(_)
                 | SceneCall::RefreshMapVisibility
                 | SceneCall::SoundTrigger { .. } => Ok(SceneReply::Applied),
                 SceneCall::AgentDataUpdateRequest => Ok(SceneReply::Missing),

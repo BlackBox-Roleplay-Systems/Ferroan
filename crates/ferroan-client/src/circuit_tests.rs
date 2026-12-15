@@ -789,6 +789,7 @@ fn recording_scene(store: Arc<Mutex<HashMap<Uuid, [f32; 3]>>>) -> LoginScene {
             | SceneCall::SetRegionInfo(_)
             | SceneCall::SetTerrainTextures(_)
             | SceneCall::SetTerrainHeights(_)
+            | SceneCall::SetRegionTerrain(_)
             | SceneCall::RefreshMapVisibility
             | SceneCall::SoundTrigger { .. } => Ok(SceneReply::Applied),
             SceneCall::Departure => Ok(SceneReply::Departure(crate::circuit::SceneDeparture {
