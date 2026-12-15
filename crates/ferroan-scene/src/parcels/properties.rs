@@ -1501,6 +1501,120 @@ mod tests {
         );
     }
 
+    /// The overlay's group column is the only thing that can fill the Group
+    /// bucket here: the parcel carries a land group, the stored root a
+    /// different one, and the posed root the land group's — the part must
+    /// land in the group bucket; posed with a third group it must fall to
+    /// others, and without an overlay the stored group decides, so reverting
+    /// the read in `prim_counts` to the stored group reddens this test.
+    #[test]
+    fn a_posed_group_overlay_moves_the_group_bucket() {
+        let alice = uuid::uuid!("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa");
+        let bob = uuid::uuid!("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb");
+        let land_group = uuid::uuid!("cccccccc-cccc-cccc-cccc-cccccccccccc");
+        let stored_group = uuid::uuid!("dddddddd-dddd-dddd-dddd-dddddddddddd");
+        let third_group = uuid::uuid!("eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee");
+        let mut map = ParcelMap::test_cover(alice, 0);
+        map.set_group(land_group);
+        let mut root = crate::xml::blank_part();
+        root.owner_id = bob;
+        root.group_id = stored_group;
+        root.group_position = [10.0, 10.0, 1.0];
+        root.local_id = 7;
+        let groups = vec![ObjectGroup {
+            from_item_id: Uuid::nil(),
+            rez_parameter: None,
+            parts: vec![root],
+        }];
+        let mut posed = HashMap::new();
+        posed.insert(
+            7,
+            PosedRoot {
+                position: [10.0, 10.0, 1.0],
+                owner: bob,
+                group: land_group,
+            },
+        );
+        let counts = prim_counts(
+            &map,
+            &groups,
+            &HashSet::new(),
+            &[],
+            &posed,
+            &HashSet::new(),
+            &HashSet::new(),
+            &HashSet::new(),
+        );
+        let id = map.at_metres(10.0, 10.0).unwrap().id;
+        assert_eq!(
+            counts[&id],
+            PrimCounts {
+                owner: 0,
+                group: 1,
+                others: 0,
+                selected: 0,
+                total: 1,
+                simulator: 1,
+            },
+            "the posed group joins the parcel's land-group bucket"
+        );
+        // The simwide total is the land owner's whatever the object carries,
+        // so simulator stays 1 in the two runs below.
+        let mut wrong = HashMap::new();
+        wrong.insert(
+            7,
+            PosedRoot {
+                position: [10.0, 10.0, 1.0],
+                owner: bob,
+                group: third_group,
+            },
+        );
+        let counts = prim_counts(
+            &map,
+            &groups,
+            &HashSet::new(),
+            &[],
+            &wrong,
+            &HashSet::new(),
+            &HashSet::new(),
+            &HashSet::new(),
+        );
+        assert_eq!(
+            counts[&id],
+            PrimCounts {
+                owner: 0,
+                group: 0,
+                others: 1,
+                selected: 0,
+                total: 1,
+                simulator: 1,
+            },
+            "a posed group the parcel does not carry falls to others"
+        );
+        let counts = prim_counts(
+            &map,
+            &groups,
+            &HashSet::new(),
+            &[],
+            &HashMap::new(),
+            &HashSet::new(),
+            &HashSet::new(),
+            &HashSet::new(),
+        );
+        assert_eq!(
+            counts[&id],
+            PrimCounts {
+                owner: 0,
+                group: 0,
+                others: 1,
+                selected: 0,
+                total: 1,
+                simulator: 1,
+            },
+            "without an overlay the stored group decides, and it is not the land group's"
+        );
+    }
+
     #[test]
     fn a_posed_position_overlay_moves_the_count_across_the_boundary() {
         let alice = uuid::uuid!("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa");
