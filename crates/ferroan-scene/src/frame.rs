@@ -36896,6 +36896,18 @@ mod tests {
     /// relations are [`compare_wander_point`]'s. The stop rule is
     /// [`compare_move_stage`]'s: a zero count or a stopped stage answers no
     /// stored move, and `move_running` survives a stop on both sides.
+    ///
+    /// The two recorded counts are compared as far as they reach, and no
+    /// further: `move_calls` decides whether a stored move exists at all, and
+    /// `reset_move_calls` is not read at all. Ferroan counts no module calls —
+    /// its move door and its stop each fold the pin's module door and the
+    /// presence method into one function, so a counter would record the calls
+    /// this test drives and not the ones the pin's module made — and the only
+    /// state a count could be read against is the stored move, which saturates
+    /// at one while 15 of the fixture's 39 stages record a move count above
+    /// one and 25 a stop count above one. docs/found/Q635.md carries the
+    /// measurement, the three places this position is already recorded, and
+    /// the path a row would take to reverse it.
     fn compare_move_counts(
         rows: &HashMap<String, HashMap<String, String>>,
         scenario: &str,
@@ -37193,8 +37205,11 @@ mod tests {
     /// recorded verdict that has a Ferroan counterpart.
     ///
     /// The fixture's drawn point is random per run, so the random-point stages
-    /// carry the point's relations and the move's counts and flags, and the
-    /// zero-distance stages carry the origin's own answer as literals. The
+    /// carry the point's relations, the move's flags and how far each recorded
+    /// count reaches — its zero-ness, which decides whether a stored move
+    /// exists, and nothing above it, which has no counterpart here
+    /// ([`compare_move_counts`] records why) — and the zero-distance stages
+    /// carry the origin's own answer as literals. The
     /// wall-clock stamps are pushed into the past on both sides and never
     /// recorded as values. Three of the pin's statements have no counterpart
     /// and are named in docs/found/Q635.md: the doubled presence keeps the
