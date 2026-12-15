@@ -2386,6 +2386,21 @@ enum Inbound {
     RefreshMapVisibility {
         agent: Uuid,
     },
+    /// A viewer's `RequestRegionInfo` (141), the Region tab's read (Q714):
+    /// `HandleRequestRegionInfo` (`LLClientView.cs` 11352-11356) invokes
+    /// `OnRegionInfoRequest`, which `EstateManagementModule`'s
+    /// `EventManager_OnNewClient` (2333, wired at 2355) binds to
+    /// `HandleRegionInfoRequest` (1894-1920). That builds one
+    /// `RegionInfoForEstateMenuArgs` from `Scene.RegionInfo` and calls
+    /// `remote_client.SendRegionInfoToEstateMenu(args)` (6635-6677), so the
+    /// reply is one packet to the client that asked and to no one else. No
+    /// estate gate runs on this path, unlike the (260) `getinfo` of P5.13c:
+    /// the packet handler at 8527 registers for every UDP client and the
+    /// handler reads no permission. One inbound slot, no answer: the packet
+    /// is the reply, so a refused post is lost.
+    RequestRegionInfo {
+        agent: Uuid,
+    },
 }
 
 /// `m_reprioritizationBusy` and the last position, draw and tick
@@ -5262,6 +5277,17 @@ impl TerrainFrame {
         self.push(Inbound::RefreshMapVisibility { agent })
     }
 
+    /// A viewer's `RequestRegionInfo` (141), the Region tab's read (Q714).
+    /// One inbound slot, no answer: the reply is the `RegionInfo` packet
+    /// itself, so a refused post is lost. No gate runs before this post — the
+    /// pin's handler at `LLClientView.cs` 11352-11356 reads no permission and
+    /// `HandleRegionInfoRequest` (`EstateManagementModule.cs` 1894-1920)
+    /// checks none — so the region's dispatch closure routes the call straight
+    /// here, unlike the (260) methods whose gate runs first.
+    pub fn request_region_info(&self, agent: Uuid) -> Result<(), TerrainError> {
+        self.push(Inbound::RequestRegionInfo { agent })
+    }
+
     /// Install the region's world map module registration from the resolved
     /// `[Map]`/`[Startup]` `WorldMapModule` key (Q740). The region calls this
     /// once at startup, before logins, as the pin's `WorldMapModule.Initialise`
@@ -6797,6 +6823,7 @@ fn apply(post: Inbound, scene: &mut Scene) {
         Inbound::SoundTrigger(sound) => scene.trigger_sound(&sound),
         Inbound::SoundTriggerLimited(limited) => scene.trigger_sound_limited(&limited),
         Inbound::RefreshMapVisibility { agent } => scene.refresh_map_visibility(agent),
+        Inbound::RequestRegionInfo { agent } => scene.send_region_info_to_client(agent),
         Inbound::ObjectLink {
             agent,
             parent,
@@ -12686,6 +12713,39 @@ impl Scene {
             sent = sent.saturating_add(1);
         }
         sent
+    }
+
+    /// `SendRegionInfoToEstateMenu`'s body (Q714) for the client that asked:
+    /// one `RegionInfo` packet, the Region tab's read.
+    ///
+    /// The packet is the same one [`Self::send_region_info_to_all`] offers
+    /// every viewer, built by the same
+    /// [`RegionInfoModel::packet`](crate::region_info::RegionInfoModel::packet)
+    /// from the same live model, because the pin reaches it through the same
+    /// call: `SendRegionInfoPacketToAll`
+    /// (`EstateManagementModule.cs` 2202-2209) walks the clients and calls
+    /// `HandleRegionInfoRequest` (1894-1920) per client, which is exactly the
+    /// method a `RequestRegionInfo` packet reaches through
+    /// `OnRegionInfoRequest` (`LLClientView.cs` 11355, wired at
+    /// `EstateManagementModule.cs` 2355). Only the recipient set differs: here
+    /// it is the one viewer who asked, so no walk runs and no other client is
+    /// offered a packet.
+    ///
+    /// The `is_open` guard is the fan-out's, for the same reason and on the
+    /// same state: the frame applies an inbound post after the packet arrived,
+    /// so the viewer may have gone in between, and a packet offered to a
+    /// closed circuit has nobody to read it. `LLClientView.SessionId` is the
+    /// circuit's own session, which the scene never holds, so `AgentData`
+    /// carries nil and the circuit stamps it when it encodes, as the fan-out's
+    /// packets do.
+    fn send_region_info_to_client(&self, agent: Uuid) {
+        if !self.is_open(&agent) {
+            return;
+        }
+        self.send(
+            &agent,
+            AvatarPacket::RegionInfo(Box::new(self.region_info.packet(agent, Uuid::nil()))),
+        );
     }
 
     /// `sendRegionHandshakeToAll`'s body (Q621): `SendRegionHandshake`
@@ -39133,6 +39193,136 @@ mod tests {
         assert_eq!(queued.len(), 1);
         assert_eq!(queued[0].region_info.estate_id, 2, "the newer install");
         assert_eq!(queued[0].region_info.max_agents, 88);
+    }
+
+    /// `RequestRegionInfo` (141, Q714) through the real inbound queue and the
+    /// real feed the circuit drains: one `RegionInfo` packet, and it reaches
+    /// the viewer who asked and no one else.
+    ///
+    /// Every assertion here is load-bearing, which the two negatives cost
+    /// care. The neighbour never asks, so it is the assertion that tells this
+    /// row's path apart from the fan-out it shares a packet builder with:
+    /// `send_region_info_to_all` offers every open client the packet, while a
+    /// request reaches `HandleRegionInfoRequest` through `OnRegionInfoRequest`,
+    /// which `LLClientView.cs` 11355 invokes on the one client `c`. An
+    /// implementation that answered the request with the fan-out would put a
+    /// second packet on the neighbour's feed and fail here.
+    ///
+    /// The closed viewer asks too, because a viewer that never asks is
+    /// silent whatever the gate does: only a request from it can exercise
+    /// [`Scene::is_open`]. That guard is the frame's own — the pin's handler
+    /// runs on a connected client, whose circuit is open by construction — and
+    /// it covers the race the queue introduces, a circuit closing between the
+    /// packet arriving and the frame applying the post. The values are read
+    /// back out of the queued packet, so a post that reached the frame but
+    /// built its packet from a model that was never installed, or installed
+    /// after the post, fails on the fields and not on the count alone.
+    #[test]
+    fn a_region_info_request_reaches_only_the_viewer_who_asked() {
+        let frame = TerrainFrame::start_without_map().unwrap();
+        let asker = Uuid::from_u128(81);
+        let neighbour = Uuid::from_u128(82);
+        let closed = Uuid::from_u128(83);
+        let (_, asker_feed, _) = attach(&frame, asker);
+        let (_, neighbour_feed, _) = attach(&frame, neighbour);
+        let closed_feed = attach_closed(&frame, closed);
+
+        let model = crate::region_info::RegionInfoModel {
+            sim_name: "Q714 Request".to_owned(),
+            region_type: "Basic".to_owned(),
+            agent_capacity: 250,
+            object_capacity: 12_345,
+            settings: crate::region_info::RegionInfoSettings {
+                agent_limit: 77,
+                maturity: 2,
+                water_height: 33.5,
+                object_bonus: 2.5,
+                ..Default::default()
+            },
+            estate: crate::region_info::EstateInfo {
+                estate_id: 120,
+                parent_estate_id: 7,
+                price_per_meter: 3,
+                billable_factor: 1.25,
+                allow_voice: false,
+                ..Default::default()
+            },
+        };
+        frame
+            .set_region_info_model(model.clone())
+            .unwrap()
+            .blocking_wait()
+            .unwrap();
+
+        // The post, not the send: this is the path a viewer's packet takes.
+        // The closed viewer posts too, so the guard below is exercised by a
+        // request rather than assumed.
+        frame.request_region_info(asker).unwrap();
+        frame.request_region_info(closed).unwrap();
+        let queued = wait_for_region_infos(&asker_feed);
+        assert_eq!(queued.len(), 1, "one RegionInfo to the viewer who asked");
+        let info = &queued[0];
+        assert_eq!(
+            info.agent_data.agent_id, asker,
+            "the packet is addressed to the requester"
+        );
+        assert_eq!(info.region_info.sim_name, b"Q714 Request\0");
+        assert_eq!(info.region_info2.product_name, b"Basic\0");
+        assert_eq!(info.region_info2.hard_max_agents, 250);
+        assert_eq!(info.region_info2.hard_max_objects, 12_345);
+        assert_eq!(info.region_info2.max_agents32, 77);
+        assert_eq!(info.region_info.max_agents, 77);
+        assert_eq!(info.region_info.sim_access, 42);
+        assert_eq!(info.region_info.estate_id, 120);
+        assert_eq!(info.region_info.parent_estate_id, 7);
+        assert_eq!(info.region_info.price_per_meter, 3);
+        assert_eq!(info.region_info.billable_factor, 1.25);
+        assert_eq!(info.region_info.water_height, 33.5);
+        assert_eq!(info.region_info.object_bonus_factor, 2.5);
+        assert_eq!(
+            info.region_info.region_flags & (1 << 28),
+            0,
+            "the installed estate row turned AllowVoice off"
+        );
+
+        // The two negatives run after the positive landed and four more
+        // frames, which is when a fan-out that answered every client, or a
+        // request that ignored the closed circuit, would have delivered its
+        // extra packet too.
+        wait_frames(&frame, 4);
+        assert!(
+            region_infos_of(neighbour_feed.take_avatar_packets(usize::MAX)).is_empty(),
+            "a request reaches the requester alone, not the other open viewers"
+        );
+        assert!(
+            region_infos_of(closed_feed.take_avatar_packets(usize::MAX)).is_empty(),
+            "a request from a circuit that has not opened is dropped"
+        );
+    }
+
+    /// A viewer's feed polled until it holds a `RegionInfo` packet, then every
+    /// packet it holds. The wait is on the positive so the test does not race
+    /// the frame thread on a loaded host.
+    fn wait_for_region_infos(feed: &ViewerFeed) -> Vec<ferroan_protocol::msgs::RegionInfo> {
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        let mut seen = Vec::new();
+        loop {
+            seen.extend(region_infos_of(feed.take_avatar_packets(usize::MAX)));
+            if !seen.is_empty() || std::time::Instant::now() >= deadline {
+                return seen;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn region_infos_of(packets: Vec<AvatarPacket>) -> Vec<ferroan_protocol::msgs::RegionInfo> {
+        packets
+            .into_iter()
+            .filter_map(|packet| match packet {
+                AvatarPacket::RegionInfo(info) => Some(*info),
+                _ => None,
+            })
+            .collect()
     }
 
     /// Q616's write through the real feed: `WriteRegionInfo` moves the
