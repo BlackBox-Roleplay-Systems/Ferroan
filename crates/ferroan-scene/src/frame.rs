@@ -10126,12 +10126,20 @@ impl Scene {
     /// (`SceneObjectPart.cs` 2211–2214), neither of which runs on this path. A
     /// volume past 1 and a NaN are both stored as they arrive.
     ///
-    /// `SendFullUpdateToAllClients` (3576–3605) reaches an attachment's wearer
-    /// alone through `SendAttachmentUpdate` and every other presence through
-    /// `ForEachScenePresence`. Ferroan does not model
-    /// `SceneObjectGroup.AttachedAvatar`, so an attachment's full update goes
-    /// to every open viewer here; [`Scene::trigger_sound`] records the same
-    /// missing model where the pin returns instead (docs/found/Q612.md).
+    /// `SendFullUpdateToAllClients` (3576–3605) splits on the group: an
+    /// attachment's update rides `SendAttachmentUpdate`
+    /// (`ScenePresence.cs` 6228–6255) — nobody when the wearer does not
+    /// resolve or is a child agent or in transit, the wearer alone when the
+    /// point is private, and the wearer plus every other presence, minus the
+    /// wearer's parcel-hide filter, otherwise — and every other part's goes
+    /// to every presence through `ForEachScenePresence`. Ferroan models no
+    /// `SceneObjectGroup.AttachedAvatar` to look up, so an attachment's full
+    /// update goes to every open viewer here, near or far, with no privacy or
+    /// hide filter: the deviation is recorded in docs/found/Q612.md F9 and
+    /// the audience is proved by
+    /// `a_loop_sound_offers_an_attachment_full_update_to_every_viewer`.
+    /// [`Scene::trigger_sound`] records the same missing model where the pin
+    /// returns instead (docs/found/Q610.md F1).
     fn loop_sound(&self, request: &crate::sound::LoopSound) {
         let crate::sound::LoopSound {
             object_id,
@@ -60184,6 +60192,93 @@ mod tests {
             "the float's own value widened, not the decimal 0.1"
         );
         assert_ne!(radius, 0.1f64);
+    }
+
+    /// `LoopSound`'s full update reaches every open viewer even on a part the
+    /// registry marks as an attachment: the pin's `SendFullUpdateToAllClients`
+    /// (`SceneObjectPart.cs` 3576–3605) hands an attachment to
+    /// `SendAttachmentUpdate` (`ScenePresence.cs` 6228–6255), whose audience
+    /// is nobody when the wearer does not resolve or is a child agent or in
+    /// transit, the wearer alone when the point is private, and the wearer's
+    /// parcel-hide-filtered everyone otherwise — and Ferroan models no wearer
+    /// to look up (docs/found/Q610.md F1), so the audience the port actually
+    /// gives is every open viewer, near or far, marked or not. The mark is
+    /// injected the way Q571a's attach path writes it —
+    /// `StoredScene::set_attachment`, the registry the sibling trigger test
+    /// drives, because the production attach path (P2.13c) is its caller — at
+    /// point 4, outside the measured private range 31–38
+    /// (`.scratch/attachment-point-probe.log`), so the pin's fan-out half is
+    /// the one that would apply were a wearer tracked. Culling is off in the
+    /// test frame and an attachment bypasses the distance test whatever it
+    /// says (`cull_dequeued`, terse.rs 1418), so the 150 m viewer holds the
+    /// update too. The control half lifts the mark and repeats: the audience
+    /// is mark-blind, which is the deviation — a mutant that gave an attached
+    /// part `trigger_sound`'s guard, returning without offering as the pin's
+    /// unresolvable-wearer case sends nothing, empties both feeds and turns
+    /// the first half red. (docs/found/Q612.md F9.)
+    #[test]
+    fn a_loop_sound_offers_an_attachment_full_update_to_every_viewer() {
+        let (frame, prim, _owner) = sound_frame(100.0, 0x102_0000_0009u64, false, 0.0);
+        let near = Uuid::from_u128(1);
+        let far = Uuid::from_u128(2);
+        let near_feed = attach(&frame, near).1;
+        let far_feed = attach(&frame, far).1;
+        // 150 m out: a full update carries no distance test, and an
+        // attachment is never culled out of view whatever the distance says.
+        login(&frame, near, pose_at([128.0, 128.0, 30.0]));
+        login(&frame, far, pose_at([278.0, 128.0, 30.0]));
+        reuse(&frame, near);
+        reuse(&frame, far);
+
+        let local_id = frame.objects.sound_target(prim).expect("the prim").local_id;
+        // Q571a's registry writer marks the group the way the C# attach path
+        // does, and the mark reads back through the same lookup.
+        frame.objects.set_attachment(local_id, 4);
+        let target = frame.objects.sound_target(prim).expect("the prim");
+        assert!(target.attachment, "the registry mark is read back");
+
+        let loop_call = |sound_id: u128| {
+            frame
+                .loop_sound(crate::sound::LoopSound {
+                    object_id: prim,
+                    sound_id: Uuid::from_u128(sound_id),
+                    volume: 0.75,
+                    is_master: false,
+                    is_slave: false,
+                })
+                .unwrap()
+        };
+        loop_call(0x51c);
+        wait_frames(&frame, 2);
+
+        // The audience the port actually gives: both feeds hold the full
+        // update carrying the four sound writes, however far the viewer
+        // stands from the marked part.
+        for (agent, feed) in [(near, &near_feed), (far, &far_feed)] {
+            let updates = full_sound_parts(feed, 1);
+            assert_eq!(updates.len(), 1, "{agent}: one full update");
+            let (uuid, gain, flags, radius) = updates[0];
+            assert_eq!(uuid, prim, "the part the update carries");
+            assert_eq!(gain, 0.75, "339: the gain is stored unclamped");
+            assert_eq!(flags, crate::sound::FLAG_LOOP, "the loop bit alone");
+            assert_eq!(radius, 100.0, "341–342: a zero radius became MaxDistance");
+        }
+
+        // The control half: the mark changes nothing about the audience.
+        // Unmarked, the very same call reaches the very same two feeds, so
+        // what the first half proves is the port's audience for a marked part
+        // and not a culling or distance artefact.
+        frame.objects.clear_attachment(local_id);
+        loop_call(0x51d);
+        wait_frames(&frame, 3);
+        for (agent, feed) in [(near, &near_feed), (far, &far_feed)] {
+            let updates = full_sound_parts(feed, 1);
+            assert_eq!(
+                updates.len(),
+                1,
+                "{agent}: one full update after the mark is lifted"
+            );
+        }
     }
 
     /// `SoundModule.SendSound` (`SoundModule.cs` 370–425) end to end on the
