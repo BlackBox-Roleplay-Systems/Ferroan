@@ -6657,6 +6657,14 @@ mod tests {
         /// `modules_section` is appended to the server config after
         /// `god_settings`, empty for every caller but the commands-module one,
         /// so a test can refuse one module the way a shipped config would.
+        ///
+        /// The eighth parameter is the limit's whole complaint: this is the
+        /// test harness's one constructor, it takes the seven arguments
+        /// `with_scene` already took, and the eighth is a config fragment no
+        /// caller but the commands-module one passes. Bundling the two config
+        /// switches into a struct would touch twelve call sites to satisfy a
+        /// lint about a test-only signature.
+        #[allow(clippy::too_many_arguments)]
         async fn with_scene_options(
             short_timeout: bool,
             fail_grid_user: bool,
