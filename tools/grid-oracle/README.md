@@ -225,7 +225,7 @@ rows each filter keeps and drops, the online cut at its positive, zero,
 negative and junk counts, the flags scalar's present, absent and malformed
 rows, and the extra-features pairs both providers build — including the dead
 `"Const, Startup"` section name and the trailing comma when the last alias
-entry is refused (TB351, TB352).
+entry is refused (TB359, TB352).
 
 The same run records the grid info connector's surface into
 `fixtures/grid/gridinfo.json`: the three REST routes on both methods and seven

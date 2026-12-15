@@ -744,6 +744,7 @@ dependencies = [
  "ferroan-protocol",
  "ferroan-regex",
  "ferroan-scripting",
+ "ferroan-services",
  "ferroan-testkit",
  "ferroan-types",
  "flate2",
