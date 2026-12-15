@@ -70,15 +70,17 @@ pub enum ServerTeleport {
     Home,
 }
 
-/// Why the frame refused the call. C# answers a null presence with a silent
-/// return (`Scene.cs` 5391-5393, 5439-5441) and `TeleportHome` with `false`
-/// (1702-1709); the refusal names the reason instead of throwing, as the
-/// workspace's structured-error rule requires, and no packet goes out for any
-/// of them — the pin sends none on these paths either.
+/// Why the frame refused the call. C# answers a null or deleted presence
+/// with a silent return (`Scene.cs` 5391-5393, 5439-5441) and `TeleportHome`
+/// with `false` (1702-1709); the refusal names the reason instead of
+/// throwing, as the workspace's structured-error rule requires, and no packet
+/// goes out for any of them — the pin sends none on these paths either.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ServerTeleportRefusal {
     /// The agent holds no presence in this region: `GetScenePresence` answered
-    /// null or a deleted presence.
+    /// null or a deleted presence. Ferroan holds no deleted-presence state —
+    /// a departure removes the presence (Q615) — so the map's membership is
+    /// both of those legs, and one test carries them.
     NoPresence,
     /// The region installed no sink. A region always does, before logins; the
     /// refusal is the internal mismatch, not a limit, so it reports no limit id.

@@ -2447,10 +2447,12 @@ struct Scene {
     /// The sink a server-initiated teleport is queued through (Q482c). The
     /// region points it at the agent's circuit seat, as it does
     /// [`Self::parcel_out`]. A missing sink, or a seat that is absent or full,
-    /// refuses the call: the pin's `GetScenePresence` null branch is a silent
-    /// return (`Scene.cs` 5391-5393) and `TeleportHome` answers `false`
+    /// refuses the call: the pin's `GetScenePresence` leg answers null or a
+    /// deleted presence with a silent return (`Scene.cs` 5391-5393,
+    /// 5439-5441), and `TeleportHome` answers `false`
     /// (`EntityTransferModule.cs` 1702-1709), so no packet goes out for a
-    /// refusal.
+    /// refusal. Ferroan holds no deleted-presence state, so its membership
+    /// check is both of the pin's legs (Q615).
     server_teleport_out: Option<ServerTeleportSender>,
     /// `RegionInfo.RegionSettings.RegionUUID`, which the pin's
     /// `GridInstantMessage` constructor reads off the scene
@@ -12981,7 +12983,11 @@ impl Scene {
     /// owns the seat state and answers them with the pin's packets; this is
     /// the presence leg, and it refuses instead of returning silently so the
     /// caller carries a structured reason. No packet goes out for a refusal,
-    /// as the pin sends none on these paths.
+    /// as the pin sends none on these paths. Ferroan holds no
+    /// deleted-presence state — a departure removes the presence, so
+    /// membership is the liveness half (Q615) — and the membership test is
+    /// therefore both of the pin's legs: a presence the pin would answer
+    /// `IsDeleted` for is not in the map here.
     fn server_teleport(
         &self,
         agent: Uuid,
