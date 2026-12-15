@@ -12491,8 +12491,8 @@ impl Scene {
     /// the parcel that is not a viewer's god when it became private (7450-
     /// 7463) — and the walk order is the viewers' local id, as the crossing
     /// check's is. The direction is `old_hide` alone: the caller flips the
-    /// stored hide before calling, so `old_hide` false is "now public" and
-    /// `old_hide` true is "now private".
+    /// stored hide before calling, so `old_hide` true is "now public" (the
+    /// views arm) and `old_hide` false is "now private" (the kills arm).
     fn parcel_flags_cross_check(&self, subject: Uuid, current: Uuid, old_hide: bool) {
         if self
             .presences
