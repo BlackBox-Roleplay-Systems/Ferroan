@@ -235,7 +235,11 @@ pub enum RefreshVerdict {
     /// The wait has passed: the sentinel is up (11312), the caller runs
     /// the regeneration (11313), alerts [`GENERATED`] (11314) and closes
     /// with [`MapRegenCooldown::complete`] (11315). `now` is the timestamp
-    /// 11315 stores — read at 11305, before the regeneration ran.
+    /// 11315 stores — read at 11305, before the regeneration ran. The
+    /// pin's single-local shape is source-exact, but the fixture records
+    /// the static only as a class, so no row measures the anchor against
+    /// a fresh post-regeneration read; docs/found/Q740.md records that
+    /// status and when P5.58 makes it observable.
     Regenerate { now: f64 },
 }
 
