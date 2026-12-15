@@ -14,7 +14,10 @@
 //! each case produces is compared with the line the oracle recorded from the
 //! pin's source. A gate the handler reads wrong, a forwarded message dropped
 //! or reordered, or a fetch answered where a gate is closed changes a line and
-//! breaks the digest.
+//! breaks the digest. The last test reads the fetch's half of that contract off
+//! the compiled pin's own recording
+//! ([fixtures/offlineim/service.json](../../../fixtures/offlineim/README.md)),
+//! so the `consumed` column states a rule the pin's service was observed doing.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -139,7 +142,10 @@ fn line_of(case: &Case) -> String {
     // deletes the rows exactly when it returned a set — 104–105 answers before
     // the delete when the store holds nothing — and a closed gate never reaches
     // the fetch, so it never deletes. The real delete is the pin service's,
-    // recorded by tools/offlineim-oracle in fixtures/offlineim/service.json.
+    // recorded by tools/offlineim-oracle in fixtures/offlineim/service.json and
+    // read back off that recording by
+    // `the_consumed_column_states_the_pins_observed_delete` below, so the
+    // column states an observed contract and not a rule this file invents.
     let consumed = report.fetched && case.answer.as_ref().is_some_and(|rows| !rows.is_empty());
 
     let answer_word = match &case.answer {
@@ -297,4 +303,129 @@ fn the_table_covers_every_condition_the_row_names() {
         uuid_str(VISITOR),
         "the case's message is addressed elsewhere"
     );
+}
+
+/// The compiled pin's offline-IM recording at the same pin. It is
+/// `tools/offlineim-oracle`'s run of the pin's `OfflineIMService` over SQLite,
+/// and it stores and consumes rows for the same principal the arrival table
+/// forwards for, so the `consumed` column states a contract this file's own
+/// test reads off the pin's service instead of restating.
+fn offlineim_recording() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/offlineim/service.json")
+}
+
+/// One step of the recording, found by its label.
+fn step<'a>(steps: &'a [Value], label: &str) -> &'a Value {
+    steps
+        .iter()
+        .find(|row| row["label"].as_str() == Some(label))
+        .unwrap_or_else(|| panic!("the recording has no {label} step"))
+}
+
+/// A step's `reply`, which the recording stores as the hex of the reply's UTF-8
+/// bytes.
+fn reply_of(entry: &Value) -> String {
+    let label = entry["label"].as_str().unwrap_or("a step");
+    let text = entry["reply"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{label} has no reply"));
+    assert!(text.len() % 2 == 0, "{label}: odd hex length");
+    let bytes: Vec<u8> = text
+        .as_bytes()
+        .chunks(2)
+        .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
+        .collect();
+    String::from_utf8(bytes).unwrap_or_else(|error| panic!("{label}: {error}"))
+}
+
+/// What `OfflineIMService.GetMessages` answers when the store holds nothing for
+/// the principal: the empty list, with no rows to delete (104–105).
+const EMPTY_ANSWER: &str =
+    "<?xml version=\"1.0\"?><ServerResponse><RESULT type=\"List\" /></ServerResponse>";
+
+/// The `consumed` column is the fetch's contract projected through the gate, and
+/// the contract is the pin's: `GetMessages` reads the rows and then deletes them
+/// (`OfflineIMService.cs` 107–117), and answers before the delete when the store
+/// holds nothing (104–105). This test reads both halves off the compiled pin's
+/// recording, so a rule the column states that the service does not do fails
+/// here, and a handler that fetched where a gate is closed would consume the
+/// stored set the recording shows still being there.
+#[test]
+fn the_consumed_column_states_the_pins_observed_delete() {
+    let document: Value =
+        serde_json::from_str(&fs::read_to_string(offlineim_recording()).unwrap()).unwrap();
+    assert_eq!(
+        document["pin"].as_str().unwrap(),
+        "7dbaf74dd6d4c520d31875b7e37a31fade29323a",
+        "the recording the column cites is the pin's"
+    );
+    assert_eq!(document["realm"].as_str().unwrap(), "im_offline");
+    let steps = document["steps"].as_array().unwrap();
+
+    // The recording's principal is the arrival table's visitor, so the two
+    // recordings are about the same agent, and the store holds rows for it
+    // before the get: the count step says how many, and the assertions below
+    // read the recording's own numbers rather than pinning this run's.
+    let held = step(steps, "count recipient at cap");
+    assert_eq!(held["principal"].as_str().unwrap(), VISITOR);
+    let held_rows = held["count"].as_u64().unwrap();
+    assert!(
+        held_rows > 0,
+        "the recording stores nothing for the visitor"
+    );
+
+    // The get the recording makes before any store answers the empty list, and
+    // it precedes the first store: nothing was consumed when there was nothing
+    // to consume.
+    let first_store = steps
+        .iter()
+        .position(|row| {
+            row["body"]
+                .as_str()
+                .is_some_and(|body| body.starts_with("METHOD=STORE"))
+        })
+        .unwrap_or_else(|| panic!("the recording stores nothing"));
+    let before = steps
+        .iter()
+        .position(|row| row["label"].as_str() == Some("get empty"))
+        .unwrap_or_else(|| panic!("the recording has no get empty step"));
+    assert!(
+        before < first_store,
+        "the empty get must precede the stores"
+    );
+    assert_eq!(reply_of(step(steps, "get empty")), EMPTY_ANSWER);
+
+    // The get that answers a set: its reply carries one element per row the
+    // store held for the principal, and the rows it left behind hold none for
+    // the visitor, so the delete ran inside the get. That is what `consumed=yes`
+    // on an open gate over a set states.
+    let served = step(steps, "get after stores");
+    assert_eq!(
+        served["body"].as_str().unwrap(),
+        format!("METHOD=GET&PrincipalID={VISITOR}")
+    );
+    let answer = reply_of(served);
+    assert!(answer.contains("<im-"), "the get answered a set: {answer}");
+    assert_eq!(
+        answer.matches("<im-").count(),
+        usize::try_from(held_rows).unwrap(),
+        "the get answered every row the store held for the principal"
+    );
+    let left = served["rows"].as_array().unwrap();
+    assert!(
+        !left
+            .iter()
+            .any(|row| row["principal"].as_str().unwrap() == VISITOR),
+        "the visitor's rows are gone after the get: {left:?}"
+    );
+
+    // The same get again answers the empty list: the second fetch consumes
+    // nothing, which is the pin's answer for a principal whose rows are gone.
+    let again = step(steps, "get after delivery");
+    assert_eq!(
+        again["body"].as_str().unwrap(),
+        served["body"].as_str().unwrap(),
+        "the second get is for the same principal"
+    );
+    assert_eq!(reply_of(again), EMPTY_ANSWER);
 }
