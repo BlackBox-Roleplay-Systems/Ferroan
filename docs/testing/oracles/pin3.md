@@ -1,0 +1,3 @@
+## Session captures
+
+`cargo xtask pin3 generate` and `verify` run the actual pinned C# login watcher, close callbacks, GridUser connector and trusted-host parser. [Pin3 fixtures](../../../fixtures/pin3/README.md) distinguish captured behavior from injected DNS answers, service responses and clocks. Rust tests compare lifecycle states, startup request bytes, host parsing and refresh decisions to those observations. Separate tests enforce bounded DNS work, cancellation throttling and concurrent snapshot access. This oracle builds its own scratch source copy; `FERROAN_REF` remains read-only. [The source review](../../PIN3_REVIEW.md) explains which changed C# paths remain outside the implemented Rust scope.
