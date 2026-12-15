@@ -38017,12 +38017,15 @@ mod tests {
     }
 
     /// Q635: the rotation door's usability guard — `ScenePresence.cs`
-    /// 958–968's `IsUsableRotation`, the 1e-6 squared-length bound the avatar
-    /// update's serializer already uses. The doubled presence's `Rotation` is
-    /// a plain property, so the fixture records the written quaternion only
-    /// (docs/found/Q635.md); the guard itself is compared here against the
-    /// cited lines: a zero, a NaN and a too-short rotation keep the previous
-    /// one, and a usable one writes.
+    /// 958–968's `IsUsableRotation` (987–991), the 1e-6 squared-length bound
+    /// the avatar update's serializer already uses. The doubled presence's
+    /// `Rotation` is a plain property, so the fixture records the written
+    /// quaternion only (docs/found/Q635.md); the guard itself is compared here
+    /// against the cited lines: a zero, a NaN, a too-short rotation and one an
+    /// ulp under the bound keep the previous one, a usable one writes, and the
+    /// bound's own rung is carried by a rotation whose squared length *is* the
+    /// bound — the `>=` at 990 admits it and a `>` would not, which is the only
+    /// thing about the operator such a case can show.
     #[test]
     fn the_rotation_door_keeps_the_previous_rotation_for_an_unusable_one() {
         let mut scene = bare_scene();
@@ -38037,14 +38040,16 @@ mod tests {
             turn,
             "the usable rotation writes"
         );
-        // The guard's three refusals: the zero rotation (a squared length of
-        // zero), a NaN (not finite) and one too short to normalise (2.5e-7
-        // against the 1e-6 bound). Each keeps the previous rotation, as the
-        // pin's setter returns before the write.
+        // The guard's four refusals: the zero rotation (a squared length of
+        // zero), a NaN (not finite), one too short to normalise (2.5e-7
+        // against the 1e-6 bound), and the f32 one ulp below 1e-3 alone, whose
+        // square lands one ulp under the bound (0x358637BC). Each keeps the
+        // previous rotation, as the pin's setter returns before the write.
         for (name, refused) in [
             ("zero", [0.0_f32; 4]),
             ("nan", [f32::NAN, 0.0, 0.0, 1.0]),
             ("too short", [0.0, 0.0, 5e-4, 0.0]),
+            ("one ulp under", [0.0, 0.0, 0.0, f32::from_bits(0x3a83126e)]),
         ] {
             assert!(
                 set_bot_rotation(&mut scene, bot, refused, owner),
@@ -38067,13 +38072,60 @@ mod tests {
                 "{name} keeps the motion's rotation"
             );
         }
-        // A rotation exactly at the bound writes: the test is `>=` (968).
-        let at_bound = [0.0_f32, 0.0, 0.0, 1e-3_f32];
+        // The bound's own rung, and it takes two components to reach it. The
+        // squares of the f32 values around 1e-3 land on every other ulp of the
+        // squared length and skip the bound's own — 0x358637BC for the ulp
+        // below, 0x358637BE for `1e-3` itself — so no single-component
+        // rotation is ever exactly at the bound, and a case built from one
+        // proves nothing about the operator: `1e-3` sits an ulp *above* it and
+        // a `>` admits it too. These two land on 0x358637BD exactly, in the
+        // pinned runtime's own arithmetic (.NET 10.0.15, x64, the probe the
+        // record cites): `>=` admits the pair and the same expression with `>`
+        // flipped refuses it, while the ulp below refuses under both.
+        let at_bound = [
+            f32::from_bits(0x34b504f3),
+            0.0,
+            0.0,
+            f32::from_bits(0x3a83126e),
+        ];
+        // The pin's own squared length (990), term for term over this case's
+        // components: the case is pinned to the bound rather than merely near
+        // it, so an edit to the literals above reddens here instead of quietly
+        // turning the boundary case into an ordinary one.
+        assert_eq!(
+            at_bound[0] * at_bound[0]
+                + at_bound[1] * at_bound[1]
+                + at_bound[2] * at_bound[2]
+                + at_bound[3] * at_bound[3],
+            1.0e-6,
+            "the case's squared length is the bound itself"
+        );
         assert!(set_bot_rotation(&mut scene, bot, at_bound, owner));
         assert_eq!(
             scene.presences.get(&bot).expect("the seat").pose.rotation,
             at_bound,
             "the bound's rotation writes"
+        );
+        assert_eq!(
+            scene
+                .presences
+                .get(&bot)
+                .expect("the seat")
+                .body
+                .view()
+                .body_rotation,
+            at_bound,
+            "the bound's rotation reaches the motion's copy"
+        );
+        // The rung above: `1e-3` itself, one ulp over the bound, writes under
+        // either operator. It is kept beside the case above as the difference
+        // between them, not as the boundary.
+        let over_bound = [0.0_f32, 0.0, 0.0, 1e-3_f32];
+        assert!(set_bot_rotation(&mut scene, bot, over_bound, owner));
+        assert_eq!(
+            scene.presences.get(&bot).expect("the seat").pose.rotation,
+            over_bound,
+            "the rotation an ulp above the bound writes"
         );
     }
 
