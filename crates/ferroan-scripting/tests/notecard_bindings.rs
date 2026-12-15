@@ -84,11 +84,7 @@ const REFUSAL: &str = "scene call without a host: the script is not a region scr
 /// `notecard.lsl` passes where it passes any, with the link number 1 because
 /// no part is under the script here and no call reaches the link walk.
 const READERS: [(&str, &str, &str); 6] = [
-    (
-        "ll.GetNotecardLine",
-        "llGetNotecardLine",
-        "\"card\", 0",
-    ),
+    ("ll.GetNotecardLine", "llGetNotecardLine", "\"card\", 0"),
     (
         "ll.GetNumberOfNotecardLines",
         "llGetNumberOfNotecardLines",
