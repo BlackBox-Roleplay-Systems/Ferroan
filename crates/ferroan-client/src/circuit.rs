@@ -537,6 +537,13 @@ pub enum SceneCall {
     /// `EstateOwnerMessage` with the method `textureheights` (Q621), the same
     /// shape for 11077–11089.
     SetTerrainHeights(Vec<crate::estate_owner_message::TerrainHeightsMessage>),
+    /// `EstateOwnerMessage` with the method `refreshmapvisibility`
+    /// (LLClientView.cs 11290–11316), which reads no field of the packet
+    /// beyond the method name. One post, no answer. The region gates it on
+    /// the estate command, then the frame runs the world map module check,
+    /// the shared two-minute cooldown and the regeneration, answering with
+    /// the case's alert to this client; a refused post waits on nothing.
+    RefreshMapVisibility,
     /// A viewer's `SoundTrigger`. `HandleSoundTrigger`
     /// (`LLClientView.cs` 9516–9525) reads the packet's `SoundID`, `Gain`,
     /// `Position` and `Handle`, and substitutes the circuit's own agent id for
@@ -2982,12 +2989,13 @@ impl State {
                 self.request_agent_data_update(expect, &request)?;
             }
         } else if packet.id == EstateOwnerMessage::ID {
-            // `HandleEstateOwnerMessage` (LLClientView.cs 11017–11042) reads
-            // the method name and, for `setregioninfo`, gates on
+            // `HandleEstateOwnerMessage` (LLClientView.cs 11017–11341) reads
+            // the method name and switches on it. `setregioninfo` gates on
             // `CanIssueEstateCommand` and converts the nine parameter blocks
-            // into the `SetEstateFlagsRequest` arguments. The conversion runs
-            // here, as the pin runs it inside the client stack; the gate runs
-            // on the region side, where the staff state lives, and a gate
+            // into the `SetEstateFlagsRequest` arguments; `refreshmapvisibility`
+            // (11290–11316, Q740) reads nothing beyond the name. The decoding
+            // runs here, as the pin runs it inside the client stack; the gates
+            // run on the region side, where the staff state lives, and a gate
             // failure is silent — no alert, no write — exactly as a post the
             // region refuses. The packet's ids already matched this circuit:
             // `valid_packet_ids` ran first, as the pin's `NeedValidateIDs`
@@ -2995,9 +3003,10 @@ impl State {
             // method the pin does not act on, fewer than nine parameter
             // blocks, or a conversion that throws posts nothing: the pin's
             // job queue logs the exception and continues (JobEngine.cs
-            // 246–250) and the connection lives. `texturecommit` (11092–11094)
-            // is Q623 and `setregionterrain` (11095+) is Q622; `getinfo` and
-            // the access cases are later rows.
+            // 246–250) and the connection lives, and the switch's `default`
+            // (11329–11341) logs an unknown method and answers nothing.
+            // `texturecommit` (11092–11094) is Q623 and `setregionterrain`
+            // (11095+) is Q622; `getinfo` and the access cases are later rows.
             if let Ok(message) = packet.decode::<EstateOwnerMessage>() {
                 if let Some(write) = crate::estate_owner_message::set_region_info(&message) {
                     self.post_scene(expect.agent_id, SceneCall::SetRegionInfo(write));
@@ -3016,6 +3025,9 @@ impl State {
                     && !heights.is_empty()
                 {
                     self.post_scene(expect.agent_id, SceneCall::SetTerrainHeights(heights));
+                }
+                if crate::estate_owner_message::refresh_map_visibility(&message) {
+                    self.post_scene(expect.agent_id, SceneCall::RefreshMapVisibility);
                 }
             }
         } else if packet.id == UseCircuitCode::ID {
@@ -5895,6 +5907,7 @@ mod tests {
                 | SceneCall::SetRegionInfo(_)
                 | SceneCall::SetTerrainTextures(_)
                 | SceneCall::SetTerrainHeights(_)
+                | SceneCall::RefreshMapVisibility
                 | SceneCall::SoundTrigger { .. } => Ok(SceneReply::Applied),
                 SceneCall::AgentDataUpdateRequest => Ok(SceneReply::Missing),
                 SceneCall::Departure => Ok(SceneReply::Departure(crate::circuit::SceneDeparture {

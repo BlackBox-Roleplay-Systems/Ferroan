@@ -89,3 +89,5 @@ tools/time-oracle/bin/
 tools/time-oracle/obj/
 tools/sit-oracle/bin/
 tools/sit-oracle/obj/
+tools/vector-codestream-oracle/bin/
+tools/vector-codestream-oracle/obj/
