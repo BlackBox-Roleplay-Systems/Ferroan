@@ -148,9 +148,12 @@ impl ParcelMap {
     /// first gate, a parcel the caller may not edit, a selection not wholly
     /// inside the region — the pin throws on a point past the edge (1031-1038)
     /// and its `Area <= 0` guard (1288-1289) refuses the empty bitmap an empty
-    /// range yields — a selection that is not a proper subset of one parcel,
-    /// and a selection that holds no whole cell. The pin sends no alert on any
-    /// of them, and neither does this.
+    /// range yields — a selection that is not a proper subset of one parcel, a
+    /// selection that holds no whole cell, and a cut the grid snap grows to the
+    /// parent's own area, which the metre walk inside the parcel cannot see
+    /// (1288's second term; fixture case
+    /// `snapped_cut_whole_parcel_returns`). The pin sends no alert on any of
+    /// them, and neither does this.
     pub fn subdivided(
         &self,
         west: i32,
@@ -278,6 +281,17 @@ impl ParcelMap {
         let Some(created_area) = created_area else {
             return None; // Area <= 0: a selection that holds no whole cell
         };
+        // 1288's second term: `newLandData.Area >= startLandData.Area` refuses
+        // a replace the walk let through. The snap is the only route to it — the
+        // selection is a proper subset of the parcel, so the walk's own count
+        // is short of the parent's area, the replace test at 1264-1269 having
+        // just checked it — but the cut integer-divides each bound by LandUnit
+        // first (LandObject.cs 1391-1394), and a walk that starts inside cell 0
+        // and runs to the far edge snaps out to the parcel's whole cell span:
+        // fixture case `snapped_cut_whole_parcel_returns` walks 253 x 253 =
+        // 64 009 square metres over [3, 256) and snaps to all 65 536. Without
+        // this term the store would move the parent's every cell and leave it a
+        // parcel of no land.
         if created_area >= start.area {
             return None;
         }
@@ -886,6 +900,28 @@ mod tests {
         );
     }
 
+    /// The 1288 guard's second term, which the metre walk cannot see: the walk
+    /// is strictly inside the parcel, so its own count is short of the parent's
+    /// area, but the snap integer-divides each bound by LandUnit first
+    /// (`LandObject.cs` 1391-1394), and a walk that starts inside cell 0 and
+    /// runs to the far edge snaps out to the parcel's whole cell span.
+    /// [3, 256) x [3, 256) walks 253 x 253 = 64 009 square metres and passes
+    /// the replace test, then snaps to all 65 536 — a replace, which 1288's
+    /// second term refuses. Fixture case `snapped_cut_whole_parcel_returns`
+    /// records the pin refusing the same input; this is the branch's proof —
+    /// delete the branch and the 4 096 moved cells would leave the parent a
+    /// parcel of no land, and the test reddens on the store.
+    #[test]
+    fn the_snapped_cut_growing_to_the_whole_parcel_stores_nothing() {
+        let map = cover();
+        let outcome = divide(&map, OWNER, &OPEN, (3, 3, 256, 256));
+        assert!(
+            outcome.is_none(),
+            "the snapped cut stores nothing, as the pin's second term refuses"
+        );
+        assert_eq!(map.parcels().len(), 1, "the parent is untouched");
+    }
+
     /// 1299-1311: a landing point the selection took is the parent's no more,
     /// and the parent is reset before it is stored.
     #[test]
@@ -1400,7 +1436,7 @@ mod tests {
     fn every_case_matches_the_pin() {
         let fixture = divide_fixture();
         assert!(
-            fixture.cases.len() >= 28,
+            fixture.cases.len() >= 29,
             "the fixture carries {} cases",
             fixture.cases.len()
         );

@@ -14,7 +14,7 @@ Each record carries the input and what the pin observed: whether a new parcel is
 
 The head records the region's `ObjectCapacity` beside the region size, read off the first case's own `RegionInfo` rather than repeated: no case sets it, and both prim counts the recording carries scale by it (`LandObject.cs` 448, 453-454, 473, 478-479). It also records `landDivideJoin`, `(ulong)GroupPowers.LandDivideJoin` read off the `UtopiaSkye.OpenMetaverse` assembly — the enum is not in the pin's source — which `every_case_matches_the_pin` asserts equal to `powers::LAND_DIVIDE_JOIN`.
 
-The 28 cases and their design are listed in the fixture's README; `docs/found/Q649.md` records what the observations settled.
+The 29 cases and their design are listed in the fixture's README; `docs/found/Q649.md` records what the observations settled.
 
 `probe/` beside `Program.cs` is the rounding probe, and not part of this oracle: `HandleParcelDivide` (`LLClientView.cs` 10883-10890) rounds the divide packet's bounds with `(int)MathF.Round` and `(int)Math.Round`, and `crates/ferroan-client/src/circuit.rs`'s one `divide_bound` has to reproduce both. `dotnet run -c Release --project tools/parcel-divide-oracle/probe/round.csproj` prints the fifteen float inputs that can reach the four bounds and what each overload answers; `probe/round.txt` is the recorded run (.NET 10.0.15) and `circuit_tests::the_parcel_divide_forwards_its_four_bounds` takes its expected values from it. The probe builds nothing of Tranquillity's and needs no reference checkout, and the parent project's csproj removes `probe/**` from its compile so the SDK's default glob does not reach the second entry point.
 

@@ -3,7 +3,7 @@
 `observations.json` records what the pinned `LandManagementModule.Subdivide`
 (`Source/OpenSim.Region.CoreModules/World/Land/LandManagementModule.cs`
 1229-1324 at Tranquillity `7dbaf74dd6d4c520d31875b7e37a31fade29323a`) stores
-and answers for 28 inputs, together with its first gate `JoinDivideAllowed`
+and answers for 29 inputs, together with its first gate `JoinDivideAllowed`
 (1331-1336) and the three sends the method makes after it stores: the two
 `SendLandUpdateToAvatarsOverMe` calls (1320-1321) and
 `ForEachClient(SendParcelOverlay)` (1322). `tools/parcel-divide-oracle`
@@ -152,6 +152,18 @@ records four packets per client.
   and `FinalizeLandPrimCountUpdate` (1157-1193) gives each the owner's whole
   65536 m², which is what `SendLandUpdateToAvatarsOverMe`'s
   `TriggerParcelPrimCountUpdate` (1009) makes observable with no presences.
+- Case 29, `snapped_cut_whole_parcel_returns`, is the 1288 guard's second
+  term and the self-review's check 4. The walk at 1248-1257 counts 253 × 253
+  = 64009 square metres over `[3, 256)` and passes the replace test at
+  1265-1269, but the cut divides each bound by `LandUnit` first
+  (`LandObject.cs` 1391-1394) and 3 m is cell 0, so the selection cuts all 64
+  cells per side and the new parcel's area is the parent's 65536 —
+  `newLandData.Area >= startLandData.Area` at 1288 refuses the replace. Cases
+  11-13 are the guard's first term; this is the only refusal the metre walk
+  cannot see, and Ferroan's `created_area >= start.area` is the same term. The
+  unit test `the_snapped_cut_growing_to_the_whole_parcel_stores_nothing` is
+  the branch's proof: delete the branch and the 4096 moved cells would leave
+  the parent a parcel of no land, and the test reddens on the store.
 
 ## Reproduce
 

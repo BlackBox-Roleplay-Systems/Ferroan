@@ -254,6 +254,16 @@ static class Program
         // because SendLandUpdateToAvatarsOverMe fires it at 1009.
         new("simwide_area_is_recounted_over_two_parcels",
             Parcels: [Half(0), Half(128)], West: 0, South: 0, East: 64, North: 256),
+        // The grid snap's other face, the self-review's check 4: the walk at
+        // 1248-1257 counts 253 × 253 = 64009 square metres over [3, 256) and
+        // passes the replace test at 1265-1269, but the cut divides each bound
+        // by LandUnit first (LandObject.cs 1391-1394) and 3 m is cell 0, so
+        // the selection cuts all 64 cells per side and the new parcel's area
+        // is the parent's 65536 — the guard's second term at 1288
+        // (Area >= startLandData.Area) refuses the replace. Cases 11-13 are
+        // the guard's first term; this is the second, and the only refusal the
+        // metre walk cannot see.
+        new("snapped_cut_whole_parcel_returns", Parcels: [Full()], West: 3, South: 3, East: 256, North: 256),
     ];
 
     /// <summary>One parcel covering the whole 256 m region.</summary>
