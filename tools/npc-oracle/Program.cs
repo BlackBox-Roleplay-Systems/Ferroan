@@ -4235,6 +4235,40 @@ static class NpcOracle
             }
         }),
 
+        // The wander path's reset of the bound (1368-1372): a navigation set
+        // carrying the option's two-second bound (636, 641-642), then a wander
+        // over it. The pair tells a reset apart from a bound the wander never
+        // saw — the set records 2000 and the wander records the default — so a
+        // wander cannot inherit a teleport-after a previous set configured.
+        ("wander-teleport-after", run =>
+        {
+            var world = NewBotWorld();
+            StopNavPoll(world);
+            try
+            {
+                UUID owner = UUID.Random();
+                SeatOwner(world.Scene, owner, "owner-look");
+                UUID bot = CreateOne(world, owner);
+                ScenePresence botSp = world.Scene.GetScenePresence(bot);
+                List<Vector3> points = Points((130, 128, 25), (140, 128, 25));
+                Probe(() => world.Bots.SetBotNavigationPoints(
+                    bot, points, Modes(), Opts((1, 2)), owner));
+                MoveState(run, botSp, "bounded_");
+                MovementNavState(run, world, bot, "bounded_");
+                Vector3 origin = new(200, 200, 25);
+                Vector3 zero = new(0, 0, 0);
+                Probe(() => world.Bots.WanderWithin(bot, origin, zero, Opts(), owner));
+                MoveState(run, botSp, "wandered_");
+                MovementNavState(run, world, bot, "wandered_");
+                Q635State(run, world, bot, "wandered_", botSp);
+                WanderPoint(run, world, bot, "wandered_", origin, zero, exact: true);
+            }
+            finally
+            {
+                world.Close();
+            }
+        }),
+
         // The gate (1314-1315): a caller the permission predicate refuses runs
         // no wander — the flag stays down and no path is stored — and a bot the
         // session does not hold answers the same way, with no record to read.
@@ -4549,6 +4583,19 @@ static class NpcOracle
                 MoveState(run, botSp, "teleported_");
                 run.Flag("pose_is_the_target", botSp.AbsolutePosition == points[0]);
                 run.Flag("velocity_zeroed", botSp.Velocity == Vector3.Zero);
+                // A second poll with no new push. The node the fallback started
+                // (801 into 730-740) reset the elapsed and last-poll stamps
+                // (737-738), so this pass accumulates one poll's cadence and
+                // neither arrives nor times out: the pose stays on the first
+                // point, the bot is still in flight toward the second, and no
+                // further move is sent. Without that reset the elapsed is still
+                // past the bound and the fallback runs a second time here, onto
+                // the node after the one it just teleported onto.
+                NavPoll(world);
+                NavState(run, world, bot, "polled_again_");
+                MoveState(run, botSp, "polled_again_");
+                run.Flag("second_poll_did_not_teleport",
+                    botSp.AbsolutePosition == points[0]);
             }
             finally
             {

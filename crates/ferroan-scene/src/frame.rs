@@ -36758,6 +36758,7 @@ mod tests {
             "wander-new-path",
             "wander-teleport",
             "wander-stops-prior",
+            "wander-teleport-after",
             "wander-gate",
             "pause-basic",
             "pause-survives-set",
@@ -37536,6 +37537,45 @@ mod tests {
             compare_q635_state(&rows, s, "done_", &scene, bot);
         }
 
+        // The wander path's reset of the bound (1368–1372): a set carrying the
+        // option's two-second bound, then a wander over it. The pair tells a
+        // reset apart from a bound the wander never saw — the set records 2000
+        // and the wander the default — and the moves record the stop the door's
+        // `StopAllMovement` (1317, 329–343) runs between them.
+        {
+            let s = "wander-teleport-after";
+            let mut scene = bare_scene();
+            let owner = Uuid::from_u128(63529);
+            seat_owner(&mut scene, owner, 1);
+            let bot = create_bot(&mut scene, bot_input(owner, Uuid::nil(), "", true))
+                .expect("the create");
+            let points = [[130.0, 128.0, 25.0], [140.0, 128.0, 25.0]];
+            let options = opts(&[(1, crate::bot::BotOptionValue::Int(2))]);
+            assert!(set_nav_points(
+                &mut scene,
+                bot,
+                nav_input(&points, vec![], options),
+                owner
+            ));
+            compare_move_stage(&rows, s, "bounded_", &scene, bot, false);
+            compare_movement_nav_stage(&rows, s, "bounded_", &scene, bot);
+            let origin = [200.0, 200.0, 25.0];
+            let zero = [0.0; 3];
+            assert!(wander_within(
+                &mut scene,
+                bot,
+                origin,
+                zero,
+                opts(&[]),
+                owner,
+                None
+            ));
+            compare_move_stage(&rows, s, "wandered_", &scene, bot, false);
+            compare_movement_nav_stage(&rows, s, "wandered_", &scene, bot);
+            compare_q635_state(&rows, s, "wandered_", &scene, bot);
+            compare_wander_point(&rows, s, "wandered_", &scene, bot, origin, zero, 0.0, true);
+        }
+
         // The gate: a refused caller runs no wander, and a bot the session
         // does not hold answers the same way with no record to read.
         {
@@ -37841,6 +37881,21 @@ mod tests {
             assert_eq!(pose_of(&scene, bot), points[0], "{s}: pose");
             assert!(flag(s, "velocity_zeroed"));
             assert_eq!(velocity_of(&scene, bot), [0.0, 0.0, 0.0], "{s}: velocity");
+            // The second poll with no new push: the node the fallback started
+            // (801 into 730–740) reset the elapsed and last-poll stamps
+            // (737–738), so this pass accumulates one poll's cadence and does
+            // nothing. Without that reset the elapsed is still past the bound
+            // and the fallback runs a second time here, onto the node after the
+            // one it just teleported onto.
+            nav_poll_once(&mut scene);
+            compare_nav_stage(&rows, s, "polled_again_", &scene, bot);
+            compare_move_stage(&rows, s, "polled_again_", &scene, bot, false);
+            assert!(flag(s, "second_poll_did_not_teleport"));
+            assert_eq!(
+                pose_of(&scene, bot),
+                points[0],
+                "{s}: the second poll teleported again"
+            );
         }
 
         // The fallback's option and its boundary pair: 3 s past teleports at
