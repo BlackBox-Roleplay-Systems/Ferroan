@@ -3126,11 +3126,41 @@ mod replay {
     #[test]
     fn every_recorded_response_replays() {
         let fixture = fixture();
-        assert!(
-            fixture.responses.len() >= 20,
-            "the recording carries {} responses",
-            fixture.responses.len()
-        );
+        // The recording's exact case set, not a floor: every response shape
+        // this test compares is covered by exactly one recorded case, so a
+        // dropped or renamed case must redden the replay instead of silently
+        // dropping its comparison while the test stays green.
+        let mut names: Vec<&str> = fixture
+            .responses
+            .iter()
+            .map(|case| case.input.name.as_str())
+            .collect();
+        let mut expected = [
+            "decline-item",
+            "accept-item",
+            "task-decline-item",
+            "task-accept-item",
+            "decline-folder",
+            "task-accept-folder",
+            "decline-no-trash",
+            "decline-zero-session",
+            "decline-no-trash-zero-session",
+            "accept-zero-session",
+            "decline-item-already-in-trash",
+            "task-accept-item-already-in-destination",
+            "decline-folder-already-in-trash",
+            "decline-item-missing",
+            "task-accept-missing-destination",
+            "task-accept-zero-session",
+            "task-accept-short-bucket",
+            "task-accept-zero-destination",
+            "decline-item-giver-absent",
+            "decline-item-owned-by-other",
+            "task-accept-folder-owned-by-other",
+        ];
+        names.sort_unstable();
+        expected.sort_unstable();
+        assert_eq!(names, expected, "the recording's response case set changed");
         // The seed constants the oracle stamps both sections with, read back
         // out of the offer recording's plain case rather than written as
         // literals beside this test.
