@@ -252,7 +252,7 @@ pub struct LLLoginService {
     stores: Arc<dyn LoginStores>,
     http: Arc<dyn god_kill::GodKillSender>,
     /// `m_MinLoginLevel` (124), which `login level` and `login reset` change
-    /// (1204–1215) and `SetLevel` reads.
+    /// (1204–1215), `SetLevel` assigns (347) and the admission reads (450).
     min_login_level: Mutex<i32>,
     /// `m_WelcomeMessage` (121, 191), which `login text` changes (1218–1223).
     welcome_message: Mutex<String>,
@@ -288,7 +288,8 @@ impl LLLoginService {
         }
     }
 
-    /// The admission (376–522) with its exception path (691–696).
+    /// The admission (376–522) with its exception path (691–696), preceded by
+    /// the request line the pin writes at 371–372 before any check runs.
     ///
     /// Every log line the pin writes on a refusal is written here too, with
     /// its own text; the flow oracle records the reply and the call sequence,
