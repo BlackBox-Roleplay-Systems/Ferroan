@@ -68,7 +68,9 @@
 //!
 //! An OAR load reads the control file and the region a path belongs to ([`oar`]).
 //! Estate settings and access lists are [`write_estate`]. Linking one region
-//! is [`link_region`].
+//! is [`link_region`]. A triggered sound is delivered by [`TerrainFrame`]:
+//! [`sound`] holds the arithmetic `SoundModule` decides with and [`frame`] decides
+//! who hears it.
 //! [`oar::load_oar_assets`] uploads `assets/` members from that walk.
 //! Estate edits, terrain upload, physics and wind `LayerData` are later rows.
 //! `ferroan-region` keeps this load at startup. Stored prims have full update blocks ([`prim_update`]).
@@ -146,6 +148,7 @@ mod sim_stats;
 pub mod simulator_data;
 pub mod sit;
 mod sky;
+pub mod sound;
 mod store;
 mod stored_scene;
 mod viewer_cache;
