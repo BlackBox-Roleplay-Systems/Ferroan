@@ -125,6 +125,7 @@ public static class Program
         CapCases(cases, world);
         HandlerCases(cases, world);
         GateCases(cases, world);
+        CovenantCases(cases, world);
         TerrainCases(cases, world);
         TerrainConvertCases(cases);
         SniffCases(cases);
@@ -922,13 +923,252 @@ public static class Program
 
     /// The gate both write paths ask with `ownerCommand` false
     /// (`DispatchRegionInfo.cs` 30, `LLClientView.cs` 11031), through the
-    /// real permissions module the scene registers.
+    /// real permissions module the scene registers. The (260)
+    /// `estatechangecovenantid` case asks the same gate with the same
+    /// `ownerCommand: false` (`LLClientView.cs` 11138, Q724), so these four
+    /// rows are its gate rows too.
     static void GateCases(List<string> cases, World world)
     {
         cases.Add($"gate owner -> {world.Scene.Permissions.CanIssueEstateCommand(OwnerId, false)}");
         cases.Add($"gate manager -> {world.Scene.Permissions.CanIssueEstateCommand(ManagerId, false)}");
         cases.Add($"gate stranger -> {world.Scene.Permissions.CanIssueEstateCommand(StrangerId, false)}");
         cases.Add($"gate nil -> {world.Scene.Permissions.CanIssueEstateCommand(UUID.Zero, false)}");
+    }
+
+    /// Q724 (P5.17): the covenant write and the covenant reply, in three
+    /// groups. The write rows run the private
+    /// `HandleChangeEstateCovenantRequest` (`EstateManagementModule.cs`
+    /// 787-796) through reflection on a seeded `RegionSettings`, with the
+    /// settings' `OnSave` event and the module's `OnRegionInfoChange` event
+    /// subscribed, so each row records what the handler's `Save()` and
+    /// `TriggerRegionInfoChange()` did: the stored covenant, the stamp's
+    /// relation to the call's own before/after seconds, the save payload and
+    /// the trigger count. The `twice` rows run the handler twice on one seed,
+    /// the shape a two-block (260) packet's `foreach` fires.
+    ///
+    /// The reply is recorded in two halves. The handler row runs the private
+    /// `HandleEstateCovenantRequest` (1922-1924) on the real scene with a
+    /// `DispatchProxy` client that records the id handed to
+    /// `SendEstateCovenantInformation`, proving the one field the handler
+    /// reads. The packet rows encode `EstateCovenantReplyPacket` on the pin's
+    /// own assembly with the four fields `SendEstateCovenantInformation`
+    /// (`LLClientView.cs` 6679-6689) assigns — the covenant id, the stamp
+    /// through the method's own `(uint)` cast, the estate name through
+    /// `Utils.StringToBytes` and the estate owner — and record the whole
+    /// `ToBytes()`, header included. The four assignments are one line each
+    /// and are audited from the source; the casts and conversions in them run
+    /// as .NET's own here.
+    static void CovenantCases(List<string> cases, World world)
+    {
+        CovenantWriteCases(cases, world);
+        CovenantUuidCases(cases);
+        CovenantReplyCases(cases, world);
+    }
+
+    /// A `RegionSettings` seeded with a covenant and a stamp the packet rows
+    /// never use, so a write that assigned nothing, or a reply that read a
+    /// default, could not match. The stamp 1234567 is far below any current
+    /// Unix second, so a replaced stamp is in range and the seed is not.
+    static RegionSettings SeededCovenant(UUID covenant)
+    {
+        var settings = new RegionSettings();
+        settings.Covenant = covenant;
+        settings.CovenantChangedDateTime = 1234567;
+        return settings;
+    }
+
+    static bool InRange(int value, int before, int after) => value >= before && value <= after;
+
+    static void CovenantWriteCases(List<string> cases, World world)
+    {
+        MethodInfo method = typeof(EstateManagementModule).GetMethod(
+            "HandleChangeEstateCovenantRequest", BindingFlags.NonPublic | BindingFlags.Instance);
+        if (method == null)
+        {
+            throw new InvalidOperationException("HandleChangeEstateCovenantRequest was not found");
+        }
+
+        UUID oldCovenant = UUID.Parse("00000000-0000-0000-0000-0000000000d1");
+        UUID newCovenant = UUID.Parse("00000000-0000-0000-0000-0000000000d2");
+        UUID thirdCovenant = UUID.Parse("00000000-0000-0000-0000-0000000000d3");
+
+        void Write(string name, RegionSettings settings, UUID covenant)
+        {
+            UUID? savedCovenant = null;
+            int savedStamp = 0;
+            int saves = 0;
+            RegionSettings.SaveDelegate onSave = rs =>
+            {
+                saves++;
+                savedCovenant = rs.Covenant;
+                savedStamp = rs.CovenantChangedDateTime;
+            };
+            settings.OnSave += onSave;
+            int changes = 0;
+            UUID changedRegion = UUID.Zero;
+            ChangeDelegate onChange = region =>
+            {
+                changes++;
+                changedRegion = region;
+            };
+            world.Estate.OnRegionInfoChange += onChange;
+
+            int before = Util.UnixTimeSinceEpoch();
+            string outcome;
+            try
+            {
+                // The handler's `remoteClient` is used only by the commented
+                // out debug log at 790-791, so null is the pin's own silent
+                // path and not a stand-in's.
+                method.Invoke(world.Estate, new object?[] { null, covenant });
+                outcome = "ok";
+            }
+            catch (Exception error)
+            {
+                outcome =
+                    $"EX:{(error is TargetInvocationException inner ? inner.InnerException : error)?.GetType().Name}";
+            }
+            int after = Util.UnixTimeSinceEpoch();
+            settings.OnSave -= onSave;
+            world.Estate.OnRegionInfoChange -= onChange;
+
+            cases.Add(
+                $"covenant260 write {name} -> {outcome} " +
+                $"covenant={settings.Covenant} " +
+                $"stamp_in_range={InRange(settings.CovenantChangedDateTime, before, after)} " +
+                $"saves={saves} " +
+                $"saved_covenant={(savedCovenant?.ToString() ?? "none")} " +
+                $"saved_stamp_in_range={(saves > 0 ? InRange(savedStamp, before, after).ToString() : "na")} " +
+                $"changes={changes} " +
+                $"changed_region_matches={changedRegion == world.Scene.RegionInfo.RegionID}");
+        }
+
+        var seeded = SeededCovenant(oldCovenant);
+        world.Scene.RegionInfo.RegionSettings = seeded;
+        Write("new_id", seeded, newCovenant);
+
+        seeded = SeededCovenant(oldCovenant);
+        world.Scene.RegionInfo.RegionSettings = seeded;
+        // The handler has no zero-id guard, unlike the terrain writes'
+        // (`EstateManagementModule.cs` 637-638): a zero covenant stores.
+        Write("zero_id", seeded, UUID.Zero);
+
+        seeded = SeededCovenant(oldCovenant);
+        world.Scene.RegionInfo.RegionSettings = seeded;
+        // The handler does not compare: writing the covenant the seed already
+        // holds still stamps, saves and triggers.
+        Write("same_id", seeded, oldCovenant);
+
+        // The two-block packet: one event per block, each a full handler run —
+        // its own save and trigger — and the last id wins.
+        seeded = SeededCovenant(oldCovenant);
+        world.Scene.RegionInfo.RegionSettings = seeded;
+        Write("twice_first", seeded, newCovenant);
+        Write("twice_second", seeded, thirdCovenant);
+    }
+
+    /// The (260) case's composed conversion: `new
+    /// UUID(Utils.BytesToString(block.Parameter))`
+    /// (`LLClientView.cs` 11142), with no `Split` between the two. The rows
+    /// run the composition on the pin's own assemblies, so the decode, the
+    /// leading-space skip, the read-the-head rule and the FormatException
+    /// escape are the library's own, measured together. They mirror the
+    /// `terrain260 uuid` rows, which run the constructor alone on the field
+    /// the terrain walk split out.
+    static void CovenantUuidCases(List<string> cases)
+    {
+        var byteCases = new (string Label, byte[] Bytes)[]
+        {
+            ("hyphenated", "b8d3965a-ad78-bf43-699b-bff8eca6c975"u8.ToArray()),
+            ("plain", "b8d3965aad78bf43699bbff8eca6c975"u8.ToArray()),
+            ("leading_space", "  b8d3965a-ad78-bf43-699b-bff8eca6c975"u8.ToArray()),
+            ("trailing_tail", "b8d3965a-ad78-bf43-699b-bff8eca6c975tail"u8.ToArray()),
+            ("trailing_nul", "b8d3965a-ad78-bf43-699b-bff8eca6c975\0"u8.ToArray()),
+            ("bad_hex", "b8d3965z-ad78-bf43-699b-bff8eca6c975"u8.ToArray()),
+            ("bad_hyphen", "b8d3965a-ad78bf43-bf43-699b-bff8eca6c97"u8.ToArray()),
+            ("short_31", "b8d3965aad78bf43699bbff8eca6c97"u8.ToArray()),
+            ("embedded_nul", "b8d3965a\0ad78-bf43-699b-bff8eca6c975"u8.ToArray()),
+            ("empty", Array.Empty<byte>()),
+            ("invalid_utf8", new byte[] { 0xff, 0xfe, 0x41 }),
+        };
+        foreach (var (label, bytes) in byteCases)
+        {
+            cases.Add($"covenant260 uuid [{label}] -> {Safe(() =>
+                new UUID(Utils.BytesToString(bytes)).ToString())}");
+        }
+    }
+
+    static void CovenantReplyCases(List<string> cases, World world)
+    {
+        // The handler row: the real `HandleEstateCovenantRequest`
+        // (1922-1924) on the real scene, its client a proxy that records the
+        // one id the handler passes and refuses every other member of the
+        // interface, so a handler that read another field — or touched the
+        // client at all beyond the call — fails the row loudly.
+        MethodInfo handler = typeof(EstateManagementModule).GetMethod(
+            "HandleEstateCovenantRequest", BindingFlags.NonPublic | BindingFlags.Instance);
+        if (handler == null)
+        {
+            throw new InvalidOperationException("HandleEstateCovenantRequest was not found");
+        }
+        var seenCovenant = UUID.Parse("00000000-0000-0000-0000-0000000000d4");
+        world.Scene.RegionInfo.RegionSettings = SeededCovenant(seenCovenant);
+        IClientAPI client = DispatchProxy.Create<IClientAPI, CovenantRecorder>();
+        string passed;
+        try
+        {
+            handler.Invoke(world.Estate, new object?[] { client });
+            passed = ((CovenantRecorder)(object)client).Seen?.ToString() ?? "none";
+        }
+        catch (Exception error)
+        {
+            passed =
+                $"EX:{(error is TargetInvocationException inner ? inner.InnerException : error)?.GetType().Name}";
+        }
+        cases.Add($"covenantreply handler seed=d4 -> passed={passed}");
+
+        // The packet rows: the encoding `SendEstateCovenantInformation`
+        // (6679-6689) produces for each field shape, the whole `ToBytes()`
+        // header included. The header is the packet class's own: reliable,
+        // not zero-coded, Low 204, sequence 0 — Ferroan's circuit writes its
+        // own sequence and the same flags.
+        void Reply(string name, UUID covenant, int stamp, UUID owner, string estateName)
+        {
+            var packet = new OpenMetaverse.Packets.EstateCovenantReplyPacket();
+            packet.Data.CovenantID = covenant;
+            // 6685's own cast, run by the runtime: `(uint)` of the int field.
+            packet.Data.CovenantTimestamp = (uint)stamp;
+            // 6687's own conversion: the UTF-8 text plus one NUL, uncapped.
+            packet.Data.EstateName = Utils.StringToBytes(estateName);
+            packet.Data.EstateOwnerID = owner;
+            cases.Add(
+                $"covenantreply {name} -> {Convert.ToHexString(packet.ToBytes()).ToLowerInvariant()}");
+        }
+
+        UUID owner = OwnerId;
+        Reply("default", UUID.Parse("00000000-0000-0000-0000-0000000000d2"), 1234567, owner, "My Estate");
+        // 6685's cast of a negative stamp: the two's-complement word.
+        Reply("negative_stamp", UUID.Parse("00000000-0000-0000-0000-0000000000d2"), -1, owner, "My Estate");
+        Reply("zero_fields", UUID.Zero, 0, UUID.Zero, "");
+        // The empty name: `StringToBytes` answers the empty array, so the
+        // length byte is 0 and no name bytes follow (6687).
+        Reply("empty_name", UUID.Parse("00000000-0000-0000-0000-0000000000d2"), 1234567, owner, "");
+        // Multi-byte text: the length counts UTF-8 bytes, not characters.
+        Reply("wide_name", UUID.Parse("00000000-0000-0000-0000-0000000000d2"), 1234567, owner, "éü");
+        // The one-byte length's edges (TB298's shape at this call site): 254
+        // text bytes plus the NUL is 255 and the length byte holds it; 255
+        // text bytes plus the NUL is 256 and the length byte wraps to 0 while
+        // the data does not; 300 is TB354's captured shape again.
+        Reply("name_254", UUID.Parse("00000000-0000-0000-0000-0000000000d2"), 1234567, owner,
+            new string('n', 254));
+        Reply("name_255", UUID.Parse("00000000-0000-0000-0000-0000000000d2"), 1234567, owner,
+            new string('n', 255));
+        Reply("name_300", UUID.Parse("00000000-0000-0000-0000-0000000000d2"), 1234567, owner,
+            new string('n', 300));
+        // An embedded NUL: the one-argument overload does not stop at it, so
+        // the text runs to the end and one NUL is appended (TB298's second
+        // stricter place, recorded here as the pin does it).
+        Reply("nul_name", UUID.Parse("00000000-0000-0000-0000-0000000000d2"), 1234567, owner, "ab\0cd");
     }
 
     /// Q621 (P5.18a): the two viewer terrain writes, the pin's own
@@ -1271,5 +1511,27 @@ public static class Program
             bytes.AddRange(payload);
             return bytes.ToArray();
         }
+    }
+}
+
+/// The `IClientAPI` stand-in the covenant handler row runs against (Q724):
+/// records the one id `SendEstateCovenantInformation` receives and refuses
+/// every other member of the interface, so a handler that touched another
+/// member — or read a field other than the covenant — fails the row loudly
+/// instead of answering with a default. `DispatchProxy` creates it; the class
+/// is public with the default constructor the creator requires.
+public class CovenantRecorder : DispatchProxy
+{
+    public UUID? Seen;
+
+    protected override object? Invoke(MethodInfo? targetMethod, object?[]? args)
+    {
+        if (targetMethod?.Name == "SendEstateCovenantInformation")
+        {
+            Seen = args is { Length: > 0 } && args[0] is UUID id ? id : throw new InvalidOperationException(
+                "SendEstateCovenantInformation was called without a covenant id");
+            return null;
+        }
+        throw new NotSupportedException(targetMethod?.Name ?? "null method");
     }
 }
