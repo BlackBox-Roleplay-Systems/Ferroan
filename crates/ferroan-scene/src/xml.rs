@@ -141,7 +141,7 @@ use xml_float::format_f64;
 
 #[path = "xml_read.rs"]
 mod xml_read;
-pub use xml_read::blank_part;
+pub use xml_read::{blank_item, blank_part};
 
 #[path = "coalesced.rs"]
 mod coalesced;
@@ -150,8 +150,6 @@ pub use coalesced::{
 };
 
 pub(crate) use coalesced::check_prim_count;
-#[cfg(test)]
-pub(crate) use xml_read::blank_item;
 pub(crate) use xml_read::{bounded, read_original, sanitize_xml, unix_now};
 pub use xml_read::{from_original_xml, from_xml2};
 
