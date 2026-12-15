@@ -2906,16 +2906,6 @@ fn grid_service_note(grid_uri: Option<&str>) -> Result<Option<String>, String> {
     let home_y = xml_int(&home, "locY").ok_or("the home row has no locY")?;
     let neighbour_x = xml_int(&neighbour, "locX").ok_or("the neighbour row has no locX")?;
     let neighbour_y = xml_int(&neighbour, "locY").ok_or("the neighbour row has no locY")?;
-    // The reply's coordinate cells are external input: every derived box
-    // takes its offset with checked arithmetic, so a coordinate the service
-    // never stored fails the probe with a message instead of panicking.
-    let shifted = |value: i32, offset: i32, what: &str| -> Result<i32, String> {
-        value.checked_add(offset).ok_or_else(|| {
-            format!(
-                "grid probe: the stored coordinate {value} leaves no room for {what} (offset {offset})"
-            )
-        })
-    };
     let east = shifted(home_x, 256, "one region east")?;
     if neighbour_x != east || neighbour_y != home_y {
         return Err(format!(
@@ -3009,6 +2999,18 @@ fn grid_service_note(grid_uri: Option<&str>) -> Result<Option<String>, String> {
     let line = "grid service: both regions registered with ferroan-robust; neighbours, name lookups, the map-block range and the flags hold the run's topology".to_string();
     println!("{line}");
     Ok(Some(line))
+}
+
+/// One box corner from a stored coordinate: the reply's cells are external
+/// input, so the offset goes through checked arithmetic and a coordinate the
+/// service never stored fails the probe with a message instead of panicking.
+#[cfg(target_os = "linux")]
+fn shifted(value: i32, offset: i32, what: &str) -> Result<i32, String> {
+    value.checked_add(offset).ok_or_else(|| {
+        format!(
+            "grid probe: the stored coordinate {value} leaves no room for {what} (offset {offset})"
+        )
+    })
 }
 
 /// One integer cell of a region document.
@@ -5208,6 +5210,25 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_probe_boxes_refuse_a_coordinate_that_leaves_no_room() {
+        // Q29f's probe fix: the box corners take their offsets through
+        // checked arithmetic, so an extreme cell of a reply fails the probe
+        // with its message instead of panicking the harness.
+        assert_eq!(shifted(1000, 256, "one region east").unwrap(), 1256);
+        assert_eq!(
+            shifted(1000, -512, "the wide box's west corner").unwrap(),
+            488
+        );
+        let over = shifted(i32::MAX, 256, "one region east");
+        assert!(over.is_err());
+        let message = over.err().unwrap();
+        assert!(message.contains("grid probe:"), "{message}");
+        assert!(message.contains("2147483647"), "{message}");
+        assert!(shifted(i32::MIN, -512, "the wide box's west corner").is_err());
     }
 
     #[test]
