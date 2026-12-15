@@ -36896,6 +36896,16 @@ mod tests {
     /// would run after the copy it is meant to precede.
     #[test]
     fn the_chat_door_refuses_a_line_past_its_bound() {
+        // `region.npc-chat-bytes` is process-global and libtest runs this
+        // crate's tests in one process together, so this test's refusals are
+        // visible to every other test that reads that id. The bound test in
+        // `npc.rs` asserts exact deltas of it across its own refusals and takes
+        // `limits_lock()` for them; this one drives the same id through the same
+        // five doors without the lock, so a refusal landing inside those deltas
+        // would break them. Both hold the lock now, and the lock excludes only
+        // tests that take it: no production path does, and a frame thread never
+        // needs it, so holding it across a `blocking_wait` cannot deadlock.
+        let _limits = crate::parcels::limits_lock();
         let frame = TerrainFrame::start_without_map().unwrap();
         let npc = frame
             .create_npc(crate::npc::NpcCreate {
