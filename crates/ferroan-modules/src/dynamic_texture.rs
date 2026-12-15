@@ -53,8 +53,13 @@
 //!   (215) happens to fire on that exact `Get`. The row's contract is "the
 //!   same data and parameters return the cached id inside 24 hours and a new
 //!   id after it", and [`ReuseCache::get`] answers exactly that: an entry at
-//!   or past its expiry is removed and misses. The pin's race window depends
-//!   on the sweep clock, not on anything a script can observe deterministically.
+//!   or past its expiry is removed and misses. The store side carries the same
+//!   cleanness: the pin's `Store` runs the sweep before its contains test
+//!   (Cache.cs 447), so an expired entry never blocks a re-store there, and
+//!   [`ReuseCache::store`] replaces an entry it finds at or past its expiry
+//!   rather than answering [`StoreOutcome::AlreadyPresent`] for an id the
+//!   cache will never answer. The pin's race window depends on the sweep
+//!   clock, not on anything a script can observe deterministically.
 //! * **The count is capped where the pin's is not.** The Conservative strategy
 //!   expires by TTL only; `Cache.Size`'s nominal 1024 (Cache.cs 212) is never
 //!   enforced, as the recording's 1025-key case holds. Ferroan bounds what the
@@ -348,12 +353,19 @@ impl ReuseCache {
     }
 
     /// `Cache.Store` (Cache.cs 442–476) over the store key: first value wins
-    /// when the key is already held; past the cap the expired entries are
-    /// evicted and, when they free nothing, the store is refused and the
-    /// refusal reported. The entry expires [`CACHE_TTL`] after `now`.
+    /// when the key is already held **and live** — the pin's `Store` runs the
+    /// sweep before its contains test (447), so an expired entry never blocks
+    /// a re-store there, and the clean rule [`ReuseCache::get`] applies at the
+    /// get applies here too: an entry at or past its expiry is replaced rather
+    /// than answered `AlreadyPresent` for an id the cache will never answer.
+    /// Past the cap the expired entries are evicted and, when they free
+    /// nothing, the store is refused and the refusal reported. The entry
+    /// expires [`CACHE_TTL`] after `now`.
     pub fn store(&mut self, key: &str, id: Uuid, now: SystemTime) -> StoreOutcome {
         let hashed = digest(key);
-        if self.entries.contains_key(&hashed) {
+        if let Some(entry) = self.entries.get(&hashed)
+            && now < entry.expires
+        {
             return StoreOutcome::AlreadyPresent;
         }
         if self.entries.len() >= MAX_CACHE_ENTRIES {
@@ -788,6 +800,37 @@ mod tests {
         // entry misses even though the second store asked for 24 hours more.
         assert_eq!(cache.get("k", at(24 * 3600 - 1)), Some(first));
         assert_eq!(cache.get("k", at(24 * 3600)), None);
+    }
+
+    #[test]
+    fn an_expired_entry_never_blocks_the_store_that_replaces_it() {
+        // The self-review's round-two finding: the pin's Store runs the sweep
+        // before its contains test (Cache.cs 447), so an aged entry never
+        // blocks a re-store there — and this module has no sweep clock, so the
+        // clean rule must hold at the store as well as at the get. A re-store
+        // at or past the expiry replaces the aged entry and carries a fresh
+        // TTL, with no get in between; one second inside the old expiry still
+        // answers first-wins.
+        let mut cache = ReuseCache::new();
+        let first = Uuid::new_v4();
+        let second = Uuid::new_v4();
+        assert_eq!(cache.store("k", first, at(0)), StoreOutcome::Stored);
+        assert_eq!(
+            cache.store("k", second, at(24 * 3600 - 1)),
+            StoreOutcome::AlreadyPresent,
+            "one second inside the old expiry, the first value still wins"
+        );
+        assert_eq!(
+            cache.store("k", second, at(24 * 3600)),
+            StoreOutcome::Stored,
+            "at the expiry the aged entry should have made room, not blocked"
+        );
+        assert_eq!(cache.len(), 1);
+        // The replacement carries its own 24 hours: it answers just inside
+        // them and misses at them.
+        assert_eq!(cache.get("k", at(2 * 24 * 3600 - 1)), Some(second));
+        assert_eq!(cache.get("k", at(2 * 24 * 3600)), None);
+        assert_eq!(cache.len(), 0);
     }
 
     #[test]
