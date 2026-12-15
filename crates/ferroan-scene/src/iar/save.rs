@@ -1684,7 +1684,8 @@ mod tests {
                 .control_file
                 .contains("<assets_included>True</assets_included>");
             assert_eq!(
-                included, want_assets,
+                included,
+                want_assets,
                 "no_assets={no_assets} skip_bad_assets={skip_bad_assets}: assets_included is {} and the pin writes {}",
                 if included { "True" } else { "False" },
                 if want_assets { "True" } else { "False" }
@@ -1694,7 +1695,8 @@ mod tests {
                     == "[INVENTORY ARCHIVER]: Not saving assets since --noassets was specified"
             });
             assert_eq!(
-                line, want_line,
+                line,
+                want_line,
                 "no_assets={no_assets} skip_bad_assets={skip_bad_assets}: the port {} the Not-saving line and the pin {}",
                 if line { "logs" } else { "does not log" },
                 if want_line { "logs" } else { "does not log" }
