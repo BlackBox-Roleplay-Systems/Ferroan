@@ -28,6 +28,10 @@
 //! read with. The execution time beside them: a document start folds its
 //! first drive only when its drive ran (Q772's fold at the document arm),
 //! and a refused document's fresh fallback folds like the ordinary start.
+//! The decode arms the recording does not carry are checked at the pin's own
+//! throw shapes beside them: the routed list's unknown-type items, the
+//! trailing-separator composites, and the overflowing integer entries that
+//! place the pin's `-1`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -227,9 +231,18 @@ fn recorded_running(section: &str) -> bool {
 /// table: the index the plan and the engine must land on. Derived, not a
 /// literal, so a regenerated recording with a different state name moves
 /// the expectation through the same table the reader walks — and a name the
-/// script does not declare reddens here.
+/// script does not declare reddens here. The table itself is pinned as the
+/// fixture script's literal before the resolution: the expectation must not
+/// follow the function under test, so a wrong `state_names` reddens here in
+/// every test that reads it, the same literal
+/// `the_plan_matches_the_recording_line_for_line` holds.
 fn recorded_state_index(section: &str) -> i32 {
     let (_, names) = tables();
+    assert_eq!(
+        names,
+        ["default", "two"],
+        "the fixture script's state table, pinned independently of the reader"
+    );
     let name = section_fact(section, "state");
     let index = names
         .iter()
@@ -1046,7 +1059,10 @@ fn a_document_start_folds_only_when_its_drive_runs() {
          zeros above are the guard's and not a fold nobody takes"
     );
     let says = start_says(&notes);
-    assert!(!says.is_empty(), "the control's changed handler said its lines");
+    assert!(
+        !says.is_empty(),
+        "the control's changed handler said its lines"
+    );
 }
 
 /// A refused document's fresh fallback folds like the ordinary fresh
@@ -1089,4 +1105,157 @@ fn a_refused_document_fresh_start_folds_its_first_drive() {
     );
     let says = start_says(&notes);
     assert!(says.iter().any(|s| say_text(s) == "entry"), "{says:?}");
+}
+
+/// The decode arms the recording does not carry, each at the pin's own throw
+/// shape. `a_document_the_pin_fails_is_refused_whole` feeds the routed list's
+/// null item; the three unknown-type items beside it are the other shapes
+/// `list.Size` throws on (`LSL_Types.cs` 818-861: the UUID the document's
+/// `OpenMetaverse.UUID` item reads to, the boxed `long` and the boxed `bool`
+/// the allow-listed CLR names convert to — TB295's chain, every one of them
+/// failing the whole document for a routed list and dropping uncharged for an
+/// unrouted one). The trailing-separator composites are the shapes TB326
+/// records for the same constructors: the third component's scan (`Vector3`,
+/// `LSL_Types.cs` 152-160) and the fourth's (`Quaternion`, 573-581) run off
+/// the string's end and the slice C# takes throws
+/// `ArgumentOutOfRangeException`, which the bare catch turns into the
+/// `Xstate fail decode` the whole-document failure carries (`XMRInstCtor.cs`
+/// 1087-1090). Deleting any arm reddens here: the wrong item type or a
+/// component that answers the zero vector instead leaves the document
+/// planned, and a wrong message reddens the text comparison.
+#[test]
+fn the_list_size_arms_and_past_end_components_fail_the_document_whole() {
+    let (globals, names) = tables();
+    let string_item =
+        "<Item type=\"OpenSim.Region.ScriptEngine.Shared.LSL_Types+LSLString\">two</Item>";
+    // The routed list's UUID item: Size's switch has no arm for it.
+    let uuid_item = DOCUMENT.replace(
+        string_item,
+        "<Item type=\"OpenMetaverse.UUID\">00000000-0000-0000-0000-000000003333</Item>",
+    );
+    assert_ne!(uuid_item, DOCUMENT, "the UUID substitution must land");
+    let error = plan_document(uuid_item.as_bytes(), &globals, &names)
+        .expect_err("the routed list's UUID item must fail the document");
+    assert!(
+        matches!(
+            &error,
+            DocumentError::Decode(text)
+                if text == "Unknown type in List.Size: OpenMetaverse.UUID"
+        ),
+        "{error}"
+    );
+    // The routed list's boxed-long item: the allow-listed CLR name converts,
+    // and Size throws on the boxed `long`.
+    let long_item = DOCUMENT.replace(string_item, "<Item type=\"System.Int64\">5</Item>");
+    assert_ne!(long_item, DOCUMENT, "the Int64 substitution must land");
+    let error = plan_document(long_item.as_bytes(), &globals, &names)
+        .expect_err("the routed list's Int64 item must fail the document");
+    assert!(
+        matches!(
+            &error,
+            DocumentError::Decode(text) if text == "Unknown type in List.Size: System.Int64"
+        ),
+        "{error}"
+    );
+    // The routed list's boxed-bool item: the same throw on the boxed `bool`.
+    let bool_item = DOCUMENT.replace(string_item, "<Item type=\"System.Boolean\">true</Item>");
+    assert_ne!(bool_item, DOCUMENT, "the Boolean substitution must land");
+    let error = plan_document(bool_item.as_bytes(), &globals, &names)
+        .expect_err("the routed list's Boolean item must fail the document");
+    assert!(
+        matches!(
+            &error,
+            DocumentError::Decode(text) if text == "Unknown type in List.Size: System.Boolean"
+        ),
+        "{error}"
+    );
+    // The vector whose final component's scan runs off the end: the string
+    // ends at the second separator, the closing-'>' scan leaves the slice
+    // past the string, and the document fails.
+    let trailing_vector = DOCUMENT.replace("&lt;1.5, 2.5, 3.5&gt;", "1,23,");
+    assert_ne!(
+        trailing_vector, DOCUMENT,
+        "the vector substitution must land"
+    );
+    let error = plan_document(trailing_vector.as_bytes(), &globals, &names)
+        .expect_err("the trailing-separator vector must fail the document");
+    assert!(
+        matches!(&error, DocumentError::Decode(text) if text == "Xstate fail decode"),
+        "{error}"
+    );
+    // The quaternion's fourth component: the same unguarded scan, one
+    // component later.
+    let trailing_rotation = DOCUMENT.replace("&lt;0, 0, 0.707107, 0.707107&gt;", "0,0,0.7,");
+    assert_ne!(
+        trailing_rotation, DOCUMENT,
+        "the quaternion substitution must land"
+    );
+    let error = plan_document(trailing_rotation.as_bytes(), &globals, &names)
+        .expect_err("the trailing-separator quaternion must fail the document");
+    assert!(
+        matches!(&error, DocumentError::Decode(text) if text == "Xstate fail decode"),
+        "{error}"
+    );
+}
+
+/// The integer arm's `-1`: `LSLInteger(ReadOnlySpan<char>)` accumulates every
+/// digit `checked` (`LSL_Types.cs` 2574-2659), and the `OverflowException` the
+/// catch answers is `-1` — the entry places, the document does not fail. The
+/// three texts are the three overflow shapes the pin's walk reaches: a digit
+/// run past `i32`, the sign-before-digits mis-scan the constructor's own walk
+/// overflows (`-2147483648` accumulates the positive magnitude and overflows
+/// before the negation ever runs), and the hex arm's `u32` accumulation past
+/// eight `F`s. A reader that answered the saturating or wrapping figure, or
+/// that failed the document instead, reddens here.
+///
+/// The recording's shape beside it: the engine holds the `-1` the placed slot
+/// carries, and the held `-1` is not the asked text, so the oracle's
+/// `RecordGlobals` records the entry `type-not-accepted` (`Variables.cs`
+/// 421-445, the held comparison `outcome_kind` mirrors) — the placement
+/// stands either way; the recording's document never reaches this
+/// held-mismatch refusal, and these entries turn it red.
+#[test]
+fn an_overflowing_integer_entry_places_minus_one() {
+    let (globals, names) = tables();
+    let integer_entry = "<Variable name=\"gi\" type=\"OpenSim.Region.ScriptEngine.Shared.LSL_Types+LSLInteger\">7</Variable>";
+    for text in ["99999999999", "-2147483648", "0xFFFFFFFFFFFF"] {
+        let document = DOCUMENT.replace(
+            integer_entry,
+            &format!(
+                "<Variable name=\"gi\" type=\"OpenSim.Region.ScriptEngine.Shared.LSL_Types+LSLInteger\">{text}</Variable>"
+            ),
+        );
+        assert_ne!(document, DOCUMENT, "the {text} substitution must land");
+        let plan = plan_document(document.as_bytes(), &globals, &names)
+            .unwrap_or_else(|e| panic!("the {text} entry must not fail the document: {e}"));
+        // The engine holds -1: the blob's first entry is gi's slot, kind 1,
+        // the integer -1 — the same shape `the_blob_carries_the_seven_placed_globals`
+        // reads of the recording's 7.
+        assert_eq!(
+            u32::from_le_bytes(plan.blob[0..4].try_into().unwrap()),
+            7,
+            "the {text} entry still places seven globals"
+        );
+        let rest = &plan.blob[4..];
+        let name_len = u16::from_le_bytes(rest[0..2].try_into().unwrap()) as usize;
+        assert_eq!(name_len, b"_ggi".len());
+        assert_eq!(&rest[2..2 + name_len], b"_ggi");
+        assert_eq!(rest[2 + name_len], 1, "the {text} entry places an integer");
+        assert_eq!(
+            i32::from_le_bytes(rest[3 + name_len..7 + name_len].try_into().unwrap()),
+            -1,
+            "the {text} entry places the -1 the pin's catch answers"
+        );
+        // And the recording's shape: the held -1 is not the asked text, so
+        // the entry records type-not-accepted — the first outcome is the
+        // document's first entry, the overflowed gi.
+        assert_eq!(plan.outcomes.first().map(|o| o.name.as_str()), Some("gi"));
+        assert_eq!(
+            plan.outcomes.first().map(|o| &o.kind),
+            Some(&OutcomeKind::Refused {
+                why: EntryRefusal::TypeNotAccepted
+            }),
+            "the {text} entry's held -1 against its asked text records type-not-accepted"
+        );
+    }
 }
