@@ -203,6 +203,17 @@ pub enum AvatarPacket {
     /// circuit carries it reliable and zero-coded like the other task
     /// packets.
     RegionInfo(Box<ferroan_protocol::msgs::RegionInfo>),
+    /// `SendRegionHandshake` (Q621): the region handshake the estate terrain
+    /// write resends, built by the region's installed
+    /// [`crate::terrain_handshake::HandshakeBuilder`] for this viewer and
+    /// carrying that viewer's post-write terrain. C# writes it
+    /// with `SendUDPPacket` on the `Unknown` category
+    /// (`LLClientView.cs` 1049), a category Ferroan's circuit does not model,
+    /// so the circuit carries it on the task outbox as it does `CreateUpdate`
+    /// and `BulkUpdate` above (docs/found/Q213.md, docs/found/Q683.md). The
+    /// packet's own coding is the template's: reliable and zero-coded, the same
+    /// bytes the login send writes.
+    RegionHandshake(Box<ferroan_protocol::msgs::RegionHandshake>),
     /// `SendHealth` (Q572): the health the heal tick, `setHealthWithUpdate` and
     /// the damage door hand the presence's own viewer, as a `HealthMessage` on
     /// the task throttle (`LLClientView.cs` 3439–3445).
@@ -236,6 +247,14 @@ pub enum AvatarPacket {
         sequence_id: i32,
         data: Box<[u8; 1024]>,
     },
+    /// `SendParcelInfo` (Q701b): the `ParcelInfoReply` the
+    /// `ParcelInfoRequest` handler answers with, built by
+    /// [`crate::parcels::info::reply_packet`] from the 30-second cache or a
+    /// fresh lookup (`LandManagementModule.cs` 2296-2373,
+    /// `LLClientView.cs` 3836-3868). The C# category is land, not avatar;
+    /// this rides the avatar feed the way `ParcelOverlay` does, reliable and
+    /// zero-coded as the template marks packet 55.
+    ParcelInfoReply(Box<ferroan_protocol::msgs::ParcelInfoReply>),
     /// `LLClientView.SendTriggeredSound` (3327–3339): one viewer's
     /// `SoundTrigger`. `SoundModule.TriggerSound` and
     /// `TriggerSoundLimited` send one per root presence they serve.
