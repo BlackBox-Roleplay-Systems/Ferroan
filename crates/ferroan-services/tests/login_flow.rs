@@ -1704,13 +1704,53 @@ async fn the_ferroan_side_bounds_refuse_what_the_pin_stores_whole() {
         );
     }
 
-    // And all four short together are not refused, which is what "per key
-    // and not summed" means: their total is past 64 KiB only if one is.
+    // And all four short together are not refused. Their total is under the
+    // bound either way, so this case cannot tell a per-key bound from a summed
+    // one; the case after it can.
     let summed = "[LoginService]\nUserAccountService = <oracle-assembly>\nAuthenticationService = <oracle-assembly>\nAllowedClients = viewer\nDeniedClients = viewer\nDeniedMacs = 02:00:00:00:00:aa\nDeniedID0s = id0-01\n";
     let config = Config::parse(summed).expect("the config parses");
     let opened =
         startup::reads(&config).expect("four short texts must not be refused for their total");
     assert!(opened.allowed_clients.is_some() && opened.denied_clients.is_some());
+
+    // Four texts each under the bound and four times it together, which is the
+    // half of the rule the loop above cannot see: a bound that summed the four
+    // refuses this one, and there a single value is past the bound on its own
+    // so both bounds refuse it. Each text is 60,000 bytes, twelve thousand
+    // five-character runs, under the 65,536 the per-key bound allows and under
+    // the 65,536 the pattern parse allows once its four-character prefix is
+    // counted; four of them together are 240,000.
+    let four = "aaaa:".repeat(12_000);
+    assert!(
+        four.len() == 60_000,
+        "the text is not the length the comment names"
+    );
+    assert!(
+        four.len() < 64 * 1024,
+        "the four texts are not each under the bound"
+    );
+    assert!(
+        4 * four.len() > 64 * 1024,
+        "the four texts together are not past the bound"
+    );
+    let together = format!(
+        "[LoginService]\nUserAccountService = <oracle-assembly>\nAuthenticationService = <oracle-assembly>\nAllowedClients = {four}\nDeniedClients = {four}\nDeniedMacs = {four}\nDeniedID0s = {four}\n"
+    );
+    let config = Config::parse(&together).expect("the config parses");
+    let four_together =
+        startup::reads(&config).expect("four texts each under the bound are read whole together");
+    assert_eq!(
+        four_together.denied_macs, four,
+        "a text under the bound was cut because three others were long too"
+    );
+    assert_eq!(
+        four_together.denied_id0s, four,
+        "the fourth text was cut with the other three"
+    );
+    assert!(
+        four_together.allowed_clients.is_some() && four_together.denied_clients.is_some(),
+        "a pattern under the bound compiled to nothing"
+    );
     // The report goes out under the id docs/LIMITS.md's row names, and the
     // constant the code reports is the one the catalog carries.
     assert_eq!(
