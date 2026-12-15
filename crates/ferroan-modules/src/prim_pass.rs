@@ -290,11 +290,12 @@ pub fn draw_object_volume(
         ];
         let extent = rotate(lscale, prim.rotation);
         let extent = [extent[0].abs(), extent[1].abs(), extent[2].abs()];
-        // 405–408: the pin casts each bound `(int)`, and C#'s cast throws on a
-        // NaN bound or one outside `int32`, which its catch turns into a null
-        // tile. A bound the pin's cast refuses fails the tile here, before the
-        // edge check, as the pin's throw does; Rust's cast would saturate a
-        // NaN bound to 0 and keep a prim the pin fails.
+        // 406–409: the pin casts each bound `(int)` — its `scale` there being
+        // the rotated half-extent, the `extent` above — and C#'s cast throws
+        // on a NaN bound or one outside `int32`, which its catch turns into a
+        // null tile. A bound the pin's cast refuses fails the tile here,
+        // before the edge check, as the pin's throw does; Rust's cast would
+        // saturate a NaN bound to 0 and keep a prim the pin fails.
         let bounds = [
             pos[0] - extent[0],
             pos[1] - extent[1],
@@ -434,9 +435,11 @@ fn raster_map(map: &Bitmap) -> Result<Pixmap, TileFailure> {
 /// as the refusals directly — and either end of `int32` excluded, the bounds
 /// being exact in `f32`. The pin casts at two sites: the dot colour's
 /// `channel * 255` (335–354) and the four `mapdraw` bounds, `pos.X/Y ±
-/// scale.X/Y` (405–408), and `CreateMapTile`'s catch (137–141) turns the
-/// throw into a null tile. Both sites refuse here instead of letting Rust's
-/// cast saturate, which would answer a value the pin never produces.
+/// scale.X/Y` (406–409), where the pin's `scale` is `lscale * rot` made
+/// absolute at 398–403 — the port's `extent` — and `CreateMapTile`'s
+/// catch (137–141) turns the throw into a null tile. Both sites refuse
+/// here instead of letting Rust's cast saturate, which would answer a
+/// value the pin never produces.
 fn past_the_cast(value: f32) -> bool {
     value.is_nan() || value < -2147483648.0 || value >= 2147483648.0
 }
@@ -733,13 +736,15 @@ mod tests {
 
     #[test]
     fn an_edge_bound_past_the_pins_int_cast_fails_the_tile() {
-        // The pin casts the four mapdraw bounds, pos.X/Y ± scale.X/Y (405–408),
-        // and C#'s (int) throws on a NaN bound or one outside int32, which
-        // CreateMapTile's catch turns into a null tile. Rust's saturating cast
-        // would answer 0 for a NaN bound and keep a prim the pin fails, so the
-        // port refuses at the cast's own site. The gate draws on any side over
-        // the metre (310–312), which is how a NaN scale reaches the extent at
-        // all: one side over it passes the gate, as it passes the pin's.
+        // The pin casts the four mapdraw bounds, pos.X/Y ± scale.X/Y
+        // (406–409) — its `scale` there is the rotated half-extent this port
+        // calls `extent` — and C#'s (int) throws on a NaN bound or one outside
+        // int32, which CreateMapTile's catch turns into a null tile. Rust's
+        // saturating cast would answer 0 for a NaN bound and keep a prim the
+        // pin fails, so the port refuses at the cast's own site. The gate
+        // draws on any side over the metre (310–312), which is how a NaN scale
+        // reaches the extent at all: one side over it passes the gate, as it
+        // passes the pin's.
         let cells = vec![20.0f32; 256];
         let land = terrain(&cells, 16, 16);
         let map = Bitmap::new(16, 16).unwrap();
