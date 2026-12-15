@@ -12383,8 +12383,9 @@ impl Scene {
                     Some(_) => Some((local_id, -10000, false)),
                 }
             };
-            // A root with no parcel under it gets no send (1669), and the
-            // pin still runs the setter for it (1676), so the send is an
+            // A root over no parcel at its position gets no send
+            // (1668-1669), and the pin still runs the setter for it when its
+            // stamped parcel is the edited one (1676-1677), so the send is an
             // `if let` and not a `continue`.
             if let Some((id, sequence, snap)) = send {
                 let seq = self.land_sequence(id, sequence, snap);
@@ -12407,7 +12408,8 @@ impl Scene {
     }
 
     /// The `currentParcelUUID` setter the wrapper's walk runs for every root
-    /// on the edited parcel (LandManagementModule.cs 1676-1677;
+    /// stamped on the edited parcel — the 1676 guard reads the stamp, not the
+    /// parcel under the avatar (LandManagementModule.cs 1676-1677;
     /// ScenePresence.cs 203-230): the assigned id equals the stamped one, so
     /// the dwell tick and the previous fields do not move and `checksame`
     /// stays true (211-218), `m_currentParcelHide` is reset (220) and
@@ -38166,6 +38168,149 @@ mod tests {
             visibility_kinds(&mate_feed).is_empty(),
             "the roots on the parcel keep each other"
         );
+    }
+
+    /// The setter's guard reads the stamp, not the position (1676 compares
+    /// `currentParcelUUID` with the edited id), and the setter runs outside
+    /// the `aland is not null` block (1669): a root stamped on the edited
+    /// parcel but standing over no parcel is re-checked too, its hide
+    /// recomputed from the parcel under the avatar — none there, so the hide
+    /// leaves false — and its flip runs the same god-free views arm as the
+    /// roots on the parcel's. The fixture builds the divergence directly: the
+    /// vagrant arrives while the parcel is private, so the arrival stamps the
+    /// id and the hide by the machinery, then its pose moves out of the
+    /// region without a crossing. It hears no element — the position lookup
+    /// finds no parcel — which is what the send's `if let` buys: a
+    /// `continue` there would skip the re-check with it.
+    #[tokio::test]
+    async fn the_stamped_root_over_no_parcel_is_rechecked_too() {
+        let mut scene = bare_scene();
+        let (
+            edited,
+            owner,
+            _stranger,
+            _god,
+            mate,
+            ghost,
+            _child,
+            _owner_feed,
+            stranger_feed,
+            god_feed,
+            mate_feed,
+            ghost_feed,
+            child_feed,
+        ) = recheck_cast(&mut scene).await;
+        // After the cast: the recorder lives on the scene it replaces.
+        let sent = record_parcels_by_agent(&mut scene);
+
+        // First the flip down, so the vagrant arrives onto a private parcel.
+        let mut down = echo_args(&edited, edited.flags);
+        down.without_media_details = false;
+        down.see_avs = false;
+        apply(
+            Inbound::ParcelPropertiesUpdate {
+                agent: owner,
+                local_id: edited.local_id,
+                args: down,
+            },
+            &mut scene,
+        );
+
+        let vagrant = Uuid::from_u128(660);
+        let (vagrant_feed, _) = open_viewer_flags(&mut scene, vagrant, true, 1 << 7);
+        arrive_in(&mut scene, vagrant, [128.0, 128.0, 25.0]);
+        assert_eq!(
+            scene.presences[&vagrant].parcel,
+            Some(edited.id),
+            "the arrival stamps the edited id"
+        );
+        assert!(
+            scene.presences[&vagrant].parcel_hide,
+            "the arrival stamps the private parcel's hide"
+        );
+        // The pose moves out of the region without a crossing: the stamp stays.
+        scene.presences.get_mut(&vagrant).unwrap().pose.position = [-56.0, 128.0, 25.0];
+        for feed in [
+            &stranger_feed,
+            &god_feed,
+            &mate_feed,
+            &ghost_feed,
+            &child_feed,
+            &vagrant_feed,
+        ] {
+            let _ = feed.take_avatar_packets(usize::MAX);
+        }
+        sent.lock().unwrap().clear();
+
+        let mut up = echo_args(&edited, edited.flags);
+        up.without_media_details = false;
+        up.see_avs = true;
+        apply(
+            Inbound::ParcelPropertiesUpdate {
+                agent: owner,
+                local_id: edited.local_id,
+                args: up,
+            },
+            &mut scene,
+        );
+
+        let stored = scene
+            .parcels
+            .as_ref()
+            .unwrap()
+            .by_local_id(edited.local_id)
+            .cloned()
+            .unwrap();
+        assert!(stored.see_avs, "the stored bit flips back");
+        assert!(
+            !scene.presences[&owner].parcel_hide
+                && !scene.presences[&mate].parcel_hide
+                && !scene.presences[&vagrant].parcel_hide,
+            "all three stamped roots recompute, and the vagrant's hide leaves false with no land under its new position"
+        );
+        let views = |agent: Uuid| {
+            [
+                ('F', agent.as_u128()),
+                ('A', agent.as_u128()),
+                ('M', agent.as_u128()),
+            ]
+        };
+        // The subject walk is the local id order: the owner, the mate, the
+        // vagrant, which attached last.
+        let all = [views(owner), views(mate), views(vagrant)].concat();
+        assert_eq!(
+            visibility_kinds(&stranger_feed),
+            all,
+            "the off-parcel root hears the vagrant's flip too"
+        );
+        assert_eq!(
+            visibility_kinds(&god_feed),
+            all,
+            "a god is shown on the views arm: it carries no god test"
+        );
+        assert_eq!(visibility_kinds(&ghost_feed), all);
+        assert_eq!(
+            visibility_kinds(&child_feed),
+            all,
+            "the receiver filter has no child term on this arm"
+        );
+        assert!(
+            visibility_kinds(&mate_feed).is_empty(),
+            "the roots on the parcel keep each other"
+        );
+        assert!(
+            visibility_kinds(&vagrant_feed).is_empty(),
+            "the vagrant hears neither its own flip nor the parcel's roots"
+        );
+        let queued = sent.lock().unwrap();
+        let count = |agent: Uuid| queued.iter().filter(|(to, _)| *to == agent).count();
+        assert_eq!(
+            count(vagrant),
+            0,
+            "the root over no parcel at its position hears no element, and is re-checked anyway: the send is an `if let`, not a `continue`"
+        );
+        assert_eq!(count(ghost), 0, "the unstamped control hears none either");
+        assert_eq!(count(owner), 1, "the editor hears the element");
     }
 
     /// The setter re-check is inert on the UDP path (docs/found/Q647.md's
