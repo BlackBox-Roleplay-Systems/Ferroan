@@ -1869,8 +1869,18 @@ static class FlowOracle
         return builder.Append('"').ToString();
     }
 
-    /// <summary>An object from already-rendered values, so no caller has to
-    /// escape a quote inside a C# string literal.</summary>
+    /// <summary>An object whose values are already rendered as JSON: the key
+    /// is escaped here and the value is appended exactly as given, so a caller
+    /// hands over either <see cref="JsonString"/> of its text or a literal
+    /// that already carries the quotes. <c>("last_position",
+    /// "\"128.5, 130.25, 30\")</c> renders the JSON string
+    /// <c>"128.5, 130.25, 30"</c>, and those two quotes are the JSON
+    /// delimiters and not part of the value: the parsed value is
+    /// <c>128.5, 130.25, 30</c>, which is what the recording's
+    /// <c>IGridUserService.LoggedOut</c> line renders inside its parentheses
+    /// and what <c>tests/login_flow.rs</c> builds its expected line from.
+    /// Quoting the value again here would emit <c>""128.5, 130.25, 30""</c>,
+    /// which is not JSON.</summary>
     static string JsonObj(params (string Key, string Value)[] members)
     {
         var builder = new StringBuilder("{");

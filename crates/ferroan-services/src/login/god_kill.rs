@@ -27,6 +27,10 @@
 //   Source/OpenSim.Services.Connectors/InstantMessage/InstantMessageServiceConnector.cs (48-113)
 //   Source/OpenSim.Services.LLLoginService/LLLoginService.cs (1234-1276)
 //   Source/OpenSim.Framework/Constants.cs (88-89)
+//   Source/OpenSim.Framework/WebUtil.cs (283-302, the 10 s Timeout at 297 and
+//     the 250 MiB MaxResponseContentBufferSize at 298; read, not copied)
+//   Source/OpenSim.Region.CoreModules/Avatar/InstantMessage/
+//     MessageTransferModule.cs (441-448, the reply's shape; read, not copied)
 //   OpenSim-NGC/OpenSim-Tranquillity @ 7dbaf74dd6d4c520d31875b7e37a31fade29323a
 // Ferroan changes: Copyright (c) 2026 Ferroan contributors,
 // SPDX-License-Identifier: MIT
