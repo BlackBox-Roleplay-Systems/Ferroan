@@ -19010,6 +19010,23 @@ impl Scene {
             // instead: what the store holds is what the create door reads back
             // as a bot's look, and an empty one stored under a real key is a
             // wrong appearance rather than a refused save.
+            //
+            // The refusal is the pin's zero-key shape and carries no shout
+            // because the pin's reason vocabulary has no "no look" reason to
+            // shout, but it is not silent: no production door creates a
+            // look-less root presence (the viewer flow attaches its circuit's
+            // look, the NPC create seats its own, and `Request::Remove` takes
+            // viewer and presence together), so a reach here is a state no
+            // analysis expects, and `log_boundary` under this row's route is
+            // the readout it leaves. `docs/found/Q515.md` records the gap, the
+            // reachability reading and the log, and
+            // `the_missing_look_answers_the_all_zeros_key_with_no_shout`
+            // drives the arm through `Request::Arrive`'s `or_insert_with`.
+            ferroan_diag::log_boundary(
+                crate::bot::SAVE_ROUTE,
+                "a root presence carries neither a viewer look nor an NPC seat; \
+                 the save refused with the all-zeros key",
+            );
             return Self::null_key_answer();
         };
         // The two bounds the create door charges (`BotManager.cs` 323-327's hash

@@ -1448,6 +1448,62 @@ fn the_gone_host_answers_the_all_zeros_key_with_no_shout() {
 }
 
 #[test]
+fn the_missing_look_answers_the_all_zeros_key_with_no_shout() {
+    // The pin cannot hold the state this arm refuses: `ownerSP.Appearance` is
+    // a property and is never null, so `SaveOutfitToDatabase` (BotManager.cs
+    // 1610) always copies a look. Ferroan's frame can hold one — a root
+    // presence with neither a viewer entry nor an NPC seat — and the create
+    // door's own answer to the same gap is `empty_appearance` (Q631), while
+    // this door refuses with the pin's zero-key shape and no shout, because
+    // the pin's reason vocabulary has no "no look" reason to shout. The arm
+    // logs its reach under the row's route (`docs/found/Q515.md`), and the
+    // state is built here through `Request::Arrive`'s `or_insert_with`,
+    // because every production presence arrives carrying a look: the viewer
+    // flow attaches its circuit's look first, the NPC create seats its own,
+    // and `Request::Remove` takes viewer and presence together.
+    let ini = "[Startup]\nphysics = Jolt\n[OSSL]\nOSFunctionThreatLevel = VeryHigh\n";
+    let owner = Uuid::parse_str(SAVE_APPEARANCE_OWNER).expect("the owner");
+    let frame = save_appearance_frame(ini, owner);
+
+    // The owner's presence, arrived with no viewer circuit and no NPC seat:
+    // root, so the presence test answers, and look-less, so the write's own
+    // no-look arm is what answers.
+    frame
+        .arrive(owner, pose_at([128.0, 128.0, 25.0]), [1.0, 0.0, 0.0])
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
+
+    // The owner door, whose part resolves to this owner.
+    let answer = owner_save_appearance_call(&frame, "outfit");
+    match answer {
+        SceneAnswer::Value(SceneValue::Key(key)) => assert_eq!(
+            String::from_utf8_lossy(&key),
+            NULL_KEY_TEXT,
+            "the look-less owner answered a key of its own"
+        ),
+        other => panic!("the look-less owner answered {other:?}, not the undelayed all-zeros key"),
+    }
+
+    // The agent door, which keys on the same arrived presence.
+    let answer = save_appearance_call(&frame, SAVE_APPEARANCE_OWNER, "outfit");
+    match answer {
+        SceneAnswer::Value(SceneValue::Key(key)) => assert_eq!(
+            String::from_utf8_lossy(&key),
+            NULL_KEY_TEXT,
+            "the look-less agent answered a key of its own"
+        ),
+        other => panic!("the look-less agent answered {other:?}, not the undelayed all-zeros key"),
+    }
+
+    assert_eq!(
+        outfit_names(&frame, owner).len(),
+        0,
+        "the look-less save stored an outfit"
+    );
+}
+
+#[test]
 fn the_entry_cap_refuses_at_the_door_and_reports_it() {
     // The pin reads no count cap: `BotManager.cs` 1611-1622 inserts under the
     // owner's entry for the folded key with no test on how many it already
