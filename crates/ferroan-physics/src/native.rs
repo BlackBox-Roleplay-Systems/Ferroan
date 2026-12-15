@@ -40662,6 +40662,311 @@ mod tests {
         assert!(driven > 0.0, "the boat was driven before it left");
     }
 
+    /// How many `ActivateBody` notes the scene has written. Every vehicle
+    /// setter ends with the pin's `WakeVehicle` (`JoltPrim.cs` 2740-2744: "A
+    /// vehicle param, flag or type set by a script: the body wakes so the
+    /// controller steps with it"), and [`RegionScene::activate_body`] notes
+    /// its own call, so the count's delta across a setter is the wake.
+    fn wakes(scene: &RegionScene) -> usize {
+        scene
+            .calls
+            .iter()
+            .filter(|line| line.starts_with("ActivateBody"))
+            .count()
+    }
+
+    /// What one vehicle's controller holds after a setter has run: the engine
+    /// flag bits, the reference frame and the stored floats. The read goes
+    /// through [`with_controller`], the same hub attachment the setter's call
+    /// ran on, and answers from the stored params the way the pin answers
+    /// from its own `_props` (`VehicleProperties.cs`). `None` for a local the
+    /// scene does not host as a vehicle.
+    fn vehicle_stored(
+        scene: &mut RegionScene,
+        local: u32,
+    ) -> Option<(i32, [f32; 4], [f32; crate::vehicle_params::FLOATS])> {
+        let index = scene.vehicles.iter().position(|host| host.local == local)?;
+        let hub = scene.step_hub;
+        with_controller(hub, &mut scene.vehicles, index, |controller| {
+            let mut floats = [0.0f32; crate::vehicle_params::FLOATS];
+            for (slot, out) in floats.iter_mut().enumerate() {
+                *out = controller.get_float_param(slot);
+            }
+            (controller.flags(), controller.reference_frame(), floats)
+        })
+    }
+
+    /// The script's float setter runs as the pin runs it (`JoltPrim.cs`
+    /// 2335-2340): the param processes on the controller, then the body wakes.
+    /// The stored value obeys the pin's per-param clamps (`VehicleController.cs`
+    /// 522-559: a non-finite value is ignored and the stored param is unchanged;
+    /// InWorldz holds buoyancy to -2..30), and the second code proves the setter
+    /// carries the script's own code — a setter pinned to one param would store
+    /// the hover value in buoyancy. The channel drives the vector setter; this is
+    /// the float one's wiring, read back through the same controller the drive
+    /// steps.
+    #[test]
+    fn a_float_setting_stores_its_clamped_value_and_wakes_the_body() {
+        let _hold = hold_jolt();
+        let text =
+            std::fs::read_to_string(fixture("jolt-record/boat.txt")).expect("the boat recording");
+        let run = parse_boat(&text);
+        let local = 1u32;
+        // The script-level codes, as the pin's enum numbers them
+        // (`VehicleParamCodes.cs` 93, 95); `vehicle_params.rs` 204-234 holds
+        // the private twins of these.
+        const P_HOVER_EFFICIENCY: i32 = 25;
+        const P_BUOYANCY: i32 = 27;
+        let (_, watched) = boat_steps(
+            run,
+            local,
+            1,
+            SceneSettings::SHIPPED,
+            |_| {},
+            move |scene, _index, _heartbeat| {
+                let wakes_before = wakes(scene);
+                // InWorldz holds buoyancy to -2..30 (`VehicleController.cs`
+                // 555-559).
+                assert!(
+                    scene.set_prim_vehicle_float(local, P_BUOYANCY, 45.0),
+                    "the float is a vehicle call"
+                );
+                let (_, _, floats) = vehicle_stored(scene, local).expect("the host's controller");
+                assert_eq!(
+                    floats[crate::vehicle_params::F_BUOY],
+                    30.0,
+                    "the clamp holds the top of the range"
+                );
+                assert!(
+                    scene.set_prim_vehicle_float(local, P_BUOYANCY, -50.0),
+                    "the float is a vehicle call"
+                );
+                let (_, _, floats) = vehicle_stored(scene, local).expect("the host's controller");
+                assert_eq!(
+                    floats[crate::vehicle_params::F_BUOY],
+                    -2.0,
+                    "the clamp holds the bottom of the range"
+                );
+                // A non-finite value is ignored and the stored param is
+                // unchanged (`VehicleController.cs` 522-528).
+                assert!(
+                    scene.set_prim_vehicle_float(local, P_BUOYANCY, f32::NAN),
+                    "the ignored float is still a vehicle call"
+                );
+                let (_, _, floats) = vehicle_stored(scene, local).expect("the host's controller");
+                assert_eq!(
+                    floats[crate::vehicle_params::F_BUOY],
+                    -2.0,
+                    "the non-finite value changed nothing"
+                );
+                // The second code: hover efficiency is held to 0..1
+                // (`VehicleController.cs` 580-582).
+                assert!(
+                    scene.set_prim_vehicle_float(local, P_HOVER_EFFICIENCY, 5.0),
+                    "the float is a vehicle call"
+                );
+                let (_, _, floats) = vehicle_stored(scene, local).expect("the host's controller");
+                assert_eq!(
+                    floats[crate::vehicle_params::F_HOVER_EFF],
+                    1.0,
+                    "the hover efficiency takes its own clamp"
+                );
+                assert_eq!(
+                    floats[crate::vehicle_params::F_BUOY],
+                    -2.0,
+                    "the second code left the first param alone"
+                );
+                // All four accepted calls woke the body
+                // (`JoltPrim.cs` 2740-2744).
+                assert_eq!(
+                    wakes(scene),
+                    wakes_before + 4,
+                    "every accepted call wakes the body"
+                );
+                // The refusal: a local the scene does not host takes no float
+                // and wakes nothing, as the pin's setter on a prim without a
+                // vehicle runs no controller and no wake.
+                assert!(
+                    !scene.set_prim_vehicle_float(4242, P_BUOYANCY, 1.0),
+                    "an unhosted local takes no float"
+                );
+                assert_eq!(
+                    wakes(scene),
+                    wakes_before + 4,
+                    "the refused call woke nothing"
+                );
+                true
+            },
+        );
+        assert_eq!(watched, vec![true], "the probe ran on the hosted vehicle");
+    }
+
+    /// The script's rotation setter stores the reference frame as the pin
+    /// stores it (`VehicleController.cs` 749-766): a non-finite component
+    /// refuses the set and keeps the frame (754-757), what is accepted is
+    /// normalized (758-760), and `ROLL_FRAME` — 46, `VehicleParamCodes.cs` 111 —
+    /// is "Not simulated; ignored, as Halcyon did" (762-764), as is every other
+    /// code. The setter wakes the body like the other three (`JoltPrim.cs`
+    /// 2349-2354, 2740-2744).
+    #[test]
+    fn a_rotation_setting_normalizes_the_frame_and_wakes_the_body() {
+        let _hold = hold_jolt();
+        let text =
+            std::fs::read_to_string(fixture("jolt-record/boat.txt")).expect("the boat recording");
+        let run = parse_boat(&text);
+        let local = 1u32;
+        // `REFERENCE_FRAME = 44` (`VehicleConstants.cs` 138, as the LSL constant
+        // `LSL_Constants.cs` 191 spells it); `vehicle_params.rs` 226 holds the
+        // private twin.
+        const P_REFERENCE_FRAME: i32 = 44;
+        const P_ROLL_FRAME: i32 = 46;
+        let inv_sqrt2 = std::f64::consts::FRAC_1_SQRT_2 as f32;
+        let (_, watched) = boat_steps(
+            run,
+            local,
+            1,
+            SceneSettings::SHIPPED,
+            |_| {},
+            move |scene, _index, _heartbeat| {
+                let wakes_before = wakes(scene);
+                // A rotation the pin would normalize: length 2, stored at 1.
+                assert!(
+                    scene.set_prim_vehicle_rotation(local, P_REFERENCE_FRAME, [0.0, 1.0, 0.0, 1.0]),
+                    "the rotation is a vehicle call"
+                );
+                let (_, frame, _) = vehicle_stored(scene, local).expect("the host's controller");
+                assert!(
+                    frame[0].abs() < 1e-6
+                        && (frame[1] - inv_sqrt2).abs() < 1e-6
+                        && frame[2].abs() < 1e-6
+                        && (frame[3] - inv_sqrt2).abs() < 1e-6,
+                    "the frame is stored normalized, got {frame:?}"
+                );
+                // A non-finite component refuses the set and keeps the frame
+                // (`VehicleController.cs` 754-757).
+                assert!(
+                    scene.set_prim_vehicle_rotation(
+                        local,
+                        P_REFERENCE_FRAME,
+                        [f32::NAN, 0.0, 0.0, 1.0]
+                    ),
+                    "the refused rotation is still a vehicle call"
+                );
+                let (_, refused, _) = vehicle_stored(scene, local).expect("the host's controller");
+                assert_eq!(refused, frame, "the non-finite component changed nothing");
+                // `ROLL_FRAME` is ignored, and with it every code the pin's
+                // switch does not simulate (`VehicleController.cs` 762-764).
+                assert!(
+                    scene.set_prim_vehicle_rotation(local, P_ROLL_FRAME, [0.5; 4]),
+                    "the roll frame is a vehicle call"
+                );
+                let (_, roll, _) = vehicle_stored(scene, local).expect("the host's controller");
+                assert_eq!(roll, frame, "the ignored code changed nothing");
+                // All three accepted calls woke the body.
+                assert_eq!(
+                    wakes(scene),
+                    wakes_before + 3,
+                    "every accepted call wakes the body"
+                );
+                assert!(
+                    !scene.set_prim_vehicle_rotation(4242, P_REFERENCE_FRAME, [0.0, 0.0, 0.0, 1.0]),
+                    "an unhosted local takes no rotation"
+                );
+                assert_eq!(
+                    wakes(scene),
+                    wakes_before + 3,
+                    "the refused call woke nothing"
+                );
+                true
+            },
+        );
+        assert_eq!(watched, vec![true], "the probe ran on the hosted vehicle");
+    }
+
+    /// The script's flag setter maps the script's word to the engine's bits and
+    /// then sets or clears them (`VehicleController.cs` 808-817; the map is
+    /// `from_script_flags`, `vehicle_params.rs` 1172-1193): an add puts the
+    /// mapped bit on, a remove takes exactly that bit off and keeps every other
+    /// one. The two words prove the mapping carries the script's own word — a
+    /// setter pinned to one bit would store the second word as the first — and
+    /// the setter wakes the body like the other three (`JoltPrim.cs` 2356-2361,
+    /// 2740-2744). Neither engine bit is in the boat preset's flags, so the
+    /// deltas below are the sets and the remove themselves.
+    #[test]
+    fn a_flag_setting_maps_the_word_and_wakes_the_body() {
+        let _hold = hold_jolt();
+        let text =
+            std::fs::read_to_string(fixture("jolt-record/boat.txt")).expect("the boat recording");
+        let run = parse_boat(&text);
+        let local = 1u32;
+        // The script words, as `from_script_flags` maps them (the mask at
+        // `vehicle_params.rs` 1173 passes the low sixteen bits through and the
+        // high bits land on the engine's own): 0x2_0000 goes to REACT_TO_WIND,
+        // 0x10_0000 to MOUSE_POINT_STEER.
+        const SCRIPT_REACT_TO_WIND: i32 = 0x2_0000;
+        const SCRIPT_MOUSE_POINT_STEER: i32 = 0x10_0000;
+        let (_, watched) = boat_steps(
+            run,
+            local,
+            1,
+            SceneSettings::SHIPPED,
+            |_| {},
+            move |scene, _index, _heartbeat| {
+                let wakes_before = wakes(scene);
+                let (flags0, _, _) = vehicle_stored(scene, local).expect("the host's controller");
+                assert!(
+                    scene.set_prim_vehicle_flags(local, SCRIPT_REACT_TO_WIND, false),
+                    "the flags are a vehicle call"
+                );
+                let (flags1, _, _) = vehicle_stored(scene, local).expect("the host's controller");
+                assert_eq!(
+                    flags1 & !flags0,
+                    crate::vehicle_params::REACT_TO_WIND,
+                    "the word's mapped bit went on"
+                );
+                assert!(
+                    scene.set_prim_vehicle_flags(local, SCRIPT_MOUSE_POINT_STEER, false),
+                    "the flags are a vehicle call"
+                );
+                let (flags2, _, _) = vehicle_stored(scene, local).expect("the host's controller");
+                assert_eq!(
+                    flags2 & !flags1,
+                    crate::vehicle_params::MOUSE_POINT_STEER,
+                    "the second word went on as its own bit"
+                );
+                // The remove clears exactly the mapped bit and keeps every
+                // other one (`VehicleController.cs` 811-816).
+                assert!(
+                    scene.set_prim_vehicle_flags(local, SCRIPT_REACT_TO_WIND, true),
+                    "the remove is a vehicle call"
+                );
+                let (flags3, _, _) = vehicle_stored(scene, local).expect("the host's controller");
+                assert_eq!(
+                    flags3,
+                    flags2 & !crate::vehicle_params::REACT_TO_WIND,
+                    "the remove cleared the wind bit and nothing else"
+                );
+                // All three accepted calls woke the body.
+                assert_eq!(
+                    wakes(scene),
+                    wakes_before + 3,
+                    "every accepted call wakes the body"
+                );
+                assert!(
+                    !scene.set_prim_vehicle_flags(4242, SCRIPT_REACT_TO_WIND, false),
+                    "an unhosted local takes no flags"
+                );
+                assert_eq!(
+                    wakes(scene),
+                    wakes_before + 3,
+                    "the refused call woke nothing"
+                );
+                true
+            },
+        );
+        assert_eq!(watched, vec![true], "the probe ran on the hosted vehicle");
+    }
+
     /// A recreated body hands its provider back to the prim and the drive
     /// attaches it again (`JoltPrim.cs` 2681-2682: "A body that is recreated
     /// (reposition, reshape, weld) takes its providers with it, so the
