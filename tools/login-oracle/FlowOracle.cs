@@ -2311,8 +2311,10 @@ static class FlowOracle
         builder.Append("value read through InnerText decodes a character reference back to the\n");
         builder.Append("character it names and the rendering writes it raw, which is the one\n");
         builder.Append("distinction this file exists to keep: god-kill-request.xml is written from\n");
-        builder.Append("the first POST whose bytes hold no reference and no byte the rendering would\n");
-        builder.Append("not reproduce.\n");
+        builder.Append("the first POST whose bytes hold no reference, no byte the rendering would\n");
+        builder.Append("not reproduce and no line break: the file's consumer strips every line\n");
+        builder.Append("break before comparing, because the rendering inserts its own, and a strip\n");
+        builder.Append("cannot tell a line break the body carries from one the rendering inserted.\n");
         builder.Append("\n");
         builder.Append("The escaping case's [Messaging] MessageKey is installed on the loaded config\n");
         builder.Append("source through IniConfig.Set rather than parsed out of the ini text, and the\n");
@@ -2372,7 +2374,11 @@ static class FlowOracle
     /// which decodes a character reference back to the character it names, and
     /// <see cref="RenderCall"/> writes that character raw, so a body carrying a
     /// reference or a byte outside what the writer leaves raw would come out of
-    /// the rendering with the spelling the recording exists to keep gone.
+    /// the rendering with the spelling the recording exists to keep gone. A raw
+    /// line feed or carriage return fails as well, though the rendering
+    /// reproduces those: the file's consumer strips every line break before
+    /// comparing, because the rendering inserts its own, and a strip cannot
+    /// tell a line break the body carries from one the rendering inserted.
     /// </summary>
     static bool RenderingSurvivesTheParser(byte[] body)
     {
@@ -2380,7 +2386,7 @@ static class FlowOracle
         {
             if (b >= 0x7F)
                 return false;
-            if (b < 0x20 && b is not (0x09 or 0x0A or 0x0D))
+            if (b < 0x20 && b is not 0x09)
                 return false;
         }
         return !Encoding.UTF8.GetString(body).Contains("&#", StringComparison.Ordinal);

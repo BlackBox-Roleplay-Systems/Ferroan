@@ -41,8 +41,10 @@ The fold is over the bytes and not over a parsed document, because a parsed
 value read through InnerText decodes a character reference back to the
 character it names and the rendering writes it raw, which is the one
 distinction this file exists to keep: god-kill-request.xml is written from
-the first POST whose bytes hold no reference and no byte the rendering would
-not reproduce.
+the first POST whose bytes hold no reference, no byte the rendering would
+not reproduce and no line break: the file's consumer strips every line
+break before comparing, because the rendering inserts its own, and a strip
+cannot tell a line break the body carries from one the rendering inserted.
 
 The escaping case's [Messaging] MessageKey is installed on the loaded config
 source through IniConfig.Set rather than parsed out of the ini text, and the
