@@ -15525,9 +15525,12 @@ impl Scene {
             return gone;
         }
         // The anchor and the cap (7588-7590): an unattached root moves from
-        // where it is at most 10 m, a child from the root at most 256 m (54 m
-        // on an attachment); a longer move stops at the cap along the same
-        // line.
+        // where it is at most 10 m. A child's target is the offset the pin
+        // stores through `UpdateOffSet` (7597), so the pin anchors the
+        // child's cap at `Vector3.Zero` — the origin of the root's frame —
+        // and the cap is the offset's length: 256 m from the root, 54 m on
+        // an attachment, not a region-space distance from the root's
+        // position. A longer move stops at the cap along the same line.
         let (anchor, limit) = if pose.is_root {
             (pose.world_position, 10.0)
         } else if pose.attachment {

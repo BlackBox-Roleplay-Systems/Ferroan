@@ -859,7 +859,8 @@ fn an_attached_root_takes_no_move_until_the_attach_row_lands() {
 /// 7594-7597), capped to 54 m on an attachment, and the handler's offset
 /// write is that call's target. This is the mutation guard on the root's
 /// no-move above — a handler that refused every move of an attachment,
-/// root or child, fails here.
+/// root or child, fails here — and its second drive pins the attachment's
+/// own 54 m cap on the same zero anchor the plain child's test below names.
 #[test]
 fn a_child_of_an_attachment_still_takes_its_offset_move() {
     let root_uuid = Uuid::from_u128(POSITION_ROOT_UUID);
@@ -930,6 +931,109 @@ fn a_child_of_an_attachment_still_takes_its_offset_move() {
         read_pose(&frame, root_uuid).world_position,
         POSITION_ROOT_AT,
         "the attached child's move touched the root"
+    );
+
+    // The attachment's own cap on the same zero anchor: over the 54 m the
+    // pin allows a child of an attachment (`LSLSystemAPI.cs` 7590), the
+    // offset stops at 54 — 512 in, the factor 54/512 exact in binary
+    // (27/256), 54 out. A handler that carried the plain child's 256 here
+    // would land [256, 0, 0] and fail.
+    let answer = scene_call_answer(
+        &frame,
+        SceneCall {
+            func: SCENE_SET_POS,
+            session: SessionId::Item(Uuid::nil()),
+            owner: SceneOwner::Part(child_uuid),
+            item: None,
+            args: SceneArgs {
+                vectors: vec![[512.0, 0.0, 0.0]],
+                ..SceneArgs::default()
+            },
+        },
+    );
+    assert_eq!(
+        answer,
+        SceneAnswer::Value(SceneValue::Void),
+        "the attached child's capped move is not the pin's void"
+    );
+    assert_eq!(
+        read_pose(&frame, child_uuid).local_position,
+        [54.0, 0.0, 0.0],
+        "the attached child's over-cap move did not stop at the pin's 54 m"
+    );
+}
+
+/// The child's cap measures the offset against the pin's zero anchor:
+/// `SetPrimLocalPos` anchors a child's cap at `Vector3.Zero`
+/// (`LSLSystemAPI.cs` 7589 — the `AbsolutePosition` anchor belongs to the
+/// unattached root alone) and the capped vector is the offset
+/// `UpdateOffSet` (7597) stores, so the cap is the offset's length — the
+/// child's distance from the root — and not a region-space distance from
+/// the root's position. The recording cannot carry an over-cap child case
+/// (its `llSetPos` cases stay under the limit under either anchor), so the
+/// scene-call channel drives one beside the replay: the child asked for
+/// <512, 0, 0> — length 512, the factor 256/512 the one exact half —
+/// comes back with the offset [256, 0, 0] exactly. The value a
+/// root-position anchor would write for the same input is nothing like
+/// it: that form caps the 405.9 m vector from the root at (128, 128, 30)
+/// to 256 m of region distance and stores the near (370, 47, 11) region
+/// point as the offset, landing the child some 373 m from its root.
+#[test]
+fn the_child_cap_stops_the_offset_at_the_pins_zero_anchor() {
+    let root_uuid = Uuid::from_u128(POSITION_ROOT_UUID);
+    let child_uuid = Uuid::from_u128(POSITION_CHILD_UUID);
+    let mut root = position_part(
+        root_uuid,
+        POSITION_ROOT_AT,
+        POSITION_IDENTITY,
+        [0.0; 3],
+        0,
+        None,
+    );
+    root.link_num = 1;
+    let mut child = position_part(
+        child_uuid,
+        POSITION_ROOT_AT,
+        POSITION_IDENTITY,
+        POSITION_CHILD_OFFSET,
+        0,
+        None,
+    );
+    child.link_num = 2;
+    let frame = position_frame(vec![root, child]);
+
+    let answer = scene_call_answer(
+        &frame,
+        SceneCall {
+            func: SCENE_SET_POS,
+            session: SessionId::Item(Uuid::nil()),
+            owner: SceneOwner::Part(child_uuid),
+            item: None,
+            args: SceneArgs {
+                vectors: vec![[512.0, 0.0, 0.0]],
+                ..SceneArgs::default()
+            },
+        },
+    );
+    assert_eq!(
+        answer,
+        SceneAnswer::Value(SceneValue::Void),
+        "the child's capped move is not the pin's void"
+    );
+    let pose = read_pose(&frame, child_uuid);
+    assert_eq!(
+        pose.local_position,
+        [256.0, 0.0, 0.0],
+        "the child's offset is not the pin's capped vector"
+    );
+    assert_eq!(
+        pose.world_position,
+        [
+            POSITION_ROOT_AT[0] + 256.0,
+            POSITION_ROOT_AT[1],
+            POSITION_ROOT_AT[2]
+        ],
+        "the child's world position is not the capped offset through the root's frame"
     );
 }
 
