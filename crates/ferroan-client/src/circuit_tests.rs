@@ -9365,27 +9365,27 @@ async fn a_fed_sit_response_is_the_captured_datagram() {
     );
 }
 
-/// The Q735 Xfer decode arms: the three viewer messages the circuit posts to
-/// the frame, and the walk they start end to end. The pin's handlers read
-/// only what these tests put on the wire and no more: `HandleRequestXfer`
-/// (`LLClientView.cs` 10348-10352) takes the id and the name through
-/// `Util.FieldToString` (`Util.cs` 1659-1740, the trailing byte the viewer's
-/// fixed-length name field pads with), and sizes its burst from this
-/// circuit's own task drip and ping (`XferModule.cs` 269-270 reading
-/// `GetThrottleSetting(4)`, `LLUDPClient.cs` 771-777, and `PingTimeMS`, 173-183)
-/// — the readings the frame thread cannot take. `HandleConfirmXferPacket`
-/// (10360-10364) keeps the packet number's high bit for the module to mask
-/// (`XferModule.cs` 441); `HandleAbortXfer` (10366-10370) reads the id.
-///
-/// The walk test is the row's closing sentence — "closes on a download the
-/// viewer requests, on the bytes the viewer receives" — through the real
-/// path: a `RequestXfer` datagram on the socket, the frame's machine, the
-/// chunk on the viewer's feed, and a `SendXferPacket` datagram back with the
-/// flag byte clear and the coding plain, as the pin's hand-built header is
-/// (`LLClientView.cs` 2991-2996, "Xfer control must provide reliabialty").
-/// The byte-for-byte match against the pin's own buffers lives in
-/// `fixtures/xfer` and the replay test beside it; what this test adds is the
-/// wiring, the reliable bit and the message number.
+// The Q735 Xfer decode arms: the three viewer messages the circuit posts to
+// the frame, and the walk they start end to end. The pin's handlers read
+// only what these tests put on the wire and no more: `HandleRequestXfer`
+// (`LLClientView.cs` 10348-10352) takes the id and the name through
+// `Util.FieldToString` (`Util.cs` 1659-1740, the trailing byte the viewer's
+// fixed-length name field pads with), and sizes its burst from this
+// circuit's own task drip and ping (`XferModule.cs` 269-270 reading
+// `GetThrottleSetting(4)`, `LLUDPClient.cs` 771-777, and `PingTimeMS`, 173-183)
+// — the readings the frame thread cannot take. `HandleConfirmXferPacket`
+// (10360-10364) keeps the packet number's high bit for the module to mask
+// (`XferModule.cs` 441); `HandleAbortXfer` (10366-10370) reads the id.
+//
+// The walk test is the row's closing sentence — "closes on a download the
+// viewer requests, on the bytes the viewer receives" — through the real
+// path: a `RequestXfer` datagram on the socket, the frame's machine, the
+// chunk on the viewer's feed, and a `SendXferPacket` datagram back with the
+// flag byte clear and the coding plain, as the pin's hand-built header is
+// (`LLClientView.cs` 2991-2996, "Xfer control must provide reliabialty").
+// The byte-for-byte match against the pin's own buffers lives in
+// `fixtures/xfer` and the replay test beside it; what this test adds is the
+// wiring, the reliable bit and the message number.
 
 /// A distinct rate per channel, so a decode arm that read the wrong slot
 /// would post a different number. The task rate is the pin's default

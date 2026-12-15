@@ -70,7 +70,7 @@ fn rooted(frame: &TerrainFrame, agent: Uuid) -> Arc<ViewerFeed> {
 
 /// One op plus the frames it takes to land: the posts are applied on the
 /// frame thread, so a read after this sees the module's answer.
-fn settle(frame: &TerrainFrame) -> () {
+fn settle(frame: &TerrainFrame) {
     wait_frames(frame, 2);
 }
 

@@ -30,9 +30,9 @@
 //! slack (XferModule.cs 403) — and with the twenty-second aheadings the
 //! cases use, the timeout fires on every tick either way, so the recorded
 //! chunks and counters are the same facts. The pin's `(int)` casts of the
-//! millisecond clock (70, 118, 159, 403, 450 — `docs/found/Q735.md` finding
-//! 1) have no counterpart here: the replay's clock is `i64` throughout and
-//! the fixture never approaches the wrap.
+//! millisecond clock (70, 118, 159, 403 and 450; `docs/found/Q735.md`
+//! records the first of these) have no counterpart here: the replay's clock
+//! is `i64` throughout and the fixture never approaches the wrap.
 //!
 //! What the recording cannot compare, and why, is in that found entry: the
 //! event wiring and the `JobEngine` queueing layer the oracle bypasses, and
@@ -135,8 +135,9 @@ fn the_xfer_download_replays_datagram_for_datagram_and_state_for_state() {
                         // both send nothing, and the comparisons below hold
                         // the port to exactly that — a port that started where
                         // the pin did not would leave an extra transfer here.
-                        RequestOutcome::AlreadyTransferring
-                        | RequestOutcome::NotFound { .. } => vec![],
+                        RequestOutcome::AlreadyTransferring | RequestOutcome::NotFound { .. } => {
+                            vec![]
+                        }
                         RequestOutcome::RefusedTransfers => {
                             panic!("{where_}: the bound refused a transfer the recording started")
                         }
@@ -359,7 +360,7 @@ fn compare_state(state: &Value, module: &XferModule, where_: &str) {
 
 fn unhex(text: &str) -> Vec<u8> {
     let bytes = text.as_bytes();
-    assert!(bytes.len() % 2 == 0, "the hex has a half byte");
+    assert!(bytes.len().is_multiple_of(2), "the hex has a half byte");
     (0..bytes.len() / 2)
         .map(|i| {
             let hi = (bytes[2 * i] as char).to_digit(16);
