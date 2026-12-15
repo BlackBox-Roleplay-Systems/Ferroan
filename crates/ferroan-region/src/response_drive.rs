@@ -157,9 +157,11 @@ async fn response_job(job: ResponseJob, frame: &TerrainFrame, inventory: &Invent
 /// no forward, as the pin's `return` does.
 async fn decline(job: &ResponseJob, inventory: &InventoryClient) -> ResponseOutcome {
     // 348: `GetFolderForType(agentID, FolderType.Trash)`. The connector does
-    // not catch here, but Ferroan's client answers `Err` for a transport
-    // failure and the give worker reads that as the null the connector's caught
-    // failures answer; either way the arm alerts and returns (350-353).
+    // not catch here — unlike `GetItem` and `GetFolder` beside it — but
+    // Ferroan's client answers `Err` for a transport failure and the give
+    // worker reads that as the null the connector's caught failures answer;
+    // either way the arm alerts and returns (350-353). The divergence under an
+    // outage is recorded in `docs/found/Q665.md`.
     let trash = match inventory
         .folder_for_type(job.actor, FOLDER_TYPE_TRASH)
         .await
