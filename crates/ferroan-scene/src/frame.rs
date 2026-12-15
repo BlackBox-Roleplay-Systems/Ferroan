@@ -47382,6 +47382,84 @@ mod tests {
         );
     }
 
+    /// The `enqueue_family` side of the same resolution. The pin's
+    /// `RequestObjectPropertiesFamily` resolves the named part to its group
+    /// (`SceneGraph.cs` 1596–1601, `GetGroupByPrim`) and answers with the
+    /// ROOT part's family whichever part was named
+    /// (`SceneObjectGroup.cs` 3989–3991, `SendObjectPropertiesFamilyData`
+    /// over `RootPart`), and the frame's `enqueue_family` reads
+    /// [`StoredScene::root_of_uuid`] for that resolution. Before the fix a
+    /// runtime linkset's child answered its own local id, so the family went
+    /// out for the child instead of the root that stands for the linkset. The
+    /// two prims are rezzed since startup — the store never carried their
+    /// uuids — which is what sends `root_of_uuid` to its runtime fallback; the
+    /// second first-pass review of Q656 found this reader asserted only in
+    /// prose. Reverting the fallback to the part's own local id reddens this
+    /// test on the family's `object_id` alone.
+    #[test]
+    fn a_family_request_on_a_runtime_linkset_child_gets_the_root() {
+        let agent = Uuid::from_u128(7307);
+        let mut scene = object_scene(vec![], crate::culling::settings(false, false, 5000.0, 32.0));
+        let feed = open_stored_viewer(&mut scene, agent);
+        let root_uuid = Uuid::from_u128(0x7198_0031);
+        let child_uuid = Uuid::from_u128(0x7198_0032);
+        let mut root = crate::xml::blank_part();
+        root.uuid = root_uuid;
+        root.local_id = 5011;
+        root.group_position = [128.0, 128.0, 25.0];
+        root.owner_id = agent;
+        root.last_owner_id = agent;
+        let mut child = crate::xml::blank_part();
+        child.uuid = child_uuid;
+        child.local_id = 5012;
+        child.group_position = [128.0, 128.0, 25.0];
+        child.owner_id = agent;
+        child.last_owner_id = agent;
+        let linkset = LinksetPermissions::from_parts(&root, &[]);
+        let update = StoredPrimUpdate::from_rez(&root, &linkset, root.local_id, false);
+        let flags = crate::stored_scene::rezzed_update_flags(&root);
+        scene.objects.insert_runtime(root, update, flags, false);
+        let linkset = LinksetPermissions::from_parts(&child, &[]);
+        let update = StoredPrimUpdate::from_rez(&child, &linkset, child.local_id, false);
+        let flags = crate::stored_scene::rezzed_update_flags(&child);
+        scene.objects.insert_runtime(child, update, flags, false);
+        let member = |id: u32| {
+            let view = scene.objects.view(id).expect("the rezzed part");
+            LinkMember {
+                part: (*view.part).clone(),
+                update: Arc::clone(&view.update),
+                flags: FULL_UPDATE,
+            }
+        };
+        assert!(
+            scene
+                .objects
+                .commit_link(vec![member(5011), member(5012)], (Uuid::nil(), None))
+        );
+
+        // The viewer names the linkset's child; the pin answers the root.
+        apply(
+            Inbound::PropertiesFamily {
+                agent,
+                object_id: child_uuid,
+                request_flags: 0x1,
+            },
+            &mut scene,
+        );
+
+        let drained = feed.drain_properties(10_000);
+        assert_eq!(drained.families.len(), 1, "the family the pin enqueues");
+        let payload = &drained.families[0];
+        let (_, len) = ferroan_protocol::MsgId::decode(payload).unwrap();
+        use ferroan_protocol::Msg;
+        let family =
+            ferroan_protocol::msgs::ObjectPropertiesFamily::decode(&payload[len..]).unwrap();
+        assert_eq!(
+            family.object_data.object_id, root_uuid,
+            "the family is the root's, whichever part was asked"
+        );
+    }
+
     /// An attachment is not counted (`AddObject` 169–170 skips `IsAttachment`).
     /// The attachment registry is the flag's writer (Q571a); a rezzed prim the
     /// registry carries leaves the parcel tally until it is cleared.
