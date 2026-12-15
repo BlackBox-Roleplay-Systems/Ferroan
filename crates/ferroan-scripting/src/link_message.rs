@@ -34,8 +34,10 @@
 //! root-prim post the file cannot carry and a prim of two handler-carrying
 //! scripts so a fan-out that reached only one of them cannot pass. The
 //! recording's touch — the sender's `touch_start` and its "sender sent" say —
-//! is the one line the compare cannot reproduce, because Ferroan has no touch
-//! delivery (P4.20/Q272), and that test subtracts the line by assertion.
+//! is the one line the compare cannot reproduce: Q272 (P4.20) has landed the
+//! posts and their delivery on the script thread, and no scene path posts one
+//! yet, the region's grab path and the collision triggers being later wiring
+//! rows, and that test subtracts the line by assertion.
 //! The 50 ms back-pressure the call can raise is P4.19o's recording; both
 //! receivers' queues are empty here, so the run does not sleep.
 
