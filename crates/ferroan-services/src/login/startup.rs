@@ -84,7 +84,17 @@
 //! regex bounds (`regex.match-timeout`, `regex.subject-chars`), which are
 //! engine bounds already listed in `docs/LIMITS.md` and not a login cap; a
 //! subject past `regex.subject-chars` refuses the login through the
-//! exception path, the way a throwing `Match` would.
+//! exception path. **The pin does not refuse, and the divergence is recorded
+//! here rather than claimed away.** Its two patterns are built at 148 and
+//! 162 with `RegexOptions.Compiled | RegexOptions.IgnoreCase` and no
+//! timeout, its two `Match` calls are at 391 and 407 and sit in no `catch`
+//! — an exception escaping either would leave the request rather than turn
+//! into a refusal — and .NET caps no subject, which `docs/LIMITS.md`'s
+//! `regex.subject-chars` row says in as many words. So on a subject past the
+//! cap the pin answers allow or deny where Ferroan answers
+//! `Admission::InternalError`. The bound stays, because `client_version` and
+//! `channel` are the wire's and the repository bounds what the wire carries;
+//! what is corrected is the claim that the pin would refuse too.
 
 use std::time::Duration;
 
@@ -132,10 +142,11 @@ impl std::fmt::Debug for ClientPattern {
 }
 
 impl ClientPattern {
-    /// `Regex.IsMatch` of one subject. The pin's `Match(...).Success` at 393
-    /// and 406; a subject the engine's own bound refuses is an error, which
-    /// the caller folds into the exception path the way a throwing `Match`
-    /// would be folded.
+    /// `Regex.IsMatch` of one subject. The pin's `Match` is at 391 and 407
+    /// and its `Success` is read at 393 and 409, under no timeout and in no
+    /// `catch`; a subject the engine's own bound refuses is an error, which
+    /// the caller folds into the exception path. The pin answers allow or
+    /// deny there and Ferroan refuses, and the module doc records it.
     pub fn is_match(&self, subject: &str) -> Result<bool, String> {
         let mut clock = MatchClock::new(MatchBound::DEFAULT);
         clock

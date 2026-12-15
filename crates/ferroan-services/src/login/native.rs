@@ -324,7 +324,7 @@ impl LLLoginService {
             format!("{} {}", request.channel, request.client_version)
         };
 
-        // 387–400: the allowed rule.
+        // 387–401: the allowed rule.
         if let Some(pattern) = &self.startup.allowed_clients {
             let allowed = pattern.is_match(&client_name).map_err(|why| {
                 tracing::warn!(
@@ -344,7 +344,7 @@ impl LLLoginService {
             }
         }
 
-        // 402–417: the denied rule.
+        // 403–417: the denied rule.
         if let Some(pattern) = &self.startup.denied_clients {
             let denied = pattern.is_match(&client_name).map_err(|why| {
                 tracing::warn!(
