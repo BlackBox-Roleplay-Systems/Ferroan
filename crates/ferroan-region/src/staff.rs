@@ -1138,9 +1138,14 @@ mod tests {
     /// The bits this row does not carry: the pin processes the allow, group
     /// and ban bits (and the 1024 no-reply bit) on paths Ferroan has not
     /// ported, and does nothing on a request without a manager bit — the
-    /// recorded divergence of docs/found/Q617.md. The gates and the owner
-    /// drop run first in the pin, but nothing they decide is observable on
-    /// these bits, so the answer is the silent drop for every actor.
+    /// recorded divergence of docs/found/Q617.md. No owner-only refusal is
+    /// owed for those bits either: the pin guards that gate with
+    /// `(estateAccessType & (256 | 512)) != 0` at 1206, so a request carrying
+    /// neither manager bit never reaches it, which is the pin's own words at
+    /// 1203–1204 ("A request without them was handled above and gets no
+    /// owner-only refusal"). The silent drop is therefore the answer for
+    /// every actor, and a fixture row asserting an alert here would assert a
+    /// refusal the pin does not send.
     #[test]
     fn estate_access_delta_other_bits_do_nothing() {
         let owner = Uuid::from_u128(1);
