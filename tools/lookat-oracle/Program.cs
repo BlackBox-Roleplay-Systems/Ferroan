@@ -12,13 +12,24 @@
 // differ by host and round differently (docs/found/Q467.md records the
 // shapes). This probe is the pin-side half of that evidence: it runs the
 // package's `Vector3.Normalize`, `Quaternion.Normalize`, `Vector3.Cross`,
-// `Vector3 * Quaternion`, `Quaternion.CreateFromRotationMatrix` and the
-// axis-angle builders over the case list the unit tests carry, prints every
-// case's bits, and compares them against the table below — the committed
-// constants. A pin move that touches OpenMetaverse, or a host that takes the
-// scalar path instead of the SSE path, shows up here as a FAIL line naming
-// the case and both bit sets; the constants in `look_at.rs` are then updated
-// from the printed output, never the other way round.
+// `Vector3 * Quaternion`, `Quaternion.CreateFromRotationMatrix`, the
+// axis-angle builders and `Vector3.ClampedToShortsBytes` over the case list
+// the Rust tests carry, prints every case's answer, and compares it against
+// the table below — the committed constants. A pin move that touches
+// OpenMetaverse, or a host that takes the scalar path instead of the SSE
+// path, shows up here as a FAIL line naming the case and both answers; the
+// constants in `look_at.rs` and `terse.rs` are then updated from the printed
+// output, never the other way round.
+//
+// The packing section is the wire half of the same evidence. The terse part
+// block's angular-velocity field is six bytes the server writes with the
+// library's own `ClampedToShortsBytes` (`CreatePartImprovedTerseBlock`,
+// `LLClientView.cs` 7169 at Pin10, the field's write at 7203), and the row's
+// frame test asserts
+// that field against the stored spin. Those six bytes are a packing, so a
+// constant derived by hand from `terse.rs`'s port would prove only that the
+// port agrees with itself; the cases below run the library's call and carry
+// the numbers the Rust side states.
 //
 // The levelling chain is the pin's `llLookAt` body
 // (`Source/Phlox.ScriptEngine/LSLSystemAPI.cs` 11266-11300 at Pin10
@@ -59,8 +70,9 @@ static class LookAtOracle
             RuntimeInformation.FrameworkDescription,
             RuntimeInformation.ProcessArchitecture));
 
-        int fails = RunBuilds() + RunMatrix() + RunChain() + RunNormalizeVec3() + RunNormalizeQuat();
-        int total = 4 + MatrixCases.Length + ChainCases.Length + VecCases.Length + QuatCases.Length;
+        int fails =
+            RunBuilds() + RunMatrix() + RunChain() + RunNormalizeVec3() + RunNormalizeQuat() + RunPacking();
+        int total = 4 + MatrixCases.Length + PackCases.Length + ChainCases.Length + VecCases.Length + QuatCases.Length;
         Console.WriteLine(string.Format(
             CultureInfo.InvariantCulture,
             "lookat-oracle: {0} cases, {1} ok, {2} FAIL",
@@ -366,6 +378,65 @@ static class LookAtOracle
                 c.Name,
                 string.Join(" ", c.Input.Select(b => b.ToString("X8", CultureInfo.InvariantCulture))),
                 bits,
+                ok ? "ok" : "FAIL (table " + c.Expected + ")"));
+            if (!ok)
+            {
+                fails++;
+            }
+        }
+        return fails;
+    }
+
+    // ── The terse block's clamped-short packing ───────────────────────────────
+
+    /// One `Vector3.ClampedToShortsBytes` case: the vector the pin's terse
+    /// part block writes into its angular-velocity field at the 64.0 range
+    /// (`CreatePartImprovedTerseBlock`, `LLClientView.cs` 7169 at Pin10,
+    /// `part.AngularVelocity.ClampedToShortsBytes(64f, data, pos)` at 7203),
+    /// and the six bytes the library's own call produces, read back as three
+    /// little-endian u16 in the order the block writes them.
+    ///
+    /// The Rust side carries the same numbers in two places: the row's frame
+    /// test `the_offered_update_blocks_carry_the_stored_spin`
+    /// (`frame/tests/lookat_replay.rs`) asserts the field a stored spin of
+    /// 2 on z packs to, and `clamped_shorts_takes_the_pins_packing_at_its_branches`
+    /// (`terse.rs`) carries all five. Each case moves one thing the port
+    /// decides: the stored spin, the factor and the zero point answer; the
+    /// zero, the unwritten vector; the two-axis vector, the scale — its x
+    /// moves when the factor is wrong even though z saturates either way; the
+    /// negative component, the below-zero step; and the floor, a spin past the
+    /// range, which answers 0. A port that scaled, clamped or rounded
+    /// differently fails its own case here rather than agreeing with itself.
+    sealed record PackCase(string Name, Vector3 Input, float Range, string Expected);
+
+    static readonly PackCase[] PackCases =
+    {
+        new("pack-omega-stored", new Vector3(0f, 0f, 2f), 64f, "32767 32767 33791"),
+        new("pack-omega-zero", new Vector3(0f, 0f, 0f), 64f, "32767 32767 32767"),
+        new("pack-omega-scaled", new Vector3(30f, 0f, 128f), 64f, "40447 32767 65535"),
+        new("pack-omega-negative", new Vector3(0f, 0f, -2f), 64f, "32767 32767 31743"),
+        new("pack-omega-floor", new Vector3(0f, 0f, -70f), 64f, "32767 32767 0"),
+    };
+
+    static int RunPacking()
+    {
+        int fails = 0;
+        foreach (PackCase c in PackCases)
+        {
+            byte[] data = new byte[6];
+            c.Input.ClampedToShortsBytes(c.Range, data, 0);
+            string got = string.Join(
+                " ",
+                Enumerable.Range(0, 3).Select(index =>
+                    BitConverter.ToUInt16(data, index * 2).ToString(CultureInfo.InvariantCulture)));
+            bool ok = got == c.Expected;
+            Console.WriteLine(string.Format(
+                CultureInfo.InvariantCulture,
+                "{0,-20} in=<{1}> range={2}  {3}  {4}",
+                c.Name,
+                Vec(c.Input),
+                c.Range.ToString("0.#", CultureInfo.InvariantCulture),
+                got,
                 ok ? "ok" : "FAIL (table " + c.Expected + ")"));
             if (!ok)
             {

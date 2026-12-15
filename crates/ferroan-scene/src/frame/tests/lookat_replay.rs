@@ -1361,15 +1361,26 @@ fn omega_call(owner: Uuid, axis: [f32; 3], spinrate: f32, gain: f32) -> SceneCal
 /// angular velocity" (TASKS P4.G8.4): the replay reads the stored omega
 /// through the test request; this test reads what the viewer's dequeue builds
 /// from it, on both words. The plain part's write offers the terse word, and
-/// the prim terse block's angular-velocity field — bytes 38 to 43,
-/// `Vector3.ClampedToShortsBytes`'s packing at the 64.0 range
-/// (`LLClientView.cs` 7169's block) — carries the stored spin: 2 on z packs
-/// to 33791 where the unwritten zero packs to 32767, and the stored state
-/// reads back the exact bits beside it. The attachment's write offers the
-/// full word, and the revised block's motion carries the spin's float bits
-/// exactly — `ApplyAngularVelocity`'s schedule revises the held block, and
-/// the dequeue builds from the revision. A write that landed nowhere, a block
-/// built from the pre-write part, or an offer on the wrong word fails here.
+/// the prim terse block's angular-velocity field — the slice 38..44 — carries
+/// the stored spin: 2 on z packs to 33791 where the unwritten zero packs to
+/// 32767, and the stored state reads back the exact bits beside it. The field
+/// sits where the pin puts it: `CreatePartImprovedTerseBlock`
+/// (`LLClientView.cs` 7169 at Pin10) walks the size byte, the local id, the
+/// attach point, the state byte, the 12-byte position, the 6-byte velocity,
+/// the 6-byte acceleration and the 8-byte rotation before it writes the
+/// angular velocity at 7203 — so 39 with the size byte and 38 in Ferroan's
+/// 44-byte block, which carries none (`terse::prim_block`, `PRIM_TERSE_LEN`).
+/// The packed six bytes are the probe's `pack-omega-stored` case
+/// (`tools/lookat-oracle`, which runs the library's own
+/// `Vector3.ClampedToShortsBytes`), not a computation over `terse.rs`'s port.
+/// The attachment's write offers the full word, and the revised block's
+/// motion carries the spin's float bits exactly at 12..15 — the order
+/// `CreatePrimUpdateBlock`'s objectdata block writes (`LLClientView.cs`
+/// 7724-7729: position, velocity, acceleration, the normalized quaternion,
+/// then the angular velocity) across the 60 bytes it declares — because
+/// `ApplyAngularVelocity`'s schedule revises the held block, and the dequeue
+/// builds from the revision. A write that landed nowhere, a block built from
+/// the pre-write part, or an offer on the wrong word fails here.
 #[test]
 fn the_offered_update_blocks_carry_the_stored_spin() {
     // The f0 block, past the recording's parts and the frame tests' ids: the
@@ -1410,10 +1421,12 @@ fn the_offered_update_blocks_carry_the_stored_spin() {
         u16::from_le_bytes(block[40..42].try_into().expect("two bytes")),
         u16::from_le_bytes(block[42..44].try_into().expect("two bytes")),
     ];
-    // `ClampedToShortsBytes` at the 64.0 range: (component + 64) / 64 times
-    // 32767.5, truncated. Zero packs to 32767 on every axis; 2 on z adds
-    // 2/64 of the range, 1023.5 units, to 33791.48 — truncated, 33791. The
-    // unwritten part's block answers 32767 three times over.
+    // The probe's `pack-omega-stored` case: the library's own
+    // `ClampedToShortsBytes` at the 64.0 range answers `32767 32767 33791`
+    // for (0, 0, 2), and `pack-omega-zero` answers 32767 three times over for
+    // the unwritten vector. `terse.rs`'s
+    // `clamped_shorts_takes_the_pins_packing_at_its_branches` carries all
+    // five of the probe's packing cases. Neither number is computed here.
     assert_eq!(
         packed,
         [32767, 32767, 33791],
