@@ -45152,6 +45152,68 @@ mod tests {
         assert!(!map.any_patch_tainted(), "and tainted nothing");
     }
 
+    /// The point branch's test (1380) is what sends a packet down the other
+    /// road, and the other road is P5.18l (Q728): until the flood port lands a
+    /// block whose corners differ changes no cell and queues no patch
+    /// (`apply_modify_terrain`). Its stamp is not conditional either — the
+    /// pin's `finally` (1537-1541) re-stamps for every block the handler took
+    /// the lock for, an early return inside the flood branch included (1440,
+    /// 1488, 1492) — so the window the dropped block opened refuses the point
+    /// block that follows it. Both halves are this row's code and both are
+    /// pinned here until Q728 replaces the drop with the flood paint.
+    #[test]
+    fn a_non_point_block_paints_nothing_and_its_window_refuses_the_next() {
+        let estate = Uuid::from_u128(0x624_0006);
+        let frame = brush_frame(estate);
+        let (_local_id, feed, _seeds) = attach(&frame, estate);
+        // The baseline on this same frame: the point brush paints, its four
+        // patches reach the feed and the height read sees the raised centre
+        // cell (21 + strength, the cos-sphere's centre factor being 1). Without
+        // it the two negative assertions below could pass on a frame that never
+        // paints and a read that never sees a paint.
+        frame
+            .modify_terrain(estate, vec![point_raise(128.0)])
+            .unwrap();
+        wait_frames(&frame, 5);
+        assert_eq!(
+            feed.take_terrain_patches().len(),
+            4,
+            "the point brush at 128 paints its four patches"
+        );
+        assert!(
+            frame.ground(128.0, 128.0).unwrap().blocking_wait().unwrap() > 21.0,
+            "the height read sees the raised centre cell"
+        );
+        // Past that brush's window, a block whose corners differ — a vertical
+        // drag, `north != south` with `east == west`, so the pin's point test
+        // is false on its first comparison alone — and the point block the
+        // window it stamps refuses, one post so the frame applies them
+        // microseconds apart as one packet's per-block events are. The single
+        // differing axis is what pins the operator: a fold written `||` would
+        // still call this a point brush and paint it.
+        let mut flood = point_raise(100.0);
+        flood.north = 104.0;
+        frame
+            .modify_terrain(estate, vec![flood, point_raise(60.0)])
+            .unwrap();
+        wait_frames(&frame, 5);
+        assert!(
+            feed.take_terrain_patches().is_empty(),
+            "the non-point block painted nothing, and the point block after it \
+             fell inside the window the non-point block stamped"
+        );
+        assert_eq!(
+            frame.ground(100.0, 100.0).unwrap().blocking_wait().unwrap(),
+            21.0,
+            "the non-point block's own centre cell is untouched"
+        );
+        assert_eq!(
+            frame.ground(60.0, 60.0).unwrap().blocking_wait().unwrap(),
+            21.0,
+            "the point block the window refused is untouched"
+        );
+    }
+
     /// One list of roots in attach order goes to every open viewer, a child
     /// included; each finds itself through `You`, and `Prey` is -1.
     #[test]
