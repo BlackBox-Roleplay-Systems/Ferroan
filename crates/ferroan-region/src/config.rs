@@ -337,6 +337,13 @@ pub struct RegionConfig {
     /// or `true`/`false` stops startup, as the pin's `GetInt`/`GetBoolean`
     /// throwing out of `Initialise` does.
     pub npc: ferroan_scene::npc::NpcModuleConfig,
+    /// The `[Map]`/`[Startup]` `WorldMapModule` key (Q740): whether the pin's
+    /// world map module registers `IWorldMapModule` on the scene, which the
+    /// `refreshmapvisibility` estate command's first check reads
+    /// (`LLClientView.cs` 11293). The default is the shipped region — the key
+    /// commented out at `RegionServerDefaults.ini` 503, so it resolves to its
+    /// `"WorldMap"` default and the module registers.
+    pub world_map_module: ferroan_scene::map_refresh::WorldMapModule,
     /// Region store for prims. `[SimulationDataStore]` replaces
     /// `[DatabaseService]` when its key is present. SQLite, MySQL and
     /// PostgreSQL providers are kept. A null provider leaves this empty.
@@ -765,6 +772,7 @@ impl RegionConfig {
             grid_economy_url,
             agent_capacity: agent_capacity(regions, name)?,
             npc: npc_config(server)?,
+            world_map_module: world_map_module(server),
             object_store: object_store(server),
             udp_capture: server
                 .get("ClientStack.LindenUDP", "CaptureFile")
@@ -1295,6 +1303,37 @@ fn npc_config(server: &Config) -> Result<ferroan_scene::npc::NpcModuleConfig, Re
         config.max_npcs_per_scene = npc_int(server)?;
     }
     Ok(config)
+}
+
+/// The `[Map]`/`[Startup]` `WorldMapModule` key (Q740): whether the pin's
+/// world map module registers `IWorldMapModule` on the scene.
+///
+/// `Util.GetConfigVarFromSections` visits `Map`, then `Startup`; the latter
+/// overwrites any value found before it, an explicitly empty value included
+/// (`Util.cs` 2154–2173). Each visited section reads the key with the value
+/// resolved so far as its own default, so a section present without the key
+/// changes nothing: `[Map]`'s value stands, and with no key in either section
+/// the original default stands — the fixture's `startup-present-map-none` and
+/// `startup-present-no-map` rows measure the layered RegionServer.ini shape,
+/// a `[Startup]` section carrying another key and none of `WorldMapModule`.
+/// `WorldMapModule.Initialise` enables the module when
+/// the resolved key is `"WorldMap"` — the key's own default, so an absent key
+/// registers the module (`WorldMapModule.cs` 140–153) — and
+/// `HGWorldMapModule.Initialise` enables the hypergrid subclass when it is
+/// `"HGWorldMap"` (`HGWorldMapModule.cs` 55–64). Both register the interface
+/// through `AddRegion` (`WorldMapModule.cs` 156–181, the inherited
+/// `HGWorldMapModule.cs` 83–88), which is what the `refreshmapvisibility`
+/// case's `RequestModuleInterface<IWorldMapModule>()` finds
+/// (`LLClientView.cs` 11293); any other value — `""` included — registers
+/// neither, and the case answers its missing-module alert. The comparison is
+/// the pin's string `==`: exact, case-sensitive, and the quoted forms the
+/// ini parser strips arrive unquoted, as Nini delivers them.
+fn world_map_module(server: &Config) -> ferroan_scene::map_refresh::WorldMapModule {
+    let key = server
+        .get("Startup", "WorldMapModule")
+        .or_else(|| server.get("Map", "WorldMapModule"))
+        .unwrap_or("WorldMap");
+    ferroan_scene::map_refresh::WorldMapModule::new(key == "WorldMap" || key == "HGWorldMap")
 }
 
 /// Nini `GetInt` over `[NPC] MaxNumberNPCsPerScene`: absent keeps the field
@@ -3256,6 +3295,71 @@ mod tests {
             }
         }
         assert_eq!(seen, 15, "every recorded value shape was replayed");
+    }
+
+    /// The `[Map]`/`[Startup]` `WorldMapModule` key (Q740): the registration
+    /// the `refreshmapvisibility` case's `RequestModuleInterface<IWorldMapModule>()`
+    /// finds, replayed off the pin. The fixture's `mapkey` rows run the
+    /// pin's own `WorldMapModule.Initialise` (WorldMapModule.cs 138-153) and
+    /// `HGWorldMapModule.Initialise` (HGWorldMapModule.cs 55-64) over Nini
+    /// configs and record both instances' `m_Enabled` — the flag
+    /// `AddRegion`'s registration gate (WorldMapModule.cs 156-181, the
+    /// inherited HGWorldMapModule.cs 83-88) reads. The stock plugin
+    /// registration loads both classes (PluginRegistration.cs 157/159), and
+    /// the resolver above enables on either word, so every recorded row is
+    /// asserted as `base || hg`. The rows carry the absent-key default the
+    /// shipped region resolves (`RegionServerDefaults.ini` 503 leaves the
+    /// key commented out), the two enabling words, the empty, `None` and
+    /// case-mismatched values — the pin's string `==` is exact — and the
+    /// three section-overwrite shapes `Util.GetConfigVarFromSections`
+    /// (Util.cs 2154-2173) decides, an explicitly empty value included.
+    #[test]
+    fn the_world_map_module_key_registers_the_module_it_names() {
+        let recording = include_str!("../../../fixtures/map-refresh/cases.txt");
+        let mut rows = 0;
+        for line in recording.lines().filter(|line| line.starts_with("mapkey ")) {
+            let rest = &line["mapkey ".len()..];
+            let name = rest.split_whitespace().next().unwrap_or_default();
+            let field = |key: &str| {
+                rest.split_whitespace()
+                    .find_map(|word| word.strip_prefix(key))
+                    .unwrap_or_else(|| panic!("{name}: the row has no {key} field"))
+            };
+            let flag = |value: &str, key: &str| match value {
+                "true" => true,
+                "false" => false,
+                other => panic!("{name}: {key} is {other:?}"),
+            };
+            let (map, startup) = (field("map="), field("startup="));
+            let (base, hg) = (flag(field("base="), "base="), flag(field("hg="), "hg="));
+
+            let mut server = server();
+            if map != "-" {
+                server.set("Map", "WorldMapModule", map);
+            }
+            if startup != "-" {
+                server.set("Startup", "WorldMapModule", startup);
+            }
+            // The layered-ini rows: a [Startup] section present without the
+            // key, carrying another key instead.
+            if let Some(other) = rest
+                .split_whitespace()
+                .find_map(|word| word.strip_prefix("startup-other="))
+            {
+                let (key, value) = other
+                    .split_once('=')
+                    .unwrap_or_else(|| panic!("{name}: startup-other is not key=value"));
+                server.set("Startup", key, value);
+            }
+            let config = RegionConfig::from_configs(&server, &regions()).unwrap();
+            assert_eq!(
+                config.world_map_module.enabled(),
+                base || hg,
+                "{name}: [Map]={map:?} [Startup]={startup:?} (base={base}, hg={hg})"
+            );
+            rows += 1;
+        }
+        assert_eq!(rows, 13, "the fixture's mapkey rows");
     }
 
     #[test]
