@@ -19045,6 +19045,14 @@ impl Scene {
         {
             return Self::null_key_answer();
         }
+        // The look's own bytes, the third dimension the pin reads no cap on:
+        // every entry keeps a copy of the owner's look (`BotManager.cs` 1610),
+        // and the count above bounds their number and not their size. The
+        // measurement and the value are the NPC create door's, and the charge
+        // runs before the write keeps another copy.
+        if !crate::bot::outfit_look_within_bound(&look, crate::bot::SAVE_ROUTE) {
+            return Self::null_key_answer();
+        }
         // `store_outfit` refuses only on the two bounds, which passed, so its
         // answer cannot be false here; the branch keeps the call honest rather
         // than dropping a value the pin's `out reason` never carries.

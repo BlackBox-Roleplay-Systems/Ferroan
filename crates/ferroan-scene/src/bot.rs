@@ -149,6 +149,19 @@ pub(crate) const OUTFIT_NAME_BYTES: usize = 255;
 /// name bound is.
 pub(crate) const OUTFIT_ENTRIES_CAP: usize = 1024;
 
+/// Bytes one stored outfit entry's copied look may carry at the two
+/// `os*SaveAppearance` doors (Q515, `region.bot-outfit-appearance-bytes`).
+/// Every entry owns a copy of the owner's look — `BotManager.cs` 1610 copies
+/// the whole `AvatarAppearance` per entry and 1611-1622 keeps every copy — and
+/// the entry bound above counts entries and not their bytes, so a script that
+/// varies the name grows the store by the look's size with every entry and no
+/// door ever charges it. The pin reads no cap on any of it. 1 MiB is the
+/// measurement and the value the NPC create door's
+/// [`crate::npc::APPEARANCE_BYTES`] keeps — the same the avatar service puts
+/// on stored appearance rows — and the bound is charged on the copied look
+/// before the write keeps another copy, under [`SAVE_ROUTE`].
+pub(crate) const OUTFIT_APPEARANCE_BYTES: usize = 1024 * 1024;
+
 /// `string.ToLowerInvariant()`, written as a per-code-point simple mapping:
 /// lower one `char` at a time and keep the character when its lowercase is not
 /// exactly one `char`.
@@ -868,6 +881,29 @@ pub(crate) fn outfit_name_within_bound(outfit_name: &str, route: &str) -> bool {
             ferroan_diag::Kind::Hard,
             OUTFIT_NAME_BYTES as u64,
             outfit_name.len() as u64,
+            route,
+        );
+        return false;
+    }
+    true
+}
+
+/// Charge the copied look's bytes before the write keeps another copy: the
+/// total of the visual-parameter and texture bytes against
+/// [`OUTFIT_APPEARANCE_BYTES`], reporting
+/// `region.bot-outfit-appearance-bytes` under `route` and answering false
+/// past it. The measurement is the NPC create door's
+/// ([`crate::npc::appearance_within_bound`], Q628) and the value the two doors
+/// share; the pin reads no cap on any of it (Q515, `docs/found/Q515.md`).
+/// The lengths are added saturatingly, as the NPC door adds them.
+pub(crate) fn outfit_look_within_bound(look: &NpcAppearance, route: &str) -> bool {
+    let total = look.visual_params.len().saturating_add(look.texture.len());
+    if total > OUTFIT_APPEARANCE_BYTES {
+        ferroan_diag::refuse(
+            ferroan_diag::BOT_OUTFIT_APPEARANCE_BYTES,
+            ferroan_diag::Kind::Hard,
+            OUTFIT_APPEARANCE_BYTES as u64,
+            total as u64,
             route,
         );
         return false;

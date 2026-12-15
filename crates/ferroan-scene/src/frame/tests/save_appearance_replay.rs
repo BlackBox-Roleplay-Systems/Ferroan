@@ -491,6 +491,41 @@ fn seat(frame: &TerrainFrame, agent: Uuid) {
         .unwrap();
 }
 
+/// Seat one avatar carrying the look these bytes give it, arrived: the seat's
+/// look is what `save_outfit` copies into the store, and the appearance
+/// bound's test needs a look at the bound and one past it. The arrival runs
+/// here for the same reason [`seat`] runs it, and a second call on the same
+/// agent re-attaches the circuit with the new look, as a viewer's own
+/// appearance update would.
+fn seat_with_look(frame: &TerrainFrame, agent: Uuid, visual_params: Vec<u8>, texture: Vec<u8>) {
+    let feed = frame.new_feed();
+    let link = ViewerLink {
+        feed: Arc::clone(&feed),
+        seeds_sent: Arc::new(AtomicBool::new(false)),
+        circuit_open: Arc::new(AtomicBool::new(true)),
+        look: Arc::new(AvatarLook {
+            // `SceneHelpers.GenerateAgentData`'s two names.
+            first_name: "testfirstname".to_owned(),
+            last_name: "testlastname".to_owned(),
+            title: String::new(),
+            visual_params,
+            texture,
+            height: 1.8,
+            hover: 0.0,
+        }),
+        teleport_flags: 1 << 7,
+        rights: DeleteRights::default(),
+        viewer_god: false,
+    };
+    frame.attach(agent, link).unwrap().blocking_wait().unwrap();
+    login(frame, agent, pose_at([128.0, 128.0, 25.0]));
+    frame
+        .arrive(agent, pose_at([128.0, 128.0, 25.0]), [1.0, 0.0, 0.0])
+        .unwrap()
+        .blocking_wait()
+        .unwrap();
+}
+
 struct SaveAppearanceRun {
     outcome: RegionScriptOutcome,
     notes: Vec<RegionNote>,
@@ -1500,6 +1535,87 @@ fn the_missing_look_answers_the_all_zeros_key_with_no_shout() {
         outfit_names(&frame, owner).len(),
         0,
         "the look-less save stored an outfit"
+    );
+}
+
+#[test]
+fn the_look_past_its_bound_is_refused_before_the_write() {
+    // The store's third growth dimension, and the last one the self-review's
+    // rounds left open: every stored entry owns a copy of the owner's look
+    // (`look_appearance`'s two byte vectors), the pin's own write copies the
+    // whole `AvatarAppearance` per entry (`BotManager.cs` 1610) and reads no
+    // cap on any of it, and the entry cap counts entries and not their bytes.
+    // The NPC doors charge exactly this quantity —
+    // `region.npc-appearance-bytes`, 1 MiB — and this door now charges the
+    // copied look the same way, under its own id and this row's route,
+    // refusing with the all-zeros key the pin answers on its own reason. Both
+    // sides are driven, because a bound that refused everything would pass
+    // the upper half alone.
+    let _lock = crate::parcels::limits_lock();
+    // The documented number as a literal, for the reason the other two
+    // bounds' pins give: the names below derive from the constant.
+    assert_eq!(
+        crate::bot::OUTFIT_APPEARANCE_BYTES,
+        1024 * 1024,
+        "the appearance bound is not the number `docs/LIMITS.md`'s \
+         `region.bot-outfit-appearance-bytes` row documents"
+    );
+
+    let ini = "[Startup]\nphysics = Jolt\n[OSSL]\nOSFunctionThreatLevel = VeryHigh\n";
+    let owner = Uuid::parse_str(SAVE_APPEARANCE_OWNER).expect("the owner");
+    let frame = save_appearance_frame(ini, owner);
+    let before = limit_hits(ferroan_diag::BOT_OUTFIT_APPEARANCE_BYTES);
+
+    // One MiB exactly, the bound: the visual parameters carry all of it and
+    // the texture is empty. Stored and answered, silently.
+    seat_with_look(
+        &frame,
+        owner,
+        vec![0; crate::bot::OUTFIT_APPEARANCE_BYTES],
+        Vec::new(),
+    );
+    let answer = owner_save_appearance_call(&frame, "outfit");
+    assert!(
+        matches!(answer, SceneAnswer::Value(SceneValue::Key(_))),
+        "the bound-length look answered {answer:?}, not a key"
+    );
+    assert_eq!(
+        outfit_names(&frame, owner).len(),
+        1,
+        "the bound-length look stored nothing"
+    );
+    assert_eq!(
+        limit_hits(ferroan_diag::BOT_OUTFIT_APPEARANCE_BYTES),
+        before,
+        "the bound's own look reported"
+    );
+
+    // One byte past: the re-seat carries the look over it, and the write is
+    // refused before it happens — the all-zeros key, the report once, and the
+    // store as it was.
+    seat_with_look(
+        &frame,
+        owner,
+        vec![0; crate::bot::OUTFIT_APPEARANCE_BYTES],
+        vec![0; 1],
+    );
+    match owner_save_appearance_call(&frame, "outfit-2") {
+        SceneAnswer::Value(SceneValue::Key(key)) => assert_eq!(
+            String::from_utf8_lossy(&key),
+            NULL_KEY_TEXT,
+            "the over-bound look answered a key of its own"
+        ),
+        other => panic!("the over-bound look answered {other:?}, not the undelayed all-zeros key"),
+    }
+    assert_eq!(
+        limit_hits(ferroan_diag::BOT_OUTFIT_APPEARANCE_BYTES),
+        before + 1,
+        "the breach reports once"
+    );
+    assert_eq!(
+        outfit_names(&frame, owner),
+        vec!["outfit".to_owned()],
+        "the over-bound write stored an entry"
     );
 }
 

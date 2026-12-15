@@ -193,6 +193,16 @@ pub const BOT_OUTFIT_NAME_BYTES: &str = "region.bot-outfit-name-bytes";
 /// is never refused. Charged before the write, under the route `bot.create` by
 /// the store and `bot.save-appearance` by the two `os*SaveAppearance` doors.
 pub const BOT_OUTFIT_ENTRIES: &str = "region.bot-outfit-entries";
+/// Bytes one stored outfit entry's copied look may carry at the two
+/// `os*SaveAppearance` doors (Q515). Every entry owns a copy of the owner's
+/// look — `BotManager.cs` 1610 copies the whole `AvatarAppearance` per entry
+/// and 1611-1622 keeps every copy — and the entry bound above counts entries
+/// and not their bytes, while the pin reads no cap on any of it. 1 MiB is the
+/// measurement and the value the NPC create door's `region.npc-appearance-bytes`
+/// keeps, the same the avatar service puts on stored appearance rows
+/// (`avatar.row-bytes`). Charged on the copied look's visual-parameter and
+/// baked-texture bytes before the write, under the route `bot.save-appearance`.
+pub const BOT_OUTFIT_APPEARANCE_BYTES: &str = "region.bot-outfit-appearance-bytes";
 /// Waypoints one `SetBotNavigationPoints` call may carry (Q634). The pin reads
 /// no cap: `BotManager.cs` 628 keeps the list as given and the nav poll walks
 /// it (749–837). The parallel travel-mode list (629, read per index at
