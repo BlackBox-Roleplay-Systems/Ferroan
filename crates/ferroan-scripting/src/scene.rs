@@ -289,12 +289,39 @@ pub struct SceneCall {
     pub args: SceneArgs,
 }
 
-/// What the bridge answered: a value, or a refusal whose text stops the
+/// What the bridge answered: a value, a value with the pause and the shout
+/// the pin's body runs inside the call, or a refusal whose text stops the
 /// script the way the pin's kill stops it.
 #[derive(Clone, Debug, PartialEq)]
 pub enum SceneAnswer {
     /// The frame's answer.
     Value(SceneValue),
+    /// The frame's answer with the call's own pause and error shout (Q375's
+    /// notecard reads): `value` the call returns, `sleep_ms` the milliseconds
+    /// the pin's `ScriptSleep` leaves on the script — which replaces the
+    /// wake, so the engine sets the sleep the way `format_invoke`'s answer
+    /// sets it, and zero leaves the script alone — and `shout` the DEBUG_CHANNEL
+    /// text the pin's `ShoutError` runs inside the call, already cut to the
+    /// chat's 1024 bytes with the `"Script error: "` prefix (the pin cuts the
+    /// whole line, `LSLSystemAPI.cs` 657-662 at Pin10). The shim speaks the
+    /// shout first, protected, sets the sleep, then pushes `value` — the
+    /// order the pin's bodies run in. A value without either rides
+    /// [`SceneAnswer::Value`]; every answer this variant carries admits the
+    /// kind its marker names, as [`SceneAnswer::Value`] does. The sleep
+    /// suspends the handler where the pin's does — the engine's interrupt
+    /// yields it at the next checkpoint once the sleep is set, and the
+    /// scheduler resumes it when the wake is served, the readings the pin's
+    /// own harness takes (`Sleeps.cs`'s notecard section ends each handler in
+    /// the pause and reads the script suspended).
+    ValueDelayed {
+        /// The frame's answer.
+        value: SceneValue,
+        /// The milliseconds the call leaves asleep; 0 leaves the script alone.
+        sleep_ms: u32,
+        /// The shout the call runs, cut and prefixed as the pin cuts and
+        /// prefixes it; `None` runs no shout.
+        shout: Option<String>,
+    },
     /// The frame refused the call.
     Failed(Cow<'static, str>),
 }
