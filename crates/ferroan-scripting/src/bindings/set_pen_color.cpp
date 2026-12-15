@@ -68,4 +68,5 @@ int os_set_pen_color(lua_State *L) {
         }
     }
     luaL_error(L, "osSetPenColor takes a colour name or a vector, with an optional alpha");
+    return 0;
 }
