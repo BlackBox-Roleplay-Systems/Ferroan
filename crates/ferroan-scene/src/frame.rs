@@ -21633,6 +21633,10 @@ mod tests {
     use super::*;
     use crate::height::Heightmap;
     use crate::motion::{CONTROL_AT_POS, CONTROL_FLY};
+    use crate::parcels::ownership::tests::{
+        Fixture, Row, actor_of, context_from, deed_group_of, fixture, parcel_from,
+        uuid as fixture_uuid,
+    };
     use crate::region_start::INV_TYPE_LSL;
     use crate::terse::ViewerUpdate;
     use crate::walk::AVATAR_SIZE_Z;
@@ -42881,6 +42885,312 @@ mod tests {
                 (0..4).collect::<Vec<_>>(),
                 "the overlay reaches every client"
             );
+        }
+    }
+
+    /// The keyed `<integer>` a parcel element carries; the encoder writes a
+    /// zero as the empty `<integer />` (`properties.rs`).
+    fn keyed_integer(text: &str, key: &str) -> Option<i32> {
+        let marker = format!("<key>{key}</key>");
+        let rest = text.find(&marker)? + marker.len();
+        let rest = &text[rest..];
+        if rest.starts_with("<integer />") {
+            return Some(0);
+        }
+        let rest = rest.strip_prefix("<integer>")?;
+        let end = rest.find("</integer>")?;
+        rest[..end].parse().ok()
+    }
+
+    /// The keyed `<boolean>` a parcel element carries, `1` or `0`.
+    fn keyed_boolean(text: &str, key: &str) -> Option<bool> {
+        let marker = format!("<key>{key}</key>");
+        let rest = text.find(&marker)? + marker.len();
+        let rest = &text[rest..];
+        let rest = rest.strip_prefix("<boolean>")?;
+        let end = rest.find("</boolean>")?;
+        match &rest[..end] {
+            "1" => Some(true),
+            "0" => Some(false),
+            _ => None,
+        }
+    }
+
+    /// The (sequence, snap-selection) pair one ownership element carries.
+    fn element_seq_snap(element: &[u8]) -> (i32, bool) {
+        let text = String::from_utf8(element.to_vec()).expect("the element is XML text");
+        let sequence = keyed_integer(&text, "SequenceID")
+            .unwrap_or_else(|| panic!("the element carries SequenceID: {text}"));
+        let snap = keyed_boolean(&text, "SnapSelection")
+            .unwrap_or_else(|| panic!("the element carries SnapSelection: {text}"));
+        (sequence, snap)
+    }
+
+    /// Seat a child under a seated root, the way `Request::ViewChild` does.
+    fn seat_child(scene: &mut Scene, child: Uuid, owner: Uuid) {
+        let (reply, _answer) = oneshot::channel();
+        assert!(answer(
+            Request::ViewChild {
+                agent: child,
+                pose: pose_at([6.0, 2.0, 30.0]),
+                owner,
+                reply,
+            },
+            scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+    }
+
+    /// Every recorded audience walk (Q746): the fixture's cases replayed
+    /// through the real handlers, with what `send_ownership_update` emits
+    /// compared against `fixtures/parcel-ownership/observations.json` instead
+    /// of against sequences the test seeded. Each case gets a fresh scene: the
+    /// case's stored parcel on a cover map at the fixture's local id, the
+    /// estate and the administrator rule the case's input derives, the
+    /// actor's group powers in the viewer's rights, and the four audience
+    /// members opened in the walk's order — actor, witness, ghost, child —
+    /// with the actor seated per `actorPresence`: a root over the parcel, a
+    /// child under the ghost, or nobody at all. The parcel's clock is primed
+    /// to the fixture's `primedSequence` the way the oracle primed
+    /// `m_lastSeqId`, then the operation runs through `apply` and every
+    /// audience's properties pairs and overlay sequences are compared.
+    ///
+    /// The stored-parcel facts and the gate answers stay
+    /// `every_case_matches_the_pin`'s; this test owns the send path. The
+    /// recording's `currentParcelUuid` is compared against nothing — the
+    /// re-stamp is the gap `docs/found/Q746.md` records.
+    #[tokio::test]
+    async fn every_recorded_audience_walk_matches_the_pin() {
+        let fx = fixture();
+        assert!(
+            fx.cases.len() >= 37,
+            "the fixture carries {} cases",
+            fx.cases.len()
+        );
+        for row in &fx.cases {
+            replay_case(&fx, row);
+        }
+    }
+
+    /// One case: materialize the scene, seat the walk, prime the clock,
+    /// apply the operation and compare what every audience member heard.
+    fn replay_case(fx: &Fixture, row: &Row) {
+        let case = &row.observed.id;
+        assert_eq!(case, &row.input.id, "the row's two halves agree");
+        let users = &fx.users;
+        let before = &row.observed.before;
+        let actor = actor_of(users, &row.input);
+        let derived = context_from(users, &row.input, before, actor);
+
+        // The map: the case's stored parcel at the fixture's local id over
+        // the whole 256 m region the fixture's region size names, with the
+        // estate and the administrator rule the case derives. The cover
+        // map's single parcel is at local id 1, the fixture's, and the
+        // replaced map keeps the estate row shared.
+        let map = crate::parcels::ParcelMap::test_cover(Uuid::nil(), 0);
+        let parcel = parcel_from(before, fx.seeded_claim);
+        let updated = map
+            .replaced(parcel.local_id, parcel)
+            .expect("the cover parcel");
+        let managers = if row.input.estate_managers {
+            vec![fixture_uuid(&users.manager)]
+        } else {
+            Vec::new()
+        };
+        updated.set_estate(Some(fixture_uuid(&users.estate_owner)), managers, false);
+        let administrator = derived.administrator;
+        let acting = actor;
+        updated.set_administrator(Arc::new(move |agent| administrator && agent == acting));
+        let mut scene = scene_with(&Arc::new(updated));
+        scene.permission_mode = derived.permissions;
+
+        let witness = fixture_uuid(&users.witness);
+        let ghost = fixture_uuid(&users.ghost);
+        let child = fixture_uuid(&users.child_agent);
+        let sent = record_parcels_by_agent(&mut scene);
+        let mut feeds: HashMap<Uuid, Arc<ViewerFeed>> = HashMap::new();
+        // The audience opens in the walk's order. The actor with no presence
+        // is no client at all and opens nothing.
+        if row.input.actor_presence != "none" {
+            let teleport = if row.input.actor_presence == "child" {
+                0
+            } else {
+                1 << 7
+            };
+            let (feed, _) = open_viewer_flags(&mut scene, actor, true, teleport);
+            feeds.insert(actor, feed);
+        }
+        let (feed, _) = open_viewer_flags(&mut scene, witness, true, 1 << 7);
+        feeds.insert(witness, feed);
+        let (feed, _) = open_viewer_flags(&mut scene, ghost, true, 1 << 7);
+        feeds.insert(ghost, feed);
+        let (feed, _) = open_viewer_flags(&mut scene, child, true, 0);
+        feeds.insert(child, feed);
+
+        // The seating: the ghost first, the children's owner — the root over
+        // no parcel the recording names, out of the region, where
+        // `contains_point` answers false for every parcel. The actor per the
+        // case, and the witness a root over the parcel.
+        arrive_in(&mut scene, ghost, [-56.0, 128.0, 25.0]);
+        match row.input.actor_presence.as_str() {
+            "root" => arrive_in(&mut scene, actor, [6.0, 2.0, 30.0]),
+            "child" => seat_child(&mut scene, actor, ghost),
+            "none" => {}
+            other => panic!("{case}: unknown actor presence {other}"),
+        }
+        arrive_in(&mut scene, witness, [10.0, 6.0, 30.0]);
+        seat_child(&mut scene, child, ghost);
+
+        // The groups proxy answers the actor's membership in the parcel's own
+        // group and nothing else, and no groups module registered answers no
+        // membership at all; the handler reads the rights its viewer carries.
+        if row.input.member
+            && !row.input.no_groups_module
+            && let Some(viewer) = scene.viewers.get_mut(&actor)
+        {
+            viewer
+                .link
+                .rights
+                .groups
+                .insert(fixture_uuid(&before.group_id), row.input.powers);
+        }
+
+        // The pin's clock: the oracle primed `m_lastSeqId` to the fixture's
+        // `primedSequence` before every case; the frame's land clock takes
+        // the same first value through a properties request over the parcel.
+        let (reply, _answer) = oneshot::channel();
+        assert!(answer(
+            Request::ParcelProperties {
+                agent: witness,
+                query: crate::parcels::PropertiesRequest {
+                    west: 0.0,
+                    south: 0.0,
+                    east: 8.0,
+                    north: 4.0,
+                    sequence_id: fx.primed_sequence,
+                    snap_selection: false,
+                },
+                reply,
+            },
+            &mut scene,
+            None,
+            &[],
+            0,
+            no_physics(),
+            None,
+        ));
+        sent.lock().unwrap().clear();
+        for feed in feeds.values() {
+            let _ = feed.take_avatar_packets(usize::MAX);
+        }
+
+        let local_id = before.local_id;
+        match row.input.op.as_str() {
+            "abandon" => apply(
+                Inbound::ParcelRelease {
+                    agent: actor,
+                    local_id,
+                },
+                &mut scene,
+            ),
+            "reclaim" => apply(
+                Inbound::ParcelReclaim {
+                    agent: actor,
+                    local_id,
+                },
+                &mut scene,
+            ),
+            "deed" => apply(
+                Inbound::ParcelDeedToGroup {
+                    agent: actor,
+                    local_id,
+                    group_id: deed_group_of(users, &row.input, before),
+                },
+                &mut scene,
+            ),
+            other => panic!("{case}: unknown op {other}"),
+        }
+
+        let mut tags: Vec<&str> = row
+            .observed
+            .audiences
+            .iter()
+            .map(|audience| audience.tag.as_str())
+            .collect();
+        tags.sort_unstable();
+        assert_eq!(
+            tags,
+            ["actor", "child", "ghost", "witness"],
+            "{case}: the walk recorded four audience members"
+        );
+
+        let queued = sent.lock().unwrap();
+        for audience in &row.observed.audiences {
+            let expected = match audience.tag.as_str() {
+                "actor" => actor,
+                "witness" => witness,
+                "ghost" => ghost,
+                // The tag set is pinned above, so only the child remains.
+                _ => child,
+            };
+            let agent = fixture_uuid(&audience.agent_id);
+            assert_eq!(
+                agent, expected,
+                "{case}: the {} audience member",
+                audience.tag
+            );
+            // The properties pairs the elements carried, in the walk's order.
+            let heard: Vec<(i32, bool)> = queued
+                .iter()
+                .filter(|(to, _)| *to == agent)
+                .map(|(_, element)| element_seq_snap(element))
+                .collect();
+            let recorded: Vec<(i32, bool)> = audience
+                .properties
+                .iter()
+                .map(|entry| (entry.sequence_id, entry.snap_selection))
+                .collect();
+            assert_eq!(
+                heard, recorded,
+                "{case}: the {} heard the recorded properties",
+                audience.tag
+            );
+            // The overlay chunks the feed received.
+            match feeds.get(&agent) {
+                Some(feed) => {
+                    let chunks = overlays(feed);
+                    assert_eq!(
+                        chunks.len(),
+                        audience.overlays,
+                        "{case}: the {} overlay count",
+                        audience.tag
+                    );
+                    assert_eq!(
+                        chunk_sequences(&chunks),
+                        audience.overlay_sequences,
+                        "{case}: the {} overlay sequences",
+                        audience.tag
+                    );
+                }
+                // The actor with no presence is no client: the walk recorded
+                // it hearing nothing at all.
+                None => {
+                    assert_eq!(
+                        audience.overlays, 0,
+                        "{case}: the presence-less {} recorded an overlay",
+                        audience.tag
+                    );
+                    assert!(
+                        audience.overlay_sequences.is_empty(),
+                        "{case}: the presence-less {} recorded overlay sequences",
+                        audience.tag
+                    );
+                }
+            }
         }
     }
 

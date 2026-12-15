@@ -296,7 +296,7 @@ pub fn deed(current: &Parcel, ctx: &OwnershipContext<'_>, group: Uuid) -> Option
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::collections::HashMap;
 
@@ -724,10 +724,12 @@ mod tests {
 
     // The fixture-driven run. `fixtures/parcel-ownership/observations.json`
     // records what the pinned handlers stored, stamped and answered for each
-    // input (`cargo xtask parcel-ownership generate` at the row's pin); the
-    // audience records the file carries are the send-path evidence the
-    // hand-written frame tests assert, and this suite reads the stored
-    // parcel, the claim and the gate answers only.
+    // input (`cargo xtask parcel-ownership generate` at the row's pin). This
+    // suite reads the stored parcel, the claim and the gate answers; the
+    // audience records the file carries — each case's walk, with the
+    // sequences and overlay chunks the pin's send path delivered — are
+    // replayed by the frame test `every_recorded_audience_walk_matches_the_pin`,
+    // which shares the parsing and the derivation below with it.
 
     use serde::Deserialize;
     use std::path::Path;
@@ -738,37 +740,47 @@ mod tests {
             .join("../../fixtures/parcel-ownership/observations.json")
     }
 
-    fn fixture() -> Fixture {
+    pub(crate) fn fixture() -> Fixture {
         let text = std::fs::read_to_string(fixture_path()).expect("the fixture reads");
         serde_json::from_str(&text).expect("the fixture parses")
     }
 
     #[derive(Deserialize)]
-    struct Fixture {
+    pub(crate) struct Fixture {
+        /// The sequence clock the oracle primed `m_lastSeqId` to before every
+        /// case; the frame replay primes the parcel's land clock with it.
+        #[serde(rename = "primedSequence")]
+        pub(crate) primed_sequence: i32,
         #[serde(rename = "seededClaim")]
-        seeded_claim: i32,
-        users: Users,
-        cases: Vec<Row>,
+        pub(crate) seeded_claim: i32,
+        pub(crate) users: Users,
+        pub(crate) cases: Vec<Row>,
     }
 
     #[derive(Deserialize)]
-    struct Users {
+    pub(crate) struct Users {
         #[serde(rename = "estateOwner")]
-        estate_owner: String,
-        manager: String,
+        pub(crate) estate_owner: String,
+        pub(crate) manager: String,
         #[serde(rename = "parcelOwner")]
-        parcel_owner: String,
-        stranger: String,
+        pub(crate) parcel_owner: String,
+        pub(crate) stranger: String,
+        /// The fixture's three fixed audience members besides the actor: the
+        /// root over the parcel, the root over no parcel and the child.
+        pub(crate) witness: String,
+        pub(crate) ghost: String,
+        #[serde(rename = "childAgent")]
+        pub(crate) child_agent: String,
         #[serde(rename = "parcelGroup")]
-        parcel_group: String,
+        pub(crate) parcel_group: String,
         #[serde(rename = "otherGroup")]
-        other_group: String,
+        pub(crate) other_group: String,
     }
 
     #[derive(Deserialize)]
-    struct Row {
-        input: Input,
-        observed: Observed,
+    pub(crate) struct Row {
+        pub(crate) input: Input,
+        pub(crate) observed: Observed,
     }
 
     /// The case fields this suite reads. The stored parcel's own fields reach
@@ -777,22 +789,22 @@ mod tests {
     /// date stays out of the record (the stamp is volatile) and comes from the
     /// fixture's seed instead.
     #[derive(Deserialize)]
-    struct Input {
-        id: String,
-        op: String,
-        actor: String,
-        member: bool,
-        powers: u64,
+    pub(crate) struct Input {
+        pub(crate) id: String,
+        pub(crate) op: String,
+        pub(crate) actor: String,
+        pub(crate) member: bool,
+        pub(crate) powers: u64,
         #[serde(rename = "userLevel")]
         user_level: i32,
         #[serde(rename = "deedGroup")]
-        deed_group: Option<String>,
+        pub(crate) deed_group: Option<String>,
         #[serde(rename = "actorPresence")]
-        actor_presence: String,
+        pub(crate) actor_presence: String,
         #[serde(rename = "estateManagers")]
-        estate_managers: bool,
+        pub(crate) estate_managers: bool,
         #[serde(rename = "noGroupsModule")]
-        no_groups_module: bool,
+        pub(crate) no_groups_module: bool,
         #[serde(rename = "noPermissionsModule")]
         no_permissions_module: bool,
         settings: Option<Settings>,
@@ -828,14 +840,44 @@ mod tests {
     }
 
     #[derive(Deserialize)]
-    struct Observed {
-        id: String,
+    pub(crate) struct Observed {
+        pub(crate) id: String,
         stored: bool,
         #[serde(rename = "storedLocalId")]
         stored_local_id: i32,
         claim: Claim,
-        before: LandRecord,
+        pub(crate) before: LandRecord,
         after: Option<LandRecord>,
+        pub(crate) audiences: Vec<Audience>,
+    }
+
+    /// One audience member the oracle's walk recorded (Q746): the
+    /// (sequence, snap) pair of every properties element the pin's send path
+    /// delivered to this client, and the overlay chunks it received. The
+    /// recording's `kind` and `seated` fields ride in the pair the client
+    /// heard — a root over the parcel at the primed sequence with the snap
+    /// flag, every other presence at -10000 — and the `currentParcelUuid`
+    /// stamp is compared against nothing: the re-stamp is the gap
+    /// `docs/found/Q746.md` records, which `ParcelCrossCheck` answers with no
+    /// packet.
+    #[derive(Deserialize)]
+    pub(crate) struct Audience {
+        pub(crate) tag: String,
+        #[serde(rename = "agentId")]
+        pub(crate) agent_id: String,
+        pub(crate) properties: Vec<RecordedProperties>,
+        pub(crate) overlays: usize,
+        #[serde(rename = "overlaySequences")]
+        pub(crate) overlay_sequences: Vec<i32>,
+    }
+
+    /// One recorded properties element's comparable pair.
+    #[derive(Deserialize)]
+    pub(crate) struct RecordedProperties {
+        #[serde(rename = "sequenceId")]
+        pub(crate) sequence_id: i32,
+        #[serde(rename = "snapSelection")]
+        pub(crate) snap_selection: bool,
     }
 
     #[derive(Deserialize)]
@@ -846,9 +888,9 @@ mod tests {
 
     /// One `LandData` as the oracle's `Record` wrote it, before and after.
     #[derive(Deserialize)]
-    struct LandRecord {
+    pub(crate) struct LandRecord {
         #[serde(rename = "localId")]
-        local_id: i32,
+        pub(crate) local_id: i32,
         #[serde(rename = "globalId")]
         global_id: String,
         name: String,
@@ -856,7 +898,7 @@ mod tests {
         #[serde(rename = "ownerId")]
         owner_id: String,
         #[serde(rename = "groupId")]
-        group_id: String,
+        pub(crate) group_id: String,
         #[serde(rename = "isGroupOwned")]
         is_group_owned: bool,
         flags: u32,
@@ -872,7 +914,7 @@ mod tests {
         group_av_sounds: bool,
     }
 
-    fn uuid(text: &str) -> Uuid {
+    pub(crate) fn uuid(text: &str) -> Uuid {
         text.parse()
             .unwrap_or_else(|error| panic!("the fixture's {text} parses: {error}"))
     }
@@ -881,7 +923,7 @@ mod tests {
     /// handler ran. The fields the record does not carry take neutral values:
     /// the three handlers read and write none of them, and the comparison
     /// covers none of them. The claim date is the fixture's seed.
-    fn parcel_from(record: &LandRecord, seeded_claim: i32) -> Parcel {
+    pub(crate) fn parcel_from(record: &LandRecord, seeded_claim: i32) -> Parcel {
         Parcel {
             id: uuid(&record.global_id),
             local_id: record.local_id,
@@ -930,16 +972,23 @@ mod tests {
     }
 
     /// The region's answers for one case, derived the way the pin's module
-    /// derives them.
-    struct CaseContext {
+    /// derives them. The frame replay reads `administrator` and `permissions`
+    /// to materialize the scene's own rules; the rest feed
+    /// [`ownership_context`] and the gates.
+    pub(crate) struct CaseContext {
         memberships: Box<dyn Fn(Uuid) -> Option<u64>>,
-        administrator: bool,
+        pub(crate) administrator: bool,
         estate_staff: bool,
         present: bool,
-        permissions: PermissionMode,
+        pub(crate) permissions: PermissionMode,
     }
 
-    fn context_from(users: &Users, input: &Input, before: &LandRecord, actor: Uuid) -> CaseContext {
+    pub(crate) fn context_from(
+        users: &Users,
+        input: &Input,
+        before: &LandRecord,
+        actor: Uuid,
+    ) -> CaseContext {
         let member = input.member;
         let powers = input.powers;
         // The groups proxy answers a membership for the actor in the parcel's
@@ -1020,7 +1069,7 @@ mod tests {
     /// The deed's target group, mirroring the oracle's `DeedGroupOf`: null
     /// deeds to the parcel's own group, the literals name Zero and the other
     /// group.
-    fn deed_group_of(users: &Users, input: &Input, before: &LandRecord) -> Uuid {
+    pub(crate) fn deed_group_of(users: &Users, input: &Input, before: &LandRecord) -> Uuid {
         match input.deed_group.as_deref() {
             None => uuid(&before.group_id),
             Some("zero") => Uuid::nil(),
@@ -1048,18 +1097,25 @@ mod tests {
         }
     }
 
-    fn check_case(fixture: &Fixture, row: &Row) {
-        let case = &row.input.id;
-        assert_eq!(case, &row.observed.id, "the row's two halves agree");
-        let users = &fixture.users;
-        let actor = match row.input.actor.as_str() {
+    /// The case's acting avatar, keyed from the fixture's user table the way
+    /// the oracle keyed it: `admin` and `member` act as the stranger account,
+    /// their settings and powers differing.
+    pub(crate) fn actor_of(users: &Users, input: &Input) -> Uuid {
+        match input.actor.as_str() {
             "owner" => uuid(&users.parcel_owner),
             "estate-owner" => uuid(&users.estate_owner),
             "manager" => uuid(&users.manager),
             "stranger" | "admin" | "member" => uuid(&users.stranger),
             "group" => uuid(&users.parcel_group),
-            other => panic!("{case}: unknown actor {other}"),
-        };
+            other => panic!("{}: unknown actor {other}", input.id),
+        }
+    }
+
+    fn check_case(fixture: &Fixture, row: &Row) {
+        let case = &row.input.id;
+        assert_eq!(case, &row.observed.id, "the row's two halves agree");
+        let users = &fixture.users;
+        let actor = actor_of(users, &row.input);
         let current = parcel_from(&row.observed.before, fixture.seeded_claim);
         let derived = context_from(users, &row.input, &row.observed.before, actor);
         let ctx = ownership_context(&derived, actor, uuid(&users.estate_owner));
