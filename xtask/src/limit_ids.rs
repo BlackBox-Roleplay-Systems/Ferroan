@@ -219,4 +219,96 @@ mod tests {
         // The real invariant: `check` passes on this tree.
         assert!(check(&crate::repo_root()));
     }
+
+    /// A scratch tree under the system temporary directory, removed when dropped.
+    struct Fixture(std::path::PathBuf);
+
+    impl Fixture {
+        fn new(name: &str) -> Self {
+            let dir =
+                std::env::temp_dir().join(format!("ferroan-limit-ids-{}-{name}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).expect("create fixture directory");
+            Fixture(dir)
+        }
+
+        fn write(&self, path: &str, text: &str) {
+            let path = self.0.join(path);
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).expect("create fixture subdirectory");
+            }
+            std::fs::write(path, text).expect("write fixture file");
+        }
+
+        fn write_empty_dir(&self, path: &str) {
+            std::fs::create_dir_all(self.0.join(path)).expect("create fixture directory");
+        }
+
+        fn remove_file(&self, path: &str) {
+            std::fs::remove_file(self.0.join(path)).expect("remove fixture file");
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn entry(id: &str) -> String {
+        format!("# `{id}`\n\n| id | value |\n| --- | --- |\n| `{id}` | 1 |\n")
+    }
+
+    /// The tree every fixture starts from: two catalog ids, both named from a
+    /// Rust file outside ferroan-diag, each holding its own entry file.
+    fn fixture(name: &str) -> Fixture {
+        let fx = Fixture::new(name);
+        fx.write(
+            "crates/ferroan-diag/src/catalog.rs",
+            "pub const AAA: &str = \"tmp.aaa\";\npub const BBB: &str = \"tmp.bbb\";\n",
+        );
+        fx.write(
+            "crates/ferroan-other/src/lib.rs",
+            "pub fn pair(aaa: AAA, bbb: BBB) -> (usize, usize) { (0, 0) }\n",
+        );
+        fx.write("docs/limits/tmp.aaa.md", &entry("tmp.aaa"));
+        fx.write("docs/limits/tmp.bbb.md", &entry("tmp.bbb"));
+        fx
+    }
+
+    #[test]
+    fn the_check_rejects_each_malformation() {
+        // Each fixture below carries one malformation of the tree above, and
+        // every one of them must fail: dropping a `problems.push` branch from
+        // `check` turns its case green and fails this test.
+        let ok = fixture("ok");
+        assert!(check(&ok.0), "the plain fixture tree passes");
+
+        let missing = fixture("missing");
+        missing.remove_file("docs/limits/tmp.bbb.md");
+        assert!(!check(&missing.0), "a catalog id with no entry file passes");
+
+        let stale = fixture("stale");
+        stale.write("docs/limits/tmp.stale.md", &entry("tmp.stale"));
+        assert!(!check(&stale.0), "an entry file for an uncatalogued id passes");
+
+        let wrong_id = fixture("wrong-id");
+        wrong_id.write(
+            "docs/limits/tmp.aaa.md",
+            "# `tmp.zzz`\n\n| id | value |\n| --- | --- |\n| `tmp.zzz` | 1 |\n",
+        );
+        assert!(!check(&wrong_id.0), "an entry file holding another id passes");
+
+        let not_md = fixture("not-md");
+        not_md.write("docs/limits/notes.txt", "notes\n");
+        assert!(!check(&not_md.0), "a stale non-Markdown file passes");
+
+        let directory = fixture("directory");
+        directory.write_empty_dir("docs/limits/sub");
+        assert!(!check(&directory.0), "a directory in the folder passes");
+
+        let no_call_site = fixture("no-call-site");
+        no_call_site.write("crates/ferroan-other/src/lib.rs", "pub fn pair() -> usize { 0 }\n");
+        assert!(!check(&no_call_site.0), "a const with no call site passes");
+    }
 }
