@@ -930,15 +930,15 @@ fn the_forward_reaches_a_worker_only_for_a_physical_root() {
         "the forwards are not the calls the pin hands PhysActor"
     );
 
-    // The read answers the word the store holds and forwards nothing: a read
-    // is not a command.
-    let store = frame
-        .part_vehicle(physical_local)
-        .unwrap()
-        .blocking_wait()
-        .unwrap()
-        .flatten()
-        .expect("the physical root holds a store after six calls");
+    // The read answers the word the two flag calls left and forwards nothing: a
+    // read is not a command. The expected figure is the pin's arithmetic and
+    // not the store this test just wrote, so a read that answered another field
+    // of the same record fails here too. A car's row ORs NO_DEFLECTION_UP (1),
+    // LIMIT_ROLL_ONLY (2), HOVER_UP_ONLY (32) and LIMIT_MOTOR_UP (64) onto the
+    // none row's 0 for 99 (`VehicleFlag`, `VehicleConstants.cs` 165-172, and
+    // the recording's car cases carry the same word); `llSetVehicleFlags(97)`
+    // ORs 64|32|1 into it and changes nothing; and `llRemoveVehicleFlags(1)`
+    // clears bit 0 for 98 (`SOPVehicle.ProcessVehicleFlags`, 340-350).
     let answer = vehicle_call(
         &frame,
         physical_local,
@@ -947,7 +947,7 @@ fn the_forward_reaches_a_worker_only_for_a_physical_root() {
     );
     assert_eq!(
         answer,
-        SceneAnswer::Value(SceneValue::Int(store.flags)),
+        SceneAnswer::Value(SceneValue::Int(98)),
         "llGetVehicleFlags did not read back the word the two flag calls left"
     );
     assert_eq!(
