@@ -203,6 +203,13 @@ pub struct RegionConfig {
     pub estate_kind: Option<ferroan_scene::ObjectStoreKind>,
     pub handshake: HandshakeConfig,
     pub circuit_timing: CircuitTiming,
+    /// `[ClientStack.LindenCaps]` `Cap_EnvironmentSettings`, the gate
+    /// `EnvironmentModule.Initialise` (76-92) reads: `None` when the section
+    /// is absent — the module returns without a log line — and otherwise the
+    /// key's value, the empty string when the key is absent, the pin's
+    /// `GetString` default at 83. The module enables only on `localhost`;
+    /// the shipped `RegionServerDefaults.ini` 926 sets it.
+    pub environment_settings_cap: Option<String>,
     /// `[ClientStack.LindenUDP]` client and scene throttle caps.
     pub circuit_throttle: CircuitThrottle,
     /// Deadline for ViaLogin circuits which have not opened a viewer connection.
@@ -717,6 +724,7 @@ impl RegionConfig {
             handshake,
             circuit_timing: circuit_timing(server)?,
             circuit_throttle: circuit_throttle(server)?,
+            environment_settings_cap: environment_settings_cap(server),
             login_connect_wait: login_connect_wait(server)?,
             fly_slow: boolean(server, "Startup", "enableflyslow")?,
             allow_god_functions: allow_god_functions(server)?,
@@ -1103,6 +1111,26 @@ fn circuit_throttle(config: &Config) -> Result<CircuitThrottle, RegionConfigErro
         client_max_bps,
         scene_max_bps,
     })
+}
+
+/// `[ClientStack.LindenCaps]` `Cap_EnvironmentSettings`, the gate
+/// `EnvironmentModule.Initialise` (76-92) reads: `None` without the section —
+/// the pin's `source.Configs[...]` answers null and the module returns with
+/// no log line — and otherwise the key's value, `""` without the key, the
+/// `GetString` default at 83. The section name is case-sensitive here as
+/// everywhere in this reader; the shipped `RegionServerDefaults.ini` 926
+/// carries the section with the key set to `localhost`.
+fn environment_settings_cap(config: &Config) -> Option<String> {
+    const SECTION: &str = "ClientStack.LindenCaps";
+    if !config.section_names().any(|name| name == SECTION) {
+        return None;
+    }
+    Some(
+        config
+            .get(SECTION, "Cap_EnvironmentSettings")
+            .unwrap_or("")
+            .to_owned(),
+    )
 }
 
 /// `RegionInfo` reads `MaxPrims` from the region section. Absent keeps 15,000.
