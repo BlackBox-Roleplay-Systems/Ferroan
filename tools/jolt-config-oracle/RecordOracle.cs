@@ -305,6 +305,9 @@ static partial class RecordOracle
         manifest.Append("shape-type").Append('\n');
         manifest.Append("push-box").Append('\n');
         manifest.Append("push-scale").Append('\n');
+        // Q109b (P3.13a2): the marker after the bind — the open table's query
+        // marker and the full table's refusal, the backend driven directly.
+        manifest.Append("avatar-marker").Append('\n');
         File.WriteAllText(Path.Combine(directory, "manifest.txt"), manifest.ToString());
         string caseDir = Path.Combine(directory, ScenarioName);
         Directory.CreateDirectory(caseDir);
@@ -510,6 +513,9 @@ static partial class RecordOracle
         string pushScale = PushScaleText();
         RejectMachinePaths(pushScale, reference);
         File.WriteAllText(Path.Combine(directory, "push-scale.txt"), pushScale);
+        string avatarMarker = AvatarMarkerText();
+        RejectMachinePaths(avatarMarker, reference);
+        File.WriteAllText(Path.Combine(directory, "avatar-marker.txt"), avatarMarker);
     }
 
 
