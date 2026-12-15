@@ -155,7 +155,11 @@ the arithmetic and the disk cannot drift apart without the generation failing.
 `connect-string` is what the pin's `Data Source={dbPath}` (172) does to the
 characters a configured `DatabaseFile` can carry, measured through the compiled
 pin's own `Initialize` and not through a probe of the engine. Six names, each a
-sub-run over its own ini, and each carrying ten keys under its own label. The four
+sub-run over its own ini, and each carrying eleven keys under its own label —
+`<label>_section_text` among them, the whole section handed Nini, escaped the
+way the six configuration scenarios escape theirs, so a consumer replays the
+input the pin saw instead of rebuilding one that happens to agree with it.
+The four
 that read literally — `bots?v2.db`, `50%2Ff.db`, `bots#v2.db` and `50%off.db` —
 each record `file_created true`, `stray 0` and the pin's 159–160 initialised line,
 so the base name is one the pin really opened and nothing else appeared beside it;

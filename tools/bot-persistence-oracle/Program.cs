@@ -780,6 +780,11 @@ static class BotPersistenceOracle
                 string.Equals(resolved, configured, StringComparison.Ordinal),
                 $"Nini handed the manager {resolved ?? "<null>"} for the ini text {iniText}, not {configured}");
             lines.Value(label + "_ini_text", Escape(iniText));
+            // The whole section this sub-run handed Nini, escaped the way the six
+            // configuration scenarios escape theirs, so a consumer replays the
+            // input the pin actually saw instead of rebuilding one that happens
+            // to agree with it.
+            lines.Value(label + "_section_text", Escape(section));
             lines.Value(label + "_configured", resolved);
             lines.Flag(label + "_enabled", rig.Enabled);
             lines.Flag(label + "_initialized", rig.Initialized);

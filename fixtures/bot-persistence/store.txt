@@ -138,6 +138,7 @@ trailingsep_dirname data
 trailingsep_filename _00000632-0000-4000-8000-000000a00001
 scenario connect-string
 question_ini_text bots?v2.db
+question_section_text [BotPersistence]\n    Enabled = true\n    DatabaseFile = bots?v2.db\n
 question_configured bots?v2.db
 question_enabled true
 question_initialized true
@@ -148,6 +149,7 @@ question_log_messages 1
 question_log_is_initialized true
 question_log_is_initialize_failure false
 percent_ini_text 50%2Ff.db
+percent_section_text [BotPersistence]\n    Enabled = true\n    DatabaseFile = 50%2Ff.db\n
 percent_configured 50%2Ff.db
 percent_enabled true
 percent_initialized true
@@ -158,6 +160,7 @@ percent_log_messages 1
 percent_log_is_initialized true
 percent_log_is_initialize_failure false
 hash_ini_text bots#v2.db
+hash_section_text [BotPersistence]\n    Enabled = true\n    DatabaseFile = bots#v2.db\n
 hash_configured bots#v2.db
 hash_enabled true
 hash_initialized true
@@ -168,6 +171,7 @@ hash_log_messages 1
 hash_log_is_initialized true
 hash_log_is_initialize_failure false
 badescape_ini_text 50%off.db
+badescape_section_text [BotPersistence]\n    Enabled = true\n    DatabaseFile = 50%off.db\n
 badescape_configured 50%off.db
 badescape_enabled true
 badescape_initialized true
@@ -178,6 +182,7 @@ badescape_log_messages 1
 badescape_log_is_initialized true
 badescape_log_is_initialize_failure false
 semicolon_ini_text bots;x.db
+semicolon_section_text [BotPersistence]\n    Enabled = true\n    DatabaseFile = bots;x.db\n
 semicolon_configured bots
 semicolon_enabled true
 semicolon_initialized true
@@ -188,6 +193,7 @@ semicolon_log_messages 1
 semicolon_log_is_initialized true
 semicolon_log_is_initialize_failure false
 quotedsemicolon_ini_text "bots;x.db"
+quotedsemicolon_section_text [BotPersistence]\n    Enabled = true\n    DatabaseFile = "bots;x.db"\n
 quotedsemicolon_configured bots;x.db
 quotedsemicolon_enabled false
 quotedsemicolon_initialized false

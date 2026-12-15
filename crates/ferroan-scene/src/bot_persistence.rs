@@ -487,7 +487,9 @@ pub enum BotPersistenceError {
     /// `"bots;x.db"` is recorded in `fixtures/bot-persistence/store.txt`'s
     /// `connect-string` scenario; [D254](../../../docs/DECISIONS.md) records the
     /// measurement and the one name this refusal is wider than.
-    #[error("bot persistence database {path}: the path carries ';' which the pin's Data Source= cannot carry")]
+    #[error(
+        "bot persistence database {path}: the path carries ';' which the pin's Data Source= cannot carry"
+    )]
     SeparatorInDatabasePath {
         /// The file the pin would have built (146–152) and refused to open.
         path: PathBuf,
@@ -1723,7 +1725,11 @@ mod tests {
             "the pin logged no failure line, so its catch did not run"
         );
         assert!(
-            !recorded_bool(&table, "connect-string", "quotedsemicolon_log_is_initialized"),
+            !recorded_bool(
+                &table,
+                "connect-string",
+                "quotedsemicolon_log_is_initialized"
+            ),
             "the pin logged an initialised line for a name it refused"
         );
         let dir = ferroan_testkit::TempDir::new("ferroan-bot-persistence-semicolon");

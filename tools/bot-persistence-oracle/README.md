@@ -206,8 +206,10 @@ happens to agree with it.
   create the literal file they name; `"bots;x.db"`, quoted so the `;` survives
   Nini's comment rule, which throws in the connection-string parse and leaves
   persistence off; and `bots;x.db` unquoted, which never reaches the path because
-  Nini cuts the value at the `;`. Each carries ten keys under its own label —
-  `<label>_ini_text`, the text handed Nini; `<label>_configured`, the
+  Nini cuts the value at the `;`. Each carries eleven keys under its own label
+  — `<label>_ini_text`, the text handed Nini; `<label>_section_text`, the whole
+  section, escaped the way the six configuration scenarios escape theirs; and
+  `<label>_configured`, the
   manager's own `m_databasePath`, cross-checked against what this file expected
   at generation time; `<label>_enabled` and `<label>_initialized`;
   `<label>_file_created`, a literal `File.Exists` over the path 147–152 builds and

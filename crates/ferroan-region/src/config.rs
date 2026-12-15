@@ -2392,32 +2392,18 @@ mod tests {
         value.replace("\\n", "\n").replace("\\t", "\t")
     }
 
-    /// Q632's closing comparison for the section: every verdict the pinned
-    /// `BotPersistenceManager.Initialize` recorded in
-    /// `fixtures/bot-persistence/store.txt` is reproduced by the resolver, on the
-    /// section text that scenario ran on.
-    ///
-    /// That text is the oracle's own. Each of the six configuration scenarios
-    /// records the ini section it handed the real Nini as `section_text`, escaped
-    /// the way `table_sql` and the index statements are, and this test unescapes
-    /// it and appends it to the base the other resolver tests use. It used to
-    /// rebuild the text by hand and differ from the run: `enabled-key-missing`
-    /// carried `MaxPerParcel = 3` where the oracle ran a section with no such key
-    /// and a `[Terrain]` section besides, and `section-missing` carried nothing
-    /// where the oracle ran a `[Terrain]`-only ini. The oracle ran the pin's own
-    /// Nini over the recorded text and read the module's private fields back by
-    /// reflection; this runs `Initialize`'s reads through
-    /// `RegionConfig::from_configs` and compares all nine.
-    #[test]
-    fn bot_persistence_verdicts_match_the_persistence_oracle() {
+    /// `fixtures/bot-persistence/store.txt` parsed into scenario blocks: one map
+    /// per scenario, one string per key. A value may carry spaces, so only the
+    /// first space separates.
+    type PersistenceFixture =
+        std::collections::HashMap<String, std::collections::HashMap<String, String>>;
+
+    fn bot_persistence_fixture() -> PersistenceFixture {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../fixtures/bot-persistence/store.txt");
         let text = std::fs::read_to_string(&path)
             .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
-        let mut table: std::collections::HashMap<
-            String,
-            std::collections::HashMap<String, String>,
-        > = Default::default();
+        let mut table: PersistenceFixture = Default::default();
         let mut block: Option<String> = None;
         for line in text.lines() {
             if let Some(name) = line.strip_prefix("scenario ") {
@@ -2436,14 +2422,51 @@ mod tests {
                 .expect("the scenario was opened")
                 .insert(key.to_owned(), value.to_owned());
         }
-        let recorded = |scenario: &str, key: &str| -> String {
-            table
-                .get(scenario)
-                .unwrap_or_else(|| panic!("the fixture has no {scenario} scenario"))
-                .get(key)
-                .unwrap_or_else(|| panic!("the fixture's {scenario} records no {key}"))
-                .clone()
-        };
+        table
+    }
+
+    /// One recorded key, failing by name when the scenario or the key is gone.
+    fn recorded_from(table: &PersistenceFixture, scenario: &str, key: &str) -> String {
+        table
+            .get(scenario)
+            .unwrap_or_else(|| panic!("the fixture has no {scenario} scenario"))
+            .get(key)
+            .unwrap_or_else(|| panic!("the fixture's {scenario} records no {key}"))
+            .clone()
+    }
+
+    /// The region id the oracle ran, read off the base name `defaults` records so
+    /// the literal is the fixture's and not a second transcription.
+    fn oracle_region_id(table: &PersistenceFixture) -> Uuid {
+        let basename = recorded_from(table, "defaults", "db_basename");
+        let stem = basename
+            .strip_prefix("botpersistence_")
+            .and_then(|rest| rest.strip_suffix(".db"))
+            .unwrap_or_else(|| panic!("{basename:?} is not botpersistence_<id>.db"));
+        uuid::Uuid::parse_str(stem).unwrap_or_else(|error| panic!("{stem:?}: {error}"))
+    }
+
+    /// Q632's closing comparison for the section: every verdict the pinned
+    /// `BotPersistenceManager.Initialize` recorded in
+    /// `fixtures/bot-persistence/store.txt` is reproduced by the resolver, on the
+    /// section text that scenario ran on.
+    ///
+    /// That text is the oracle's own. Each of the six configuration scenarios
+    /// records the ini section it handed the real Nini as `section_text`, escaped
+    /// the way `table_sql` and the index statements are, and this test unescapes
+    /// it and appends it to the base the other resolver tests use. It used to
+    /// rebuild the text by hand and differ from the run: `enabled-key-missing`
+    /// carried `MaxPerParcel = 3` where the oracle ran a section with no such key
+    /// and a `[Terrain]` section besides, and `section-missing` carried nothing
+    /// where the oracle ran a `[Terrain]`-only ini. The oracle ran the pin's own
+    /// Nini over the recorded text and read the module's private fields back by
+    /// reflection; this runs `Initialize`'s reads through
+    /// `RegionConfig::from_configs` and compares all nine.
+    #[test]
+    fn bot_persistence_verdicts_match_the_persistence_oracle() {
+        let table = bot_persistence_fixture();
+        let recorded =
+            |scenario: &str, key: &str| -> String { recorded_from(&table, scenario, key) };
         // The same base the other resolver tests use, with the scenario's
         // section appended, so `from_configs` still finds the sections it
         // requires and the only variable is `[BotPersistence]`.
@@ -2536,6 +2559,109 @@ mod tests {
             }
             assert_eq!(recorded(scenario, "initialized"), "true", "{scenario}");
             assert_eq!(recorded(scenario, "file_created"), "true", "{scenario}");
+        }
+
+        // The six configured names `connect-string` runs, each on the section
+        // text the oracle recorded for it. What this resolver has to hand the
+        // store is the name Nini handed the manager, and that is what lets the
+        // store's refusal sit on the resolved path and not on the configured
+        // text: an unquoted `;` is cut by the comment rule on both sides, so
+        // `semicolon` answers `bots` and not `bots;x.db`, and a quoted one
+        // survives both and answers `bots;x.db`.
+        for label in [
+            "question",
+            "percent",
+            "hash",
+            "badescape",
+            "semicolon",
+            "quotedsemicolon",
+        ] {
+            let resolved = read(&unesc(&recorded(
+                "connect-string",
+                &format!("{label}_section_text"),
+            )));
+            assert!(resolved.enabled, "{label}: the section is enabled");
+            assert_eq!(
+                resolved.database_file.as_deref(),
+                Some(recorded("connect-string", &format!("{label}_configured")).as_str()),
+                "{label}: the resolver handed the store a different name than Nini handed the manager"
+            );
+        }
+    }
+
+    /// Q632's connect string, wired end to end: the ini text `connect-string`
+    /// handed the pin's Nini goes through this repository's own reader and
+    /// resolver and into `BotPersistenceStore::initialize`, and what that store
+    /// does with it is what the pinned `Initialize` did — the file it created,
+    /// or the refusal its catch at 162–166 made.
+    ///
+    /// The two tests in `ferroan-scene` compare the store against the recording
+    /// from the configured name onward. This adds the reader and the resolver
+    /// between the ini and the store, because the refusal's design rests on
+    /// their agreeing with Nini about what the name is: cut at an unquoted `;`,
+    /// kept inside quotes, and kept whole for `?`, `%` and `#`.
+    #[tokio::test]
+    async fn the_connect_string_is_wired_from_the_ini_to_the_store() {
+        use ferroan_scene::bot_persistence::{BotPersistenceError, BotPersistenceStore};
+
+        let table = bot_persistence_fixture();
+        let region = oracle_region_id(&table);
+        // The same base the resolver tests use, with the scenario's section
+        // appended, so the only variable is `[BotPersistence]`.
+        let base = "[Network]\nhttp_listener_port=9100\nbind_ip_address=127.0.0.2\n[GridService]\nGridServerURI=http://127.0.0.1:8003\n[PresenceService]\nPresenceServerURI=http://127.0.0.1:8003\n[GridUserService]\nGridUserServerURI=http://127.0.0.1:8003\n[Map]\nGenerateMaptiles=false\n";
+        for label in [
+            "question",
+            "percent",
+            "hash",
+            "badescape",
+            "semicolon",
+            "quotedsemicolon",
+        ] {
+            let section = unesc(&recorded_from(
+                &table,
+                "connect-string",
+                &format!("{label}_section_text"),
+            ));
+            let server = Config::parse(&format!("{base}{section}")).expect("the section parses");
+            let config = RegionConfig::from_configs(&server, &regions())
+                .expect("the section resolves")
+                .bot_persistence;
+            let dir = ferroan_testkit::TempDir::new(&format!(
+                "ferroan-region-bot-persistence-connect-{label}"
+            ));
+            let opened = BotPersistenceStore::initialize(&config, dir.path(), region).await;
+            let pin_enabled = recorded_from(&table, "connect-string", &format!("{label}_enabled"));
+            assert!(
+                pin_enabled == "true" || pin_enabled == "false",
+                "{label}: {pin_enabled:?} is not a flag"
+            );
+            if pin_enabled == "false" {
+                // The pin's catch ran: persistence off, and nothing written.
+                let error = opened.expect_err("the pin left persistence off for this name");
+                assert!(
+                    matches!(error, BotPersistenceError::SeparatorInDatabasePath { .. }),
+                    "{label}: the refusal was {error:?}, not the separator one"
+                );
+                let written: Vec<_> = std::fs::read_dir(dir.path())
+                    .expect("the scratch folder")
+                    .collect();
+                assert!(written.is_empty(), "{label}: the refusal wrote {written:?}");
+            } else {
+                let store = opened.unwrap_or_else(|error| panic!("{label}: {error}"));
+                assert!(store.is_enabled(), "{label}: persistence stayed off");
+                let want = recorded_from(&table, "connect-string", &format!("{label}_basename"));
+                assert_eq!(
+                    store
+                        .database_file()
+                        .expect("open")
+                        .file_name()
+                        .and_then(|name| name.to_str()),
+                    Some(want.as_str()),
+                    "{label}: the store opened a different file than the pin did"
+                );
+                store.close().await;
+            }
+            dir.assert_removed();
         }
     }
 
