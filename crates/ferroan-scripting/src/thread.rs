@@ -2145,9 +2145,34 @@ fn drive_held(
     //     (`PhloxExecutionScheduler.cs` 1492-1496, 1588-1589);
     //   * an object head publishes the records the post carried, the array
     //     the pin's `ConvertDetectParams` stored on the posted event;
-    //   * a head of another kind publishes the empty array, as the pin's
-    //     timer, listen, remote-data and dataserver posts carry no detect
-    //     data, so a read in those handlers answers the invalid record;
+    //   * a timer, remote-data and dataserver head publishes the empty
+    //     array, and there the pin agrees: those three posts carry an empty
+    //     detect array — `new DetectParams[0]` (`ScriptTimer.cs` 139-141,
+    //     `Dataserver.cs` 238 and 256), `Array.Empty<DetectParams>()`
+    //     (`XmlRequest.cs` 126 and 143) — so the pin's `GetDetect` answers
+    //     `InvalidDetect()` on the out-of-range read (`LSLSystemAPI.cs`
+    //     5196-5199), the record this arm publishes;
+    //   * a **listen** head publishes the empty array too, and for a listen
+    //     that is a divergence and not a match. The pin attaches
+    //     `BotListenDetect(entry.HostID)` to a listen post
+    //     (`PhloxListenManager.cs` 761): `null` while the host is not a
+    //     presence and a one-record array carrying only `BotID` when it is
+    //     (745-749), and a listen's host is its prim or, for `botListen`,
+    //     the bot's avatar (542). `GetDetect` answers `InvalidDetect()` on
+    //     a null array as well, so an ordinary prim listen agrees with this
+    //     arm record for record; a `botListen` whose host is present does
+    //     not — the pin answers `default(int)` 0 for `llDetectedTouchFace(0)`
+    //     and `(0,0,0)` for `llDetectedTouchST(0)` and
+    //     `llDetectedTouchUV(0)`, where this arm answers the invalid record's
+    //     −1 and (−1,−1,0), and the other seven getters answer the same
+    //     zeroes either way. It is recorded rather than carried because this
+    //     seam takes no host id and the scripting crate holds no presence, so
+    //     it cannot tell the two listen kinds apart, and the record's one set
+    //     field has no reader here: `DetectRecord` carries sixteen fields and
+    //     no bot id, and `iwDetectedBot` is a declaration at
+    //     `slua-patch/ossl-builtins.txt` 49 with no binding behind it;
+    //     closing it needs the production chat delivery, which is residual
+    //     gap (5) in `docs/found/Q494.md`;
     //   * no head publishes nothing.
     //
     // The clone is bounded by the cap `post_object` checked before it
