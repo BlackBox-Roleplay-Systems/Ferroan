@@ -11195,8 +11195,12 @@ impl Scene {
             {
                 // 1219–1223: jumping is refused or something tall stands in
                 // the way, so the bot walks at a point just above its own
-                // height and the counter steps down.
-                jump_attempts -= 1;
+                // height and the counter steps down. The pin's decrement is
+                // unchecked (1221): `wrapping_sub` is that decrement in a
+                // build that would otherwise panic on the overflow, the way
+                // the wait deadline's `wrapping_add` is the pin's unchecked
+                // sum (664).
+                jump_attempts = jump_attempts.wrapping_sub(1);
                 target_pos[2] = bot_pos[2] + 0.15;
             } else {
                 // 1224–1230: the jump attempt, counted up from zero.
@@ -11212,11 +11216,12 @@ impl Scene {
             }
         } else if !fly {
             // 1232–1236: level or below — a deep drop flies when flying is
-            // allowed, and the counter steps down either way.
+            // allowed, and the counter steps down either way. The pin's
+            // decrement here is unchecked too (1235), as 1221's is.
             if dz < -3.0 && record.follow_allow_flying {
                 fly = true;
             }
-            jump_attempts -= 1;
+            jump_attempts = jump_attempts.wrapping_sub(1);
         }
         // 1238–1239: the move sends the bot at the target — flying when it
         // flies or the climb decided to fly (`noFly` and `landAtTarget` both
@@ -33896,6 +33901,85 @@ mod tests {
                 nav_move_target(&scene, bot),
                 Some([129.0, 128.0, want_z]),
                 "the {scale_z} m box's move"
+            );
+        }
+    }
+
+    /// Q634: the climb counter steps down on the pin's unchecked `int` —
+    /// `data.FollowJumpAttempts--` at `BotManager.cs` 1221 (the refused
+    /// climb) and 1235 (level or below), the floor at 1226 belonging to the
+    /// count-up arm alone — and C#'s `int--` wraps where a Rust `-=` panics
+    /// a debug build or an overflow-checked release, so both step-downs
+    /// carry `wrapping_sub` the way the wait deadline carries its
+    /// `wrapping_add` of the pin's unchecked sum (664). The boundary is
+    /// thirty-four years of following away at the poll's 500 ms cadence, so
+    /// no fixture scenario reaches it and the test sets the record's field
+    /// the way the frame's own doors do, steps each arm once from
+    /// `i32::MIN` and reads the stored wrap back: a bare `-=` panics here in
+    /// debug and in the overflow profile, a floor or a saturating step
+    /// answers -1 or `i32::MIN`, and only the pin's wrap answers `i32::MAX`
+    /// in both arms.
+    #[test]
+    fn the_climb_counter_wraps_like_the_pins_unchecked_decrement() {
+        let mut scene = bare_scene();
+        let owner = Uuid::from_u128(63472);
+        seat_owner(&mut scene, owner, 1);
+
+        // The refused climb: jumping is disallowed (key 3, the pin's
+        // `BotAllowJumping`) and the target a metre above the bot — past
+        // the 0.25 m climb bound, inside the 3 m fly bound, ten metres
+        // across and so past the 2 m stop distance.
+        let refused = create_bot(&mut scene, bot_input(owner, Uuid::nil(), "", true))
+            .expect("the refused climb's bot");
+        set_pose(&mut scene, refused, [100.0, 100.0, 25.0]);
+        let refused_seat = Uuid::from_u128(63473);
+        nav_target(&mut scene, refused_seat, [110.0, 100.0, 26.0]);
+        assert_eq!(
+            start_following(
+                &mut scene,
+                refused,
+                refused_seat,
+                opts(&[(3, crate::bot::BotOptionValue::Int(0))]),
+                owner
+            ),
+            crate::bot::BotMovementResult::Success
+        );
+
+        // The level step: the target level with the bot, dz inside the
+        // 0.25 m bound and the same ten metres across.
+        let level = create_bot(&mut scene, bot_input(owner, Uuid::nil(), "", true))
+            .expect("the level step's bot");
+        set_pose(&mut scene, level, [200.0, 100.0, 25.0]);
+        let level_seat = Uuid::from_u128(63474);
+        nav_target(&mut scene, level_seat, [210.0, 100.0, 25.0]);
+        assert_eq!(
+            start_following(&mut scene, level, level_seat, opts(&[]), owner),
+            crate::bot::BotMovementResult::Success
+        );
+
+        // The inline first steps (1103) stepped both counters down from
+        // zero — one arm each — and the session's record is the frame's own
+        // mutable view, the pin's `GetBot` under the session lock. Set both
+        // to `i32::MIN` and let one poll (810–818) run the two decrements
+        // from the boundary.
+        for bot in [refused, level] {
+            scene
+                .bots
+                .record_mut(bot)
+                .expect("the record")
+                .follow_jump_attempts = i32::MIN;
+        }
+        nav_poll_once(&mut scene);
+        for (bot, arm) in [
+            (refused, "the refused climb (1221)"),
+            (level, "the level step (1235)"),
+        ] {
+            assert_eq!(
+                nav_record(&scene, bot)
+                    .expect("the record")
+                    .follow_jump_attempts,
+                i32::MAX,
+                "{arm} wraps the pin's unchecked decrement"
             );
         }
     }
