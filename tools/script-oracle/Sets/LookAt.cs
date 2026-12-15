@@ -154,9 +154,13 @@ internal static partial class Program
 
     // The quarter-turn rotation literals the scripts carry, as the nearest
     // float to the square root of one half: 0x3F3504F3 in both components.
-    private const string Z90 = "<0.0, 0.0, 0.7071067811865476, 0.7071067811865476>";
-    private const string X90 = "<0.7071067811865476, 0.0, 0.0, 0.7071067811865476>";
-    private static readonly Quaternion Z90Quat = new(0f, 0f, 0.7071067811865476f, 0.7071067811865476f);
+    // Prefixed like the position literals below: every Sets file is part of
+    // the one Program class, so a bare name collides across files (Rot.cs
+    // carries its own X90 at a different spelling, and CS0102 broke the
+    // whole-tool build the set-limited generate runs never compiled).
+    private const string LookAtZ90 = "<0.0, 0.0, 0.7071067811865476, 0.7071067811865476>";
+    private const string LookAtX90 = "<0.7071067811865476, 0.0, 0.0, 0.7071067811865476>";
+    private static readonly Quaternion LookAtZ90Quat = new(0f, 0f, 0.7071067811865476f, 0.7071067811865476f);
 
     // The prim the writer stands the parts at (Program.cs PrimAt): 12.5, 40,
     // 23. Only the actor-less phantom roots level from it - on a root holding
@@ -198,7 +202,7 @@ internal static partial class Program
         // The direct llRotLookAt write on a non-physical root: the root's own
         // rotation, normalized, and no look-at armed.
         new("rl-rot", "00000000-0000-0000-0000-000046700007", Quaternion.Identity, false, false,
-            new[] { $"llRotLookAt({Z90}, 1.0, 0.1);" }),
+            new[] { $"llRotLookAt({LookAtZ90}, 1.0, 0.1);" }),
         // The stop on a non-physical root: nothing was armed, so the spin the
         // omega set stands - the zeroing belongs to the active case alone.
         new("stop-noop", "00000000-0000-0000-0000-000046700008", Quaternion.Identity, false, false,
@@ -231,12 +235,12 @@ internal static partial class Program
         // The arm: the fields as written, the flag on, and no rotation write -
         // the physical branch never touches the offset (3329-3359).
         new("ph-arm", "00000000-0000-0000-0000-00004670000F", Quaternion.Identity, true, false,
-            new[] { $"llRotLookAt({Z90}, 1.5, 0.25);" }),
+            new[] { $"llRotLookAt({LookAtZ90}, 1.5, 0.25);" }),
         // The re-arm at a strength of 0: the fields take the second call's
         // values and the active flag stays on - the strength test answers
         // before the flag is set, and nothing lowers what stands (3345-3355).
         new("ph-weak", "00000000-0000-0000-0000-000046700010", Quaternion.Identity, true, false,
-            new[] { $"llRotLookAt({X90}, 1.0, 1.0);", $"llRotLookAt({Z90}, 0.0, 0.5);" }),
+            new[] { $"llRotLookAt({LookAtX90}, 1.0, 1.0);", $"llRotLookAt({LookAtZ90}, 0.0, 0.5);" }),
         // The omega on a physical-flagged prim: the inert actor's IsPhysical is
         // false, so the else branch answers and the gain of 0.5 is not applied.
         new("ph-om", "00000000-0000-0000-0000-000046700011", Quaternion.Identity, true, false,
@@ -246,13 +250,13 @@ internal static partial class Program
         new("ph-stop", "00000000-0000-0000-0000-000046700012", Quaternion.Identity, true, false,
             new[]
             {
-                $"llRotLookAt({Z90}, 1.0, 0.25);",
+                $"llRotLookAt({LookAtZ90}, 1.0, 0.25);",
                 "llTargetOmega(<0.0, 0.0, 1.0>, 2.0, 1.0);",
                 "llStopLookAt();",
             }),
         // The physical branch leaves the rotation alone: the part is built at
         // the Z90 and the levelling target answers nowhere in the offset.
-        new("ph-rot", "00000000-0000-0000-0000-000046700013", Z90Quat, true, false,
+        new("ph-rot", "00000000-0000-0000-0000-000046700013", LookAtZ90Quat, true, false,
             new[] { "llRotLookAt(<1.0, 0.0, 0.0, 0.0>, 1.0, 1.0);" }),
     };
 
@@ -262,24 +266,24 @@ internal static partial class Program
     {
         // The chain: north first (the left axis off the target alone), then
         // down - the kept-left branch turns on the first call's stored result.
-        new("ph-la-chain", "00000000-0000-0000-0000-000046700014", Z90Quat, false, true,
+        new("ph-la-chain", "00000000-0000-0000-0000-000046700014", LookAtZ90Quat, false, true,
             new[] { $"llLookAt({LookAtNorth}, 1.0, 0.1);", $"llLookAt({LookAtDown}, 1.0, 0.1);" }),
         // The single down levelling from the built Z90: the kept left axis is
         // the unit Y turned by it, flipped for the downward up axis.
-        new("ph-la-down", "00000000-0000-0000-0000-000046700015", Z90Quat, false, true,
+        new("ph-la-down", "00000000-0000-0000-0000-000046700015", LookAtZ90Quat, false, true,
             new[] { $"llLookAt({LookAtDown}, 1.0, 0.1);" }),
         // The omega with no actor at all: the setter's and the getter's actor
         // branches both skip, and the copy carries the spin. The key carries
         // the section's own prefix: the physical section's omega case is
         // `ph-om`, and two inputs of one set never share a file name.
-        new("pm-om", "00000000-0000-0000-0000-000046700016", Z90Quat, false, true,
+        new("pm-om", "00000000-0000-0000-0000-000046700016", LookAtZ90Quat, false, true,
             new[] { "llTargetOmega(<1.0, 0.0, 0.0>, 2.5, 1.0);" }),
     };
 
     private static LookAtLink[] LookAtLinks => new LookAtLink[]
     {
         new("ls-rot", "00000000-0000-0000-0000-000046700021", "00000000-0000-0000-0000-000046700022",
-            new[] { $"llRotLookAt({Z90}, 1.0, 0.1);" }),
+            new[] { $"llRotLookAt({LookAtZ90}, 1.0, 0.1);" }),
         new("ls-omega", "00000000-0000-0000-0000-000046700023", "00000000-0000-0000-0000-000046700024",
             new[] { "llTargetOmega(<0.0, 0.0, 1.0>, 2.0, 1.0);" }),
         new("ls-lookat", "00000000-0000-0000-0000-000046700025", "00000000-0000-0000-0000-000046700026",
