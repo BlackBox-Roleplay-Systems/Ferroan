@@ -1414,25 +1414,26 @@ mod tests {
         );
     }
 
-    /// The walk ceilings are the load caps' values: the LIMITS rows for
-    /// `iar.walk-folders` and `iar.walk-items` each name the most one IAR
+    /// The walk ceilings are the load caps' values: the `docs/limits/` entries
+    /// for `iar.walk-folders` and `iar.walk-items` each name the most one IAR
     /// load can place, and the production call in `push_folder_node` passes
-    /// these two constants. Reading the rows out of `docs/LIMITS.md` fails
+    /// these two constants. Reading the rows out of those files fails
     /// an edit that moves a constant off the row the refusal reports, in
     /// either direction.
     #[test]
     fn the_walk_ceiling_constants_match_their_rows() {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/LIMITS.md");
-        let text =
-            std::fs::read_to_string(path).unwrap_or_else(|error| panic!("read {path}: {error}"));
+        let dir = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/limits"));
         for (id, constant) in [
             ("iar.walk-folders", MAX_WALK_FOLDERS),
             ("iar.walk-items", MAX_WALK_ITEMS),
         ] {
+            let path = dir.join(format!("{id}.md"));
+            let text = std::fs::read_to_string(&path)
+                .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
             let row = text
                 .lines()
                 .find(|line| line.starts_with(&format!("| `{id}`")))
-                .unwrap_or_else(|| panic!("docs/LIMITS.md has no {id} row"));
+                .unwrap_or_else(|| panic!("docs/limits/{id}.md has no {id} row"));
             let value = row
                 .split('|')
                 .nth(2)
