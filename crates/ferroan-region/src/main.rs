@@ -5170,7 +5170,10 @@ mod tests {
     /// The arrangement is `serve_installs_the_region_reprioritization`'s, for the
     /// same reason: `serve`'s body is the subject, so the call is asserted in it.
     /// A test that repeated the two expressions would pass with the body deleted,
-    /// which is the mutation this one exists to refuse.
+    /// which is the mutation this one exists to refuse. The installs are pinned
+    /// as awaited as well: both frame methods hand back the frame's `Pending`,
+    /// and a dropped `wait` is the fire-and-forget refactor the two slice
+    /// assertions below refuse.
     #[test]
     fn serve_installs_the_terrain_row_and_the_handshake_builder() {
         let source = include_str!("main.rs");
@@ -5229,6 +5232,22 @@ mod tests {
             ),
             "the installed builder must be the region's own `terrain_handshake_for` and \
              not a stand-in: the resent packet's fields are its and no other's"
+        );
+
+        // Both installs are awaited, not fire-and-forget: the frame methods
+        // hand back the frame's `Pending`, and a dropped wait leaves the
+        // request queued behind the worker's first job. The same slice idiom
+        // as the install check above: the wait must sit between the fragments
+        // it orders.
+        assert!(
+            body[terrain..builder].contains("pending.wait().await"),
+            "the terrain install must be awaited before the builder goes in: a dropped \
+             `pending.wait()` leaves `SetTerrainSettings` racing the worker's first job"
+        );
+        assert!(
+            body[builder..worker].contains("pending.wait().await"),
+            "the builder install must be awaited before the worker is spawned: a dropped \
+             `pending.wait()` leaves `SetHandshakeBuilder` racing the worker's first job"
         );
     }
 
