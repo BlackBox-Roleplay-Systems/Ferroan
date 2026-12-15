@@ -2523,6 +2523,25 @@ impl AttachmentList {
     }
 }
 
+/// Whether a return rode, and when it did not, which side refused.
+/// [`Scene::return_objects`] answers it. The autoreturn sweep breaks on
+/// [`ReturnOutcome::QueueRefused`] only — a full or closed queue refuses
+/// every later root of the pass identically — and continues past
+/// [`ReturnOutcome::NoAdmittedRoot`], which the sweep's preamble makes
+/// unreachable but another caller of `return_objects` need not share.
+enum ReturnOutcome {
+    /// The job rode the queue.
+    Rode,
+    /// No candidate passed the describe guard: nothing was sent and no slot
+    /// was reserved. The next root is unaffected.
+    NoAdmittedRoot,
+    /// The queue refused the job — the reservation was full, the send found
+    /// the channel closed, or the snapshot found every root gone. The bound
+    /// reports the first two; the last cannot happen to a root the caller
+    /// has just read.
+    QueueRefused,
+}
+
 struct Avatar {
     pose: Presence,
     body: Body,
@@ -20462,21 +20481,35 @@ impl Scene {
             // jobs`) and retries the next due frame without claiming a
             // return. The `AddReturn` record between the pin's two stays
             // deferred (docs/found/Q707.md).
-            if self.return_objects(Uuid::nil(), std::slice::from_ref(&candidate)) {
-                tracing::debug!(
-                    "ferroan-scene: Returning object {} due to parcel autoreturn",
-                    uuid.map_or_else(|| "?".to_string(), |uuid| uuid.to_string())
-                );
-            } else {
-                // The reservation only fails when the queue is full, and
-                // nothing on the frame thread frees a slot between two
-                // roots of one pass: every later root would refuse
-                // identically and report the bound again, one line per
-                // root per due frame into the 1000-line ring. Break here;
-                // the refused roots stay eligible and ride the next due
-                // frame, the retry shape the bound's row records
-                // (docs/LIMITS.md, docs/found/Q657.md).
-                break;
+            match self.return_objects(Uuid::nil(), std::slice::from_ref(&candidate)) {
+                ReturnOutcome::Rode => {
+                    tracing::debug!(
+                        "ferroan-scene: Returning object {} due to parcel autoreturn",
+                        uuid.map_or_else(|| "?".to_string(), |uuid| uuid.to_string())
+                    );
+                }
+                ReturnOutcome::QueueRefused => {
+                    // The queue refused the job: the reservation was full or
+                    // the channel closed — the snapshot's vanished-root arm
+                    // rides the same answer, and this sweep's preamble keeps
+                    // a candidate's root in the scene until this very call.
+                    // Nothing on the frame thread frees a slot between two
+                    // roots of one pass, so every later root would refuse
+                    // identically and report the bound again, one line per
+                    // root per due frame into the 1000-line ring. Break here;
+                    // the refused roots stay eligible and ride the next due
+                    // frame, the retry shape the bound's row records
+                    // (docs/LIMITS.md, docs/found/Q657.md).
+                    break;
+                }
+                ReturnOutcome::NoAdmittedRoot => {
+                    // The describe guard refused the root. Unreachable
+                    // through this sweep: its candidates are roots the
+                    // preamble read — not hidden, not link children, and the
+                    // attachment registry is the one loop 1 tested — and the
+                    // next root is unaffected either way. Continue.
+                    continue;
+                }
             }
         }
     }
@@ -21279,15 +21312,17 @@ impl Scene {
     /// roots ride one job to the copy worker the way `takeDeleteGroups`
     /// rides `DeleteToInventory` (2985–2987): the Return action carries the
     /// Lost and Found copy, the item owner and the reply routing.
-    /// Whether the return rode: false when no candidate passed the describe
-    /// guards, or when the queue bound refused the job. The autoreturn sweep
-    /// logs its line only on the true side, so a refused pass reports the
-    /// bound and not a return.
+    /// Whether the return rode, and when it did not which side refused,
+    /// answers a [`ReturnOutcome`]: the describe guard or the queue. The
+    /// autoreturn sweep logs its line only on [`ReturnOutcome::Rode`], breaks
+    /// on [`ReturnOutcome::QueueRefused`] and continues past
+    /// [`ReturnOutcome::NoAdmittedRoot`], so a refused pass reports the bound
+    /// and not a return.
     fn return_objects(
         &mut self,
         agent: Uuid,
         objects: &[crate::parcels::returning::ReturnCandidate],
-    ) -> bool {
+    ) -> ReturnOutcome {
         let mut admitted: Vec<u32> = Vec::new();
         for object in objects {
             let Some(facts) = self.objects.describe(object.root) else {
@@ -21304,18 +21339,22 @@ impl Scene {
             admitted.push(root);
         }
         if admitted.is_empty() {
-            return false;
+            return ReturnOutcome::NoAdmittedRoot;
         }
         // `Scene.returnObjects` passes `UUID.Zero` as the destination
         // (3557), and a Return never reads one: the folder decision
         // answers Lost and Found on the item owner's principal
         // (CreateItemForObject 807–811).
-        self.enqueue_derez_copies(
+        if self.enqueue_derez_copies(
             agent,
             crate::take::DerezAction::Return,
             Uuid::nil(),
             admitted,
-        )
+        ) {
+            ReturnOutcome::Rode
+        } else {
+            ReturnOutcome::QueueRefused
+        }
     }
 
     /// `PermissionsModule.CanDeleteObject` (1256–1292) for a live client: god,
@@ -48366,6 +48405,63 @@ mod tests {
         );
         assert!(frame.objects.describe(target).is_none());
         assert!(frame.objects.describe(second).is_none());
+    }
+
+    /// The two refusals answer apart: `return_objects` names the describe
+    /// guard and the queue separately, and that distinction is what lets the
+    /// sweep continue past one and break on the other. An id no layer knows
+    /// is refused by the guard with the queue still open — the sweep's own
+    /// candidates are roots the preamble read, so this is the cause its
+    /// preamble excludes and a caller of `return_objects` need not share —
+    /// and a real root under a full queue is refused by the reservation.
+    /// The scene is driven at the unit level: the sweep's own entry
+    /// cannot seat a candidate the guard refuses (its candidates come from
+    /// `return_candidates`, which answers roots only — not hidden, not link
+    /// children, and the attachment registry is the one the sweep's loop 1
+    /// read), so the guard-side cause is pinned here, where it is reachable.
+    #[test]
+    fn return_objects_answers_the_guard_and_the_queue_apart() {
+        let interest = crate::culling::settings(true, false, 5000.0, 32.0);
+        let mut scene = object_scene(
+            (1..=17u128)
+                .map(|id| cube(id, [128.0, 128.0, 25.0]))
+                .collect(),
+            interest,
+        );
+        // An id no layer knows: the guard refuses it, nothing is sent and
+        // no slot is reserved.
+        let unknown = crate::parcels::returning::ReturnCandidate {
+            root: u32::MAX,
+            owner: Uuid::nil(),
+            group: Uuid::nil(),
+            position: [0.0; 3],
+            attachment: false,
+        };
+        assert!(matches!(
+            scene.return_objects(Uuid::nil(), &[unknown]),
+            ReturnOutcome::NoAdmittedRoot
+        ));
+        assert_eq!(scene.take_waiting.load(Ordering::Acquire), 0);
+        // Sixteen real roots fill the queue, each riding and leaving the
+        // scene as a Return does; the seventeenth's return then refuses at
+        // the reservation and the outcome names the queue, the slot count
+        // stays full and the refused root stays in the scene — the refusal
+        // strips nothing.
+        let candidates = scene.objects.return_candidates();
+        assert_eq!(candidates.len(), 17);
+        for candidate in &candidates[..TAKE_JOBS] {
+            assert!(matches!(
+                scene.return_objects(Uuid::nil(), std::slice::from_ref(candidate)),
+                ReturnOutcome::Rode
+            ));
+        }
+        assert_eq!(scene.take_waiting.load(Ordering::Acquire), TAKE_JOBS);
+        assert!(matches!(
+            scene.return_objects(Uuid::nil(), std::slice::from_ref(&candidates[TAKE_JOBS])),
+            ReturnOutcome::QueueRefused
+        ));
+        assert_eq!(scene.take_waiting.load(Ordering::Acquire), TAKE_JOBS);
+        assert!(scene.objects.describe(candidates[TAKE_JOBS].root).is_some());
     }
 
     /// The sitter keeps the group (3265-3275): a live viewer avatar sitting on
