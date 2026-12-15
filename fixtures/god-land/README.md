@@ -4,7 +4,7 @@
 `LandManagementModule.ClientOnParcelGodForceOwner`
 (`Source/OpenSim.Region.CoreModules/World/Land/LandManagementModule.cs`
 1729-1747) and `ClientOnParcelGodMark` (2392-2488 at Tranquillity
-`7dbaf74dd6d4c520d31875b7e37a31fade29323a`) store and answer for 22 inputs.
+`7dbaf74dd6d4c520d31875b7e37a31fade29323a`) store and answer for 24 inputs.
 `tools/god-land-oracle` produces the file: a real `Scene` over a real
 `RegionInfo`, the real `LandManagementModule` wired the way
 `ServicesConnectorModule` wires it (`Initialise`, `AddRegion`, `RegionLoaded`),
@@ -60,6 +60,16 @@ two masks each also broken out bit by bit under the enum member's own name,
   grid god at 200 is admitted by the third (628-629). The three admissions and
   the two refusals are five cases, and the two refusals store nothing and send
   nothing.
+- The permissions mode is two cases. `force-owner-under-bypass-admits-a-stranger`
+  runs the refused stranger above again under `serverside_object_permissions = false`,
+  which is what sets `m_bypassPermissions` (158): `IsGridAdministrator` (640-643) then
+  returns `m_bypassPermissionsValue` before any rule, and that value is true from the
+  field initializer (81-82) and only the console changes it (483-485), so 1731 admits a
+  non-nil stranger and 1741 moves the parcel. `mark-under-bypass-is-still-denied` is its
+  twin on the mark: 2398 reads `sp.IsGod`, the `GodController`'s flag, which the
+  constructor fills from the mode keys it reads itself (`GodController.cs` 74-126) and
+  which the permissions module's bypass does not touch, so the same section still denies
+  it the misspelled alert.
 - The mark's four presence gates (2394-2397) are one case each — no presence, a
   child agent, an NPC — and all three are silent. `sp.IsGod` (2398-2402) is the
   case that gets the misspelled alert, and the alert text is the pin's own

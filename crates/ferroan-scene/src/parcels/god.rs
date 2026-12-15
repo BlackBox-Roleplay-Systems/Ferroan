@@ -962,7 +962,7 @@ mod fixture {
     }
 
     /// `ClientOnParcelGodForceOwner` (1729-1747) for every force-owner case the
-    /// file records: the five the handler admitted store what the pin stored
+    /// file records: the six the handler admitted store what the pin stored
     /// and send what the pin sent, the three it refused store nothing and send
     /// nothing.
     #[test]
@@ -1025,8 +1025,8 @@ mod fixture {
         }
         assert_eq!(
             (stored, refused),
-            (5, 3),
-            "the file's force-owner cases: five admitted, three refused"
+            (6, 3),
+            "the file's force-owner cases: six admitted, three refused"
         );
     }
 
@@ -1137,8 +1137,8 @@ mod fixture {
         }
         assert_eq!(
             (silent, denied, ini, reset),
-            (4, 1, 6, 3),
-            "the file's mark cases: four silent, one denied, six ini, three reset"
+            (4, 2, 6, 3),
+            "the file's mark cases: four silent, two denied, six ini, three reset"
         );
     }
 }

@@ -204,6 +204,16 @@ static class Program
         // false and 1731-1732 returns before the land lookup.
         new("force-owner-refuses-a-nongod", Actor: "stranger", UserLevel: 0,
             Flags: BaseFlags | SaleAndDirectory, NewOwnerId: ForcedOwner.ToString()),
+        // The same stranger under `serverside_object_permissions = false`, which
+        // is what sets `m_bypassPermissions` (158): `IsGridAdministrator` (640-643)
+        // then returns `m_bypassPermissionsValue` before any rule, and that value
+        // is true from the field initializer (81-82) and only the console changes
+        // it (483-485). `IsAdministrator`'s own nil check (619-620) still comes
+        // first, so a non-nil stranger is admitted and 1741 moves the parcel.
+        new("force-owner-under-bypass-admits-a-stranger", Actor: "stranger",
+            UserLevel: 0, Flags: BaseFlags | SaleAndDirectory,
+            Settings: new Settings(serverside_object_permissions: false),
+            NewOwnerId: ForcedOwner.ToString()),
         // The estate owner at grid level 0, admitted only by
         // `IsAdministrator`'s first rule (622-623), which the
         // `region_owner_is_god` key turns on. The stock section leaves the key
@@ -234,6 +244,15 @@ static class Program
         new("mark-a-nongod-is-denied", Mark: true, Actor: "stranger", UserLevel: 0,
             PresenceGod: false, Flags: BaseFlags | SaleAndDirectory,
             GodOwner: GodOwner.ToString(), AccountExists: true),
+        // The twin under the bypassed section: 2398 reads `sp.IsGod`, the
+        // GodController's flag, which its constructor fills from the mode keys
+        // it reads itself (GodController.cs 74-126) and which the permissions
+        // module's bypass does not touch. So the section that admits the
+        // stranger's force owner above still denies this mark.
+        new("mark-under-bypass-is-still-denied", Mark: true, Actor: "stranger",
+            UserLevel: 0, PresenceGod: false, Flags: BaseFlags | SaleAndDirectory,
+            GodOwner: GodOwner.ToString(), AccountExists: true,
+            Settings: new Settings(serverside_object_permissions: false)),
         // A presence the scene does not hold (2394-2395): silent, no alert.
         new("mark-without-a-presence-is-silent", Mark: true, NoPresence: true,
             PresenceGod: true, GodOwner: GodOwner.ToString(), AccountExists: true),
