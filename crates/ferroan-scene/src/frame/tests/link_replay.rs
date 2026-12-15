@@ -23,7 +23,9 @@
 //! Two of the recording's lines are the pin's own call side and have no
 //! Ferroan counterpart yet, and the replay says so rather than faking them:
 //! `event sender TOUCH_START ran` and the `said` line it raises
-//! (`"sender sent"`) need touch delivery, which is P4.20 (Q272), and the call
+//! (`"sender sent"`) need a touch the scene raises — Q272 (P4.20) has landed
+//! the posts and their delivery on the script thread, and the wiring that
+//! would raise one from the scene is a later row — and the call
 //! that raised the message is `llMessageLinked`, which is P4.F3.7 (Q371) and
 //! depends on this row. The compare runs the recording's said lines less
 //! exactly that one line, in the recording's own order, and asserts the

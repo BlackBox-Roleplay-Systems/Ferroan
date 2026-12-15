@@ -308,10 +308,26 @@ pub enum RanEvent {
     /// A posted `remote_data` event ran to completion (Q443): the module's
     /// drained inbound request or send answer, or the open's own channel.
     RemoteData,
-    /// A posted touch of the region ran to completion (P4.10): the
-    /// minimum event delay's held `touch_start`, delivered by the row's own
-    /// post entry with the detected count the pin posts.
+    /// A `touch_start` ran to completion: Q272's posted event, or the
+    /// minimum event delay's held stimulus (P4.10), whose post entry
+    /// delivers it with the detected count the pin posts and the same code.
+    TouchStart,
+    /// A posted `touch` ran to completion (Q272).
     Touch,
+    /// A posted `touch_end` ran to completion (Q272).
+    TouchEnd,
+    /// A posted `collision_start` ran to completion (Q272).
+    CollisionStart,
+    /// A posted `collision` ran to completion (Q272).
+    Collision,
+    /// A posted `collision_end` ran to completion (Q272).
+    CollisionEnd,
+    /// A posted `land_collision_start` ran to completion (Q272).
+    LandCollisionStart,
+    /// A posted `land_collision` ran to completion (Q272).
+    LandCollision,
+    /// A posted `land_collision_end` ran to completion (Q272).
+    LandCollisionEnd,
     /// A posted `link_message` event ran to completion (Q243): one of the
     /// targeted prim's scripts took the message the region posted to it.
     LinkMessage,
@@ -326,9 +342,34 @@ pub const RAN_TOUCH_START: i32 = 7;
 pub const RAN_CHANGED: i32 = 3;
 
 impl RanEvent {
+    /// The object event this ran event is, when it is one of the nine the
+    /// touch and collision posts carry (Q272): the script thread matches a
+    /// delivered head against the drive's ran list with it, to log what the
+    /// posted event became.
+    pub fn object_event(self) -> Option<crate::events::ObjectEvent> {
+        Some(match self {
+            Self::TouchStart => crate::events::ObjectEvent::TouchStart,
+            Self::Touch => crate::events::ObjectEvent::Touch,
+            Self::TouchEnd => crate::events::ObjectEvent::TouchEnd,
+            Self::CollisionStart => crate::events::ObjectEvent::CollisionStart,
+            Self::Collision => crate::events::ObjectEvent::Collision,
+            Self::CollisionEnd => crate::events::ObjectEvent::CollisionEnd,
+            Self::LandCollisionStart => crate::events::ObjectEvent::LandCollisionStart,
+            Self::LandCollision => crate::events::ObjectEvent::LandCollision,
+            Self::LandCollisionEnd => crate::events::ObjectEvent::LandCollisionEnd,
+            Self::StateEntry
+            | Self::StateExit
+            | Self::Changed
+            | Self::Timer
+            | Self::Listen
+            | Self::RemoteData
+            | Self::LinkMessage => return None,
+        })
+    }
+
     /// The event a wire code names. `None` for a code the shim never writes
-    /// (the drive's own completion list only carries these eight). The codes
-    /// are `ferroan_executor.h`'s ran-event codes.
+    /// (the drive's own completion list only carries these sixteen). The
+    /// codes are `ferroan_executor.h`'s ran-event codes.
     fn from_code(code: i32) -> Option<Self> {
         match code {
             1 => Some(Self::StateEntry),
@@ -337,8 +378,16 @@ impl RanEvent {
             4 => Some(Self::Timer),
             5 => Some(Self::Listen),
             6 => Some(Self::RemoteData),
-            7 => Some(Self::Touch),
-            8 => Some(Self::LinkMessage),
+            7 => Some(Self::TouchStart),
+            8 => Some(Self::Touch),
+            9 => Some(Self::TouchEnd),
+            10 => Some(Self::CollisionStart),
+            11 => Some(Self::Collision),
+            12 => Some(Self::CollisionEnd),
+            13 => Some(Self::LandCollisionStart),
+            14 => Some(Self::LandCollision),
+            15 => Some(Self::LandCollisionEnd),
+            16 => Some(Self::LinkMessage),
             _ => None,
         }
     }
@@ -353,7 +402,15 @@ impl fmt::Display for RanEvent {
             Self::Timer => "TIMER",
             Self::Listen => "LISTEN",
             Self::RemoteData => "REMOTE_DATA",
-            Self::Touch => "TOUCH_START",
+            Self::TouchStart => "TOUCH_START",
+            Self::Touch => "TOUCH",
+            Self::TouchEnd => "TOUCH_END",
+            Self::CollisionStart => "COLLISION_START",
+            Self::Collision => "COLLISION",
+            Self::CollisionEnd => "COLLISION_END",
+            Self::LandCollisionStart => "LAND_COLLISION_START",
+            Self::LandCollision => "LAND_COLLISION",
+            Self::LandCollisionEnd => "LAND_COLLISION_END",
             Self::LinkMessage => "LINK_MESSAGE",
         })
     }
@@ -1123,6 +1180,37 @@ impl Drop for RegionSession {
     }
 }
 
+/// The handler mask the session's script declares (Q272): one bit per LSL
+/// event, `1 << (index - 1)` for the event registry's indices, zero for a
+/// script that declares nothing. The mask comes from the engine's
+/// `Script::getEventHandlers` (`Script.h` 150 at `a02d459aa0cb`), which the
+/// compiler sets from the handler declarations it saw.
+pub(crate) fn session_event_handlers(session: &RegionSession) -> u64 {
+    // SAFETY:
+    // Ownership: `session.raw` is the handle `region_open` returned and this
+    // value still owns; the call neither frees it nor keeps it. The returned
+    // mask is a value the engine computed from the script it owns.
+    // Lifetime: no borrow of the session outlives the call, and the mask
+    // borrows nothing.
+    // Threading: the script thread is the caller and owns the session; the
+    // type is not `Send`, so no other thread calls through this handle while
+    // a drive runs.
+    // Bounds: the call takes that one pointer and returns one `u64`; no
+    // buffer crosses the boundary.
+    unsafe { ferroan_executor_region_event_handlers(session.raw) }
+}
+
+/// Whether the session's script declares a `touch` handler, the pin's
+/// `HandlesTouch` (`PhloxExecutionScheduler.cs` 1630-1631, which asks the
+/// engine's `FindEvent(TOUCH)` for the same handler set). The touch event is
+/// index 4 in the engine's registry (`LSLBuiltins.h` `LUAU_LSL_EVENTS` at
+/// `a02d459aa0cb`), so its bit is `1 << 3` — the same bit the C++ side of
+/// this crate tests when it delivers a touch event (Q272).
+pub(crate) fn session_handles_touch(session: &RegionSession) -> bool {
+    const TOUCH_BIT: u64 = 1 << (crate::events::ObjectEvent::Touch.index() as u64 - 1);
+    session_event_handlers(session) & TOUCH_BIT != 0
+}
+
 /// The script text the pin's asset boundary produces.
 ///
 /// `SceneObjectPartInventory.CreateScriptInstance` hands the engine
@@ -1819,6 +1907,11 @@ fn region_continue_inner(
         head_rd_idata,
         head_rd_sdata,
         head_rd_sdata_len,
+        head_event,
+        head_count,
+        head_pos_x,
+        head_pos_y,
+        head_pos_z,
         head_lm_sender,
         head_lm_num,
         head_lm_text,
@@ -1842,6 +1935,11 @@ fn region_continue_inner(
             head_rd_idata = 0;
             head_rd_sdata = core::ptr::null();
             head_rd_sdata_len = 0;
+            head_event = 0;
+            head_count = 0;
+            head_pos_x = 0.0;
+            head_pos_y = 0.0;
+            head_pos_z = 0.0;
             head_lm_sender = 0;
             head_lm_num = 0;
             head_lm_text = core::ptr::null();
@@ -1864,6 +1962,11 @@ fn region_continue_inner(
             head_rd_idata = 0;
             head_rd_sdata = core::ptr::null();
             head_rd_sdata_len = 0;
+            head_event = 0;
+            head_count = 0;
+            head_pos_x = 0.0;
+            head_pos_y = 0.0;
+            head_pos_z = 0.0;
             head_lm_sender = 0;
             head_lm_num = 0;
             head_lm_text = core::ptr::null();
@@ -1886,13 +1989,21 @@ fn region_continue_inner(
             head_rd_idata = remote.idata;
             head_rd_sdata = remote.sdata.as_ptr();
             head_rd_sdata_len = remote.sdata.len();
+            head_event = 0;
+            head_count = 0;
+            head_pos_x = 0.0;
+            head_pos_y = 0.0;
+            head_pos_z = 0.0;
             head_lm_sender = 0;
             head_lm_num = 0;
             head_lm_text = core::ptr::null();
             head_lm_text_len = 0;
             head_lm_key = core::ptr::null();
         }
-        Some(crate::events::PostRef::LinkMessage(link)) => {
+        // The touch and collision events carry the engine event index, the
+        // integer argument (`num_detected`, the detect record count) and the
+        // vector argument (the land collision position) (Q272).
+        Some(crate::events::PostRef::Object(object)) => {
             head_kind = 4;
             head_channel = 0;
             head_name = core::ptr::null();
@@ -1908,6 +2019,38 @@ fn region_continue_inner(
             head_rd_idata = 0;
             head_rd_sdata = core::ptr::null();
             head_rd_sdata_len = 0;
+            head_event = object.event.index();
+            head_count = object.count();
+            head_pos_x = object.pos[0];
+            head_pos_y = object.pos[1];
+            head_pos_z = object.pos[2];
+            head_lm_sender = 0;
+            head_lm_num = 0;
+            head_lm_text = core::ptr::null();
+            head_lm_text_len = 0;
+            head_lm_key = core::ptr::null();
+        }
+        Some(crate::events::PostRef::LinkMessage(link)) => {
+            head_kind = 5;
+            head_channel = 0;
+            head_name = core::ptr::null();
+            head_name_len = 0;
+            head_key = core::ptr::null();
+            head_message = core::ptr::null();
+            head_message_len = 0;
+            head_rd_type = 0;
+            head_rd_channel = core::ptr::null();
+            head_rd_channel_len = 0;
+            head_rd_message = core::ptr::null();
+            head_rd_message_len = 0;
+            head_rd_idata = 0;
+            head_rd_sdata = core::ptr::null();
+            head_rd_sdata_len = 0;
+            head_event = 0;
+            head_count = 0;
+            head_pos_x = 0.0;
+            head_pos_y = 0.0;
+            head_pos_z = 0.0;
             head_lm_sender = link.sender_link;
             head_lm_num = link.num;
             head_lm_text = link.text.as_ptr();
@@ -1930,6 +2073,11 @@ fn region_continue_inner(
             head_rd_idata = 0;
             head_rd_sdata = core::ptr::null();
             head_rd_sdata_len = 0;
+            head_event = 0;
+            head_count = 0;
+            head_pos_x = 0.0;
+            head_pos_y = 0.0;
+            head_pos_z = 0.0;
             head_lm_sender = 0;
             head_lm_num = 0;
             head_lm_text = core::ptr::null();
@@ -1956,7 +2104,12 @@ fn region_continue_inner(
     // event at (`POST_NAME_BYTES`, `POST_MESSAGE_BYTES` for a listen,
     // `POST_KEY_BYTES` and `POST_DATA_BYTES` for a remote_data, Q443,
     // `POST_LINK_TEXT_BYTES` for a link message's text, Q243), checked when
-    // the event was posted. `ran_codes` is the ran-event array,
+    // the event was posted. An object head's `head_count` is the
+    // detect record count (bounded by `POST_DETECT_RECORDS` when posted,
+    // Q272) and `head_event` is one the shim checks against the engine's
+    // touch-to-land-collision range; the three `head_pos_*` floats are the
+    // post's vector argument and hold finite values the post checked.
+    // `ran_codes` is the ran-event array,
     // and its length crosses the boundary as the fill capacity
     // (`ran_count`), the way `says_cap` and `err_cap` do. The two event
     // arrays are `REGION_START_SLICES` entries each, and their lengths
@@ -1983,6 +2136,11 @@ fn region_continue_inner(
             head_rd_idata,
             head_rd_sdata,
             head_rd_sdata_len,
+            head_event,
+            head_count,
+            head_pos_x,
+            head_pos_y,
+            head_pos_z,
             head_lm_sender,
             head_lm_num,
             head_lm_text,
@@ -4327,6 +4485,11 @@ unsafe extern "C" {
         head_rd_idata: i32,
         head_rd_sdata: *const u8,
         head_rd_sdata_len: usize,
+        head_event: c_int,
+        head_count: i32,
+        head_pos_x: f32,
+        head_pos_y: f32,
+        head_pos_z: f32,
         head_lm_sender: i32,
         head_lm_num: i32,
         head_lm_text: *const u8,
@@ -4395,6 +4558,8 @@ unsafe extern "C" {
     ) -> c_int;
     fn ferroan_executor_region_handles(region: *mut FerroanRegion, kind: i32) -> c_int;
     fn ferroan_executor_region_close(region: *mut FerroanRegion);
+
+    fn ferroan_executor_region_event_handlers(region: *const FerroanRegion) -> u64;
     fn ferroan_executor_region_save(
         region: *mut FerroanRegion,
         out: *mut u8,
