@@ -370,6 +370,10 @@ mod tests {
     /// answer bits - the tuple the case list carries.
     type LookAtCase = ([f32; 4], [f32; 3], Option<[f32; 4]>);
 
+    /// One `quad_from_rows` case: the three rows and the library's answer
+    /// bits - the tuple the branch tests' tie list carries.
+    type QuadCase = ([f32; 3], [f32; 3], [f32; 3], [u32; 4]);
+
     /// Every case `tools/lookat-oracle` ran through the library's own
     /// `llLookAt` chain, with the library's result bits — the probe's chain
     /// table, case for case, in its order. The east cases carry the normalize
@@ -529,7 +533,7 @@ mod tests {
     fn quad_from_rows_takes_the_pins_branch_tests_at_ties() {
         // The rows the pin builds the matrix from (forward, left, up) and the
         // library's answer bits, x y z w.
-        let cases: &[([f32; 3], [f32; 3], [f32; 3], [u32; 4])] = &[
+        let cases: &[QuadCase] = &[
             (
                 [0.0, 0.0, 1.0],
                 [1.0, 0.0, 0.0],
