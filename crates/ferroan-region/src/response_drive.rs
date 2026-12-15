@@ -94,13 +94,16 @@ use crate::inventory::{InvFolder, InvItem, InventoryClient};
 /// `GetFolderContent` reads `SendBulkUpdateInventoryFolderRecursive` (2738)
 /// makes. The same value as the give's walk ceiling and `iar.walk-folders` —
 /// the most folders one IAR load can place — so a legitimately held tree never
-/// reaches it. One row in `docs/LIMITS.md`.
+/// reaches it. One row in `docs/LIMITS.md`. [`folder_branch`] and [`walk_moved`]
+/// take the ceilings as parameters, as `give_drive`'s `walk_copies` does, so a
+/// test drives the refusal without serving sixty-five thousand rows; this is the
+/// value the production path passes.
 const MAX_WALK_FOLDERS: usize = 65_536;
 
 /// The most item rows one response job's bulk walk collects
 /// (`region.response-walk-items`): the rows the walk's packets accumulate
 /// before the frame delivers them. The same value as the give's and
-/// `iar.walk-items`.
+/// `iar.walk-items`. Injected in the test the same way [`MAX_WALK_FOLDERS`] is.
 const MAX_WALK_ITEMS: usize = 65_536;
 
 /// Spawn the one response worker. The inbox comes from
@@ -249,7 +252,15 @@ async fn move_copy(
     if let Some(item) = item {
         item_branch(item, destination, inventory).await
     } else {
-        folder_branch(actor, session, destination, inventory).await
+        folder_branch(
+            actor,
+            session,
+            destination,
+            inventory,
+            MAX_WALK_FOLDERS,
+            MAX_WALK_ITEMS,
+        )
+        .await
     }
 }
 
@@ -299,6 +310,8 @@ async fn folder_branch(
     session: Uuid,
     destination: Uuid,
     inventory: &InventoryClient,
+    max_folders: usize,
+    max_items: usize,
 ) -> ResponseOutcome {
     // 377/331: `GetFolder(agentID, inventoryID)`. The connector catches and
     // answers null (630-650).
@@ -332,7 +345,7 @@ async fn folder_branch(
         }
     }
     // 384/339: `SendBulkUpdateInventory(folder, folder.ID)`.
-    match walk_moved(actor, &moved, inventory).await {
+    match walk_moved(actor, &moved, inventory, max_folders, max_items).await {
         Ok(bulk) => ResponseOutcome::Moved {
             create_update: None,
             bulk,
@@ -394,6 +407,8 @@ async fn walk_moved(
     actor: Uuid,
     folder: &InvFolder,
     inventory: &InventoryClient,
+    max_folders: usize,
+    max_items: usize,
 ) -> Result<Vec<ferroan_protocol::msgs::BulkUpdateInventory>, ()> {
     let transaction = folder.id;
     let mut tree: HashMap<Uuid, FolderContents> = HashMap::new();
@@ -404,11 +419,11 @@ async fn walk_moved(
         if !visited.insert(id) {
             continue;
         }
-        if visited.len() > MAX_WALK_FOLDERS {
+        if visited.len() > max_folders {
             refuse(
                 REGION_RESPONSE_WALK_FOLDERS,
                 Kind::Hard,
-                MAX_WALK_FOLDERS as u64,
+                max_folders as u64,
                 visited.len() as u64,
                 "response",
             );
@@ -430,11 +445,11 @@ async fn walk_moved(
             }
         };
         items_total = items_total.saturating_add(items.len());
-        if items_total > MAX_WALK_ITEMS {
+        if items_total > max_items {
             refuse(
                 REGION_RESPONSE_WALK_ITEMS,
                 Kind::Hard,
-                MAX_WALK_ITEMS as u64,
+                max_items as u64,
                 items_total as u64,
                 "response",
             );
@@ -452,11 +467,11 @@ async fn walk_moved(
         // `inventory.content-rows` children, so the queue is charged against
         // the ceiling before a push past it.
         for sub in folders.iter().rev() {
-            if stack.len() >= MAX_WALK_FOLDERS {
+            if stack.len() >= max_folders {
                 refuse(
                     REGION_RESPONSE_WALK_FOLDERS,
                     Kind::Hard,
-                    MAX_WALK_FOLDERS as u64,
+                    max_folders as u64,
                     (stack.len() + 1) as u64,
                     "response",
                 );
@@ -547,13 +562,17 @@ mod tests {
     use std::collections::HashMap;
     use std::sync::{Arc, Mutex};
 
+    use base64::Engine as _;
     use ferroan_scene::inventory_transfer::{
         DIALOG_INVENTORY_DECLINED, DIALOG_TASK_INVENTORY_ACCEPTED, ITEM_OR_FOLDER_NOT_FOUND,
         ResponseJob, ResponseOutcome, TRASH_NOT_FOUND,
     };
     use uuid::Uuid;
 
-    use super::{InventoryClient, decline, task_accept};
+    use super::{
+        InventoryClient, REGION_RESPONSE_WALK_FOLDERS, REGION_RESPONSE_WALK_ITEMS, decline,
+        folder_branch, task_accept,
+    };
 
     /// The acceptor — the offer's recipient, whose inventory holds the copy.
     const ACTOR: Uuid = Uuid::from_u128(2);
@@ -675,6 +694,24 @@ mod tests {
         )
     }
 
+    /// The `GETITEM` row the fixture-driven create-update test seeds: the same
+    /// shape as [`owned_item_row`] but under the oracle's own source asset and
+    /// creator ([`SOURCE_ASSET`], [`CREATOR_ID`]), which carry the rig's middle
+    /// segment and so equal the recording's `createUpdates` ids. The owner is
+    /// the fixture's acceptor, as the recording's move principal is.
+    fn fixture_item_row(id: Uuid, folder: Uuid, owner: Uuid) -> String {
+        format!(
+            "<AssetID>{SOURCE_ASSET}</AssetID><AssetType>6</AssetType><BasePermissions>{FULL}</BasePermissions><CreationDate>1700000000</CreationDate><CreatorId>{CREATOR_ID}</CreatorId><CreatorData></CreatorData><CurrentPermissions>{FULL}</CurrentPermissions><Description>a description</Description><EveryOnePermissions>0</EveryOnePermissions><Flags>0</Flags><Folder>{folder}</Folder><GroupID>00000000-0000-0000-0000-000000000000</GroupID><GroupOwned>False</GroupOwned><GroupPermissions>0</GroupPermissions><ID>{id}</ID><InvType>6</InvType><Name>Copy</Name><NextPermissions>{NEXT}</NextPermissions><Owner>{owner}</Owner><SalePrice>0</SalePrice><SaleType>0</SaleType>"
+        )
+    }
+
+    fn fixture_item_reply(id: Uuid, folder: Uuid, owner: Uuid) -> String {
+        format!(
+            r#"<?xml version="1.0"?><ServerResponse><RESULT>True</RESULT><item type="List">{}</item></ServerResponse>"#,
+            fixture_item_row(id, folder, owner)
+        )
+    }
+
     /// The same row under an explicit owner and name: the fixture-driven tests
     /// seed the copy folder as the fixture seeded it.
     fn owned_folder_row(id: Uuid, parent: Uuid, type_code: i32, owner: Uuid) -> String {
@@ -710,6 +747,92 @@ mod tests {
     fn empty_content() -> String {
         r#"<?xml version="1.0"?><ServerResponse><RESULT>True</RESULT><FOLDERS type="List"></FOLDERS><ITEMS type="List"></ITEMS></ServerResponse>"#.to_owned()
     }
+
+    /// A `GETFOLDERCONTENT` answer carrying both collections, in the reply's own
+    /// order, as `give_drive`'s `content_reply` writes it: the `folder_i` and
+    /// `item_i` keys the connector ignores, the map values it reads.
+    fn tree_content(folders: &[String], items: &[String]) -> String {
+        let mut out = String::from(
+            r#"<?xml version="1.0"?><ServerResponse><RESULT>True</RESULT><FOLDERS type="List">"#,
+        );
+        for (index, row) in folders.iter().enumerate() {
+            out.push_str(&format!(
+                r#"<folder_{index} type="List">{row}</folder_{index}>"#
+            ));
+        }
+        out.push_str(r#"</FOLDERS><ITEMS type="List">"#);
+        for (index, row) in items.iter().enumerate() {
+            out.push_str(&format!(
+                r#"<item_{index} type="List">{row}</item_{index}>"#
+            ));
+        }
+        out.push_str("</ITEMS></ServerResponse>");
+        out
+    }
+
+    /// A stored folder row under an explicit name and type, for the walk's child
+    /// block: [`owned_folder_row`] fixes the name at `Copy Folder`.
+    fn named_folder_row(id: Uuid, parent: Uuid, type_code: i32, name: &str, owner: Uuid) -> String {
+        format!(
+            "<ParentID>{parent}</ParentID><Type>{type_code}</Type><Version>1</Version><Name>{name}</Name><Owner>{owner}</Owner><ID>{id}</ID>"
+        )
+    }
+
+    // Q665 check 7: the rich row's values, each distinct from every other field
+    // `create_update_item` and `push_item` map. The recording's own seed cannot
+    // show a swap — its base and owner masks are the one `FullPerm` and its
+    // everyone, group and flags masks are all zero — so the rich row carries a
+    // distinct value in every field, the way `give_drive`'s walk test does.
+    const RICH_ASSET: Uuid = Uuid::from_u128(0xb1);
+    const RICH_CREATOR: Uuid = Uuid::from_u128(0xc4);
+    const RICH_GROUP: Uuid = Uuid::from_u128(0xc5);
+    const RICH_FOLDER: Uuid = Uuid::from_u128(0xc6);
+    const RICH_BASE: u32 = 0x0000_0001;
+    const RICH_CURRENT: u32 = 0x0000_0002;
+    const RICH_NEXT: u32 = 0x0000_0004;
+    const RICH_EVERYONE: u32 = 0x0000_0008;
+    const RICH_GROUP_MASK: u32 = 0x0000_0010;
+    /// `0x0021_00ff`, a bit outside the pin's `0x2000ff` wire mask
+    /// (`LLClientView.cs` 2821), so the walk's block reads back masked and the
+    /// create-update's raw struct reads back unmasked.
+    const RICH_FLAGS: u32 = 0x0021_00ff;
+    const RICH_SALE_TYPE: i32 = 2;
+    const RICH_SALE_PRICE: i32 = 137;
+    const RICH_CREATION: i32 = 1_600_000_000;
+    /// The rich copy's item id, distinct from [`COPY_ITEM`].
+    const RICH_ITEM: Uuid = Uuid::from_u128(0x71);
+
+    /// The rich `GETITEM` row: every field [`create_update_item`] and
+    /// [`push_item`] map carries a distinct value, the asset type 6 and the
+    /// inventory type 8 apart, `GroupOwned` true and the group id set, so a
+    /// swapped mask pair, a dropped sale field, a mis-read creator or an unmasked
+    /// flags write reads back wrong.
+    fn item_row_rich(id: Uuid, owner: Uuid) -> String {
+        format!(
+            "<AssetID>{RICH_ASSET}</AssetID><AssetType>6</AssetType><BasePermissions>{RICH_BASE}</BasePermissions><CreationDate>{RICH_CREATION}</CreationDate><CreatorId>{RICH_CREATOR}</CreatorId><CreatorData></CreatorData><CurrentPermissions>{RICH_CURRENT}</CurrentPermissions><Description>a rich description</Description><EveryOnePermissions>{RICH_EVERYONE}</EveryOnePermissions><Flags>{RICH_FLAGS}</Flags><Folder>{RICH_FOLDER}</Folder><GroupID>{RICH_GROUP}</GroupID><GroupOwned>True</GroupOwned><GroupPermissions>{RICH_GROUP_MASK}</GroupPermissions><ID>{id}</ID><InvType>8</InvType><Name>RichItem</Name><NextPermissions>{RICH_NEXT}</NextPermissions><Owner>{owner}</Owner><SalePrice>{RICH_SALE_PRICE}</SalePrice><SaleType>{RICH_SALE_TYPE}</SaleType>"
+        )
+    }
+
+    fn item_reply_rich(id: Uuid, owner: Uuid) -> String {
+        format!(
+            r#"<?xml version="1.0"?><ServerResponse><RESULT>True</RESULT><item type="List">{}</item></ServerResponse>"#,
+            item_row_rich(id, owner)
+        )
+    }
+
+    /// One refusal counter's value from a metrics snapshot, as `give_drive`'s
+    /// ceiling tests read it.
+    fn refuse_count(snapshot: &str, limit: &str) -> u64 {
+        let prefix = format!("ferroan_limit_hits_total{{limit=\"{limit}\",action=\"refuse\"}} ");
+        snapshot
+            .lines()
+            .find_map(|line| line.strip_prefix(&prefix)?.parse().ok())
+            .unwrap_or(0)
+    }
+
+    /// The walk's ceiling tests read the process-global refusal counters and
+    /// must not interleave, as `give_drive`'s do.
+    static WALK_METRICS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
     async fn mock_service(mock: MockResponse) -> (String, InventoryClient) {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -795,6 +918,13 @@ mod tests {
     const COPY_ID: &str = "00000000-0000-4000-8000-0000000000a0";
     const TRASH_ID: &str = "00000000-0000-4000-8000-0000000000a1";
     const DEST_ID: &str = "00000000-0000-4000-8000-0000000000a2";
+    // The oracle's own source asset and creator (`tools/give-oracle/Program.cs`
+    // 55, 57), with the rig's middle segment. The recording's `createUpdates`
+    // carries these two ids, and the module-local `ASSET` and `CREATOR` above
+    // drop the middle segment, so the fixture-driven create-update comparison
+    // seeds the row under these instead.
+    const SOURCE_ASSET: &str = "00000000-0000-4000-8000-000000000041";
+    const CREATOR_ID: &str = "00000000-0000-4000-8000-000000000004";
 
     fn fixture_uuid(text: &str) -> Uuid {
         Uuid::parse_str(text).unwrap_or_else(|error| panic!("the fixture's uuid {text}: {error}"))
@@ -1153,12 +1283,15 @@ mod tests {
 
     /// Q665: the fixture's own plain decline through the worker. The mock is
     /// seeded under the ids the recording was made over — the acceptor's copy
-    /// under the fixture's object folder — and the comparison is the
-    /// recording's own: the call order, the move's principal, id and
-    /// destination as the pin made them, and the create-update's folder. The
-    /// literal tests above carry the same shapes against their own constants;
-    /// this is the recording's copy of them, so a worker that queried, moved
-    /// or reported anything else fails here.
+    /// under the fixture's object folder, over the oracle's own source asset and
+    /// creator — and the comparison is the recording's own: the call order, the
+    /// move's principal, id and destination as the pin made them, and the
+    /// create-update's **every field** against the recording's `createUpdates[0]`
+    /// (Q665 check 7), so a mis-mapped mask, sale field, creator, flags or
+    /// creation date fails here and not only in the literal tests. The literal
+    /// tests above carry the same shapes against their own constants; this is
+    /// the recording's copy of them, so a worker that queried, moved or reported
+    /// anything else fails here.
     #[tokio::test]
     async fn the_recorded_decline_replays_through_the_worker() {
         let case = recorded_response_case("decline-item");
@@ -1171,7 +1304,7 @@ mod tests {
             14,
             actor,
         ));
-        lock(&mock.items).insert(copy, owned_item_reply(copy, OBJECT_FOLDER, actor));
+        lock(&mock.items).insert(copy, fixture_item_reply(copy, OBJECT_FOLDER, actor));
         let (_base, client) = mock_service(mock.clone()).await;
         let outcome = decline(&fixture_job(DIALOG_INVENTORY_DECLINED, copy, None), &client).await;
         assert_eq!(
@@ -1207,6 +1340,95 @@ mod tests {
         let item = create_update.expect("the item branch sends a create-update");
         assert_eq!(item.item_id, ids[1]);
         assert_eq!(item.folder, ids[2], "the update carries the moved folder");
+        // Q665 check 7: the create-update's every field against the recording's
+        // own `createUpdates[0]`. The seed above is the oracle's own, so this is
+        // Ferroan's mapping of that row read back against what the pinned module
+        // wrote — a field mapped from the wrong source, a dropped sale value, a
+        // mis-parsed creator or an unmasked write reads back wrong here.
+        let cu = &case["expected"]["createUpdates"][0];
+        let cu_uuid = |key: &str| {
+            fixture_uuid(
+                cu[key]
+                    .as_str()
+                    .unwrap_or_else(|| panic!("the recording's createUpdates carries {key}")),
+            )
+        };
+        let cu_int = |key: &str| {
+            cu[key]
+                .as_i64()
+                .unwrap_or_else(|| panic!("the recording's createUpdates carries {key}"))
+        };
+        assert_eq!(item.folder, cu_uuid("folder"), "the update's folder");
+        assert_eq!(item.asset_id, cu_uuid("asset_id"), "the asset");
+        assert_eq!(
+            item.creator_id,
+            cu_uuid("creator_id"),
+            "the creator, through the pin's parse"
+        );
+        assert_eq!(
+            item.owner_id,
+            cu_uuid("owner"),
+            "the owner the move's principal was"
+        );
+        assert_eq!(item.group_id, cu_uuid("group_id"), "the group");
+        assert_eq!(
+            item.group_owned,
+            cu["group_owned"].as_bool().expect("group_owned"),
+            "group-owned"
+        );
+        assert_eq!(item.base_mask, cu_int("base_mask") as u32, "the base mask");
+        assert_eq!(
+            item.owner_mask,
+            cu_int("owner_mask") as u32,
+            "the owner mask"
+        );
+        assert_eq!(
+            item.group_mask,
+            cu_int("group_mask") as u32,
+            "the group mask"
+        );
+        assert_eq!(
+            item.everyone_mask,
+            cu_int("everyone_mask") as u32,
+            "the everyone mask"
+        );
+        assert_eq!(
+            item.next_owner_mask,
+            cu_int("next_mask") as u32,
+            "the next-owner mask"
+        );
+        assert_eq!(
+            item.asset_type,
+            cu_int("asset_type") as i8,
+            "the asset type"
+        );
+        assert_eq!(
+            item.inv_type,
+            cu_int("inv_type") as i8,
+            "the inventory type"
+        );
+        assert_eq!(item.flags, cu_int("flags") as u32, "the flags");
+        assert_eq!(item.sale_type, cu_int("sale_type") as u8, "the sale type");
+        assert_eq!(
+            item.sale_price,
+            cu_int("sale_price") as i32,
+            "the sale price"
+        );
+        assert_eq!(
+            item.name,
+            cu["name"].as_str().expect("the name"),
+            "the name"
+        );
+        assert_eq!(
+            item.description,
+            cu["description"].as_str().expect("the description"),
+            "the description"
+        );
+        assert_eq!(
+            item.creation_date,
+            cu_int("creation_date") as i32,
+            "the creation date"
+        );
     }
 
     /// Q665: the fixture's task accept through the worker — the destination
@@ -1268,6 +1490,9 @@ mod tests {
     /// misses, the folder read finds the copy, the folder moves under the
     /// trash with its own owner as the principal (379-383), and the walk runs
     /// over the empty copy with the folder's own id as the transaction (384).
+    /// The root folder block's every field is compared against the recording's
+    /// `bulkFolder[0].folders[0]` (Q665 check 7), so a mis-mapped type or a
+    /// dropped or mis-encoded name fails here and not only the id and parent.
     #[tokio::test]
     async fn the_recorded_folder_decline_replays_through_the_worker() {
         let case = recorded_response_case("decline-folder");
@@ -1322,6 +1547,28 @@ mod tests {
         assert_eq!(
             packet.folder_data[0].parent_id, ids[1],
             "the root block carries the post-move parent"
+        );
+        // Q665 check 7: the root block's type and name against the recording's
+        // own folder row, so `push_folder`'s mapping of the stored row is read
+        // back against what the pin encoded — the name through the pin's
+        // terminator and base64, the type through the `(sbyte)` cast.
+        let row = &case["expected"]["bulkFolder"][0]["folders"][0];
+        assert_eq!(
+            packet.folder_data[0].type_,
+            row["type"].as_i64().expect("the folder type") as i8,
+            "the root block carries the folder's type"
+        );
+        let want_name = base64::engine::general_purpose::STANDARD
+            .decode(row["name"].as_str().expect("the folder name"))
+            .expect("the recording's folder name is base64");
+        assert_eq!(
+            packet.folder_data[0].name, want_name,
+            "the root block carries the folder's name as the pin encoded it"
+        );
+        assert_eq!(
+            packet.folder_data[0].name.len(),
+            row["name_len"].as_u64().expect("the name length") as usize,
+            "the name's length is the recording's"
         );
     }
 
@@ -1466,5 +1713,268 @@ mod tests {
                 "{name}: the worker alerts the recording's own string: {outcome:?}"
             );
         }
+    }
+
+    /// Q665 check 7: the item branch's `create_update_item` over a rich row, every
+    /// field against the value the row carries. The recording's own seed cannot
+    /// show a swap — its base and owner masks are the one `FullPerm` and its
+    /// everyone, group and flags masks are all zero — so this row gives every
+    /// field a distinct value, the way `give_drive`'s walk test does: a swapped
+    /// mask pair, a dropped sale field, a mis-read creator, an unmasked flags
+    /// write or a folder taken from the row instead of the move fails here.
+    #[tokio::test]
+    async fn the_decline_s_create_update_maps_every_field() {
+        let mock = MockResponse::new();
+        *lock(&mock.trash) = Some(getfolder_reply(TRASH, Uuid::nil(), 14));
+        lock(&mock.items).insert(RICH_ITEM, item_reply_rich(RICH_ITEM, OWNER));
+        let (_base, client) = mock_service(mock.clone()).await;
+        let outcome = decline(&job(DIALOG_INVENTORY_DECLINED, RICH_ITEM, None), &client).await;
+        let ResponseOutcome::Moved {
+            create_update,
+            bulk,
+        } = outcome
+        else {
+            panic!("a moved item answers a create-update");
+        };
+        assert!(bulk.is_empty(), "the item branch sends no bulk walk");
+        let cu = create_update.expect("the item branch sends a create-update");
+        assert_eq!(cu.item_id, RICH_ITEM, "the moved copy");
+        assert_eq!(
+            cu.asset_id, RICH_ASSET,
+            "the asset, and not another field's"
+        );
+        assert_eq!(
+            cu.folder, TRASH,
+            "the folder the move put it in, not the row's own"
+        );
+        assert_eq!(
+            cu.creator_id, RICH_CREATOR,
+            "the creator text through the pin's parse"
+        );
+        assert_eq!(cu.owner_id, OWNER, "the row's owner");
+        assert_eq!(cu.group_id, RICH_GROUP, "the group id");
+        assert!(cu.group_owned, "the row's GroupOwned");
+        assert_eq!(
+            cu.base_mask, RICH_BASE,
+            "the base mask, and not the owner's"
+        );
+        assert_eq!(cu.owner_mask, RICH_CURRENT, "the current permissions");
+        assert_eq!(cu.group_mask, RICH_GROUP_MASK, "the group mask");
+        assert_eq!(cu.everyone_mask, RICH_EVERYONE, "the everyone mask");
+        assert_eq!(
+            cu.next_owner_mask, RICH_NEXT,
+            "the next-owner mask, and not the current one"
+        );
+        assert_eq!(
+            cu.asset_type, 6,
+            "the asset type, and not the inventory type"
+        );
+        assert_eq!(cu.inv_type, 8, "the inventory type, and not the asset type");
+        assert_eq!(
+            cu.flags, RICH_FLAGS,
+            "the raw flags, before the packet's mask"
+        );
+        assert_eq!(cu.sale_type, RICH_SALE_TYPE as u8, "the sale type");
+        assert_eq!(cu.sale_price, RICH_SALE_PRICE, "the sale price");
+        assert_eq!(cu.name, "RichItem", "the name");
+        assert_eq!(cu.description, "a rich description", "the description");
+        assert_eq!(cu.creation_date, RICH_CREATION, "the creation date");
+    }
+
+    /// Q665 check 7: the folder branch's bulk walk over a rich row, the way
+    /// `give_drive`'s walk test asserts all twenty block fields. The response
+    /// recording's folder copies are empty, so its walk carries no item row to
+    /// compare against; this serves one inside the copy and reads the worker's
+    /// own `push_item` and `push_folder` — not the scene's reproduction — back
+    /// field by field, the root block's type and name included.
+    #[tokio::test]
+    async fn the_walk_carries_every_field_of_the_stored_row() {
+        let mock = MockResponse::new();
+        *lock(&mock.trash) = Some(getfolder_reply(TRASH, Uuid::nil(), 14));
+        lock(&mock.folders).insert(COPY_FOLDER, getfolder_reply(COPY_FOLDER, OBJECT_FOLDER, 6));
+        lock(&mock.contents).insert(
+            COPY_FOLDER,
+            tree_content(&[], &[item_row_rich(RICH_ITEM, OWNER)]),
+        );
+        let (_base, client) = mock_service(mock.clone()).await;
+        let outcome = decline(&job(DIALOG_INVENTORY_DECLINED, COPY_FOLDER, None), &client).await;
+        let ResponseOutcome::Moved {
+            create_update,
+            bulk,
+        } = outcome
+        else {
+            panic!("a moved folder answers a bulk walk");
+        };
+        assert!(
+            create_update.is_none(),
+            "the folder branch sends no create-update"
+        );
+        assert_eq!(bulk.len(), 1, "the one-item copy walks to one packet");
+        let packet = &bulk[0];
+        assert_eq!(packet.agent_data.transaction_id, COPY_FOLDER);
+        assert_eq!(packet.agent_data.agent_id, ACTOR);
+        // The root folder block: `push_folder`'s reading of the stored copy.
+        assert_eq!(packet.folder_data[0].folder_id, COPY_FOLDER);
+        assert_eq!(
+            packet.folder_data[0].parent_id, TRASH,
+            "the post-move parent"
+        );
+        assert_eq!(packet.folder_data[0].type_, 6, "the folder's type");
+        assert_eq!(
+            packet.folder_data[0].name,
+            b"Copy Folder\0".as_slice(),
+            "the folder's name through the pin's terminator"
+        );
+        // The item block: `push_item`'s reading of the stored row, every field.
+        assert_eq!(packet.item_data.len(), 1, "the copy's one item");
+        let rich = &packet.item_data[0];
+        assert_eq!(rich.item_id, RICH_ITEM);
+        assert_eq!(rich.asset_id, RICH_ASSET, "the asset id");
+        assert_eq!(rich.folder_id, RICH_FOLDER, "the folder the row names");
+        assert_eq!(
+            rich.creator_id, RICH_CREATOR,
+            "the creator through the pin's parse"
+        );
+        assert_eq!(rich.owner_id, OWNER, "the row's owner");
+        assert_eq!(rich.group_id, RICH_GROUP, "the group id");
+        assert!(rich.group_owned, "the row's GroupOwned");
+        assert_eq!(
+            rich.base_mask, RICH_BASE,
+            "the base mask, and not the owner's"
+        );
+        assert_eq!(rich.owner_mask, RICH_CURRENT, "the current permissions");
+        assert_eq!(rich.group_mask, RICH_GROUP_MASK, "the group mask");
+        assert_eq!(rich.everyone_mask, RICH_EVERYONE, "the everyone mask");
+        assert_eq!(
+            rich.next_owner_mask, RICH_NEXT,
+            "the next-owner mask, and not the current one"
+        );
+        assert_eq!(rich.type_, 6, "the asset type, and not the inventory type");
+        assert_eq!(
+            rich.inv_type, 8,
+            "the inventory type, and not the asset type"
+        );
+        assert_eq!(
+            rich.flags,
+            RICH_FLAGS & 0x0020_00ff,
+            "the pin's 0x2000ff wire mask (2821) over the row's 0x0021_00ff"
+        );
+        assert_eq!(rich.sale_type, RICH_SALE_TYPE as u8, "the sale type");
+        assert_eq!(rich.sale_price, RICH_SALE_PRICE, "the sale price");
+        assert_eq!(rich.name, b"RichItem\0".as_slice(), "the name's terminator");
+        assert_eq!(
+            rich.description,
+            b"a rich description\0".as_slice(),
+            "and the description's"
+        );
+        assert_eq!(rich.creation_date, RICH_CREATION, "the creation date");
+    }
+
+    /// Q665 check 4: the walk's two ceilings and its pending bound, injected the
+    /// way `give_drive`'s `walk_copies` test takes them — `folder_branch` receives
+    /// both ceilings as parameters, so a test drives the refusals without serving
+    /// sixty-five thousand rows. Each ceiling stops the job with `Stopped` and
+    /// its own readout reported once, the pending queue past the folder ceiling
+    /// refuses before it reads a queued child's collection, and under both
+    /// ceilings the same tree walks into its packets.
+    #[tokio::test]
+    async fn the_response_walk_ceiling_stops_the_walk_and_reports_the_bound() {
+        let _guard = WALK_METRICS.lock().await;
+        let mock = MockResponse::new();
+        *lock(&mock.trash) = Some(getfolder_reply(TRASH, Uuid::nil(), 14));
+        // The moved copy holds one child and two items: past one folder and past
+        // one item.
+        let child = Uuid::from_u128(0x665_0081);
+        lock(&mock.folders).insert(COPY_FOLDER, getfolder_reply(COPY_FOLDER, OBJECT_FOLDER, 6));
+        lock(&mock.contents).insert(
+            COPY_FOLDER,
+            tree_content(
+                &[named_folder_row(child, COPY_FOLDER, 6, "Child", OWNER)],
+                &[
+                    item_row(Uuid::from_u128(0x72), COPY_FOLDER),
+                    item_row(Uuid::from_u128(0x73), COPY_FOLDER),
+                ],
+            ),
+        );
+        let (_base, client) = mock_service(mock.clone()).await;
+
+        // Under both ceilings the tree walks.
+        match folder_branch(ACTOR, COPY_FOLDER, TRASH, &client, 10, 10).await {
+            ResponseOutcome::Moved {
+                create_update: None,
+                bulk,
+            } => assert!(
+                !bulk.is_empty(),
+                "under both ceilings the walk completes into its packets"
+            ),
+            other => panic!("under both ceilings the walk completes: {other:?}"),
+        }
+
+        // The item ceiling: the copy's two items are past one.
+        let items_before = refuse_count(&ferroan_diag::metrics(), REGION_RESPONSE_WALK_ITEMS);
+        let items = folder_branch(ACTOR, COPY_FOLDER, TRASH, &client, 10, 1).await;
+        assert!(
+            matches!(items, ResponseOutcome::Stopped),
+            "a walk past the item ceiling stops instead of collecting it whole: {items:?}"
+        );
+        assert_eq!(
+            refuse_count(&ferroan_diag::metrics(), REGION_RESPONSE_WALK_ITEMS),
+            items_before + 1,
+            "the refusal reports `region.response-walk-items` once"
+        );
+
+        // The folder ceiling: the copy and its child are past one folder.
+        let folders_before = refuse_count(&ferroan_diag::metrics(), REGION_RESPONSE_WALK_FOLDERS);
+        let folders = folder_branch(ACTOR, COPY_FOLDER, TRASH, &client, 1, 10).await;
+        assert!(
+            matches!(folders, ResponseOutcome::Stopped),
+            "a walk past the folder ceiling stops instead of collecting it whole: {folders:?}"
+        );
+        assert_eq!(
+            refuse_count(&ferroan_diag::metrics(), REGION_RESPONSE_WALK_FOLDERS),
+            folders_before + 1,
+            "the refusal reports `region.response-walk-folders` once"
+        );
+
+        // The pending bound: a wide copy names three children, so a two-folder
+        // ceiling is past before any child is visited — the queue itself is
+        // charged, not only the folders walked, and the walk stops before it
+        // reads any queued child's collection.
+        let wide = Uuid::from_u128(0x665_0082);
+        lock(&mock.folders).insert(wide, getfolder_reply(wide, OBJECT_FOLDER, 6));
+        lock(&mock.contents).insert(
+            wide,
+            tree_content(
+                &(0..3u128)
+                    .map(|step| {
+                        named_folder_row(Uuid::from_u128(0x665_0090 + step), wide, 6, "Wide", OWNER)
+                    })
+                    .collect::<Vec<_>>(),
+                &[],
+            ),
+        );
+        let reads = || {
+            lock(&mock.recorded)
+                .iter()
+                .filter(|body| body.contains("METHOD=GETFOLDERCONTENT"))
+                .count()
+        };
+        let pending_before = refuse_count(&ferroan_diag::metrics(), REGION_RESPONSE_WALK_FOLDERS);
+        let reads_before = reads();
+        let pending = folder_branch(ACTOR, wide, TRASH, &client, 2, 10).await;
+        assert!(
+            matches!(pending, ResponseOutcome::Stopped),
+            "a pending queue past the ceiling stops the walk: {pending:?}"
+        );
+        assert_eq!(
+            refuse_count(&ferroan_diag::metrics(), REGION_RESPONSE_WALK_FOLDERS),
+            pending_before + 1,
+            "the pending bound reports `region.response-walk-folders` too"
+        );
+        assert_eq!(
+            reads(),
+            reads_before + 1,
+            "the queue bound stops the walk before it reads any queued child's collection"
+        );
     }
 }
