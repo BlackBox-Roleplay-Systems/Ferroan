@@ -1,0 +1,5 @@
+# `iar.save-control-bytes`
+
+| id | value | where | soft or hard | configurable | C# at the pin |
+| --- | --- | --- | --- | --- | --- |
+| `iar.save-control-bytes` | 8 MiB | `crates/ferroan-scene/src/iar/save.rs` | hard | no | The text one IAR save writes as `archive.xml` and as an item's XML body, both of which are member bodies this row builds. `CreateControlFile` (587–623) and `UserInventoryItemSerializer.Serialize` (217–302) return the whole `StringWriter` whatever the tree holds, and the pin caps nothing; the `archive.xml` text's load-side counterpart is `iar.control-bytes`, the same 8 MiB, and `oar.save-control-bytes` is the same on the OAR save. An item's XML body is the exception: the reader refuses an `inventory/` member past `iar.item-bytes`'s 1 MiB, so a body in that range is one this save writes and this crate's reader then refuses — the pin caps neither side, the load's 1 MiB is Q682's documented figure, and lowering this side would refuse a save the pin writes. Ferroan counts every append, indent and closing tag before it is made. |

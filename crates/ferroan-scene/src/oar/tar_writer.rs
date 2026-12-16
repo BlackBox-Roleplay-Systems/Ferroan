@@ -40,17 +40,19 @@
 //! `././@LongLink` member ahead of it, and every member's name field is the path
 //! through the ASCII encoding, so a character past U+007F is one `?`. `close`
 //! writes the two trailing zero blocks and flushes; the caller finishes the
-//! stream it wrapped. `TarArchiveWriter.WriteDir` is not ported: nothing on the
-//! save path writes a directory entry, and an unused method is a hard error in
-//! this workspace. A path that ends in `/` still gets the directory type flag,
-//! which is all `WriteDir` itself adds to `WriteFile`.
+//! stream it wrapped. `TarArchiveWriter.WriteDir` appends the `/` a directory
+//! path needs and writes an empty member, which is the whole of what it adds to
+//! `WriteFile`; the IAR save's folder walk is its caller, and a path that already
+//! ends in `/` is written as it stands. A path that ends in `/` gets the
+//! directory type flag either way.
 //!
 //! `TarArchiveWriter` declares a size as an `int`, so a body over 2 GiB would
-//! wrap into a negative octal field. The save layer refuses that body, and every
-//! member count and path length, under `oar.save-members`,
-//! `oar.save-member-bytes` and `oar.save-path-bytes` before a header exists.
-//! Each of the three carries the figure this crate's own reader already uses, so
-//! an archive Ferroan writes is one Ferroan reads back.
+//! wrap into a negative octal field. Each save layer refuses that body, and every
+//! member count and path length, before a header exists: the OAR save under
+//! `oar.save-members`, `oar.save-member-bytes` and `oar.save-path-bytes`, and
+//! the IAR save under `iar.save-members`, `iar.save-member-bytes` and
+//! `iar.save-path-bytes`. Each of the three carries the figure this crate's own
+//! reader already uses, so an archive Ferroan writes is one Ferroan reads back.
 
 use std::io::{self, Write};
 
@@ -105,6 +107,18 @@ impl<W: Write> TarWriter<W> {
             TYPE_FILE
         };
         self.write_entry(&name, data, kind, size)
+    }
+
+    /// `WriteDir`: the `/` a directory path needs, appended when it is missing,
+    /// and an empty member. `WriteFile` gives a path that ends in `/` the
+    /// directory type flag, so this adds nothing else.
+    pub fn write_dir(&mut self, path: &str) -> io::Result<()> {
+        let name = if path.ends_with('/') {
+            path.to_owned()
+        } else {
+            format!("{path}/")
+        };
+        self.write_file(&name, &[])
     }
 
     /// `Close`: the two consecutive zero blocks, then a flush.
