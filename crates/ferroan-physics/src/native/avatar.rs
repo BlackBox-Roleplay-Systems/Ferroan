@@ -1072,6 +1072,40 @@ impl RegionScene {
             })
     }
 
+    /// Test read-out: the controller's max-slope cosine and its max
+    /// strength — the two settings `MakeCharacterSettings` (3172) writes from
+    /// the tuning it is handed (`MaxSlopeAngle` at 3178, `MaxStrength` as
+    /// `MathF.Max(0f, pushStrength) * PushStrengthBaseNewtons` at 3180, over
+    /// the 100 N at 714), and the two `ReplaceCharacterForSupportRadius`
+    /// (3917-3932) re-derives from the record's own copies at 3920 and
+    /// re-writes on the replacement at 3923 — or `None` when the scene holds
+    /// no such character. The recording's size cases read no slope or
+    /// strength line, so this is the only read-out of what a rebuild carries.
+    #[cfg(test)]
+    pub(crate) fn read_character_tuning(&self, handle: u32) -> Option<(f32, f32)> {
+        let _guard = system_lock();
+        self.characters
+            .iter()
+            .find(|entry| entry.handle == handle)
+            .map(|entry| {
+                // SAFETY:
+                // Ownership: `entry.character` was created by `add_character`
+                // or by `replace_character_for_support_radius` and is
+                // destroyed by `remove_character`, by a further rebuild, or
+                // by `Drop`; nothing else touches it between two steps.
+                // Lifetime: the two getters copy a float out; no pointer
+                // escapes.
+                // Threading: the caller holds `system_lock`, so no step or
+                // rebuild runs during the read.
+                // Bounds: one controller of this scene.
+                unsafe {
+                    let cos_slope = JPH_CharacterBase_GetCosMaxSlopeAngle(base(entry.character));
+                    let strength = JPH_CharacterVirtual_GetMaxStrength(entry.character);
+                    (cos_slope, strength)
+                }
+            })
+    }
+
     /// Test read-out: the record's and the controller's shape state for one
     /// character, or `None` when the scene holds no such character. The pin's
     /// size probe reflects the same fields off the record and the controller

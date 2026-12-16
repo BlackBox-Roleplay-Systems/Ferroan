@@ -31410,6 +31410,82 @@ mod tests {
         assert_eq!(before, after, "a refused size change moved the character");
     }
 
+    /// The rebuild carries the entry's own slope and push strength to the
+    /// replacement controller. `ReplaceCharacterForSupportRadius`
+    /// (3917-3932) re-derives the settings from the record's copies (3920)
+    /// and re-writes the slope on the replacement (3923), but the recording's
+    /// five cases read no slope or strength line and the shape compare covers
+    /// only the capsule fields, the masses, the stand half, the marker and
+    /// the plane distance — so both `CharacterEntry` fields could be dropped,
+    /// zeroed or swapped with no test going red. This drives one create and
+    /// one rebuild in a single scene and reads both controllers back through
+    /// the getters: the replacement's cosine equals the created controller's
+    /// and the descriptor's own 0.9 rad, and its strength is the pin's
+    /// `MathF.Max(0f, pushStrength) * PushStrengthBaseNewtons` (3180 over
+    /// 714) — 200.0 N over the descriptor's 2.0, exact. Two mutations turn
+    /// it red: the stored slope zeroed, and the two stored fields swapped.
+    #[test]
+    fn the_rebuild_carries_the_entry_s_slope_and_push_strength() {
+        let _hold = hold_jolt();
+        run_scene(|scene| {
+            let desc = crate::MarkerDesc {
+                position: [64.0, 64.0, 30.0],
+                orientation: [0.0, 0.0, 0.0, 1.0],
+                half_height: 0.825,
+                radius: 0.225,
+                mass: 80.0,
+                friction: 0.5,
+                max_slope_angle: 0.9,
+                step_height: 0.45,
+                push_strength: 2.0,
+                jump_speed: 4.0,
+                wants_contact_events: false,
+                user_data: 4246,
+            };
+            let handle = scene.add_character(&desc).expect("character");
+            let before = scene.read_character_tuning(handle).expect("the character");
+            let shape_before = scene.read_character_shape(handle).expect("the character");
+            // A radius the supporting plane did not have rebuilds the
+            // controller (3893-3894); the entry stored the floor of the
+            // descriptor's own radius.
+            scene
+                .set_character_shape(handle, desc.half_height, 0.34)
+                .expect("shape");
+            let after = scene.read_character_tuning(handle).expect("the character");
+            let shape_after = scene.read_character_shape(handle).expect("the character");
+            assert_ne!(
+                shape_before.controller_id, shape_after.controller_id,
+                "the radius change did not rebuild the controller"
+            );
+            assert_eq!(
+                after.0, before.0,
+                "the rebuild dropped the entry's slope angle"
+            );
+            assert_eq!(
+                after.1, before.1,
+                "the rebuild dropped the entry's push strength"
+            );
+            // The pin's own arithmetic over the descriptor's values, not a
+            // second derivation through the port's settings builder: the
+            // cosine of 0.9 rad within 1e-5 of Jolt's, and 2.0 * 100 N exact.
+            assert!(
+                (before.0 - 0.9_f32.cos()).abs() < 1e-5 && (after.0 - 0.9_f32.cos()).abs() < 1e-5,
+                "the controllers do not carry the descriptor's 0.9 rad slope: {:?} {:?}",
+                before,
+                after
+            );
+            assert_eq!(
+                before.1, 200.0,
+                "the created controller's strength is not 2.0 * 100"
+            );
+            assert_eq!(
+                after.1, 200.0,
+                "the replacement's strength is not 2.0 * 100"
+            );
+            Ok(())
+        });
+    }
+
     /// One phase of the probe's rays through the port's own Avatar-filter
     /// cast, compared against the recording, and returned as signatures the
     /// case's own assertions can tell apart.
