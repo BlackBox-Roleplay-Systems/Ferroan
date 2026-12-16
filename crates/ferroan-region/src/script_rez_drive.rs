@@ -14,6 +14,17 @@
 //! script's own async worker, and Ferroan's equivalent of that worker is this
 //! task.
 //!
+//! One task, so one job at a time, and the hold is the worker's: it takes a job
+//! off the queue and keeps that job's reply sender across the whole `get_asset`
+//! await, so a slow asset service parks every queued caller for up to the
+//! client's thirty-second timeout (`crates/ferroan-region/src/main.rs` 976).
+//! The pin does not narrow this — each script's rez runs to completion on its
+//! own async worker. The queue's own slot frees when `recv` takes the job, so a
+//! region at its bound keeps admitting and every job behind a slow read waits
+//! for it. The serial drain is Ferroan's bound and the shape [`crate::rez_drive`]
+//! runs for the agent's inventory rez; overlapping the reads would put a task on
+//! the region's per call, which D6 does not allow.
+//!
 //! A lookup that fails is the pin's null: `AssetService.Get` answers null for
 //! an asset that is not there and for an outage alike
 //! (`LocalAssetServiceConnector.cs` 139–163), and
