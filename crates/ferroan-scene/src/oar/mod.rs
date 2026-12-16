@@ -60,14 +60,14 @@
 //! [`member_plan`] is the layout on its own.
 
 mod assets;
-mod console;
+pub(crate) mod console;
 mod control;
 mod save;
 mod save_bodies;
 mod save_console;
 mod settings;
 pub(crate) mod tar;
-mod tar_writer;
+pub(crate) mod tar_writer;
 mod xml_text;
 
 pub use assets::{

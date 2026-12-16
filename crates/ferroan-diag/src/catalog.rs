@@ -107,6 +107,20 @@ pub const IAR_LOCAL_FILE_BYTES: &str = "iar.local-file-bytes";
 pub const IAR_WALK_FOLDERS: &str = "iar.walk-folders";
 /// The items one client-update walk collects from the inventory service.
 pub const IAR_WALK_ITEMS: &str = "iar.walk-items";
+/// The members one IAR save writes.
+pub const IAR_SAVE_MEMBERS: &str = "iar.save-members";
+/// One IAR save member path.
+pub const IAR_SAVE_PATH_BYTES: &str = "iar.save-path-bytes";
+/// One IAR save member body.
+pub const IAR_SAVE_MEMBER_BYTES: &str = "iar.save-member-bytes";
+/// The `archive.xml` control file one IAR save writes.
+pub const IAR_SAVE_CONTROL_BYTES: &str = "iar.save-control-bytes";
+/// The folder directory members one IAR save walk writes.
+pub const IAR_SAVE_FOLDERS: &str = "iar.save-folders";
+/// The item members one IAR save walk writes.
+pub const IAR_SAVE_ITEMS: &str = "iar.save-items";
+/// The member bodies and paths one IAR save's report retains.
+pub const IAR_SAVE_RETAINED_BYTES: &str = "iar.save-retained-bytes";
 pub const ASSET_REMOTE_BODY: &str = "asset.remote-body";
 pub const ASSET_XML_DEPTH: &str = "asset.xml-depth";
 pub const ASSET_XML_ELEMENTS: &str = "asset.xml-elements";
@@ -134,6 +148,9 @@ pub const TEXTURE_BYTES: &str = "texture.bytes";
 pub const TEXTURE_FACES: &str = "texture.faces";
 pub const TEXTURE_BITFIELD: &str = "texture.bitfield";
 pub const MAPTILE_TEXTURE_SAMPLES: &str = "maptile.texture-samples";
+pub const MAPTILE_PRIM_COUNT: &str = "maptile.prim-count";
+pub const MAPTILE_TEXTURE_CHANNEL: &str = "maptile.texture-channel";
+pub const MAPTILE_EDGE_BOUND: &str = "maptile.edge-bound";
 pub const EXTRA_BYTES: &str = "extra.bytes";
 pub const REDACT_SECRETS: &str = "log.redact-secrets";
 pub const LOG_RECORD_BYTES: &str = "log.record-bytes";
@@ -221,6 +238,8 @@ pub const GROUPS_STORE_ROWS: &str = "groups.store-rows";
 pub const GROUPS_STORE_ROW_BYTES: &str = "groups.store-row-bytes";
 pub const GROUPS_MAX_BANS: &str = "groups.max-bans";
 pub const GROUPS_BAN_ENTRIES: &str = "groups.ban-entries";
+pub const GROUPS_NOTICE_REPLY_BYTES: &str = "groups.notice-reply-bytes";
+pub const GROUPS_GATHER_PENDING: &str = "groups.gather-pending";
 pub const REGION_PARCEL_ACCESS: &str = "region.parcel-access";
 pub const REGION_PARCEL_BYTES: &str = "region.parcel-bytes";
 /// Entries the `ParcelInfoRequest` reply cache holds (Q701b). One entry is
@@ -270,6 +289,14 @@ pub const REGION_GIVE_WALK_FOLDERS: &str = "region.give-walk-folders";
 /// (`region.give-walk-items`, Q626): the rows the walk's packets accumulate
 /// before the frame delivers them. The same stop as the walk-folder ceiling's.
 pub const REGION_GIVE_WALK_ITEMS: &str = "region.give-walk-items";
+/// Remote-load starts the frame's queue holds (`region.remote-load-jobs`,
+/// Q452). One job is one admitted `llRemoteLoadScriptPin` start whose copied
+/// item has landed; the pin rez's on the calling run itself
+/// (`Scene.Inventory.cs` 2753–2856), and the frame does no I/O (D39), so the
+/// asset fetch rides the region's remote-load worker and this bounds the
+/// starts it holds. A full queue refuses the post: the copy stays and the
+/// script hears the refusal the way the pin's `catch` hears an exception.
+pub const REGION_REMOTE_LOAD_JOBS: &str = "region.remote-load-jobs";
 pub const REGION_UNREADABLE_PRIMS: &str = "region.unreadable-prims";
 pub const REGION_BACKUP_FRAMES: &str = "region.backup-frames";
 pub const REGION_LINKSET_PRIMS: &str = "region.linkset-prims";
@@ -430,6 +457,9 @@ pub const PHYSICS_MAX_BODIES: &str = "physics.max-bodies";
 /// Entries one material-setter batch may carry: the scene's box slots.
 pub const PHYSICS_MATERIAL_BATCH: &str = "physics.material-batch";
 pub const PARCEL_REPLY: &str = "parcel.reply";
+/// Bytes one text string of a `ParcelPropertiesUpdate` cap body may carry
+/// before the update is refused (Q660).
+pub const PARCEL_CAP_TEXT: &str = "parcel.cap-text";
 pub const PARCEL_TEXT: &str = "parcel.text";
 /// Bytes one `Variable` string of an inbound `ParcelPropertiesUpdate` may
 /// carry before the update is refused (Q647).
@@ -576,6 +606,18 @@ pub const SCRIPT_RSA_KEY_BYTES: &str = "script.rsa-key-bytes";
 pub const SCRIPT_RSA_KEY_BITS: &str = "script.rsa-key-bits";
 pub const SCRIPT_CHAT_BYTES: &str = "script.chat-bytes";
 pub const SCRIPT_CHAT_NAME: &str = "script.chat-name";
+/// The bytes `llInstantMessage`'s message may carry (Q369): the pin's
+/// `MaxInstantMessageBytes` (1713), which `CapInstantMessage` (1723) cuts to
+/// through `CapUtf8Bytes` (1573-1582) at Pin10, dropping a split multibyte
+/// character whole. Ferroan reports the truncate; the pin cuts silently.
+pub const SCRIPT_INSTANT_MESSAGE_BYTES: &str = "script.instant-message-bytes";
+/// The bytes `llInstantMessage`'s binary bucket may carry (Q369):
+/// `Util.StringToBytes256` of the body's `Region/x/y/z` text (`Util.cs`
+/// 2880-2883 at Pin10), which is `Utils.StringToBytes(str, 255)` in OpenMetaverse
+/// and so outside the pin; the crate's port of that conversion counts the
+/// terminator inside the 255. Ferroan reports the truncate; the pin's conversion
+/// is silent.
+pub const SCRIPT_INSTANT_MESSAGE_BUCKET: &str = "script.instant-message-bucket";
 pub const SCRIPT_EVENT_QUEUE: &str = "script.event-queue";
 pub const SCRIPT_EVENT_RETAIN: &str = "script.event-retain";
 pub const SCRIPT_OTHER_ANSWER: &str = "script.other-answer";
@@ -597,6 +639,12 @@ pub const SCRIPT_REMOTE_DATA_POST: &str = "script.remote-data-post-bytes";
 /// count answer and EOF marker, so only a segment of a card whose single
 /// line runs past the bound is refused where the pin would carry it whole.
 pub const SCRIPT_DATASERVER_POST: &str = "script.dataserver-post-bytes";
+/// The bytes a posted `email` event's four texts may carry together (Q273a):
+/// the time, the sender, the subject and the message. Ferroan's own bound — the
+/// pin's `llGetNextEmail` passes all four uncapped (`LSLSystemAPI.cs`
+/// 15461-15470) — refused before any session's queue is touched, and the mail
+/// is dropped rather than cut.
+pub const SCRIPT_EMAIL_POST: &str = "script.email-post-bytes";
 pub const SCRIPT_START_SAYS: &str = "script.start-says";
 pub const SCRIPT_START_CHAT_QUEUE: &str = "script.start-chat-queue";
 pub const SCRIPT_REGION_START_SLICES: &str = "script.region-start-slices";
