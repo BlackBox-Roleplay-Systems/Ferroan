@@ -1099,6 +1099,15 @@ fn the_forward_reaches_a_worker_for_a_placed_root_whether_or_not_it_is_physical(
     // Each entry: the call, its four argument lists, and the forward the pin
     // hands `PhysActor` for it. The first is the type, which makes the store
     // the four parameter calls need.
+    //
+    // The float and the vector carry their argument through untouched on both
+    // sides: the pin's `SetVehicleFloatParam` and `SetVehicleVectorParam` process
+    // the value into the store and hand the *same* `value` to `PhysActor`
+    // (`SceneObjectPart.cs` 3930 and 3934, 3943 and 3947), so there is no clamp
+    // or cap on the hand-off for a figure to move under, and expecting a clamped
+    // one here would ask for a rule the pin does not have. The store's clamped
+    // figure is what the read-back below reaches, and that read is the flags
+    // word. The rotation is the other story, and its entry says why.
     let calls = [
         (
             ferroan_scripting::scene_ids::SCENE_SET_VEHICLE_FLOAT_PARAM,
@@ -1121,8 +1130,18 @@ fn the_forward_reaches_a_worker_for_a_placed_root_whether_or_not_it_is_physical(
             vec![44],
             Vec::new(),
             Vec::new(),
-            vec![[0.0, 0.0, 0.0, 1.0]],
-            VehicleForward::Rotation(44, [0.0, 0.0, 0.0, 1.0]),
+            // Not the identity. `normalized_rot` maps the identity to itself, so
+            // an identity argument reads the same whether the handler forwards
+            // the argument or the normalized one, and this test is the only one
+            // in the tree that compares a whole forward list. The pin normalizes
+            // before the hand-off: `LSLSystemAPI.cs` 2613 calls
+            // `SetVehicleRotationParam(param, NormalizedRot(rot))`, and
+            // `NormalizedRot` at 2028-2032 divides by the length, answering the
+            // identity for a length under `1e-6` or a NaN one. Length 2 halves
+            // every component exactly in `f32`, so the expected figure below is
+            // the pin's arithmetic and not a restatement of the handler's.
+            vec![[0.0, 0.0, 2.0, 0.0]],
+            VehicleForward::Rotation(44, [0.0, 0.0, 1.0, 0.0]),
         ),
         (
             ferroan_scripting::scene_ids::SCENE_SET_VEHICLE_FLAGS,
