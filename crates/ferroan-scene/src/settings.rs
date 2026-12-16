@@ -86,8 +86,11 @@
 //! row held. A zero
 //! classic texture is stored as the shipped default, as the property setter
 //! substitutes it, and the elevation, water and limit setters clamp; a NaN
-//! clamps to the maximum because `Utils.Clamp` compares through
-//! `Double.CompareTo`, which ranks NaN above every value. The spawn list is
+//! clamps to the maximum because `Utils.Clamp` is a chain of comparisons,
+//! `(value < max) ? (value > min ? value : min) : max`
+//! (`OpenMetaverse.Types/Utils.cs` 100-103 at libopenmetaverse
+//! `a3596616c1c8cf23d2cfb9c71e0b0b4dd36d7d6b`), and every comparison with a
+//! NaN is false, so the chain lands on the maximum. The spawn list is
 //! bounded by `region.spawn-points` on the way in, truncated and reported like
 //! a read. MySQL and PostgreSQL also carry `loaded_creation_datetime` and
 //! `loaded_creation_id`; the SQLite table has no such columns, so a SQLite
