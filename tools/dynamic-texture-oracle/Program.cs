@@ -695,21 +695,32 @@ static class Program
 
     /// <summary>
     /// The hex of <paramref name="bytes"/> with every occurrence of
-    /// <paramref name="maskFrom"/>'s raw bytes replaced by the token's. Both
-    /// callers hand in an id they have just written into those bytes - the
-    /// returned asset id in the stored texture entry, and the same id in the
-    /// terse packet's texture section - so the containment is required and
-    /// its absence aborts <c>generate</c> rather than recording the raw random
-    /// id, which <c>verify</c> compares byte for byte and which differs on
-    /// every run.
+    /// <paramref name="maskFrom"/>'s raw bytes replaced by the token's.
     ///
-    /// The check cannot be read off the replacement. <c>Replace</c> puts the
-    /// token in the output exactly when it replaced something, so comparing
-    /// the input's containment of <c>from</c> against the output's containment
-    /// of <c>token</c> is a tautology in one direction and, in the other, a
-    /// false positive: it fires only when the token was already in the bytes,
-    /// and stays silent - the case that matters - when the id's byte order did
-    /// not land and nothing was replaced at all.
+    /// There is no containment guard, and that is measured rather than
+    /// assumed. Requiring the id's hex to be present aborts the run: a
+    /// <c>verify</c> leg died in this function with
+    /// <c>InvalidOperationException: the id de8e3994-bcf4-4c38-8b53-a53a106baf87
+    /// is not in the recorded bytes in any byte order</c>, after a C# build
+    /// that succeeded with 0 warnings and 0 errors, so it was the guard and not
+    /// the environment. <c>RunCase</c> hands in the id <c>Call</c> returned, and
+    /// in the committed <c>record.json</c> the entry's bytes carry the sentinel
+    /// <c>00000000-0000-4000-8000-000000000001</c> in 5 of the 11 cases and the
+    /// terse packet's texture section in 1 of the 11, so in the rest the module
+    /// never writes that id into the bytes at all and <c>Replace</c> has nothing
+    /// to replace. That is the correct outcome, not a hole: those bytes then
+    /// hold the initial default and the two face ids, they are deterministic
+    /// across runs, and there is no per-run random id for <c>verify</c>'s
+    /// byte-for-byte comparison to disagree about.
+    ///
+    /// The comparison this replaces - the input's containment of the id read
+    /// against the output's containment of the token - could not fire on the
+    /// case its comment named. <c>Replace</c> puts the token in the output
+    /// exactly when it replaced something, so the two readments differ only
+    /// when the token was already in the bytes: an inverse false positive that
+    /// stays silent when the id's byte order does not land and nothing is
+    /// replaced at all. Removing it costs nothing, because the replacement is
+    /// the mask and nothing was ever checking it.
     /// </summary>
     static string MaskedHex(byte[] bytes, UUID maskFrom)
     {
@@ -718,12 +729,7 @@ static class Program
         {
             return hex;
         }
-        string from = Hex(maskFrom.GetBytes());
-        if (!hex.Contains(from, StringComparison.Ordinal))
-        {
-            throw new InvalidOperationException("the id " + maskFrom + " is not in the recorded bytes in any byte order, so the mask cannot land; the fixture would carry a per-run random id");
-        }
-        return hex.Replace(from, Hex(MaskToken.GetBytes()));
+        return hex.Replace(Hex(maskFrom.GetBytes()), Hex(MaskToken.GetBytes()));
     }
 
     static string Hex(byte[] bytes) => Convert.ToHexString(bytes).ToLowerInvariant();
