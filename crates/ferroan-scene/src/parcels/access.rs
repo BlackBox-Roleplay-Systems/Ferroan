@@ -60,6 +60,7 @@
 
 use std::collections::HashMap;
 
+use ferroan_diag::{Kind, REGION_PARCEL_ACCESS_UPDATE, refuse};
 use uuid::Uuid;
 
 use super::edit::flags::{USE_ACCESS_LIST, USE_BAN_LIST};
@@ -87,6 +88,43 @@ pub const LAND_MANAGE_ALLOWED: u64 = 536_870_912;
 /// block bit ask for (706-711).
 pub const LAND_MANAGE_BANNED: u64 = 1_073_741_824;
 
+/// The access and ban rows one parcel may hold when a `ParcelAccessListUpdate`
+/// appends to the live list (Q651, `region.parcel-access-update`). The pin caps
+/// none of the three paths that fill `Parcel.access`: `UpdateAccessList`
+/// (1155-1165) appends without limit, and the region load and the archive load
+/// are Ferroan's own bounds at the same 65,536 (`region.parcel-access`,
+/// `oar.parcel-access`). Each row is 24 bytes in the stored vector, so the cap
+/// is also a byte cap of about 1.5 MiB per parcel.
+pub const MAX_PARCEL_ACCESS: usize = 65_536;
+
+/// The reply's fixed wire bytes (Q651): the two-byte message id of `Low 216`,
+/// `Data`'s 28 (AgentID 16, SequenceID 4, Flags 4, LocalID 4) and the variable
+/// list's one-byte count — `message_template.msg` 4892-4905.
+const REPLY_FIXED_BYTES: usize = 31;
+/// One `List` block: ID 16, Time 4, Flags 4 (4900-4905).
+const REPLY_BLOCK_BYTES: usize = 24;
+
+/// The largest access or ban bucket one `ParcelAccessListReply` carries under
+/// `udp.datagram` (Q651). Ferroan's encoder bounds the raw payload plus the
+/// six-byte header (`ferroan-client`'s `encode_payload`), so the budget is what
+/// `MAX_DATAGRAM` leaves for the blocks. The pin sends this packet whole up to
+/// 55 blocks and splits it from 56 up (`LLUDPServer.cs` 691-701), which this
+/// crate does not do (`docs/PROTOCOL.md`, `docs/found/Q651.md`);
+/// `circuit_tests::the_access_list_reply_budget_constant_is_the_encoder_s_own`
+/// pins the number against the encoder in both directions.
+pub const MAX_REPLY_ENTRIES: usize = (ferroan_protocol::packet::MAX_DATAGRAM
+    .saturating_sub(ferroan_protocol::packet::HEADER_SIZE)
+    .saturating_sub(REPLY_FIXED_BYTES))
+    / REPLY_BLOCK_BYTES;
+
+/// The raw datagram bytes a bucket of `rows` blocks puts on the wire: the
+/// header `encode_payload` adds, the reply's fixed bytes and one block per row.
+/// It is the observed value a refused bucket reports under `udp.datagram`, and
+/// the number the encoder's own check computes for the same message.
+pub fn reply_datagram_bytes(rows: usize) -> usize {
+    ferroan_protocol::packet::HEADER_SIZE + REPLY_FIXED_BYTES + REPLY_BLOCK_BYTES * rows
+}
+
 /// One reply bucket, as `SendAccessList` sends it: the access bucket then the
 /// ban bucket (1098-1112), each with its own `AccessList` value as the flag.
 #[derive(Debug, Clone, PartialEq)]
@@ -100,7 +138,20 @@ pub struct ListReply {
     /// An empty bucket arrives as the single zero entry `new LandAccessEntry()`
     /// (1100, 1108): a nil agent, expiry 0 and the unnamed flags value 0; the
     /// wire block's flags are the bucket's, not the entry's.
+    ///
+    /// A refused bucket (`overflow`) carries no entries at all, so a caller
+    /// that ignores the flag cannot send a truncated bucket by mistake.
     pub entries: Vec<LandAccess>,
+    /// Ferroan's guard, not the pin's (Q651): the bucket holds more unexpired
+    /// rows than `udp.datagram` lets leave in one datagram, so the walk stopped
+    /// copying it at `MAX_REPLY_ENTRIES` and the frame refuses this reply
+    /// instead of building a message the encoder would drop. The pin has no
+    /// such refusal — it splits the packet (1098-1112 send whatever the bucket
+    /// holds) — and `docs/found/Q651.md` records the divergence.
+    pub overflow: bool,
+    /// The bucket's unexpired row count, the number `overflow` was decided on
+    /// and the one the refusal reports as `udp.datagram`'s observed value.
+    pub rows: usize,
 }
 
 /// `LandObject.SendAccessList` (1075-1113): the two buckets in the pin's
@@ -111,31 +162,64 @@ pub struct ListReply {
 /// expiry equals `now` is already gone. The bucket test is equality on the
 /// stored flags (1087-1090), not a mask test: a row stored under `Both` (3) or
 /// an experience flag joins neither bucket.
+///
+/// Ferroan's guard, not the pin's, is the `overflow` and `rows` pair: a bucket
+/// holding more unexpired rows than `udp.datagram` lets leave in one datagram
+/// is counted exactly and not copied, so the frame can refuse it before it
+/// builds a message the encoder would drop.
 pub fn list_replies(parcel: &Parcel, now: i32) -> [ListReply; 2] {
     let mut access: Vec<LandAccess> = Vec::new();
     let mut ban: Vec<LandAccess> = Vec::new();
+    let mut rows = [0usize; 2];
+    let mut over = [false; 2];
     for entry in &parcel.access {
         // 1085: the expiry keeps a future row and the never-expiring one.
         if entry.expires > now || entry.expires == 0 {
-            match entry.flags {
-                ACCESS => access.push(entry.clone()),
-                BAN => ban.push(entry.clone()),
+            let (target, row, overflow) = match entry.flags {
+                ACCESS => (&mut access, &mut rows[0], &mut over[0]),
+                BAN => (&mut ban, &mut rows[1], &mut over[1]),
                 // 1091-1094: the pin buckets 8 and 0x10 into lists it never
                 // sends (Q662), and every other stored value joins nothing.
-                _ => {}
+                _ => continue,
+            };
+            // The count is exact even once the bucket is refused: it is the
+            // number the readout reports.
+            *row += 1;
+            if *overflow || target.len() == MAX_REPLY_ENTRIES {
+                // Ferroan's guard, not the pin's: past the budget the bucket
+                // cannot leave in one datagram, so the walk stops copying it.
+                // Counting here costs a comparison per row; copying a bucket
+                // the encoder then drops costs the rows and the message.
+                *overflow = true;
+                continue;
             }
+            target.push(entry.clone());
         }
     }
     [
         ListReply {
             flags: ACCESS,
-            entries: or_zero_entry(access),
+            entries: bucket_entries(access, over[0]),
+            overflow: over[0],
+            rows: rows[0],
         },
         ListReply {
             flags: BAN,
-            entries: or_zero_entry(ban),
+            entries: bucket_entries(ban, over[1]),
+            overflow: over[1],
+            rows: rows[1],
         },
     ]
+}
+
+/// 1098-1105 and 1106-1112: an empty bucket goes as one zero entry, and a
+/// refused bucket goes as nothing at all.
+fn bucket_entries(entries: Vec<LandAccess>, overflow: bool) -> Vec<LandAccess> {
+    if overflow {
+        Vec::new()
+    } else {
+        or_zero_entry(entries)
+    }
 }
 
 /// 1098-1105 and 1106-1112: an empty bucket goes as one zero entry. The entry
@@ -252,6 +336,26 @@ pub fn update_access_list(
                 cleared: true,
             };
         }
+    }
+    // Ferroan's guard, not the pin's (Q651, `region.parcel-access-update`):
+    // 1155-1165 appends every entry of the packet with no cap, and a resend of
+    // a transaction id inside its 30 s window appends again with no dedup
+    // (1126-1152), so the stored list is the one quantity outside this packet
+    // with no ceiling. Past `MAX_PARCEL_ACCESS` the update stores nothing: the
+    // work copy goes with the refusal, the Use flags stay as they were and the
+    // packet answers as one the pin's own gates refuse does — no packet, the
+    // stored list untouched. The delete-all path above runs before this and so
+    // is never refused: it shrinks the list.
+    let room = MAX_PARCEL_ACCESS.saturating_sub(work.len());
+    if entries.len() > room {
+        refuse(
+            REGION_PARCEL_ACCESS_UPDATE,
+            Kind::Hard,
+            MAX_PARCEL_ACCESS as u64,
+            (work.len() + entries.len()) as u64,
+            "land",
+        );
+        return UpdateOutcome::default();
     }
     // 1155-1165: each block stores under the packet's masked flags.
     for entry in entries {
@@ -924,6 +1028,220 @@ mod tests {
         assert_eq!(
             required_powers(0x1B),
             LAND_MANAGE_ALLOWED | LAND_MANAGE_BANNED
+        );
+    }
+
+    /// A parcel carrying `rows` never-expiring access rows and nothing else,
+    /// built directly so the two bound tests do not have to seed a fixture's
+    /// user table.
+    fn parcel_with_rows(rows: usize) -> Parcel {
+        let mut parcel = parcel_for(
+            &HashMap::new(),
+            &Input {
+                id: "bound".into(),
+                actor: "owner".into(),
+                member: false,
+                powers: 0,
+                user_level: 0,
+                group_owned: false,
+                group_id: None,
+                owner_id: Some("11111111-1111-1111-1111-111111111111".into()),
+                seed_flags: None,
+                seed: None,
+                tax_free: false,
+                estate_managers: false,
+                no_permissions_module: false,
+                request: None,
+                updates: None,
+            },
+        );
+        parcel.access = (0..rows)
+            .map(|index| LandAccess {
+                agent: Uuid::from_u128(index as u128 + 1),
+                flags: ACCESS,
+                expires: 0,
+            })
+            .collect();
+        parcel
+    }
+
+    /// The refusal count of one limit id, read off the diag metrics. The
+    /// counters are process global, and exactly one test in this module drives
+    /// each of the two ids below, so the delta is exact —
+    /// `tests/bot_persistence_cap_readout.rs` is a separate binary for the case
+    /// of six tests driving three caps, which this is not.
+    fn refuse_hits(id: &str) -> u64 {
+        let prefix = format!("ferroan_limit_hits_total{{limit=\"{id}\",action=\"refuse\"}} ");
+        ferroan_diag::metrics()
+            .lines()
+            .find_map(|line| line.strip_prefix(&prefix))
+            .and_then(|count| count.trim().parse().ok())
+            .unwrap_or(0)
+    }
+
+    /// `region.parcel-access-update` (Q651): the update past the cap stores
+    /// nothing and leaves the parcel as it was, the delete-all that runs before
+    /// the cap is never refused, and the update with a row of room stores. Each
+    /// case counts the readout too, because a bound that refuses without
+    /// reporting reads as zero.
+    #[test]
+    fn the_stored_list_bound_refuses_the_update_past_it() {
+        let id = ferroan_diag::REGION_PARCEL_ACCESS_UPDATE;
+        let entries = || {
+            vec![
+                LandAccess {
+                    agent: Uuid::from_u128(0x61),
+                    flags: 0,
+                    expires: 0,
+                },
+                LandAccess {
+                    agent: Uuid::from_u128(0x62),
+                    flags: 0,
+                    expires: 0,
+                },
+            ]
+        };
+        // The append path: the id is already the parcel's transaction, so the
+        // clear at 1128-1130 does not run and the rows append as a resend
+        // inside the window does.
+        let appended = |transaction: Uuid| -> ListTransactions {
+            let mut cache = ListTransactions::default();
+            assert!(cache.take(ACCESS, transaction, 0));
+            cache
+        };
+
+        // At the cap: refused, nothing stored, and the readout counts.
+        let mut parcel = parcel_with_rows(MAX_PARCEL_ACCESS);
+        let flags_before = parcel.flags;
+        let hits = refuse_hits(id);
+        let mut cache = appended(Uuid::from_u128(0x7a1));
+        let outcome = update_access_list(
+            &mut parcel,
+            ACCESS,
+            Uuid::from_u128(0x7a1),
+            &entries(),
+            &mut cache,
+            0,
+        );
+        assert!(!outcome.stored, "the update past the cap stores nothing");
+        assert!(!outcome.cleared);
+        assert_eq!(
+            parcel.access.len(),
+            MAX_PARCEL_ACCESS,
+            "the stored list is untouched"
+        );
+        assert_eq!(
+            parcel.flags, flags_before,
+            "the Use flags stay as they were"
+        );
+        assert_eq!(
+            refuse_hits(id) - hits,
+            1,
+            "the refusal reported region.parcel-access-update"
+        );
+
+        // The delete-all path runs before the bound, so at the cap it still
+        // clears the list and takes the transaction entry (1142-1151). The bit
+        // is set by hand first, because the fixture's base flags do not carry
+        // it and a clear of an unset bit would prove nothing.
+        let mut parcel = parcel_with_rows(MAX_PARCEL_ACCESS);
+        parcel.flags |= USE_ACCESS_LIST;
+        let hits = refuse_hits(id);
+        let mut cache = ListTransactions::default();
+        let outcome = update_access_list(
+            &mut parcel,
+            ACCESS,
+            Uuid::from_u128(0x7b2),
+            &[LandAccess {
+                agent: Uuid::nil(),
+                flags: 0,
+                expires: 0,
+            }],
+            &mut cache,
+            0,
+        );
+        assert!(
+            outcome.stored && outcome.cleared,
+            "the delete-all is never refused"
+        );
+        assert!(parcel.access.is_empty(), "the list is cleared");
+        assert_eq!(
+            parcel.flags & USE_ACCESS_LIST,
+            0,
+            "the Use bit clears with it (1145-1146)"
+        );
+        assert_eq!(
+            refuse_hits(id) - hits,
+            0,
+            "a shrinking update reports nothing"
+        );
+
+        // One row of room: the update that lands exactly on the cap stores.
+        let mut parcel = parcel_with_rows(MAX_PARCEL_ACCESS - 2);
+        let hits = refuse_hits(id);
+        let mut cache = appended(Uuid::from_u128(0x7a3));
+        let outcome = update_access_list(
+            &mut parcel,
+            ACCESS,
+            Uuid::from_u128(0x7a3),
+            &entries(),
+            &mut cache,
+            0,
+        );
+        assert!(outcome.stored, "the update with a row of room stores");
+        assert_eq!(parcel.access.len(), MAX_PARCEL_ACCESS);
+        assert_ne!(
+            parcel.flags & USE_ACCESS_LIST,
+            0,
+            "the stored update turns the Use bit on (1168-1169)"
+        );
+        assert_eq!(
+            refuse_hits(id) - hits,
+            0,
+            "the update that fits reports nothing"
+        );
+    }
+
+    /// `udp.datagram`'s block budget on the reply side: a bucket past
+    /// `MAX_REPLY_ENTRIES` is refused before it is copied — its rows are counted
+    /// exactly and it carries no entries — while the bucket that fits is
+    /// untouched, and the other bucket is never affected by either.
+    #[test]
+    fn the_reply_budget_refuses_a_bucket_past_it() {
+        let parcel = parcel_with_rows(MAX_REPLY_ENTRIES + 1);
+        let [access, ban] = list_replies(&parcel, REF_SECS);
+        assert!(access.overflow, "the bucket past the budget is refused");
+        assert_eq!(
+            access.rows,
+            MAX_REPLY_ENTRIES + 1,
+            "the refused bucket's count is exact"
+        );
+        assert!(
+            access.entries.is_empty(),
+            "a refused bucket carries no entries, so no caller can send a \
+             truncated bucket by ignoring the flag"
+        );
+        assert!(!ban.overflow);
+        assert_eq!(ban.rows, 0);
+        assert_eq!(
+            ban.entries,
+            vec![LandAccess {
+                agent: Uuid::nil(),
+                flags: 0,
+                expires: 0
+            }],
+            "the empty ban bucket is still the one zero entry"
+        );
+
+        let parcel = parcel_with_rows(MAX_REPLY_ENTRIES);
+        let [access, _ban] = list_replies(&parcel, REF_SECS);
+        assert!(!access.overflow, "the budget itself is not refused");
+        assert_eq!(access.rows, MAX_REPLY_ENTRIES);
+        assert_eq!(access.entries.len(), MAX_REPLY_ENTRIES);
+        assert_eq!(
+            access.entries.last().map(|entry| entry.agent),
+            Some(Uuid::from_u128(MAX_REPLY_ENTRIES as u128)),
+            "stored order is kept to the last row"
         );
     }
 }

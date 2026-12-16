@@ -6091,6 +6091,60 @@ async fn an_oversized_access_list_reply_does_not_close_the_circuit() {
     assert_eq!(message.list[168].flags, 1);
 }
 
+/// The scene's reply budget is the encoder's own boundary, measured in both
+/// directions. `ferroan-scene`'s `answer_access_list` refuses a bucket past
+/// `MAX_REPLY_ENTRIES` before it copies the rows, so that constant has to be
+/// the number `encode_payload` answers with; this pins it against the encoder,
+/// so a change to `MAX_DATAGRAM`, the header size or the template's block
+/// widths turns this red instead of leaving the guard and the encoder to
+/// disagree in silence. The pin sends this packet whole to 55 blocks and splits
+/// it from 56 up (`LLUDPServer.cs` 691-701); this crate does not split
+/// (`docs/PROTOCOL.md`, `docs/found/Q651.md`).
+#[test]
+fn the_access_list_reply_budget_constant_is_the_encoder_s_own() {
+    let reply = |count: usize| {
+        let mut message = ferroan_protocol::msgs::ParcelAccessListReply::default();
+        message.data.agent_id = Uuid::from_u128(1);
+        message.data.flags = 1;
+        message.data.local_id = 7;
+        for index in 0..count {
+            message
+                .list
+                .push(ferroan_protocol::msgs::parcel_access_list_reply::List {
+                    id: Uuid::from_u128(index as u128),
+                    time: 0,
+                    flags: 1,
+                });
+        }
+        message
+    };
+    let budget = ferroan_scene::parcels::access::MAX_REPLY_ENTRIES;
+    assert!(
+        encode_payload(&reply(budget)).is_ok(),
+        "a bucket of exactly the budget leaves as one datagram"
+    );
+    assert!(
+        matches!(
+            encode_payload(&reply(budget + 1)),
+            Err(CircuitError::TooLarge)
+        ),
+        "one block past the budget refuses"
+    );
+    // The bytes the guard reports for the same bucket are the bytes the
+    // encoder's own check computes: header, the reply's fixed bytes and one
+    // block per row.
+    assert!(
+        ferroan_scene::parcels::access::reply_datagram_bytes(budget)
+            <= ferroan_protocol::packet::MAX_DATAGRAM,
+        "the reported byte count fits the datagram"
+    );
+    assert!(
+        ferroan_scene::parcels::access::reply_datagram_bytes(budget + 1)
+            > ferroan_protocol::packet::MAX_DATAGRAM,
+        "one block past it does not"
+    );
+}
+
 /// The ModifyLand packet posts one terrain post carrying its blocks in wire
 /// order (Q624): `HandlerModifyLand` (`LLClientView.cs` 9283-9307) returns on
 /// an empty `ParcelData` list, and each block's brush size is the extended
