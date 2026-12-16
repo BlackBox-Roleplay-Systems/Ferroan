@@ -1102,6 +1102,18 @@ fn a_part_that_is_not_a_vehicle_stores_nothing() {
 /// from the two disable-motor fields, which the head resets — while the sled's
 /// row names neither vertical-attraction field, the same gap the none-row
 /// finding in [docs/found/Q472.md](../../../../../docs/found/Q472.md) records.
+///
+/// The whole-record expectation is the pin's own and not the code's. The
+/// recording's root section carries the `type-sled` case — `llSetVehicleType(0)`
+/// on a part that holds nothing yet, then `llSetVehicleType(1)` — and the
+/// null-then-build path above makes the state that case recorded the state a
+/// type change over a store must leave, so the comparison below reads the
+/// sled's forty-three tokens off that recorded line. The first draft took the
+/// expectation from `crate::vehicle::fresh(TYPE_SLED)`, the implementation the
+/// handler itself calls: a `fresh` wrong together with the handler stayed green
+/// against it, and an expectation has to come from the reference, a fixture or
+/// a capture and not from the code under test.
+///
 /// This drives the calls on the frame's request channel, so the handler is what
 /// is measured and not the port beside it.
 #[test]
@@ -1185,11 +1197,24 @@ fn a_type_change_over_a_store_discards_it() {
         car.vertical_attraction_efficiency,
         car.vertical_attraction_timescale
     );
-    assert_eq!(
-        vehicle_tokens(&sled),
-        vehicle_tokens(&crate::vehicle::fresh(crate::vehicle::TYPE_SLED)),
-        "a type change over a store kept what the car's row and the float write left"
-    );
+    // The whole record against the pin's own `type-sled` line, through the
+    // field-naming comparison the recording sections use. The pin nulls the
+    // store before it builds anything (`SceneObjectPart.cs` 3876), so the
+    // state the recorded case left — `llSetVehicleType(0)` on a part holding
+    // nothing, then `llSetVehicleType(1)`, the none row and the sled's row over
+    // a fresh record — is the state a type change over a car's store must
+    // leave, and that line is the expectation. It is not
+    // `crate::vehicle::fresh(TYPE_SLED)`, which is the implementation the
+    // handler itself calls and would keep a `fresh` wrong together with the
+    // handler green.
+    let (sections, _listed) = vehicle_recording();
+    let recorded = sections
+        .iter()
+        .find(|section| section.name == "root")
+        .and_then(|section| section.cases.iter().find(|case| case.name == "type-sled"))
+        .and_then(|case| case.store.clone())
+        .expect("the recording's root section holds no type-sled store");
+    assert_store("root", "type-sled", &Some(recorded), Some(&sled));
     assert!(
         vehicle_forwarded(&frame).is_empty(),
         "a nonphysical root forwarded a type change or a float write to the worker"
