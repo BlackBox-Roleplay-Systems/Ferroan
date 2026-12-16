@@ -5152,6 +5152,15 @@ mod tests {
     /// polled on this thread and their events reach it. A global install would
     /// be process-wide state shared with every other test in this binary, and
     /// one subscriber per process is all there is.
+    ///
+    /// Every subscriber built from this harness raises its maximum level to
+    /// DEBUG: `tracing_subscriber::fmt()`'s own default is INFO
+    /// (`Subscriber::DEFAULT_MAX_LEVEL`, tracing-subscriber 0.3.23
+    /// `src/fmt/mod.rs` 349), and every line these two tests wait for is a
+    /// `debug!`, so the default filters the wiring's readout out and the wait
+    /// expires on a region that ran the arm — a capture that cannot see its own
+    /// needle reads exactly like a wiring that never fired. `terrain_save.rs`'s
+    /// harness needs no such line because what it waits for is an `error!`.
     #[derive(Clone, Default)]
     struct CapturedLines(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
 
@@ -5225,6 +5234,7 @@ mod tests {
         let lines = CapturedLines::default();
         let subscriber = tracing_subscriber::fmt()
             .with_writer(lines.clone())
+            .with_max_level(tracing_subscriber::filter::LevelFilter::DEBUG)
             .finish();
         // This thread's default, set before the region starts; the
         // current-thread runtime polls the region's tasks here.
@@ -5292,6 +5302,7 @@ mod tests {
         let lines = CapturedLines::default();
         let subscriber = tracing_subscriber::fmt()
             .with_writer(lines.clone())
+            .with_max_level(tracing_subscriber::filter::LevelFilter::DEBUG)
             .finish();
         // This thread's default, set before the region starts; the
         // current-thread runtime polls the region's tasks here.
