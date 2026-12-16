@@ -628,6 +628,15 @@ mod tests {
         /// Folder ids whose `GETFOLDERCONTENT` answers `RESULT False` — the
         /// refusal the pin's null dereference at 2738 throws on.
         refused: Arc<Mutex<Vec<Uuid>>>,
+        /// The status `GETFOLDERCONTENT` carries: `200` on the served, empty
+        /// and refused roads, and `500` in the test that drives the transport
+        /// failure the connector's empty collection stands in for — the walk's
+        /// `Err` road, beside the refusal's `Ok(None)` stop.
+        content_status: Arc<Mutex<u16>>,
+        /// The status `MOVEITEMS` and `MOVEFOLDER` carry: `200` with the
+        /// answer the pin discards, and `500` in the test that drives the
+        /// transport failure the pin's connector rethrows and Ferroan logs.
+        move_status: Arc<Mutex<u16>>,
         recorded: Arc<Mutex<Vec<String>>>,
     }
 
@@ -640,6 +649,8 @@ mod tests {
                 folders: Arc::new(Mutex::new(HashMap::new())),
                 contents: Arc::new(Mutex::new(HashMap::new())),
                 refused: Arc::new(Mutex::new(Vec::new())),
+                content_status: Arc::new(Mutex::new(200)),
+                move_status: Arc::new(Mutex::new(200)),
                 recorded: Arc::new(Mutex::new(Vec::new())),
             }
         }
@@ -931,6 +942,8 @@ mod tests {
                             .clone()
                             .unwrap_or_else(|| result_reply(false))
                     } else if body.contains("METHOD=GETFOLDERCONTENT") {
+                        status = axum::http::StatusCode::from_u16(*lock(&mock.content_status))
+                            .unwrap_or(axum::http::StatusCode::INTERNAL_SERVER_ERROR);
                         let folder = form_uuid(&body, "FOLDER");
                         if lock(&mock.refused).contains(&folder) {
                             result_reply(false)
@@ -948,7 +961,11 @@ mod tests {
                             .unwrap_or_else(|| result_reply(false))
                     } else {
                         // MOVEITEMS, MOVEFOLDER and anything else: the pin
-                        // discards the answer, so this is always true.
+                        // discards the answer, so this is always true — unless
+                        // the move_status knob asks for the outage the
+                        // connector rethrows and Ferroan logs.
+                        status = axum::http::StatusCode::from_u16(*lock(&mock.move_status))
+                            .unwrap_or(axum::http::StatusCode::INTERNAL_SERVER_ERROR);
                         result_reply(true)
                     };
                     (status, reply)
@@ -1335,6 +1352,163 @@ mod tests {
             matches!(outcome, ResponseOutcome::Stopped),
             "a refused collection stops the job: {outcome:?}"
         );
+    }
+
+    /// The walk's content read has two failure roads and only one is the stop:
+    /// the refusal `Ok(None)` is the pin's null dereference at 2738 and stops
+    /// the job with no packet and no forward, while the transport failure
+    /// `Err` — the read the connector does not catch — leaves its empty
+    /// collection standing, so the walk answers the moved folder with no
+    /// children and the delivery the outcome drives goes out
+    /// (`docs/found/Q665.md`'s refused-collection entry). A 500 on
+    /// `GETFOLDERCONTENT` drives the `Err` road; the refused-collection test
+    /// above drives the other, and folding the two would leave both green —
+    /// the log text is what tells the roads apart, the way the trash read's
+    /// two roads are told apart.
+    #[tokio::test]
+    async fn an_out_during_the_content_read_walks_empty_and_still_answers() {
+        let mock = MockResponse::new();
+        *lock(&mock.trash) = Some(getfolder_reply(TRASH, Uuid::nil(), 14));
+        lock(&mock.folders).insert(COPY_FOLDER, getfolder_reply(COPY_FOLDER, OBJECT_FOLDER, 6));
+        // The served row the failed read must not walk: the answer's
+        // collection is replaced by the empty one that stands in for it.
+        lock(&mock.contents).insert(
+            COPY_FOLDER,
+            content_reply(&[item_row(Uuid::from_u128(0x71), OBJECT_FOLDER)]),
+        );
+        *lock(&mock.content_status) = 500;
+        let (lines, _capture) = capture();
+        let (_base, client) = mock_service(mock.clone()).await;
+        let outcome = decline(&job(DIALOG_INVENTORY_DECLINED, COPY_FOLDER, None), &client).await;
+        assert_eq!(
+            mock.methods(),
+            [
+                "METHOD=GETFOLDERFORTYPE",
+                "METHOD=GETITEM",
+                "METHOD=GETFOLDER",
+                "METHOD=MOVEFOLDER",
+                "METHOD=GETFOLDERCONTENT"
+            ],
+            "the walk still reads the moved folder's content"
+        );
+        let ResponseOutcome::Moved {
+            create_update,
+            bulk,
+        } = outcome
+        else {
+            panic!("a failed read walks empty, it does not stop: {outcome:?}");
+        };
+        assert!(create_update.is_none());
+        assert!(!bulk.is_empty(), "the bulk packet still answers");
+        let packet = &bulk[0];
+        assert_eq!(packet.agent_data.transaction_id, COPY_FOLDER);
+        assert_eq!(packet.folder_data[0].folder_id, COPY_FOLDER);
+        assert_eq!(packet.folder_data[0].parent_id, TRASH);
+        assert!(
+            packet.item_data.is_empty(),
+            "the served row is not walked when the read failed"
+        );
+        let out = captured(&lines);
+        assert!(
+            out.contains("the inventory service failed for the content"),
+            "the failed road logs on its own line: {out}"
+        );
+        assert!(
+            !out.contains("refused the content"),
+            "the refusal road's line would mean the fold: {out}"
+        );
+    }
+
+    /// The two move calls' transport failure is the pin's uncaught throw — the
+    /// connector rethrows where `GetItem` and `GetFolder` are caught — and the
+    /// recorded divergence is that Ferroan logs it and carries on: the item
+    /// branch still answers the create-update and the folder branch still
+    /// walks, the pin discarding the answer either way
+    /// (`docs/found/Q665.md`'s moves' entry, read the give's `AddFolder`
+    /// throw). A 500 on the move drives both roads; the mock's standing
+    /// `RESULT True` at 200 drove neither, so a worker that stopped the job on
+    /// a failed move — the pin's own throw road — would have passed every
+    /// test in the crate.
+    #[tokio::test]
+    async fn a_failed_move_still_answers_the_create_update_and_still_walks() {
+        {
+            // The item branch: the move fails, the log names the pin's
+            // discard, and the create-update answers the trash move anyway.
+            let mock = MockResponse::new();
+            *lock(&mock.trash) = Some(getfolder_reply(TRASH, Uuid::nil(), 14));
+            lock(&mock.items).insert(COPY_ITEM, item_reply(COPY_ITEM, OBJECT_FOLDER));
+            *lock(&mock.move_status) = 500;
+            let (lines, _capture) = capture();
+            let (_base, client) = mock_service(mock.clone()).await;
+            let outcome = decline(&job(DIALOG_INVENTORY_DECLINED, COPY_ITEM, None), &client).await;
+            assert_eq!(
+                mock.methods(),
+                [
+                    "METHOD=GETFOLDERFORTYPE",
+                    "METHOD=GETITEM",
+                    "METHOD=MOVEITEMS"
+                ],
+                "the move ran and the arm did not stop"
+            );
+            let ResponseOutcome::Moved {
+                create_update,
+                bulk,
+            } = outcome
+            else {
+                panic!("the failed move still answers the create-update");
+            };
+            assert!(bulk.is_empty());
+            let update = create_update.expect("the create-update still answers");
+            assert_eq!(update.item_id, COPY_ITEM);
+            assert_eq!(update.folder, TRASH);
+            let out = captured(&lines);
+            assert!(
+                out.contains("the move of item")
+                    && out.contains("the pin ignores the answer and sends the update"),
+                "the item road logs its own line: {out}"
+            );
+        }
+        {
+            // The folder branch: the move fails, and the walk runs for the
+            // folder under the content the reads still answer.
+            let mock = MockResponse::new();
+            *lock(&mock.trash) = Some(getfolder_reply(TRASH, Uuid::nil(), 14));
+            lock(&mock.folders).insert(COPY_FOLDER, getfolder_reply(COPY_FOLDER, OBJECT_FOLDER, 6));
+            lock(&mock.contents).insert(
+                COPY_FOLDER,
+                content_reply(&[item_row(Uuid::from_u128(0x71), OBJECT_FOLDER)]),
+            );
+            *lock(&mock.move_status) = 500;
+            let (lines, _capture) = capture();
+            let (_base, client) = mock_service(mock.clone()).await;
+            let outcome =
+                decline(&job(DIALOG_INVENTORY_DECLINED, COPY_FOLDER, None), &client).await;
+            assert!(
+                mock.methods().contains(&"METHOD=MOVEFOLDER".to_string()),
+                "the move ran before the walk"
+            );
+            let ResponseOutcome::Moved {
+                create_update,
+                bulk,
+            } = outcome
+            else {
+                panic!("the failed move still walks");
+            };
+            assert!(create_update.is_none());
+            assert!(!bulk.is_empty(), "the walk still answers");
+            assert_eq!(bulk[0].agent_data.transaction_id, COPY_FOLDER);
+            assert_eq!(bulk[0].folder_data[0].parent_id, TRASH);
+            assert!(
+                !bulk[0].item_data.is_empty(),
+                "the walk serves the content the reads still answer"
+            );
+            let out = captured(&lines);
+            assert!(
+                out.contains("the move of folder")
+                    && out.contains("the pin ignores the answer and walks it"),
+                "the folder road logs its own line: {out}"
+            );
+        }
     }
 
     /// A task accept reads the destination first (306), then the copy, then
