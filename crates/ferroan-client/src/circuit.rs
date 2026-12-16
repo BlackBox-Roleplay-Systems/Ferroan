@@ -99,7 +99,7 @@ use ferroan_protocol::msgs::{
     AgentWearablesRequest, ChatFromViewer, CompleteAgentMovement, CompletePingCheck, DeRezObject,
     DisableSimulator, EconomyDataRequest, EstateOwnerMessage, ForceObjectSelect,
     ImprovedInstantMessage, KickUser, LayerData, LogoutReply, LogoutRequest, MapBlockRequest,
-    MoneyBalanceRequest, MultipleObjectUpdate, ObjectAdd, ObjectBuy, ObjectClickAction,
+    ModifyLand, MoneyBalanceRequest, MultipleObjectUpdate, ObjectAdd, ObjectBuy, ObjectClickAction,
     ObjectDelink, ObjectDescription, ObjectDeselect, ObjectDuplicate, ObjectExtraParams,
     ObjectFlagUpdate, ObjectImage, ObjectLink, ObjectMaterial, ObjectName, ObjectPermissions,
     ObjectSaleInfo, ObjectSelect, ObjectShape, PacketAck, ParcelBuy, ParcelDwellRequest,
@@ -498,6 +498,18 @@ pub enum SceneCall {
         owner_ids: Vec<Uuid>,
         task_ids: Vec<Uuid>,
     },
+    /// A viewer's `ModifyLand` packet's blocks (Q624), in packet order. The
+    /// circuit applied `HandlerModifyLand`'s rules already: an empty
+    /// `ParcelData` list returns (the pin, `LLClientView.cs` 9290-9291), and
+    /// each block's brush size is the extended list's when it reaches that
+    /// block, else the old viewer's fallback `1 << min(brush_size, 2)`
+    /// (9298-9300). The pin's event also carries the block's `LocalID`; the
+    /// point branch never reads it — its only reference is the commented-out
+    /// debug line at `TerrainModule.cs` 1377 — and the flood branch that does
+    /// read it is Q728, which extends this post then. One post, no answer: the pin's
+    /// handler writes the heightmap, and the terrain check's patches answer
+    /// through the land bucket.
+    ModifyTerrain(Vec<ferroan_scene::BrushInput>),
     /// `ParcelSelectObjects` (Q705). The parcel's local id, the return type and
     /// the owner list, as `HandleParcelSelectObjects` (`LLClientView.cs`
     /// 10935-10949) reads them. One post, no answer. The general id check
@@ -1431,6 +1443,7 @@ impl State {
             self.send_ping(sock, peer).await?;
         }
         self.take_initial_land();
+        self.take_terrain_patches();
         self.drain_land(sock, peer).await?;
         self.take_wind();
         self.drain_wind(sock, peer).await?;
@@ -1778,6 +1791,58 @@ impl State {
             self.send_payload(sock, peer, payload, true).await?;
         }
         Ok(())
+    }
+
+    /// The frame's terrain patches for this viewer, onto the land bucket.
+    /// The pin's legacy `SendToClients` (`TerrainModule.cs` 1126-1165) sends
+    /// one plain `SendLayerData` per changed patch to every client — the
+    /// spiral's land path says "zero code is not as spec" (1783) and stays
+    /// plain, like the arrival's own land packets — and each payload is
+    /// reliable, so they join `pending_land` and ride out on the land
+    /// bucket's ACK gate. The transfer waits on that same gate. `drain_land`
+    /// sends while `unacked` is at or below `ACK_STALL`, and past it nothing
+    /// leaves, so a viewer that stops acknowledging would otherwise leave
+    /// patches piling onto `pending_land` with nothing draining it. They wait
+    /// in the feed instead, where `region.terrain-patches` bounds them, the
+    /// shape `take_avatar_packets` gives the avatar queue and
+    /// `region.avatar-packets`. An encode failure already reported
+    /// (`UDP_DATAGRAM`); a one-patch `LayerData` stays far under the bound.
+    ///
+    /// One pass moves at most the room the reliable window leaves, the cap
+    /// `take_avatar_packets` computes for the avatar outbox: `pending_land` is
+    /// a queue of its own and `drain_land` sends on the ack gate and the LAND
+    /// budget, so a viewer whose acknowledgements or whose budget run slower
+    /// than the frame's production would otherwise grow it past the feed's
+    /// bound. What does not move stays in the feed, where
+    /// `region.terrain-patches` bounds it and reports.
+    fn take_terrain_patches(&mut self) {
+        // The land bucket's ACK gate, the comparison `drain_land` sends on:
+        // past the stall nothing leaves, so moving patches now would only grow
+        // a queue nothing drains. They stay in the feed, bounded there.
+        if self.unacked.len() > ACK_STALL {
+            return;
+        }
+        // The room left under the reliable window over what the land bucket
+        // already holds — the arrival's own land packets and the overlay chunks
+        // ride ahead of these — the same subtraction `take_avatar_packets`
+        // makes for the task outbox.
+        let room = MAX_UNACKED.saturating_sub(self.pending_land.len() + self.unacked.len());
+        if room == 0 {
+            return;
+        }
+        let layers = self
+            .feed
+            .as_ref()
+            .map(|feed| feed.updates.take_terrain_patches(room))
+            .unwrap_or_default();
+        for layer in layers {
+            let mut message = LayerData::default();
+            message.layer_id.type_ = layer.kind;
+            message.layer_data.data = layer.data;
+            if let Ok(payload) = encode_payload(&message) {
+                self.pending_land.push_back(payload);
+            }
+        }
     }
 
     /// The frame's wind `LayerData` for this viewer, onto the wind slot.
@@ -2676,6 +2741,42 @@ impl State {
                             .collect(),
                     },
                 );
+            }
+        } else if packet.id == ModifyLand::ID {
+            // HandleModifyLand (`LLClientView.cs` 9283-9307): an empty
+            // `ParcelData` list returns, and otherwise the pin fires
+            // `OnModifyTerrain` once per block with the block's brush size —
+            // the extended list's when it reaches that block, else the old
+            // viewer's fallback `1 << min((int)BrushSize, 2)` (LLToolBrushLand
+            // sends 0, 1, 2 for 1, 2 and 4 m). The general `NeedValidateIDs`
+            // check already dropped a mismatched packet, as the pin's
+            // ValidIDs does. Both Variable lists ride the format's u8 counts,
+            // so a post copies at most 255 blocks.
+            if let Ok(request) = packet.decode::<ModifyLand>()
+                && !request.parcel_data.is_empty()
+            {
+                let blocks = request
+                    .parcel_data
+                    .iter()
+                    .enumerate()
+                    .map(|(index, block)| {
+                        let brush_size = request.modify_block_extended.get(index).map_or(
+                            f32::from(1u8 << request.modify_block.brush_size.min(2)),
+                            |extended| extended.brush_size,
+                        );
+                        ferroan_scene::BrushInput {
+                            action: request.modify_block.action,
+                            height: request.modify_block.height,
+                            strength: request.modify_block.seconds,
+                            brush_size,
+                            north: block.north,
+                            west: block.west,
+                            south: block.south,
+                            east: block.east,
+                        }
+                    })
+                    .collect();
+                self.post_scene(expect.agent_id, SceneCall::ModifyTerrain(blocks));
             }
         } else if packet.id == ParcelSelectObjects::ID {
             // HandleParcelSelectObjects (LLClientView.cs 10935-10949) reads the
@@ -6138,6 +6239,7 @@ mod tests {
                 | SceneCall::ParcelDwellRequest { .. }
                 | SceneCall::ParcelInfoRequest(_)
                 | SceneCall::ParcelReturnObjects { .. }
+                | SceneCall::ModifyTerrain(_)
                 | SceneCall::ParcelSelectObjects { .. }
                 | SceneCall::ObjectDeselect(_)
                 | SceneCall::MultipleObjectUpdate(_)
