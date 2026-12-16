@@ -124,6 +124,7 @@ jobs:
           cargo xtask linkset-data verify
           cargo xtask oar-parcels verify
           cargo xtask parcel-props verify
+          cargo xtask parcel-props-cap verify
           cargo xtask return verify
           cargo xtask parcel-info verify
           cargo xtask parcel-select verify
@@ -134,6 +135,8 @@ jobs:
           cargo xtask load-oar-options verify
           cargo xtask oar-save verify
           cargo xtask iar verify
+          cargo xtask iar-save verify
+          cargo xtask iar-save crosscheck
           cargo xtask terrain-member verify
           cargo xtask maptile verify
           cargo xtask object-media verify

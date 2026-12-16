@@ -107,6 +107,20 @@ pub const IAR_LOCAL_FILE_BYTES: &str = "iar.local-file-bytes";
 pub const IAR_WALK_FOLDERS: &str = "iar.walk-folders";
 /// The items one client-update walk collects from the inventory service.
 pub const IAR_WALK_ITEMS: &str = "iar.walk-items";
+/// The members one IAR save writes.
+pub const IAR_SAVE_MEMBERS: &str = "iar.save-members";
+/// One IAR save member path.
+pub const IAR_SAVE_PATH_BYTES: &str = "iar.save-path-bytes";
+/// One IAR save member body.
+pub const IAR_SAVE_MEMBER_BYTES: &str = "iar.save-member-bytes";
+/// The `archive.xml` control file one IAR save writes.
+pub const IAR_SAVE_CONTROL_BYTES: &str = "iar.save-control-bytes";
+/// The folder directory members one IAR save walk writes.
+pub const IAR_SAVE_FOLDERS: &str = "iar.save-folders";
+/// The item members one IAR save walk writes.
+pub const IAR_SAVE_ITEMS: &str = "iar.save-items";
+/// The member bodies and paths one IAR save's report retains.
+pub const IAR_SAVE_RETAINED_BYTES: &str = "iar.save-retained-bytes";
 pub const ASSET_REMOTE_BODY: &str = "asset.remote-body";
 pub const ASSET_XML_DEPTH: &str = "asset.xml-depth";
 pub const ASSET_XML_ELEMENTS: &str = "asset.xml-elements";
@@ -224,6 +238,8 @@ pub const GROUPS_STORE_ROWS: &str = "groups.store-rows";
 pub const GROUPS_STORE_ROW_BYTES: &str = "groups.store-row-bytes";
 pub const GROUPS_MAX_BANS: &str = "groups.max-bans";
 pub const GROUPS_BAN_ENTRIES: &str = "groups.ban-entries";
+pub const GROUPS_NOTICE_REPLY_BYTES: &str = "groups.notice-reply-bytes";
+pub const GROUPS_GATHER_PENDING: &str = "groups.gather-pending";
 pub const REGION_PARCEL_ACCESS: &str = "region.parcel-access";
 pub const REGION_PARCEL_BYTES: &str = "region.parcel-bytes";
 /// Entries the `ParcelInfoRequest` reply cache holds (Q701b). One entry is
@@ -273,6 +289,14 @@ pub const REGION_GIVE_WALK_FOLDERS: &str = "region.give-walk-folders";
 /// (`region.give-walk-items`, Q626): the rows the walk's packets accumulate
 /// before the frame delivers them. The same stop as the walk-folder ceiling's.
 pub const REGION_GIVE_WALK_ITEMS: &str = "region.give-walk-items";
+/// Remote-load starts the frame's queue holds (`region.remote-load-jobs`,
+/// Q452). One job is one admitted `llRemoteLoadScriptPin` start whose copied
+/// item has landed; the pin rez's on the calling run itself
+/// (`Scene.Inventory.cs` 2753–2856), and the frame does no I/O (D39), so the
+/// asset fetch rides the region's remote-load worker and this bounds the
+/// starts it holds. A full queue refuses the post: the copy stays and the
+/// script hears the refusal the way the pin's `catch` hears an exception.
+pub const REGION_REMOTE_LOAD_JOBS: &str = "region.remote-load-jobs";
 pub const REGION_UNREADABLE_PRIMS: &str = "region.unreadable-prims";
 pub const REGION_BACKUP_FRAMES: &str = "region.backup-frames";
 pub const REGION_LINKSET_PRIMS: &str = "region.linkset-prims";
@@ -433,6 +457,9 @@ pub const PHYSICS_MAX_BODIES: &str = "physics.max-bodies";
 /// Entries one material-setter batch may carry: the scene's box slots.
 pub const PHYSICS_MATERIAL_BATCH: &str = "physics.material-batch";
 pub const PARCEL_REPLY: &str = "parcel.reply";
+/// Bytes one text string of a `ParcelPropertiesUpdate` cap body may carry
+/// before the update is refused (Q660).
+pub const PARCEL_CAP_TEXT: &str = "parcel.cap-text";
 pub const PARCEL_TEXT: &str = "parcel.text";
 /// Bytes one `Variable` string of an inbound `ParcelPropertiesUpdate` may
 /// carry before the update is refused (Q647).
