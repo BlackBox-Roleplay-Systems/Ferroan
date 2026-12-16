@@ -60904,29 +60904,54 @@ mod tests {
 
     /// The sound fields of the parts in `feed`'s full updates, as
     /// `SendFullUpdateToAllClients` (`SceneObjectPart.cs` 3576–3605) would have
-    /// sent them: the part's own uuid, `SoundGain`, `SoundFlags` and
-    /// `SoundRadius`. `LoopSound`'s observable is the part, not a packet of its
-    /// own, so this is where its four writes are read.
+    /// sent them: the part's own uuid, the `Sound` write, `SoundGain`,
+    /// `SoundFlags`, `SoundRadius`, and the revised `PseudoCRC` the offered
+    /// block carries. `LoopSound`'s observable is the part, not a packet of its
+    /// own, so this is where its four writes are read — and the CRC delta
+    /// between two offered updates is where the two `PseudoCRC` increments
+    /// (`ScheduleFullUpdate` 3404, `SendFullUpdateToAllClients` 3581) are
+    /// read: `revise_steps` adds `steps` to the wire CRC, so two steps answer
+    /// +2, one answers +1 and none answers +0.
     ///
     /// The passes accumulate, because a drain takes what is ready and the next
     /// update may not be: a helper that returned one pass's batch would spin to
-    /// its deadline on a feed that delivers one update at a time.
-    fn full_sound_parts(feed: &ViewerFeed, expected: usize) -> Vec<(Uuid, f64, u8, f64)> {
+    /// its deadline on a feed that delivers one update at a time. Once the
+    /// expected count is reached the passes keep going through a settle window
+    /// — 40 consecutive empty passes, 400 ms — so an update that is not ready
+    /// in the first pass that reaches the count still lands in the collection
+    /// the callers assert `len == expected` on; a late arrival grows the
+    /// collection and turns that assertion red instead of passing unseen.
+    fn full_sound_parts(
+        feed: &ViewerFeed,
+        expected: usize,
+    ) -> Vec<(Uuid, Uuid, f64, u8, f64, u32)> {
+        const SETTLE_QUIET_PASSES: usize = 40;
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         let mut collected = Vec::new();
+        let mut quiet_passes = 0;
         loop {
-            type Offered = (Vec<(Uuid, f64, u8, f64)>, Vec<u32>);
+            type Offered = (Vec<(Uuid, Uuid, f64, u8, f64, u32)>, Vec<u32>);
             let mut state: Offered = (Vec::new(), Vec::new());
             feed.drain_pass(
                 false,
                 &mut state,
                 |_, _| true,
                 |(batch, killed), update| match update {
-                    ViewerUpdate::Full { part, .. } => batch.push((
+                    ViewerUpdate::Full {
+                        part,
+                        update: offered,
+                        ..
+                    } => batch.push((
                         part.uuid,
+                        part.sound,
                         part.sound_gain,
                         part.sound_flags,
                         part.sound_radius,
+                        offered
+                            .as_ref()
+                            .as_ref()
+                            .expect("the offered update builds its block")
+                            .crc(),
                     )),
                     ViewerUpdate::Kill { local_id } => killed.push(local_id),
                     _ => {}
@@ -60934,9 +60959,17 @@ mod tests {
             );
             let (batch, killed) = state;
             assert!(killed.is_empty(), "a kill arrived: {killed:?}");
+            let grew = !batch.is_empty();
             collected.extend(batch);
             if collected.len() >= expected {
-                return collected;
+                if grew {
+                    quiet_passes = 0;
+                } else {
+                    quiet_passes += 1;
+                }
+                if quiet_passes >= SETTLE_QUIET_PASSES {
+                    return collected;
+                }
             }
             assert!(
                 std::time::Instant::now() < deadline,
@@ -61018,8 +61051,13 @@ mod tests {
         // apart rather than together.
         let updates = full_sound_parts(&feed, 1);
         assert_eq!(updates.len(), 1, "one full update for the first call");
-        let (uuid, gain, flags, radius) = updates[0];
+        let (uuid, sound, gain, flags, radius, crc1) = updates[0];
         assert_eq!(uuid, prim, "the part the update carries");
+        assert_eq!(
+            sound,
+            Uuid::from_u128(0x512),
+            "the Sound write: the stored part's SoundID is the sound_id the call passed"
+        );
         assert_eq!(gain, 2.5, "339: the gain is stored unclamped");
         assert_eq!(
             flags,
@@ -61061,7 +61099,13 @@ mod tests {
             1,
             "the second call offered one update and the unknown id none"
         );
-        let (_, gain, flags, radius) = updates[0];
+        let (uuid2, sound2, gain, flags, radius, crc2) = updates[0];
+        assert_eq!(uuid2, prim, "the part the update carries");
+        assert_eq!(
+            sound2,
+            Uuid::from_u128(0x513),
+            "the Sound write of the second call"
+        );
         assert_eq!(gain, -1.0, "361: a negative volume is stored as given too");
         assert_eq!(
             flags,
@@ -61074,6 +61118,11 @@ mod tests {
         assert_eq!(
             radius, 100.0,
             "363–364: the radius the first call wrote back is no longer zero"
+        );
+        assert_eq!(
+            crc2,
+            crc1.wrapping_add(2),
+            "SceneObjectPart.cs 3404 and 3581: the two PseudoCRC increments travel as this arm's two steps — one step answers crc1+1 and none answers crc1"
         );
     }
 
@@ -61098,7 +61147,7 @@ mod tests {
             })
             .unwrap();
         wait_frames(&frame, 2);
-        let (_, gain, flags, radius) = full_sound_parts(&feed, 1)
+        let (_, _, gain, flags, radius, _) = full_sound_parts(&feed, 1)
             .into_iter()
             .next()
             .expect("the update");
@@ -61130,7 +61179,7 @@ mod tests {
             })
             .unwrap();
         wait_frames(&other, 2);
-        let (_, _, _, radius) = full_sound_parts(&second_feed, 1)
+        let (_, _, _, _, radius, _) = full_sound_parts(&second_feed, 1)
             .into_iter()
             .next()
             .expect("the update");
@@ -61206,8 +61255,13 @@ mod tests {
         for (agent, feed) in [(near, &near_feed), (far, &far_feed)] {
             let updates = full_sound_parts(feed, 1);
             assert_eq!(updates.len(), 1, "{agent}: one full update");
-            let (uuid, gain, flags, radius) = updates[0];
+            let (uuid, sound, gain, flags, radius, _) = updates[0];
             assert_eq!(uuid, prim, "the part the update carries");
+            assert_eq!(
+                sound,
+                Uuid::from_u128(0x51c),
+                "the Sound write: the marked half's stored SoundID is the call's"
+            );
             assert_eq!(gain, 0.75, "339: the gain is stored unclamped");
             assert_eq!(flags, crate::sound::FLAG_LOOP, "the loop bit alone");
             assert_eq!(radius, 100.0, "341–342: a zero radius became MaxDistance");
@@ -61228,6 +61282,50 @@ mod tests {
                 "{agent}: one full update after the mark is lifted"
             );
         }
+    }
+
+    /// The settle window's own proof: an offer that is not ready in the first
+    /// pass that reaches `expected` still lands in the collection, so a
+    /// caller's `len == expected` says "exactly". The late offer stands in for
+    /// the frame loop's later delivery the multi-pass design exists for — in a
+    /// synchronous harness no production mutation can land an offer strictly
+    /// between drain passes, so this test spawns the offer itself:
+    /// `ViewerFeed::offer_full` is the feed's public enqueue, and the +25 ms
+    /// thread sits inside the 400 ms window the helper settles through. Under
+    /// the pre-fix early return the helper returns at one entry and this
+    /// assertion is red — mutation M3 of the round-13 battery.
+    #[test]
+    fn full_sound_parts_settle_window_observes_a_late_offer() {
+        let (frame, prim, _owner) = sound_frame(100.0, 0x102_0000_000au64, false, 0.0);
+        let viewer = Uuid::from_u128(1);
+        let (_, feed, _seeds) = attach(&frame, viewer);
+        login(&frame, viewer, pose_at([128.0, 128.0, 30.0]));
+        reuse(&frame, viewer);
+
+        frame
+            .loop_sound(crate::sound::LoopSound {
+                object_id: prim,
+                sound_id: Uuid::from_u128(0x51e),
+                volume: 1.0,
+                is_master: false,
+                is_slave: false,
+            })
+            .unwrap();
+        wait_frames(&frame, 2);
+
+        let local_id = frame.objects.sound_target(prim).expect("the prim").local_id;
+        let late_feed = Arc::clone(&feed);
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(25));
+            late_feed.offer_full(0, local_id);
+        });
+
+        let updates = full_sound_parts(&feed, 1);
+        assert_eq!(
+            updates.len(),
+            2,
+            "the settle window observed the late offer the first pass missed"
+        );
     }
 
     /// `SoundModule.SendSound` (`SoundModule.cs` 370–425) end to end on the
